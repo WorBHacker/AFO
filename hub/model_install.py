@@ -150,6 +150,12 @@ PICTURE_VERDICTS = {
     "cpu": N_("медленно: без видеокарты"),
     "no": N_("не хватит памяти компьютера"),
 }
+# («Стабилизация» portion 7) a variant in a format AFO's engines do not read (hf.foreign): its verdict "foreign", these
+# words, «Установить» refused
+FOREIGN_WORDS = {
+    "amd": N_("не для этой видеокарты: формат для видеокарт AMD (ROCm), движок AFO его не читает"),
+    "other": N_("формат другой сборки llama.cpp — движок AFO его не читает"),
+}
 
 
 class InstallError(Exception):
@@ -1317,9 +1323,13 @@ class Installer:
         moe = bool((entry or {}).get("moe")) or bool(found.get("moe"))  # its architecture, tags or name (41.1)
         judged = {v["quant"]: verdict(v["size"], info, space, mmproj=lens["size"] if lens else 0, moe=moe)
                   for v in variants}  # fmt: skip
-        best = recommend(variants, judged, moe=moe)
-        ends = extremes(variants, judged)
-        shown = [{**v, "verdict": judged[v["quant"]], "words": tr(VERDICTS[judged[v["quant"]]]),
+        odd = {v["quant"]: hf.foreign_files(v["files"]) for v in variants}  # (portion 7) not offered, not recommended
+        readable = [v for v in variants if not odd[v["quant"]]]
+        best = recommend(readable, judged, moe=moe)
+        ends = extremes(readable, judged)
+        judged |= {quant: "foreign" for quant, kind in odd.items() if kind}
+        shown = [{**v, "verdict": judged[v["quant"]],
+                  "words": tr(FOREIGN_WORDS[odd[v["quant"]]] if odd[v["quant"]] else VERDICTS[judged[v["quant"]]]),
                   "quality": quality_of(v.get("bits")),
                   "gb": round(v["size"] / 1e9, 1), "recommended": v["quant"] == best,
                   "pick": "fast" if v["quant"] == ends["fast"] and ends["fast"] != best else
@@ -1522,9 +1532,13 @@ class Installer:
             for v in variants:  # a pair's halves - each the parameters Hugging Face counted in one
                 bits = round(v["size"] / len(v["files"]) * 8 / params, 1) if params else None
                 place = variant_place(v["files"], with_parts, space, staging)  # on the card, in RAM
+                odd = hf.foreign_files(v["files"])  # (portion 7) a format sd.cpp does not read: not where, but that
+                if odd:
+                    place = {**place, "verdict": "foreign"}
                 shown.append({"family": entry["id"], "name": entry["name"], "quant": v["quant"], "size": v["size"],
                               "gb": round(v["size"] / 1e9, 1), "bits": bits, "quality": quality_of(bits), **place,
-                              "words": tr(PICTURE_VERDICTS[place["verdict"]]), "with_parts": v["size"] + with_parts,
+                              "words": tr(FOREIGN_WORDS[odd] if odd else PICTURE_VERDICTS[place["verdict"]]),
+                              "with_parts": v["size"] + with_parts,
                               "coming": v["size"] + coming, "modes": entry.get("modes") or ["text"],
                               "room": int(space["ram_gib"] * GIB), "checked": bool(entry.get("checked")),
                               "files": [{k: f[k] for k in ("path", "role", "size")} for f in v["files"]]})  # fmt: skip
@@ -1535,8 +1549,8 @@ class Installer:
         closed = await self._closed([mine, *(p for parts in parts_of.values() for p in parts)])
         fast = [v for v in shown if v["verdict"] == "gpu" and (
             v["bits"] <= MAX_BITS if v["bits"] is not None else v["quant"] not in hf.SIXTEEN_BITS)]  # fmt: skip
-        best = max(fast, key=lambda v: v["size"]) if fast else min(
-            (v for v in shown if v["verdict"] != "no"), key=lambda v: v["size"], default=None)  # fmt: skip
+        runs = [v for v in shown if v["verdict"] not in ("no", "foreign")]  # (portion 7) nor one sd.cpp cannot read
+        best = max(fast, key=lambda v: v["size"]) if fast else min(runs, key=lambda v: v["size"], default=None)
         for v in shown:
             v["recommended"] = v is best  # as a chat model's variants say it
         try:
@@ -1597,6 +1611,9 @@ class Installer:
         variant = next((v for v in found["variants"] if v["quant"] == quant), None)
         if variant is None:
             raise InstallError(tr("у {repo} нет варианта {quant}", repo=repo, quant=quant), 404)
+        if odd := hf.foreign_files(variant["files"]):  # (portion 7) before «closed»: no terms to accept for it
+            raise InstallError(tr("{name}: {words}", name=f"{repo_name(repo)} {quant}", words=tr(FOREIGN_WORDS[odd])),
+                               422)  # fmt: skip
         mine = {"repo": repo, "path": variant["files"][0]["path"], "revision": found["revision"]}
         if found.get("gated") and await self._closed([mine], fresh=True):  # said now, not after the download
             raise InstallError(tr("{name}: {words}", name=f"{repo_name(repo)} {quant}",
@@ -1693,6 +1710,9 @@ class Installer:
             raise InstallError(tr("видео на этом компьютере — только в облаке: {why}", why=machine.get("why", "")))
         parts = {**entry, "files": [f for f in entry["files"] if f["role"] not in PICTURE_MAIN]}
         own, licence = (await self._found_main(entry, repo, quant)) if found_repo else ([], entry["license"])
+        if odd := hf.foreign_files(own):  # (portion 7, 23.11) before «closed»: no terms to accept for it
+            raise InstallError(tr("{name}: {words}", name=f"{repo_name(repo)} {quant}", words=tr(FOREIGN_WORDS[odd])),
+                               422)  # fmt: skip
         # the parts' sums: an install shares a part with the others by them (_share)
         files = [*own, *await self.picture_files(parts if own else entry, sums=True)]
         if closed := await self._closed(files, fresh=True):  # nothing starts that would stop on it (after 0.1.16)

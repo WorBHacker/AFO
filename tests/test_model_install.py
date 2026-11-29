@@ -126,12 +126,19 @@ PICTURES = {"test/Clip-GGUF": {"clip-Q4_K_M.gguf": b"C" * 50_000},  # a video mo
             "someone/Same-Name-GGUF": {"HighNoise/same-Q4_0.gguf": b"h" * 30_000,
                                        "LowNoise/same-Q4_0.gguf": b"l" * 30_000},
             # the fix after 0.1.16: an encoder in a gated repository (LTX-2.5's, elix3r's): its files - with a token
-            "someone/Closed-Words-GGUF": {"closed-words-Q4_K_M.gguf": b"c" * 30_000}}  # fmt: skip
-CLOSED = {"someone/Closed-Words-GGUF"}  # gated: «auto» in its info, 401 for a file without the token that may read it
+            "someone/Closed-Words-GGUF": {"closed-words-Q4_K_M.gguf": b"c" * 30_000},
+            # («Стабилизация» portion 7) a video model for AMD cards, gated (Harsha001's LTX-2.5 ROCmFPX, 23.11): a
+            # patched sd.cpp's format beside a plain one, its encoder in that format too
+            "someone/Film-ROCmFPX-GGUF": {"film-dev-Q4_0_ROCMFP4.gguf": b"r" * 40_000,
+                                          "film-dev-Q4_0.gguf": b"f" * 39_000,
+                                          "encoder-Q8_0_ROCMFPX.gguf": b"e" * 30_000}}  # fmt: skip
+CLOSED = {"someone/Closed-Words-GGUF", "someone/Film-ROCmFPX-GGUF"}  # gated: «auto» in its info, 401 for a file
+# without the token that may read it
 BASES = {"someone/Draw-More-GGUF": ["base_model:test/Draw", "base_model:quantized:test/Draw"],  # its tags (47.2)
          "someone/Pair-More-GGUF": ["base_model:quantized:test/Pair"],
          "someone/Same-Name-GGUF": ["base_model:quantized:test/Pair"],
-         "someone/Film-Two-GGUF": ["base_model:quantized:test/Film"]}  # fmt: skip
+         "someone/Film-Two-GGUF": ["base_model:quantized:test/Film"],
+         "someone/Film-ROCmFPX-GGUF": ["base_model:quantized:test/Film"]}  # fmt: skip
 RENAMED = {"test/Old-Words-GGUF": "test/Words-GGUF"}  # a renamed repository: Hugging Face's 307 to the new name (47.9)
 # draft models guessing ahead (42.3): their vocabulary is the model's, or one token is another
 WORDS = [f"w{i}" for i in range(400)]
@@ -143,7 +150,10 @@ DRAFTS = {
     },
     "test/Other-GGUF": {"Other-Q8_0.gguf": tiny_gguf(40_000, tokens=[*WORDS[:200], "x", *WORDS[201:]])},
 }
-REPOS = {**PICTURES, **DRAFTS}  # served beside the Tiny model's: their info, tree and files
+# (portion 7) a chat model's variants beside formats AFO's llama.cpp does not read: ik_llama.cpp's, one ggml dropped
+ODD = {"someone/Odd-GGUF": {"Odd-Q4_K_M.gguf": tiny_gguf(60_000), "Odd-IQ4_KS.gguf": tiny_gguf(50_000),
+                            "Odd-Q4_0_4_4.gguf": tiny_gguf(55_000)}}  # fmt: skip
+REPOS = {**PICTURES, **DRAFTS, **ODD}  # served beside the Tiny model's: their info, tree and files
 ENGINE = {f"sd-master-{engines.SD_TAG.rsplit('-', 1)[1]}-bin-win-cuda12-x64.zip":
           _zip({"sd-server.exe": b"MZ server", "ggml-cuda.dll": b"MZ"}),
           "cudart-sd-bin-win-cu12-x64.zip": _zip({"cudart64_12.dll": b"MZ"}),
@@ -1955,6 +1965,55 @@ def test_a_found_video_model_among_the_others_of_its_repository(hub, monkeypatch
 
     hub.delete(f"/v1/install/models/{done['model_id']}")
     assert not (folder / "pair_low_noise_Q4_0.gguf").exists() and not (folder / "pair_high_noise_Q4_0.gguf").exists()
+
+
+def test_a_variant_in_a_format_afos_engines_do_not_read_is_marked_and_not_installed(hub, monkeypatch):
+    """Found at the audit of complaint 16 (2026-11-29, «Стабилизация» portion 7, step 3): 23.11 the user clicked
+    «Установить» six times at a video model for AMD cards (Harsha001/LTX-2.5-22B-dev-uncensored-ROCmFPX, Q4_0_ROCMFP4:
+    a patched sd.cpp's format, the patch in its repository) - refused only as closed to the token; with its terms
+    accepted ~29 GB would have come that AFO's engine does not read: the format was taken from the file's name and
+    nobody asked whether the engines know it. Now such a variant - a fork's for AMD cards, ik_llama.cpp's, one ggml
+    dropped - says so, is not recommended and is refused before «closed»; the repository's other variants stay; the
+    search says it of a repository made for AMD cards."""
+    assert [hf.foreign(q) for q in ("Q4_0_ROCMFP4", "Q8_0_ROCMFPX", "IQ4_KS", "IQ2_KT", "UD-IQ3_K", "Q4_K_R4",
+                                    "Q4_0_4_4", "Q4_0_8_8")] == ["amd", "amd", *["other"] * 6]  # fmt: skip
+    readable = ("Q4_K_M", "UD-Q4_K_XL", "IQ4_XS", "IQ4_NL", "IQ2_XXS", "IQ3_M", "Q8_0", "Q6_K_L", "MXFP4_MOE",
+                "NVFP4", "TQ1_0", "BF16")  # fmt: skip
+    assert [hf.foreign(q) for q in readable] == [""] * len(readable)
+
+    odd = hub.get("/v1/install/repo/someone/Odd-GGUF")  # a chat model's
+    assert odd.status_code == 200, odd.text
+    marked = {v["quant"]: (v["verdict"], v["recommended"]) for v in odd.json()["variants"]}
+    assert marked == {"IQ4_KS": ("foreign", False), "Q4_0_4_4": ("foreign", False), "Q4_K_M": ("gpu", True)}
+    assert all("движок AFO его не читает" in v["words"] for v in odd.json()["variants"] if v["verdict"] == "foreign")
+    refused = hub.post("/v1/install", json={"repo": "someone/Odd-GGUF", "quant": "IQ4_KS", "projector": False})
+    assert refused.status_code == 422 and "движок AFO его не читает" in refused.json()["detail"]
+
+    monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{FakeHub.port}")  # a video model's, closed to the token
+    catalog = json.loads(mi.CATALOG.read_text(encoding="utf-8"))
+    mi.CATALOG.write_text(json.dumps({**catalog, "pictures": [DRAW, FILM, DISTILLED]}), encoding="utf-8")
+    installer = hub.app.state.installer
+    monkeypatch.setattr(installer, "machine", lambda: MACHINE)
+    for name in ("PICTURE_COMPUTE_GIB", "PICTURE_STAGING_GIB", "SD_MARGIN_GIB", "TIGHT_GIB"):  # the stand: kilobytes
+        monkeypatch.setattr(mi, name, 0.0)
+    monkeypatch.setattr(installer, "space", lambda: {"vram_gib": 1.0, "ram_gib": 2.0})
+    film = hub.get("/v1/install/pictures/repo/someone/Film-ROCmFPX-GGUF")
+    assert film.status_code == 200, film.text
+    marked = {v["quant"]: v["verdict"] for v in film.json()["variants"]}
+    assert marked == {"Q4_0_ROCMFP4": "foreign", "Q4_0": "gpu"} and film.json()["recommended"] == "Q4_0"
+    words = next(v["words"] for v in film.json()["variants"] if v["quant"] == "Q4_0_ROCMFP4")
+    assert words.startswith("не для этой видеокарты") and "AMD" in words
+    refused = hub.post("/v1/install/pictures", json={"id": "film-dev", "repo": "someone/Film-ROCmFPX-GGUF",
+                                                     "quant": "Q4_0_ROCMFP4"})  # fmt: skip
+    assert refused.status_code == 422 and "не для этой видеокарты" in refused.json()["detail"]  # not «ключ не пускает»
+    assert hub.get("/v1/install/jobs").json()["jobs"] == []  # nothing started
+
+    tags = ["gguf", "text-to-video", "amd", "rocm", "rocmfp4", "base_model:quantized:test/Film"]
+    rocm = {**SEARCH[0], "id": "someone/Film-ROCmFPX-GGUF", "tags": tags}
+    monkeypatch.setitem(globals(), "SEARCH", [*SEARCH, rocm])  # what the stand-in Hugging Face finds
+    found = hub.get("/v1/install/search", params={"q": "film"}).json()["models"]
+    assert [(m["repo"], m["foreign"]) for m in found] == [("someone/Film-ROCmFPX-GGUF", "amd")]
+    assert [m["foreign"] for m in hub.get("/v1/install/search", params={"q": "tiny"}).json()["models"]] == ["", ""]
 
 
 def test_two_halves_of_one_name_in_two_folders_are_two_files(hub, monkeypatch):

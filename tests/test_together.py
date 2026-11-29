@@ -1696,6 +1696,49 @@ def install_of(server, family):
 
 
 @pytest.mark.filterwarnings("ignore:You should not use the .timeout. argument")  # the window's client
+def test_a_found_model_for_amd_cards_says_so_and_its_variant_is_not_installed(installs, qapp, monkeypatch):  # noqa: F811
+    """«Стабилизация» portion 7, step 3 (found at the audit of complaint 16): 23.11 the user clicked «Установить» six
+    times at a video model for AMD cards (Harsha001's LTX-2.5 ROCmFPX) - a format AFO's engine does not read. In the
+    window on the real hub: the search row says «не для этой видеокарты», and the variant in that format has its words
+    and an «Установить» that is not enabled - a click on it starts nothing."""
+    from PySide6.QtCore import QObject
+
+    from tests import test_model_install as tmi
+
+    monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{FakeHub.port}")
+    catalog = json.loads(mi.CATALOG.read_text(encoding="utf-8"))
+    mi.CATALOG.write_text(json.dumps({**catalog, "pictures": [DRAW, FILM, DISTILLED]}), encoding="utf-8")
+    monkeypatch.setattr(installs.app.state.installer, "machine", lambda: MACHINE)
+    monkeypatch.setattr(installs.app.state.visual, "_machine", lambda: MACHINE)
+    rocm = {**FOUND_FILM, "id": "someone/Film-ROCmFPX-GGUF", "tags": [*FOUND_FILM["tags"], "amd", "rocm", "rocmfp4"]}
+    monkeypatch.setattr(tmi, "SEARCH", [*tmi.SEARCH, rocm])
+    memory = {**tmi.SPACE["memory"], "commit_limit_gib": 80.0, "commit_used_gib": 20.0}
+    installs.app.state.status.latest = {**tmi.SPACE, "memory": memory}
+    with window_on(installs, qapp) as quick:
+        window, view = quick.window, quick.controller.install_view
+        quick.controller.openUi("install-models")
+        sheet = window.findChild(QObject, "installSheet")
+        wait_until(lambda: sheet.property("opened"))
+        body = sheet.property("contentItem")
+        click(window, item_saying(body, "Поиск на Hugging Face"))
+        click(window, item_saying(body, "Видео"))
+        wait_until(lambda: not view.searching and any(r["repo"] == rocm["id"] for r in view.found), timeout=10)
+        row = next(r for r in view.found if r["repo"] == rocm["id"])
+        assert row["fit"].startswith("не для этой видеокарты") and row["fitTone"] == "error"
+        assert item_saying(body, row["fit"]) is not None  # on the row
+        click(window, item_saying(body, rocm["id"]))
+        wait_until(lambda: view.repoName == rocm["id"] and view.variants, timeout=10)
+        shown = next(v for v in view.variants if v["key"] == "film-dev/Q4_0_ROCMFP4")
+        assert shown["tone"] == "error" and "движок AFO его не читает" in shown["words"]
+        button = item_named(body, "installVariant_film-dev/Q4_0_ROCMFP4")
+        assert button is not None and button.isVisible() and not button.property("enabled")
+        click(window, button)
+        for _ in range(20):
+            qapp.processEvents()
+        assert install_of(installs, "film-dev") is None and quick.warnings == []
+
+
+@pytest.mark.filterwarnings("ignore:You should not use the .timeout. argument")  # the window's client
 def test_a_found_model_clicked_in_the_search_shows_its_variants_to_install(installs, qapp, monkeypatch):  # noqa: F811
     """The user's complaint (2026-11-17, AFO 0.1.15): a video model could not be installed through the window - a
     click on unsloth/LTX-2.5-GGUF in «Поиск на Hugging Face» led to «Подборка», «Рисовать», where it is not: 0.1.13's

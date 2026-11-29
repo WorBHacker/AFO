@@ -35,7 +35,11 @@ STRATA_ABOUT = N_(
     "слова вперёд. Strata скачает и подготовит её сама; видеокарту займёт почти всю."
 )
 RETRY_MS, RETRIES = 2000, 15  # the hub still starting: what it knows of this computer is asked again (35.1)
-TONES = {"gpu": "ok", "tight": "warn", "split": "warn", "split_moe": "warn", "cpu": "warn", "no": "error"}
+# foreign («Стабилизация» portion 7): a format AFO's engines do not read - «Установить» is not offered for it
+TONES = {"gpu": "ok", "tight": "warn", "split": "warn", "split_moe": "warn", "cpu": "warn", "no": "error",
+         "foreign": "error"}  # fmt: skip
+# a found repository made for AMD cards in a format AFO's engines do not read (hub.hf.summary `foreign`)
+FOREIGN_FIT = N_("не для этой видеокарты: формат для видеокарт AMD (ROCm), движок AFO его не читает")
 TONES_PICTURES = {"fast": "ok", "slow": "warn", "no": "error"}  # no: a video model where videos are the cloud's
 STATUS = {"queued": N_("в очереди"), "downloading": N_("загружается"), "paused": N_("на паузе"),
           "trialwait": N_("ждёт пробного запуска"), "configuring": N_("записываю в llama-swap"),
@@ -296,6 +300,8 @@ def search_rows(models: list[dict[str, Any]]) -> list[dict[str, Any]]:
         fit = fit_of(m.get("fit"))
         if m.get("drawn"):  # it draws or films: one of a family AFO knows - its variants (47.7б), or its page
             fit = picture_fit_of(m.get("fit")) if m.get("family") else {"fit": tr(PICTURE_OTHER), "fitTone": ""}
+        if m.get("foreign"):  # (portion 7, 23.11) whatever it would take here, it does not run here
+            fit = {"fit": tr(FOREIGN_FIT), "fitTone": "error"}
         out.append({"repo": m["repo"], "note": " · ".join(note), "badges": badges, **fit})
     return out
 
@@ -347,7 +353,8 @@ def variant_rows(details: dict[str, Any]) -> list[dict[str, Any]]:
     several = len(details.get("families") or []) > 1
     for v in details.get("variants") or []:
         words, tone = verdict_of(v)
-        if "card" in v:  # a picture or video model's (the fix after 0.1.15): where it goes, what it downloads
+        if "card" in v and v.get("verdict") != "foreign":  # a picture or video model's (the fix after 0.1.15): where
+            # it goes, what it downloads; one in a format sd.cpp does not read (portion 7) - only that
             words = tr("{place} · скачается ≈ {size}", place=picture_place_text(v), size=gb(v.get("coming", 0)))
         bits = tr("≈ {bits} бита на вес — сколько осталось от каждого веса (в оригинале 16)",
                   bits=decimal(f"{v['bits']:.1f}")) if v.get("bits") else ""  # fmt: skip

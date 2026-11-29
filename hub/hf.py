@@ -77,6 +77,12 @@ OWN_TERMS = re.compile(r"llama|gemma|qwen|tongyi|deepseek|openrail|gpl|nvidia-op
 # a variant's quantization in its file name: Q4_K_M, IQ3_XXS, UD-Q4_K_XL, Q8_0, MXFP4, BF16...
 QUANT = re.compile(r"(?i)(?<![A-Z0-9])((?:UD-)?(?:I?Q\d(?:_[A-Z0-9]+)*|TQ\d_\d|MXFP4(?:_MOE)?|NVFP4|BF16|F16|FP16|F32))"
                    r"(?![A-Z0-9])")  # fmt: skip
+# («Стабилизация» portion 7, found at the audit of complaint 16) quantizations AFO's engines do not read - llama.cpp
+# and stable-diffusion.cpp as AFO downloads them know ggml's own types only: a fork's for AMD cards (ROCmFPX, 23.11:
+# Q4_0_ROCMFP4, Q8_0_ROCMFPX - an sd.cpp patch in the repository beside them), ik_llama.cpp's own (IQ4_KS, IQ2_KT,
+# Q4_K_R4), and the repacked ones ggml dropped (Q4_0_4_4, Q4_0_4_8, Q4_0_8_8)
+AMD_FORMAT = re.compile(r"(?i)ROCMFP")
+OTHER_FORMAT = re.compile(r"(?i)^(?:UD-)?(?:IQ\d_K[A-Z]*|I?Q\d_\w*_R\d+|Q4_0_[48]_[48])$")
 SPLIT = re.compile(r"-(\d{5})-of-(\d{5})$")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 # files beside the model that are not a variant of it: vision projectors (offered apart), speculative drafts, imatrix
@@ -276,6 +282,8 @@ def summary(info: dict[str, Any]) -> dict[str, Any]:
         "moe": experts(info, repo),
         "bases": bases(info),
         "unrestricted": bool(UNRESTRICTED.search(repo)) or any(UNRESTRICTED.search(t) for t in info.get("tags") or []),
+        # (portion 7) made for AMD cards in a format AFO's engines do not read - its name or its tags say so
+        "foreign": "amd" if any(AMD_FORMAT.search(str(t)) for t in [repo, *(info.get("tags") or [])]) else "",
         "page": f"{base_url()}/{repo}",
     }
 
@@ -336,6 +344,19 @@ def quant_of(path: str) -> str:
     stem = SPLIT.sub("", PurePosixPath(path).name.removesuffix(".gguf"))
     found = QUANT.findall(stem)
     return found[-1].upper() if found else ""
+
+
+def foreign(quant: str) -> str:
+    """(portion 7) Whose a quantization is when AFO's engines do not read it: "amd" - a fork's for AMD cards,
+    "other" - another build's or one ggml dropped; '' - ggml's own."""
+    if AMD_FORMAT.search(quant):
+        return "amd"
+    return "other" if OTHER_FORMAT.match(quant) else ""
+
+
+def foreign_files(files: list[dict[str, Any]]) -> str:
+    """foreign() of the first file of these whose name says such a format; '' - none does."""
+    return next((kind for f in files if (kind := foreign(quant_of(f["path"])))), "")
 
 
 def variants(files: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
