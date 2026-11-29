@@ -48,6 +48,10 @@ RETRY_S = 1.0
 STEAL_AFTER_S = 2.0
 STEAL_MIN = 4 << 20
 STEAL_LOOK_S = 0.1
+# («Стабилизация» portion 7) a part taken over is not taken again until its first byte has come, this long at most: a
+# first byte slower than STEAL_AFTER_S (a busy line, the CDN's redirect; «localhost» ~2 s on the stand) had it taken
+# again and again - the file at a standstill in «скачивается»
+TAKEN_WAIT_S = 10.0
 # (2026-11-27) how often the list of pieces is written while pieces come: their bytes begun are kept for a hub killed
 MARK_S = 5.0
 
@@ -846,6 +850,8 @@ class _Span:
     got: int = 0
     began: float = field(default_factory=time.monotonic)
     moved: float = field(default_factory=time.monotonic)
+    taken: bool = False  # a free connection's part of another's (portion 7: not taken again before its first byte)
+    first: float | None = None  # (portion 7) when its first byte came: its rate is judged from then
 
     @property
     def left(self) -> int:
@@ -862,20 +868,23 @@ def _share(flying: dict[int, list[_Span]], now: float) -> _Span | None:
     longest = STEAL_AFTER_S
     for parts in flying.values():
         for span in parts:
-            if now - span.began < STEAL_AFTER_S:
-                continue  # too young to judge
+            if span.first is None:  # no byte yet: too young to judge - a part taken over, its first byte on its way
+                if now - span.began < (TAKEN_WAIT_S if span.taken else STEAL_AFTER_S):  # (portion 7) not slow yet
+                    continue
+            elif now - span.first < STEAL_AFTER_S:
+                continue  # (portion 7) its bytes have just begun: their rate not known yet
             still = now - span.moved >= STEAL_AFTER_S
             keep = CHUNK if still else max(CHUNK, span.left // 2)
             if span.left - keep < STEAL_MIN:
                 continue
-            rate = span.got / (now - span.began)
+            rate = span.got / (now - (span.first or span.began))  # from its first byte, not its connection's wait
             needs = span.left / rate if rate > 0 and not still else math.inf
             if needs > longest:
                 best, longest = (span, keep), needs
     if best is None:
         return None
     span, keep = best
-    taken = _Span(span.index, span.start + span.got + keep, span.end)
+    taken = _Span(span.index, span.start + span.got + keep, span.end, taken=True)
     span.end = taken.start
     flying[span.index].append(taken)
     return taken
@@ -927,6 +936,7 @@ def _piece(http: httpx.Client, url: str, part: Path, span: _Span, token: str | N
                         with lock:
                             span.got += min(len(chunk), room)
                             span.moved = time.monotonic()
+                            span.first = span.first or span.moved
                         if len(chunk) >= room:  # past its end: the next piece's place, or the part taken over
                             break
             if span.left == 0:

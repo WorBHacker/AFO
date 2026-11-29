@@ -17,6 +17,7 @@ import struct
 import threading
 import time
 import zipfile
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from typing import ClassVar
@@ -176,6 +177,7 @@ class FakeHub(BaseHTTPRequestHandler):
     ranges: ClassVar[list] = []
     spans: ClassVar[list] = []  # (file, start, end) of each Range request with an end (a piece, 2026-11-05)
     no_ranges = False  # a server that ignores Range: the whole file, 200
+    first_byte_s = 0.0  # (portion 7) seconds before a file's answer begins: a slow line's, the CDN's first byte
     overlong = 0  # bytes a piece's answer goes on past the end asked for (32.1)
     slow_once: ClassVar[dict] = {}  # a Range's first byte -> seconds a chunk, once: one bad connection (after 0.1.16)
     break_once: ClassVar[dict] = {}  # a Range's first byte -> bytes sent before that connection breaks, once
@@ -282,6 +284,8 @@ class FakeHub(BaseHTTPRequestHandler):
         with FakeHub.lock:
             FakeHub.active += 1
             FakeHub.peak = max(FakeHub.peak, FakeHub.active)
+        if self.first_byte_s:
+            time.sleep(self.first_byte_s)
         try:
             self._send_file(name)
         finally:
@@ -337,7 +341,7 @@ class QuietServer(ThreadingHTTPServer):
 def fake_hub(monkeypatch):
     FakeHub.break_after, FakeHub.corrupt, FakeHub.slow, FakeHub.cdn_auth, FakeHub.ranges = {}, set(), 0.0, [], []
     FakeHub.spans, FakeHub.no_ranges, FakeHub.active, FakeHub.peak, FakeHub.overlong = [], False, 0, 0, 0
-    FakeHub.slow_once, FakeHub.break_once = {}, {}
+    FakeHub.slow_once, FakeHub.break_once, FakeHub.first_byte_s = {}, {}, 0.0
     FakeHub.picture_auth, FakeHub.github_auth, FakeHub.searches, FakeHub.github_slow = [], [], [], None
     FakeHub.licence = "mit"
     server = QuietServer(("127.0.0.1", 0), FakeHub)
@@ -779,6 +783,28 @@ def test_a_slow_piece_is_shared_with_a_free_connection(fake_hub, pieces, tmp_pat
     assert again.read_bytes() == data and seen == sorted(seen)
     taken = sorted(start for _, start, _ in FakeHub.spans if 65_536 < start < 131_072)
     assert taken == [81_920, 98_304], FakeHub.spans  # taken over, then asked again from where it broke
+
+
+def test_a_part_taken_over_is_not_taken_again_before_its_first_byte(fake_hub, pieces, tmp_path, monkeypatch):
+    """«Стабилизация» portion 7, step 6 (found at the audit of complaint 16): the test of a resumed download stood 120 s
+    in «скачивается» in the whole run, 4 of 4 alone. Its stand gives each new connection to «localhost» ~2 s - as long
+    as STEAL_AFTER_S: a part a free connection took over (the fix after 0.1.16) was taken over again before its own
+    connection brought a byte, and again - on the stand 108 takings in 40 s (STEAL_AFTER_S 1 s), the file at a
+    standstill. A slow first byte - a busy line, Hugging Face's redirect to its CDN - does it in life too. Now a part
+    taken over is not taken again until its first byte has come (TAKEN_WAIT_S at most); the slow connection itself is
+    judged as before (test_a_slow_piece_is_shared_with_a_free_connection)."""
+    monkeypatch.setattr(hf, "CHUNK", 16_384)  # the server's own chunks
+    monkeypatch.setattr(hf, "STEAL_AFTER_S", 0.3)  # 2 s in life
+    monkeypatch.setattr(hf, "STEAL_MIN", 4_096)  # 4 MB in life
+    FakeHub.first_byte_s = 0.6  # each answer's first byte: longer than STEAL_AFTER_S
+    name = "BF16/Tiny-BF16-00001-of-00002.gguf"  # five pieces of 64 KB, four connections
+    data, dest = FILES[name], tmp_path / "first.gguf"
+    url = f"http://127.0.0.1:{FakeHub.port}/cdn/{name}"  # by its address: «localhost» costs ~2 s a connection here
+    hf.download(url, dest, size=len(data), sha256=hashlib.sha256(data).hexdigest(), token=None, report=lambda _n: None,
+                cancel=threading.Event())  # fmt: skip
+    assert dest.read_bytes() == data
+    asked = Counter(start // 65_536 for _, start, _ in FakeHub.spans)
+    assert max(asked.values()) <= 2, f"a part taken over was taken again before its first byte: {FakeHub.spans}"
 
 
 def test_pieces_fall_back_to_one_connection_and_a_wrong_file_is_thrown_away(fake_hub, pieces, tmp_path):
