@@ -1652,6 +1652,44 @@ def window_on(server, qapp):  # noqa: F811
         quick.close()
 
 
+@pytest.mark.filterwarnings("ignore:You should not use the .timeout. argument")  # the window's client
+def test_the_project_editors_save_button_writes_the_file(hub, repo, qapp):  # noqa: F811
+    """Found at the audit of complaint 16 (2026-11-29, «Стабилизация» portion 7, step 1): «Сохранить» over the
+    project's editor called `Editor.check()` without its tab - the slot has wanted one since 14.4 - and QML threw
+    before `Editor.save()`: the file stayed as it was (the user's window, 24.11). Ctrl+S in the editor saved. A
+    person's click on the button, through the real hub: the file on the disk is the text typed."""
+    from PySide6.QtCore import QEvent, QObject, Qt
+    from PySide6.QtGui import QGuiApplication, QKeyEvent
+
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    target = repo / "src" / "app.py"
+    before = target.read_bytes()
+    with window_on(hub, qapp) as quick:
+        window, app = quick.window, quick.controller
+        wizard = window.findChild(QObject, "wizardSheet")
+        wait_until(lambda: wizard.property("opened"), timeout=10)  # a hub with no models: «Первый запуск» over all
+        click(window, item_named(window.contentItem(), "wizardLater"))
+        wait_until(lambda: not wizard.property("visible"))
+        app.setMode("projects")
+        app.projects.openProject(pid)
+        app.projects.openFile("src/app.py", False)
+        wait_until(lambda: app.projects.file.get("path") == "src/app.py", timeout=10)
+        click(window, item_named(window.contentItem(), "editFile"))
+        wait_until(lambda: app.editor.editing and not app.editor.busy, timeout=10)
+        body = item_named(window.contentItem(), "editorText")
+        wait_until(lambda: body.property("text") == before.decode("utf-8"), timeout=10)
+        window.requestActivate()
+        body.forceActiveFocus()
+        body.setProperty("cursorPosition", body.property("length"))
+        for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            QGuiApplication.sendEvent(window, QKeyEvent(kind, Qt.Key.Key_X, Qt.KeyboardModifier.NoModifier, "x"))
+        wait_until(lambda: app.editor.dirty)  # a pause in typing: the button is enabled
+        click(window, item_named(window.contentItem(), "saveFile"))
+        wait_until(lambda: target.read_bytes() != before and not app.editor.busy, timeout=10)
+        assert target.read_bytes() == before + b"x"
+        assert not app.editor.dirty and quick.warnings == []
+
+
 def install_of(server, family):
     """The install as this picture set's or family's, if there is one."""
     return next((j for j in server.get("/v1/install/jobs").json()["jobs"] if j["plan"].get("set") == family), None)

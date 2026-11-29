@@ -1233,7 +1233,7 @@ Item {
                     kind: "primary"
                     iconName: "check"
                     text: Editor.busy ? qsTr("Сохраняю…") : qsTr("Сохранить")
-                    onClicked: { Editor.check(); Editor.save() }
+                    onClicked: Editor.save()  // the shown tab's, its text checked first (editor.py save)
                 }
                 PlainButton {
                     objectName: "doneEditing"
