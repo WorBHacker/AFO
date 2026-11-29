@@ -793,7 +793,7 @@ def hub(tmp_path, monkeypatch, fake_hub):
     monkeypatch.setenv(lc.CONFIG_ENV, str(config))
     FakeLlamaSwap.config, FakeLlamaSwap.frozen, FakeLlamaSwap.fail, FakeLlamaSwap.asked = config, None, False, []
     FakeLlamaSwap.blank, FakeLlamaSwap.logs, FakeLlamaSwap.held, FakeLlamaSwap.filming = False, {}, None, None
-    FakeLlamaSwap.answering, FakeLlamaSwap.unloaded = None, []
+    FakeLlamaSwap.answering, FakeLlamaSwap.unloaded, FakeLlamaSwap.stopping = None, [], 0
     swap = ThreadingHTTPServer(("127.0.0.1", 0), FakeLlamaSwap)
     threading.Thread(target=swap.serve_forever, daemon=True).start()
     monkeypatch.setattr("hub.llama_config.RELOAD_S", 2.0)
@@ -2223,6 +2223,34 @@ def test_a_draft_made_for_the_model_comes_before_its_familys(hub, tmp_path):
     other = tmp_path / "Other-Q4_K_M.gguf"  # of the family, not the model the DFlash draft was made for
     other.write_bytes(tiny_gguf(410_000, tokens=WORDS))
     assert [d["id"] for d in hub.portal.call(installer.drafts_for, other)] == ["small"]
+
+
+def test_a_trial_that_meets_llama_swap_stopping_its_models_asks_again_with_the_same_settings(hub, monkeypatch):
+    """Found at the audit of complaint 16 (2026-11-29, «Стабилизация» portion 7, step 2): the trial took llama-swap's
+    «group is shutting down» - it stops its models while it rereads a file another writer changed, or swaps one out -
+    for «does not start with these settings» and halved the context: 14.11 three of ten models added from the disk
+    (Kimi-VL 32K → 16K, gemma4:12b 16K → 8K, qwen3.5:2b 32K → 16K). Now the same settings are asked again; llama-swap
+    stopping all the while - the trial is skipped, said in words, the settings stay as written."""
+    monkeypatch.setattr(mi, "TRIAL_RELOAD_RETRY_S", 0.1, raising=False)
+    FakeLlamaSwap.stopping = 3
+    spec = {"repo": "test/Tiny-GGUF", "quant": "Q4_K_M", "projector": False, "folder": str(hub.tmp / "models")}
+    try:
+        job = hub.post("/v1/install", json=spec).json()["job"]
+        done = wait_for(hub, job["id"], "done", "failed")
+        assert done["status"] == "done", done["error"]
+        assert [(t["context"], t["gpu_layers"], t["ok"]) for t in done["trial"]["tries"]] == [(16384, "all", True)]
+        assert lc.model_view(hub.config.read_text(encoding="utf-8"), "tiny-q4_k_m")["context"] == 16384
+        assert FakeLlamaSwap.stopping == 0  # it was asked through them
+
+        monkeypatch.setattr(mi, "TRIAL_RELOAD_S", 0.5, raising=False)
+        FakeLlamaSwap.stopping = 10_000
+        job = hub.post("/v1/install", json={**spec, "quant": "Q8_0"}).json()["job"]
+        done = wait_for(hub, job["id"], "done", "failed")
+        assert done["status"] == "done", done["error"]
+        assert "llama-swap" in done["trial"]["skipped"] and "первом разговоре" in done["trial"]["skipped"]
+        assert lc.model_view(hub.config.read_text(encoding="utf-8"), "tiny-q8_0")["context"] == 16384
+    finally:
+        FakeLlamaSwap.stopping = 0
 
 
 def test_a_model_llama_cpp_cannot_read_is_not_tried_smaller(hub):

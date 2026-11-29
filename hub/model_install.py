@@ -65,7 +65,7 @@ from .db import utc_now
 from .gpu_card import GIVEN_WORDS, TRIAL, GpuCard, Played, Quiet, named
 from .model_scan import SPLIT, ollama_names
 from .system_status import memory_sample
-from .tuning import server_path
+from .tuning import RELOADING, server_path
 
 log = logging.getLogger("hub.install")
 
@@ -106,6 +106,10 @@ RESERVE_BOUNDS = {"vram_gib": (0.0, 8.0), "ram_gib": (0.0, 32.0)}
 SPLIT_TTL_S = 900  # a model partly in RAM unloads after 15 minutes without requests
 # (45.5) llama-swap rereads a Strata model's block only once the Strata running it has ended - its chain takes seconds
 STRATA_RELOAD_S = 60.0
+# («Стабилизация» portion 7) a trial that meets llama-swap stopping its models («group is shutting down»: it rereads a
+# file another writer changed, or swaps one out) asks again this often with the same settings, for this long
+TRIAL_RELOAD_RETRY_S = 2.0
+TRIAL_RELOAD_S = 60.0
 RETRIES_S = (5, 15, 30, 60, 120)  # the waits between tries when the connection breaks
 REPO_TTL_S = 3600.0  # an answer of Hugging Face older than this is shown and asked again in the background (35.3)
 CLOSED_TTL_S = 60.0  # «closed to this token» believed this long - the person may accept the terms meanwhile
@@ -2393,6 +2397,7 @@ class Installer:
         plan = {k: v for k, v in found["plan"].items() if k != "info"}
         tries: list[dict[str, Any]] = []
         result: dict[str, Any] = {}
+        stopping_since: float | None = None
         while True:
             model = await self._model(model_id)
             if model is None:
@@ -2405,6 +2410,22 @@ class Installer:
                     raise
                 except Exception as exc:  # the check's own refusal (HTTPException) or a provider's trouble
                     result = {"ok": False, "error": str(getattr(exc, "detail", "") or exc)}
+            if model is not None and not result.get("ok") and RELOADING in (result.get("error") or ""):
+                # (portion 7) llama-swap stopping its models, not these settings failing: 14.11 three models of ten
+                # added from the disk got half their context so. The same settings again; all the while - no verdict
+                stopping_since = stopping_since or time.monotonic()
+                if time.monotonic() - stopping_since < TRIAL_RELOAD_S:
+                    if self._deferring:
+                        raise _Deferred
+                    await asyncio.sleep(TRIAL_RELOAD_RETRY_S)
+                    continue
+                skipped = tr("llama-swap всё время останавливал модели (перечитывал файл) — модель проверится при "
+                             "первом разговоре")  # fmt: skip
+                await self._set(job_id, status="done", plan={**found["plan"], **plan},
+                                trial={"tries": tries, "skipped": skipped})  # fmt: skip
+                self._done(model_id)
+                return
+            stopping_since = None
             tries.append({"context": plan["context"], "gpu_layers": plan["gpu_layers"], "ok": bool(result.get("ok")),
                           "seconds": result.get("seconds"), "error": result.get("error") or ""})  # fmt: skip
             if result.get("ok") or model is None or llama_config.hopeless(result.get("error") or ""):

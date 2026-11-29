@@ -343,6 +343,9 @@ class FakeLlamaSwap(BaseHTTPRequestHandler):
     reread_s: ClassVar[float] = 0.0
     read: ClassVar = None  # (the text served, since when the file differs from it)
     broken: ClassVar = False  # (45.5) an answer that breaks off before a word: 200, the stream ends with nothing
+    # («Стабилизация» portion 7) the next this many questions meet llama-swap stopping its models - it rereads a file
+    # another writer changed, or swaps one out (14.11, ten models added from the disk one after another)
+    stopping: ClassVar[int] = 0
 
     def log_message(self, *args):
         pass
@@ -437,7 +440,8 @@ class FakeLlamaSwap(BaseHTTPRequestHandler):
             if self.fail:  # it did not start after all, while the answer was held (48.9б4: a game took the memory)
                 self._send(502, {"error": "upstream command exited prematurely"})
                 return
-        if self._rereading():  # (45.5) the real one's words, 2026-11-25 on the stand
+        if self._rereading() or FakeLlamaSwap.stopping > 0:  # (45.5) the real one's words, 2026-11-25 on the stand
+            FakeLlamaSwap.stopping = max(FakeLlamaSwap.stopping - 1, 0)
             self._send(500, {"src": "llama-swap", "error": {"message": "unspecific error: group is shutting down",
                                                             "code": "internal_error"}})  # fmt: skip
             return
