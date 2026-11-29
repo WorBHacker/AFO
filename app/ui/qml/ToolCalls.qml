@@ -37,6 +37,18 @@ Column {
     }
     ListModel { id: entries }
 
+    Loader {  // («Стабилизация» portion 7) a picture a call drew, large over the chat - made only while it is open
+        id: viewing
+        property string picture: ""
+        visible: false  // no room in the column: the viewer is the overlay's
+        active: picture !== ""
+        sourceComponent: PictureViewer {
+            picture: viewing.picture
+            Component.onCompleted: open()
+            onClosed: viewing.picture = ""
+        }
+    }
+
     Repeater {
         model: entries
         delegate: Column {
@@ -118,16 +130,16 @@ Column {
                 source: call.picture
                 asynchronous: true  // the provider asks the hub the first time: not on the window's thread
                 fillMode: Image.PreserveAspectFit
-                MouseArea {  // «По картинке» (29.6б): to «Нарисовать» as the source
+                MouseArea {  // (portion 7) large in the chat; «Нарисовать по ней» (29.6б) is a button there
                     id: pictureMouse
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: { Visual.fromChat(call.picture.split("/").pop()); App.openUi("draw") }
+                    onClicked: viewing.picture = call.picture
                 }
                 ToolTip.visible: pictureMouse.containsMouse
                 ToolTip.delay: 600
-                ToolTip.text: qsTr("Щелчок — нарисовать по этой картинке")
+                ToolTip.text: qsTr("Щелчок — открыть крупно")
             }
 
             Item {  // a video a call filmed (29.8б, 48.12): the chat's copy on the Studio's player - no frame kept

@@ -1167,6 +1167,38 @@ class VisualView(QObject):
             return
         self.app.flash(tr("Сохранено: {path}", path=path))
 
+    @Slot(str, str)
+    def saveChatPicture(self, blob: str, url: str) -> None:
+        """(«Стабилизация» portion 7) «Сохранить как…» of a chat's picture opened large in the chat: a PNG where the
+        person said - as the hub keeps it, or (a cloud model's JPEG or WebP) made PNG."""
+        path = QUrl(url).toLocalFile() if url.startswith("file:") else url
+        if not re.fullmatch(r"[0-9a-f]{64}", blob) or not path:
+            return
+        if not path.lower().endswith(".png"):
+            path += ".png"
+
+        def keep(data: bytes) -> None:
+            if not data.startswith(b"\x89PNG"):
+                image = QImage()
+                if not image.loadFromData(data) or not image.save(path, "PNG"):
+                    self.app.show_error(tr("Не сохранить: картинку не прочесть"))
+                    return
+            else:
+                try:
+                    Path(path).write_bytes(data)
+                except OSError as exc:
+                    self.app.show_error(tr("Не сохранить: {error}", error=exc.strerror or exc))
+                    return
+            self.app.flash(tr("Сохранено: {path}", path=path))
+
+        def failed(error: Exception) -> None:
+            self.app.show_error(tr("Не сохранить: {error}", error=error))
+
+        if data := self.provider.blobs.get(blob):  # shown in the chat: already here
+            keep(data)
+        else:
+            self.app._call(lambda: self._picture(blob), keep, failed)
+
     def _save_mp4(self, job_id: str, path: str) -> None:
         """MP4 (29.8в): made in the hub with ffmpeg - the first time it fetches ffmpeg, ~86 MB."""
         self.app.flash(tr("Готовлю MP4… В первый раз AFO скачает ffmpeg (~86 МБ)"))

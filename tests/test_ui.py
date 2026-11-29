@@ -8855,6 +8855,82 @@ def test_a_chats_picture_is_read_at_the_size_it_is_shown(qapp):
         quick.close()
 
 
+def test_a_chats_picture_opens_large_in_the_chat(qapp, tmp_path):
+    """The user's complaint (2026-11-29, «Стабилизация» portion 7, step 5): «в чате когда модель сделал промпт и
+    снегирировал рисунок оно не открывается в чате а открывается напрямую в студии» - a click on the picture under
+    generate_image's line made it the source of «Нарисовать» and showed the Studio (29.6б): it could not be looked at
+    large. Now the click opens it large over the chat, the chat stays; «Сохранить как…» writes a PNG where the person
+    said (the dialog's answer); Esc closes it; «Нарисовать по ней» leads to the Studio with it as the source. Real
+    QML, the mouse."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QColor
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    picture = QImage(1600, 900, QImage.Format.Format_RGB32)
+    picture.fill(QColor(200, 80, 40))
+    data = QByteArray()
+    buffer = QBuffer(data)
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    picture.save(buffer, "PNG")
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_picture = lambda blob: bytes(data.data())
+        blob = "ab" * 32
+        client.histories["cp"] = {"id": "cp", "title": "Лиса", "busy": False, "projects": [], "messages": [
+            {"id": 21, "role": "user", "model_id": None, "usage": None,
+             "content": [{"type": "text", "text": "нарисуй лису"}]},
+            {"id": 22, "role": "assistant", "model_id": "llama-swap/coder", "usage": None, "content": [
+                {"type": "tool_call", "id": "g1", "name": "generate_image", "input": {"prompt": "a red fox"}}]},
+            {"id": 23, "role": "tool", "model_id": None, "usage": None, "content": [
+                {"type": "tool_result", "id": "g1", "name": "generate_image", "output": "Drawn: 1600×900",
+                 "error": False, "blob": blob, "media_type": "image/png", "size": 100}]},
+            {"id": 24, "role": "assistant", "model_id": "llama-swap/coder", "usage": None,
+             "content": [{"type": "text", "text": "Готово."}]}]}  # fmt: skip
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1200, 800)
+        window.show()
+        app.openChat("cp")
+        wait_until(lambda: len(app.messages.rows) == 3)
+        chat = app.mode
+
+        def drawn(name):
+            window.grabWindow()
+            item = item_named(window.contentItem(), name)
+            return item if item is not None and item.isVisible() and item.property("implicitWidth") > 0 else None
+
+        wait_until(lambda: drawn("toolPicture"), timeout=10)
+        small = drawn("toolPicture")
+        click(window, small)
+        wait_until(lambda: drawn("pictureViewerImage"), timeout=10)
+        assert app.mode == chat != "studio"  # the old code: the Studio at once
+        assert drawn("pictureViewerImage").property("paintedWidth") > small.property("width") + 200  # large
+        for name in ("pictureViewerDraw", "pictureViewerSave", "pictureViewerClose"):
+            assert item_named(window.contentItem(), name).isVisible(), name
+
+        target = tmp_path / "лиса"
+        app.visual_view.saveChatPicture(blob, QUrl.fromLocalFile(str(target)).toString())  # the save dialog's answer
+        wait_until(lambda: (tmp_path / "лиса.png").exists())
+        assert QImage(str(tmp_path / "лиса.png")).width() == 1600 and app.flashText.startswith("Сохранено")
+
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        wait_until(lambda: item_named(window.contentItem(), "pictureViewerImage") is None)
+        assert app.mode == chat
+
+        click(window, small)  # again - and from it to the Studio
+        wait_until(lambda: drawn("pictureViewerDraw"), timeout=10)
+        click(window, item_named(window.contentItem(), "pictureViewerDraw"))
+        wait_until(lambda: app.mode == "studio")
+        assert app.visual_view.sourceSource == f"image://pictures/blob/{blob}"
+        assert item_named(window.contentItem(), "pictureViewerImage") is None and quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_parts_download_is_in_the_status_bar_and_the_parts_here_are_in_installs(qapp):
     """«Стабилизация», portion 5 (О2 and Т of the portion before): a part of «Звук фильма» or «Улучшить…»
     downloading is in the status bar at the bottom of the window as an install is - its name, how far, a click opens
