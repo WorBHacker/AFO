@@ -123,7 +123,8 @@ async def repository(request: Request, author: str, name: str, client: Annotated
         if fresh:
             await installer.repository(repo, fresh=True)
         entry = next((e for e in mi.curated() if e["repo"] == repo), None)
-        return await installer.details(repo, entry)
+        found = await installer.details(repo, entry)
+        return {**found, **await installer.closed_of(found, fresh=fresh)}  # (portion 7) closed: said before a click
     except (hf.HubError, mi.InstallError) as exc:
         raise _refusal(exc) from exc
 
@@ -155,10 +156,11 @@ async def pictures(request: Request, client: Annotated[Client, Depends(require_a
 
 @router.get("/pictures/repo/{author}/{name}")
 async def picture_repository(request: Request, author: str, name: str,
-                             client: Annotated[Client, Depends(require_app)]) -> dict:  # fmt: skip
-    """A found model that draws (47.5): its family, its variants judged with the family's encoders and VAE."""
+                             client: Annotated[Client, Depends(require_app)], fresh: bool = False) -> dict:  # fmt: skip
+    """A found model that draws (47.5): its family, its variants judged with the family's encoders and VAE; `fresh`
+    («Проверить снова», portion 7) - whether a part is closed, asked again."""
     try:
-        return await _installer(request).picture_details(f"{author}/{name}")
+        return await _installer(request).picture_details(f"{author}/{name}", fresh=fresh)
     except (hf.HubError, mi.InstallError) as exc:
         raise _refusal(exc) from exc
 

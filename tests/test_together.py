@@ -2010,10 +2010,13 @@ def test_a_part_closed_on_hugging_face_is_said_before_anything_downloads(install
         assert f"huggingface.co/{closed}" in said and "«Настройки → Подключения»" in said, said
         assert item_named(body, "installRepoClosedPage").isVisible()  # its page, a click away
 
-        # «Установить»: nothing starts - no job, no engine archive from GitHub, no file of the model
-        click(window, item_named(body, "installVariant_film-distilled/Q4_0"))
-        wait_until(lambda: controller.flashError and closed in controller.flashText, timeout=10)
-        assert "«Настройки → Подключения»" in controller.flashText
+        # «Установить» is not enabled while it is closed («Стабилизация» portion 7, step 4): a click starts nothing - no
+        # job, no engine archive from GitHub, no file of the model
+        button = item_named(body, "installVariant_film-distilled/Q4_0")
+        assert button.isVisible() and not button.property("enabled")
+        click(window, button)
+        for _ in range(20):
+            qapp.processEvents()
         assert install_of(installs, "film-distilled") is None and FakeHub.github_auth == []
         assert not (installs.tmp / "localchat-model" / "pictures" / "someone").exists()
 
@@ -2028,6 +2031,64 @@ def test_a_part_closed_on_hugging_face_is_said_before_anything_downloads(install
         wait_until(lambda: install_of(installs, "film-distilled"), timeout=10)
         film = install_of(installs, "film-distilled")
         assert wait_for(installs, film["id"], "done", "failed")["status"] == "done"
+        assert quick.warnings == []
+
+
+@pytest.mark.filterwarnings("ignore:You should not use the .timeout. argument")  # the window's client
+def test_a_closed_model_installs_after_its_terms_are_accepted_and_checked_again(installs, qapp, monkeypatch):  # noqa: F811
+    """«Стабилизация» portion 7, step 4 (found at the audit of complaint 16): 23.11 the user clicked «Установить» six
+    times under «closed», each a refusal; and once the terms were accepted, the hub believed «closed» a minute more.
+    In the window on the real hub: while a part is closed «Установить» is not enabled; «Проверить снова» beside the
+    page's button asks Hugging Face again - still closed, it stays so; the terms accepted with the same key, the note
+    goes, «Установить» is enabled and the install goes to the end."""
+    from PySide6.QtCore import QObject
+
+    from tests import test_model_install as tmi
+
+    closed = "someone/Closed-Words-GGUF"
+    encoder = {"role": "llm", "repo": closed, "path": "closed-words-Q4_K_M.gguf"}  # LTX-2.5's Gemma 4 12B, as it lies
+    family = {**DISTILLED, "files": [DISTILLED["files"][0], encoder, DISTILLED["files"][2]]}
+    monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{FakeHub.port}")
+    catalog = json.loads(mi.CATALOG.read_text(encoding="utf-8"))
+    mi.CATALOG.write_text(json.dumps({**catalog, "pictures": [family]}), encoding="utf-8")
+    installer = installs.app.state.installer
+    monkeypatch.setattr(installer, "machine", lambda: MACHINE)
+    monkeypatch.setattr(installs.app.state.visual, "_machine", lambda: MACHINE)
+    monkeypatch.setattr(tmi, "SEARCH", [*tmi.SEARCH, FOUND_FILM])
+    monkeypatch.setattr(installer, "token", lambda: "hf_someone")  # a key whose account has not accepted the terms
+    memory = {**tmi.SPACE["memory"], "commit_limit_gib": 80.0, "commit_used_gib": 20.0}
+    installs.app.state.status.latest = {**tmi.SPACE, "memory": memory}
+    with window_on(installs, qapp) as quick:
+        window, view, controller = quick.window, quick.controller.install_view, quick.controller
+        controller.openUi("install-models")
+        sheet = window.findChild(QObject, "installSheet")
+        wait_until(lambda: sheet.property("opened") and not controller.bg.busy)
+        body = sheet.property("contentItem")
+        click(window, item_saying(body, "Поиск на Hugging Face"))
+        click(window, item_saying(body, "Видео"))
+        wait_until(lambda: not view.searching and any(r["repo"] == FOUND_FILM["id"] for r in view.found), timeout=10)
+        click(window, item_saying(body, FOUND_FILM["id"]))
+        wait_until(lambda: view.repoName == FOUND_FILM["id"] and view.variants, timeout=10)
+        assert item_named(body, "installRepoClosed").isVisible()
+        button = item_named(body, "installVariant_film-distilled/Q4_0")
+        assert button.isVisible() and not button.property("enabled")
+
+        again = item_named(body, "installRepoRecheck")
+        assert again is not None and again.isVisible() and again.property("text") == "Проверить снова"
+        click(window, again)  # nothing changed on the site: still closed
+        wait_until(lambda: not view.repoChecking, timeout=10)
+        assert item_named(body, "installRepoClosed").isVisible() and not button.property("enabled")
+
+        monkeypatch.setattr(tmi, "ACCEPTED", {closed})  # the terms accepted on the site, the same key
+        click(window, item_named(body, "installRepoRecheck"))
+        wait_until(lambda: not view.repoChecking and not item_named(body, "installRepoClosed").isVisible(), timeout=10)
+        button = item_named(body, "installVariant_film-distilled/Q4_0")
+        assert button.isVisible() and button.property("enabled")
+        click(window, button)
+        wait_until(lambda: install_of(installs, "film-distilled"), timeout=10)
+        film = install_of(installs, "film-distilled")
+        downloaded = wait_for(installs, film["id"], "trialwait", "trial", "done", "failed")  # its files came: the
+        assert downloaded["status"] != "failed", downloaded["error"]  # trial may wait for a game on this card
         assert quick.warnings == []
 
 

@@ -132,8 +132,9 @@ PICTURES = {"test/Clip-GGUF": {"clip-Q4_K_M.gguf": b"C" * 50_000},  # a video mo
             "someone/Film-ROCmFPX-GGUF": {"film-dev-Q4_0_ROCMFP4.gguf": b"r" * 40_000,
                                           "film-dev-Q4_0.gguf": b"f" * 39_000,
                                           "encoder-Q8_0_ROCMFPX.gguf": b"e" * 30_000}}  # fmt: skip
-CLOSED = {"someone/Closed-Words-GGUF", "someone/Film-ROCmFPX-GGUF"}  # gated: «auto» in its info, 401 for a file
-# without the token that may read it
+CLOSED = {"someone/Closed-Words-GGUF", "someone/Film-ROCmFPX-GGUF", "someone/Gated-Chat-GGUF"}  # gated: «auto» in its
+# info, 401 for a file without the token that may read it
+ACCEPTED: set[str] = set()  # (portion 7) gated ones whose terms the key's account has accepted: their files to any key
 BASES = {"someone/Draw-More-GGUF": ["base_model:test/Draw", "base_model:quantized:test/Draw"],  # its tags (47.2)
          "someone/Pair-More-GGUF": ["base_model:quantized:test/Pair"],
          "someone/Same-Name-GGUF": ["base_model:quantized:test/Pair"],
@@ -152,7 +153,8 @@ DRAFTS = {
 }
 # (portion 7) a chat model's variants beside formats AFO's llama.cpp does not read: ik_llama.cpp's, one ggml dropped
 ODD = {"someone/Odd-GGUF": {"Odd-Q4_K_M.gguf": tiny_gguf(60_000), "Odd-IQ4_KS.gguf": tiny_gguf(50_000),
-                            "Odd-Q4_0_4_4.gguf": tiny_gguf(55_000)}}  # fmt: skip
+                            "Odd-Q4_0_4_4.gguf": tiny_gguf(55_000)},
+       "someone/Gated-Chat-GGUF": {"Chat-Q4_K_M.gguf": tiny_gguf(60_000)}}  # (step 4) a gated chat model's  # fmt: skip
 REPOS = {**PICTURES, **DRAFTS, **ODD}  # served beside the Tiny model's: their info, tree and files
 ENGINE = {f"sd-master-{engines.SD_TAG.rsplit('-', 1)[1]}-bin-win-cuda12-x64.zip":
           _zip({"sd-server.exe": b"MZ server", "ggml-cuda.dll": b"MZ"}),
@@ -250,14 +252,14 @@ class FakeHub(BaseHTTPRequestHandler):
             elif path.startswith(f"/api/models/{picture}/tree/"):  # at main or at a commit (the fix after 0.1.17)
                 # as Hugging Face lists a gated repository to one it does not let in (elix3r's, 2026-11-19): 64
                 # asterisks in place of each sha256
-                hidden = picture in CLOSED and self.headers.get("Authorization") != "Bearer hf_good"
+                hidden = self._shut(picture)
                 self._json([{"type": "file", "path": name, "size": len(data),
                              "lfs": {"oid": "*" * 64 if hidden else hashlib.sha256(data).hexdigest(),
                                      "size": len(data)}}
                             for name, data in files.items()])  # fmt: skip
             else:  # /<repo>/resolve/<commit>/<path>
                 FakeHub.picture_auth.append(self.headers.get("Authorization"))
-                if picture in CLOSED and self.headers.get("Authorization") != "Bearer hf_good":
+                if self._shut(picture):
                     self._json({"error": f"Access to model {picture} is restricted"}, 401)  # as Hugging Face says it
                     return
                 self._send_file(path.split("/resolve/", 1)[1].split("/", 1)[1], files)
@@ -271,6 +273,10 @@ class FakeHub(BaseHTTPRequestHandler):
             self._send_file(path.removeprefix("/gh/"), ENGINE, slow=self.github_slow)
         else:
             self._json({"error": "not found"}, 404)
+
+    def _shut(self, repo):
+        """A gated repository's files closed to this request: no key that may read them, its terms not accepted."""
+        return repo in CLOSED and repo not in ACCEPTED and self.headers.get("Authorization") != "Bearer hf_good"
 
     def _file(self, name):
         with FakeHub.lock:
@@ -2014,6 +2020,40 @@ def test_a_variant_in_a_format_afos_engines_do_not_read_is_marked_and_not_instal
     found = hub.get("/v1/install/search", params={"q": "film"}).json()["models"]
     assert [(m["repo"], m["foreign"]) for m in found] == [("someone/Film-ROCmFPX-GGUF", "amd")]
     assert [m["foreign"] for m in hub.get("/v1/install/search", params={"q": "tiny"}).json()["models"]] == ["", ""]
+
+
+def test_a_closed_chat_model_is_said_before_its_install_and_asked_again_when_checked(hub, monkeypatch):
+    """«Стабилизация» portion 7, step 4 (found at the audit of complaint 16): a chat model's repository closed to the
+    key was said only by the install's refusal - six clicks, six refusals (23.11); and a «closed» is believed a
+    minute (CLOSED_TTL_S), so a look right after the terms were accepted said the same. Now a chat model's repository
+    says it is closed before «Установить», as a picture model's part does, and `fresh` («Проверить снова») asks Hugging
+    Face again - for a picture model's part too."""
+    repo = "someone/Gated-Chat-GGUF"
+    monkeypatch.setattr(hub.app.state.installer, "token", lambda: "hf_someone")  # its account has not accepted them
+    shown = hub.get(f"/v1/install/repo/{repo}")
+    assert shown.status_code == 200, shown.text
+    assert shown.json()["closed"] == [repo] and f"huggingface.co/{repo}" in shown.json()["closed_words"]
+    assert hub.get("/v1/install/repo/test/Tiny-GGUF").json()["closed"] == []  # not gated: nothing asked
+
+    monkeypatch.setitem(globals(), "ACCEPTED", {repo})  # the terms accepted on the site, the same key
+    assert hub.get(f"/v1/install/repo/{repo}").json()["closed"] == [repo]  # believed a minute
+    again = hub.get(f"/v1/install/repo/{repo}", params={"fresh": "true"}).json()
+    assert again["closed"] == [] and again["closed_words"] == ""
+    job = hub.post("/v1/install", json={"repo": repo, "quant": "Q4_K_M", "projector": False}).json()["job"]
+    assert wait_for(hub, job["id"], "done", "failed")["status"] == "done"
+
+    monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{FakeHub.port}")  # a picture model's part, the same way
+    closed = "someone/Closed-Words-GGUF"
+    encoder = {"role": "llm", "repo": closed, "path": "closed-words-Q4_K_M.gguf"}  # LTX-2.5's, as it lies
+    family = {**DISTILLED, "files": [DISTILLED["files"][0], encoder, DISTILLED["files"][2]]}
+    catalog = json.loads(mi.CATALOG.read_text(encoding="utf-8"))
+    mi.CATALOG.write_text(json.dumps({**catalog, "pictures": [family]}), encoding="utf-8")
+    monkeypatch.setattr(hub.app.state.installer, "machine", lambda: MACHINE)
+    found = "someone/Film-Two-GGUF"
+    assert hub.get(f"/v1/install/pictures/repo/{found}").json()["closed"] == [closed]
+    monkeypatch.setitem(globals(), "ACCEPTED", {repo, closed})
+    assert hub.get(f"/v1/install/pictures/repo/{found}").json()["closed"] == [closed]  # believed a minute
+    assert hub.get(f"/v1/install/pictures/repo/{found}", params={"fresh": "true"}).json()["closed"] == []
 
 
 def test_two_halves_of_one_name_in_two_folders_are_two_files(hub, monkeypatch):

@@ -3558,6 +3558,15 @@ LTX-2.3/2.5, HunyuanVideo 1.5, MiniMax-H3. Сначала без звука. Р�
          and_not_installed` (настоящий хаб, подставной Hugging Face) и в окне `test_a_found_model_for_amd_cards_says_
          so_and_its_variant_is_not_installed` (щелчки мышью); на прежнем коде падают. По имени — потому что у
          закрытого репозитория заголовок файла не прочесть; формат, которого нет в этих списках, не отмечается.
+         ✓ Шаг 4 порции 7 (2026-11-29; закрывается словом пользователя). Пока часть модели закрыта для ключа,
+         «Установить» у вариантов не нажимается (`InstallSheet.qml`, `can`); рядом с «Открыть страницу на Hugging
+         Face» — «Проверить снова» (`Installer.recheck`): хаб спрашивает Hugging Face заново (`fresh`), а не верит
+         «закрыто» ещё минуту (`CLOSED_TTL_S`); варианты на экране не пропадают. Модель разговора из закрытого
+         репозитория теперь тоже говорит «закрыто» до щелчка (`closed_of`), а не только отказом установки. Тесты:
+         `test_a_closed_chat_model_is_said_before_its_install_and_asked_again_when_checked` (хаб; подставной Hugging
+         Face знает «условия приняты» — `ACCEPTED`), в окне `test_a_closed_model_installs_after_its_terms_are_
+         accepted_and_checked_again`; прежний `test_a_part_closed_on_hugging_face_is_said_before_anything_downloads`
+         ждёт неактивную кнопку вместо отказа. На прежнем коде все три падают.
       2) Проба при установке (`_try`, `hub/model_install.py`) принимает ответ llama-swap «group is shutting down»
          (он перечитывает файл или выгружает прежнюю модель) за «не запускается с этими настройками» и берёт контекст
          вдвое меньше (`smaller`). 14.11 так у трёх из десяти добавленных с диска: Kimi-VL-A3B (32K → 16K), gemma4:12b

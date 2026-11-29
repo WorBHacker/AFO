@@ -668,12 +668,24 @@ Sheet {
             text: Installer.repo.closed || ""
             color: Theme.p.warn
         }
-        PlainButton {
-            objectName: "installRepoClosedPage"
+        Row {  // («Стабилизация» portion 7) its page, and the look again once its terms are accepted
+            spacing: 6
             visible: !!Installer.repo.closedPage
-            iconName: "external"
-            text: qsTr("Открыть страницу на Hugging Face")
-            onClicked: App.openLink(Installer.repo.closedPage)
+            PlainButton {
+                objectName: "installRepoClosedPage"
+                visible: !!Installer.repo.closedPage
+                iconName: "external"
+                text: qsTr("Открыть страницу на Hugging Face")
+                onClicked: App.openLink(Installer.repo.closedPage)
+            }
+            PlainButton {
+                objectName: "installRepoRecheck"
+                visible: !!Installer.repo.closedPage
+                enabled: !Installer.repoChecking
+                iconName: "refresh"
+                text: Installer.repoChecking ? qsTr("Проверяю…") : qsTr("Проверить снова")
+                onClicked: Installer.recheck()
+            }
         }
         Segmented {
             objectName: "installProjector"
@@ -782,7 +794,7 @@ Sheet {
                     name: "installVariant_" + variant.modelData.key
                     job: variant.modelData.job
                     primary: variant.modelData.recommended
-                    can: variant.modelData.tone !== "error"
+                    can: variant.modelData.tone !== "error" && !Installer.repo.closed  // portion 7: closed - not yet
                     startKey: "variant:" + variant.modelData.key
                     onInstall: Installer.install(variant.modelData.key)  // 48.2б: a family's with the family
                 }

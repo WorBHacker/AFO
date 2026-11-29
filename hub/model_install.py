@@ -1459,6 +1459,16 @@ class Installer:
                         "size": listed["size"], "sha256": listed["sha256"], "role": f["role"]})  # fmt: skip
         return out
 
+    async def closed_of(self, found: dict[str, Any], *, fresh: bool = False) -> dict[str, Any]:
+        """(«Стабилизация» portion 7) A chat model's repository closed to this token, said before «Установить» as a
+        picture model's part is (the fix after 0.1.16) - it was said only by the install's refusal: {closed,
+        closed_words}. `fresh` - «Проверить снова»: asked again."""
+        if not found.get("gated") or not found.get("variants"):
+            return {"closed": [], "closed_words": ""}
+        mine = {"repo": found["repo"], "path": found["variants"][0]["files"][0]["path"], "revision": found["revision"]}
+        closed = await self._closed([mine], fresh=fresh)
+        return {"closed": closed, "closed_words": closed_words(closed, bool(self.token())) if closed else ""}
+
     async def _closed(self, files: list[dict[str, Any]], *, fresh: bool = False) -> list[str]:
         """The repositories of these files Hugging Face keeps closed to this token - or to no token (the fix after
         0.1.16: LTX-2.5's encoder lies in a gated repository; the install stopped on it after the engine and the
@@ -1507,10 +1517,11 @@ class Installer:
         await self._keep_answers()
         return listed
 
-    async def picture_details(self, repo: str) -> dict[str, Any]:
+    async def picture_details(self, repo: str, *, fresh: bool = False) -> dict[str, Any]:
         """A found model that draws (47.5): its family's set (picture_family), its variants - each judged here with the
         set's encoders and VAE (picture_fit), with them (`with_parts`) and with what is not on the disk yet
-        (`coming`, 47.3) - the one recommended, the parts and whether each is here, whether the engine comes too."""
+        (`coming`, 47.3) - the one recommended, the parts and whether each is here, whether the engine comes too.
+        `fresh` («Проверить снова», portion 7): whether a part is closed - asked again, not believed for a minute."""
         found = await self._listed(repo)
         families = picture_families(repo, found.get("bases") or [])
         if not families:
@@ -1546,7 +1557,7 @@ class Installer:
             raise InstallError(tr("в {repo} нет файлов модели GGUF", repo=repo), 404)
         # a part in a repository closed to this token (the fix after 0.1.16) - said before «Установить»
         mine = {"repo": repo, "path": shown[0]["files"][0]["path"], "revision": found["revision"]}
-        closed = await self._closed([mine, *(p for parts in parts_of.values() for p in parts)])
+        closed = await self._closed([mine, *(p for parts in parts_of.values() for p in parts)], fresh=fresh)
         fast = [v for v in shown if v["verdict"] == "gpu" and (
             v["bits"] <= MAX_BITS if v["bits"] is not None else v["quant"] not in hf.SIXTEEN_BITS)]  # fmt: skip
         runs = [v for v in shown if v["verdict"] not in ("no", "foreign")]  # (portion 7) nor one sd.cpp cannot read

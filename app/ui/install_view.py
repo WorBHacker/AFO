@@ -631,6 +631,7 @@ class InstallView(QObject):
         self._repo: dict[str, Any] = {}
         self._repo_name = ""
         self._repo_loading = False
+        self._repo_checking = False  # «Проверить снова» asked (portion 7)
         self._repo_error = ""
         self._drive = ""
         self._folder = ""
@@ -1371,6 +1372,37 @@ class InstallView(QObject):
                 self._repo_loading, self._repo_error = False, str(error)
                 self.changed.emit()
 
+        self.app.call_or_fail(ask, show, failed)
+
+    @Property(bool, notify=changed)
+    def repoChecking(self) -> bool:
+        return self._repo_checking
+
+    @Slot()
+    def recheck(self) -> None:
+        """«Проверить снова» (portion 7): the open repository asked again - whether a part is closed, after the person
+        accepted its terms or put the key in; the variants stay on the screen meanwhile."""
+        repo, client = self._repo_name, self.app.client
+        if not repo or client is None or self._repo_checking:
+            return
+        picture = bool(self._repo.get("family"))
+        self._repo_checking = True
+        self.changed.emit()
+
+        def show(data: dict[str, Any]) -> None:
+            self._repo_checking = False
+            if self._repo_name == repo:
+                self._repo, self._repo_error = data, ""
+            self.changed.emit()
+
+        def failed(error: Exception) -> None:
+            self._repo_checking = False
+            if self._repo_name == repo:
+                self._repo_error = str(error)
+            self.changed.emit()
+
+        ask = (lambda: client.install_picture_repo(repo, fresh=True)) if picture else (
+            lambda: client.install_repo(repo, fresh=True))  # fmt: skip
         self.app.call_or_fail(ask, show, failed)
 
     @Slot()
