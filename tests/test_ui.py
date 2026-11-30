@@ -6722,6 +6722,24 @@ def test_a_sandbox_chat_in_the_window(qapp):
         assert app.question["title"] == "Отбросить правки в «LocalChat»?"
         app.answer(True)
         wait_until(lambda: not app.bg.busy and view.count == 0)
+        assert app.flashText == "Правки песочницы отброшены"
+        # ВО35: «Отбросить» while the model writes waits for the turn's end - the window says so, then how it went
+        client.sandboxed = [{"project_id": "p1", "name": "LocalChat", "files": [{"path": "a", "status": "added"}],
+                             "diff": "", "exists": True}]  # fmt: skip
+        client.discard_sandbox = lambda cid, pid: {"discarded": None, "deferred": True}
+        app.on_event({"type": "sandbox.changed", "payload": {"conversation_id": "c1", "project_id": "p1"}})
+        wait_until(lambda: not app.bg.busy and view.count == 1)
+        view.discard("p1")
+        app.answer(True)
+        wait_until(lambda: not app.bg.busy and not view.busy)
+        assert app.flashText == "Отбросится после хода: модель ещё пишет" and view.count == 1
+        gone = {"conversation_id": "c1", "project_id": "p1"}
+        app.on_event({"type": "sandbox.discard_failed", "payload": gone | {"detail": "файл занят"}})
+        assert app.flashText == "После хода отбросить не вышло: файл занят" and app.flashError
+        client.sandboxed = []
+        app.on_event({"type": "sandbox.discarded", "payload": gone | {"after_turn": True}})
+        assert app.flashText == "После хода: правки песочницы отброшены"
+        wait_until(lambda: not app.bg.busy and view.count == 0)
         app.setChatMode("ask")
         wait_until(lambda: not view.active)
 

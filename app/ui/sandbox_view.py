@@ -47,6 +47,13 @@ def applied_text(result: dict[str, Any]) -> str:
     return text
 
 
+def discarded_text(result: dict[str, Any]) -> str:
+    """What «Отбросить» did - or that it waits for the model's turn to end (the audit of internal errors, ВО35)."""
+    if result.get("deferred"):
+        return tr("Отбросится после хода: модель ещё пишет")
+    return tr("Правки песочницы отброшены")
+
+
 def apply_text(ticked: int, total: int, everything: str, partial: bool = False) -> str:
     if ticked == total:
         return tr("Применить отмеченное") if partial else everything
@@ -277,8 +284,7 @@ class SandboxView(QObject):
 
         def decide(yes: bool) -> None:
             if yes:
-                self._act(lambda cid: self.app.client.discard_sandbox(cid, project_id),
-                          lambda _r: tr("Правки песочницы отброшены"))  # fmt: skip
+                self._act(lambda cid: self.app.client.discard_sandbox(cid, project_id), discarded_text)
 
         self.app._ask(tr("Отбросить правки в «{name}»?", name=name),
                       tr("Копия проекта и её ветка удалятся; сам проект не изменится."), tr("Отбросить"),
@@ -334,4 +340,8 @@ class SandboxView(QObject):
                 self.app.flash(tr("После хода: {said}", said=applied_text(payload)))
             elif kind == "sandbox.apply_failed":
                 self.app.show_error(tr("После хода применить не вышло: {error}", error=payload.get("detail", "")))
+            elif kind == "sandbox.discarded" and payload.get("after_turn"):  # ВО35: it waited for the turn too
+                self.app.flash(tr("После хода: правки песочницы отброшены"))
+            elif kind == "sandbox.discard_failed":
+                self.app.show_error(tr("После хода отбросить не вышло: {error}", error=payload.get("detail", "")))
             self.load()
