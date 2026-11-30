@@ -12,12 +12,12 @@ import psutil
 import pytest
 from starlette.testclient import TestClient
 
-from common.paths import data_paths
+from common.paths import DATA_DIR_ENV, PROJECT_ROOT, data_paths
 from hub import autostart
 from hub.server import create_app
-from hub.settings import HubSettings
+from hub.settings import LLAMA_SWAP_URL_ENV, PORT_ENV, HubSettings
 from tests.test_code_editor import shown
-from tests.test_entry_points import free_port
+from tests.test_entry_points import free_port, stop_tree, wait_healthy
 from tests.test_tuning import listening
 from tests.test_ui import FakeClient, qapp, wait_until  # noqa: F401 - the qapp fixture
 
@@ -229,6 +229,39 @@ def test_quitting_from_the_tray_stops_the_models_and_llama_swap(swap):
         assert process.wait(timeout=15) is not None
         wait_until(lambda: not model.is_running())  # what it ran went with it
         assert hub.post("/v1/shutdown", headers=token).json()["status"] == "stopping"  # the hub alone, as before
+
+
+def test_quitting_leaves_llama_swap_alone_while_another_afo_copy_goes_through_it(swap, tmp_path):
+    """The audit of complaint 16, point 3 (portion 8, step 2): the installed AFO and the development folder each run a
+    hub, both through one llama-swap; «Выход» in one stopped it with the other's models (2026-11-24, 14:51 to 16:04).
+    Now, while another AFO hub (a real `python -m hub`, its own data folder) answers here through that llama-swap,
+    «Выход» neither unloads nor stops it - "shared"; with that hub gone, as before."""
+    folder, port, process = swap
+    model = psutil.Process(int((folder / "model.pid").read_text()))
+    other_port = free_port()
+    other = subprocess.Popen([sys.executable, "-m", "hub"], cwd=PROJECT_ROOT, env={
+        **os.environ, DATA_DIR_ENV: str(tmp_path / "other-copy"), PORT_ENV: str(other_port),
+        LLAMA_SWAP_URL_ENV: f"http://127.0.0.1:{port}"})  # fmt: skip
+    try:
+        assert wait_healthy(other_port)["llama_swap_port"] == port
+        app = create_app(HubSettings(paths=data_paths(), llama_swap_url=f"http://127.0.0.1:{port}",
+                                     status_interval_s=0))  # fmt: skip
+        with TestClient(app, base_url="http://127.0.0.1:8765") as hub:
+            app.state.request_shutdown = lambda: None
+            token = {"Authorization": "Bearer " + (data_paths().tokens / "app.token").read_text(encoding="utf-8")}
+            app.state.db.call(lambda conn: autostart.set_llama_swap_wanted(conn, True))  # AFO starts it
+            assert hub.get("/v1/health").json()["llama_swap_port"] == port
+            answer = hub.post("/v1/shutdown", json={"everything": True}, headers=token)
+            assert answer.status_code == 202 and answer.json()["llama_swap"] == "shared"
+            assert not (folder / "unloaded.txt").exists() and process.poll() is None and model.is_running()
+
+            stop_tree(other)  # the other copy gone: «Выход» stops llama-swap and what it ran
+            answer = hub.post("/v1/shutdown", json={"everything": True}, headers=token)
+            assert answer.json()["llama_swap"] == "stopped" and process.wait(timeout=15) is not None
+            wait_until(lambda: not model.is_running())
+    finally:
+        if other.poll() is None:
+            stop_tree(other)
 
 
 GPU_STATE = {"available": True, "on": True, "integrated": "Intel(R) Graphics", "card": "NVIDIA GeForce RTX 5080",

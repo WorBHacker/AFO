@@ -28,6 +28,8 @@ async def health(request: Request) -> dict:
         "service": "localchat-hub",
         "version": __version__,
         "uptime_s": round(time.monotonic() - request.app.state.started_monotonic, 1),
+        # the llama-swap it goes through, when on this computer: another copy's «Выход» leaves it alone then
+        "llama_swap_port": autostart.local_port(request.app.state.settings.llama_swap_url),
     }
 
 

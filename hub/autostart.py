@@ -61,6 +61,7 @@ PORTS_TRIED = 20  # the ports after the default one it may move to (llama-swap, 
 HUB_PORT_SETTING = "hub.port"  # where the hub moved when another program held its port, and which it wanted (43.9)
 BREAKAWAY = 0x01000000  # CREATE_BREAKAWAY_FROM_JOB
 STOP_WAIT_S = 10.0  # llama-swap and what it runs, after «Выход» (43.2): then killed
+HEALTH_WAIT_S = 1.0  # another AFO hub's /v1/health, asked before «Выход» touches a llama-swap it may share
 
 
 class RunStore(Protocol):
@@ -245,10 +246,59 @@ def running_llama_swap(url: str) -> tuple[Path, Path] | None:
     return Path(info.get("exe") or args[0]), config
 
 
+def local_port(url: str) -> int | None:
+    """The port of a llama-swap on this computer (8080 when the address names none); None for one elsewhere."""
+    parts = urlsplit(url)
+    return (parts.port or 8080) if (parts.hostname or "") in LOCAL_HOSTS else None
+
+
+def _listening_pythons() -> list[int]:
+    """The ports Python programs other than this hub listen on here, loopback or every address: where another AFO
+    hub may be (the installed copy and the development folder each run one - the audit of complaint 16, point 3)."""
+    me, ports = os.getpid(), set()
+    with contextlib.suppress(psutil.Error, OSError):
+        for conn in psutil.net_connections(kind="tcp"):
+            if conn.status != psutil.CONN_LISTEN or not conn.laddr or not conn.pid or conn.pid == me:
+                continue
+            if conn.laddr.ip not in ("127.0.0.1", "0.0.0.0", "::1", "::"):
+                continue
+            with contextlib.suppress(psutil.Error, OSError):
+                if psutil.Process(conn.pid).name().lower().startswith("python"):
+                    ports.add(conn.laddr.port)
+    return sorted(ports)
+
+
+async def hubs_sharing(url: str, transport: httpx.AsyncBaseTransport | None = None) -> list[dict[str, Any]]:
+    """The other AFO hubs running on this computer that go through the llama-swap at `url` (a local one), as their
+    open /v1/health says them: {port, version}. One too old to say its llama-swap's port (0.1.18.x) is taken to be on
+    the default one, 8080 - as the user's two copies were."""
+    mine = local_port(url)
+    if mine is None:
+        return []
+
+    async def ask(http: httpx.AsyncClient, port: int) -> dict[str, Any] | None:
+        with contextlib.suppress(httpx.HTTPError, ValueError):
+            health = (await http.get(f"http://127.0.0.1:{port}/v1/health")).json()
+            if health.get("service") == "localchat-hub" and health.get("llama_swap_port", 8080) == mine:
+                return {"port": port, "version": str(health.get("version") or "")}
+        return None
+
+    ports = await asyncio.to_thread(_listening_pythons)
+    async with httpx.AsyncClient(timeout=HEALTH_WAIT_S, transport=transport) as http:
+        found = await asyncio.gather(*(ask(http, port) for port in ports))
+    return [hub for hub in found if hub is not None]
+
+
 async def stop_llama_swap(url: str, wanted: bool, transport: httpx.AsyncBaseTransport | None = None) -> str:
     """«Выход» in the tray (43.2, the user's word: everything stops): llama-swap's models unloaded; llama-swap itself
     stopped when AFO starts it (`wanted`) - with what it runs (llama-server, Strata), or they would hold the card.
-    One the person runs and AFO does not start - only unloaded. "stopped", "unloaded" or "none" (nothing answered)."""
+    One the person runs and AFO does not start - only unloaded. Another AFO hub going through it (the other copy, the
+    audit of complaint 16, point 3) - left as it is: neither unloaded nor stopped, or that copy's models and answers
+    would go. "stopped", "unloaded", "shared" or "none" (nothing answered)."""
+    if sharing := await hubs_sharing(url):
+        log.info("llama-swap left running with its models: another AFO hub goes through it (%s)",
+                 ", ".join(f"port {hub['port']}, AFO {hub['version']}" for hub in sharing))  # fmt: skip
+        return "shared"
     unloaded = False
     with contextlib.suppress(httpx.HTTPError):
         async with httpx.AsyncClient(timeout=30.0, transport=transport) as http:
