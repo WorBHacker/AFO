@@ -21,6 +21,7 @@ history has not got it, and the write itself under its name.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import difflib
 import hashlib
@@ -107,20 +108,39 @@ def digest(data: bytes) -> str:
 
 
 def keep(folder: Path, data: bytes) -> str:
-    """Stores a version of a file by its hash (one copy of each); returns the hash."""
+    """Stores a version of a file by its hash (one copy of each); returns the hash. Whole or not at all - beside it,
+    then in its place, as `attachments.keep` (the audit of 2026-11-10, #8): a hub stopped midway left a part under the
+    hash's name, and «Вернуть эту версию» wrote that part back. One kept already is touched: the cleaning
+    (`retention.prune_snapshots`) sees it used now, not when it was first written (#7's tail); one of another size
+    there (such a part) is written again whole."""
     name = digest(data)
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / name
-    if not target.exists():
-        target.write_bytes(data)
+    with contextlib.suppress(OSError):
+        if target.stat().st_size == len(data):
+            os.utime(target)
+            return name
+    temp = target.with_name(f"{name}.{os.getpid()}.part")
+    try:
+        temp.write_bytes(data)
+        os.replace(temp, target)
+    finally:
+        with contextlib.suppress(OSError):
+            temp.unlink(missing_ok=True)
     return name
 
 
 def load(folder: Path, name: str) -> bytes:
+    """A kept version, its bytes checked against its name (sha256): one damaged on the disk is not given out as the
+    version (#8)."""
     try:
-        return (folder / name).read_bytes()
+        data = (folder / name).read_bytes()
     except OSError as exc:
         raise WriteError(f"the kept version {name[:12]} is gone from data/snapshots") from exc
+    if digest(data) != name:
+        raise WriteError(tr("сохранённая версия {name} повреждена на диске (её содержимое не совпало с её суммой) — "
+                            "вернуть её нельзя", name=name[:12]))  # fmt: skip
+    return data
 
 
 def _target(root: Path, args: dict[str, Any]) -> tuple[str, Path]:

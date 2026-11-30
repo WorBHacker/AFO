@@ -11,6 +11,8 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
+from common.i18n import tr
+
 from .. import changes, history, projects
 from ..auth import Client
 from ..changes import WriteError
@@ -63,7 +65,11 @@ async def get_version(
         data = None if version["deleted"] else changes.load(folder, version["hash"])
         if against == "current":
             try:
-                base = projects.resolve_inside(project.root, version["path"]).read_bytes()
+                current = projects.resolve_inside(project.root, version["path"])
+                if current.stat().st_size > history.MAX_BYTES:  # read whole for a diff (the audit of 2026-11-10, #9)
+                    raise TooBig(tr("файл сейчас больше {mb} МБ — слишком большой, чтобы сравнить с ним",
+                                    mb=history.MAX_BYTES // (1024 * 1024)))  # fmt: skip
+                base = current.read_bytes()
             except ProjectError, OSError:
                 base = None
         else:
@@ -73,8 +79,14 @@ async def get_version(
 
     try:
         return await asyncio.to_thread(build)
-    except WriteError as exc:  # its content went over D30's size meanwhile
+    except TooBig as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except WriteError as exc:  # its content went over D30's size meanwhile, or is damaged on the disk
         raise HTTPException(status_code=410, detail=str(exc)) from exc
+
+
+class TooBig(Exception):
+    """The file as it is now is over MAX_BYTES: it is not read whole for a comparison."""
 
 
 class Restore(BaseModel):

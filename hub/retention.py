@@ -83,14 +83,16 @@ def _files(folder: Path, pattern: str) -> list[tuple[Path, int, float]]:
     return out
 
 
-def _thin(found: list[tuple[Path, int, float]], cutoff: float, max_bytes: int) -> int:
+def _thin(found: list[tuple[Path, int, float]], cutoff: float, max_bytes: int, still=None) -> int:
     """Those older than `cutoff` (seconds), then the oldest until the rest fit `max_bytes`: `found` is (path, size,
-    last used), any order."""
+    last used), any order. `still(path)`: asked just before each goes - False keeps it (used again meanwhile)."""
     removed = 0
     total = sum(size for _path, size, _at in found)
     for path, size, at in sorted(found, key=lambda f: f[2]):
         if at >= cutoff and total <= max_bytes:
             break
+        if still is not None and not still(path):
+            continue
         with contextlib.suppress(OSError):
             path.unlink()
             removed += 1
@@ -120,8 +122,17 @@ def prune_snapshots(db: Database, folder: Path, *, days: int, max_bytes: int, no
         for name in (row["before_hash"], row["after_hash"]):
             if name and at > used.get(name, 0.0):
                 used[name] = at
-    found = [(path, size, max(used.get(path.name, 0.0), 0.0) or mtime) for path, size, mtime in _files(folder, "*")]
-    return _thin(found, cutoff, max_bytes)
+    walked = _files(folder, "*")
+    found = [(path, size, max(used.get(path.name, 0.0), 0.0) or mtime) for path, size, mtime in walked]
+    seen = {path: mtime for path, _size, mtime in walked}
+
+    def still(path: Path) -> bool:  # a change made since the rows were read may reuse it: `changes.keep` touches it
+        try:
+            return path.stat().st_mtime <= seen[path]
+        except OSError:
+            return False
+
+    return _thin(found, cutoff, max_bytes, still)
 
 
 def prune_screens(folder: Path, *, days: int, max_bytes: int, now: float | None = None) -> int:

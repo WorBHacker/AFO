@@ -4,6 +4,7 @@ with their names and the version before them. Not kept: a secret file's content,
 file, the hub's half-written temporaries. Within D30's term and size, as the other snapshots."""
 
 import asyncio
+import os
 import time
 
 from hub import changes, history, projects, retention
@@ -223,3 +224,75 @@ def test_a_version_is_taken_back_the_way_a_save_goes(hub, repo):  # noqa: F811
     other = hub.post(f"/v1/history/{old['id']}/restore", json={"base": ""},
                      headers={"Authorization": f"Bearer {token}"})  # fmt: skip
     assert other.status_code == 403
+
+
+def test_a_damaged_kept_version_is_not_given_back_and_a_big_file_is_not_read_to_compare(hub, repo):  # noqa: F811
+    """The audit of 2026-11-10, #8 and #9 (portion 8, step 4): a version was written under its hash in place, so a
+    hub stopped midway left a part there, and it was read with no check - «Вернуть эту версию» wrote the part into the
+    file. Now one whose bytes are not its hash is refused (410, «повреждена»), the file is left as it is, and the same
+    content kept again makes it whole. «Сравнить с текущим» read the file as it is now whole, however big: one over
+    MAX_BYTES is said to be too big (413). A version kept again is touched (#7's tail, for the cleaning)."""
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    folder = hub.app.state.settings.paths.snapshots
+
+    def listed():
+        return hub.get(f"/v1/projects/{pid}/history", params={"path": "old.txt"}).json()["versions"]
+
+    def wait(condition):
+        deadline = time.monotonic() + 8
+        while not condition():
+            assert time.monotonic() < deadline, "condition not met"
+            time.sleep(0.05)
+
+    (repo / "old.txt").write_bytes("первая\n".encode())
+    wait(lambda: len(listed()) == 1)
+    (repo / "old.txt").write_bytes("вторая\n".encode())
+    wait(lambda: len(listed()) == 2)
+    old, now = listed()[1], listed()[0]
+    (folder / old["hash"]).write_bytes("перв".encode())  # a part: the hub stopped while it was written
+
+    shown = hub.get(f"/v1/history/{old['id']}")
+    assert shown.status_code == 410 and "повреждена" in shown.json()["detail"]
+    back = hub.post(f"/v1/history/{old['id']}/restore", json={"base": now["hash"]})
+    assert back.status_code == 410 and "повреждена" in back.json()["detail"]
+    assert (repo / "old.txt").read_bytes() == "вторая\n".encode()  # left as it was
+    assert changes.keep(folder, "первая\n".encode()) == old["hash"]  # the same content again: whole now
+    assert hub.post(f"/v1/history/{old['id']}/restore", json={"base": now["hash"]}).status_code == 200
+    assert (repo / "old.txt").read_bytes() == "первая\n".encode()
+
+    long_ago = time.time() - 200 * 86400
+    os.utime(folder / now["hash"], (long_ago, long_ago))
+    changes.keep(folder, "вторая\n".encode())
+    assert (folder / now["hash"]).stat().st_mtime > long_ago + 100 * 86400  # used now
+
+    (repo / "old.txt").write_bytes(b"x" * (history.MAX_BYTES + 1))
+    compared = hub.get(f"/v1/history/{old['id']}", params={"against": "current"})
+    assert compared.status_code == 413 and "слишком большой" in compared.json()["detail"]
+    assert hub.get(f"/v1/history/{old['id']}").status_code == 200  # against the version before it: as before
+
+
+def test_the_cleaning_leaves_a_kept_version_used_again_while_it_walks(tmp_path, monkeypatch):
+    """The audit of 2026-11-10, #7's tail (portion 8, step 4): the cleaning reads what uses each kept version, then
+    walks the folder; a change made between the two may reuse an old version, and it went. Now `keep` touches the
+    version it reuses and the cleaning, just before a file goes, looks again: one touched since its walk stays."""
+    db = Database(tmp_path / "hub.db")
+    db.call(migrate)
+    folder = tmp_path / "snapshots"
+    data = "старая версия\n".encode()
+    name = changes.keep(folder, data)
+    long_ago = time.time() - 200 * DAY
+    os.utime(folder / name, (long_ago, long_ago))  # used by nothing the cleaning reads, past the term
+    walk = retention._files
+
+    def walked_and_reused(*args):
+        found = walk(*args)
+        changes.keep(folder, data)  # a change made meanwhile reuses it
+        return found
+
+    monkeypatch.setattr(retention, "_files", walked_and_reused)
+    assert retention.prune_snapshots(db, folder, days=90, max_bytes=10**9) == 0
+    assert changes.load(folder, name) == data
+    monkeypatch.setattr(retention, "_files", walk)
+    os.utime(folder / name, (long_ago, long_ago))
+    assert retention.prune_snapshots(db, folder, days=90, max_bytes=10**9) == 1  # not used again: it goes
+    db.close()
