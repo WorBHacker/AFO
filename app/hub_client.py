@@ -701,6 +701,11 @@ class HubClient:
         """A local model may load for minutes first: the hub gives it 5, the window waits a little longer."""
         return self._call("POST", "/v1/models/check", {"model_id": model_id}, timeout=330)
 
+    def probe_tools(self, model_id: str) -> dict:
+        """(portion 9, step 5) Whether the model calls tools: {result: native | text | none, at} - as «Проверить»,
+        it may load for minutes first."""
+        return self._call("POST", "/v1/models/tool_probe", {"model_id": model_id}, timeout=330)
+
     def status(self) -> dict:
         return self._call("GET", "/v1/status")
 

@@ -16,7 +16,7 @@ from pydantic import BaseModel
 
 from common.i18n import tr
 
-from .. import budgets, model_settings, store
+from .. import budgets, model_settings, store, tool_probe
 from ..auth import APP_CLIENT, Client
 from ..db import utc_now
 from ..gateway import GatewayError
@@ -130,6 +130,27 @@ async def check(request: Request, body: Check, client: Annotated[Client, Depends
         raise HTTPException(status_code=404, detail="this model is not offered now")
     ask_as(BUTTON)  # «Проверить»: the person's (48.9а); an install's trial names itself
     return await run_check(request.app.state, model, client)
+
+
+@router.post("/models/tool_probe")
+async def probe_tools(request: Request, body: Check, client: Annotated[Client, Depends(require_app)]) -> dict:
+    """(portion 9, step 5: Ц2) Whether the model calls tools - one short request with one tool (hub/tool_probe.py):
+    "native", "text" (it writes its calls as text, the hub reads them), "none". Kept, and the catalog shows it in
+    place of what the chat template says; the person's own «Инструменты» stays above it."""
+    model = await _known(request, body.model_id)
+    if model is None or not model["enabled"]:
+        raise HTTPException(status_code=404, detail="this model is not offered now")
+    ask_as(BUTTON)  # the person's button, as «Проверить» (48.9а)
+    state = request.app.state
+    try:
+        result = await tool_probe.probe(state.gateway, model["id"])
+    except (GatewayError, TimeoutError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc) or tr("модель не ответила за 5 минут")) from exc
+    kept = await state.db.acall(lambda conn: tool_probe.keep(conn, model["id"], result))
+    number = (await state.db.acall(lambda conn: model_settings.current(conn, model["id"])))[0]
+    await state.bus.publish("model.settings", {"model_id": model["id"], "version": number, "name": model["name"],
+                                               "tool_probe": result})  # fmt: skip
+    return {"model_id": model["id"], **kept}
 
 
 async def run_check(state: Any, model: dict[str, Any], client: Client) -> dict:

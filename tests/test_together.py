@@ -16,6 +16,7 @@ import threading
 import time
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -477,6 +478,100 @@ def test_an_answer_the_server_stopped_midway_is_said_to_be_broken_off(served, br
     assert served.http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
     whole = served.wait_idle(cid, timeout=10)["messages"][-1]
     assert whole["usage"]["stop_reason"] == "stop" and "оборван" not in presenter.answer_meta(whole["usage"])
+
+
+# --- whether a model calls tools, asked of it (portion 9, step 5)
+
+
+class Probed:
+    """llama-swap whose one model («coder») answers a request with tools as `how` says: «native» - a real call of
+    get_time, «text» - the call written in its answer (as Flash-Next did, 61.6), «none» - words alone. Each request's
+    body is kept."""
+
+    def __init__(self):
+        self.how, self.asked = "native", []
+        probed = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def log_message(self, *_args) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                data = json.dumps({"data": [{"id": "coder"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_POST(self) -> None:
+                probed.asked.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                if probed.how == "native":
+                    call = {"index": 0, "id": "call_1", "type": "function",
+                            "function": {"name": "get_time", "arguments": "{}"}}  # fmt: skip
+                    chunks = [{"choices": [{"index": 0, "delta": {"tool_calls": [call]}}]},
+                              {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}]  # fmt: skip
+                else:
+                    said = ('Вызываю инструмент:\n```json\n{"name": "get_time", "arguments": {}}\n```'
+                            if probed.how == "text" else "Не знаю, который час: часов у меня нет.")  # fmt: skip
+                    chunks = [{"choices": [{"index": 0, "delta": {"content": said}}]},
+                              {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]  # fmt: skip
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(("".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n").encode())
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def test_a_model_is_asked_whether_it_calls_tools_and_the_mark_says_what_it_did(served):
+    """«Стабилизация» portion 9, step 5 (DirectorIssues, problem 50; recommendation Ц2): the mark «с инструментами»
+    said only that the chat template takes tools - Flash-Next's took them and wrote its calls as text. Now the model's
+    sheet asks the model itself: one short request with one tool, through the real llama-swap provider; the catalog
+    keeps what it did - called it, wrote the call as text, neither - and says it in place of the template's word. The
+    person's own «Инструменты: да/нет» stays above it."""
+    from app.ui import rows
+
+    probed = Probed()
+    try:
+        served.app.state.gateway.register(OpenAICompatProvider("probe", probed.url))
+        assert served.http.post("/v1/models/sync").status_code == 200
+
+        def caps():
+            listed = served.http.get("/v1/models").json()["models"]
+            return next(m for m in listed if m["id"] == "probe/coder")["capabilities"]
+
+        assert "tools_tried" not in caps()
+        for how, tools in (("native", True), ("text", True), ("none", False)):
+            probed.how = how
+            answer = served.http.post("/v1/models/tool_probe", json={"model_id": "probe/coder"})
+            assert answer.status_code == 200, answer.text
+            assert answer.json()["result"] == how
+            assert (caps()["tools_tried"], caps()["tools"]) == (how, tools)
+        assert [t["function"]["name"] for t in probed.asked[-1]["tools"]] == ["get_time"]  # one harmless tool
+
+        model = next(m for m in served.http.get("/v1/models").json()["models"] if m["id"] == "probe/coder")
+        picked = next(i for i in rows.picker_items([model], set(), None) if i["id"] == "probe/coder")
+        assert picked["note"].endswith("без инструментов")
+        probed.how = "text"
+        served.http.post("/v1/models/tool_probe", json={"model_id": "probe/coder"})
+        model = next(m for m in served.http.get("/v1/models").json()["models"] if m["id"] == "probe/coder")
+        picked = next(i for i in rows.picker_items([model], set(), None) if i["id"] == "probe/coder")
+        assert picked["note"].endswith("вызовы текстом")
+
+        own = {"model_id": "probe/coder", "settings": {"capabilities": {"tools": True}}}
+        assert served.http.put("/v1/model_settings", json=own).status_code == 200  # the person's word stays above
+        assert "tools_tried" not in caps() and caps()["tools"] is True
+    finally:
+        probed.close()
 
 
 # --- an agent's chat deleted while it waits or works (2026-11-10, the user's word)
@@ -1763,6 +1858,45 @@ def test_stop_when_the_hub_has_no_answer_going_on_frees_the_chat(hub, qapp):  # 
         app.stop()  # the hub: nothing goes on there
         wait_until(lambda: not app.busyNow, timeout=10)
         wait_until(lambda: any("Готово" in str(r) for r in app.messages.rows), timeout=10)
+
+
+@pytest.mark.filterwarnings("ignore:You should not use the .timeout. argument")  # the window's client
+def test_the_tools_probe_button_in_a_models_sheet(hub, qapp):  # noqa: F811
+    """Portion 9, step 5 in the window, on the real hub: the local model's sheet has «Проверить вызовом» under
+    «Инструменты»; a click asks the model (the stand-in llama-swap writes its call as text) and the sheet says what it
+    did; opened again, the sheet says it from what the hub kept."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    probed = Probed()
+    probed.how = "text"
+    try:
+        hub.app.state.gateway.register(OpenAICompatProvider("probe", probed.url))
+        assert hub.post("/v1/models/sync").status_code == 200
+        with window_on(hub, qapp) as quick:
+            window, app = quick.window, quick.controller
+            wizard = window.findChild(QObject, "wizardSheet")
+            if wizard.property("opened"):
+                click(window, item_named(window.contentItem(), "wizardLater"))
+            app.load_models()
+            wait_until(lambda: "probe/coder" in app.models and not app.bg.busy, timeout=10)
+            sheet = window.findChild(QObject, "modelsSheet")
+            app.model_setup.open("probe/coder")
+            QMetaObject.invokeMethod(sheet, "open")
+            wait_until(lambda: not app.bg.busy and sheet.property("opened") and app.model_setup.local, timeout=10)
+            words = item_named(window.contentItem(), "toolsProbe")
+            assert words.property("text") == ""  # not asked yet
+            click(window, item_named(window.contentItem(), "probeTools"))
+            wait_until(lambda: "пишет вызовы текстом" in words.property("text") and not app.model_setup.probing,
+                       timeout=20)  # fmt: skip
+            assert not app.model_setup.probeFailed
+            app.model_setup.open("probe/coder")  # opened again: the catalog's word
+            wait_until(lambda: not app.bg.busy, timeout=10)
+            app.model_setup._probe = ("", "", False)
+            app.model_setup.changed.emit()
+            wait_until(lambda: "пишет вызовы текстом" in words.property("text"), timeout=10)
+            assert quick.warnings == []
+    finally:
+        probed.close()
 
 
 def install_of(server, family):

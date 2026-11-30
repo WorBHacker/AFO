@@ -28,6 +28,12 @@ if TYPE_CHECKING:
     from .controller import Controller
 
 GENERAL = "*"  # the general row in the window ('' at the hub)
+# («Стабилизация» portion 9, step 5) what the tools probe found (hub/tool_probe.py), in the model's sheet
+TOOLS_TRIED = {
+    "native": N_("Проба: модель вызывает инструменты сама."),
+    "text": N_("Проба: модель пишет вызовы текстом — хаб их читает, но с проектом надёжнее модель, что вызывает сама."),
+    "none": N_("Проба: модель не вызвала инструмент — для работы с проектом возьмите другую."),
+}
 PROVIDERS = {"llama-swap": N_("Локальные · llama-swap"), "anthropic": "Claude", "claude-code": "Claude Code",
              "openai": "OpenAI", "gemini": "Gemini", "vertex": "Vertex AI", "deepseek": "DeepSeek",
              "openrouter": "OpenRouter"}  # fmt: skip
@@ -721,6 +727,9 @@ class ModelSetup(QObject):
         self._launch_busy = False
         self._unanswered: tuple[str, str] | None = None  # «не проверено: llama-swap не отвечает» shown, its backup
         self._seen_down = False  # llama-swap seen not answering since that line
+        # (portion 9, step 5) the tools probe: of which model, its words now, whether they say it failed, going on
+        self._probe: tuple[str, str, bool] = ("", "", False)
+        self._probing = False
         app.modelChanged.connect(self.choicesChanged)
 
     # ================= for QML =================
@@ -1374,6 +1383,48 @@ class ModelSetup(QObject):
     @Property(bool, notify=changed)
     def checking(self) -> bool:
         return self._checking
+
+    @Property(str, notify=changed)
+    def toolsProbe(self) -> str:
+        """(portion 9, step 5) The probe's words: going on, just found, or what the catalog keeps of an earlier one."""
+        model_id, words, _failed = self._probe
+        if model_id == self._model and words:
+            return words
+        caps = (self.app.models.get(self._model) or {}).get("capabilities") or {}
+        tried = caps.get("tools_tried")
+        return tr(TOOLS_TRIED[tried]) if tried in TOOLS_TRIED else ""
+
+    @Property(bool, notify=changed)
+    def probeFailed(self) -> bool:
+        return self._probe[0] == self._model and self._probe[2]
+
+    @Property(bool, notify=changed)
+    def probing(self) -> bool:
+        return self._probing
+
+    @Slot()
+    def probeTools(self) -> None:
+        """One short request with one tool: whether the model calls it, writes the call as text, or neither."""
+        if self._model == GENERAL or self._probing:
+            return
+        model_id = self._model
+        self._probing = True
+        self._probe = (model_id, tr("Прошу модель вызвать инструмент… Локальная может загружаться минуту-другую."),
+                       False)  # fmt: skip
+        self.changed.emit()
+
+        def done(result: dict[str, Any]) -> None:
+            self._probing = False
+            self._probe = (model_id, tr(TOOLS_TRIED.get(result.get("result"), TOOLS_TRIED["none"])), False)
+            self.changed.emit()
+            self.app.load_models()  # the picker's mark says it now
+
+        def failed(error: Exception) -> None:
+            self._probing = False
+            self._probe = (model_id, tr("Не проверено: {error}", error=error), True)
+            self.changed.emit()
+
+        self.app.call_or_fail(lambda: self.app.client.probe_tools(model_id), done, failed)
 
     @Property(bool, notify=changed)
     def loading(self) -> bool:

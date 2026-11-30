@@ -8,7 +8,7 @@ from typing import Annotated
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from .. import model_settings, store
+from .. import model_settings, store, tool_probe
 from ..auth import Client
 from .deps import require_client
 
@@ -19,14 +19,21 @@ router = APIRouter(prefix="/v1")
 async def models(request: Request, client: Annotated[Client, Depends(require_client)]) -> dict:
     rows = await request.app.state.db.acall(store.list_models)
     settings = await request.app.state.db.acall(model_settings.all_current)
+    probes = await request.app.state.db.acall(tool_probe.results)
     gateway = request.app.state.gateway
     out = []
     for row in rows:
         accepts = gateway.accepts(row["id"])  # which of the answer's parameters it takes (D39): the window shows those
         item = {**row, "accepts": sorted(accepts)}
+        own = settings.get(row["id"], (0, {}))[1]
         if "refusal_vector" in accepts:  # how it is set: a new task's switch starts from it (on unless set off)
-            params = settings.get(row["id"], (0, {}))[1].get("params") or {}
+            params = own.get("params") or {}
             item["refusal_vector"] = params.get("refusal_vector", True)
+        tried = probes.get(row["id"])
+        if tried and "tools" not in (own.get("capabilities") or {}):  # (portion 9, step 5) what the probe found
+            # stands for the template's mark; the person's own word stays above it
+            item["capabilities"] = {**(item.get("capabilities") or {}), "tools": tried["result"] != "none",
+                                    "tools_tried": tried["result"]}  # fmt: skip
         out.append(item)
     return {"providers": gateway.providers, "models": out}
 

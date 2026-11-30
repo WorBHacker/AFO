@@ -300,6 +300,28 @@ Sheet {
                     onPicked: (id) => ModelSetup.setField("tools", id)
                 }
             }
+            Column {  // («Стабилизация» portion 9, step 5) whether it really calls them: one short request
+                visible: ModelSetup.local
+                spacing: 4
+                width: 340
+                PlainButton {
+                    objectName: "probeTools"
+                    enabled: !ModelSetup.probing
+                    iconName: "bolt"
+                    text: qsTr("Проверить вызовом")
+                    onClicked: ModelSetup.probeTools()
+                }
+                Text {
+                    objectName: "toolsProbe"
+                    visible: text !== ""
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    text: ModelSetup.toolsProbe
+                    color: ModelSetup.probeFailed ? Theme.p.error : Theme.p.faint
+                    font.family: Theme.uiFont
+                    font.pixelSize: 12
+                }
+            }
             Column {
                 spacing: 4
                 Label { text: qsTr("Картинки (зрение)") }
