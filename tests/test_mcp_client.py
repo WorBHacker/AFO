@@ -2,11 +2,15 @@
 new chats and autonomous runs, each asked as its class says - a read runs, a write is asked (an answer for the chat
 covers it), a destructive one is asked every time - and turned off, reclassed, removed."""
 
+import asyncio
+import contextlib
 import json
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
+import psutil
 import pytest
 from mcp.types import ToolAnnotations
 
@@ -139,6 +143,37 @@ def test_an_outside_server_in_chats_and_runs(hub):  # noqa: F811
     assert hub.get("/v1/mcp/servers").json()["servers"] == [] and hub.app.state.secrets.get("mcp_env.notes") is None
     kinds = [e["type"] for e in hub.get("/v1/feed", params={"types": "mcp.added,mcp.removed"}).json()["events"]]
     assert sorted(kinds) == ["mcp.added", "mcp.removed"]
+
+
+def server_processes():
+    """The fake server's programs this test process started (a venv's python starts the real one under it)."""
+    me = psutil.Process()
+    found = []
+    for child in me.children(recursive=True):
+        with contextlib.suppress(psutil.Error):
+            if child.ppid() == me.pid and any("fake_mcp_server.py" in a for a in child.cmdline()):
+                found.append(child)
+    return found
+
+
+def test_two_starts_of_one_server_leave_one_program(hub):  # noqa: F811
+    """Audit #10: «Перезапустить» twice at once - the second start no longer slips in while the first stops the old
+    session, and its program is not left running unowned when the first takes its place."""
+    headers = unlocked(hub)
+    new = {"name": "notes", "target": f'"{sys.executable}" "{SERVER}"'}
+    assert hub.post("/v1/mcp/servers", json=new, headers=headers).json()["state"] == "ready"
+    mcp = hub.app.state.mcp
+    server = hub.app.state.db.call(mc.servers)[0]
+
+    async def twice():
+        await asyncio.gather(mcp.connect(server), mcp.connect(server))
+
+    hub.portal.call(twice)
+    wait(lambda: mcp.status.get("notes", {}).get("state") == "ready")
+    time.sleep(1.0)  # an old one's program has had time to go
+    assert len(server_processes()) == 1
+    assert hub.delete("/v1/mcp/servers/notes", headers=headers).json() == {"removed": "notes"}
+    wait(lambda: not server_processes())
 
 
 def test_a_server_that_does_not_start(hub):  # noqa: F811

@@ -192,6 +192,7 @@ class McpServers:
         self._secrets = secrets
         self._wait = connect_wait
         self._held: dict[str, tuple[asyncio.Task, asyncio.Event]] = {}
+        self._turns: dict[str, asyncio.Lock] = {}  # server -> one start or stop at a time (audit #10)
         self._clients: dict[str, Any] = {}
         self._tools: dict[str, list[dict[str, Any]]] = {}  # server -> its tools as listed
         self._classes: dict[str, dict[str, str]] = {}  # server -> the user's classes
@@ -224,11 +225,14 @@ class McpServers:
     # --- sessions ---
 
     async def connect(self, server: dict[str, Any]) -> dict[str, Any]:
-        """Starts (or restarts) the session and waits a while for its tools; a slow server goes on starting."""
-        await self.disconnect(server["name"])
+        """Starts (or restarts) the session and waits a while for its tools; a slow server goes on starting.
+        The old session's stop and the new one's start are one turn: a second start of the same server, coming
+        while the old one stops, waits and then stops this one - it does not start a program no one holds."""
         ready = asyncio.Event()
         closing = asyncio.Event()
-        self._held[server["name"]] = (asyncio.create_task(self._hold(server, ready, closing)), closing)
+        async with self._turn(server["name"]):
+            await self._disconnect(server["name"])
+            self._held[server["name"]] = (asyncio.create_task(self._hold(server, ready, closing)), closing)
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(ready.wait(), self._wait)
         return self.status.get(server["name"], {})
@@ -276,7 +280,14 @@ class McpServers:
             self._clients.pop(name, None)
             ready.set()
 
+    def _turn(self, name: str) -> asyncio.Lock:
+        return self._turns.setdefault(name, asyncio.Lock())
+
     async def disconnect(self, name: str) -> None:
+        async with self._turn(name):
+            await self._disconnect(name)
+
+    async def _disconnect(self, name: str) -> None:
         held = self._held.pop(name, None)
         self._clients.pop(name, None)
         for t in self._tools.pop(name, []):
