@@ -667,6 +667,45 @@ def test_the_tools_probe_asks_a_local_model_for_a_short_answer(served):
         probed.close()
 
 
+def test_a_local_models_answer_in_a_chat_with_a_project_has_a_limit(served, tmp_path):
+    """«Стабилизация» portion 10, step 2 (the live check 2026-11-30; DirectorIssues, problem 57, Б3): gemma4-12b ran on
+    after a tool's result to the end of its window - 13 780 tokens, 4.5 minutes, an empty answer. Now a local model's
+    one answer in a chat with a project is asked to stay within a quarter of its window (2048…8192 tokens); the
+    person's own limit stays; a chat without a project is not capped."""
+    from hub import chat
+
+    probed = Probed()
+    probed.how = "none"
+    try:
+        served.app.state.gateway.register(OpenAICompatProvider("probe", probed.url))
+        assert served.http.post("/v1/models/sync").status_code == 200
+        model = next(m for m in served.http.get("/v1/models").json()["models"] if m["id"] == "probe/coder")
+        limit = chat.step_tokens((model.get("capabilities") or {}).get("context"))
+        assert 2048 <= limit <= 8192
+        folder = tmp_path / "proj"
+        folder.mkdir()
+        pid = served.http.post("/v1/projects", json={"path": str(folder)}).json()["id"]
+
+        def asked(project: bool) -> dict:
+            cid = served.http.post("/v1/conversations", json={}).json()["id"]
+            if project:
+                served.http.put(f"/v1/conversations/{cid}/projects", json={"project_ids": [pid]})
+            before = len(probed.asked)
+            body = {"content": "что тут?", "model_id": "probe/coder"}
+            assert served.http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
+            wait(lambda: len(probed.asked) > before and not served.app.state.chat._tasks)
+            return probed.asked[-1]
+
+        assert asked(project=True).get("max_tokens") == limit  # the old code: no limit
+        assert "max_tokens" not in asked(project=False)
+        own = {"model_id": "probe/coder", "settings": {"params": {"max_tokens": 777}}}
+        assert served.http.put("/v1/model_settings", json=own).status_code == 200
+        assert asked(project=True)["max_tokens"] == 777  # the person's own stays
+    finally:
+        probed.close()
+    assert chat.step_tokens(8192) == 2048 and chat.step_tokens(16384) == 4096 and chat.step_tokens(200000) == 8192
+
+
 # --- an agent's chat deleted while it waits or works (2026-11-10, the user's word)
 
 
