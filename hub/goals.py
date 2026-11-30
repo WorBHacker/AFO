@@ -57,6 +57,7 @@ import sqlite3
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from common.i18n import N_, tr
@@ -1036,9 +1037,13 @@ class Goals:
                 "cost_usd": found["cost_usd"]}  # fmt: skip
 
     async def _baselines(self, goal: dict[str, Any]) -> None:
-        """Where each git project's files stand as the goal begins: the judge's diff runs from there (11.2)."""
-        for project in await self._chat.tool_projects(goal["conversation_id"]):
-            if not judge.is_git(project.root):
+        """Where each git project's files stand as the goal begins: the judge's diff runs from there (11.2) - taken
+        once per project, and never of the project itself where the chat's copy could not be made (ВО6)."""
+        projects, broken = await self._projects(goal["conversation_id"])
+        kept = await self._db.acall(lambda conn: {r[0] for r in conn.execute(
+            "SELECT project_id FROM goal_baselines WHERE goal_id = ?", (goal["id"],))})  # fmt: skip
+        for project in projects:
+            if not judge.is_git(project.root) or project.id in broken or project.id in kept:
                 continue
             try:
                 tree = await asyncio.to_thread(judge.snapshot, project.root)
@@ -1050,16 +1055,36 @@ class Goals:
                 (goal["id"], p, t)))  # fmt: skip
             await self._keep(goal, project, "start", tree)  # the first checkpoint (11.6)
 
-    async def _sandboxed(self, goal: dict[str, Any]) -> bool:
-        mode = (await self._db.acall(lambda conn: store.context_settings(conn, goal["conversation_id"])))["mode"]
-        return mode == "sandbox"
+    def _copy(self, root: Path) -> bool:
+        """Whether `root` is a «Песочница» copy - a folder inside the hub's own folder of them (ВО6). Only such files
+        are the hub's to put back unasked; the chat's mode alone does not say it: a project whose copy could not be
+        made comes from the chat as it is (hub/chat.py `_sandboxed`), and its files are the person's."""
+        folder = self._chat.sandboxes
+        return folder is not None and Path(root).is_relative_to(folder)
+
+    async def _projects(self, conversation_id: str) -> tuple[list, dict[str, str]]:
+        """The chat's projects as its tools see them, and - in «Песочница» - those of them whose copy could not be
+        made just now: {project id: why}. Such a project is the project itself (ВО6)."""
+        projects = await self._chat.tool_projects(conversation_id)
+        mode = (await self._db.acall(lambda conn: store.context_settings(conn, conversation_id)))["mode"]
+        if mode != "sandbox" or self._chat.sandboxes is None:
+            return projects, {}
+        broken = self._chat.sandbox_broken.get(conversation_id, {})  # as tool_projects found it a moment ago
+        return projects, {p.id: broken[p.id] for p in projects if p.id in broken}
+
+    async def _no_copy(self, conversation_id: str) -> str:
+        """Why the goal of a «Песочница» chat cannot work now ("" - it can): a project's copy could not be made, and
+        its turn, its checks and its way back would be in the project itself (ВО6)."""
+        projects, broken = await self._projects(conversation_id)
+        lost = [f"«{p.name}» — {' '.join(broken[p.id].split())[:300]}" for p in projects if p.id in broken]
+        return tr("копия «Песочницы» не создана: {why}", why="; ".join(lost)) if lost else ""
 
     async def _keep(self, goal: dict[str, Any], project, name: str, tree: str | None = None) -> None:
         """A checkpoint of one git project's files (11.6): its commit and ref, and its row. In «Песочница» the commit
         remembers the sandbox's base (19.3)."""
         try:
             base = None
-            if await self._sandboxed(goal):
+            if self._copy(project.root):
                 base = await asyncio.to_thread(sandbox.base_of, project.root, goal["conversation_id"])
             saved = await asyncio.to_thread(checkpoints.save, project.root, goal["id"], name, tree, base)
         except (judge.JudgeError, sandbox.SandboxError) as exc:
@@ -1207,6 +1232,9 @@ class Goals:
             said = tr("{n} попытки нарушить ограничения за ход: {rules}", n=len(turn.refused), rules=tried)
             await self._checked(goal, "blocked", None, {}, said + tr(ASK_PERSON))
             return
+        if lost := await self._no_copy(conversation_id):  # the copy is gone meanwhile: no check in the project itself
+            await self._checked(goal, "blocked", None, {}, lost)
+            return
         self._checking.add(conversation_id)
         await self._bus.publish("goal.checking", {"conversation_id": conversation_id, "goal_id": goal["id"]},
                                 persist=False)  # fmt: skip
@@ -1286,14 +1314,13 @@ class Goals:
             return None
         name = rows[0]["name"]
         roots = {p.id: p for p in await self._chat.tool_projects(goal["conversation_id"])}
-        sandboxed = await self._sandboxed(goal)
         found = []
         for row in rows:
             if row["name"] == name and row["project_id"] in roots:
                 project = roots[row["project_id"]]
                 try:
                     tree = row["tree"]
-                    if sandboxed:  # what the user applied since stays (19.3)
+                    if self._copy(project.root):  # a copy: what the user applied since stays (19.3)
                         base = await asyncio.to_thread(sandbox.base_of, project.root, goal["conversation_id"])
                         tree = await asyncio.to_thread(checkpoints.keeping_applied, project.root, row["commit_id"],
                                                        base)  # fmt: skip
@@ -1323,13 +1350,14 @@ class Goals:
     async def _back(self, goal: dict[str, Any], verdict: str | None, found: dict[str, Any],
                     mark: tuple[str | None, int], why: str) -> bool:  # fmt: skip
         """A dead end (11.6): back to the last checkpoint - in «Песочница» at once, in the project after a card (the
-        goal waits meanwhile). False when there is none to go back to: the goal waits for the human as before."""
+        goal waits meanwhile). False when there is none to go back to: the goal waits for the human as before. At
+        once only where every folder to put back is a copy of the hub's (ВО6): the project itself is asked about."""
         point = await self._point(goal)
         if point is None:
             return False
         name, plans = point
         label = point_words(name)[0]
-        if await self._sandboxed(goal):  # the sandbox's own files: nobody's work is lost
+        if all(self._copy(project.root) for project, _tree, _planned in plans):  # the copies' files: nobody's work
             await self._go_back(goal, name, plans, why, verdict=verdict, found=found, mark=mark)
             return True
         offer = tr(" — или откатить файлы к точке «{point}»: ответ — в карточке подтверждения", point=label)
@@ -1764,6 +1792,14 @@ class Goals:
             note = f"{note[:end]}{PLAN_LINE}\n{note[end:]}"
         mark = {"model_id": model_id, "why": why} if goal.get("strong_model_id") else None  # seen in the feed (D11)
         try:
+            if lost := await self._no_copy(conversation_id):  # no turn in the project itself (ВО6): for the human
+                self._free_lane(conversation_id)
+                current = await self._db.acall(lambda conn: get_goal(conn, goal["id"]))
+                if current["status"] == "active":
+                    await self._status(current, "blocked", lost)
+                return
+            if not goal["turns_used"]:  # a project with no starting point yet: its copy was made only now
+                await self._baselines(goal)
             self._began[conversation_id] = await self._trees(conversation_id)  # what the turn changes: from here
             self._counted.add(conversation_id)
             # what the chat asks at each tool call of this turn (11.4): the constraints, whether it investigates

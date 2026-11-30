@@ -9,7 +9,7 @@ import subprocess
 import threading
 import time
 
-from hub import chat, fit, goals
+from hub import chat, fit, goals, sandbox
 from hub.auth import create_client
 from hub.claude_code import ClaudeCodeProvider
 from hub.gateway import ProviderError
@@ -83,6 +83,13 @@ def settled(hub, conv, *statuses):  # noqa: F811
     """The goal came to one of `statuses`, with no check and no turn going on."""
     return wait(lambda: (g := goal(hub, conv))["goal"]["status"] in statuses and not g["checking"]
                 and idle(hub, conv) and g, timeout=90)  # fmt: skip
+
+
+def started_up(hub):  # noqa: F811
+    """The hub's own start is over: after its first catalog sync it gives every active goal a turn, as one the last
+    hub left at work (`Goals.start`) - a goal set before that moment, caught between its turns, would get one too."""
+    wait(hub.app.state.initial_sync.done, timeout=60)
+    assert hub.portal.call(hub.app.state.goals.start) == []  # asked after the hub's own: that one has read its list
 
 
 def hub_note(messages):
@@ -486,6 +493,47 @@ def test_a_dead_end_in_the_project_asks_before_going_back(hub, repo):  # noqa: F
     assert [c["route"] for c in done["checks"]][-2:] == ["rolled_back", "achieved"]
     assert not (repo / "junk.txt").exists() and (repo / "done.txt").exists()
     assert "ROLLED BACK" in hub_note(worker.prompts[5])
+
+
+def test_a_sandbox_goal_without_its_copy_waits_and_never_goes_back_in_the_project_itself(hub, repo):  # noqa: F811
+    """ВО6: a «Песочница» chat whose copy could not be made (here: the person has the copy's branch open in a
+    worktree of their own - git gives a branch to one worktree) gets the project itself from the chat. The goal took
+    that for its own copy: its checkpoint was the project's, and the dead end the refused writes lead to put the
+    person's files back with no card. Now no turn starts there: the goal waits for the person with why, and goes on
+    in the copy once it can be made."""
+    worker = use(hub, Gated("agent", [WRITE, "Готово."]))
+    worker.gate.clear()
+    started_up(hub)
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    conv = hub.post("/v1/conversations", json={}).json()["id"]
+    copy, elsewhere = hub.app.state.chat.sandboxes / conv / pid, repo.parent / "elsewhere"
+    branch = sandbox.branch_name(conv)
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", branch, str(elsewhere), "HEAD"], check=True)
+    assert hub.put(f"/v1/conversations/{conv}/projects", json={"project_ids": [pid]}).status_code == 200
+    assert hub.put(f"/v1/conversations/{conv}/context", json={"mode": "sandbox"}).status_code == 200
+    goal_id = set_goal(hub, conv)["id"]
+    (repo / "mine.txt").write_text("работа человека\n", encoding="utf-8")  # the person works in the project meanwhile
+    (repo / "README.md").write_text("# Проект\n\nправка человека\n", encoding="utf-8", newline="\n")
+    worker.gate.set()
+    blocked = settled(hub, conv, "blocked")
+    assert (repo / "mine.txt").exists(), [c["detail"] for c in blocked["checks"]]
+    assert (repo / "README.md").read_text(encoding="utf-8") == "# Проект\n\nправка человека\n"
+    assert blocked["goal"]["detail"].startswith("копия «Песочницы» не создана: «proj» — ")
+    assert branch in blocked["goal"]["detail"]  # git's own words: where the branch is taken
+    assert blocked["checks"] == [] and worker.prompts == [] and blocked["goal"]["turns_used"] == 0  # no turn began
+    assert hub.get("/v1/approvals").json()["approvals"] == [] and goal_refs(repo, goal_id) == []
+    kept = hub.app.state.db.call(lambda c: c.execute("SELECT count(*) FROM goal_baselines").fetchone()[0])
+    assert kept == 0  # the project itself is not where the goal begins
+    again = hub.post(f"/v1/conversations/{conv}/goal/resume").json()["goal"]
+    assert again["status"] == "blocked" and again["detail"].startswith("копия «Песочницы» не создана")  # still none
+    subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(elsewhere)], check=True)
+    # the branch is free: the copy is made, and the goal begins there
+    assert hub.post(f"/v1/conversations/{conv}/goal/resume").status_code == 202
+    done = settled(hub, conv, "achieved")
+    assert (copy / "done.txt").exists() and not (repo / "done.txt").exists() and (repo / "mine.txt").exists()
+    assert goal_refs(repo, goal_id) == ["start"] and done["goal"]["turns_used"] == 1
+    changed = next(r for r in done["checks"][-1]["results"] if r["kind"] == "changes")["projects"][0]
+    assert [f["path"] for f in changed["files"]] == ["done.txt"]  # from the copy's start, not the project's files
 
 
 def test_a_stage_said_done_with_a_broken_file_is_not_accepted(hub, repo):  # noqa: F811
