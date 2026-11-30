@@ -6,23 +6,42 @@ when the picture is taken. Only this computer's pages - http(s) on localhost, 12
 AFO itself (the hub, llama-swap) - and the HTML files of a project or of a task's copy; sites of the internet are
 web_fetch's (D19). Nothing leaves the computer while the page is drawn: every request but this computer's goes to a
 proxy that is not there, so a page's fonts or pictures from the internet are not fetched. The page's scripts get a
-few seconds (`--virtual-time-budget`) before the picture is taken."""
+few seconds (`--virtual-time-budget`) before the picture is taken.
+
+An HTML file is not opened as file:// (ВО2: such a page drew the project's `.env` and any file of the disk in its
+frames, and the picture went to the model): it comes through a server of the hub's own (`Files`) on 127.0.0.1, on a
+port the system chose, there for the one picture only. The server gives the files inside the page's folder (the
+project or the task's copy), never a secret one and never the hub's own data; anything else is 404. A page that came
+over http cannot open a file: address, so a frame to a file beside the project stays empty. AFO's own ports are
+closed to whatever the page asks for as well - a frame, a script's request, a redirect - by Edge's host rule
+(`closed`)."""
 
 from __future__ import annotations
 
 import contextlib
+import logging
+import mimetypes
 import os
 import shutil
+import socket
+import socketserver
 import subprocess
 import tempfile
+import threading
 import time
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import psutil
 
 from .projects import ProjectError, resolve_inside, secret_file
+from .secret_filter import is_secret_file
+
+log = logging.getLogger("hub.snapshot")
 
 TIMEOUT_S = 30.0  # Edge took 1-2 s for a page on this computer (2026-11-20)
 SCRIPTS_MS = 3000  # the page's own time to run its scripts before the picture
@@ -36,6 +55,15 @@ IEND = b"\x00\x00\x00\x00IEND\xaeB`\x82"  # the last chunk of every PNG: the fil
 LOOK_S = 0.1  # how often the picture is looked for
 COUNT_S = 1.0  # how often Edge's processes are counted while the picture is not there
 QUIT_S = 3.0  # Edge's own time to end after the picture
+HOST = "127.0.0.1"  # where the server of a file's page listens: this computer only
+IDLE_S = 10.0  # a connection to that server that says or takes nothing for this long is closed
+CHUNK = 64 * 1024  # of a file, at a time
+# why the server gives no file - its 404's own words, which Edge's console repeats and page_check tells the model
+NO_FILE = "no such file"
+SECRET = "a file of secrets: it is not shown"
+OUTSIDE = "not a file of the project: it is not shown"
+REFUSALS = (NO_FILE, SECRET, OUTSIDE)
+TYPES = mimetypes.MimeTypes()  # Python's own table: the registry of Windows may call .js text/plain
 
 PAGE_SNAPSHOT: dict[str, Any] = {
     "name": "page_snapshot",
@@ -102,8 +130,188 @@ def page_url(url: Any, own_ports: set[int]) -> str:
     return text
 
 
-def page_file(root: Path, path: Any) -> str:
-    """An HTML file inside `root` as a file:// address, or SnapshotError: inside, an HTML file, there, not secret."""
+@dataclass(frozen=True)
+class FilePage:
+    """An HTML file of a project or of a task's copy, as take() and pagecheck.check() open it: through a server of
+    its folder (`Files`)."""
+
+    root: Path  # the project's folder or the task's copy: what the page may load
+    rel: str  # the file inside it, with `/`
+
+
+class _Server(socketserver.ThreadingTCPServer):
+    """The listening socket of `Files`: a thread a connection, and the connections it holds now."""
+
+    daemon_threads = True  # a connection still open does not hold the hub's end
+    allow_reuse_address = False  # the port is the system's choice: nobody needs it again
+    request_queue_size = 64  # Edge opens several connections at once
+
+    def __init__(self, handler: type[BaseHTTPRequestHandler]):
+        self.held: set[socket.socket] = set()
+        self.holding = threading.Lock()
+        super().__init__((HOST, 0), handler)
+
+    def server_bind(self) -> None:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):  # Windows: no other program binds the same port beside the hub
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+    def process_request(self, request, client_address) -> None:
+        with self.holding:
+            self.held.add(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request) -> None:
+        with self.holding:
+            self.held.discard(request)
+        super().shutdown_request(request)
+
+    def handle_error(self, request, client_address) -> None:  # Edge closed a connection: not a traceback on stderr
+        log.debug("the page's server: a connection ended early", exc_info=True)
+
+    def drop(self) -> None:
+        """The connections still open end now: their threads with them."""
+        with self.holding:
+            held = list(self.held)
+        for request in held:
+            with contextlib.suppress(OSError):
+                request.shutdown(socket.SHUT_RDWR)
+
+
+class Files:
+    """The hub's own server for one picture of an HTML file (ВО2): http://127.0.0.1:<a port the system chose>/, its
+    files those inside `root` - not a secret one (D10), not the hub's own data, not what a link or another spelling
+    of a path leads out to. Everything else is 404, and what was refused is written down (`refused`, the hub's log).
+    It listens from its making to close(), in a thread of its own; each picture has its own."""
+
+    def __init__(self, root: Path):
+        self.root = root.resolve()
+        self.refused: list[tuple[str, str]] = []  # (the path asked for, why not)
+        files = self
+
+        class Handler(BaseHTTPRequestHandler):
+            timeout = IDLE_S
+            server_version, sys_version = "AFO", ""
+
+            def log_message(self, *_args) -> None:  # not to stderr
+                pass
+
+            def do_GET(self) -> None:
+                files._answer(self, body=True)
+
+            def do_HEAD(self) -> None:
+                files._answer(self, body=False)
+
+        self._server = _Server(Handler)
+        self.port: int = self._server.server_address[1]
+        self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.05},
+                                        name=f"afo-page-files-{self.port}", daemon=True)  # fmt: skip
+        try:
+            self._thread.start()
+        except BaseException:
+            self._server.server_close()
+            raise
+
+    def address(self, rel: str) -> str:
+        """The address of a file inside the root, for Edge."""
+        return f"http://{HOST}:{self.port}/{quote(rel)}"
+
+    def close(self) -> None:
+        """The server is gone: nothing listens on its port, its thread has ended, its open connections are cut."""
+        try:
+            self._server.shutdown()
+            self._thread.join(5)
+        finally:
+            self._server.server_close()
+            self._server.drop()
+
+    def find(self, host: str, asked: str) -> Path | str:
+        """The file a request names (`host`: its Host header, `asked`: its path), or why it is not given - one of
+        REFUSALS. The path is decoded once (`%2e%2e` is `..`, `%5c` is `\\`) and resolved as the system would open
+        it, links followed; what is not inside the root after that is not given. Refused before the disk is asked:
+        another name than the server's own (a page of the internet that names this computer), `\\` and `:` (a drive,
+        a share, another stream of a file - `page.html::$DATA`), `..`, a name that ends with a dot or a space
+        (Windows opens `.env.` as `.env`). Short names (`SECRET~1.ENV`) and links are judged by the file they are;
+        git's own folder is no page's file."""
+        if host != f"{HOST}:{self.port}":
+            return OUTSIDE
+        rel = unquote(asked.split("?", 1)[0].split("#", 1)[0]).strip("/")
+        if "\\" in rel or ":" in rel or "\0" in rel or any(part != part.rstrip(". ") for part in rel.split("/")):
+            return OUTSIDE
+        if not rel:
+            return NO_FILE  # a folder is not listed
+        try:
+            if secret_file(self.root, rel):
+                return SECRET
+            target = resolve_inside(self.root, rel)
+            inside = target.relative_to(self.root).as_posix()
+            if is_secret_file(inside):  # a link to a folder of secrets
+                return SECRET
+            if inside.casefold().split("/")[0] == ".git":  # git's own: its config may hold a token in an address
+                return OUTSIDE
+            return target if target.is_file() else NO_FILE
+        except ProjectError:
+            return OUTSIDE
+        except OSError, ValueError:
+            return NO_FILE
+
+    def _answer(self, request: BaseHTTPRequestHandler, *, body: bool) -> None:
+        found = self.find(request.headers.get("Host", ""), request.path)
+        opened = None
+        if isinstance(found, Path):
+            try:
+                opened = found.open("rb")
+            except OSError:  # another program holds it, or it went meanwhile
+                found = NO_FILE
+        if opened is None:
+            if found != NO_FILE:
+                self.refused.append((request.path, str(found)))
+                log.warning("a page asked its server for %s: %s", request.path, found)
+            icon = found == NO_FILE and request.path == "/favicon.ico"  # Edge's own question, not the page's
+            request.send_response(204 if icon else 404, None if icon else str(found))
+            request.send_header("Content-Length", "0")
+            request.end_headers()
+            return
+        with opened:
+            left = os.fstat(opened.fileno()).st_size
+            kind, packed = TYPES.guess_type(found.name)
+            request.send_response(200)
+            if kind and not packed:  # else Edge looks at the bytes, as it did with a file
+                request.send_header("Content-Type", kind)
+            request.send_header("Content-Length", str(left))
+            request.send_header("Cache-Control", "no-store")
+            request.end_headers()
+            while body and left > 0 and (piece := opened.read(min(CHUNK, left))):
+                request.wfile.write(piece)
+                left -= len(piece)
+
+
+@contextlib.contextmanager
+def served(page: str | FilePage) -> Iterator[str]:
+    """The address Edge opens for `page` (blocking): a page of this computer - as it is; an HTML file - through its
+    own server, which is there while the caller draws and gone after it, whatever happened meanwhile."""
+    if isinstance(page, str):
+        yield page
+        return
+    try:
+        files = Files(page.root)
+    except OSError as exc:
+        raise SnapshotError(f"the server for the page's files did not start: {exc}") from None
+    try:
+        yield files.address(page.rel)
+    finally:
+        files.close()
+
+
+def closed(own_ports: Iterable[int]) -> list[str]:
+    """Edge's flag that closes AFO's own ports (the hub's, llama-swap's) to whatever a page asks for - a frame, a
+    script's request, a redirect - under any name of this computer: such a host is «not found»."""
+    rules = ", ".join(f"MAP *:{port} ~NOTFOUND" for port in sorted(set(own_ports)))
+    return [f"--host-resolver-rules={rules}"] if rules else []
+
+
+def page_file(root: Path, path: Any) -> FilePage:
+    """An HTML file inside `root` as take() opens it, or SnapshotError: inside, an HTML file, there, not secret."""
     rel = str(path or "").replace("\\", "/").strip().strip("/")
     if not rel:
         raise SnapshotError("`path`: the HTML file, as the files name it")
@@ -117,7 +325,7 @@ def page_file(root: Path, path: Any) -> str:
         raise SnapshotError(str(exc)) from None
     if not found.is_file():
         raise SnapshotError(f"{rel}: there is no such file")
-    return found.as_uri()
+    return FilePage(root, found.relative_to(root).as_posix())
 
 
 def size(args: dict[str, Any]) -> tuple[int, int]:
@@ -132,18 +340,24 @@ def size(args: dict[str, Any]) -> tuple[int, int]:
     return out[0], out[1]
 
 
-def take(page: str, width: int = WIDTH, height: int = HEIGHT, *, program: Path | None = None,
-         timeout_s: float = TIMEOUT_S) -> bytes:  # fmt: skip
-    """The PNG of `page` (blocking): Edge without a window, its own empty profile, the internet cut off. SnapshotError
-    when Edge is not there, does not end in time or leaves no picture."""
+def take(page: str | FilePage, width: int = WIDTH, height: int = HEIGHT, *, own_ports: Iterable[int] = (),
+         program: Path | None = None, timeout_s: float = TIMEOUT_S) -> bytes:  # fmt: skip
+    """The PNG of `page` (blocking): Edge without a window, its own empty profile, the internet and AFO's
+    `own_ports` cut off; an HTML file - through its own server, gone when this returns or raises. SnapshotError when
+    Edge is not there, does not end in time or leaves no picture."""
     program = program or edge()
     if program is None:
         raise SnapshotError("Microsoft Edge is not found on this computer: page_snapshot needs it")
+    with served(page) as address:
+        return _take(address, width, height, closed(own_ports), program, timeout_s)
+
+
+def _take(page: str, width: int, height: int, rules: list[str], program: Path, timeout_s: float) -> bytes:
     folder = Path(tempfile.mkdtemp(prefix="afo-snapshot-"))
     shot = folder / "page.png"
     command = [str(program), "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
                "--disable-extensions", "--disable-sync", "--disable-background-networking",
-               "--disable-component-update", "--hide-scrollbars", f"--proxy-server={NOWHERE}",
+               "--disable-component-update", "--hide-scrollbars", f"--proxy-server={NOWHERE}", *rules,
                f"--user-data-dir={folder / 'profile'}", f"--window-size={width},{height}",
                f"--virtual-time-budget={SCRIPTS_MS}", f"--screenshot={shot}", page]  # fmt: skip
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0

@@ -2,18 +2,23 @@
 this computer's pages and a project's or a task's HTML files, nothing fetched from the internet; a coordinator that
 sees pictures gets the tool and the picture."""
 
+import _winapi
 import base64
+import ctypes
+import http.client
 import json
+import os
 import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import psutil
 import pytest
 from PySide6.QtGui import QImage
 
-from hub import agents, snapshot
+from hub import agents, pagecheck, projects, snapshot
 from hub import chat as chat_module
 from hub.gateway.base import Model
 from tests.test_agents import ByTask, ended, outputs, plug, profile
@@ -120,15 +125,153 @@ def test_a_projects_html_file_is_drawn_and_no_other(tmp_path):
     (tmp_path / "site" / "index.html").write_bytes(PAGE.encode())
     (tmp_path / "app.py").write_bytes(b"print('hi')\n")
     (tmp_path / ".env.html").write_bytes(b"<p>TOKEN=x1y2z3</p>")
-    address = snapshot.page_file(tmp_path, "site\\index.html")
-    assert address.startswith("file:///") and address.endswith("/site/index.html")
+    page = snapshot.page_file(tmp_path, "site\\index.html")
+    assert page == snapshot.FilePage(tmp_path, "site/index.html")  # not a file:// address (ВО2): its folder's server
     for path, said in [("app.py", "only an HTML file"), ("none.html", "no such file"), ("", "`path`"),
                        ("../outside.html", "leaves the project"), ("C:/Windows/x.html", "leaves the project"),
                        (".env.html", "a file of secrets")]:  # fmt: skip
         with pytest.raises(snapshot.SnapshotError, match=said):
             snapshot.page_file(tmp_path, path)
-    image = picture(snapshot.take(address, 400, 300))
+    image = picture(snapshot.take(page, 400, 300))
     assert (image.width(), image.height()) == (400, 300) and image.pixelColor(200, 250).name() == LATE
+
+
+def asked(files, path, host=None, method="GET"):
+    """What the server of a page's files answers a request as it is written - the path is not tidied on the way, as
+    a browser would: (status, the reason said, the body)."""
+    connection = http.client.HTTPConnection("127.0.0.1", files.port, timeout=10)
+    try:
+        connection.putrequest(method, path, skip_host=True)
+        connection.putheader("Host", host or f"127.0.0.1:{files.port}")
+        connection.endheaders()
+        response = connection.getresponse()
+        return response.status, response.reason, response.read()
+    finally:
+        connection.close()
+
+
+def listening():
+    """The ports this process listens on."""
+    return {c.laddr.port for c in psutil.Process().net_connections(kind="tcp") if c.status == psutil.CONN_LISTEN}
+
+
+def test_the_server_of_a_pages_files_gives_the_projects_files_and_nothing_else(tmp_path, monkeypatch):
+    """ВО2: the server a file's page comes through gives the files inside its folder, by their kind, and refuses -
+    404, written down - a secret file under every name Windows opens it by, a file outside the folder however the
+    path is spelled, what a junction or a hard link leads to, the hub's own data inside the project, and a request
+    that names the server otherwise. It listens on 127.0.0.1 only, and after close() on nothing."""
+    root = tmp_path / "proj"
+    (root / "site" / "deep").mkdir(parents=True)
+    (root / "data").mkdir()
+    (root / "site" / "index.html").write_bytes(b"<p>page</p>")
+    (root / "site" / "app.js").write_bytes(b"let a = 1\n")
+    (root / "site" / "style.css").write_bytes(b"p { color: red }\n")
+    (root / "site" / "two words.txt").write_bytes(b"words")
+    (root / ".env").write_bytes(b"TOKEN=x1y2z3\n")
+    (root / "data" / "hub.db").write_bytes(b"the hub's own")
+    (root / ".git").mkdir()
+    (root / ".git" / "config").write_bytes(b'[remote "origin"]\n\turl = https://me:token@example.org/x.git\n')
+    (tmp_path / "outside.html").write_bytes(b"<p>outside</p>")
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "far.html").write_bytes(b"<p>far</p>")
+    monkeypatch.setattr(projects, "HUB_DATA", (root / "data").resolve())
+    os.link(root / ".env", root / "site" / "notes.txt")  # another name of the secret file
+    _winapi.CreateJunction(str(tmp_path / "elsewhere"), str(root / "site" / "way-out"))
+    before = listening()
+    files = snapshot.Files(root)
+    try:
+        assert files.port in listening() - before
+        (mine,) = [c for c in psutil.Process().net_connections(kind="tcp") if c.laddr.port == files.port]
+        assert mine.laddr.ip == "127.0.0.1"  # this computer only
+        assert asked(files, "/site/index.html") == (200, "OK", b"<p>page</p>")
+        assert asked(files, "/site/index.html?v=2#top")[0] == 200 and asked(files, "/site/two%20words.txt")[0] == 200
+        assert asked(files, "/site/index.html", method="HEAD") == (200, "OK", b"")
+        connection = http.client.HTTPConnection("127.0.0.1", files.port, timeout=10)
+        kinds = {}
+        for name in ("index.html", "app.js", "style.css"):
+            connection.request("GET", f"/site/{name}")
+            kinds[name] = connection.getresponse().getheader("Content-Type")
+            connection.close()
+        assert kinds == {"index.html": "text/html", "app.js": "text/javascript", "style.css": "text/css"}
+        assert asked(files, "/site/none.png") == (404, snapshot.NO_FILE, b"")
+        assert asked(files, "/site/")[:2] == (404, snapshot.NO_FILE) and asked(files, "/")[0] == 404  # no listing
+        assert asked(files, "/favicon.ico")[0] == 204  # Edge's own question: not an error of the page
+        assert asked(files, "//127.0.0.1/C$/Windows/win.ini")[:2] == (404, snapshot.NO_FILE)  # a path in the folder
+        assert [asked(files, device)[0] for device in ("/NUL", "/site/CON", "/site/aux.html")] == [404, 404, 404]
+        files.refused.clear()  # a device of Windows is «outside» or «no such file», as the system names it
+        assert asked(files, "/site/index.html", method="POST")[0] == 501 and files.refused == []
+        short = _short(root / ".env")
+        secret = ["/.env", "/.ENV", "/.env.", "/.env%20", "/.env::$DATA", "/%2eenv", "/site/../.env",
+                  "/site/notes.txt", *([f"/{short}"] if short else [])]  # fmt: skip
+        outside = ["/../outside.html", "/%2e%2e/outside.html", "/site/..%2f..%2foutside.html", "/..%5coutside.html",
+                   "/site\\..\\..\\outside.html", "/" + (tmp_path / "outside.html").as_posix(),
+                   "/C:/Windows/win.ini", "/C%3A/Windows/win.ini", "/%5c%5c127.0.0.1%5cC$%5cWindows%5cwin.ini",
+                   "/site/index.html::$DATA", "/site/index.html.", "/site/index.html%20", "/site/way-out/far.html",
+                   "/data/hub.db", "/.git/config", "/.GIT/config",
+                   f"http://127.0.0.1:{files.port}/site/index.html"]  # fmt: skip
+        for path in secret + outside:
+            status, why, body = asked(files, path)
+            assert (status, body) == (404, b"") and why in (snapshot.SECRET, snapshot.OUTSIDE), (path, status, why)
+        assert [why for _path, why in files.refused if why == snapshot.SECRET] and len(files.refused) >= len(secret)
+        assert {path for path, _why in files.refused} == set(secret + outside)
+        for name in ("localhost", "evil.example", f"127.0.0.1:{files.port + 1}"):  # another site that names this one
+            assert asked(files, "/site/index.html", host=name)[:2] == (404, snapshot.OUTSIDE)
+        other = snapshot.Files(tmp_path / "elsewhere")  # two pictures at once: each its own server and folder
+        try:
+            assert other.port != files.port and asked(other, "/far.html")[0] == 200
+            assert asked(other, "/site/index.html")[0] == 404 and asked(files, "/far.html")[0] == 404
+        finally:
+            other.close()
+    finally:
+        files.close()
+    assert listening() == before and not [t for t in threading.enumerate() if t.name.startswith("afo-page-files")]
+    with pytest.raises(OSError):
+        asked(files, "/site/index.html")
+
+
+def _short(path):
+    """The 8.3 name Windows keeps for a file, when the disk keeps them and it differs."""
+    buffer = ctypes.create_unicode_buffer(600)
+    if not ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, 600):
+        return None
+    name = Path(buffer.value).name
+    return name if name.casefold() != path.name.casefold() else None
+
+
+def test_the_server_of_a_pages_files_is_gone_when_the_picture_is_not_taken(tmp_path):
+    """Edge that does not start, a page not drawn in time, a check that fails: the server of the page's files is
+    closed all the same - nothing listens, no thread of it is left; and two pictures at once do not share one."""
+    for name, colour in (("a", "#112233"), ("b", "#445566")):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "index.html").write_bytes(f"<body style='background:{colour}'>".encode())
+    page = snapshot.page_file(tmp_path / "a", "index.html")
+    before = listening()
+
+    def gone():
+        return listening() == before and not [t for t in threading.enumerate() if t.name.startswith("afo-page-files")]
+
+    with pytest.raises(snapshot.SnapshotError, match="Edge did not start"):
+        snapshot.take(page, program=tmp_path / "no-edge.exe")
+    assert gone()
+    with pytest.raises(snapshot.SnapshotError, match="not drawn in 0 s"):
+        snapshot.take(page, timeout_s=0.2)
+    assert gone()
+    with pytest.raises(snapshot.SnapshotError):
+        pagecheck.check(page, [800], picture=False, timeout_s=0.2)
+    assert gone()
+    drawn = {}
+
+    def draw(name):
+        drawn[name] = snapshot.take(snapshot.page_file(tmp_path / name, "index.html"), 400, 300)
+
+    both = [threading.Thread(target=draw, args=(name,)) for name in ("a", "b")]
+    for thread in both:
+        thread.start()
+    for thread in both:
+        thread.join(60)
+    assert {name: picture(data).pixelColor(200, 150).name() for name, data in drawn.items()} == {
+        "a": "#112233", "b": "#445566"}  # fmt: skip
+    assert gone()
 
 
 def _eyes(hub, name, locality, scripts, **extra):  # noqa: F811

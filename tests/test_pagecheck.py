@@ -4,10 +4,11 @@ the CSS the browser dropped, blocks past the edge or of zero size, pictures not 
 gets the page's picture too. Nothing is fetched from the internet."""
 
 import base64
+import logging
 import re
 
 import pytest
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QColor, QImage
 
 from hub import chat as chat_module
 from hub import pagecheck, snapshot
@@ -138,6 +139,65 @@ def test_a_clean_page_is_told_clean_and_a_phone_hears_of_the_viewport(tmp_path, 
             pagecheck.widths_of({"widths": wrong})
 
 
+GROUND, DOT, FAR = "#ffcc00", "#00aa00", "#ff0000"  # the page's own background, its picture, the file outside
+FRAME = "<iframe style='display:block;border:0;width:300px;height:80px' src='{}'></iframe>"
+FRAMED = ("<!doctype html><html><head><link rel='stylesheet' href='look/style.css'></head><body>{frames}"
+          "<img src='look/dot.png' alt=''></body></html>")  # fmt: skip
+
+
+def framed(root, *more):
+    """A project whose page holds frames to its own `.env`, to a file beside the project (by a relative address and
+    by a file: one) and to `more`, then a picture and a style sheet of the project. What the frames are named."""
+    (root / "look").mkdir(parents=True, exist_ok=True)
+    far = root.parent / "outside.html"
+    far.write_bytes(f"<body style='margin:0;background:{FAR}'>OUTSIDE</body>".encode())
+    (root / ".env").write_bytes(b"SECRET_TOKEN=MMMMMMMMMMMMMMMMMMMMMMMMMMMMMM\n" * 4)
+    (root / "look" / "style.css").write_bytes(f"body {{ margin: 0; background: {GROUND} }} img {{ display: block }}"
+                                              .encode())  # fmt: skip
+    dot = QImage(60, 60, QImage.Format.Format_RGB32)
+    dot.fill(QColor(DOT))
+    assert dot.save(str(root / "look" / "dot.png"), "PNG")
+    frames = {".env": ".env", "the file outside": "../outside.html", "the file outside, by file:": far.as_uri()}
+    frames |= {address: address for address in more}
+    page = FRAMED.format(frames="".join(FRAME.format(address) for address in frames.values()))
+    (root / "frames.html").write_bytes(page.encode())
+    return list(frames)
+
+
+def seen_in_frames(data, names):
+    """The frames of framed()'s page that show anything but the page's background, by their names; the picture and
+    the style sheet of the project are drawn."""
+    image = QImage.fromData(data, "PNG")
+    assert not image.isNull()
+    below = 80 * len(names)
+    assert image.pixelColor(30, below + 30).name() == DOT  # the project's picture
+    assert image.pixelColor(600, below + 30).name() == GROUND  # and its style sheet: the page's background
+    ground = {QColor(GROUND).rgb()}
+    return [name for k, name in enumerate(names)
+            if {image.pixel(x, y) for x in range(300) for y in range(80 * k, 80 * k + 80)} != ground]  # fmt: skip
+
+
+@needs_edge
+def test_a_page_shows_no_secret_file_and_no_file_outside_the_project(tmp_path, caplog):
+    """ВО2: a page of a project drew its `.env` and a file beside the project in its frames, and the picture went to
+    the model. The page is drawn through the hub's own server now: it gives the project's files only, never a secret
+    one, and a page that came over http cannot open a file: address - the frames stay empty (the page's background),
+    the refusal is written down, page_check says the file was not loaded; the project's own picture and style sheet
+    are drawn as before. page_snapshot and page_check go the same way."""
+    names = framed(tmp_path / "proj")
+    page = snapshot.page_file(tmp_path / "proj", "frames.html")
+    with caplog.at_level(logging.WARNING, logger="hub.snapshot"):
+        assert seen_in_frames(snapshot.take(page, 800, 400), names) == []
+        found, shot = pagecheck.check(page, [1280], picture=True)
+        assert seen_in_frames(shot, names) == []
+    refused = [r.getMessage() for r in caplog.records if r.name == "hub.snapshot"]
+    assert len([said for said in refused if ".env" in said and "secrets" in said]) == 2, refused  # each of the two
+    assert all("outside.html" in said or ".env" in said for said in refused), refused
+    text = pagecheck.report(found, "frames.html", picture=True)
+    assert "not loaded: .env (a file of secrets: it is not shown)" in text, text
+    assert "not loaded: outside.html (no such file)" in text and "favicon" not in text, text
+
+
 TOOLS_OF = "SELECT tools FROM conversations WHERE id = ?"
 
 
@@ -187,3 +247,31 @@ def test_a_chat_model_checks_its_page_and_one_that_sees_gets_its_picture(hub, re
             assert (image.width(), image.height()) == (1024, 800)
         else:
             assert not checked.get("blob") and not after and "picture at" not in checked["output"]
+
+
+@needs_edge
+def test_a_page_the_model_checks_shows_it_no_secret_and_no_page_of_afo_itself(hub, repo, pages):  # noqa: F811
+    """ВО2 in a chat: the model writes a page with frames to the project's `.env`, to a file beside the project and
+    to a port of AFO itself (here a server of the test stands in for the hub's own) and checks it. AFO's port is
+    never asked - under no name of this computer - and the picture the model gets shows none of them."""
+    names = framed(repo, f"http://127.0.0.1:{pages.port}/own", f"http://localhost:{pages.port}/own")
+    hub.app.state.chat.own_ports = {*hub.app.state.chat.own_ports, pages.port}
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    look = f"<script>fetch('http://127.0.0.1:{pages.port}/asked').catch(() => 0)</script></body>"
+    page = (repo / "frames.html").read_text(encoding="utf-8").replace("</body>", look)
+    write = ("write_file", {"project": "proj", "path": "site.html", "content": page})
+    model = use(hub, Eyes("eyes", [[write], [("page_check", {"project": "proj", "path": "site.html",
+                                                              "widths": [1280]})], "Вижу."], True))  # fmt: skip
+    conv = hub.post("/v1/conversations", json={}).json()["id"]
+    assert hub.put(f"/v1/conversations/{conv}/projects", json={"project_ids": [pid]}).status_code == 200
+    assert hub.put(f"/v1/conversations/{conv}/context", json={"mode": "trusted"}).status_code == 200
+    sent = hub.post(f"/v1/conversations/{conv}/messages", json={"content": "Сделай и проверь", "model_id": "eyes/m"})
+    assert sent.status_code == 202, sent.text
+    (checked,) = [b for m in finished(hub, conv) for b in m["content"]
+                  if b.get("type") == "tool_result" and b["name"] == "page_check"]  # fmt: skip
+    assert checked["error"] is False, checked["output"]
+    assert pages.asked == []  # AFO's own port: not a frame's, not a script's request
+    (shown,) = [m for m in model.prompts[-1] if m.get("images")]
+    leaked = seen_in_frames(base64.b64decode(shown["images"][0]["data"]), names)
+    assert not {".env", "the file outside", "the file outside, by file:"} & set(leaked), leaked
+    assert "not loaded: .env (a file of secrets: it is not shown)" in checked["output"], checked["output"]

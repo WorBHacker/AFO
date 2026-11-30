@@ -2,7 +2,8 @@
 2026-11-27: the model does not see what is wrong with its own page).
 
 Microsoft Edge without a window, as for page_snapshot (hub/snapshot.py: its own empty profile in a temporary folder,
-the internet cut off, only this computer's pages and a project's or a task's HTML files), but driven through its
+the internet and AFO's own ports cut off, only this computer's pages and a project's or a task's HTML files - a file
+through the hub's own server of its folder, never as file://), but driven through its
 DevTools (`--remote-debugging-port=0`: a port of this computer only, for the few seconds of the check, chosen by Edge
 and written in the profile's folder). The page is opened at two or three window widths and told back in words: the
 errors of its console (scripts, files not loaded), the CSS the browser dropped (an unknown property, a value it does
@@ -18,6 +19,7 @@ import re
 import subprocess
 import tempfile
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -78,6 +80,10 @@ OTHERS = ("-moz-", "-ms-", "-o-")  # other browsers' own properties and selector
 AT_NAME = re.compile(r"@([-\w]+)")
 IMPORTANT = re.compile(r"!\s*important\s*$", re.IGNORECASE)
 OTHERS_SELECTOR = re.compile(r":-(?:moz|ms|o)-", re.IGNORECASE)
+# why a file of this computer was not loaded, in the answer's words: Edge's own for a file, and the 404 of the server
+# an HTML file's page comes through (snapshot.Files) - its reason as that server said it
+NOT_LOADED = {"net::ERR_FILE_NOT_FOUND": snapshot.NO_FILE} | {
+    f"the server responded with a status of 404 ({why})": why for why in snapshot.REFUSALS}  # fmt: skip
 
 # weighed in the page: 0 - taken; 1 - a selector it cannot read; 2 - a value it does not take; 3 - no such property
 WEIGH_JS = """(items) => items.map(it => {
@@ -292,18 +298,26 @@ def css_items(text: str, source: str, first_line: int = 1, inside: str | None = 
     return items
 
 
-def check(page: str, widths: list[int], *, picture: bool, program: Path | None = None,
+def check(page: str | snapshot.FilePage, widths: list[int], *, picture: bool, own_ports: Iterable[int] = (),
+          program: Path | None = None,
           timeout_s: float = TIMEOUT_S) -> tuple[dict[str, Any], bytes | None]:  # fmt: skip
     """What is wrong with `page` at each width (blocking), and its picture at the first when `picture`: Edge without
-    a window and its DevTools, its own empty profile, the internet cut off. SnapshotError when Edge is not there,
+    a window and its DevTools, its own empty profile, the internet and AFO's `own_ports` cut off; an HTML file -
+    through its own server (snapshot.Files), gone when this returns or raises. SnapshotError when Edge is not there,
     the page does not open or the time is out."""
     program = program or snapshot.edge()
     if program is None:
         raise SnapshotError("Microsoft Edge is not found on this computer: page_check needs it")
+    with snapshot.served(page) as address:
+        return _check(address, widths, picture, snapshot.closed(own_ports), program, timeout_s)
+
+
+def _check(page: str, widths: list[int], picture: bool, rules: list[str], program: Path,
+           timeout_s: float) -> tuple[dict[str, Any], bytes | None]:  # fmt: skip
     folder = Path(tempfile.mkdtemp(prefix="afo-check-"))
     command = [str(program), "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
                "--disable-extensions", "--disable-sync", "--disable-background-networking",
-               "--disable-component-update", "--hide-scrollbars", f"--proxy-server={snapshot.NOWHERE}",
+               "--disable-component-update", "--hide-scrollbars", f"--proxy-server={snapshot.NOWHERE}", *rules,
                f"--user-data-dir={folder / 'profile'}", "--remote-debugging-port=0", "about:blank"]  # fmt: skip
     flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
     deadline = time.monotonic() + timeout_s
@@ -440,7 +454,9 @@ def _console(events: list[dict[str, Any]]) -> list[tuple[str, str]]:
         method, params = event.get("method"), event.get("params") or {}
         if method == "Runtime.exceptionThrown":
             details = params.get("exceptionDetails") or {}
-            said = ((details.get("exception") or {}).get("description") or details.get("text") or "").strip()
+            head = str(details.get("text") or "").strip()  # «Uncaught» when the page's own script threw: its error
+            thrown = str((details.get("exception") or {}).get("description") or "").strip()  # comes apart, with
+            said = f"{head} {thrown}" if head and thrown and not thrown.startswith(head) else thrown or head  # a stack
             said = said.splitlines()[0] if said else "an error"
             place = f" - {_file(details.get('url', ''))}:{int(details.get('lineNumber') or 0) + 1}" if details.get(
                 "url") else ""  # fmt: skip
@@ -463,7 +479,7 @@ def _console(events: list[dict[str, Any]]) -> list[tuple[str, str]]:
                     out.append(("internet", url[:200]))
                     continue
                 why = text.removeprefix("Failed to load resource:").strip()
-                why = {"net::ERR_FILE_NOT_FOUND": "no such file"}.get(why, why)
+                why = NOT_LOADED.get(why, why)
                 out.append(("error", f"not loaded: {_file(url)} ({why[:120]})"))
                 continue
             kind = "warning" if entry["level"] == "warning" else "error"

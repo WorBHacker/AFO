@@ -216,7 +216,8 @@ class ChatService:
         self.goals = None  # set by the server: a chat's goal hears how each of its turns ended (D44, 11.1)
         self.blobs: Path | None = None  # data/blobs: the files and pictures sent with messages (2026-10-29)
         self.visual: visual.Visual | None = None  # set by the server: pictures a model asks for (29.6, D55)
-        self.own_ports: set[int] = set()  # set by the server: the hub's and llama-swap's - page_snapshot's not (61.7)
+        # set by the server: the hub's and llama-swap's - not page_snapshot's or page_check's, nor their pages' (61.7)
+        self.own_ports: set[int] = set()
         self.card = GpuCard()  # the server's: a local model's turn counts on it as a whole (48.9а)
         # set by the server: words when other programs hold the memory a loading model needs (38.2, the installer's)
         self.memory_now: Callable[[str, str], Awaitable[str]] | None = None
@@ -1425,7 +1426,7 @@ class ChatService:
         try:
             width, height = snapshot.size(args)
             page, shown = await self._page_of(conversation_id, args, ctx, cloud)
-            data = await asyncio.to_thread(snapshot.take, page, width, height)
+            data = await asyncio.to_thread(snapshot.take, page, width, height, own_ports=set(self.own_ports))
         except snapshot.SnapshotError as exc:
             return str(exc), True, {}
         if self.blobs is None:
@@ -1444,7 +1445,8 @@ class ChatService:
             widths = pagecheck.widths_of(args)
             page, shown = await self._page_of(conversation_id, args, ctx, cloud)
             drawn = sees and self.blobs is not None
-            found, data = await asyncio.to_thread(pagecheck.check, page, widths, picture=drawn)
+            found, data = await asyncio.to_thread(pagecheck.check, page, widths, picture=drawn,
+                                                  own_ports=set(self.own_ports))  # fmt: skip
         except snapshot.SnapshotError as exc:
             return str(exc), True, {}
         said = pagecheck.report(found, shown, picture=data is not None)
@@ -1453,9 +1455,11 @@ class ChatService:
         blob = await asyncio.to_thread(attachments.keep, self.blobs, data)
         return said, False, {"blob": blob, "media_type": "image/png", "size": len(data)}
 
-    async def _page_of(self, conversation_id: str, args: dict, ctx: ToolContext, cloud: bool) -> tuple[str, str]:
+    async def _page_of(self, conversation_id: str, args: dict, ctx: ToolContext,
+                       cloud: bool) -> tuple[str | snapshot.FilePage, str]:  # fmt: skip
         """The page page_snapshot or page_check opens and how its answer names it: a page of this computer (`url`), an
-        HTML file of a task's copy or of the chat's project (`path`); SnapshotError when it may not be opened."""
+        HTML file of a task's copy or of the chat's project (`path`) - drawn through the hub's own server of that
+        folder, which gives no secret file and nothing outside it (ВО2); SnapshotError when it may not be opened."""
         if args.get("url"):
             if cloud and await self._db.acall(lambda c: any(not p.cloud_ok for p in _attached(c, conversation_id))):
                 raise snapshot.SnapshotError("a page of this computer is not shown to a cloud model in a chat with "
