@@ -28,7 +28,9 @@ moves to it - the rest of the file waits in the sandbox.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import dataclasses
+import functools
 import os
 import re
 import shutil
@@ -37,6 +39,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from ctypes import wintypes
 from pathlib import Path
 from typing import Any
 
@@ -464,7 +467,9 @@ def apply(folder: Path, conversation_id: str, project: Project, only: list[str] 
     """The sandbox's changes onto the project's working tree - all, or `only` the files ticked (17.1, D51), and of
     a file in `hunks` only those hunks (17.4). What is left (`kept`) stays in the sandbox, past its moved base; with
     nothing left, the sandbox goes - unless `keep` (the chat's goal is still open, 19.2): the goal works on there, with
-    what the user took, so the base moves past all of it."""
+    what the user took, so the base moves past all of it. All of the files or none (ВО36): one that cannot be read
+    or replaced - read-only, open in another program - is a SandboxError in the user's words before anything is
+    written, and a write that fails in the middle puts back what was written."""
     found = changes(folder, conversation_id, project)
     files = found["files"] if only is None else chosen(found["files"], only)
     picked = parts(files, hunks or {})
@@ -477,15 +482,17 @@ def apply(folder: Path, conversation_id: str, project: Project, only: list[str] 
     partial = [f for f in files if f["path"] in picked]
     taken = {f["path"]: edits.compose(v, set(picked[f["path"]])).after
              for f, v in zip(partial, _versions(path, base, partial), strict=True) if v is not None}  # fmt: skip
-    # every file worked out first: one git cannot read stops it all before the project is touched
-    planned = [(f["path"], *_merge_one(project.root, path, base, f["path"], f["status"], taken.get(f["path"])))
-               for f in files]  # fmt: skip
-    for name, data, _clean in planned:
-        target = projects.resolve_inside(project.root, name)
-        if data is None:
-            target.unlink(missing_ok=True)
-        else:
-            write_atomic(target, data)  # the whole file or nothing (D46)
+    # every file worked out first: one that cannot be read stops it all before the project is touched
+    planned = []
+    for f in files:
+        try:
+            merged = _merge_one(project.root, path, base, f["path"], f["status"], taken.get(f["path"]))
+        except OSError as exc:  # the project's file, open in a program that shares it with nobody
+            raise SandboxError(_unwritten(f["path"], exc)) from exc
+        planned.append((f["path"], *merged))
+    # and every file looked at before the first write (ВО36): one that cannot be replaced stops it all too
+    looked = [(name, _looked_at(project.root, name, data), data) for name, data, _clean in planned]
+    _write_all([(name, *found_there, data) for name, found_there, data in looked if found_there is not None])
     kept = [f["path"] for f in found["files"] if f not in files or f["path"] in taken]
     if kept or keep:
         _advance(project, path, conversation_id, base, [f["path"] for f in files], taken)
@@ -493,6 +500,119 @@ def apply(folder: Path, conversation_id: str, project: Project, only: list[str] 
         discard(folder, conversation_id, project)
     return {"applied": [name for name, _data, _clean in planned],
             "conflicts": [name for name, _data, clean in planned if not clean], "kept": kept}  # fmt: skip
+
+
+# «Применить» is all or nothing (the audit of internal errors, ВО36): the files were written one after another, and
+# one that could not be - read-only, open in another program - left the project half changed, with an error that was
+# no SandboxError (HTTP 500)
+DELETE, SHARED, OPEN_EXISTING = 0x00010000, 0x00000007, 3  # CreateFileW: the right to delete; share all three
+ACCESS_DENIED, SHARING_VIOLATION, LOCK_VIOLATION = 5, 32, 33
+HELD_WAITS = (0.05, 0.2, 0.5)  # a file held for a moment is looked at again, as long as changes.write_atomic tries
+
+
+def _unwritten(name: str, error: OSError) -> str:
+    """Why a file did not go onto the project, in words the user reads."""
+    if isinstance(error, PermissionError) or getattr(error, "winerror", None) in (SHARING_VIOLATION, LOCK_VIOLATION):
+        return tr("файл {name} занят другой программой — ничего не перенесено", name=name)
+    return tr("файл {name} не записался: {error} — ничего не перенесено", name=name, error=error.strerror or error)
+
+
+@functools.cache
+def _kernel32() -> Any:
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)  # fmt: skip
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    return kernel32
+
+
+def _replaceable(target: Path) -> bool:
+    """No other program holds the file so that it cannot be replaced or deleted. Windows replaces a file open
+    elsewhere only when that program shares deleting it, and most do not (an editor, Python's own open): opening it
+    for writing would succeed there, and the write - a rename over it - would not. So the file is opened with the
+    right to delete it, which is what the write needs. Elsewhere than Windows an open file is replaced freely."""
+    if os.name != "nt":
+        return True
+    kernel32 = _kernel32()
+    handle = kernel32.CreateFileW(str(target), DELETE, SHARED, None, OPEN_EXISTING, 0, None)
+    if handle in (None, wintypes.HANDLE(-1).value):
+        return ctypes.get_last_error() not in (ACCESS_DENIED, SHARING_VIOLATION)  # another reason: the write says it
+    kernel32.CloseHandle(handle)
+    return True
+
+
+def _looked_at(root: Path, name: str, data: bytes | None) -> tuple[Path, bytes | None] | None:
+    """A file of the project before anything is written: where it is and its bytes now - what a write that fails
+    later puts back. None: it is as it should be already, nothing to write. SandboxError, in words, when it cannot
+    be replaced: read-only, or held by another program."""
+    try:
+        target = projects.resolve_inside(root, name)
+        before = target.read_bytes() if target.is_file() else None
+    except projects.ProjectError as exc:
+        said = tr("файл {name} не записался: {error} — ничего не перенесено", name=name, error=exc)
+        raise SandboxError(said) from exc
+    except OSError as exc:
+        raise SandboxError(_unwritten(name, exc)) from exc
+    if before == data:
+        return None
+    if before is not None:
+        if not os.access(target, os.W_OK):
+            raise SandboxError(tr("файл {name} только для чтения — ничего не перенесено", name=name))
+        for wait in (*HELD_WAITS, None):  # an antivirus or an editor holds a file for a moment, as write_atomic knows
+            if _replaceable(target):
+                break
+            if wait is None:
+                raise SandboxError(tr("файл {name} занят другой программой — ничего не перенесено", name=name))
+            time.sleep(wait)
+    return target, before
+
+
+def _write_all(files: list[tuple[str, Path, bytes | None, bytes | None]]) -> None:
+    """Each (name, where, its bytes now, its bytes to be; None - no file) written, the whole file or nothing (D46) -
+    and all of them or none: a write that fails in the middle (what `_looked_at` could not foresee: a file taken by
+    a program since, a file standing where a folder must go) puts back what was written before it."""
+    done: list[tuple[str, Path, bytes | None, list[Path]]] = []
+    for name, target, before, data in files:
+        made = []  # the folders this write makes, the deepest first
+        for folder in target.parents:
+            if folder.exists():
+                break
+            made.append(folder)
+        try:
+            if data is None:
+                target.unlink(missing_ok=True)
+            else:
+                write_atomic(target, data)
+        except OSError as exc:  # this file is as it was: only the folders made for it go
+            for folder in made:
+                with contextlib.suppress(OSError):
+                    folder.rmdir()
+            stuck = _put_back(done)
+            if stuck:
+                said = tr("файл {name} не записался: {error}; вернуть прежнее не вышло у: {files}", name=name,
+                          error=exc.strerror or exc, files=", ".join(stuck))  # fmt: skip
+                raise SandboxError(said) from exc
+            raise SandboxError(_unwritten(name, exc)) from exc
+        done.append((name, target, before, made))
+
+
+def _put_back(done: list[tuple[str, Path, bytes | None, list[Path]]]) -> list[str]:
+    """What was written, undone - the last first: a file as it was, a new one and the folders made for it away. The
+    names of those that could not be put back."""
+    stuck = []
+    for name, target, before, made in reversed(done):
+        try:
+            if before is None:
+                target.unlink(missing_ok=True)
+            else:
+                write_atomic(target, before)
+        except OSError:
+            stuck.append(name)
+        for folder in made:
+            with contextlib.suppress(OSError):
+                folder.rmdir()
+    return stuck
 
 
 def _advance(project: Project, path: Path, conversation_id: str, base: str, names: list[str],

@@ -2,6 +2,7 @@
 on a branch of its own; the project stays as it was until the user applies the diff, or throws it away."""
 
 import contextlib
+import stat
 import subprocess
 import sys
 
@@ -481,12 +482,13 @@ def test_a_node_projects_copy_gets_its_packages_and_removing_the_copy_leaves_the
 
 
 @contextlib.contextmanager
-def a_program_holding(file):
-    """A real program at work in the file's folder with the file open, as a server the model started in the copy
-    holds its log: Windows lets nobody delete or move that file, nor the folder around it."""
-    code = f"import time\nlog = open({str(file)!r}, 'w')\nlog.write('up')\nlog.flush()\nprint('up', flush=True)\n" \
-           "time.sleep(120)\n"  # fmt: skip
-    program = subprocess.Popen([sys.executable, "-c", code], cwd=file.parent, stdout=subprocess.PIPE)
+def a_program(opening, cwd):
+    """A real program that runs `opening` (Python: it opens a file) and stays at work in `cwd`. The interpreter
+    itself, not the virtual environment's python.exe: that one starts the interpreter as its child, which lives on a
+    moment after its starter is killed - with the file still open."""
+    code = f"import time\n{opening}\nprint('up', flush=True)\ntime.sleep(120)\n"
+    python = getattr(sys, "_base_executable", None) or sys.executable
+    program = subprocess.Popen([python, "-c", code], cwd=cwd, stdout=subprocess.PIPE)
     try:
         assert program.stdout.readline().strip() == b"up"
         yield program
@@ -494,6 +496,26 @@ def a_program_holding(file):
         program.kill()
         program.wait()
         program.stdout.close()
+
+
+def a_program_holding(file):
+    """A real program at work in the file's folder with the file open, as a server the model started in the copy
+    holds its log: Windows lets nobody delete or move that file, nor the folder around it."""
+    return a_program(f"log = open({str(file)!r}, 'w')\nlog.write('up')\nlog.flush()", file.parent)
+
+
+def a_program_reading(file, *, shared):
+    """Another program has the project's file open: `shared` - others may read and write it meanwhile (an editor,
+    Python's own open), but not replace or delete it; not shared - nobody else opens it at all."""
+    if shared:
+        return a_program(f"held = open({str(file)!r}, 'rb')", file.parent.parent)
+    alone = ("import ctypes\nkernel = ctypes.WinDLL('kernel32', use_last_error=True)\n"
+             "kernel.CreateFileW.restype = ctypes.c_void_p\n"
+             "kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, "
+             "ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]\n"
+             f"held = kernel.CreateFileW({str(file)!r}, 0x80000000, 0, None, 3, 0, None)\n"  # GENERIC_READ, no sharing
+             "assert held not in (None, ctypes.c_void_p(-1).value), ctypes.get_last_error()")  # fmt: skip
+    return a_program(alone, file.parent.parent)
 
 
 def worktrees(repo):
@@ -577,3 +599,109 @@ def test_discarding_while_the_model_writes_waits_for_its_turn(hub, repo):  # noq
     assert [e["payload"].get("after_turn") for e in events] == [True]
     assert hub.post(f"/v1/conversations/{conv}/sandbox/{pid}/discard").json() == {"discarded": pid}  # idle: at once
     assert not copy.exists()
+
+
+THREE = ("a.txt", "b.txt", "c.txt")
+
+
+def three_files(repo):
+    """Three files committed in the project, as `three_changed` then changes all of them in a copy."""
+    for name in THREE:
+        write(repo, name, "old\n")
+    run_git(repo, "add", *THREE)
+    run_git(repo, "commit", "-q", "-m", "three files")
+
+
+def three_changed(folder, chat, project):
+    inside = sb.ensure(folder, chat, project)
+    for name in THREE:
+        write(inside.root, name, "new\n")
+    return inside
+
+
+@contextlib.contextmanager
+def trouble_with(file, trouble):
+    """The project's file cannot be replaced: read-only, or another program has it open."""
+    if trouble == "read-only":
+        file.chmod(stat.S_IREAD)
+        try:
+            yield
+        finally:
+            file.chmod(stat.S_IWRITE)
+    else:
+        with a_program_reading(file, shared=trouble == "open in a program that lets others read it"):
+            yield
+
+
+TROUBLES = {
+    "read-only": "файл b.txt только для чтения — ничего не перенесено",
+    "open in a program that lets others read it": "файл b.txt занят другой программой — ничего не перенесено",
+    "open in a program that shares it with nobody": "файл b.txt занят другой программой — ничего не перенесено",
+}
+
+
+@pytest.mark.parametrize("trouble", list(TROUBLES))
+def test_applying_is_all_or_nothing(repo, tmp_path, trouble):
+    """The audit of internal errors, ВО36 (step 1.11): «Применить» wrote the files one after another, and one that
+    could not be written - read-only, or open in another program - stopped it in the middle with an error that is no
+    SandboxError (HTTP 500): `a.txt` new, `b.txt` and `c.txt` old. Now every file is looked at before the first
+    write, and the refusal is in words: the project as it was, the copy whole, and the same «Применить» goes through
+    once the file is free."""
+    three_files(repo)
+    folder = tmp_path / "worktrees"
+    project = project_of(repo)
+    inside = three_changed(folder, "conv-t", project)
+    with trouble_with(repo / "b.txt", trouble), pytest.raises(sb.SandboxError) as refused:
+        sb.apply(folder, "conv-t", project)
+    assert str(refused.value) == TROUBLES[trouble]
+    assert [(repo / name).read_text(encoding="utf-8") for name in THREE] == ["old\n"] * 3  # the old code: a.txt new
+    assert (inside.root / ".git").exists() and [f["path"] for f in sb.changes(folder, "conv-t", project)["files"]] == [
+        *THREE]  # fmt: skip
+    assert [p.name for p in repo.iterdir() if p.name.endswith(".localchat")] == []  # nothing half-written beside them
+    assert sb.apply(folder, "conv-t", project) == {"applied": [*THREE], "conflicts": [], "kept": []}
+    assert [(repo / name).read_text(encoding="utf-8") for name in THREE] == ["new\n"] * 3
+
+
+def test_a_write_that_fails_in_the_middle_puts_back_what_was_written(repo, tmp_path):
+    """ВО36: what no look beforehand foresees - here a file of the person's own stands where the copy's new folder
+    must go - stops the writing in the middle; what was written by then goes back: the changed file as it was, the
+    new file and the folder made for it away."""
+    three_files(repo)
+    folder = tmp_path / "worktrees"
+    project = project_of(repo)
+    inside = three_changed(folder, "conv-m", project)
+    (inside.root / "aa" / "deep").mkdir(parents=True)
+    write(inside.root, "aa/deep/x.txt", "x\n")
+    (inside.root / "docs").mkdir()
+    write(inside.root, "docs/new.md", "# Н\n")
+    write(repo, "docs", "the person's own file, not in git\n")  # a file where the copy has a folder
+    with pytest.raises(sb.SandboxError) as refused:
+        sb.apply(folder, "conv-m", project)
+    assert str(refused.value).startswith("файл docs/new.md не записался: ")
+    assert str(refused.value).endswith(" — ничего не перенесено")
+    assert [(repo / name).read_text(encoding="utf-8") for name in THREE] == ["old\n"] * 3  # the old code: a.txt new
+    assert not (repo / "aa").exists() and (repo / "docs").read_text(encoding="utf-8").startswith("the person's")
+    assert (inside.root / "docs" / "new.md").is_file()  # the copy stays whole
+
+
+def test_a_refused_apply_is_said_in_words_at_once_and_after_the_turn(hub, repo):  # noqa: F811
+    """ВО36: the route answered 500 to a file that could not be written, and an apply that waited for the turn's end
+    (19.7) failed with a line in the log alone. Now: 409 with the words, and `sandbox.apply_failed` with them."""
+    three_files(repo)
+    asks = {"id": "c1", "name": "run_command", "input": {"project": "proj", "command": "echo x"}}
+    pid, conv, _provider = setup_chat(hub, repo, [[asks]], mode="sandbox")
+    three_changed(hub.app.state.chat.sandboxes, conv, project_of(repo, pid))
+    url = f"/v1/conversations/{conv}/sandbox/{pid}/apply"
+    with trouble_with(repo / "b.txt", "read-only"):
+        said = hub.post(url)
+        assert (said.status_code, said.json()["detail"]) == (409, TROUBLES["read-only"])
+        say(hub, conv)
+        asked = wait(lambda: hub.get("/v1/approvals").json()["approvals"])[0]  # the turn waits for the user: busy
+        assert hub.post(url).json()["deferred"] is True
+        hub.post(f"/v1/approvals/{asked['id']}", json={"allow": False})
+        finished(hub, conv)
+    failed = [e["payload"] for e in hub.get("/v1/feed", params={"types": "sandbox.*"}).json()["events"]
+              if e["type"] == "sandbox.apply_failed"]  # fmt: skip
+    assert [(f["project_id"], f["detail"]) for f in failed] == [(pid, TROUBLES["read-only"])]
+    assert [(repo / name).read_text(encoding="utf-8") for name in THREE] == ["old\n"] * 3
+    assert hub.post(url).json()["applied"] == [*THREE]  # the file is free: it goes

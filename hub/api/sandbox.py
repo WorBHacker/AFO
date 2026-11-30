@@ -63,7 +63,8 @@ async def apply_sandbox(conversation_id: str, project_id: str, request: Request,
                         client: Annotated[Client, Depends(require_client)],
                         body: Files | None = None) -> dict:  # fmt: skip
     """The sandbox's changes onto the project; with `files`, only those, and with `hunks` only those hunks of a
-    file - the rest stays in the sandbox (`kept`). A file or hunk that is not there: 409, nothing written. With all
+    file - the rest stays in the sandbox (`kept`). A file or hunk that is not there: 409, nothing written; so is a
+    file of the project that cannot be replaced - read-only, open in another program (ВО36) - in words. With all
     of it gone the sandbox goes too - but not while the chat's goal is open: it works on there (19.2). While the
     model writes, the choice waits for its turn to end and goes then, before the next turn (19.7): `deferred`; and
     the event `sandbox.applied` (or `sandbox.apply_failed`) says how it went."""
