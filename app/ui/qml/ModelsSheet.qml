@@ -538,6 +538,28 @@ Sheet {
                 value: ModelSetup.launchPreset
                 onPicked: (id) => ModelSetup.applyLaunchPreset(id)
             }
+            Row {  // portion 8, step 7: a model set by the old «Быстрее» (8 thousand) matches none of the three now
+                objectName: "launchOldFast"
+                visible: ModelSetup.launch.editable === true && ModelSetup.launchOldFast
+                width: parent.width
+                spacing: 10
+                Text {
+                    width: parent.width - newFast.width - parent.spacing
+                    anchors.verticalCenter: parent.verticalCenter
+                    wrapMode: Text.Wrap
+                    text: qsTr("Сейчас — прежнее «Быстрее»: 8 тыс. контекста. Новое «Быстрее» — 16 тыс.")
+                    color: Theme.p.text_soft
+                    font.family: Theme.uiFont
+                    font.pixelSize: 13
+                }
+                PlainButton {
+                    id: newFast
+                    objectName: "launchNewFast"
+                    enabled: !ModelSetup.launchBusy
+                    text: qsTr("Поставить новое")
+                    onClicked: ModelSetup.takeNewFast()
+                }
+            }
             Text {  // 0.1.15: whether the model with these settings fits the graphics card, in plain words
                 objectName: "launchVerdict"
                 visible: ModelSetup.launch.editable === true && text !== ""

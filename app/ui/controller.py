@@ -205,6 +205,7 @@ class Controller(QObject):
         self._interrupted: set[str] = set()  # chats whose answer the hub lost, not yet shown so (_end_dead_run)
         self.live: dict[str, LiveRun] = {}
         self._run_models: dict[str, str] = {}  # each running chat's model: a run's answers after tool steps, too
+        self.llama_reachable: bool | None = None  # llama-swap answers, by the hub's last system.status (None: not yet)
         self.current: str | None = None
         self.messages = RowModel(self)
         self.session = presenter.Session()
@@ -1155,6 +1156,9 @@ class Controller(QObject):
     def _show_status(self, status: dict[str, Any]) -> None:
         loaded_before = self._status["loaded"]
         self._status = rows.status_parts(status)
+        if "local" in status:  # llama-swap, as the hub looks at it every 2 s
+            self.llama_reachable = (status.get("local") or {}).get("reachable")
+            self.model_setup.llama_seen(self.llama_reachable)
         self.statusChanged.emit()
         if self._status["loaded"] != loaded_before:
             self.modelChanged.emit()  # the picker marks what is in VRAM

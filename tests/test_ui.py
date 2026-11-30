@@ -10750,6 +10750,89 @@ def test_writing_a_model_larger_than_the_card_asks_first(qapp):
         quick.close()
 
 
+def test_the_sheets_line_that_llama_swap_does_not_answer_goes_once_it_answers(app):
+    """Portion 8, step 7 (found at step 6 of portion 6; DirectorIssues 47): a write llama-swap did not confirm left
+    «Записано, но не проверено: llama-swap не отвечает» in the sheet till the next click, though the status bar saw
+    it answer again. Now, while the line is still that, llama-swap seen down and then up says «снова отвечает»; a
+    look that came before the line does not, and nor does anything once something else was said."""
+    app._set_models([*MODELS, {"id": "llama-swap/big", "model_ref": "big", "name": "Big", "locality": "local",
+                               "provider": "llama-swap", "prices": {}}])  # fmt: skip
+    setup = app.model_setup
+    setup.open("llama-swap/big")
+    wait_until(lambda: not app.bg.busy and setup.launch.get("engine") == "llama.cpp")
+    send(app, "system.status", STATUS)  # it answers: a look older than the write
+
+    def unconfirmed(model_id, changes):
+        app.client.model_calls.append(("launch", model_id, changes))
+        return {"changed": True, "verified": False, "problem": "llama-swap не отвечает", "backup": "config.yaml.bak-7",
+                "models": [{**m, **changes} if m["id"] == model_id else m for m in LLAMA]}  # fmt: skip
+
+    app.client.change_llama_model = unconfirmed
+    setup.setLaunch("context", "16384")
+    setup.saveLaunch()
+    wait_until(lambda: not app.bg.busy and not setup.launchBusy)
+    assert setup.launchStatus.startswith("Записано, но не проверено: llama-swap не отвечает")
+    send(app, "system.status", STATUS)  # up again, but no «down» seen since the write: as it was
+    assert setup.launchStatus.startswith("Записано, но не проверено")
+    send(app, "system.status", {**STATUS, "local": {"reachable": False, "running": []}})
+    assert setup.launchStatus.startswith("Записано, но не проверено")
+    send(app, "system.status", STATUS)  # down, then up
+    assert setup.launchStatus.startswith("Записано, llama-swap снова отвечает") and "config.yaml.bak-7" in (
+        setup.launchStatus)  # fmt: skip
+
+    setup.setLaunch("context", "32768")
+    setup.saveLaunch()
+    wait_until(lambda: not app.bg.busy and not setup.launchBusy)
+    assert setup.launchStatus.startswith("Записано, но не проверено")
+    setup.trialLaunch()  # something else said meanwhile: that stays
+    wait_until(lambda: not app.bg.busy and not setup.launchBusy)
+    said = setup.launchStatus
+    assert "не запустилась" in said
+    send(app, "system.status", {**STATUS, "local": {"reachable": False, "running": []}})
+    send(app, "system.status", STATUS)
+    assert setup.launchStatus == said
+
+
+def test_a_model_set_by_the_old_fast_is_said_so_and_takes_the_new_at_one_click(qapp):
+    """Portion 8, step 7 (found at step 4 of portion 6; DirectorIssues 49): «Быстрее» is 16 thousand since portion
+    6, and a model set by the old one (8 thousand, q8_0) matched none of the three presets - nothing was marked, as if
+    the settings had gone astray. Now the sheet says «прежнее „Быстрее“» under the presets, and «Поставить новое»
+    writes the new one at a click; other settings say nothing of it."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.llama_big = {"context": 8192}  # written by the old «Быстрее»
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app._set_models([*MODELS, {"id": "llama-swap/big", "model_ref": "big", "name": "Big", "locality": "local",
+                                   "provider": "llama-swap", "prices": {}}])  # fmt: skip
+        sheet = quick.window.findChild(QObject, "modelsSheet")
+        setup = app.model_setup
+        setup.open("llama-swap/big")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: not app.bg.busy and setup.launch.get("editable") and sheet.property("opened"))
+        row = item_named(sheet.property("contentItem"), "launchOldFast")
+        assert setup.launchPreset == "" and setup.launchOldFast and row.property("visible")
+        assert item_saying(row, "Сейчас — прежнее «Быстрее»: 8 тыс. контекста. Новое «Быстрее» — 16 тыс.") is not None
+        click(quick.window, item_named(row, "launchNewFast"))
+        wait_until(lambda: not app.bg.busy and not setup.launchBusy and client.model_calls)
+        assert [c for c in client.model_calls if c[0] == "launch"] == [("launch", "big", {"context": 16384})]
+        assert not setup.launchOldFast and setup.launchPreset == "fast"
+        for _ in range(10):
+            QApplication.processEvents()
+        assert not row.property("visible")
+        setup.setLaunch("context", "4096")  # other settings: nothing said of the old one
+        assert not setup.launchOldFast
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 UNLOADED = "\nМодели на это время выгружены из видеопамяти, после замера вернутся сами."
 
 

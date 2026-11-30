@@ -268,6 +268,25 @@ def preset_of(draft: dict[str, str], view: dict[str, Any], vram_total_mib: int |
                  if draft and preset_draft(p, draft, view, vram_total_mib, reserve_gib) == draft), "")  # fmt: skip
 
 
+OLD_FAST = {"context": 8192, "cache_type": "q8_0"}  # «Быстрее» before «Стабилизация» portion 6 (16 thousand since)
+
+
+def old_fast(draft: dict[str, str], view: dict[str, Any], vram_total_mib: int | None,
+             reserve_gib: float | None = None) -> bool:  # fmt: skip
+    """The launch fields are the old «Быстрее»'s (portion 8, step 7; DirectorIssues 49): as preset_draft made them
+    then - 8 thousand, or the model's own trained context when that was less."""
+    if not draft:
+        return False
+    info = view.get("info") or {}
+    trained = info.get("context_trained")
+    context = min(OLD_FAST["context"], trained) if trained else OLD_FAST["context"]
+    cache = OLD_FAST["cache_type"] if quantized_cache(info) else "f16"
+    out = {**draft, "context": str(context), "cache_type": cache, "gpu_mode": "all", "gpu_n": ""}
+    if not _whole(out, view, vram_total_mib, reserve_gib):
+        out = {**out, "gpu_mode": "auto"}
+    return out == draft and preset_of(draft, view, vram_total_mib, reserve_gib) == ""
+
+
 # (45.1в) a model AFO installed through its Strata: Strata's own settings (hub/strata.py's checked) as the panel's
 # choices - "0" requests at once: Strata's own, fit to the card
 STRATA_CHOICES = {
@@ -700,6 +719,8 @@ class ModelSetup(QObject):
         self._launch_failed = False  # the launch's status says it went wrong: red
         self._launch_asked = False  # llama-swap's config is being read for this model (stage 40: where its context is)
         self._launch_busy = False
+        self._unanswered: tuple[str, str] | None = None  # «не проверено: llama-swap не отвечает» shown, its backup
+        self._seen_down = False  # llama-swap seen not answering since that line
         app.modelChanged.connect(self.choicesChanged)
 
     # ================= for QML =================
@@ -823,6 +844,35 @@ class ModelSetup(QObject):
     @Property(str, notify=changed)
     def launchPreset(self) -> str:
         return preset_of(self._launch_draft, self._launch, self._vram_mib, self._reserve_gib)
+
+    def llama_seen(self, reachable: bool | None) -> None:
+        """The status bar's look at llama-swap (system.status): the line «Записано, но не проверено: llama-swap не
+        отвечает» stood till the next click even once it answered again (portion 8, step 7; DirectorIssues 47). Now,
+        while the line is still that, llama-swap down and then up says so."""
+        if self._unanswered is None:
+            return
+        line, backup = self._unanswered
+        if self._launch_status != line:  # something else was said meanwhile
+            self._unanswered = None
+        elif reachable is False:
+            self._seen_down = True
+        elif reachable and self._seen_down:
+            self._unanswered = None
+            self._launch_status = tr("Записано, llama-swap снова отвечает. Копия прежнего — {backup}. «Проверить "
+                                     "запуск» загрузит модель с новыми настройками.", backup=backup)  # fmt: skip
+            self.changed.emit()
+
+    @Property(bool, notify=changed)
+    def launchOldFast(self) -> bool:
+        """The model is set by the old «Быстрее» (8 thousand): the sheet says so and offers the new one."""
+        return bool(self._launch) and old_fast(self._launch_draft, self._launch, self._vram_mib, self._reserve_gib)
+
+    @Slot()
+    def takeNewFast(self) -> None:
+        """«Поставить новое»: the new «Быстрее» written at one click (asked first as any write: a model answering
+        now, one that would not fit)."""
+        self.applyLaunchPreset("fast")
+        self.saveLaunch()
 
     @Slot(str)
     def applyLaunchPreset(self, preset: str) -> None:
@@ -989,6 +1039,10 @@ class ModelSetup(QObject):
                 self._launch_status = tr("Записано, но не проверено: {problem}. Копия прежнего — {backup}. «Проверить "
                                          "запуск» загрузит модель с новыми настройками.", problem=result.get("problem"),
                                          backup=result.get("backup"))  # fmt: skip
+                # the line goes once llama-swap answers again (portion 8, step 7) - from a «не отвечает» seen
+                # after it, not from a look older than the write
+                self._unanswered = (self._launch_status, str(result.get("backup") or ""))
+                self._seen_down = self.app.llama_reachable is False
             self._launch_failed = False
             self.changed.emit()
             self.app.load_models()
