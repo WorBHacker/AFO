@@ -9,6 +9,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import socket
@@ -43,9 +44,10 @@ GIB = 1024**3
 
 
 def tiny_gguf(size: int, *, layers: int = 8, context: int = 16384, architecture: str = "tiny",
-              tokens: list[str] | None = None, eos: int = 1) -> bytes:  # fmt: skip
+              tokens: list[str] | None = None, eos: int = 1, types: tuple[int, ...] = ()) -> bytes:  # fmt: skip
     """A GGUF file of `size` bytes: a real header (the architecture's keys, then a tokenizer list), then filler.
-    `tokens` - a vocabulary of its own (42.3), with its kind and end token after the list, as llama.cpp writes them."""
+    `tokens` - a vocabulary of its own (42.3), with its kind and end token after the list, as llama.cpp writes them;
+    `types` - a table of tensors of these ggml types (portion 9), one each."""
 
     def string(text):
         data = text.encode()
@@ -61,10 +63,12 @@ def tiny_gguf(size: int, *, layers: int = 8, context: int = 16384, architecture:
             f"{a}.attention.head_count_kv": 2}  # fmt: skip
     after = {} if tokens is None else {"tokenizer.ggml.model": "gpt2", "tokenizer.ggml.eos_token_id": eos}
     words = list("abc") if tokens is None else tokens
-    out = b"GGUF" + struct.pack("<IQQ", 3, 0, len(keys) + 1 + len(after))
+    out = b"GGUF" + struct.pack("<IQQ", 3, len(types), len(keys) + 1 + len(after))
     out += b"".join(pair(key, value) for key, value in keys.items())
     out += string("tokenizer.ggml.tokens") + struct.pack("<IIQ", 9, 8, len(words)) + b"".join(map(string, words))
     out += b"".join(pair(key, value) for key, value in after.items())
+    out += b"".join(string(f"blk.{i}.ffn_up.weight") + struct.pack("<I2QIQ", 2, 256, 256, kind, 0)
+                    for i, kind in enumerate(types))  # fmt: skip
     return out + bytes(range(256)) * ((size - len(out)) // 256) + b"\0" * ((size - len(out)) % 256)
 
 
@@ -155,7 +159,11 @@ DRAFTS = {
 # (portion 7) a chat model's variants beside formats AFO's llama.cpp does not read: ik_llama.cpp's, one ggml dropped
 ODD = {"someone/Odd-GGUF": {"Odd-Q4_K_M.gguf": tiny_gguf(60_000), "Odd-IQ4_KS.gguf": tiny_gguf(50_000),
                             "Odd-Q4_0_4_4.gguf": tiny_gguf(55_000)},
-       "someone/Gated-Chat-GGUF": {"Chat-Q4_K_M.gguf": tiny_gguf(60_000)}}  # (step 4) a gated chat model's  # fmt: skip
+       "someone/Gated-Chat-GGUF": {"Chat-Q4_K_M.gguf": tiny_gguf(60_000)},  # (step 4) a gated chat model's
+       # (portion 9) names as usual, weights not: a fork's type (ik_llama.cpp's are 137 on), one ggml no longer reads
+       "someone/Strange-GGUF": {"Strange-Q4_K_M.gguf": tiny_gguf(60_000, types=(12, 12, 140)),
+                                "Strange-Q4_0.gguf": tiny_gguf(55_000, types=(2, 31)),
+                                "Strange-Q8_0.gguf": tiny_gguf(70_000, types=(8, 0, 1))}}  # fmt: skip
 REPOS = {**PICTURES, **DRAFTS, **ODD}  # served beside the Tiny model's: their info, tree and files
 ENGINE = {f"sd-master-{engines.SD_TAG.rsplit('-', 1)[1]}-bin-win-cuda12-x64.zip":
           _zip({"sd-server.exe": b"MZ server", "ggml-cuda.dll": b"MZ"}),
@@ -300,9 +308,11 @@ class FakeHub(BaseHTTPRequestHandler):
         if name in self.corrupt:
             data = data[:-1] + b"X"
         start, end = 0, len(data) - 1
+        header_read = False  # (portion 9) the first bytes read for a header: not the download a break is meant for
         if self.headers.get("Range") and not self.no_ranges:
             first, _, last = self.headers["Range"].split("=")[1].partition("-")
             start = int(first)
+            header_read = start == 0 and last == str(hf.HEADER_LIMIT - 1)
             slow = self.slow_once.pop(start, slow)
             if last:
                 end = min(int(last) + self.overlong, len(data) - 1)
@@ -316,8 +326,8 @@ class FakeHub(BaseHTTPRequestHandler):
         body = data[start : end + 1]
         self.send_header("content-length", str(len(body)))
         self.end_headers()
-        cut = self.break_after.pop(name, None)
-        if cut is None and self.headers.get("Range") and not self.no_ranges:
+        cut = None if header_read else self.break_after.pop(name, None)
+        if cut is None and self.headers.get("Range") and not self.no_ranges and not header_read:
             cut = self.break_once.pop(start, None)
         for i in range(0, len(body), 16384):
             if cut is not None and i >= cut:
@@ -2046,6 +2056,46 @@ def test_a_variant_in_a_format_afos_engines_do_not_read_is_marked_and_not_instal
     found = hub.get("/v1/install/search", params={"q": "film"}).json()["models"]
     assert [(m["repo"], m["foreign"]) for m in found] == [("someone/Film-ROCmFPX-GGUF", "amd")]
     assert [m["foreign"] for m in hub.get("/v1/install/search", params={"q": "tiny"}).json()["models"]] == ["", ""]
+
+
+def test_a_variant_whose_weights_the_engine_does_not_read_is_refused_before_its_download(hub, tmp_path):
+    """«Стабилизация» portion 9, step 4 (DirectorIssues, problem 52; recommendation Ш2): a format was told from the
+    file's name alone - one named as usual, its weights of a type AFO's llama.cpp does not read (a fork's, one ggml
+    no longer reads from a file), was downloaded whole and failed only at the trial. Now the first file's table of
+    tensors is read over the network before the download: such a variant is refused with words, nothing comes; a
+    type past the checked build is let through when the engine is a newer build, which may read it."""
+
+    def engine(tag):  # the llama-server the config runs, in a build's folder as AFO puts it
+        server = tmp_path / "engines" / f"{tag}-cuda-13" / "llama-server.exe"
+        server.parent.mkdir(parents=True, exist_ok=True)
+        server.write_bytes(b"MZ")
+        (server.parent / "ggml-cuda.dll").write_bytes(b"MZ")
+        config = Path(os.environ[lc.CONFIG_ENV])
+        text = config.read_text(encoding="utf-8")
+        config.write_text(re.sub(r"llama_server: .*", f"llama_server: '\"{server.as_posix()}\"'", text, count=1),
+                          encoding="utf-8")  # fmt: skip
+
+    def install(quant):
+        return hub.post("/v1/install", json={"repo": "someone/Strange-GGUF", "quant": quant, "projector": False,
+                                             "folder": str(tmp_path / "models")})  # fmt: skip
+
+    engine("b11899")
+    for quant, words in (("Q4_K_M", "которого движок AFO не знает"), ("Q4_0", "llama.cpp больше не читает")):
+        refused = install(quant)
+        assert refused.status_code == 422 and words in refused.json()["detail"], refused.text
+    assert hub.get("/v1/install/jobs").json()["jobs"] == []  # nothing started
+    assert not (tmp_path / "models").exists()  # nothing came
+    engine("b12445")  # a newer build may know a later type; none reads one ggml dropped
+    assert "больше не читает" in install("Q4_0").json()["detail"]
+    later = install("Q4_K_M")
+    assert later.status_code == 200, later.text
+    hub.post(f"/v1/install/jobs/{later.json()['job']['id']}/cancel")
+    assert wait_for(hub, later.json()["job"]["id"], "cancelled")["status"] == "cancelled"
+    engine("b11899")
+    usual = install("Q8_0")  # its weights of types the checked build reads
+    assert usual.status_code == 200, usual.text
+    hub.post(f"/v1/install/jobs/{usual.json()['job']['id']}/cancel")
+    assert wait_for(hub, usual.json()["job"]["id"], "cancelled")["status"] == "cancelled"
 
 
 def test_a_closed_chat_model_is_said_before_its_install_and_asked_again_when_checked(hub, monkeypatch):

@@ -31,6 +31,7 @@ import httpx
 from common import __version__
 from common.gguf import GGUFError, header_info, read_header, tokenizer_info
 from common.gguf import largest_tensor as largest_in_gguf
+from common.gguf import tensor_types as types_in_gguf
 from common.i18n import tr
 
 BASE_ENV = "LOCALCHAT_HF_URL"  # tests point it at a stand-in
@@ -566,6 +567,12 @@ def header(repo: str, path: str, token: str | None = None, revision: str = "main
     """The model's layers, attention heads and trained context from the first bytes of its (first) file - before
     any download, for the memory estimate (blocking: in a thread)."""
     return header_info(_first_bytes(repo, path, token, revision, lambda f: read_header(f, until_tokenizer=True)))
+
+
+def tensor_types(repo: str, path: str, token: str | None = None, revision: str = "main") -> set[int]:
+    """(portion 9, step 4) The types of a GGUF file's tensors from its first bytes - the whole header, its vocabulary
+    too (a few MB) - before any download, to tell whether llama.cpp reads the weights (blocking: in a thread)."""
+    return _first_bytes(repo, path, token, revision, types_in_gguf)
 
 
 def _safetensors_largest(f: BinaryIO) -> int:

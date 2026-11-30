@@ -3479,6 +3479,8 @@
  "файлы не менялись": "no files changed",
  "февраля": "February",
  "фильм занят: дождитесь конца или нажмите «Стоп»": "the film is busy: wait for it to end or press “Stop”",
+ "формат весов, которого движок AFO не знает — эту модель он не прочтёт": "a weights format AFO's engine does not know — it will not read this model",
+ "формат весов, который llama.cpp больше не читает — движок AFO эту модель не прочтёт": "a weights format llama.cpp no longer reads — AFO's engine will not read this model",
  "формат другой сборки llama.cpp — движок AFO его не читает": "another llama.cpp build's format — AFO's engine does not read it",
  "фото товара уже удалено — добавьте его снова": "the product's photo has been deleted — add it again",
  "функция": "function",

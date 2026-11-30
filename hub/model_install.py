@@ -44,7 +44,7 @@ from typing import Any
 import httpx
 
 from common import disks, hardware, kept_json
-from common.gguf import GGUFError, model_info, same_vocabulary, tokenizer_info
+from common.gguf import REMOVED_TYPES, TYPE_COUNT, GGUFError, model_info, same_vocabulary, tokenizer_info
 from common.i18n import N_, decimal, tr
 from common.llama_memory import (
     COMPUTE_GIB,
@@ -155,6 +155,9 @@ PICTURE_VERDICTS = {
 FOREIGN_WORDS = {
     "amd": N_("не для этой видеокарты: формат для видеокарт AMD (ROCm), движок AFO его не читает"),
     "other": N_("формат другой сборки llama.cpp — движок AFO его не читает"),
+    # (portion 9, step 4) what the first file's table of tensors says, read before the download
+    "removed": N_("формат весов, который llama.cpp больше не читает — движок AFO эту модель не прочтёт"),
+    "unknown": N_("формат весов, которого движок AFO не знает — эту модель он не прочтёт"),
 }
 
 
@@ -669,6 +672,7 @@ class Installer:
         self._clients: dict[str, Any] = {}  # job -> who started it (the trial is recorded as theirs)
         self._repos: dict[str, tuple[float, dict[str, Any]]] = {}
         self._headers: dict[tuple[str, str], dict[str, Any] | None] = {}
+        self._types: dict[tuple[str, str, str], set[int]] = {}  # (portion 9) a file's tensor types: repo, commit, path
         # the fix after 0.1.15: an encoder file's largest tensor (None - not read), and what the desktop and other
         # programs held of the video memory when llama-swap last held no model
         self._largest: dict[str, int | None] = {}
@@ -1629,6 +1633,9 @@ class Installer:
         if found.get("gated") and await self._closed([mine], fresh=True):  # said now, not after the download
             raise InstallError(tr("{name}: {words}", name=f"{repo_name(repo)} {quant}",
                                   words=closed_words([repo], bool(self.token()))), 403)  # fmt: skip
+        if odd := await self._unread_types(mine):  # (portion 9, step 4) the name looked usual, the weights are not
+            raise InstallError(tr("{name}: {words}", name=f"{repo_name(repo)} {quant}", words=tr(FOREIGN_WORDS[odd])),
+                               422)  # fmt: skip
         rows = await self._db.acall(jobs)
         same = next((r for r in rows if r["repo"] == repo and r["quant"] == quant
                      and r["status"] not in ("cancelled", "removed")), None)  # fmt: skip
@@ -1680,6 +1687,38 @@ class Installer:
         await self._publish(job_id)
         self._kick()
         return await self._db.acall(lambda conn: job(conn, job_id))
+
+    async def _unread_types(self, file: dict[str, Any]) -> str:
+        """(portion 9, step 4: Ш2) Whether a chat model's first file holds weights AFO's llama.cpp does not read - by
+        its table of tensors, read over the network before the download (the name says the format, not the weights):
+        "removed" - a type ggml no longer reads from a file; "unknown" - one past the build's (a later build's or a
+        fork's) while AFO's llama.cpp is the checked build or older, or not there yet (the wizard puts the checked one);
+        '' - it reads them, a newer build may, or the table could not be read (as before: the trial says it)."""
+        key = (file["repo"], file["revision"], file["path"])
+        if key not in self._types:
+            try:
+                self._types[key] = await asyncio.to_thread(hf.tensor_types, file["repo"], file["path"], self.token(),
+                                                           file["revision"])  # fmt: skip
+            except (hf.HubError, GGUFError, OSError) as exc:
+                log.info("the tensors of %s/%s were not read before its download: %s", file["repo"], file["path"], exc)
+                return ""
+        types = self._types[key]
+        if types & REMOVED_TYPES:
+            return "removed"
+        if not any(t >= TYPE_COUNT for t in types):
+            return ""
+
+        def state() -> str:
+            try:
+                server = llama_config.server_of(config_text())
+            except InstallError, llama_config.ConfigError:
+                server = None
+            if server is None:
+                return "checked"  # no llama.cpp yet: the wizard puts the checked build
+            running = engines.running_build(server)
+            return engines.build_state(running["tag"], engines.LLAMA_TAG) if running else "unknown"
+
+        return "unknown" if await asyncio.to_thread(state) in ("checked", "older") else ""
 
     async def _found_main(self, entry: dict[str, Any], repo: str, quant: str) -> tuple[list[dict[str, Any]], str]:
         """A found model's variant as a picture set's model (47.6): its files - one, or a pair's halves (48.2), each in
