@@ -118,6 +118,7 @@ CARD_WAIT_S = 1.0  # how often a trial waiting for the graphics card looks again
 GAME_WORDS = N_("ждёт: на видеокарте игра {name}")  # a trial waiting for the quiet while a game is on the card (48.9б5)
 # ... or another program's model (after 45.5, the user's word «Ждать, как игру»): its name and what it holds
 OTHER_WORDS = N_("ждёт: видеокарту занимает {name} — {gib} ГБ")
+LEAVING_WAIT_S = 0.05  # how soon the worker looks again past an install a cancel is taking off the queue (ВО25)
 ENGINE_WAIT_S = 2.0  # how often a model downloaded before the engine looks for it again (39.3)
 ENGINE_WAIT = N_("ждёт программу для локальных моделей: она скачивается")
 # a draft model guesses ahead for a model at least this many times its size (42.3): a larger one guesses too slowly to
@@ -669,6 +670,7 @@ class Installer:
         self._task: asyncio.Task | None = None
         self._cancel: dict[str, threading.Event] = {}
         self._wanted: dict[str, str] = {}  # job -> "paused" | "cancelled", what a stopped download becomes
+        self._leaving: set[str] = set()  # installs a cancel is taking away (ВО25): the worker begins none of them
         self._clients: dict[str, Any] = {}  # job -> who started it (the trial is recorded as theirs)
         self._repos: dict[str, tuple[float, dict[str, Any]]] = {}
         self._headers: dict[tuple[str, str], dict[str, Any] | None] = {}
@@ -2091,9 +2093,66 @@ class Installer:
             self._wanted[job_id] = "cancelled"
             self._cancel[job_id].set()
             return found
-        await self._throw_away(found)
-        await self._set(job_id, status="cancelled", error="")
+        # not the worker's now, and never from here on (ВО25): it passes over an install that is leaving (`_work`),
+        # and takes no row that is not queued - off the queue first, the config and the files take their time
+        self._leaving.add(job_id)
+        try:
+            await self._db.acall(lambda conn: _update(conn, job_id, status="cancelled", error=""))
+            await self._leave(found)
+        finally:
+            self._leaving.discard(job_id)
         return await self._get(job_id)
+
+    async def _leave(self, found: dict[str, Any]) -> None:
+        """A cancelled install goes whole (the audit of internal errors, ВО25): its block out of llama-swap's config
+        when it is written already - a hub stopped during «записываю в llama-swap» or the trial, a trial that waits,
+        a failure after the block (`_out_of_config`) -, then its files, then «отменена». The config not changed -
+        nothing is deleted, the install is «не вышло» with why: InstallError."""
+        try:
+            await self._out_of_config(found)
+        except InstallError as exc:
+            await self._set(found["id"], status="failed", error=str(exc))
+            raise
+        await self._throw_away(found)
+        await self._set(found["id"], status="cancelled", error="")
+
+    async def _out_of_config(self, found: dict[str, Any]) -> list[str]:
+        """This install's own blocks out of llama-swap's config (ВО25: «Отменить» and «Убрать» deleted the files of
+        an install whose block was written, and the model stayed in the list, never to start) - those that carry its
+        mark (`localchat_install`), a picture model's block on the processor too; a block under its name that is
+        another install's or the person's is not touched. As every change of the file: under the writers' lock - the
+        tuning and the window's launch settings write it too -, read there anew, a copy kept, llama-swap asked whether
+        it read it (the copy back when it did not take it), then the hub's list of models read again. The model let go
+        first, as when one is removed: Windows deletes no file a server holds. The blocks taken out; [] - none there.
+        What stops it (a group names the model, the file is not written, llama-swap refuses) - InstallError."""
+        job_id, path = found["id"], llama_config.config_path()
+        async with llama_config.writing():
+            try:
+                text = new = await asyncio.to_thread(config_text)
+                mine = _blocks_of(text, job_id)
+            except InstallError, llama_config.ConfigError:  # no config, none with models: nothing of this install's
+                return []
+            if not mine:
+                return []
+            try:
+                for each in mine:
+                    new = llama_config.remove_model(new, each)
+            except llama_config.ConfigError as exc:
+                raise InstallError(str(exc), 422) from exc
+            for each in mine:
+                self.card.let_go(each)  # 48.9г: the Studio's job, tuning working with it - stopped as by ✕
+                await self._unload(each)
+            try:
+                backup = await asyncio.to_thread(llama_config.write, path, new)
+            except OSError as exc:
+                raise InstallError(tr("config.yaml не записан: {error}", error=exc.strerror or exc), 502) from exc
+            ok, problem = await llama_config.reloaded(self._url, list(llama_config.model_blocks(new)))
+            if not ok and problem != tr(llama_config.NOT_ANSWERING):
+                await asyncio.to_thread(llama_config.restore, path, backup)
+                raise InstallError(tr("llama-swap не принял правку ({problem}) — конфиг возвращён",
+                                      problem=problem), 502)  # fmt: skip
+        await self._sync()
+        return mine
 
     async def _throw_away(self, found: dict[str, Any]) -> None:
         """An install's files deleted - but not one another install still names (47.3: a family's encoder and VAE),
@@ -2108,6 +2167,7 @@ class Installer:
         found = await self._get(job_id)
         if found["status"] in (*LIVE, *IN_CONFIG) or found["plan"].get("was"):  # 45.1в: installed, its settings change
             raise InstallError(tr("эта установка ещё идёт или модель установлена"))
+        await self._out_of_config(found)  # ВО25: a block written before it failed or was stopped; refused - it stays
         await self._throw_away(found)
         await self._db.acall(lambda conn: conn.execute("DELETE FROM model_installs WHERE id = ?", (job_id,)))
         await self._bus.publish("install.forgotten", {"id": job_id})
@@ -2174,6 +2234,9 @@ class Installer:
             found = await self._db.acall(oldest)
             if found is None:
                 return
+            if found["id"] in self._leaving:  # ВО25: read as queued while its cancel takes it off the queue - not
+                await asyncio.sleep(LEAVING_WAIT_S)  # begun; looked at again, it is off
+                continue
             try:
                 await self._run(found)
             except Exception:  # one install's trouble must not stop the rest
@@ -2225,8 +2288,8 @@ class Installer:
         except hf.Cancelled:
             wanted = self._wanted.pop(job_id, "paused")
             if wanted == "cancelled":
-                await self._throw_away(await self._get(job_id))
-                await self._set(job_id, status="cancelled", error="")
+                with contextlib.suppress(InstallError):  # the config not changed: «не вышло», the row says why
+                    await self._leave(await self._get(job_id))  # ВО25: a trial that waits has its block written
             else:  # paused - or, a trial stopped before it began (34.5), added again
                 await self._set(job_id, status=wanted, error="")
         except _Deferred as exc:  # 48.9в: the card is a senior's; 48.9б4: a game was on it - the trial waits for it
@@ -2914,6 +2977,14 @@ def _estimated(text: str, model_id: str, vram_total_mib: int | None,
 def _ours(text: str, model_id: str, job_id: str) -> bool:
     start, end = llama_config.model_blocks(text)[model_id]
     return any(f'localchat_install: "{job_id}"' in line for line in text.splitlines()[start:end])
+
+
+def _blocks_of(text: str, job_id: str) -> list[str]:
+    """The models of the config whose block carries this install's mark (`_ours`), under whatever name: `_configure`
+    takes a free one when the install's own was taken meanwhile, and writes it down only after the file."""
+    lines, mark = text.splitlines(), f'localchat_install: "{job_id}"'
+    return [model_id for model_id, (start, end) in llama_config.model_blocks(text).items()
+            if any(mark in line for line in lines[start:end])]  # fmt: skip
 
 
 def _block(found: dict[str, Any], model_id: str, server: str, model_file: Path, lens_file: Path | None,

@@ -1412,6 +1412,121 @@ def test_an_install_paused_resumed_and_cancelled(hub):
     assert hub.post("/v1/install", json={"repo": "test/Tiny-GGUF", "quant": "Q4_K_M", "drive": "Q"}).status_code == 422
 
 
+TINY = {"repo": "test/Tiny-GGUF", "quant": "Q4_K_M", "projector": False, "drive": "T"}
+
+
+def _listed(hub, model_id):
+    """Whether the hub's list of models has llama-swap's `model_id`, read from llama-swap anew."""
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    return f"llama-swap/{model_id}" in {m["id"] for m in hub.get("/v1/models").json()["models"]}
+
+
+def test_an_install_cancelled_after_a_restart_in_its_trial_leaves_the_config_too(hub):
+    """The audit of internal errors, ВО25 (step 1.10): «Отменить» deleted an install's files and took nothing out of
+    llama-swap's config - right for a download, but a hub stopped during «записываю в llama-swap» or the trial leaves
+    the block written and the row «на паузе». The model stayed in the chat's list, would not start, «Удалить» refused
+    it («ещё не установлена») and installing it again wrote a second block, `…-2`. The cancel takes this install's own
+    block out too; a block under its name that is not its own (another install's, the person's) stays."""
+    installer = hub.app.state.installer
+    job = hub.post("/v1/install", json=TINY).json()["job"]
+    done = wait_for(hub, job["id"], "done", "failed")
+    assert done["status"] == "done", done["error"]
+    model_id, file = done["model_id"], Path(done["folder"]) / "Tiny-Q4_K_M.gguf"
+    # as a hub killed during the trial leaves it: the block written (_configure), the row «trial»
+    hub.app.state.db.call(lambda conn: mi._update(conn, job["id"], status="trial"))
+    assert hub.portal.call(installer.start) == 1
+    assert wait_for(hub, job["id"], "paused")["error"]
+    assert model_id in lc.model_blocks(hub.config.read_text(encoding="utf-8")) and _listed(hub, model_id)
+
+    cancelled = hub.post(f"/v1/install/jobs/{job['id']}/cancel")
+    assert cancelled.status_code == 200 and cancelled.json()["job"]["status"] == "cancelled"
+    assert not file.exists()
+    assert hub.config.read_text(encoding="utf-8") == CONFIG  # its block is out, every other line as it was
+    copies = [copy.read_text(encoding="utf-8") for copy in lc.backups(hub.config)]
+    assert any(model_id in lc.model_blocks(text) for text in copies)  # the file as it was before, kept beside
+    assert not _listed(hub, model_id)  # not in the chat's list
+    again = hub.post("/v1/install", json=TINY).json()["job"]
+    assert again["id"] != job["id"]
+    done = wait_for(hub, again["id"], "done", "failed")
+    assert done["status"] == "done" and done["model_id"] == model_id, done  # its own name, not `…-2`
+    assert [m for m in lc.model_blocks(hub.config.read_text(encoding="utf-8")) if m.startswith("tiny")] == [model_id]
+
+    # a block under its name that is not this install's: never taken out
+    hub.app.state.db.call(lambda conn: mi._update(conn, again["id"], status="trial"))
+    hub.portal.call(installer.start)
+    theirs = hub.config.read_text(encoding="utf-8").replace(f'localchat_install: "{again["id"]}"',
+                                                            'localchat_install: "another"')  # fmt: skip
+    hub.config.write_text(theirs, encoding="utf-8")
+    assert hub.post(f"/v1/install/jobs/{again['id']}/cancel").json()["job"]["status"] == "cancelled"
+    assert hub.config.read_text(encoding="utf-8") == theirs
+
+
+def test_an_install_cancelled_while_its_trial_waits_leaves_the_config_too(hub, monkeypatch):
+    """ВО25, the worker's own way out: a trial a chat put off (48.9в) waits «ждёт пробного запуска» with its block in
+    the config; stopped there by a cancel, the block stayed and the files went."""
+    monkeypatch.setattr("hub.gpu_card.QUIET_S", 60.0)  # the trial put off waits on: the card is never still that long
+    FakeLlamaSwap.answering = answering = threading.Event()
+    try:
+        job = hub.post("/v1/install", json=TINY).json()["job"]
+        deadline = time.monotonic() + 20
+        while not any(b.get("model") == "tiny-q4_k_m" for b in FakeLlamaSwap.asked):  # the trial's question is held
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        conv = hub.post("/v1/conversations", json={}).json()["id"]
+        said = hub.post(f"/v1/conversations/{conv}/messages", json={"content": "привет", "model_id": "llama-swap/fast"})
+        assert said.status_code == 202, said.text
+        waiting = wait_for(hub, job["id"], "trialwait", "done", "failed", timeout=10)
+        assert waiting["status"] == "trialwait", waiting
+    finally:
+        answering.set()
+    model_id, file = waiting["model_id"], Path(waiting["folder"]) / "Tiny-Q4_K_M.gguf"
+    assert model_id in lc.model_blocks(hub.config.read_text(encoding="utf-8")) and file.exists()
+
+    assert hub.post(f"/v1/install/jobs/{job['id']}/cancel").status_code == 200
+    gone = wait_for(hub, job["id"], "cancelled", "done", "failed", timeout=20)
+    assert gone["status"] == "cancelled", gone
+    assert not file.exists() and hub.config.read_text(encoding="utf-8") == CONFIG
+    assert not _listed(hub, model_id)
+
+
+def test_a_failed_install_taken_off_the_list_leaves_the_config_too(hub, monkeypatch):
+    """ВО25, «Убрать»: an install that failed after its block was written (here - the trial itself falls, as on a disk
+    gone) kept the block when it was taken off the list with its files. And a config llama-swap does not take without
+    the block: nothing is deleted, the install stays, with why."""
+
+    async def fallen(found, reachable):
+        raise OSError("диск пропал")
+
+    monkeypatch.setattr(hub.app.state.installer, "_try", fallen)
+
+    def failed_install():
+        job = hub.post("/v1/install", json=TINY).json()["job"]
+        failed = wait_for(hub, job["id"], "failed", "done")
+        assert failed["status"] == "failed" and "диск пропал" in failed["error"]
+        assert failed["model_id"] in lc.model_blocks(hub.config.read_text(encoding="utf-8"))  # written before it fell
+        return failed, Path(failed["folder"]) / "Tiny-Q4_K_M.gguf"
+
+    failed, file = failed_install()
+    assert file.exists() and _listed(hub, failed["model_id"])
+    assert hub.delete(f"/v1/install/jobs/{failed['id']}").json() == {"forgotten": failed["id"]}
+    assert not file.exists() and hub.config.read_text(encoding="utf-8") == CONFIG
+    assert not _listed(hub, failed["model_id"])
+    assert failed["id"] not in {j["id"] for j in hub.get("/v1/install/jobs").json()["jobs"]}
+
+    # the model is a member of a group the person wrote: llama_config does not take such a block out - nothing goes
+    failed, file = failed_install()
+    with_block = hub.config.read_text(encoding="utf-8")
+    grouped = with_block + f"\ngroups:\n  mine:\n    members:\n      - {failed['model_id']}\n"
+    hub.config.write_text(grouped, encoding="utf-8")
+    refused = hub.delete(f"/v1/install/jobs/{failed['id']}")
+    assert refused.status_code == 422 and "groups" in refused.json()["detail"]
+    assert file.exists() and hub.config.read_text(encoding="utf-8") == grouped
+    assert wait_for(hub, failed["id"], "failed")["status"] == "failed"  # still on the list
+    hub.config.write_text(with_block, encoding="utf-8")
+    assert hub.delete(f"/v1/install/jobs/{failed['id']}").json() == {"forgotten": failed["id"]}
+    assert not file.exists() and hub.config.read_text(encoding="utf-8") == CONFIG
+
+
 def test_a_paused_download_goes_on_where_its_part_already_took_the_room(hub, monkeypatch):
     """Stage 48's review, finding 7: a big file's `.part` is as long as the file from its first piece (hf._pieces) -
     «Продолжить» asked for room for the whole file again and said «не хватает места» on a disk the part had filled. The
