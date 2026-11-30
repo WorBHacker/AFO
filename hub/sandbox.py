@@ -123,7 +123,9 @@ def ensure(folder: Path, conversation_id: str, project: Project, start: str = "H
     return dataclasses.replace(project, path=str(path))
 
 
-_UNLINKED: set[str] = set()  # copies whose project's git does not ignore node_modules: not asked again
+# copies not linked to their project's packages again: its git does not ignore node_modules, or the copy's packages
+# are its own since a command changed them (own_packages)
+_UNLINKED: set[str] = set()
 
 
 def link_packages(root: Path, path: Path) -> bool:
@@ -146,6 +148,44 @@ def link_packages(root: Path, path: Path) -> bool:
             link.symlink_to(own, target_is_directory=True)
     except OSError, subprocess.SubprocessError:
         return False
+    return True
+
+
+# a command that changes a Node project's packages (portion 9, step 8): npm, pnpm and bun's installs, updates and
+# removals, yarn's - and a bare `yarn`, which installs
+PACKAGES_CHANGED = re.compile(
+    r"\b(?:npm|pnpm|bun)(?:\.cmd|\.exe)?['\"]?\s+(?:i|install|add|ci|update|up|upgrade|remove|rm|uninstall|un|"
+    r"unlink|r|link|prune|dedupe|rebuild|audit\s+fix)\b"
+    r"|\byarn(?:\.cmd)?['\"]?(?:\s+(?:install|add|remove|upgrade|up|import)\b|\s*(?:$|[;&|)]))",
+    re.IGNORECASE,
+)
+
+
+def own_packages(path: Path, command: str) -> bool:
+    """(portion 9, step 8; DirectorIssues, problem 48, recommendation Ф2) Before a command that changes a Node
+    project's packages in a task's copy, the copy's link to the project's node_modules (link_packages) is taken away:
+    the command installs into a folder of the copy's own. Through the link real yarn 1.22.22 removed the project's
+    packages the copy's package.json did not name, pnpm 12.23.0 wrote its own among them; npm 11.17 takes the link
+    away itself (portion 8) - now the hub does it for all. The project's packages stay as they are, before «Принять»
+    and after it (node_modules is never committed); the copy has packages again once the command has fetched them, as
+    with npm. Only a task's copy (its branch is the sandbox's), only while it is a link; not linked again then. True
+    when it was taken away; SandboxError when a program in the copy holds it - the command must not run then."""
+    link = path / "node_modules"
+    if not PACKAGES_CHANGED.search(command) or not (os.path.isjunction(link) or link.is_symlink()):
+        return False
+    try:
+        branch = projects.git(path, "rev-parse", "--abbrev-ref", "HEAD", timeout=GIT_TIMEOUT).stdout.decode().strip()
+    except OSError, subprocess.SubprocessError:
+        return False
+    if not branch.startswith(branch_name("")):
+        return False
+    _UNLINKED.add(str(path))  # its packages are its own from now on
+    unlink_packages(path)
+    if os.path.lexists(link):
+        _UNLINKED.discard(str(path))
+        raise SandboxError("this copy's node_modules is a link to the project's packages, and a program in the copy "
+                           "holds it: the command would change the project's packages - close what holds it, or run "
+                           "it after «Принять»")  # fmt: skip  # i18n: keep
     return True
 
 

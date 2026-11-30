@@ -33,6 +33,7 @@ import psutil
 
 from common.i18n import tr
 
+from . import sandbox
 from .limits import limit
 from .projects import Project, ProjectError, resolve_inside
 from .secret_filter import clean
@@ -165,6 +166,11 @@ async def run(terminals: Any, project: Project, args: dict[str, Any], *, by: str
                 f"{shown}:")  # fmt: skip
     else:
         head = f"exit code {done['exit_code']}; {shown}:"
+    if done.get("packages"):  # the copy's link to the project's packages was taken away first (portion 9, step 8)
+        head = (
+            "(this copy's node_modules was a link to the project's packages: the link was taken away first, so the "
+            f"command installs into the copy's own folder and the project's packages stay as they are)\n{head}"
+        )
     return clean(f"$ {command}\n{head}\n{tail}")
 
 
@@ -186,6 +192,10 @@ async def execute(
     except ProjectError as exc:
         raise ToolError(str(exc)) from exc
     timeout = max(1, min(timeout, MAX_TIMEOUT_S))
+    try:  # a task's copy whose packages are a link to the project's: the link goes first (portion 9, step 8)
+        unlinked = await asyncio.to_thread(sandbox.own_packages, project.root, command)
+    except sandbox.SandboxError as exc:
+        raise ToolError(str(exc)) from exc
     info = await terminals.create(cwd=cwd, by=by, project_id=project.id, command=command, title=title,
                                   env=NO_QUESTIONS)  # fmt: skip
     deadline = time.monotonic() + timeout
@@ -226,4 +236,4 @@ async def execute(
     lines = plain_terminal_text(output.get("data", "")).rstrip("\n").splitlines()
     return {"terminal": info["id"], "status": "silent" if silent else "asked" if question else info["status"],
             "exit_code": None if question else info.get("exit_code"), "lines": lines, "timeout": timeout,
-            "question": question}  # fmt: skip
+            "question": question, "packages": unlinked}  # fmt: skip

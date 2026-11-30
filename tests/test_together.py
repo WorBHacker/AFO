@@ -2000,6 +2000,52 @@ def test_the_continue_button_writes_a_broken_off_answer_on_in_its_row(hub, qapp,
         assert quick.warnings == []
 
 
+@pytest.mark.parametrize("tool", ["yarn", "pnpm"])
+def test_a_package_command_in_a_tasks_copy_leaves_the_projects_packages(hub, repo, tmp_path, tool):  # noqa: F811
+    """Portion 9, step 8 (DirectorIssues, problem 48, recommendation Ф2): a task's copy has the project's packages
+    through a link (portion 6), and real yarn 1.22.22 run there removed the project's packages its package.json did
+    not name, pnpm 12.23.0 wrote its own among them (npm takes the link away itself, portion 8). Now the hub takes the
+    link away before a command that changes packages: it installs into the copy's own folder, the project's packages
+    stay as they were, the model reads why; a command that changes none keeps the link, and the copy is not linked
+    again. Real git, the hub's own terminal; yarn and pnpm really run when they are on this computer."""
+    import os
+    from functools import partial
+
+    from hub import commands
+    from hub import sandbox as sb
+    from tests.conftest import run_git
+    from tests.test_sandbox import project_of
+
+    (repo / "package.json").write_text('{"name": "proj", "version": "1.0.0", "scripts": {"lint": "node -e 0"}}',
+                                       encoding="utf-8", newline="\n")  # fmt: skip
+    with (repo / ".gitignore").open("a", encoding="utf-8", newline="\n") as ignored:
+        ignored.write("node_modules/\n")
+    run_git(repo, "add", "package.json", ".gitignore")
+    run_git(repo, "commit", "-q", "-m", "node")
+    package = repo / "node_modules" / "tiny"
+    package.mkdir(parents=True)
+    (package / "package.json").write_text('{"name": "tiny", "version": "1.0.0"}', encoding="utf-8")
+    (package / "index.js").write_text("module.exports = 41\n", encoding="utf-8")
+    project = project_of(repo, hub.post("/v1/projects", json={"path": str(repo)}).json()["id"])
+    copy = sb.ensure(tmp_path / "worktrees", "conv-y", project)
+    link = copy.root / "node_modules"
+    assert os.path.isjunction(link)
+
+    def run(command: str) -> str:
+        return hub.portal.call(partial(commands.run, hub.app.state.terminals, copy, {"command": command}, by="model"))
+
+    said = run(f"{tool} run lint")  # changes no packages
+    assert os.path.isjunction(link) and "was a link" not in said
+    said = run(f"{tool} install --offline" + (" --non-interactive" if tool == "yarn" else ""))
+    assert "the link was taken away first" in said, said
+    assert not os.path.isjunction(link)  # the old code: the link, and yarn writing through it
+    assert sorted(os.listdir(repo / "node_modules")) == ["tiny"] and (package / "index.js").is_file()
+    sb.link_packages(repo, copy.root)  # as the next turn's ensure does
+    assert not os.path.isjunction(link)  # its packages are its own now
+    sb.discard(tmp_path / "worktrees", "conv-y", project)
+    assert (package / "index.js").is_file()
+
+
 def install_of(server, family):
     """The install as this picture set's or family's, if there is one."""
     return next((j for j in server.get("/v1/install/jobs").json()["jobs"] if j["plan"].get("set") == family), None)
