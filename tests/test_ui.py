@@ -4067,6 +4067,7 @@ def test_a_chat_with_a_project_warns_of_a_model_that_takes_no_tools_or_little_co
         app.chooseModel("llama-swap/coder")
         note = quick.window.findChild(QObject, "projectWarning")
         assert app.projectWarning == "" and not note.property("visible")  # no project yet
+
         def local_note():  # in the section of local models, not the advice's
             return [i for i in app.pickerItems if i.get("id") == "llama-swap/coder"][-1]["note"]
 
