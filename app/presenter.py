@@ -85,8 +85,10 @@ def split_blocks(content: list[dict[str, Any]]) -> tuple[str, str]:
     return text, reasoning
 
 
-def answer_meta(usage: dict[str, Any] | None, *, stats: dict | None = None, cost: float | None = None) -> str:
-    """'46.0 т/с · 120 ток. · $0.0012' - what an answer took. Cancelled and estimated runs say so."""
+def answer_meta(usage: dict[str, Any] | None, *, stats: dict | None = None, cost: float | None = None,
+                said: bool = True) -> str:  # fmt: skip
+    """'46.0 т/с · 120 ток. · $0.0012' - what an answer took. Cancelled and estimated runs say so; an answer that
+    `said` nothing and stopped at its limit says the model seems to have looped (portion 10, step 3: Б3)."""
     if not usage:
         return ""
     stats = stats if stats is not None else usage.get("stats") or {}
@@ -107,7 +109,11 @@ def answer_meta(usage: dict[str, Any] | None, *, stats: dict | None = None, cost
         parts.append(tr("подписка, по оценке ≈{cost}", cost=money(estimate)) if estimate else tr("подписка"))
     if usage.get("cancelled"):
         parts.append(tr("остановлено"))
-    if usage.get("stop_reason") in ("max_tokens", "length"):  # llama.cpp's and OpenAI's word: a limit or the window
+    if usage.get("stop_reason") in ("max_tokens", "length") and not said and not usage.get("cancelled"):
+        # nothing written up to the limit (gemma4-12b, the live check 2026-11-30: 13 780 tokens, an empty answer)
+        parts.append(tr("ничего не написано до предела длины — модель, похоже, зациклилась; попробуйте ещё раз "
+                        "или другую модель"))  # fmt: skip
+    elif usage.get("stop_reason") in ("max_tokens", "length"):  # llama.cpp's and OpenAI's word: a limit or the window
         parts.append(tr("обрезано по лимиту"))
     if broken_off(usage):
         parts.append(tr("ответ оборван: модель остановилась посреди ответа"))

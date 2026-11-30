@@ -165,6 +165,7 @@ def assistant_row(message: dict[str, Any], models: dict[str, dict]) -> dict[str,
     text, reasoning = presenter.split_blocks(message["content"])
     usage = message.get("usage") or {}
     think = (usage.get("stats") or {}).get("think_s")
+    said = bool(text.strip()) or any(b.get("type") == "tool_call" for b in message["content"])  # Б3: or nothing
     return {
         "key": f"m{message['id']}",
         "role": "assistant",
@@ -173,7 +174,7 @@ def assistant_row(message: dict[str, Any], models: dict[str, dict]) -> dict[str,
         "markdown": text,
         "segments": segments(text),
         "thinking": thinking(reasoning, think) if reasoning else None,
-        "footer": presenter.answer_meta(usage),
+        "footer": presenter.answer_meta(usage, said=said),
         "streaming": False,
         "notice": fallback_note(usage.get("fallback")),
         "tools": tools_of(message),

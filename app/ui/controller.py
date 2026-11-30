@@ -1988,8 +1988,10 @@ class Controller(QObject):
                         "cancelled": payload.get("cancelled"),
                         "stop_reason": payload.get("stop_reason"),
                     }
+                    row = self.messages.rows[index]
+                    said = bool((row.get("markdown") or "").strip()) or bool(row.get("tools"))  # Б3: nothing at all
                     changes = {
-                        "footer": presenter.answer_meta(usage, stats=stats, cost=payload.get("cost_usd")),
+                        "footer": presenter.answer_meta(usage, stats=stats, cost=payload.get("cost_usd"), said=said),
                         "broken": presenter.broken_off(usage),
                     }
                     think = self.messages.rows[index].get("thinking")
