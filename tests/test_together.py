@@ -581,6 +581,9 @@ class Probed:
                             "function": {"name": "get_time", "arguments": "{}"}}  # fmt: skip
                     chunks = [{"choices": [{"index": 0, "delta": {"tool_calls": [call]}}]},
                               {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}]  # fmt: skip
+                elif probed.how == "ramble":  # a model that does not stop: words up to the limit asked, if any
+                    chunks = [{"choices": [{"index": 0, "delta": {"content": "и дальше "}}]},
+                              {"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}]  # fmt: skip
                 else:
                     said = ('Вызываю инструмент:\n```json\n{"name": "get_time", "arguments": {}}\n```'
                             if probed.how == "text" else "Не знаю, который час: часов у меня нет.")  # fmt: skip
@@ -638,6 +641,28 @@ def test_a_model_is_asked_whether_it_calls_tools_and_the_mark_says_what_it_did(s
         own = {"model_id": "probe/coder", "settings": {"capabilities": {"tools": True}}}
         assert served.http.put("/v1/model_settings", json=own).status_code == 200  # the person's word stays above
         assert "tools_tried" not in caps() and caps()["tools"] is True
+    finally:
+        probed.close()
+
+
+def test_the_tools_probe_asks_a_local_model_for_a_short_answer(served):
+    """«Стабилизация» portion 10, step 1 (the live check 2026-11-30; DirectorIssues, problem 56, А3): «Проверить
+    вызовом» set no limit on the answer - llama3.1-8b-text, a model that goes on with the text, wrote to the end of its
+    window, 132 s, before the word «не вызывает». Now a local model is asked for a short answer: one that reaches the
+    limit without a call does not call."""
+    from hub import tool_probe
+
+    probed = Probed()
+    try:
+        served.app.state.gateway.register(OpenAICompatProvider("probe", probed.url))
+        assert served.http.post("/v1/models/sync").status_code == 200
+        probed.how = "ramble"
+        answer = served.http.post("/v1/models/tool_probe", json={"model_id": "probe/coder"})
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["result"] == "none"
+        assert probed.asked[-1].get("max_tokens") == tool_probe.PROBE_TOKENS  # the old code: no limit at all
+        probed.how = "native"  # a call within it is a call
+        assert served.http.post("/v1/models/tool_probe", json={"model_id": "probe/coder"}).json()["result"] == "native"
     finally:
         probed.close()
 

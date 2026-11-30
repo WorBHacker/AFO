@@ -143,7 +143,7 @@ async def probe_tools(request: Request, body: Check, client: Annotated[Client, D
     ask_as(BUTTON)  # the person's button, as «Проверить» (48.9а)
     state = request.app.state
     try:
-        result = await tool_probe.probe(state.gateway, model["id"])
+        result = await tool_probe.probe(state.gateway, model["id"], local=model["locality"] != "cloud")
     except (GatewayError, TimeoutError) as exc:
         raise HTTPException(status_code=502, detail=str(exc) or tr("модель не ответила за 5 минут")) from exc
     kept = await state.db.acall(lambda conn: tool_probe.keep(conn, model["id"], result))
