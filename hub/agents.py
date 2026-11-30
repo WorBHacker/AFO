@@ -76,7 +76,7 @@ from .delegate import (
 )
 from .events import EventBus
 from .gateway import GatewayError
-from .gateway.base import tool_result_block
+from .gateway.base import last_answer, tool_result_block
 from .projects import ProjectError, get_project
 from .secret_filter import clean, is_secret_file
 from .snapshot import PAGE_SNAPSHOT, SnapshotError
@@ -234,13 +234,8 @@ def delete_profile(conn: sqlite3.Connection, profile_id: str) -> bool:
 
 
 def _last_answer(conn: sqlite3.Connection, run_id: str) -> str:
-    """The run's final answer: the text of its last assistant message."""
-    for message in reversed(store.get_messages(conn, run_id)):
-        if message.role == "assistant":
-            text = "".join(b.get("text", "") for b in message.content if b.get("type") == "text").strip()
-            if text:
-                return text
-    return ""
+    """The run's final answer: the text of its last assistant answer - one written on after «Продолжить» whole."""
+    return last_answer(store.get_messages(conn, run_id))
 
 
 RUN_SELECT = (

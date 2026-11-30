@@ -103,7 +103,7 @@ from .db import Database
 from .delegate import TASK_DIFF, models_text, task_models
 from .events import EventBus
 from .gateway import Completion, Gateway, GatewayError, ProviderError, blocks_to_prompt_text
-from .gateway.base import BROKE_OFF, INVALID_JSON, cost_usd, tool_result_block, until_cancelled
+from .gateway.base import BROKE_OFF, GOES_ON, INVALID_JSON, cost_usd, goes_on, tool_result_block, until_cancelled
 from .gpu_card import AGENT, ASKER, CHAT, PERSON_WORDS, GpuCard, aside, named, rank
 from .projects import ProjectError, get_project, list_projects
 from .secret_filter import clean
@@ -179,11 +179,8 @@ CUT_CALL = ("[AFO hub] Your last answer was cut off - it ran out of room (the mo
             "call, a long file in parts (write_file with its first part, then edit_file to add the rest), and think "
             "briefly before the call.")  # fmt: skip
 MAX_CUTS = 2
-# «Продолжить» under an answer the server broke off (portion 9, step 6; Э2): the answer written on is a message of its
-# own - messages are only appended (D14) - whose first text block says which one it goes on from; the model's prompt
-# and the window take the two as one answer
-GOES_ON = "goes_on"
-# a cloud API takes the conversation's last assistant turn as a finished one: the model is asked in words instead
+# «Продолжить» under an answer the server broke off (portion 9, step 6; Э2; gateway/base GOES_ON): a cloud API takes
+# the conversation's last assistant turn as a finished one - the model is asked in words instead
 GO_ON_NOTE = ("[AFO hub] Your last answer above broke off midway: the server stopped before it ended. Continue it from "
               "exactly where it stopped - the next words, with no repeat of what is already written and no word about "
               "the break.")  # fmt: skip
@@ -2108,11 +2105,6 @@ def _to_prompt(history: list[store.MessageRow], *, cloud: bool = False, blobs: P
             entry["provider_raw"] = message.provider_raw
         prompt.append(entry)
     return _answer_open_calls(prompt)
-
-
-def goes_on(content: list[dict[str, Any]]) -> bool:
-    """An assistant message written on from the broken-off one before it (Э2)."""
-    return any(b.get(GOES_ON) for b in content if b.get("type") == "text")
 
 
 def _going_on(blocks: list[dict[str, Any]], of: int) -> list[dict[str, Any]]:

@@ -128,6 +128,32 @@ def blocks_to_prompt_text(blocks: list[dict[str, Any]]) -> str:
     return "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
 
 
+# «Продолжить» under an answer the server broke off (portion 9, step 6; Э2): the answer written on is a message of its
+# own - messages are only appended (D14) - whose first text block says which one it goes on from; the model's prompt,
+# the window and whoever reads «the last answer» take the two as one answer
+GOES_ON = "goes_on"
+
+
+def goes_on(content: list[dict[str, Any]]) -> bool:
+    """An assistant message written on from the broken-off one before it."""
+    return any(b.get(GOES_ON) for b in content if b.get("type") == "text")
+
+
+def last_answer(messages: list[Any]) -> str:
+    """The text of the conversation's last assistant answer that has any (stored messages, oldest first), with the
+    broken-off answers it went on from as one (GOES_ON)."""
+    for at in range(len(messages) - 1, -1, -1):
+        message = messages[at]
+        text = blocks_to_prompt_text(message.content) if message.role == "assistant" else ""
+        if not text.strip():
+            continue
+        while goes_on(messages[at].content) and at > 0 and messages[at - 1].role == "assistant":
+            at -= 1
+            text = blocks_to_prompt_text(messages[at].content) + text
+        return text.strip()
+    return ""
+
+
 PRICES_FRESH_DAYS = 60  # a price table checked longer ago is marked: compare it with the provider's page (20.1)
 
 

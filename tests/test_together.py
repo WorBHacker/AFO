@@ -524,6 +524,30 @@ def test_a_broken_off_answer_goes_on_in_the_same_answer(served, broke_off, serve
     assert turns == [("user", "Скажи привет"), ("assistant", "Привет!"), ("user", "Ещё")]
 
 
+def test_the_last_answer_a_goal_and_a_run_read_is_whole_after_continue(hub):  # noqa: F811
+    """Portion 9, step 6: a goal's judge (`judge.last_words`) and an agent run's final answer (`agents._last_answer`)
+    read the last assistant message alone - after «Продолжить» that is the tail the model wrote on. Now the answer
+    whole, with the broken-off part it went on from; an answer of its own after it is read alone."""
+    from hub import agents, judge, store
+    from hub.chat import _going_on
+
+    cid = hub.post("/v1/conversations", json={}).json()["id"]
+
+    def write(conn):
+        store.add_message(conn, cid, "user", [{"type": "text", "text": "Скажи привет"}])
+        broken = store.add_message(conn, cid, "assistant", [{"type": "text", "text": "При"}], model_id="cut/coder")
+        store.add_message(conn, cid, "assistant", _going_on([{"type": "text", "text": "вет!"}], broken.id),
+                          model_id="cut/coder")  # fmt: skip
+
+    hub.app.state.db.call(write)
+    assert hub.app.state.db.call(lambda conn: judge.last_words(conn, cid)) == "Привет!"  # the old code: «вет!»
+    assert hub.app.state.db.call(lambda conn: agents._last_answer(conn, cid)) == "Привет!"
+    hub.app.state.db.call(lambda conn: (store.add_message(conn, cid, "user", [{"type": "text", "text": "Ещё"}]),
+                                        store.add_message(conn, cid, "assistant", [{"type": "text", "text": "Пока"}],
+                                                          model_id="cut/coder")))  # fmt: skip
+    assert hub.app.state.db.call(lambda conn: judge.last_words(conn, cid)) == "Пока"
+
+
 # --- whether a model calls tools, asked of it (portion 9, step 5)
 
 

@@ -35,8 +35,8 @@ from . import budgets, changes, fit, model_settings, projects, store, syntax
 from .claude_code import PROVIDER as CLAUDE_CODE
 from .db import Database
 from .events import EventBus
-from .gateway import Gateway, GatewayError, blocks_to_prompt_text
-from .gateway.base import cost_usd
+from .gateway import Gateway, GatewayError
+from .gateway.base import cost_usd, last_answer
 from .projects import Project
 from .secret_filter import clean, is_secret_file
 
@@ -396,13 +396,8 @@ def run_prompt(run: dict[str, Any], plan: dict[str, Any] | None, report: dict[st
 
 
 def last_words(conn: sqlite3.Connection, conversation_id: str) -> str:
-    """The worker's last text in the conversation."""
-    for message in reversed(store.get_messages(conn, conversation_id)):
-        if message.role == "assistant":
-            text = blocks_to_prompt_text(message.content).strip()
-            if text:
-                return text
-    return ""
+    """The worker's last text in the conversation - an answer written on after «Продолжить» whole (Э2)."""
+    return last_answer(store.get_messages(conn, conversation_id))
 
 
 def role_model(conn: sqlite3.Connection) -> str | None:
