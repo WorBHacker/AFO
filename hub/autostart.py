@@ -39,7 +39,7 @@ import psutil
 from common.paths import PROJECT_ROOT, engines_home
 
 from . import processes
-from .db import utc_now
+from .db import read_only, utc_now
 
 log = logging.getLogger("hub.autostart")
 
@@ -475,7 +475,7 @@ def kept_hub_port(db_file: Path, wanted: int) -> int | None:
     """The port the hub moved to before, when it wanted this one: read before the hub opens its database, without
     changing it (none yet, an older one: nothing kept)."""
     try:
-        conn = sqlite3.connect(f"file:{db_file.as_posix()}?mode=ro", uri=True)
+        conn = read_only(db_file)
     except sqlite3.Error:
         return None
     try:

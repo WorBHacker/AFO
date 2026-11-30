@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 
 import pytest
 
-from hub import backup
+from hub import autostart, backup
 from hub.db import Database, migrate
 
 migrations = importlib.import_module("hub.db.migrate")
@@ -127,3 +127,45 @@ def test_a_damaged_copy_is_not_restored(tmp_path):
     with pytest.raises(sqlite3.DatabaseError):
         backup.restore(broken, db.path, folder)
     assert rows(db.path) == [("mine",)] and not list(folder.glob("replaced-*"))
+
+
+@pytest.mark.parametrize("name", ["AFO #2", "100%25 done", "папка и «AFO»"])
+def test_a_data_folder_with_any_sign_in_its_path_is_copied_and_restored(tmp_path, name):
+    """The audit of internal errors, ВО1: the address of the database to read was written without encoding the
+    path - with `#` in it SQLite opened another, empty file: the daily copy was an empty database, and a restore
+    put an empty database in place of the hub's, keeping an empty «replaced» one. Real SQLite files."""
+    data = tmp_path / name / "data"
+    data.mkdir(parents=True)
+    db = Database(data / "hub.db")
+    db.call(migrate)
+    db.call(lambda c: c.execute("INSERT INTO conversations (id, kind, title) VALUES ('a', 'chat', 'first')"))
+    db.call(lambda c: autostart.keep_hub_port(c, 8765, 8770))
+    folder = data / "backups"
+
+    made = backup.back_up(db.path, folder, date(2026, 11, 30))
+    assert rows(made) == [("first",)]
+    assert [p.name for p in tmp_path.iterdir()] == [name]  # no other file made beside the folder
+    assert autostart.kept_hub_port(db.path, 8765) == 8770  # the hub finds where it moved before
+    db.call(lambda c: c.execute("INSERT INTO conversations (id, kind, title) VALUES ('b', 'chat', 'second')"))
+    db.close()
+
+    kept = backup.restore(made, data / "hub.db", folder, datetime(2026, 11, 30, 12, 0))
+    assert rows(kept) == [("first",), ("second",)]  # what the restore replaced can be put back
+    assert rows(data / "hub.db") == [("first",)]
+    assert [p.name for p in tmp_path.iterdir()] == [name]
+
+
+def test_an_empty_copy_is_not_restored(tmp_path):
+    """ВО1: a copy with no database of AFO in it (made empty by the error above, or by anything else) passes
+    SQLite's own check - and must not take the place of the hub's database."""
+    db = Database(tmp_path / "hub.db")
+    db.call(migrate)
+    db.call(lambda c: c.execute("INSERT INTO conversations (id, kind, title) VALUES ('a', 'chat', 'mine')"))
+    db.close()
+    folder = tmp_path / "backups"
+    folder.mkdir()
+    empty = folder / "hub-2026-11-29.db"
+    sqlite3.connect(empty).close()
+    with pytest.raises(ValueError, match="пустая"):
+        backup.restore(empty, tmp_path / "hub.db", folder)
+    assert rows(tmp_path / "hub.db") == [("mine",)] and not list(folder.glob("replaced-*"))

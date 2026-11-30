@@ -18,7 +18,7 @@ from pathlib import Path
 
 from common.i18n import decimal, tr
 
-from .db import Database, available_migrations, current_version, migrate
+from .db import Database, available_migrations, current_version, migrate, read_only
 
 log = logging.getLogger("hub.backup")
 
@@ -45,23 +45,28 @@ def _day(path: Path) -> date | None:
     return None
 
 
-def _read_only(path: Path) -> sqlite3.Connection:
-    return sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+def _holds(conn: sqlite3.Connection) -> int:
+    """How many tables, indexes and the like the database has: a copy with fewer is not that database."""
+    return conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()[0]
 
 
 def _copy(source: Path, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(target.name + ".part")  # a copy cut short never looks like a finished one
     partial.unlink(missing_ok=True)
-    src = _read_only(source)
+    src = read_only(source)
     try:
         dst = sqlite3.connect(partial)
         try:
             src.backup(dst)
+            whole = _holds(dst) == _holds(src)
         finally:
             dst.close()
     finally:
         src.close()
+    if not whole:  # never a copy that looks finished and holds another database (ВО1: an empty one)
+        partial.unlink(missing_ok=True)
+        raise sqlite3.DatabaseError(f"the copy of {source.name} does not hold what the database holds")
     partial.replace(target)
 
 
@@ -113,7 +118,7 @@ def describe(path: Path) -> str:
     when = datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
     size = decimal(tr("{size:.1f} МБ", size=path.stat().st_size / 1024 / 1024))
     try:
-        conn = _read_only(path)
+        conn = read_only(path)
         try:
             version = conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
         finally:
@@ -126,22 +131,26 @@ def describe(path: Path) -> str:
 
 def restore(copy: Path, target: Path, folder: Path, now: datetime | None = None) -> Path | None:
     """Puts `copy` in place of the database `target` - only while no hub runs (the caller holds its lock). The copy
-    is checked first; the database it replaces is kept as a copy too, so a restore can be undone the same way.
+    is checked first - whole, and AFO's database, not an empty one -; the database it replaces is kept as a copy
+    too, so a restore can be undone the same way.
     SQLite's backup writes into the database in one transaction: cut short, it leaves the old one. Returns the
     copy of the replaced database (None when there was none)."""
-    conn = _read_only(copy)
+    conn = read_only(copy)
     try:
         verdict = conn.execute("PRAGMA quick_check").fetchone()[0]
+        ours = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'schema_migrations'").fetchone()
     finally:
         conn.close()
     if verdict != "ok":
         raise ValueError(tr("копия {name} повреждена: {verdict}", name=copy.name, verdict=verdict))
+    if ours is None:  # an empty file passes SQLite's check (ВО1)
+        raise ValueError(tr("копия {name} пустая: базы AFO в ней нет", name=copy.name))
     kept = None
     if target.exists():
         kept = folder / f"{REPLACED}{_stamp(now or datetime.now())}{SUFFIX}"
         _copy(target, kept)
         _keep_last(folder, REPLACED, KEEP_OTHER)
-    src = _read_only(copy)
+    src = read_only(copy)
     try:
         dst = sqlite3.connect(target)
         try:

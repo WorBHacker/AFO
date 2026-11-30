@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote
 
 PRAGMAS = ("journal_mode=WAL", "foreign_keys=ON", "busy_timeout=5000", "synchronous=NORMAL")
 
@@ -16,6 +17,15 @@ PRAGMAS = ("journal_mode=WAL", "foreign_keys=ON", "busy_timeout=5000", "synchron
 def utc_now() -> str:
     """ISO 8601 UTC with milliseconds, the same text format as the schema's column defaults."""
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def read_only(path: Path) -> sqlite3.Connection:
+    """A connection that only reads the database file at `path` - never makes one, never writes. The path goes
+    into SQLite's address encoded: a `#`, `%` or `?` in a folder's name (a Windows user's name, the folder AFO was
+    put in) is a part of the path, not the address's own sign - written as it is, `#` cut the path short and the
+    way of opening with it: SQLite made and read another, empty file (the audit of internal errors, ВО1)."""
+    name = quote(path.absolute().as_posix(), safe="/:")
+    return sqlite3.connect(f"file:{'//' if name.startswith('/') else '///'}{name}?mode=ro", uri=True)
 
 
 class Database:

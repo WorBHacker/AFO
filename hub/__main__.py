@@ -39,7 +39,7 @@ from common.paths import DataPaths
 
 from . import backup, language
 from .auth import APP_CLIENT, create_client, list_clients, revoke_client
-from .db import Database, utc_now
+from .db import Database, read_only, utc_now
 from .secret_filter import clean
 from .settings import HubSettings
 from .singleton import AlreadyRunning, InstanceLock
@@ -445,7 +445,7 @@ def speak(settings: HubSettings) -> str:
     database, read here without changing it), else as i18n.chosen() finds it."""
     saved = None
     with contextlib.suppress(Exception):  # no database yet, an older one, a locked file: as if none was chosen
-        conn = sqlite3.connect(f"file:{settings.paths.db.as_posix()}?mode=ro", uri=True)
+        conn = read_only(settings.paths.db)
         try:
             saved = language.saved(conn)
         finally:
