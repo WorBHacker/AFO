@@ -1082,6 +1082,8 @@ class ModelSetup(QObject):
                 said += tr(". Модель не запустилась — конфиг возвращён из {backup}", backup=result["restored"])
                 if self._model == model_id:
                     self._load_launch(model_id)
+            if result.get("not_restored"):  # ВО15: nothing was put back, and the hub says why - shown, not dropped
+                said += ". " + tr("Прежние настройки не вернулись: {why}", why=result["not_restored"])
             self._launch_status = said
             self._launch_failed = not result.get("ok") or bool(result.get("restored") or result.get("over"))
             self.changed.emit()

@@ -5659,6 +5659,11 @@ def test_a_local_models_launch_in_the_window(app):
     setup.trialLaunch()
     wait_until(lambda: not app.bg.busy and not setup.launchBusy)
     assert "не запустилась — конфиг возвращён из config.yaml.bak-1" in setup.launchStatus
+    gone = "копии прежних настроек (config.yaml.bak-1) уже нет — настройки модели остались как записаны"
+    app.client.trial_llama_model = lambda model_id: {"ok": False, "error": "не поднялась", "not_restored": gone}
+    setup.trialLaunch()  # ВО15: nothing was put back - the sheet says so, in the hub's words
+    wait_until(lambda: not app.bg.busy and not setup.launchBusy)
+    assert "не поднялась" in setup.launchStatus and gone in setup.launchStatus and setup.launchFailed
     over = "≈ 23.4 ГБ видеопамяти из 15.9 (KV-кэш 19.1 ГБ) — не поместится в видеопамять: меньше контекст"
     app.client.trial_llama_model = lambda model_id: {"ok": True, "text": "на связи", "tok_s": 16.2, "seconds": 18.0,
                                                      "over": over}  # fmt: skip
