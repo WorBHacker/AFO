@@ -1851,6 +1851,58 @@ FOUND_DRAW = {
 }  # a card's own
 
 
+def _lines(text, model_id):
+    """A model's own lines in the config."""
+    start, end = lc.model_blocks(text)[model_id]
+    return text.splitlines()[start:end]
+
+
+def test_a_failed_launch_trial_takes_back_its_own_models_lines_only(installs):  # noqa: F811
+    """The audit of internal errors, step 1.9 (ВО15) - the launch sheet's «Проверить запуск» × an install. A write of
+    the sheet left its copy of the whole file to put back should the model not start, and nothing ever let that copy
+    go: a model installed after the write went out of config.yaml with the next failed trial (its files stayed on the
+    disk), and once ten later writes had pushed the copy out the trial answered 500. Now the hub remembers the file as
+    its write left it: changed since by another writer - only this model's own lines come back from the copy; the copy
+    gone - nothing is put back and the answer says so in words; a trial that answered lets the copy go."""
+    hub = installs  # noqa: F811
+    config = hub.config
+    before = config.read_text(encoding="utf-8")
+    written = hub.put("/v1/llama/models/big", json={"changes": {"ttl": 300}}).json()
+    assert written["changed"] and lc.model_view(config.read_text(encoding="utf-8"), "big")["ttl"] == 300
+    job = hub.post("/v1/install", json={"repo": "test/Tiny-GGUF", "quant": "Q8_0"}).json()["job"]
+    done = wait_for(hub, job["id"], "done", "failed")
+    assert done["status"] == "done", done["error"]
+    installed = config.read_text(encoding="utf-8")
+    assert "tiny-q8_0" in lc.model_blocks(installed)
+
+    FakeLlamaSwap.fail = True  # big does not start now
+    trial = hub.post("/v1/llama/models/big/trial").json()
+    after = config.read_text(encoding="utf-8")
+    assert not trial["ok"] and trial["restored"] == written["backup"]
+    assert "tiny-q8_0" in lc.model_blocks(after)  # the model installed meanwhile stays in the file
+    assert _lines(after, "tiny-q8_0") == _lines(installed, "tiny-q8_0")
+    assert _lines(after, "big") == _lines(before, "big")  # big's own lines as before the sheet's write
+    assert "llama-swap/tiny-q8_0" in {m["id"] for m in hub.get("/v1/models").json()["models"]}
+    again = hub.post("/v1/llama/models/big/trial").json()  # the copy was used: a second failure takes nothing back
+    assert not again["ok"] and "restored" not in again and config.read_text(encoding="utf-8") == after
+
+    written = hub.put("/v1/llama/models/big", json={"changes": {"ttl": 600}}).json()
+    (config.parent / written["backup"]).unlink()  # the copy gone, as after ten later writes
+    gone = hub.post("/v1/llama/models/big/trial")
+    assert gone.status_code == 200 and not gone.json()["ok"] and "restored" not in gone.json()
+    assert written["backup"] in gone.json()["not_restored"] and "уже нет" in gone.json()["not_restored"]
+    assert lc.model_view(config.read_text(encoding="utf-8"), "big")["ttl"] == 600  # as written: nothing to put back
+
+    FakeLlamaSwap.fail = False
+    hub.put("/v1/llama/models/big", json={"changes": {"ttl": 900}})
+    assert hub.post("/v1/llama/models/big/trial").json()["ok"]  # it starts with them: the copy is let go
+    FakeLlamaSwap.fail = True  # a later failure is not these settings': they stay
+    later = hub.post("/v1/llama/models/big/trial").json()
+    assert not later["ok"] and "restored" not in later and "not_restored" not in later
+    assert lc.model_view(config.read_text(encoding="utf-8"), "big")["ttl"] == 900
+    assert "tiny-q8_0" in lc.model_blocks(config.read_text(encoding="utf-8"))
+
+
 @contextmanager
 def window_on(server, qapp):  # noqa: F811
     """The window on this hub: its client the real one, each call through the hub's own routes."""

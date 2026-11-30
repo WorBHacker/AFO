@@ -3,7 +3,8 @@ The desktop app's alone: it decides how the user's models start.
 
 GET lists the models with their settings, files and a memory estimate's inputs; PUT changes one model (a copy of the
 file first, then the check that llama-swap reads it again - or the copy back); POST .../trial loads the model and asks
-it one short question, and puts the copy back when it does not start; POST /restore takes back any copy.
+it one short question, and takes its last write back when it does not start - the whole copy while nobody else has
+written the file since, else only the model's own lines (`_take_back`); POST /restore takes back any copy.
 """
 
 from __future__ import annotations
@@ -123,7 +124,8 @@ async def change(request: Request, model_id: str, body: Change, client: Annotate
             await asyncio.to_thread(llama_config.restore, path, backup)
             raise HTTPException(status_code=502, detail=tr("llama-swap не принял правку ({problem}) — конфиг возвращён",
                                                            problem=problem))  # fmt: skip
-    request.app.state.llama_trial = (model_id, backup)  # a failed trial of this model puts this copy back
+    # a failed trial of this model takes this write back (`_take_back`): its copy, and the file as this write left it
+    request.app.state.llama_trial = (model_id, backup, llama_config.fingerprint(new))
     await request.app.state.bus.publish("llama.config", {"model_id": model_id, "changes": body.changes,
                                                          "backup": backup.name, "verified": verified})  # fmt: skip
     await request.app.state.gateway.sync_catalog()  # the catalog shows the new context
@@ -134,28 +136,68 @@ async def change(request: Request, model_id: str, body: Change, client: Annotate
 @router.post("/models/{model_id}/trial")
 async def trial(request: Request, model_id: str, client: Annotated[Client, Depends(require_app)]) -> dict:
     """The model started with its settings and asked one short question. When it does not answer and its settings
-    were changed by the last write, that file's copy comes back (Q25). When it answers with settings the memory
-    estimate says do not fit, `over` says so: the video card's driver lent it shared memory, it is several times
-    slower (stage 28)."""
+    were changed by the last write, that write is taken back (Q25; `_take_back`: `restored` - the copy's name, or
+    `not_restored` - why nothing came back, in words); when it answers, that write's copy is let go - a later failure
+    is not those settings'. When it answers with settings the memory estimate says do not fit, `over` says so: the
+    video card's driver lent it shared memory, it is several times slower (stage 28)."""
     state = request.app.state
     model = await state.db.acall(lambda conn: store.get_model(conn, f"{PROVIDER}/{model_id}"))
     if model is None or not model["enabled"]:
         raise HTTPException(status_code=404, detail=f"llama-swap does not offer {model_id} now")
+    tried = getattr(state, "llama_trial", None)  # the write this trial tries: read before the check's minutes
     ask_as(BUTTON)  # the settings' trial: the person's (48.9а)
     result = await run_check(state, model, client)
     if result.get("ok") and (judged := await _estimate(request, model_id)) and judged["verdict"] == "over":
         result["over"] = judged["text"]  # it answered from the shared memory the driver lent it: slower (stage 28)
-    last = getattr(state, "llama_trial", None)
-    if not result.get("ok") and last and last[0] == model_id:
-        path = llama_config.config_path()
-        async with llama_config.writing():
-            await asyncio.to_thread(llama_config.restore, path, last[1])
+    if tried and tried[0] == model_id:
+        if not result.get("ok"):
+            result.update(await _take_back(request, tried))
+        elif getattr(state, "llama_trial", None) is tried:  # it starts with them (no newer write came meanwhile)
             state.llama_trial = None
-            await _verify(request, list(llama_config.model_blocks(_read(path))), None)
-        await state.bus.publish("llama.config", {"model_id": model_id, "restored": last[1].name})
-        await state.gateway.sync_catalog()
-        result["restored"] = last[1].name
     return result
+
+
+async def _take_back(request: Request, tried: tuple[str, Path, str]) -> dict[str, str]:
+    """A model's settings that did not start, taken back from the copy their write left - `tried`: the model, the
+    copy, the file as that write left it (`llama_config.fingerprint`). What the trial's answer says of it: {restored:
+    the copy's name}, {not_restored: why, in words}, or {} - nothing is this trial's to take back (another trial did
+    it, a newer write of the sheet came while this one went on, or the model's lines are the copy's already).
+
+    The file as that write left it - the whole copy comes back. Written since by another (an install, the tuning,
+    another model's sheet) - only this model's own lines from the copy, the rest as it is now (the audit of internal
+    errors, ВО15: the whole copy took a model installed meanwhile out of the file). The copy gone - ten later writes
+    pushed it out - nothing is put back (it was a 500)."""
+    state = request.app.state
+    model_id, backup, left = tried
+    path = llama_config.config_path()
+    async with llama_config.writing():  # no other writer between the look at the file and its write
+        if getattr(state, "llama_trial", None) is not tried:
+            return {}
+        state.llama_trial = None
+        try:
+            copy = await asyncio.to_thread(backup.read_text, encoding="utf-8")
+        except OSError:
+            return {"not_restored": tr("копии прежних настроек ({backup}) уже нет — настройки модели остались как "
+                                       "записаны", backup=backup.name)}  # fmt: skip
+        try:
+            now = await asyncio.to_thread(path.read_text, encoding="utf-8")
+        except OSError:  # no file to keep anything of: the copy, as before
+            now = None
+        if now is None or llama_config.fingerprint(now) == left:
+            await asyncio.to_thread(llama_config.restore, path, backup)
+            back = copy
+        else:
+            try:
+                back = llama_config.with_block(now, model_id, copy)
+            except llama_config.ConfigError as exc:
+                return {"not_restored": tr("прежние настройки не возвращены: {error}", error=exc)}
+            if back == now:
+                return {}
+            await asyncio.to_thread(llama_config.write, path, back)  # with a copy of the file as it was, as any write
+        await _verify(request, list(llama_config.model_blocks(back)), None)
+    await state.bus.publish("llama.config", {"model_id": model_id, "restored": backup.name})
+    await state.gateway.sync_catalog()
+    return {"restored": backup.name}
 
 
 async def _estimate(request: Request, model_id: str) -> dict[str, Any] | None:
@@ -188,6 +230,7 @@ async def restore(request: Request, body: Restore, client: Annotated[Client, Dep
         raise HTTPException(status_code=404, detail=f"no copy {body.backup!r} beside the config")
     async with llama_config.writing():
         await asyncio.to_thread(llama_config.write, path, found.read_text(encoding="utf-8"))  # the current one kept
+        request.app.state.llama_trial = None  # the person's own choice of the file: no trial takes a write back now
         verified, problem = await _verify(request, list(llama_config.model_blocks(_read(path))), None)
     await request.app.state.bus.publish("llama.config", {"restored": body.backup, "verified": verified})
     await request.app.state.gateway.sync_catalog()

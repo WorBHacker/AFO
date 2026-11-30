@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import os
 import re
 import shutil
@@ -736,6 +737,12 @@ def edit(text: str, model_id: str, changes: dict[str, Any], *, build: dict[str, 
 
 def backups(path: Path) -> list[Path]:
     return sorted(path.parent.glob(f"{path.name}.bak-*"))
+
+
+def fingerprint(text: str) -> str:
+    """What tells a config's text from any other: a writer that remembers the file as it left it sees by this whether
+    another has written it since (the audit of internal errors, ВО15)."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def write(path: Path, text: str, *, now: datetime | None = None) -> Path:
