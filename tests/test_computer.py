@@ -6,6 +6,7 @@ is in the journal with a snapshot; the vision model answers about a snapshot."""
 import asyncio
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -302,6 +303,61 @@ def test_what_is_in_sight_and_enter_that_sends(tmp_path, test_window, monkeypatc
         ("screen_act", "", ""),
     ]
     assert pressed == [[0x0D], [0x0D], [0x10, 0x0D]]  # the refused one was not pressed
+    db.close()
+
+
+def places(tree):
+    """Each named element's place in a look's text: name -> (x, y, width, height); of two with one name, the later."""
+    found = {}
+    for line in tree.splitlines()[1:]:
+        if '"' in line and " at " in line:
+            found[line.split('"')[1]] = tuple(int(n) for n in re.split(r"[ ,x]", line.rsplit(" at ", 1)[1]))
+    return found
+
+
+def test_a_click_at_a_point_is_judged_by_the_element_under_it(tmp_path, test_window, monkeypatch):
+    """The audit of internal errors, ВО58, on the live window (the rule itself, with the screen given as data:
+    tests/test_computer_rules.py): a click by `x`, `y` at «Отправить» is asked as a send, at the password field
+    refused, at «Сохранить» asked as any action in the program, and where UI Automation names nothing under the
+    point - asked every time. What is under the point is read from the real window; nothing is clicked."""
+    clicked = []
+    monkeypatch.setattr(pc, "bring_to_front", lambda hwnd: True)  # no real input anywhere: the person's desktop
+    monkeypatch.setattr(pc, "click_at", lambda x, y: clicked.append((x, y)))
+    db = Database(tmp_path / "hub.db")
+    db.call(migrate)
+    db.call(lambda c: allow(c, test_window["window"]["exe"]))
+    computer = pc.Computer(db, EventBus(db), tmp_path / "computer", watch_person=False)
+    run = db.call(lambda c: store.create_conversation(c, kind="agent_run", title="Тест"))
+    asked = []
+
+    async def ask(tool, shown, cover):
+        asked.append((tool, shown["element"], cover))
+        return "not done: the user said no"
+
+    async def go(name, **args):
+        return await computer.handle(run, {"name": name, "input": args}, asyncio.Event(), ask)
+
+    hwnd = test_window["window"]["id"]
+
+    async def scenario():
+        place = places((await go("screen_look", window=hwnd))[0])
+        out = []
+        for name in ("Отправить", "Пароль", "Сохранить"):
+            x, y, w, h = place[name]
+            out.append(await go("screen_act", window=hwnd, action="click", x=x + w // 2, y=y + h // 2))
+        x, y, w, h = place["Имя"]  # the form's margin, left of the field: no element there
+        out.append(await go("screen_act", window=hwnd, action="click", x=x - 4, y=y + h // 2))
+        return out, (x - 4, y + h // 2)
+
+    try:
+        (sent, password, saved, margin), (mx, my) = asyncio.run(scenario())
+    finally:
+        computer.close()
+    assert asked == [("screen_send", "Отправить", False), ("screen_act", "Сохранить", True),
+                     ("screen_send", f"точка {mx}, {my} — что под ней, не видно", False)]  # fmt: skip
+    assert password == ("not done: a password field is the user's (D41) - ask the user to fill it in", True)
+    assert sent[1] and saved[1] and margin[1] and clicked == []  # the person said no each time
+    assert test_window["log"].read_text("utf-8").splitlines() == ["ready"]
     db.close()
 
 

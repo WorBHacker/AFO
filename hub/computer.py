@@ -11,7 +11,8 @@ about itself, once, and «Разрешить» is the same decision as in the se
 question (an autonomous run may look before its plan); acting in a program is asked once per task (the answer "for
 this task" covers that program) - not at all in a run the user let go on by itself («Авто», «Полный») - and a click
 on what sends, posts or publishes - every time, but in «Полный», which asks nothing and controls any program the
-user did not deny.
+user did not deny. A click at a point and Enter or Space are judged by what they will hit - the elements under the
+point, the element with the focus - as a click on that element is; where that is not known, asked every time.
 
 Never by the agent (D41): a password field (UIA IsPassword) - not read, not typed in; what looks like card or bank
 details, a purchase, a payment or a transfer, accepting terms - the person does it. A window of a program not
@@ -204,6 +205,33 @@ ROLES = {
     50037: "titlebar", 50038: "separator",
 }  # fmt: skip
 SKIPPED = {50037, 50014, 50027, 50038}  # the title bar's buttons, scroll bars' parts, separators: noise
+POINT_NODES = 2000  # elements gone through to learn what is under a point; more - not known
+# what holds a window's content: its name is a title, it says nothing of a point inside it
+PAGES = frozenset({"window", "pane", "document", "titlebar"})
+# what holds other elements or draws by itself: only a name says what is at a point of it
+HOLDERS = frozenset({"group", "list", "tree", "table", "grid", "toolbar", "menubar", "menu", "tabs", "statusbar",
+                     "header", "calendar", "custom", "image", "element"})  # fmt: skip
+
+
+def pressed_at(found: list[dict[str, Any]] | None) -> dict[str, Any] | None:
+    """What a click at a point presses, of the elements whose place holds the point (`Uia.at_point`), as one element
+    for the rules of `Computer._allow`: every name there - which of two elements that overlap is on top UI Automation
+    does not say, so all are judged - and whether a password field is among them. None: not known - nothing is there
+    but the window's own panes, or groups and pictures without a name: what is drawn there UI Automation does not
+    tell."""
+    there = [e for e in found or [] if e["role"] not in PAGES and (e["name"] or e["role"] not in HOLDERS)]
+    if not there:
+        return None
+    names = dict.fromkeys(e["name"] for e in reversed(there) if e["name"])  # the innermost first, each once
+    return {"role": there[-1]["role"], "name": " · ".join(names), "password": any(e["password"] for e in there)}
+
+
+def point(args: dict[str, Any]) -> tuple[int, int]:
+    """The `x`, `y` of a click at a point."""
+    try:
+        return int(args["x"]), int(args["y"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ScreenError("click: x and y are whole numbers inside the window, from its top left") from exc
 
 
 def screen_cloud(conn: sqlite3.Connection, run_id: str) -> bool:
@@ -554,6 +582,13 @@ def enter_only(text: str) -> bool:
     return bool(names) and names[-1] in ("enter", "return") and set(names[:-1]) <= {"ctrl", "control"}
 
 
+def enter_or_space(text: str) -> str:
+    """'enter' or 'space' when the combination presses that key - whatever else is held, it presses the button, the
+    link or the row with the focus, as a click on it would; '' when it presses neither."""
+    names = {k.strip().lower() for k in text.split("+") if k.strip()}
+    return "enter" if names & {"enter", "return"} else "space" if "space" in names else ""
+
+
 def press(codes: list[int]) -> None:
     _send(*[_key(c) for c in codes], *[_key(c, up=True) for c in reversed(codes)])
 
@@ -683,9 +718,43 @@ class Uia:
         elif len(out) >= MAX_NODES:  # the cut left it out: where the keys go is worth a line all the same
             out.append({**item, "focus": True})
 
+    def at_point(self, hwnd: int, x: int, y: int) -> list[dict[str, Any]] | None:
+        """What is at x, y of the window (from its top left), for a click there: every element whose place holds the
+        point, the outer ones first - role, name, whether a password field. Found by going down the window's own
+        tree, as a look does, not by asking Windows what is on top at that point of the screen: there a window over
+        this one - AFO's own frame around it - would answer. A group of no size is gone into: its children say where
+        they are. None: the tree is too large to go through - not known."""
+        wx, wy, ww, wh = window_rect(hwnd)
+        if not (0 <= x < ww and 0 <= y < wh):
+            raise ScreenError(f"{x},{y} is outside the window ({ww}x{wh})")
+        px, py = wx + x, wy + y
+        walker = self.uia.ControlViewWalker
+        found: list[dict[str, Any]] = []
+        left = POINT_NODES
+
+        def add(element: Any) -> None:
+            nonlocal left
+            child = walker.GetFirstChildElement(element)
+            while child and left > 0:
+                left -= 1
+                rect = child.CurrentBoundingRectangle
+                sized = rect.right > rect.left and rect.bottom > rect.top
+                holds = sized and rect.left <= px < rect.right and rect.top <= py < rect.bottom
+                if holds:
+                    found.append({"role": ROLES.get(child.CurrentControlType, "element"),
+                                  "name": " ".join(child.CurrentName.split()),
+                                  "password": bool(child.CurrentIsPassword)})  # fmt: skip
+                if holds or not sized:
+                    add(child)
+                child = walker.GetNextSiblingElement(child)
+
+        add(self.uia.ElementFromHandle(wt.HWND(hwnd)))
+        return found if left > 0 else None
+
     def focused_field(self, hwnd: int) -> dict[str, Any] | None:
-        """Where keys go in this window: None when the focus is not in it (unknown); else whether it is a field that
-        takes text (not a password), its name and its text (value None: it does not say)."""
+        """Where keys go in this window: None when the focus is not in it (unknown); else the element with the focus,
+        of any kind - whether it is a field that takes text (not a password), a password field, its role, its name
+        and its text (value None: it does not say)."""
         U = self.U
         focused = self.uia.GetFocusedElement()
         window = self.uia.ElementFromHandle(wt.HWND(hwnd))
@@ -698,8 +767,9 @@ class Uia:
         if found:
             pattern = found.QueryInterface(U.IUIAutomationValuePattern)
             value = None if pattern.CurrentIsReadOnly else pattern.CurrentValue
-        text = not focused.CurrentIsPassword and (role in ("edit", "document") or value is not None)
-        return {"text": text, "role": role, "name": name, "value": value}
+        password = bool(focused.CurrentIsPassword)
+        text = not password and (role in ("edit", "document") or value is not None)
+        return {"text": text, "role": role, "name": name, "value": value, "password": password}
 
     def act(self, item: dict[str, Any], action: str, text: str = "", direction: str = "", amount: int = 1) -> str:
         """An element's own pattern: no mouse and no keys. '' when it has none for this action."""
@@ -1022,37 +1092,59 @@ class Computer:
         self._holder = run_id
 
     async def _allow(self, run_id: str, window: dict[str, Any], args: dict[str, Any], item: dict | None,
-                     ask: Ask) -> None:  # fmt: skip
-        """Never: password fields, payments, terms. Sending: asked every time. The rest: asked once per program."""
-        name = (item or {}).get("name", "")
+                     ask: Ask) -> dict[str, Any] | None:  # fmt: skip
+        """Never: password fields, payments, terms. Sending: asked every time. The rest: asked once per program.
+        A click at a point and Enter or Space are judged by what they will hit, as a click on that element is: the
+        elements under the point, the element with the focus (a click at «Отправить» or Enter on «Оплатить» used to
+        pass as any action in the program). What they will hit is not known - asked every time. Returns the element
+        the click or the key was judged to press (None: none known, or the action presses nothing)."""
+        action = args.get("action")
         text = str(args.get("text") or "")
-        if item is not None and item["password"]:
-            raise ScreenError("not done: a password field is the user's (D41) - ask the user to fill it in")
-        if args.get("action") == "type" and item is None and await self._focused_password():
-            raise ScreenError("not done: the focus is in a password field - the user's (D41)")
-        if FORBIDDEN.search(name) or (args.get("action") == "type" and FORBIDDEN.search(text)):
-            raise ScreenError("not done: passwords, card or bank details, payments, purchases and accepting terms "
-                              "are the user's to do (D41) - ask the user")  # fmt: skip
-        shown = {"program": window["program"], "window": window["title"], "action": args.get("action"),
-                 "element": name, "text": text[:300], "keys": args.get("keys") or ""}  # fmt: skip
-        sends = args.get("action") == "click" and bool(SENDS.search(name))
-        if args.get("action") == "keys" and enter_only(str(args.get("keys") or "")):
-            # Enter in a field with text sends it (a chat, a form), as the send button would: asked the same. The
-            # window first comes in front - its own focus is where Enter will go; unknown is asked too.
+        keys = str(args.get("keys") or "") if action == "keys" else ""
+        typed = self._typed.get((run_id, window["id"]))
+        judged = item  # the element the rules look at
+        pressed = item if action == "click" else None  # the element the action presses: its name may say "send"
+        unseen = ""  # what the action will hit is not known: said on the card
+        sends, element = False, None
+        if action == "click" and item is None:
+            x, y = point(args)
+            uia = self._uia_now()
+            judged = pressed = pressed_at(await uia.run(uia.at_point, window["id"], x, y))
+            if pressed is None:
+                unseen = tr("точка {x}, {y} — что под ней, не видно", x=x, y=y)
+        elif keys and (key := enter_or_space(keys)):
+            # Enter in a field with text sends it (a chat, a form), as the send button would: asked the same; Enter
+            # or Space on a button, a link, a row presses it. The window first comes in front - its own focus is
+            # where the key will go; unknown is asked too.
             await asyncio.to_thread(bring_to_front, window["id"])
             uia = self._uia_now()
-            field = await uia.run(uia.focused_field, window["id"])
+            judged = field = await uia.run(uia.focused_field, window["id"])
             if field is None:
-                sends = True
-                shown = {**shown, "element": tr("окно не впереди — куда уйдёт Enter, не видно")}
-            elif field["text"] and not SEARCHES.search(field["name"]) and (
-                    field["value"] != "" or (run_id, window["id"]) in self._typed):  # fmt: skip
-                sends = True
-                said = field["value"] or self._typed.get((run_id, window["id"])) or ""
-                shown = {**shown, "element": field["name"] or tr("поле ввода"), "text": str(said)[:300]}
+                unseen = (tr("окно не впереди — куда уйдёт Enter, не видно") if key == "enter"
+                          else tr("окно не впереди — куда уйдёт пробел, не видно"))  # fmt: skip
+            elif not field["text"]:
+                pressed = field
+            elif enter_only(keys) and not SEARCHES.search(field["name"]) and (
+                    field["value"] != "" or typed is not None):  # fmt: skip
+                sends, element = True, field["name"] or tr("поле ввода")
+                text = str(field["value"] or typed or "")
+        name = (judged or {}).get("name", "")
+        if judged is not None and judged.get("password"):
+            raise ScreenError("not done: a password field is the user's (D41) - ask the user to fill it in")
+        if action == "type" and item is None and await self._focused_password():
+            raise ScreenError("not done: the focus is in a password field - the user's (D41)")
+        if FORBIDDEN.search(name) or (action == "type" and FORBIDDEN.search(str(args.get("text") or ""))):
+            raise ScreenError("not done: passwords, card or bank details, payments, purchases and accepting terms "
+                              "are the user's to do (D41) - ask the user")  # fmt: skip
+        sends = sends or bool(unseen) or (pressed is not None and bool(SENDS.search(pressed["name"])))
+        if element is None:  # a key in a field that is not sent says no element, as before
+            element = unseen or (name if item is not None or pressed is not None else "")
+        shown = {"program": window["program"], "window": window["title"], "action": action, "element": element,
+                 "text": text[:300], "keys": args.get("keys") or ""}  # fmt: skip
         why = await ask("screen_send" if sends else "screen_act", shown, not sends)
         if why is not None:
             raise ScreenError(why)
+        return pressed
 
     async def _focused_password(self) -> bool:
         uia = self._uia_now()
@@ -1091,7 +1183,7 @@ class Computer:
             parse_keys(str(args.get("keys") or ""))  # a combination that leaves the program: refused before anything
         await self._hold(run_id)
         await self._check_person(run_id)
-        await self._allow(run_id, window, args, item, ask)
+        pressed = await self._allow(run_id, window, args, item, ask)
         rect = await asyncio.to_thread(visible_rect, window["id"])
         await self._bus.publish("computer.control", {"run_id": run_id, "window": {
             "id": window["id"], "title": window["title"], "rect": list(rect)}, "program": window["program"],
@@ -1101,9 +1193,9 @@ class Computer:
         if action == "type" and args.get("text"):
             self._typed[key] = str(args["text"])
         elif (action == "keys" and enter_only(str(args.get("keys") or ""))) or (
-                action == "click" and SENDS.search((item or {}).get("name", ""))):  # fmt: skip
+                pressed is not None and SENDS.search(pressed["name"])):  # fmt: skip
             self._typed.pop(key, None)
-        await self._journal(run_id, window, args, item, result)
+        await self._journal(run_id, window, args, item if item is not None else pressed, result)
         return f"{result}. Look again to see the window now."
 
     async def _do(self, window: dict[str, Any], action: str, args: dict[str, Any], item: dict | None) -> str:

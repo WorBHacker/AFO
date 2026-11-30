@@ -1,0 +1,165 @@
+"""The rules of computer control (stage 9.6, D41) without a window: what the agent may press is decided by the real
+code of `hub/computer.py` (`Computer.handle` down to the question to the person and to the place of the click), and
+what the screen says is given as data - the allowed window, the elements under a point, the element with the focus,
+where the window stands now. Nothing here reads or touches a real window, moves the mouse or presses a key: the
+functions that would are replaced by ones that write down what they were asked to do, and the one under them all
+(`_send`, Windows' SendInput) fails the test if it is ever reached. The live window is `tests/test_computer.py`, not
+run on the person's computer."""
+
+import asyncio
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from hub import computer as pc
+from hub import store
+from hub.db import Database, migrate
+from hub.events import EventBus
+
+pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows UI Automation")
+
+NO = "not done: the user said no"
+
+
+def element(role, name="", password=False):
+    return {"role": role, "name": name, "password": password}
+
+
+def focus(role, name="", value=None, text=False, password=False):
+    return {"role": role, "name": name, "value": value, "text": text, "password": password}
+
+
+class Screen:
+    """What the screen says, in place of the UI Automation thread: the elements under each point of the window, the
+    element with the focus. An element here takes no pattern of its own - a click on it is a real one."""
+
+    def __init__(self):
+        self.points: dict[tuple[int, int], list | None] = {}
+        self.focus: dict | None = None
+
+    async def run(self, fn, *args):
+        return fn(*args)
+
+    def at_point(self, hwnd, x, y):
+        return self.points.get((x, y), [])
+
+    def focused_field(self, hwnd):
+        return self.focus
+
+    def focused_is_password(self):
+        return False
+
+    def act(self, item, action, text, direction, amount):
+        return ""
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def desk(tmp_path, monkeypatch):
+    """A Computer with an allowed window given as data, and what it asked and did written down."""
+    db = Database(tmp_path / "hub.db")
+    db.call(migrate)
+    computer = pc.Computer(db, EventBus(db), tmp_path / "computer", watch_person=False)
+    run = db.call(lambda c: store.create_conversation(c, kind="agent_run", title="Тест"))
+    window = {"id": 7, "title": "Форма", "program": "Notes", "program_id": "p-notes", "pid": 0,
+              "rect": (100, 100, 800, 600)}  # fmt: skip
+    asked, done = [], []
+    desk = SimpleNamespace(computer=computer, db=db, run=run, window=window, asked=asked, done=done, screen=Screen(),
+                           answer=lambda tool, shown: NO)  # fmt: skip
+
+    async def the_window(hwnd, run_id=""):
+        return dict(window)
+
+    async def ask(tool, shown, cover):
+        asked.append((tool, shown["element"], cover))
+        return desk.answer(tool, shown)
+
+    def act(**args):
+        call = {"name": "screen_act", "input": {"window": 7, **args}}
+        return asyncio.run(computer.handle(run, call, asyncio.Event(), ask))
+
+    def never(*_args):
+        raise AssertionError("a test of the rules reached real input")
+
+    computer.window = the_window
+    computer._uia = desk.screen
+    desk.act = act
+    monkeypatch.setattr(pc, "_send", never)
+    monkeypatch.setattr(pc, "bring_to_front", lambda hwnd: True)
+    monkeypatch.setattr(pc, "click_at", lambda x, y: done.append(("click", x, y)))
+    monkeypatch.setattr(pc, "press", lambda codes: done.append(("press", codes)))
+    monkeypatch.setattr(pc, "type_text", lambda text: done.append(("type", text)))
+    monkeypatch.setattr(pc, "wheel", lambda steps, horizontal=False: done.append(("wheel", steps)))
+    monkeypatch.setattr(pc, "visible_rect", lambda hwnd: window["rect"])
+    monkeypatch.setattr(pc, "snapshot", lambda hwnd: b"\x89PNG")
+    yield desk
+    computer.close()
+    db.close()
+
+
+def test_a_click_at_a_point_is_judged_by_what_is_under_it(desk):
+    """The audit of internal errors, ВО58: a click on the element «Отправить» was asked every time and one on
+    «Оплатить» refused, but the same click by `x`, `y` was any action in the program - covered "for this task", not
+    asked at all in «Авто». Now the elements under the point are judged as a click on them; where UI Automation
+    names nothing there, the click is asked every time."""
+    pane = element("pane")
+    desk.screen.points = {
+        (50, 40): [pane, element("button", "Отправить")],
+        (50, 80): [pane, element("group", "Заказ"), element("button", "Оплатить"), element("text", "Оплатить")],
+        (50, 120): [pane, element("edit", "Код", password=True)],
+        (50, 160): [pane, element("button", "Сохранить"), element("text", "Сохранить")],
+        (50, 200): [pane, element("group"), element("image")],  # something drawn: nothing says what
+        (50, 240): None,  # the tree too large to go through
+        (50, 280): [element("document", "Оплата заказа"), element("link", "Назад")],  # a page's title is not judged
+    }
+    said = {at: desk.act(action="click", x=at[0], y=at[1]) for at in desk.screen.points}
+    assert desk.asked == [
+        ("screen_send", "Отправить", False),
+        ("screen_act", "Сохранить", True),
+        ("screen_send", "точка 50, 200 — что под ней, не видно", False),
+        ("screen_send", "точка 50, 240 — что под ней, не видно", False),
+        ("screen_act", "Назад", True),
+    ]
+    assert said[(50, 80)][1] and "payments, purchases and accepting terms are the user's" in said[(50, 80)][0]
+    assert said[(50, 120)] == ("not done: a password field is the user's (D41) - ask the user to fill it in", True)
+    assert all(failed for _said, failed in said.values()) and desk.done == []  # the person said no: nothing pressed
+    said, failed = desk.act(action="click", x="сюда", y=5)
+    assert failed and said.startswith("click: x and y are whole numbers")
+
+
+def test_enter_and_space_are_judged_by_what_has_the_focus(desk):
+    """ВО58: Enter was a send only in a field with text - Enter or Space on the button «Отправить» or «Оплатить»
+    was any action in the program. Now the element with the focus, of any kind, is judged as a click on it."""
+    cases = [
+        ("enter", focus("button", "Отправить")),
+        ("space", focus("button", "Отправить")),
+        ("shift+enter", focus("button", "Отправить")),  # a new line in a field, a press on a button
+        ("space", focus("button", "Сохранить")),
+        ("enter", focus("checkbox", "Принимаю условия")),
+        ("space", focus("button", "Оплатить")),
+        ("enter", focus("edit", "Пароль", password=True)),
+        ("space", None),  # the focus is not in the window: where the key goes is not seen
+        ("space", focus("edit", "Сообщение", value="Привет", text=True)),  # a space typed into a field
+        ("enter", focus("edit", "Номер карты", value="", text=True)),
+        ("ctrl+s", focus("button", "Отправить")),  # presses nothing: any other keys, as before
+    ]
+    said = []
+    for keys, focused in cases:
+        desk.screen.focus = focused
+        said.append(desk.act(action="keys", keys=keys))
+    assert desk.asked == [
+        ("screen_send", "Отправить", False),
+        ("screen_send", "Отправить", False),
+        ("screen_send", "Отправить", False),
+        ("screen_act", "Сохранить", True),
+        ("screen_send", "окно не впереди — куда уйдёт пробел, не видно", False),
+        ("screen_act", "", True),
+        ("screen_act", "", True),
+    ]
+    for at in (4, 5, 9):
+        assert said[at][1] and "payments, purchases and accepting terms are the user's" in said[at][0], cases[at]
+    assert said[6] == ("not done: a password field is the user's (D41) - ask the user to fill it in", True)
+    assert all(failed for _said, failed in said) and desk.done == []
