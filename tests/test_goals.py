@@ -199,6 +199,26 @@ def test_three_tries_at_a_constraint_in_a_turn_stop_the_goal(hub, repo):  # noqa
     assert not (repo / "migrations").exists()
 
 
+def test_another_spelling_of_the_path_does_not_get_round_dont_touch(hub, repo):  # noqa: F811
+    """ВО12: «не трогать: migrations/» was matched with the path as the model wrote it, while the write resolved it:
+    `src/../migrations/0.sql` and the file's full path were written. The guard reads the path as the write does now -
+    and a name as Windows opens it (another case, a backslash, a dot at its end): each of the three is refused, and
+    they count as the turn's three tries."""
+    started_up(hub)
+    spelled = ["src/../migrations/0.sql", str(repo / "migrations" / "1.sql"), "SRC\\..\\Migrations.\\2.sql"]
+    tries = [("write_file", {"project": "proj", "path": path, "content": "x\n"}) for path in spelled]
+    worker = use(hub, Gated("agent", [tries, "Не вышло."]))
+    _pid, conv = chat_with_project(hub, repo, worker)
+    set_goal(hub, conv, constraints=["не трогать: migrations/"])
+    blocked = settled(hub, conv, "blocked")
+    assert not (repo / "migrations").exists(), tool_outputs(hub, conv)[:3]
+    assert [out for out in tool_outputs(hub, conv)[:3]] == [
+        f"not done: the goal's constraint «не трогать: migrations/» forbids writing migrations/{n}.sql"
+        for n in range(3)]  # fmt: skip
+    assert blocked["goal"]["detail"].startswith("3 попытки нарушить ограничения за ход: не трогать: migrations/")
+    assert len(worker.prompts) == 2  # the one turn: its three tries stopped the goal
+
+
 def test_a_file_written_again_and_again_in_one_turn_is_one_turn(hub, repo):  # noqa: F811
     """The third signal counts turns, not writes (21.1): a turn that writes a file five times - writing, looking,
     writing again is how work goes - changed it once."""

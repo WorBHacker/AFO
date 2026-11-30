@@ -16,7 +16,9 @@ Constraints are the judge's words - except three forms the hub checks itself at 
 (in «Доверенном» too): «не трогать: a/, *.lock» (no write there), «только: src/, tests/» (writes only there), «не
 запускать: git push, npm publish» (no such command); in English «don't touch:», «only:», «never run:». A turn that
 tries TRIES times stops the goal for the human. What a command does to files is not seen here - the judge reads the
-diff.
+diff. A write is matched by the file it touches, not by the letters of its path (ВО12): the caller resolves the path
+from the project's root as the write does (`src/../a/x`, a full path, a link), and each name is read as Windows
+opens it (`_path`).
 """
 
 from __future__ import annotations
@@ -56,6 +58,7 @@ FORMS = (
                                r"\s*:\s*(?P<items>.+)$", re.I)),
 )  # fmt: skip
 SEGMENTS = re.compile(r"&&|\|\||[;|\n]")
+DRIVE = re.compile(r"[a-z]:", re.I)
 
 
 def _quiet(text: str) -> str:
@@ -183,8 +186,20 @@ def checkable(text: str) -> bool:
     return _rule(text) is not None
 
 
+def _name(part: str) -> str:
+    """One name of a path as Windows opens it: without the dots and spaces at its end (`yarn.lock.` is yarn.lock)
+    and without a stream's name (`yarn.lock::$DATA` is the file's own content). A drive, `.` and `..` stay."""
+    if DRIVE.fullmatch(part):
+        return part
+    return part.split(":", 1)[0].rstrip(". ") or part
+
+
 def _path(path: str) -> str:
-    return path.replace("\\", "/").strip().removeprefix("./").strip("/").casefold()
+    """A path as the rules are matched with it: `/`, no case, each name as Windows opens it (ВО12). Which file a
+    path leads to - through `..`, a link, a full path - is the caller's to say first: claude_call() for Claude Code,
+    the chat for the hub's own tools."""
+    parts = path.replace("\\", "/").strip().removeprefix("./").strip("/").casefold().split("/")
+    return "/".join(_name(part) for part in parts)
 
 
 def _matches(path: str, item: str) -> bool:

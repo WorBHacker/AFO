@@ -1,6 +1,10 @@
 """The goal's guard (stage 11.4, D44; the user's plan 6 and its idea 3): a failure's fingerprint without its noise,
 the three signals of going round in circles, and the constraints the hub can check itself at a tool's call."""
 
+import _winapi
+import ctypes
+from pathlib import Path
+
 from hub import guard
 
 TAIL = ("FAILED tests/test_x.py::test_y - AssertionError: 2 != 3\n1 failed in 0.53s\n12:01:33 "
@@ -105,3 +109,40 @@ def test_claude_codes_calls_as_the_guard_sees_them(tmp_path):
     assert guard.claude_call("PowerShell", {"command": "rm x"}, None) == ("command", "rm x")
     assert guard.claude_call("Read", {"file_path": "a.py"}, root) is None
     assert guard.claude_call("WebFetch", {"url": "https://example.com"}, root) is None
+
+
+def test_dont_touch_holds_however_the_path_is_spelled(tmp_path):
+    """ВО12: a constraint is matched with the file a write touches, not with the letters of its path - through
+    `..`, a full path, another case, a backslash, a junction, a name Windows opens as another (a dot or a space at
+    its end, a stream's name, a short name); Claude Code's writes are read the same way."""
+    root = tmp_path / "proj"
+    (root / "src").mkdir(parents=True)
+    (root / "migrations").mkdir()
+    (root / "yarn.lock").write_bytes(b"{}\n")
+    _winapi.CreateJunction(str(root / "migrations"), str(root / "src" / "way"))
+    rules = guard.rules(["не трогать: migrations/, *.lock"])
+    short = _short(root / "migrations")
+    full = str(root / "migrations" / "0.sql")
+    spelled = ["src/../migrations/0.sql", full, full.upper(), "migrations\\0.sql", "MIGRATIONS/0.sql",
+               "migrations./0.sql", "src/way/0.sql", "new.lock.", "new.lock ", "new.lock. .", "yarn.lock::$DATA",
+               "Yarn.LOCK", "src\\..\\yarn.lock", "src/new.lock.", *([f"{short}/0.sql"] if short else [])]  # fmt: skip
+    for path in spelled:
+        what, seen = guard.claude_call("Write", {"file_path": path}, root)
+        assert guard.refusal(rules, what, seen) is not None, (path, seen)
+    assert "forbids writing migrations/0.sql" in guard.refusal(rules, "write", "MIGRATIONS./0.sql ")
+    assert "forbids writing new.lock" in guard.refusal(rules, "write", "new.lock::$DATA")
+    for fine in ("src/app.py", "src/migrations.py", "migrations.txt", "lock.txt", "src/.../a.py"):
+        assert guard.refusal(rules, *guard.claude_call("Write", {"file_path": fine}, root)) is None, fine
+    only = guard.rules(["только: src/"])
+    for path in ("src/../README.md", "src/../migrations/0.sql", str(root / "README.md"), "src./../README.md"):
+        assert guard.refusal(only, *guard.claude_call("Edit", {"file_path": path}, root)) is not None, path
+    assert guard.refusal(only, *guard.claude_call("Edit", {"file_path": "migrations/../src/a.py"}, root)) is None
+
+
+def _short(path):
+    """The 8.3 name Windows keeps for a folder, when the disk keeps them and it differs."""
+    buffer = ctypes.create_unicode_buffer(600)
+    if not ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, 600):
+        return None
+    name = Path(buffer.value).name
+    return name if name.casefold() != path.name.casefold() else None

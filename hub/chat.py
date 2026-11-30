@@ -105,7 +105,7 @@ from .events import EventBus
 from .gateway import Completion, Gateway, GatewayError, ProviderError, blocks_to_prompt_text
 from .gateway.base import BROKE_OFF, GOES_ON, INVALID_JSON, cost_usd, goes_on, tool_result_block, until_cancelled
 from .gpu_card import AGENT, ASKER, CHAT, PERSON_WORDS, GpuCard, aside, named, rank
-from .projects import ProjectError, get_project, list_projects
+from .projects import ProjectError, get_project, list_projects, resolve_inside
 from .secret_filter import clean
 from .symbols import SymbolIndex
 from .tools import FIRST_TOOLS, TOOLS, ToolContext, ToolError, run_tool
@@ -1111,7 +1111,7 @@ class ChatService:
                 output, error = autonomous.PLAN_FIRST, True  # an autonomous run acts only after its plan (D40)
             elif call["name"] == autonomous.ASK_USER["name"] and conversation_id in self.proving:
                 output, error = PROVING_ASKED, False  # nobody answers on the proving ground (D45)
-            elif (refused := self._guarded(conversation_id, call, acting)) is not None:
+            elif (refused := await self._guarded(conversation_id, call, acting, ctx)) is not None:
                 output, error = refused, True  # a goal's turn: its constraints, an investigation (11.4)
             elif call["name"] in changes.WRITE_TOOL_NAMES:
                 output, error = await self._write_file(conversation_id, call, ctx, cancel)
@@ -1242,9 +1242,10 @@ class ChatService:
             turn.refused.append(said)
         return said
 
-    def _guarded(self, conversation_id: str, call: dict, acting: bool) -> str | None:
+    async def _guarded(self, conversation_id: str, call: dict, acting: bool, ctx: ToolContext) -> str | None:
         """A goal's turn (11.4, hub/guard.py): an investigation refuses writing and commands (reading the web is
-        reading); a constraint the hub checks refuses a write or a command - before anything is asked."""
+        reading); a constraint the hub checks refuses a write or a command - before anything is asked. A write is
+        judged by the file it would touch (`_written`), not by the way its path is spelled (ВО12)."""
         turn = self.guards.get(conversation_id)
         if turn is None:
             return None
@@ -1253,7 +1254,8 @@ class ChatService:
             return guard.INVESTIGATING
         args = call["input"] if isinstance(call["input"], dict) else {}
         if name in changes.WRITE_TOOL_NAMES:
-            said = guard.refusal(turn.rules, "write", str(args.get("path") or ""))
+            path = await asyncio.to_thread(_written, ctx, args) if turn.rules else ""
+            said = guard.refusal(turn.rules, "write", path)
         elif name == commands.RUN_COMMAND["name"]:
             said = guard.refusal(turn.rules, "command", str(args.get("command") or ""))
         else:
@@ -2018,6 +2020,19 @@ def _named_project(offered: list, answer: str):
 def _no_sandbox(project, why: str) -> str:
     return (f"not done: the sandbox copy of «{project.name}» could not be made ({why}); nothing is written or run in "
             "the project itself - tell the user")  # fmt: skip
+
+
+def _written(ctx: ToolContext, args: dict) -> str:
+    """The file a write tool's call would touch, from its project's root with `/` (blocking: the disk is asked) - the
+    path resolved as the write resolves it, so `src/../migrations/0.sql`, a full path or a link's are the file they
+    lead to (ВО12: a goal's «не трогать: migrations/» read the path as written, and such a write went through). The
+    path as written when the write will refuse it itself: no such project, a path out of the project."""
+    path = str(args.get("path") or "")
+    try:
+        root = ctx.project(args.get("project")).root
+        return resolve_inside(root, path).relative_to(root).as_posix()
+    except ToolError, ProjectError, ValueError, OSError:
+        return path
 
 
 def _attached(conn, conversation_id: str) -> list:
