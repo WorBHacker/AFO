@@ -1,5 +1,10 @@
 """Projects (stage 2): the registry, staying inside the project, trees with .gitignore, files, git."""
 
+import asyncio
+import os
+import threading
+import time
+
 import pytest
 from starlette.testclient import TestClient
 
@@ -184,3 +189,52 @@ def test_only_the_app_changes_the_list(api, repo):
     assert api.delete(f"/v1/projects/{pid}").status_code == 404
     (removed,) = api.get("/v1/feed", params={"types": "project.removed"}).json()["events"]
     assert removed["payload"] == {"id": pid, "name": "proj"}  # the log keeps what it was called
+
+
+def test_a_models_search_and_diff_leave_the_hub_free(api, tmp_path):
+    """Audit #11: what a model may see of a search or a diff - each file asked whether it is a secret one, by its
+    real file and its other names - was asked in the hub's event loop: thousands of files held every other request
+    (and the window's events) up. Now it is asked aside; a secret file is still left out."""
+    root, links = tmp_path / "big", tmp_path / "links"
+    (root / "src").mkdir(parents=True)
+    links.mkdir()
+    files = [root / "src" / f"f{i}.txt" for i in range(2400)]
+    for i, f in enumerate(files):
+        f.write_bytes(b"one\n")
+        os.link(f, links / f"f{i}.txt")  # another name: its names are listed to tell whether it is a secret
+    (root / ".env").write_bytes(b"one\n")
+    run_git(root, "init", "-q", "-b", "main")
+    run_git(root, "add", ".")
+    run_git(root, "commit", "-q", "-m", "first")
+    for f in [*files, root / ".env"]:
+        f.write_bytes(b"one\ntwo\n")
+    pid = api.post("/v1/projects", json={"path": str(root)}).json()["id"]
+    model = {"Authorization": "Bearer " + api.app.state.db.call(lambda c: create_client(c, "agent", cloud=False))}
+
+    def longest_pause(ask):
+        gaps, done = [], threading.Event()
+
+        async def beat():
+            last = time.perf_counter()
+            while not done.is_set():
+                await asyncio.sleep(0.005)
+                now = time.perf_counter()
+                gaps.append(now - last)
+                last = now
+
+        beating = api.portal.start_task_soon(beat)
+        time.sleep(0.05)
+        try:
+            answer = ask()
+        finally:
+            done.set()
+            beating.result(timeout=5)
+        assert answer.status_code == 200, answer.text
+        return answer.json(), max(gaps)
+
+    searched, in_search = longest_pause(lambda: api.get(f"/v1/projects/{pid}/search", headers=model,
+                                                        params={"q": "two", "limit": 5000}))  # fmt: skip
+    diffed, in_diff = longest_pause(lambda: api.get(f"/v1/projects/{pid}/diff", headers=model))
+    assert len(searched["files"]) == len(files) and ".env" not in {f["path"] for f in searched["files"]}
+    assert diffed["diff"].count("+two") > 1000 and "a/.env" not in diffed["diff"]
+    assert max(in_search, in_diff) < 0.5, f"the hub stood still: {in_search:.2f} s, {in_diff:.2f} s"  # it was 3.4 s

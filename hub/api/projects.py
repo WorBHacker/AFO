@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -124,7 +125,7 @@ async def project_file(
     project_id: str, request: Request, client: Annotated[Client, Depends(require_client)], path: str
 ) -> dict:
     project = await _project(request, project_id, client)
-    if client.name != APP_CLIENT and projects.secret_file(project.root, path):
+    if client.name != APP_CLIENT and await _off_loop(projects.secret_file, project.root, path):
         raise HTTPException(status_code=403, detail=f"{path} holds secrets: only the window shows it")
     found = await _off_loop(projects.read_file, project.root, path)
     return found if client.name == APP_CLIENT else {**found, "text": clean(found["text"])}
@@ -198,9 +199,16 @@ async def project_search(
     """Lines that match `q` (text, or a regular expression with `regex`), grouped by file (hub/search.py)."""
     project = await _project(request, project_id, client)
     found = await _off_loop(search.search, project.root, q, regex=regex, case=case, glob=glob, limit=limit)
-    if client.name != APP_CLIENT:  # as a model's search: no secret file, no secret in a line
-        found["files"] = [{**f, "matches": [{**m, "text": clean(m["text"])} for m in f["matches"]]}
-                          for f in found["files"] if not projects.secret_file(project.root, f["path"])]  # fmt: skip
+    if client.name != APP_CLIENT:
+        found = await _off_loop(_search_for_a_model, project.root, found)
+    return found
+
+
+def _search_for_a_model(root: Path, found: dict) -> dict:
+    """As a model's search: no secret file, no secret in a line. Aside from the event loop (audit #11): each file is
+    asked by its real file and its other names, and thousands of them held the hub up for seconds."""
+    found["files"] = [{**f, "matches": [{**m, "text": clean(m["text"])} for m in f["matches"]]}
+                      for f in found["files"] if not projects.secret_file(root, f["path"])]  # fmt: skip
     return found
 
 
@@ -245,13 +253,18 @@ async def project_diff(
     staged: bool = False,
 ) -> dict:
     project = await _project(request, project_id, client)
-    if client.name != APP_CLIENT and path and projects.secret_file(project.root, path):
+    if client.name != APP_CLIENT and path and await _off_loop(projects.secret_file, project.root, path):
         raise HTTPException(status_code=403, detail=f"{path} holds secrets: only the window shows its changes")
     found = await _off_loop(projects.git_diff, project.root, path, staged=staged)
-    if client.name != APP_CLIENT:  # a secret file's changes left out whole, the rest through the filter
-        sections = re.split(r"(?=^diff --git )", found["diff"], flags=re.M)
-        kept = [d for d in sections
-                if not (m := re.match(r"diff --git a/(.+?) b/", d))
-                or not projects.secret_file(project.root, m.group(1))]  # fmt: skip
-        found["diff"] = clean("".join(kept))
+    if client.name != APP_CLIENT:
+        found = await _off_loop(_diff_for_a_model, project.root, found)
     return found
+
+
+def _diff_for_a_model(root: Path, found: dict) -> dict:
+    """A secret file's changes left out whole, the rest through the filter - aside, as a model's search."""
+    sections = re.split(r"(?=^diff --git )", found["diff"], flags=re.M)
+    kept = [d for d in sections
+            if not (m := re.match(r"diff --git a/(.+?) b/", d))
+            or not projects.secret_file(root, m.group(1))]  # fmt: skip
+    return {**found, "diff": clean("".join(kept))}
