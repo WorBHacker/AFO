@@ -17,9 +17,11 @@ turn with «STAGE DONE: …» when the stage at work is done; the hub accepts it
 contract's note, the first of the goal, stays where it is, and the stored conversation stays whole (D14). The user may
 change the stages not done yet.
 Checkpoints (11.6, hub/checkpoints.py): each git project's files at the goal's start and at each stage done, kept
-by refs of the hub's own. Where the loop guard would stop the goal, it goes back to the last checkpoint instead (once
-each) and the worker hears to take another way - in «Песочница» at once, in the project after a card (the files are
-the user's); refused, the goal waits for the human as before.
+by refs of the hub's own. Where the loop guard would stop the goal, it goes back to a checkpoint instead and the
+worker hears to take another way - in «Песочница» at once (in its copy, never in the project itself), in the project
+after a card (the files are the user's); refused, the goal waits for the human as before. The checkpoint is the last
+accepted stage's, as often as it takes - never an older one: the stage stays done, so do its files; before any stage
+it is the goal's start, once.
 Going round in circles (11.4, hub/guard.py): the same failure twice, a pendulum, one file changed turn after turn -
 by whoever wrote it, the projects' trees at a turn's start and end say (21.1) -
 the next turn investigates (writing and commands refused, the root cause asked for); after that, the human. The
@@ -1305,18 +1307,26 @@ class Goals:
         return {"kind": "stage", "n": current["n"], "accepted": True, "why": ""}
 
     async def _point(self, goal: dict[str, Any]) -> tuple[str, list[tuple[Any, str, dict]]] | None:
-        """The last checkpoint not gone back to yet, and what going back would do in each of its projects - None when
-        there is none, or nothing would change."""
-        rows = await self._db.acall(lambda conn: conn.execute(
-            "SELECT name, project_id, commit_id, tree FROM goal_checkpoints WHERE goal_id = ? AND rolled_back = 0"
-            " ORDER BY rowid DESC", (goal["id"],)).fetchall())  # fmt: skip
+        """The checkpoint a dead end goes back to, and what going back would do in each of its projects - None when
+        there is none, or nothing would change. With a stage accepted it is the last such stage's: the floor (ВО8) -
+        an older one would take an accepted stage's files away while the stage stays done, so the floor is gone back
+        to again, and where it has no checkpoint nothing is gone back to. Before any stage: the goal's start, once."""
+
+        def read(conn):
+            floor = conn.execute("SELECT max(n) FROM goal_milestones WHERE goal_id = ? AND status = 'done'",
+                                 (goal["id"],)).fetchone()[0]  # fmt: skip
+            name, again = (f"stage-{floor}", 1) if floor else ("start", 0)
+            return name, conn.execute(
+                "SELECT name, project_id, commit_id, tree FROM goal_checkpoints WHERE goal_id = ? AND name = ? AND"
+                " (rolled_back = 0 OR ?)", (goal["id"], name, again)).fetchall()  # fmt: skip
+
+        name, rows = await self._db.acall(read)
         if not rows:
             return None
-        name = rows[0]["name"]
         roots = {p.id: p for p in await self._chat.tool_projects(goal["conversation_id"])}
         found = []
         for row in rows:
-            if row["name"] == name and row["project_id"] in roots:
+            if row["project_id"] in roots:
                 project = roots[row["project_id"]]
                 try:
                     tree = row["tree"]

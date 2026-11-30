@@ -536,6 +536,35 @@ def test_a_sandbox_goal_without_its_copy_waits_and_never_goes_back_in_the_projec
     assert [f["path"] for f in changed["files"]] == ["done.txt"]  # from the copy's start, not the project's files
 
 
+def test_going_back_never_passes_a_stage_that_was_accepted(hub, repo):  # noqa: F811
+    """ВО8: a checkpoint was gone back to once, so a second dead end in stage 2 went to the one before - the goal's
+    start - and took stage 1's files away, while the stage stayed «done» and its turns folded to a line. The last
+    accepted stage's checkpoint is the floor now: it is gone back to again, and nothing older is."""
+
+    def write(name):
+        return [("write_file", {"project": "proj", "path": name, "content": "x\n"})]
+
+    script = [write("a.txt"), "STAGE DONE: а готово, файл a.txt", write("junk1.txt"), *DEAD_END, write("junk2.txt"),
+              *DEAD_END, WRITE, "Готово."]  # fmt: skip
+    worker = use(hub, Gated("agent", script))
+    started_up(hub)
+    pid, conv = chat_with_project(hub, repo, worker, mode="sandbox")
+    set_goal(hub, conv, milestones=["Сделать a.txt", "Сделать done.txt"])
+    done = settled(hub, conv, "achieved", "blocked")
+    copy = hub.app.state.chat.sandboxes / conv / pid
+    back = [c["detail"] for c in done["checks"] if c["route"] == "rolled_back"]
+    assert (copy / "a.txt").exists(), back  # the accepted stage's work
+    assert [c["route"] for c in done["checks"]] == [
+        "continue", "continue", "investigate", "investigated", "rolled_back",
+        "continue", "investigate", "investigated", "rolled_back", "achieved"]  # fmt: skip
+    assert back == ["файлы возвращены к точке «этап 1»: proj: junk1.txt — удалить",
+                    "файлы возвращены к точке «этап 1»: proj: junk2.txt — удалить"]  # fmt: skip
+    assert [(m["n"], m["status"]) for m in done["goal"]["milestones"]] == [(1, "done"), (2, "pending")]
+    assert not (copy / "junk1.txt").exists() and not (copy / "junk2.txt").exists()
+    told = [n for n in dict.fromkeys(hub_note(p) for p in worker.prompts) if "ROLLED BACK" in n]
+    assert len(told) == 2 and all("as they were at stage 1 done" in n and "1. Сделать a.txt  (done:" in n for n in told)
+
+
 def test_a_stage_said_done_with_a_broken_file_is_not_accepted(hub, repo):  # noqa: F811
     broken = [("read_file", {"project": "proj", "path": "src/app.py"}),
               ("write_file", {"project": "proj", "path": "src/app.py", "content": "def f(:\n    pass\n"})]  # fmt: skip
