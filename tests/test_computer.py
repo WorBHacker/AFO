@@ -361,6 +361,53 @@ def test_a_click_at_a_point_is_judged_by_the_element_under_it(tmp_path, test_win
     db.close()
 
 
+def test_a_real_click_follows_the_window_and_is_not_made_where_it_is_not(tmp_path, test_window, monkeypatch):
+    """The audit of internal errors, ВО67, on the live window (the rule itself, with the screen given as data:
+    tests/test_computer_rules.py). The test window stands out of every screen: Windows names no window under a point
+    of it, so a real click there is refused - it would land on nothing of this program. With the window under the
+    point said to be itself, the click goes where the window stands after the approval card - the test moves the
+    window while the card waits. The click itself is written down, not made."""
+    clicked, moves = [], []
+    monkeypatch.setattr(pc, "bring_to_front", lambda hwnd: True)  # no real input anywhere: the person's desktop
+    monkeypatch.setattr(pc, "click_at", lambda x, y: clicked.append((x, y)))
+    db = Database(tmp_path / "hub.db")
+    db.call(migrate)
+    db.call(lambda c: allow(c, test_window["window"]["exe"]))
+    computer = pc.Computer(db, EventBus(db), tmp_path / "computer", watch_person=False)
+    run = db.call(lambda c: store.create_conversation(c, kind="agent_run", title="Тест"))
+    hwnd = test_window["window"]["id"]
+    asked = []
+
+    async def ask(tool, shown, cover):
+        asked.append((tool, shown["element"], cover))
+        for x, y in moves:  # the person drags the window while the card waits: no size, order or focus changed
+            pc.user32.SetWindowPos(pc.wt.HWND(hwnd), None, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010)
+        return None
+
+    async def go(name, **args):
+        return await computer.handle(run, {"name": name, "input": args}, asyncio.Event(), ask)
+
+    async def scenario():
+        x, y, w, h = places((await go("screen_look", window=hwnd))[0])["Сохранить"]
+        at = (x + w // 2, y + h // 2)
+        off = await go("screen_act", window=hwnd, action="click", x=at[0], y=at[1])
+        nothing = list(clicked)
+        monkeypatch.setattr(pc, "window_under", lambda sx, sy: {"id": hwnd, "exe": "", "aumid": "", "ours": False})
+        moves.append((-3900, -3950))
+        return at, off, nothing, await go("screen_act", window=hwnd, action="click", x=at[0], y=at[1])
+
+    try:
+        at, off, nothing, moved = asyncio.run(scenario())
+    finally:
+        computer.close()
+    assert off[1] and "the window is covered there or is not as it was" in off[0] and nothing == []
+    assert pc.window_rect(hwnd)[:2] == (-3900, -3950) != tuple(test_window["window"]["rect"][:2])
+    assert not moved[1] and clicked == [(-3900 + at[0], -3950 + at[1])]  # where the window is now
+    assert asked == [("screen_act", "Сохранить", True)] * 2
+    assert test_window["log"].read_text("utf-8").splitlines() == ["ready"]
+    db.close()
+
+
 def test_a_name_as_the_agent_looks_for_it():
     """2026-10-28: «напиши behruz bro» became a made-up @behruz_bro that Telegram did not know. A name is found in
     the list by its words - any case, Cyrillic as Latin, х and x as h - and the guide says not to make up usernames."""

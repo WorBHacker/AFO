@@ -265,6 +265,11 @@ class ScreenError(Exception):
     """What the model reads: why the action was not done."""
 
 
+# a real click that would not land where it was allowed (the window's place is read again after the approval card)
+MOVED = ("not done: the window is covered there or is not as it was - another window is over that point, or the "
+         "window was resized or changed while the action waited. Look again (screen_look), then act")  # fmt: skip
+
+
 user32 = ctypes.windll.user32 if sys.platform == "win32" else None
 gdi32 = ctypes.windll.gdi32 if sys.platform == "win32" else None
 
@@ -439,6 +444,19 @@ def top_windows() -> list[dict[str, Any]]:
                     "aumid": window_aumid(hwnd), "rect": window_rect(hwnd),
                     "minimized": bool(user32.IsIconic(wt.HWND(hwnd)))})  # fmt: skip
     return out
+
+
+def window_under(x: int, y: int) -> dict[str, Any] | None:
+    """The window a real click at a screen point goes to: its id, its program's file and AppUserModelID, whether it
+    is AFO's own. A window that lets input through (AFO's frame around the agent's window) does not count, as for
+    the click itself. None: no window is there - the point is off every screen."""
+    user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = [wt.POINT], wt.HWND
+    user32.GetAncestor.argtypes, user32.GetAncestor.restype = [wt.HWND, wt.UINT], wt.HWND
+    hwnd = user32.GetAncestor(user32.WindowFromPoint(wt.POINT(x, y)), 2)  # GA_ROOT: the top-level window of it
+    if not hwnd:
+        return None
+    pid = window_pid(hwnd)
+    return {"id": int(hwnd), "exe": process_exe(pid), "aumid": window_aumid(hwnd), "ours": is_localchat(pid)}
 
 
 def visible_rect(hwnd: int) -> tuple[int, int, int, int]:
@@ -1188,7 +1206,7 @@ class Computer:
         await self._bus.publish("computer.control", {"run_id": run_id, "window": {
             "id": window["id"], "title": window["title"], "rect": list(rect)}, "program": window["program"],
             "action": action}, persist=False)  # fmt: skip
-        result = await self._do(window, action, args, item)
+        result = await self._do(run_id, window, action, args, item, pressed)
         key = (run_id, window["id"])
         if action == "type" and args.get("text"):
             self._typed[key] = str(args["text"])
@@ -1198,7 +1216,37 @@ class Computer:
         await self._journal(run_id, window, args, item if item is not None else pressed, result)
         return f"{result}. Look again to see the window now."
 
-    async def _do(self, window: dict[str, Any], action: str, args: dict[str, Any], item: dict | None) -> str:
+    async def _spot(self, run_id: str, window: dict[str, Any], x: int, y: int) -> tuple[int, int]:
+        """The screen point of x, y of the window for a real click, by where the window stands now. Its place read
+        when the action began is minutes old once the approval card has waited for the person, and the click went
+        to whatever stood there by then (the audit of internal errors, ВО67). A window moved meanwhile is followed;
+        one resized, or with a window of another program or of AFO itself over the point, is refused."""
+        wx, wy, ww, wh = await asyncio.to_thread(window_rect, window["id"])
+        if (ww, wh) != tuple(window["rect"][2:]):
+            raise ScreenError(MOVED)
+        if not (0 <= x < ww and 0 <= y < wh):
+            raise ScreenError(f"{x},{y} is outside the window ({ww}x{wh})")
+        over = await asyncio.to_thread(window_under, wx + x, wy + y)
+        if over is None or (over["id"] != window["id"] and not await self._same_program(run_id, window, over)):
+            raise ScreenError(MOVED)
+        return wx + x, wy + y
+
+    async def _same_program(self, run_id: str, window: dict[str, Any], over: dict[str, Any]) -> bool:
+        """Another window under the point is the same allowed program's own - a menu, a list that dropped down, a
+        dialog - and not AFO's (its cards and its «stop» are the person's to press)."""
+        if over["ours"]:
+            return False
+
+        def find(conn) -> dict[str, Any] | None:
+            return programs.allowed_program(conn, exe=over["exe"], aumid=over["aumid"],
+                                            undecided=full_task(conn, run_id))  # fmt: skip
+
+        program = await self._db.acall(find)
+        return program is not None and program["id"] == window.get("program_id")
+
+    async def _do(self, run_id: str, window: dict[str, Any], action: str, args: dict[str, Any], item: dict | None,
+                  pressed: dict | None = None) -> str:  # fmt: skip
+        """The action itself. `pressed`: what a click at a point was judged to press (`_allow`)."""
         uia = self._uia_now()
         if item is not None and action != "keys":
             done = await uia.run(uia.act, item, action, str(args.get("text") or ""), str(args.get("direction") or ""),
@@ -1238,16 +1286,18 @@ class Computer:
             seen = overlap((px, py, px + pw, py + ph), (0, 0, ww, wh)) or (px, py, px + pw, py + ph)
             x, y = (seen[0] + seen[2]) // 2, (seen[1] + seen[3]) // 2
         else:
-            x, y = int(args["x"]), int(args["y"])
-        if not (0 <= x < ww and 0 <= y < wh):
-            raise ScreenError(f"{x},{y} is outside the window ({ww}x{wh})")
+            x, y = point(args)
+            # the person was asked about what was under the point then: the same must be under it now
+            if pressed_at(await uia.run(uia.at_point, window["id"], x, y)) != pressed:
+                raise ScreenError(MOVED)
+        sx, sy = await self._spot(run_id, window, x, y)  # where the window stands now, not before the card
         if action == "scroll":
-            await asyncio.to_thread(click_at, window["rect"][0] + x, window["rect"][1] + y)
+            await asyncio.to_thread(click_at, sx, sy)
             steps = max(1, min(int(args.get("amount") or 3), 20))
             sign = 1 if (args.get("direction") or "down") in ("up", "left") else -1
             await asyncio.to_thread(wheel, sign * steps, args.get("direction") in ("left", "right"))
             return f"scrolled {args.get('direction') or 'down'}"
-        await asyncio.to_thread(click_at, window["rect"][0] + x, window["rect"][1] + y)
+        await asyncio.to_thread(click_at, sx, sy)
         return f"clicked at {x},{y}"
 
     async def _journal(self, run_id: str, window: dict[str, Any], args: dict[str, Any], item: dict | None,

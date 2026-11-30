@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from hub import computer as pc
-from hub import store
+from hub import programs, store
 from hub.db import Database, migrate
 from hub.events import EventBus
 
@@ -67,8 +67,10 @@ def desk(tmp_path, monkeypatch):
     window = {"id": 7, "title": "Форма", "program": "Notes", "program_id": "p-notes", "pid": 0,
               "rect": (100, 100, 800, 600)}  # fmt: skip
     asked, done = [], []
+    # where the window stands now and which window is under a point of it: itself, until a test says otherwise
+    now = {"rect": window["rect"], "over": {"id": 7, "exe": "", "aumid": "", "ours": False}}
     desk = SimpleNamespace(computer=computer, db=db, run=run, window=window, asked=asked, done=done, screen=Screen(),
-                           answer=lambda tool, shown: NO)  # fmt: skip
+                           answer=lambda tool, shown: NO, now=now)  # fmt: skip
 
     async def the_window(hwnd, run_id=""):
         return dict(window)
@@ -93,6 +95,8 @@ def desk(tmp_path, monkeypatch):
     monkeypatch.setattr(pc, "press", lambda codes: done.append(("press", codes)))
     monkeypatch.setattr(pc, "type_text", lambda text: done.append(("type", text)))
     monkeypatch.setattr(pc, "wheel", lambda steps, horizontal=False: done.append(("wheel", steps)))
+    monkeypatch.setattr(pc, "window_rect", lambda hwnd: now["rect"])
+    monkeypatch.setattr(pc, "window_under", lambda x, y: now["over"], raising=False)
     monkeypatch.setattr(pc, "visible_rect", lambda hwnd: window["rect"])
     monkeypatch.setattr(pc, "snapshot", lambda hwnd: b"\x89PNG")
     yield desk
@@ -163,3 +167,64 @@ def test_enter_and_space_are_judged_by_what_has_the_focus(desk):
         assert said[at][1] and "payments, purchases and accepting terms are the user's" in said[at][0], cases[at]
     assert said[6] == ("not done: a password field is the user's (D41) - ask the user to fill it in", True)
     assert all(failed for _said, failed in said) and desk.done == []
+
+
+def test_a_real_click_lands_where_the_window_stands_after_the_card(desk):
+    """The audit of internal errors, ВО67: the window's place was read before the approval card, the card may wait
+    for the person for minutes, and the real click went to the old place - into whatever stood there by then. Now
+    the place is read again right before the click: a window moved meanwhile is followed; one resized, covered by a
+    window of another program or of AFO itself, or with something else under the point than the person was asked
+    about - refused, nothing clicked."""
+    exe = "C:\\Programs\\Notes\\notes.exe"
+
+    def add(conn):
+        found, _new = programs.add_manual(conn, exe, "Notes", "2026-11-30T00:00:00Z")
+        programs.decide(conn, found["id"], "allow", "app", "2026-11-30T00:00:00Z")
+        return found["id"]
+
+    desk.window["program_id"] = desk.db.call(add)
+    itself = {"id": 7, "exe": exe, "aumid": "", "ours": False}
+    save = [element("pane"), element("button", "Сохранить")]
+
+    def click(after, **args):
+        """One real click, the person's «yes» on its card; `after`: what changed while the card waited."""
+        desk.done.clear()
+        desk.now.update(rect=desk.window["rect"], over=itself)
+        desk.screen.points = {(50, 40): save}
+
+        def answer(tool, shown):
+            after()
+            return None
+
+        desk.answer = answer
+        return desk.act(action="click", **args)
+
+    said, failed = click(lambda: desk.now.update(rect=(400, 300, 800, 600)), x=50, y=40)  # dragged aside
+    assert not failed and said.startswith("clicked at 50,40") and desk.done == [("click", 450, 340)]
+    other = {"id": 99, "exe": "C:\\Other\\other.exe", "aumid": "", "ours": False}
+    refused = {
+        "another program's window over the point": lambda: desk.now.update(over=other),
+        "AFO's own window over the point": lambda: desk.now.update(over={**itself, "id": 98, "ours": True}),
+        "no window at the point: off the screen": lambda: desk.now.update(over=None),
+        "resized": lambda: desk.now.update(rect=(100, 100, 500, 400)),
+        "another element under the point": lambda: desk.screen.points.update({(50, 40): [element("button", "Иное")]}),
+    }
+    for what, after in refused.items():
+        said, failed = click(after, x=50, y=40)
+        assert failed and "the window is covered there or is not as it was" in said and desk.done == [], what
+    said, failed = click(lambda: desk.now.update(over={**itself, "id": 98}), x=50, y=40)  # the program's own menu
+    assert not failed and desk.done == [("click", 150, 140)]
+    # an element that takes no pattern is clicked for real, in the middle of its place: the same place read again
+    button = {"role": "button", "name": "Сохранить", "password": False, "element": object(), "place": (40, 30, 20, 20)}
+    desk.computer._looks[(desk.run, 7)] = [button]
+    said, failed = click(lambda: desk.now.update(rect=(400, 300, 800, 600)), element=1)
+    assert not failed and desk.done == [("click", 450, 340)]
+    said, failed = click(refused["another program's window over the point"], element=1)
+    assert failed and "the window is covered there" in said and desk.done == []
+    rows = desk.db.call(lambda c: pc.journal(c, desk.run))
+    assert [r["action"].get("element_name") for r in rows] == ["Сохранить"] * 3  # a click at a point names it too
+
+
+def test_no_window_is_under_a_point_off_every_screen():
+    """The real question to Windows behind `window_under` (a point far outside every screen: no window is read)."""
+    assert pc.window_under(-30000, -30000) is None
