@@ -1509,13 +1509,13 @@ class Goals:
         if goal["last_turn"] or share >= 1.0:
             await self._checked(goal, "budget", verdict, found, tr("предел: {limit}", limit=_limit_words(goal)), mark)
             return
-        said = await self._take_steering(goal)
+        said, read = await self._words(goal)
         if share >= goal["soft_ratio"]:
             await self._db.acall(lambda conn: conn.execute("UPDATE goals SET last_turn = 1 WHERE id = ?",
                                                            (goal["id"],)))  # fmt: skip
             await self._checked(goal, "last_turn", verdict, found,
                                 tr("последний ход: {limit}", limit=_limit_words(goal)), mark)  # fmt: skip
-            await self._turn(goal, last_turn_note(goal, found, said))
+            await self._turn(goal, last_turn_note(goal, found, said), read=read)
             return
         if goal.get("stages_changed"):  # the note says so this once
             await self._db.acall(lambda conn: conn.execute("UPDATE goals SET stages_changed = 0 WHERE id = ?",
@@ -1524,16 +1524,13 @@ class Goals:
             await self._db.acall(lambda conn: conn.execute("UPDATE goals SET investigating = 1 WHERE id = ?",
                                                            (goal["id"],)))  # fmt: skip
             await self._checked(goal, "investigate", verdict, found, investigate, mark)
-            if said:  # what the user wrote waits for the turn after the investigation
-                await self._db.acall(lambda conn: conn.executemany(
-                    "INSERT INTO goal_steering (goal_id, text, by) VALUES (?, ?, 'hub')",
-                    [(goal["id"], text) for text in said]))  # fmt: skip
+            # what the user wrote is not in this note: it waits, unread, for the turn after the investigation
             await self._turn({**goal, "investigating": 1}, investigation_note(goal, found, investigate),
                              hard="investigate")  # fmt: skip
             return
         await self._checked(goal, route, verdict, found if kept is None else kept, detail, mark)
         hard = "fix" if route == "investigated" else ""  # what the investigation found: the strong model fixes it
-        await self._turn(goal, continue_note(goal, found, said, head=head), hard=hard)
+        await self._turn(goal, continue_note(goal, found, said, head=head), hard=hard, read=read)
 
     async def _history(self, goal: dict[str, Any]) -> list[dict[str, Any]]:
         """The checks since the goal last stopped (a block, a limit, a pause: resumed, it starts afresh) or closed a
@@ -1750,33 +1747,33 @@ class Goals:
         if status is not None:
             await self._status(goal, status, detail, ended=status == "achieved", subscription=subscription)
 
-    async def _take_steering(self, goal: dict[str, Any]) -> list[str]:
-        def take(conn):
-            rows = steering(conn, goal["id"])
-            conn.executemany("UPDATE goal_steering SET taken_at = ? WHERE id = ?",
-                             [(utc_now(), r["id"]) for r in rows])  # fmt: skip
-            return [r["text"] for r in rows]
-
-        return await self._db.acall(take)
+    async def _words(self, goal: dict[str, Any]) -> tuple[list[str], list[int]]:
+        """What the user wrote to the goal and the worker has not read: the words for the next turn's note, and
+        their rows. They are marked read when the turn with that note has begun (`_begin_turn`), not here (ВО11): a
+        turn that does not start - a budget, the cloud's refusal, a model gone, a busy chat, a turn waiting for the
+        card taken off by a pause - leaves them waiting, shown so in the window, for the next note."""
+        rows = await self._db.acall(lambda conn: steering(conn, goal["id"]))
+        return [r["text"] for r in rows], [r["id"] for r in rows]
 
     async def _next(self, goal: dict[str, Any], *, head: str) -> None:
         """The next turn after a pause, a block or a restart: from the last check, with what the user added."""
         last = await self._db.acall(lambda conn: checks(conn, goal["id"], 1))
-        said = await self._take_steering(goal)
+        said, read = await self._words(goal)
         if not goal["turns_used"]:  # it never got through a turn: the contract again
             note, hard = start_note(goal, head=head, said=said), "plan"
-        elif goal["investigating"] and last:  # it was to investigate (11.4): it still is
-            note, hard = investigation_note(goal, _found_of(last[0]), last[0]["detail"]), "investigate"
+        elif goal["investigating"] and last:  # it was to investigate (11.4): it still is - the words wait for the
+            # turn after it, unread
+            note, hard, read = investigation_note(goal, _found_of(last[0]), last[0]["detail"]), "investigate", []
         else:  # the fix after an investigation, another way after going back: still the strong model's (11.7)
             note = continue_note(goal, _found_of(last[0]) if last else {"results": []}, said, head=head)
             hard = {"investigated": "fix", "rolled_back": "another_way"}.get(last[0]["route"] if last else "", "")
-        await self._turn(goal, note, hard=hard)
+        await self._turn(goal, note, hard=hard, read=read)
 
-    async def _turn(self, goal: dict[str, Any], note: str, *, hard: str = "") -> None:
+    async def _turn(self, goal: dict[str, Any], note: str, *, hard: str = "", read: list[int] | None = None) -> None:
         """Starts the goal's next turn - the strong model's when it is a `hard` one and the contract names one
         (11.7); one that cannot start stops the goal for the human (why - in its detail). A turn on a local model
         takes the card's queue of work without the person (61.8): free - at once; else it waits there apart, and
-        whoever asked goes on."""
+        whoever asked goes on. `read`: the rows of the user's words the note holds (`_words`)."""
         conversation_id = goal["conversation_id"]
         if conversation_id in self._chat.busy:  # the user is chatting: their turn hands over when it ends
             return
@@ -1787,16 +1784,16 @@ class Goals:
                 log.info("goal %s waits for the card: other work without the person is on it", goal["id"])
                 await self._bus.publish("goal.waiting", {"conversation_id": conversation_id, "goal_id": goal["id"],
                                                          "why": "card"}, persist=False)  # fmt: skip
-                waiting = asyncio.create_task(self._turn_later(goal["id"], note, hard))
+                waiting = asyncio.create_task(self._turn_later(goal["id"], note, hard, read or []))
                 self._later.add(waiting)
                 waiting.add_done_callback(self._later.discard)
                 waiting.add_done_callback(log_task_exception)
                 return
             await lane.acquire()  # free: taken at once - no await in between
             self._laned.add(conversation_id)
-        await self._begin_turn(goal, note, hard)
+        await self._begin_turn(goal, note, hard, read or [])
 
-    async def _turn_later(self, goal_id: str, note: str, hard: str) -> None:
+    async def _turn_later(self, goal_id: str, note: str, hard: str, read: list[int]) -> None:
         """A goal's turn whose place in the card's queue has come (61.8): it starts if the goal still works and the
         user is not chatting there now."""
         lane = self._chat.card.lane
@@ -1810,16 +1807,16 @@ class Goals:
             lane.release()
             return
         self._laned.add(goal["conversation_id"])
-        await self._begin_turn(goal, note, hard)
+        await self._begin_turn(goal, note, hard, read)
 
     def _free_lane(self, conversation_id: str) -> None:
         if conversation_id in self._laned:
             self._laned.discard(conversation_id)
             self._chat.card.lane.release()
 
-    async def _begin_turn(self, goal: dict[str, Any], note: str, hard: str) -> None:
+    async def _begin_turn(self, goal: dict[str, Any], note: str, hard: str, read: list[int]) -> None:
         """The turn itself (`_turn`): it ends in `turn_ended`, which lets the card's queue go on; one that does not
-        start lets it go here."""
+        start lets it go here. Once it has begun, the user's words its note holds (`read`) are read (ВО11)."""
         conversation_id = goal["conversation_id"]
         model_id, why = worker(goal, hard)
         if why == "plan":
@@ -1842,6 +1839,12 @@ class Goals:
                                                                  bool(goal["investigating"]))  # fmt: skip
             await self._chat.go_on(conversation_id, model_id, note, effort=goal["effort"],
                                    limits=Limits(max_steps=TURN_STEPS), mark=mark)  # fmt: skip
+            if read:  # the note is the worker's now. Only rows still unread: one of two notes made of the same words
+                # (the goal resumed while its turn waited for the card) has marked them already
+                now = utc_now()
+                await self._db.acall(lambda conn: conn.executemany(
+                    "UPDATE goal_steering SET taken_at = ? WHERE id = ? AND taken_at IS NULL",
+                    [(now, row) for row in read]))  # fmt: skip
             await self._bus.publish("goal.turn", {"conversation_id": conversation_id, "goal_id": goal["id"],
                                                   "turn": goal["turns_used"] + 1, "model_id": model_id},
                                     persist=False)  # fmt: skip  # the window: which turn is at work now

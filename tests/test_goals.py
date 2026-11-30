@@ -676,6 +676,42 @@ def test_pause_steer_resume_and_clear(hub, repo):  # noqa: F811
     assert hub.post(f"{url}/resume").status_code == 404  # a cleared goal is not open: a new one may be set
 
 
+def test_the_persons_word_waits_until_a_turn_with_it_has_begun(hub, repo):  # noqa: F811
+    """ВО11: what the person wrote to the goal was marked read as the next turn's note was made - and when that turn
+    did not start (here: its model is gone; a budget, the cloud's refusal, a turn waiting for the card taken off by
+    a pause do the same) the note was thrown away with it: the worker never read the word, the window showed none
+    waiting. Now the word is read when the turn with it has begun."""
+    worker = use(hub, Gated("agent", ["Работаю.", "Учёл."]))
+    worker.gate.clear()
+    started_up(hub)
+    _pid, conv = chat_with_project(hub, repo, worker)
+    url = f"/v1/conversations/{conv}/goal"
+    set_goal(hub, conv)
+    wait(worker.waiting.is_set)
+    assert hub.post(f"{url}/steer", json={"text": "Не трогай папку src"}).status_code == 200
+
+    def offered(yes):
+        hub.app.state.db.call(lambda c: c.execute("UPDATE models SET enabled = ? WHERE id = 'agent/m'", (yes,)))
+
+    offered(0)  # the model goes while the turn works: the next one will not start
+    worker.gate.set()
+    blocked = settled(hub, conv, "blocked")
+    assert blocked["goal"]["detail"].startswith("следующий ход не начался") and len(worker.prompts) == 1
+    assert [s["text"] for s in blocked["steering"]] == ["Не трогай папку src"]  # still waiting, and shown so
+    offered(1)
+    worker.gate.clear()
+    assert hub.post(f"{url}/resume").status_code == 202
+    wait(lambda: worker.waiting.is_set() and "resumed" in hub_note(worker.last))
+    note = hub_note(worker.last)
+    assert "THE USER ADDED WHILE YOU WORKED - it comes first in this step:\nНе трогай папку src\n" in note
+    wait(lambda: goal(hub, conv)["steering"] == [])  # read: its turn has begun
+    hub.delete(url)
+    worker.gate.set()
+    wait(lambda: idle(hub, conv) and not goal(hub, conv)["checking"])
+    stored = hub.get(f"/v1/conversations/{conv}").json()["messages"]
+    assert sum("Не трогай папку src" in str(m["content"]) for m in stored) == 1  # given once
+
+
 def test_a_stopped_turn_pauses_the_goal_and_a_failed_one_blocks_it(hub, repo):  # noqa: F811
     worker = use(hub, Gated("agent", [BOOM]))
     worker.gate.clear()
