@@ -1742,6 +1742,29 @@ def test_the_project_editors_save_button_writes_the_file(hub, repo, qapp):  # no
         assert not app.editor.dirty and quick.warnings == []
 
 
+@pytest.mark.filterwarnings("ignore:You should not use the .timeout. argument")  # the window's client
+def test_stop_when_the_hub_has_no_answer_going_on_frees_the_chat(hub, qapp):  # noqa: F811
+    """«Стабилизация» portion 9, step 3 (the audit of 2026-11-10, set aside by the user): the window holds a chat
+    «busy» whose answer has ended at the hub - its `chat.done` missed. «Стоп» asked the hub, the hub said there was
+    nothing to stop (`cancelled` false), and the window did not read the answer: the chat stayed «busy», and Enter
+    in it pressed «Стоп» again instead of sending. Now such a «Стоп» frees the chat and reads it again - the answer
+    the hub kept is on the screen."""
+    from hub import store
+
+    cid = hub.post("/v1/conversations", json={}).json()["id"]
+    with window_on(hub, qapp) as quick:
+        app = quick.controller
+        app.openChat(cid)
+        wait_until(lambda: not app.bg.busy, timeout=10)
+        app.on_event({"type": "chat.run_started", "payload": {"conversation_id": cid, "model_id": "fake/echo"}})
+        assert app.busyNow
+        hub.app.state.db.call(lambda c: store.add_message(c, cid, "assistant", [{"type": "text", "text": "Готово"}],
+                                                          model_id="fake/echo"))  # fmt: skip
+        app.stop()  # the hub: nothing goes on there
+        wait_until(lambda: not app.busyNow, timeout=10)
+        wait_until(lambda: any("Готово" in str(r) for r in app.messages.rows), timeout=10)
+
+
 def install_of(server, family):
     """The install as this picture set's or family's, if there is one."""
     return next((j for j in server.get("/v1/install/jobs").json()["jobs"] if j["plan"].get("set") == family), None)

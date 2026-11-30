@@ -1855,7 +1855,17 @@ class Controller(QObject):
     def stop(self) -> None:
         conversation_id = self.current
         if conversation_id:
-            self._call(lambda: self.client.cancel(conversation_id))
+
+            def stopped(cancelled: bool) -> None:
+                # (portion 9, step 3) nothing goes on there at the hub: its end did not reach the window - the chat is
+                # free, and what the hub kept is read again
+                if not cancelled and conversation_id in self.busy:
+                    self._run_ended(conversation_id)
+                    if conversation_id == self.current:
+                        self._drop_live_row()
+                        self.openChat(conversation_id)
+
+            self._call(lambda: self.client.cancel(conversation_id), stopped)
 
     def asked_licence(self, error: Exception, again: Callable[[], None]) -> bool:
         """(62, the user's word 2026-11-21) A download the hub refused for its licence (code «licence»: it forbids
