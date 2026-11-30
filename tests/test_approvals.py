@@ -492,6 +492,36 @@ def test_a_rule_of_the_project_answers_for_no_write_outside_it(queue, tmp_path):
     assert (outside / "x.txt").read_text(encoding="utf-8") == "чужое\n"
 
 
+def test_a_write_outside_the_project_is_not_offered_the_projects_rule(queue, tmp_path):
+    """ВО46's other half: the card of a write outside the project still offered «все правки файлов в «proj»» - the
+    rule kept by that answer covers no such write, so the next one was asked again and the button looked broken. The
+    hub says of a write whether it lands outside its project (`outside`), and the window offers no rule for it."""
+    from app.ui.approvals import approval_rows
+
+    approvals, _seen, db = queue
+    root, outside = tmp_path / "proj", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    pid = db.call(lambda conn: projects.add_project(conn, str(root))).id
+
+    async def card(path):
+        asking = asyncio.create_task(approvals.ask("Write", {"file_path": str(path), "content": "x\n"},
+                                                   conversation_id="c1", project_id=pid, root=root))  # fmt: skip
+        while not (waiting := await approvals.pending()):
+            await asyncio.sleep(0.01)
+        await approvals.decide(waiting[0]["id"], allow=False, by="app")
+        await asking
+        return waiting[0]
+
+    async def scenario():
+        return [await card(root / "new.md"), await card(outside / "new.md")]
+
+    cards = asyncio.run(scenario())
+    rows = approval_rows(cards, projects={pid: {"name": "proj", "path": str(root)}}, chats={})
+    assert [r["projectScope"] for r in rows] == ["все правки файлов в «proj»", ""]
+    assert [c["outside"] for c in cards] == [False, True]
+
+
 def test_always_in_the_project_does_not_let_claude_code_write_outside_it(hub, tmp_path, monkeypatch):  # noqa: F811
     """ВО46 the way Claude Code's requests come (its --permission-prompt-tool, the hub's MCP; a stand-in CLI): after
     «Всегда в проекте» on a write, its next write into the project is not asked in another chat of the project, and

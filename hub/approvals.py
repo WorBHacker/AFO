@@ -847,7 +847,11 @@ class ApprovalQueue:
                 lambda conn: conn.execute("SELECT path FROM projects WHERE id = ?", (row["project_id"],)).fetchone()
             )
             root = Path(found["path"]) if found else None
+        # a write that lands outside its project (ВО46): no rule of the project answers for it, so its card offers none
+        outside = (row["tool"] in WRITE_TOOLS and root is not None
+                   and not await asyncio.to_thread(in_project, row["tool"], row["input"], root))  # fmt: skip
         return row | {"preview": await asyncio.to_thread(preview, row["tool"], row["input"], root),
+                      "outside": outside,
                       "hub_data": hub_data(row["tool"], row["input"], root),
                       "unsaved": self.unsaved.holds(row["tool"], row["input"], root),
                       "tainted": await self._tainted(row["conversation_id"])}  # fmt: skip

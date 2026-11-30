@@ -176,7 +176,8 @@ def approval_rows(
                          else tr(SCOPE_WORDS[a.get("tool", "")]) if a.get("tool", "") in SCOPE_WORDS
                          else tr("все {tool} в чате", tool=a.get("tool")),
             # what «Разрешить …» for the project covers, by name (the user's word 2026-11-17): the hub says the rule
-            "projectScope": "" if not project or always
+            # - and offers none for a write outside the project: its rule answers only for writes inside it (ВО46)
+            "projectScope": "" if not project or always or a.get("outside")
                             else tr("все правки файлов в «{project}»", project=project) if a.get("rule") == "write"
                             else tr("все команды в «{project}»", project=project) if a.get("rule") == "command"
                             else tr("всегда в «{project}»", project=project),
