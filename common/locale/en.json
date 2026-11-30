@@ -1127,6 +1127,7 @@
  "Модель «{name}» установлена: {trial}": "Model “{name}” installed: {trial}",
  "Модель видео снимает без звука — звук каждой сцены делается по её «что слышно», когда ролик собирается. Что слышно, пишет режиссёр; поправить — «Изменить» у сцены.": "The video model films without sound — each scene's sound is made by its “what is heard” when the film is joined. What is heard is written by the director; to correct it — “Edit” at the scene.",
  "Модель видео снимает сцены со звуком. Что слышно в сцене, пишет режиссёр; поправить — «Изменить» у сцены. Выключатель действует на сцены, снятые после него.": "The video model films the scenes with sound. The director writes what is heard in a scene; to change it - “Edit” on the scene. The switch applies to scenes filmed after it.",
+ "Модель второй раз подряд получила ту же ошибку от {tool}: «{error}». Ход остановлен — попробуйте другую модель или скажите ей, что изменить.": "The model got the same error from {tool} twice in a row: «{error}». The turn was stopped - try another model or tell it what to change.",
  "Модель закрыта: примите её лицензию на странице модели на huggingface.co и добавьте токен в «Подключениях».": "The model is gated: accept its license on the model's page at huggingface.co and add a token in “Connections”.",
  "Модель изменила {path}": "A model changed {path}",
  "Модель не загружена": "No model loaded",
