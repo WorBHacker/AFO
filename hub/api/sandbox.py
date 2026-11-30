@@ -108,13 +108,34 @@ def forget_copy(symbols, folder, conversation_id: str, project) -> None:
 @router.post("/{conversation_id}/sandbox/{project_id}/discard")
 async def discard_sandbox(conversation_id: str, project_id: str, request: Request,
                           client: Annotated[Client, Depends(require_client)]) -> dict:  # fmt: skip
+    """The copy, its branch and its ref go; the project stays as it is. While the model writes, this waits for its
+    turn to end, as «Применить» does (19.7; the audit of internal errors, ВО35: the copy went from under the turn,
+    the turn's next write put a folder back in its place, and no copy could be made there again): `deferred`; the
+    event `sandbox.discarded` (with `after_turn`) or `sandbox.discard_failed` says how it went."""
     _app_only(client)
     project = await _one(request, conversation_id, project_id)
+    state = request.app.state
+    if conversation_id in state.chat.busy:  # not under the running turn's feet: after it
+        state.chat.after_turn.setdefault(conversation_id, []).append(
+            lambda: _discard(state, conversation_id, project, later=True))  # fmt: skip
+        return {"discarded": None, "deferred": True}
     try:
-        await asyncio.to_thread(sb.discard, request.app.state.chat.sandboxes, conversation_id, project)
+        await _discard(state, conversation_id, project)
     except sb.SandboxError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    forget_copy(request.app.state.symbols, request.app.state.chat.sandboxes, conversation_id, project)
-    said = {"conversation_id": conversation_id, "project_id": project.id}
-    await request.app.state.bus.publish("sandbox.discarded", said, project_id=project.id)
     return {"discarded": project.id}
+
+
+async def _discard(state, conversation_id: str, project, *, later: bool = False) -> None:
+    try:
+        await asyncio.to_thread(sb.discard, state.chat.sandboxes, conversation_id, project)
+    except sb.SandboxError as exc:
+        if not later:
+            raise
+        await state.bus.publish("sandbox.discard_failed", {"conversation_id": conversation_id,
+                                                           "project_id": project.id, "detail": str(exc)},
+                                project_id=project.id)  # fmt: skip
+        return
+    forget_copy(state.symbols, state.chat.sandboxes, conversation_id, project)
+    said = {"conversation_id": conversation_id, "project_id": project.id, "after_turn": later}
+    await state.bus.publish("sandbox.discarded", said, project_id=project.id)

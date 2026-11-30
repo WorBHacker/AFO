@@ -1,14 +1,16 @@
 """«Песочница» (D17, stage 9.4b): in this mode the model writes without asking - into a git worktree of the project
 on a branch of its own; the project stays as it was until the user applies the diff, or throws it away."""
 
+import contextlib
 import subprocess
+import sys
 
 import pytest
 
 from hub import sandbox as sb
 from hub.projects import Project
 from tests.conftest import run_git
-from tests.test_changes import edit, finished, new_chat, say, setup_chat
+from tests.test_changes import edit, finished, new_chat, say, setup_chat, wait
 from tests.test_tools import hub  # noqa: F401 - the hub fixture
 
 
@@ -476,3 +478,102 @@ def test_a_node_projects_copy_gets_its_packages_and_removing_the_copy_leaves_the
     copy = sb.ensure(folder, "conv-p", project_of(plain, "p2"))
     assert not (copy.root / "node_modules").exists()
     sb.discard(folder, "conv-p", project_of(plain, "p2"))
+
+
+@contextlib.contextmanager
+def a_program_holding(file):
+    """A real program at work in the file's folder with the file open, as a server the model started in the copy
+    holds its log: Windows lets nobody delete or move that file, nor the folder around it."""
+    code = f"import time\nlog = open({str(file)!r}, 'w')\nlog.write('up')\nlog.flush()\nprint('up', flush=True)\n" \
+           "time.sleep(120)\n"  # fmt: skip
+    program = subprocess.Popen([sys.executable, "-c", code], cwd=file.parent, stdout=subprocess.PIPE)
+    try:
+        assert program.stdout.readline().strip() == b"up"
+        yield program
+    finally:
+        program.kill()
+        program.wait()
+        program.stdout.close()
+
+
+def worktrees(repo):
+    return subprocess.run(["git", "-C", str(repo), "worktree", "list", "--porcelain"], capture_output=True,
+                          text=True).stdout  # fmt: skip
+
+
+@pytest.mark.parametrize("ended_by", ["apply", "discard"])
+def test_a_copy_a_program_still_works_in_is_made_anew(repo, tmp_path, ended_by):
+    """The audit of internal errors, ВО35 (step 1.3): a server the model started in the copy holds a file there, the
+    user presses «Применить» or «Отбросить» - the folder could not be removed, stayed without its `.git`, and every
+    next write of the chat was refused for good: «fatal: '…' already exists». Now the copy is made anew around what
+    is held, and goes whole once the program has ended."""
+    folder = tmp_path / "worktrees"
+    project = project_of(repo)
+    inside = sb.ensure(folder, "conv-h", project)
+    write(inside.root, "docs.md", "# doc\n")
+    with a_program_holding(inside.root / "server.log"):
+        if ended_by == "apply":
+            assert sb.apply(folder, "conv-h", project)["applied"] == ["docs.md", "server.log"]
+        else:
+            sb.discard(folder, "conv-h", project)
+        assert (inside.root / "server.log").exists() and not (inside.root / ".git").exists()  # held: it could not go
+        again = sb.ensure(folder, "conv-h", project)  # the model's next write: the old code - «already exists»
+        assert again.root == inside.root and (again.root / "src" / "app.py").read_text(encoding="utf-8") == (
+            "print('hi')\n")  # fmt: skip
+        write(again.root, "more.md", "ещё\n")
+        found = sb.changes(folder, "conv-h", project)
+        assert found["exists"] and {"path": "more.md", "status": "added"} in named(found)
+        assert str(again.root).replace("\\", "/").lower() in worktrees(repo).lower()  # git knows where the copy is
+        assert sb.ensure(folder, "conv-h", project).root == again.root  # and the next turn finds the same copy
+    sb.discard(folder, "conv-h", project)  # the program has ended: all of it goes
+    assert not inside.root.exists() and "sandbox" not in worktrees(repo) and refs(repo) == ""
+    assert [p.name for p in inside.root.parent.iterdir()] == []  # nothing left beside it either
+
+
+def test_a_folder_left_at_the_copys_place_is_moved_aside_and_swept(repo, tmp_path):
+    """ВО35: a folder at the copy's place that is no copy - a turn wrote into it after its copy was thrown away -
+    refused every `git worktree add`. It is moved aside (`<name>.gone-<stamp>`), the copy is made in its place, and
+    the sweep of left sandboxes removes what was moved, the chat alive or not."""
+    folder = tmp_path / "worktrees"
+    project = project_of(repo)
+    inside = sb.ensure(folder, "conv-g", project)
+    sb.discard(folder, "conv-g", project)
+    (inside.root / "src").mkdir(parents=True)
+    write(inside.root, "src/new.py", "x = 1\n")  # the running turn's next write, after the discard under it
+    again = sb.ensure(folder, "conv-g", project)  # the old code: «already exists»
+    assert (again.root / "README.md").is_file() and not (again.root / "src" / "new.py").exists()
+    (aside,) = [p for p in again.root.parent.iterdir() if p != again.root]
+    assert aside.name.startswith("p1.gone-") and (aside / "src" / "new.py").read_text(encoding="utf-8") == "x = 1\n"
+    assert sb.orphans(folder, {"conv-g"}, {project.id: project}) == []  # the chat is alive: its copy stays
+    assert not aside.exists() and (again.root / ".git").exists()
+
+
+def test_discarding_while_the_model_writes_waits_for_its_turn(hub, repo):  # noqa: F811
+    """ВО35: «Отбросить» while the chat's turn ran removed the copy under it, the turn's next write put a folder back
+    in its place, and the chat's sandbox was broken for good. Now it waits for the turn's end, as «Применить» does
+    (19.7): `deferred`, then `sandbox.discarded` with `after_turn` - and the next turn works in a copy made anew."""
+
+    def written(n, name):
+        return {"id": f"w{n}", "name": "write_file", "input": {"project": "proj", "path": name, "content": "# Н\n"}}
+
+    asks = {"id": "c1", "name": "run_command", "input": {"project": "proj", "command": "echo x"}}
+    pid, conv, provider = setup_chat(hub, repo, [[written(1, "docs/a.md")], [asks], [written(2, "docs/b.md")]],
+                                     mode="sandbox")  # fmt: skip
+    copy = sb.place(hub.app.state.chat.sandboxes, conv, project_of(repo, pid))
+    say(hub, conv)
+    asked = wait(lambda: hub.get("/v1/approvals").json()["approvals"])[0]  # the turn waits for the user: busy
+    said = hub.post(f"/v1/conversations/{conv}/sandbox/{pid}/discard")
+    under_the_turn = (copy / "docs" / "a.md").is_file()
+    hub.post(f"/v1/approvals/{asked['id']}", json={"allow": False})
+    finished(hub, conv)
+    provider.steps += [[written(3, "docs/c.md")]]
+    say(hub, conv)
+    result = [m["content"][0] for m in finished(hub, conv) if m["role"] == "tool"][-1]
+    assert result["error"] is False, result["output"]  # the old code: «… could not be made (… already exists)»
+    assert said.status_code == 200 and said.json() == {"discarded": None, "deferred": True} and under_the_turn
+    assert (copy / ".git").exists() and (copy / "docs" / "c.md").is_file()
+    assert not (copy / "docs" / "a.md").exists() and not (copy / "docs" / "b.md").exists()  # the turn's: thrown away
+    events = hub.get("/v1/feed", params={"types": "sandbox.discarded"}).json()["events"]
+    assert [e["payload"].get("after_turn") for e in events] == [True]
+    assert hub.post(f"/v1/conversations/{conv}/sandbox/{pid}/discard").json() == {"discarded": pid}  # idle: at once
+    assert not copy.exists()

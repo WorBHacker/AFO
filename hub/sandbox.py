@@ -27,12 +27,15 @@ moves to it - the rest of the file waits in the sandbox.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -100,26 +103,131 @@ def place(folder: Path, conversation_id: str, project: Project) -> Path:
     return folder / re.sub(r"[^A-Za-z0-9_-]", "_", conversation_id) / re.sub(r"[^A-Za-z0-9_-]", "_", project.id)
 
 
+# (the audit of internal errors, ВО35) What stands at a copy's place and is no copy - left by a removal a program
+# held, or written into after one - is moved aside under this name, `<name>.gone-<stamp>`; the sweep removes it
+GONE = ".gone-"
+ANEW = ".new-"  # a copy made beside its place, on its way into it (a program holds a file there)
+GONE_WAITS = (0.2, 0.5)  # a file another program holds for a moment (an antivirus, an editor): tried again
+_copies: dict[str, threading.RLock] = {}
+_copies_known = threading.Lock()
+
+
+def _one_at_a_time(path: Path) -> threading.RLock:
+    """A copy is made and removed by one thread at a time: a folder without `.git` at its place is a leftover to move
+    aside - unless another request is making the copy this very moment."""
+    with _copies_known:
+        return _copies.setdefault(os.path.normcase(str(path)), threading.RLock())
+
+
+def _remove(path: Path) -> bool:
+    """A folder gone, its read-only files too; a link in it goes as a link (shutil.rmtree does not go into a
+    junction). False: a program still holds something there."""
+
+    def writable(retry, name, _error):
+        if retry in (os.unlink, os.rmdir):  # a read-only file: Windows deletes it once it is writable
+            with contextlib.suppress(OSError):
+                os.chmod(name, stat.S_IWRITE)
+                retry(name)
+
+    shutil.rmtree(path, onexc=writable)
+    return not os.path.lexists(path)
+
+
+def _free(path: Path) -> bool:
+    """The copy's place made free of what is no copy: moved aside, kept until the sweep (`orphans`, `_sweep`) - an
+    empty folder stays, git makes the copy in it. False: a program holds a file there or works there, and Windows
+    lets nobody move such a folder."""
+    if not os.path.lexists(path):
+        return True
+    try:
+        if path.is_dir() and not any(path.iterdir()):
+            return True
+        path.rename(path.with_name(f"{path.name}{GONE}{time.time_ns()}"))
+    except OSError:
+        return False
+    return True
+
+
+def _clear(path: Path) -> bool:
+    """The copy's folder removed when git could not remove it: tried again a little, then moved aside - so that the
+    place is free for the next copy. False: a program at work in the copy holds a file; what it holds stays, and
+    `ensure` makes the next copy around it."""
+    for wait in (0, *GONE_WAITS):
+        time.sleep(wait)
+        if _remove(path):
+            return True
+    return _free(path)
+
+
+def _sweep(root: Path, path: Path) -> None:
+    """What earlier removals and tries left beside a copy's place goes when nothing holds it any more (called with
+    the copy's lock held: nobody is making a copy there now)."""
+    left = [p for p in path.parent.iterdir() if p.name.startswith((path.name + GONE, path.name + ANEW))]
+    for folder in left:
+        _remove(folder)
+    if any(ANEW in p.name for p in left):  # git kept it as a worktree
+        with contextlib.suppress(SandboxError):
+            _git(root, "worktree", "prune", retry=True)
+
+
+def _move(source: Path, place_: Path) -> None:
+    """Everything in `source` into `place_`, folder by folder; a file a program holds there stays as it is - the
+    copy then shows it as changed or new."""
+    for entry in list(os.scandir(source)):
+        target = place_ / entry.name
+        if entry.is_dir(follow_symlinks=False) and target.is_dir():
+            _move(Path(entry.path), target)
+            continue
+        with contextlib.suppress(OSError):
+            os.replace(entry.path, target)
+
+
+def _move_in(root: Path, fresh: Path, path: Path) -> None:
+    """A copy made beside its place moves into it - around what a program holds there, since the folder itself cannot
+    be moved away - and git is told where its worktree stands now (`git worktree repair`)."""
+    try:
+        _move(fresh, path)
+        if not (path / ".git").is_file():
+            raise SandboxError("its .git did not move")
+        _git(root, "worktree", "repair", str(path), retry=True)
+    except (OSError, SandboxError) as exc:  # no copy there then: the next try begins again
+        with contextlib.suppress(OSError):
+            (path / ".git").unlink()
+        _remove(fresh)
+        with contextlib.suppress(SandboxError):
+            _git(root, "worktree", "prune", retry=True)
+        raise SandboxError(f"a program holds files in the copy's folder, and the copy could not be made around "
+                           f"them: {exc}") from exc  # fmt: skip
+    _remove(fresh)
+
+
 def ensure(folder: Path, conversation_id: str, project: Project, start: str = "HEAD") -> Project:
     """The project as the chat's tools see it in the sandbox: the same name and id, its worktree for a root. A new
-    one begins at `start` - the project's last commit, or what other tasks left (start_from, 16.2)."""
+    one begins at `start` - the project's last commit, or what other tasks left (start_from, 16.2). A folder at its
+    place that is no copy (ВО35) is moved aside first; one a program holds cannot be - the copy is made beside it
+    and moved in around what is held."""
     if not is_git(project):
         raise SandboxError(f"«{project.name}» is not a git repository: the sandbox needs one - switch the chat to "
                            "«Спрашивать»")  # fmt: skip  # i18n: keep
     path = place(folder, conversation_id, project)
-    if not (path / ".git").exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        branch = branch_name(conversation_id)
-        existing = _git(project.root, "branch", "--list", branch).strip()
-        if existing:  # a branch left by a worktree that was removed by hand: start it again
-            _git(project.root, "worktree", "prune", retry=True)
-            _git(project.root, "worktree", "add", str(path), branch, retry=True)
-        else:
-            _git(project.root, "worktree", "add", "-b", branch, str(path), start, retry=True)
-        if not _git(project.root, "for-each-ref", base_ref(conversation_id)).strip():
-            _git(project.root, "update-ref", base_ref(conversation_id), _git(path, "rev-parse", "HEAD").strip(),
-                 retry=True)  # fmt: skip
-    link_packages(project.root, path)
+    with _one_at_a_time(path):
+        if not (path / ".git").exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _sweep(project.root, path)
+            fresh = path if _free(path) else path.with_name(f"{path.name}{ANEW}{time.time_ns()}")
+            branch = branch_name(conversation_id)
+            existing = _git(project.root, "branch", "--list", branch).strip()
+            if existing:  # a branch left by a worktree that was removed by hand: start it again
+                _git(project.root, "worktree", "prune", retry=True)
+                _git(project.root, "worktree", "add", str(fresh), branch, retry=True)
+            else:
+                _git(project.root, "worktree", "add", "-b", branch, str(fresh), start, retry=True)
+            if fresh != path:
+                _move_in(project.root, fresh, path)
+            if not _git(project.root, "for-each-ref", base_ref(conversation_id)).strip():
+                _git(project.root, "update-ref", base_ref(conversation_id), _git(path, "rev-parse", "HEAD").strip(),
+                     retry=True)  # fmt: skip
+        link_packages(project.root, path)
     return dataclasses.replace(project, path=str(path))
 
 
@@ -461,32 +569,42 @@ def _merge_one(root: Path, sandbox: Path, base_rev: str, name: str, status: str,
 
 
 def discard(folder: Path, conversation_id: str, project: Project) -> None:
+    """The copy, its branch and its ref go. What git could not remove (a program holds a file in the copy, ВО35) is
+    removed by hand, tried again and moved aside (`_clear`); what stays even then, `ensure` makes the next copy
+    around."""
     path = place(folder, conversation_id, project)
-    if path.exists():
-        unlink_packages(path)  # git 2.55 leaves a junction where it was, the copy's folder with it (portion 6)
-        try:
-            _git(project.root, "worktree", "remove", "--force", str(path), retry=True)
-        except SandboxError:
-            shutil.rmtree(path, ignore_errors=True)
-            _git(project.root, "worktree", "prune", retry=True)
-    if not is_git(project):
-        return
-    if _git(project.root, "branch", "--list", branch_name(conversation_id)).strip():
-        _git(project.root, "branch", "-D", branch_name(conversation_id), retry=True)
-    if _git(project.root, "for-each-ref", base_ref(conversation_id)).strip():
-        _git(project.root, "update-ref", "-d", base_ref(conversation_id), retry=True)
+    with _one_at_a_time(path):
+        if path.exists():
+            unlink_packages(path)  # git 2.55 leaves a junction where it was, the copy's folder with it (portion 6)
+            try:
+                _git(project.root, "worktree", "remove", "--force", str(path), retry=True)
+            except SandboxError:
+                _clear(path)
+                _git(project.root, "worktree", "prune", retry=True)
+        if not is_git(project):
+            return
+        if _git(project.root, "branch", "--list", branch_name(conversation_id)).strip():
+            _git(project.root, "branch", "-D", branch_name(conversation_id), retry=True)
+        if _git(project.root, "for-each-ref", base_ref(conversation_id)).strip():
+            _git(project.root, "update-ref", "-d", base_ref(conversation_id), retry=True)
 
 
 def orphans(folder: Path, live: set[str], by_id: dict[str, Project]) -> list[str]:
     """The sandboxes whose chat is gone (deleted while the hub was off, or before sandboxes went with their chat):
-    their worktrees, branches and refs removed. Returns what went, as «<chat>/<project>»."""
+    their worktrees, branches and refs removed. Returns what went, as «<chat>/<project>». What was moved aside from
+    a copy's place (GONE, ВО35) goes too, of every chat, once nothing holds it."""
     gone = []
     if not folder.is_dir():
         return gone
     for chat in folder.iterdir():
-        if not chat.is_dir() or chat.name in live:
+        if not chat.is_dir():
             continue
-        for kept in [p for p in chat.iterdir() if p.is_dir()]:
+        alive = chat.name in live  # a copy on its way in (ANEW) is its chat's own while the chat lives: `_sweep`
+        for left in [p for p in chat.iterdir() if GONE in p.name or (ANEW in p.name and not alive)]:
+            _remove(left)
+        if alive:
+            continue
+        for kept in [p for p in chat.iterdir() if p.is_dir() and GONE not in p.name and ANEW not in p.name]:
             project = by_id.get(kept.name)
             try:
                 if project is not None:
