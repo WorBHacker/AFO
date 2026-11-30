@@ -156,9 +156,11 @@ Item {
 
     Flickable {
         id: flick
+        objectName: "agentFlick"
         width: parent.width
         height: parent.height - composer.height
-        contentHeight: column.height + 48
+        // the column sits below the approval card's room (reserveTop): its bottom is in reach under the card too
+        contentHeight: column.height + 48 + view.reserveTop
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ThinScrollBar {}
@@ -167,6 +169,7 @@ Item {
 
         Column {
             id: column
+            objectName: "agentColumn"
             y: 24 + view.reserveTop
             x: (view.width - width) / 2
             width: Math.min(780, view.width - 48)

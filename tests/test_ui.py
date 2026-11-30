@@ -5901,6 +5901,47 @@ def test_the_agent_mode_in_the_window(qapp):
         quick.close()
 
 
+def test_the_agents_screen_scrolls_to_its_bottom_under_the_approval_card(qapp):
+    """Portion 8, step 6 (found going through every switch of the window, 2026-11-17): while the approval card is
+    over the Agent view, its column sits below the card's room (reserveTop), but the content's height did not count
+    that room - the bottom of a task's screen could not be scrolled into view. Now it is in reach, card or no card."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.run_list = [dict(AUTO_RUN), dict(RUN)]
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.autonomy_view.tasks)
+        app.setMode("agent")
+        app.autonomy_view.select("auto1")
+        wait_until(lambda: not app.bg.busy and app.autonomy_view.task.get("planVersion") == 2)
+        flick = quick.window.findChild(QObject, "agentFlick")
+        column = quick.window.findChild(QObject, "agentColumn")
+        banner = quick.window.findChild(QObject, "approvalBanner")
+
+        def bottom_in_reach() -> bool:
+            for _ in range(10):
+                QApplication.processEvents()
+            return flick.property("contentHeight") >= column.property("y") + column.property("height") + 24
+
+        assert bottom_in_reach() and not banner.property("visible")
+        send(app, "approval.requested", {"approval": {**APPROVAL, "id": "ap8", "conversation_id": "auto1",
+                                                      "tool": "set_plan", "input": {"version": 2}}})  # fmt: skip
+        wait_until(lambda: banner.property("opacity") == 1)
+        assert column.property("y") > 24 + 40  # below the card
+        assert bottom_in_reach()
+        flick.setProperty("contentY", max(0.0, flick.property("contentHeight") - flick.property("height")))
+        QApplication.processEvents()
+        bottom = column.property("y") + column.property("height") - flick.property("contentY")
+        assert bottom <= flick.property("height")  # scrolled to the end: the column's last line in sight
+    finally:
+        quick.close()
+
+
 def test_the_agents_memory_in_the_window(qapp):
     from PySide6.QtCore import QMetaObject, QObject
 
