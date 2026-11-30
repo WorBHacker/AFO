@@ -101,6 +101,12 @@ NAMED_SIZE = re.compile(r"(?i)(?<![A-Z0-9.])(\d+(?:\.\d+)?)([BM])(?![A-Z0-9])")
 SIXTEEN_BITS = {"BF16", "F16", "FP16", "F32"}
 # a mixture of experts by its name (41.1): «30B-A3B» - all its weights, then those at work for a token
 EXPERTS_NAME = re.compile(r"(?i)(?<![A-Z0-9.])\d+(?:\.\d+)?B-A\d+(?:\.\d+)?B(?![A-Z0-9])")
+# (the audit of internal errors, ВО28) a file's name in a repository is somebody else's word, and it becomes a path on
+# this computer: what Windows reads in a name as more than a name - the other slash, a drive's or a stream's colon,
+# the marks it takes in no name - and the names it keeps for its devices, whatever follows their first dot («NUL.gguf»)
+NOT_IN_A_NAME = frozenset('\\:"<>|?*')
+DEVICES = frozenset({"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+                     *(f"{port}{n}" for port in ("COM", "LPT") for n in "123456789¹²³")})  # fmt: skip
 
 
 class HubError(Exception):
@@ -364,13 +370,40 @@ def foreign_files(files: list[dict[str, Any]]) -> str:
     return next((kind for f in files if (kind := foreign(quant_of(f["path"])))), "")
 
 
-def variants(files: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def safe_path(path: Any) -> bool:
+    """Whether a file's path in a repository may become a path on this computer (the audit of internal errors, ВО28:
+    `..\\..\\x.gguf` was written two folders above the model's, `C:\\x.gguf` where it said): names with `/` between
+    them, as Hugging Face writes a folder - each a plain name: not empty (a path from the root, a doubled slash), not
+    `.` or `..`, with no backslash, colon or another mark Windows takes in no name, nothing a line cannot show, no dot
+    or space at its end (Windows drops them: another name), and none Windows keeps for a device. The one check a name
+    passes before anything is asked for by it or written under it."""
+    if not isinstance(path, str) or not path or NOT_IN_A_NAME & set(path):
+        return False
+    if any(ord(c) < 32 or 127 <= ord(c) < 160 for c in path):
+        return False
+    return all(name not in ("", ".", "..") and name[-1] not in ". "
+               and name.partition(".")[0].rstrip(" ").upper() not in DEVICES for name in path.split("/"))  # fmt: skip
+
+
+def unsafe_words(path: Any) -> str:
+    """What an install is refused with for a file's name (safe_path); the name without what a line cannot show."""
+    shown = "".join(c if c.isprintable() else "?" for c in str(path))[:160]
+    return tr("{file}: файл с таким именем AFO не скачивает — имя уводит за пределы папки модели или не годится для "
+              "Windows", file=shown)  # fmt: skip
+
+
+def variants(files: list[dict[str, Any]], *,
+             checked: bool = True) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:  # fmt: skip
     """A repository's GGUF files as the model's variants (each its files - one, or the parts of a split one) and its
-    vision projectors. The same quantization as one file and as parts: the one file."""
+    vision projectors. The same quantization as one file and as parts: the one file. A file whose name may not become
+    a path here (safe_path, ВО28) is not offered; `checked` False - the names not looked at: what the repository would
+    offer with them, to say why an install of one is refused."""
     groups: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
     projectors = []
     for f in files:
         path = f["path"]
+        if checked and not safe_path(path):
+            continue
         name = PurePosixPath(path).name
         if not name.lower().endswith(".gguf"):
             continue
@@ -409,14 +442,18 @@ def model_of(path: str) -> str:
 
 
 def picture_variants(files: list[dict[str, Any]], *, has: list[str] | tuple[str, ...] = (),
-                     lacks: list[str] | tuple[str, ...] = ()) -> list[dict[str, Any]]:  # fmt: skip
+                     lacks: list[str] | tuple[str, ...] = (),
+                     checked: bool = True) -> list[dict[str, Any]]:  # fmt: skip
     """A repository's variants of the model that draws or films (48.2): the GGUF files of one model (model_of) and one
     quantization - one file (`diffusion-model`), or a pair's halves (HighNoise and LowNoise: the low one the model, the
     high one `high-noise-diffusion-model`; a half without its pair is not offered). `has` and `lacks` - words the path
     has and has not (lower case): a family's model among the repository's others. A split file is not offered:
-    sd-server takes one file a part. Several models left - a variant's `quant` names its model too."""
+    sd-server takes one file a part. Several models left - a variant's `quant` names its model too. A file whose name
+    may not become a path here is not offered, and `checked` False looks at no names - as `variants`."""
     groups: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
     for f in files:
+        if checked and not safe_path(f["path"]):
+            continue
         path, low = f["path"], f["path"].lower()
         name = PurePosixPath(path).name
         if not low.endswith(".gguf") or NOT_MODEL.search(name) or SPLIT.search(name.removesuffix(".gguf")):
@@ -456,7 +493,7 @@ async def _tree(http: httpx.AsyncClient, repo: str, token: str | None,
     tree = await _get(http, f"/api/models/{repo}/tree/{revision}", repo, token, recursive="true")
     files, hidden = [], False
     for f in tree:
-        if not (isinstance(f, dict) and f.get("type") == "file"):
+        if not (isinstance(f, dict) and f.get("type") == "file" and isinstance(f.get("path"), str)):
             continue
         lfs = f.get("lfs") or {}
         given = lfs.get("oid") or lfs.get("sha256")
@@ -467,12 +504,16 @@ async def _tree(http: httpx.AsyncClient, repo: str, token: str | None,
 
 async def repository(http: httpx.AsyncClient, repo: str, token: str | None = None) -> dict[str, Any]:
     """A repository: its licence and gating, its parameter count and trained context (when Hugging Face read the
-    GGUF), the variants and the vision projectors; `hidden` - Hugging Face hid the files' sha256 (_tree)."""
+    GGUF), the variants and the vision projectors; `hidden` - Hugging Face hid the files' sha256 (_tree); `unsafe` -
+    the variants not offered for a file's name (safe_path, ВО28), [{quant - as it would have been offered, file}]: an
+    install of one is refused for that in words, not as a variant the repository has not."""
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
         raise HubError(tr("имя репозитория — «автор/модель»"), 422)
     info = await _get(http, f"/api/models/{repo}", repo, token, **{"expand[]": list(INFO_FIELDS)})
     files, hidden = await _tree(http, repo, token)
     found, projectors = variants(files)
+    unsafe = [{"quant": v["quant"], "file": odd} for v in variants(files, checked=False)[0]
+              if (odd := next((f["path"] for f in v["files"] if not safe_path(f["path"])), None))]  # fmt: skip
     gguf = info.get("gguf") or {}
     params = params_of({**info, "id": info.get("id") or repo})
     for v in found:
@@ -480,7 +521,7 @@ async def repository(http: httpx.AsyncClient, repo: str, token: str | None = Non
     return {**summary({**info, "id": info.get("id") or repo}), "revision": info.get("sha") or "main",
             "params": params, "architecture": gguf.get("architecture") or "",
             "context_trained": int(gguf.get("context_length") or 0), "variants": found,
-            "projectors": projectors, "hidden": hidden}  # fmt: skip
+            "projectors": projectors, "hidden": hidden, "unsafe": unsafe}  # fmt: skip
 
 
 async def files(http: httpx.AsyncClient, repo: str, token: str | None = None) -> dict[str, Any]:

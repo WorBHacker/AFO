@@ -3,6 +3,7 @@ against the computer's memory, the download that goes on after a broken connecti
 sha256, the model's block in the config, the trial run that tries smaller settings, and removal. A stand-in
 Hugging Face serves a tiny GGUF model; the stand-in llama-swap of the 8.5 tests reads the same config."""
 
+import _winapi
 import asyncio
 import base64
 import contextlib
@@ -2277,6 +2278,192 @@ def test_two_halves_of_one_name_in_two_folders_are_two_files(hub, monkeypatch):
 
     hub.delete(f"/v1/install/models/{done['model_id']}")
     assert not low.exists() and not high.exists() and not low.parent.exists() and not high.parent.exists()
+
+
+def test_a_file_whose_name_would_leave_the_models_folder_is_not_offered_and_not_installed(hub, monkeypatch):
+    """The audit of internal errors, part 2, step 2.6 (ВО28): a file's name from a repository's list was joined to the
+    model's folder as it came - `..\\..\\x.gguf` was written two folders up, a full path with its drive (`C:\\x.gguf`)
+    wherever it said, and the config named the file there. Now a name passes one check before anything is asked for or
+    queued (hf.safe_path: no backslash, no colon, no `..`, no name Windows keeps for itself, no dot or space at a
+    name's end, nothing a line cannot show): such a file is not among the variants, an install of it is refused in
+    words (422) and nothing is written - not the model's folder either; an ordinary name, and one in a folder of the
+    repository, install as before."""
+    home, elsewhere = hub.tmp / "localchat-model", hub.tmp / "elsewhere"
+    repo, folder = "someone/Odd-Names-GGUF", hub.tmp / "localchat-model" / "someone" / "Odd-Names-GGUF"
+    crafted = {"Q5_K_M": "..\\..\\evil-Q5_K_M.gguf",  # two folders up
+               # a full path with its drive, as `C:\x.gguf` - into the test's own folder: the code before wrote it
+               "Q6_K": f"{elsewhere}\\evil-Q6_K.gguf",
+               "Q3_K_M": "sub/../../evil-Q3_K_M.gguf", "NUL": "NUL.gguf", "Q4_0": "evil./evil-Q4_0.gguf"}  # fmt: skip
+    files = {name: tiny_gguf(60_000 + 1_000 * n) for n, name in enumerate(crafted.values())}
+    files |= {"C:\\evil-Q4_1.gguf": tiny_gguf(58_000),  # listed only: no install of it is asked for here
+              "model.gguf.": tiny_gguf(59_000), "fine-Q4_K_M.gguf": tiny_gguf(70_000),
+              "deep/fine-Q8_0.gguf": tiny_gguf(90_000)}  # fmt: skip
+    monkeypatch.setitem(REPOS, repo, files)
+
+    def written() -> list[Path]:
+        return sorted(p for root in (home, elsewhere) for p in root.rglob("*") if p.is_file())
+
+    problems = []
+    for quant, name in crafted.items():
+        answer = hub.post("/v1/install", json={"repo": repo, "quant": quant, "projector": False})
+        if answer.status_code == 200:  # the code before went on: what it writes is waited for
+            wait_for(hub, answer.json()["job"]["id"], "done", "failed")
+        words = str(answer.json().get("detail", ""))
+        if answer.status_code != 422 or "с таким именем AFO не скачивает" not in words or written():
+            problems.append((name, answer.status_code, [str(p.relative_to(hub.tmp)) for p in written()]))
+    assert not problems, problems
+    assert hub.get("/v1/install/jobs").json()["jobs"] == [] and not home.exists()  # nothing queued, nothing made
+
+    shown = hub.get(f"/v1/install/repo/{repo}").json()
+    assert [v["quant"] for v in shown["variants"]] == ["Q4_K_M", "Q8_0"]  # the others are not offered
+    assert sorted(u["file"] for u in shown["unsafe"]) == sorted([*crafted.values(), "C:\\evil-Q4_1.gguf"])
+    # what Hugging Face said, kept from before the names were looked at, offers such a file: not believed, asked again
+    kept, installer = data_paths().hf_answers, hub.app.state.installer
+    before = json.loads(kept.read_text(encoding="utf-8"))
+    answer = before["repos"][repo]["found"]
+    del answer["unsafe"]
+    answer["variants"].insert(0, {"quant": "Q5_K_M", "size": 60_000, "bits": None, "files": [
+        {"path": crafted["Q5_K_M"], "size": 60_000, "sha256": None}]})  # fmt: skip
+    kept.write_text(json.dumps(before), encoding="utf-8")
+    installer._repos.clear()
+    installer._load_answers()
+    assert repo not in installer._repos
+    assert [v["quant"] for v in hub.get(f"/v1/install/repo/{repo}").json()["variants"]] == ["Q4_K_M", "Q8_0"]
+
+    installed = []
+    for quant, name in (("Q4_K_M", "fine-Q4_K_M.gguf"), ("Q8_0", "deep/fine-Q8_0.gguf")):
+        job = hub.post("/v1/install", json={"repo": repo, "quant": quant, "projector": False})
+        assert job.status_code == 200, job.text
+        done = wait_for(hub, job.json()["job"]["id"], "done", "failed")
+        assert done["status"] == "done", done["error"]
+        assert (folder / PurePosixPath(name).name).read_bytes() == files[name]
+        installed.append(done["model_id"])
+    assert written() == [folder / "fine-Q4_K_M.gguf", folder / "fine-Q8_0.gguf"]
+
+    # an install kept from before the check, its row naming such a file: the list has it, «Продолжить» ends in words
+    # with nothing written, the other installs are removed as ever, and it goes off the list
+    old = {"path": crafted["Q5_K_M"], "size": 60_000, "sha256": None, "role": "model", "done": False}
+    hub.app.state.db.call(lambda c: c.execute(
+        "INSERT INTO model_installs (id, repo, revision, quant, files, folder, model_id, name, purposes, license, "
+        "status, total_bytes) VALUES ('old', ?, 'def456', 'Q5_K_M', ?, ?, 'old-q5', 'Old', '[\"chat\"]', '', "
+        "'paused', 60000)", (repo, json.dumps([old]), str(folder))))  # fmt: skip
+    assert "old" in {j["id"] for j in hub.get("/v1/install/jobs").json()["jobs"]}
+    assert hub.post("/v1/install/jobs/old/resume").status_code == 200
+    failed = wait_for(hub, "old", "failed", "done")
+    assert failed["status"] == "failed" and "с таким именем AFO не скачивает" in failed["error"], failed["error"]
+    assert written() == [folder / "fine-Q4_K_M.gguf", folder / "fine-Q8_0.gguf"]
+    for model_id in installed:
+        assert hub.delete(f"/v1/install/models/{model_id}").json()["job"]["status"] == "removed"
+    assert hub.delete("/v1/install/jobs/old").status_code == 200
+    assert written() == [] and "old" not in {j["id"] for j in hub.get("/v1/install/jobs").json()["jobs"]}
+
+    refused = ("..\\..\\x.gguf", "C:\\x.gguf", "C:x.gguf", "sub/../../x.gguf", "../x.gguf", "/x.gguf", "sub//x.gguf",
+               "./x.gguf", "sub/", "NUL.gguf", "nul", "sub/Com1.tar.gz", "aux .gguf", "LPT9", "model.gguf.",
+               "model.gguf ", "sub./x.gguf", "x\n.gguf", "x\x7f.gguf", "x.gguf:stream", 'x".gguf', "x?.gguf", "", None,
+               5)  # fmt: skip
+    taken = ("x.gguf", "sub/x.gguf", "HighNoise/Model Q4_K_M (v2).gguf", "..x.gguf", "x..gguf", "sub.d/x.gguf",
+             "console.gguf", "com10.gguf", "nul-Q4_0.gguf", "модель.gguf")  # fmt: skip
+    assert [name for name in refused if hf.safe_path(name)] == []
+    assert [name for name in taken if not hf.safe_path(name)] == []
+    listed = [{"path": path, "size": n + 1, "sha256": None} for n, path in enumerate((
+        "x-Q4_K_M.gguf", "sub/x-Q8_0.gguf", "..\\..\\x-Q5_K_M.gguf", "C:\\x-Q6_K.gguf", "sub/../../x-Q3_K_M.gguf",
+        "NUL.gguf", "model.gguf.", "mmproj-x-F16.gguf", "sub/../mmproj-x-Q8_0.gguf"))]  # fmt: skip
+    found, projectors = hf.variants(listed)
+    assert [v["files"][0]["path"] for v in found] == ["x-Q4_K_M.gguf", "sub/x-Q8_0.gguf"]
+    assert [p["file"] for p in projectors] == ["mmproj-x-F16.gguf"]
+
+
+def test_a_found_picture_models_file_stays_inside_its_installs_folder(hub, monkeypatch):
+    """ВО28, a found model that draws: its files lie by their paths in the repository (`tree`), and a path that did not
+    pass that look fell back to the bare name - `..\\..\\x.gguf` again two folders up. Now such a file is not among the
+    variants and its install is refused in words (422); a file in a folder of the repository lies in that folder as
+    before. The second line: a folder inside the install's that is a link to another place (a junction) - where the
+    file would really lie is looked at on the disk before a byte comes: «не вышло» in words, nothing written through
+    the link, and taking the install off the list deletes nothing there."""
+    monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{FakeHub.port}")
+    catalog = json.loads(mi.CATALOG.read_text(encoding="utf-8"))
+    mi.CATALOG.write_text(json.dumps({**catalog, "pictures": [DRAW]}), encoding="utf-8")
+    monkeypatch.setattr(hub.app.state.installer, "machine", lambda: MACHINE)
+    # two repositories: a variant's `quant` names its model too when a repository holds several (48.2), and a file's
+    # folder makes it another model - the second's two variants are called alike before the fix and after
+    odd, deep = "someone/Draw-Odd-GGUF", "someone/Draw-Deep-GGUF"
+    crafted = "..\\..\\evil-draw-Q4_0.gguf"
+    files = {crafted: b"d" * 40_000, "plain/draw-odd-Q5_0.gguf": b"d" * 50_000,
+             "deep/draw-deep-Q2_K.gguf": b"d" * 20_000, "linked/draw-deep-Q8_0.gguf": b"d" * 80_000}  # fmt: skip
+    monkeypatch.setitem(REPOS, odd, {name: files[name] for name in (crafted, "plain/draw-odd-Q5_0.gguf")})
+    monkeypatch.setitem(REPOS, deep, {name: data for name, data in files.items() if "draw-deep" in name})
+    for repo in (odd, deep):
+        monkeypatch.setitem(BASES, repo, ["base_model:quantized:test/Draw"])
+    pictures, elsewhere = hub.tmp / "localchat-model" / "pictures", hub.tmp / "elsewhere"
+    folder = pictures / "someone" / "Draw-Deep-GGUF"
+
+    def install(repo: str, quant: str):
+        answer = hub.post("/v1/install/pictures", json={"id": "draw", "repo": repo, "quant": quant})
+        ended = wait_for(hub, answer.json()["job"]["id"], "done", "failed") if answer.status_code == 200 else None
+        return answer, ended
+
+    problems = []
+    answer, ended = install(odd, "\\..\\evil-draw Q4_0")  # as the code before offered it (hf.model_of)
+    strays = [str(p.relative_to(hub.tmp)) for p in hub.tmp.rglob("evil-draw*")]
+    if answer.status_code != 422 or "с таким именем AFO не скачивает" not in str(answer.json().get("detail")) or strays:
+        problems.append((crafted, answer.status_code, ended and ended["status"], strays))
+    assert problems or not pictures.exists()  # refused: nothing made
+
+    answer, ended = install(deep, "draw-deep Q2_K")  # a folder of the repository: as before
+    assert answer.status_code == 200 and ended["status"] == "done", (answer.text, ended and ended["error"])
+    assert (folder / "deep" / "draw-deep-Q2_K.gguf").read_bytes() == files["deep/draw-deep-Q2_K.gguf"]
+
+    elsewhere.mkdir()
+    link = folder / "linked"
+    _winapi.CreateJunction(str(elsewhere), str(link))  # a folder of the install's that leads to another place
+    try:
+        answer, ended = install(deep, "draw-deep Q8_0")
+        assert answer.status_code == 200, answer.text  # its name is an ordinary one: the disk says where it leads
+        through = [p.name for p in elsewhere.iterdir()]
+        if ended["status"] != "failed" or "за пределы папки" not in ended["error"] or through:
+            problems.append(("linked/draw-deep-Q8_0.gguf", ended["status"], ended["error"], through))
+        assert not problems, problems
+
+        shown = hub.get(f"/v1/install/pictures/repo/{odd}").json()
+        assert [v["quant"] for v in shown["variants"]] == ["Q5_0"]  # the crafted one is not offered
+        mine = elsewhere / "draw-deep-Q8_0.gguf"
+        mine.write_bytes(b"the person's own")
+        assert hub.delete(f"/v1/install/jobs/{ended['id']}").status_code == 200
+        assert mine.read_bytes() == b"the person's own"  # nothing is deleted through the link either
+    finally:
+        os.rmdir(link)  # the link alone
+
+
+def test_two_files_of_an_install_that_are_one_file_on_this_computer_are_refused(hub, monkeypatch):
+    """ВО28, beside the names themselves: Windows tells no capital letter from a small one in a file's name. A set's
+    two parts of one repository named alike but for that (`enc/Part.safetensors`, `vae/part.safetensors`) lay in one
+    file of the family's shared folder - the second, of the same size, counted as come without its sha256, and two
+    flags named one file; and a part named as another's file on its way (`words.bin.part` beside `words.bin`) was
+    thrown away by that one's download. An install whose files would be one file here is refused in words before
+    anything is queued."""
+    monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{FakeHub.port}")
+    monkeypatch.setattr(hub.app.state.installer, "machine", lambda: MACHINE)
+    monkeypatch.setitem(REPOS, "test/Twins", {"enc/Part.safetensors": b"E" * 30_000,
+                                              "vae/part.safetensors": b"V" * 30_000,
+                                              "words.bin.part": b"E" * 30_000, "words.bin": b"V" * 20_000})  # fmt: skip
+    sets = [{**DRAW, "id": name, "name": name, "files": [DRAW["files"][0], {"role": "llm", "repo": "test/Twins",
+                                                                             "path": llm},
+                                                         {"role": "vae", "repo": "test/Twins", "path": vae}]}
+            for name, llm, vae in (("case", "enc/Part.safetensors", "vae/part.safetensors"),
+                                   ("part", "words.bin.part", "words.bin"))]  # fmt: skip
+    catalog = json.loads(mi.CATALOG.read_text(encoding="utf-8"))
+    mi.CATALOG.write_text(json.dumps({**catalog, "pictures": sets}), encoding="utf-8")
+    problems = []
+    for each in sets:
+        answer = hub.post("/v1/install/pictures", json={"id": each["id"]})
+        ended = wait_for(hub, answer.json()["job"]["id"], "done", "failed") if answer.status_code == 200 else None
+        if answer.status_code != 422 or "один и тот же файл" not in str(answer.json().get("detail")):
+            shared = hub.tmp / "localchat-model" / "pictures" / "_shared" / "test" / "Twins"
+            problems.append((each["id"], answer.status_code, ended and ended["status"],
+                             sorted(p.name for p in shared.glob("*"))))  # fmt: skip
+    assert not problems, problems
+    assert hub.get("/v1/install/jobs").json()["jobs"] == []  # nothing queued
+    assert not (hub.tmp / "localchat-model").exists()  # nothing made
 
 
 def test_a_video_whose_half_was_deleted_by_hand_fails_in_words(hub, monkeypatch):

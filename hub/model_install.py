@@ -278,12 +278,13 @@ def picture_family(repo: str, bases: list[str], listed: list[dict[str, Any]] | N
     return next(iter(picture_families(repo, bases, listed)), None)
 
 
-def family_variants(entry: dict[str, Any], files: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+def family_variants(entry: dict[str, Any], files: dict[str, dict[str, Any]], *,
+                    checked: bool = True) -> list[dict[str, Any]]:  # fmt: skip
     """A found repository's variants of a family's model (48.2): its files that `names` says (words the path has and
-    has not), one file or a pair of halves (hf.picture_variants)."""
+    has not), one file or a pair of halves (hf.picture_variants; `checked` - its: False looks at no file's name)."""
     names = entry.get("names") or {}
     return hf.picture_variants([{"path": path, **f} for path, f in files.items()], has=names.get("has") or (),
-                               lacks=names.get("lacks") or ())  # fmt: skip
+                               lacks=names.get("lacks") or (), checked=checked)  # fmt: skip
 
 
 def picture_offer(entry: dict[str, Any]) -> dict[str, Any]:
@@ -790,7 +791,10 @@ class Installer:
 
         def look() -> str:
             for f in found["files"]:
-                if f["role"] != "engine" and not _whole(_dest(folder, f), f["size"]):
+                if f["role"] == "engine":
+                    continue
+                dest = _place(folder, f)  # ВО28: a name from before the check has no place here - not there
+                if dest is None or not _whole(dest, f["size"]):
                     return PurePosixPath(f["path"]).name
             return ""
 
@@ -833,12 +837,14 @@ class Installer:
     def _load_answers(self) -> None:
         """hf_answers.json into memory, with how old each answer is; anything odd in it is left out: only a memory - an
         answer that does not say whether Hugging Face hid its sums too (kept before the fix after 0.1.17: they may be
-        its asterisks, taken for sums)."""
+        its asterisks, taken for sums), and a repository's that does not say which variants it does not offer for a
+        file's name (kept before ВО28's fix: its variants were made of any name)."""
         kept = kept_json.read(self._answers_file) if self._answers_file is not None else {}
         shift = time.time() - time.monotonic()  # the file's clock against this run's
         with contextlib.suppress(AttributeError, KeyError, TypeError):
             repos = {key: (entry["at"] - shift, entry["found"]) for key, entry in kept.get("repos", {}).items()
-                     if "hidden" in entry["found"]}  # fmt: skip
+                     if "hidden" in entry["found"]
+                     and (key.startswith("files:") or "unsafe" in entry["found"])}  # fmt: skip
             headers = {(entry["repo"], entry["path"]): entry["info"] for entry in kept.get("headers", [])}
             self._repos, self._headers = repos, headers
 
@@ -1038,6 +1044,8 @@ class Installer:
             dest = next((Path(file) for file, d in self._drafts.items()
                          if (d["repo"], d["file"]) == same and Path(file).is_file()), None)  # fmt: skip
             if dest is None:
+                if not hf.safe_path(entry["file"]):  # ВО28: the catalog's own name, looked at as any other
+                    raise InstallError(hf.unsafe_words(entry["file"]), 422)
                 while self.busy():
                     await asyncio.sleep(ENGINE_WAIT_S)
                 drive = pick_drive(await asyncio.to_thread(self.drives), entry["size"] / GIB)
@@ -1453,7 +1461,10 @@ class Installer:
 
     async def picture_files(self, entry: dict[str, Any], *, sums: bool = False) -> list[dict[str, Any]]:
         """A picture model's files as Hugging Face has them now: each with its repository, commit, size, sha256
-        (`sums` - known where Hugging Face lets this token see them: _listed)."""
+        (`sums` - known where Hugging Face lets this token see them: _listed). The catalog's names are looked at as any
+        other (hf.safe_path, ВО28): a shared part's place is made of its name (_share)."""
+        if odd := next((f["path"] for f in entry["files"] if not hf.safe_path(f["path"])), None):
+            raise InstallError(hf.unsafe_words(odd), 422)
         repos = dict.fromkeys(f["repo"] for f in entry["files"])
         found = {repo: await self._listed(repo, sums=sums) for repo in repos}
         out = []
@@ -1627,6 +1638,9 @@ class Installer:
         found = await self.details(repo, entry)
         variant = next((v for v in found["variants"] if v["quant"] == quant), None)
         if variant is None:
+            # ВО28: not offered for its file's name - said so, before anything is asked for by that name
+            if unsafe := next((u for u in found.get("unsafe") or [] if u["quant"] == quant), None):
+                raise InstallError(hf.unsafe_words(unsafe["file"]), 422)
             raise InstallError(tr("у {repo} нет варианта {quant}", repo=repo, quant=quant), 404)
         if odd := hf.foreign_files(variant["files"]):  # (portion 7) before «closed»: no terms to accept for it
             raise InstallError(tr("{name}: {words}", name=f"{repo_name(repo)} {quant}", words=tr(FOREIGN_WORDS[odd])),
@@ -1657,6 +1671,7 @@ class Installer:
         total = sum(f["size"] for f in files)
         root = self._root(spec, found["drives"])  # AFO's own `model` folder by default; too little room - said below
         folder = root / repo.replace("/", os.sep)
+        _check_names(folder, files)  # ВО28: before anything is queued or written
         try:
             _check_room(folder, total)
         except OSError as exc:
@@ -1731,6 +1746,11 @@ class Installer:
             raise InstallError(tr("{repo} — не модель семейства «{name}»", repo=repo, name=entry["name"]), 422)
         variant = next((v for v in family_variants(entry, listed["files"]) if v["quant"] == quant), None)
         if variant is None:
+            # ВО28: not offered for a file's name (as the repository would offer it with every name) - said so
+            named = next((v for v in family_variants(entry, listed["files"], checked=False) if v["quant"] == quant),
+                         None)  # fmt: skip
+            if odd := next((f["path"] for f in (named or {"files": []})["files"] if not hf.safe_path(f["path"])), None):
+                raise InstallError(hf.unsafe_words(odd), 422)
             raise InstallError(tr("у {repo} нет варианта {quant}", repo=repo, quant=quant), 404)
         # `tree`: by its path in the repository (stage 48's review, finding 1) - two halves of one name are two files
         files = [{"path": f["path"], "repo": repo, "revision": listed["revision"], "done": False, "size": f["size"],
@@ -1796,6 +1816,7 @@ class Installer:
         async with self._files:
             named = await self._db.acall(_named)
             await asyncio.to_thread(_share, files, named, root / "pictures" / SHARED)
+            _check_names(folder, everything)  # ВО28: before anything is queued or written
             try:
                 await asyncio.to_thread(_check_room, folder, sum(f["size"] for f in files if not f["done"]))
             except OSError as exc:
@@ -2027,6 +2048,7 @@ class Installer:
         async with self._files:  # as an install's own: chosen and written down under the lock a deletion counts under
             named = await self._db.acall(_named)
             await asyncio.to_thread(_share, extra, named, _pictures_root(folder) / SHARED)
+            _check_names(folder, [*found["files"], *extra])  # ВО28: as an install's own
             try:
                 await asyncio.to_thread(_check_room, folder, sum(f["size"] for f in extra if not f["done"]))
             except OSError as exc:
@@ -2159,7 +2181,8 @@ class Installer:
         counted from the installs under the lock a picture install chooses its files under."""
         async with self._files:
             named = await self._db.acall(lambda conn: _named(conn, found["id"]))
-            kept = {_key(_dest(Path(r["folder"]), f)) for r in named for f in r["files"] if f["role"] != "engine"}
+            kept = {_key(where) for r in named for f in r["files"]
+                    if f["role"] != "engine" and (where := _place(Path(r["folder"]), f)) is not None}  # fmt: skip
             await asyncio.to_thread(_delete_files, found, kept)
 
     async def forget(self, job_id: str) -> None:
@@ -2433,13 +2456,14 @@ class Installer:
         done = sum(f["size"] for f in files if f["done"])
         try:
             for at, f in enumerate(files):
-                dest = _dest(folder, f)
+                dest = _dest(folder, f)  # ВО28: of a checked name only - one kept from before ends here, in words
                 whole = await asyncio.to_thread(_whole, dest, f["size"])
                 if f["done"] and whole:
                     continue
                 if whole:  # got its name only once its sha256 matched
                     f["done"] = True
                 else:
+                    await asyncio.to_thread(_real_dest, folder, f)  # ВО28: inside the folder on the disk too
                     await asyncio.to_thread(dest.parent.mkdir, parents=True, exist_ok=True)  # the engines' downloads
                     if f["role"] == "engine":  # GitHub's archives, before the model's files: their own time
                         self._engine_end[job_id] = done + sum(g["size"] for g in files[at:] if g["role"] == "engine"
@@ -2488,9 +2512,9 @@ class Installer:
         job_id = found["id"]
         await self._set(job_id, status="configuring", error="")
         folder = Path(found["folder"])
-        model_file = folder / PurePosixPath(next(f for f in found["files"] if f["role"] == "model")["path"]).name
+        model_file = _dest(folder, next(f for f in found["files"] if f["role"] == "model"))  # ВО28: a checked name's
         lens = next((f for f in found["files"] if f["role"] == "mmproj"), None)
-        lens_file = folder / PurePosixPath(lens["path"]).name if lens else None
+        lens_file = _dest(folder, lens) if lens else None
         info = await asyncio.to_thread(model_info, model_file)
         size = sum(f["size"] for f in found["files"] if f["role"] == "model")
         plan = launch_plan(info, size, self.space(), mmproj=lens["size"] if lens else 0)
@@ -3018,18 +3042,64 @@ def _block(found: dict[str, Any], model_id: str, server: str, model_file: Path, 
 
 def _dest(folder: Path, f: dict[str, Any]) -> Path:
     """Where a file of an install goes: the model's folder; the picture engine's archive - the engines' downloads; a
-    picture family's encoder or VAE (47.3) - where it lies for all its models (`at`); a found model's file (`tree`,
-    stage 48's review) - by its path in its repository, inside the folder: a pair's halves of one name, each in its
-    folder (HighNoise, LowNoise), lay in one file by the name alone. One that would leave the folder - by the name."""
-    if f["role"] == "engine":
-        return engines_home() / "downloads" / f["path"]
-    if f.get("at"):
+    picture family's encoder or VAE (47.3) - where it lies for all its models (`at`, written down when it was
+    chosen); a found model's file (`tree`, stage 48's review) - by its path in its repository, inside the folder: a
+    pair's halves of one name, each in its folder (HighNoise, LowNoise), lay in one file by the name alone; any other
+    - by its name alone. Only of a name that passed the check (hf.safe_path; the audit of internal errors, ВО28: any
+    other was joined as it came, `..\\..\\x.gguf` two folders up): another - InstallError, in words."""
+    if f.get("at") and f["role"] != "engine":
         return Path(f["at"])
-    path = PurePosixPath(f["path"])
-    if f.get("tree") and not path.is_absolute() and all(p not in (".", "..") and ":" not in p and "\\" not in p
-                                                        for p in path.parts):  # fmt: skip
-        return folder.joinpath(*path.parts)
-    return folder / path.name
+    if not hf.safe_path(f.get("path")):
+        raise InstallError(hf.unsafe_words(f.get("path")), 422)
+    names = f["path"].split("/")
+    if f["role"] == "engine":
+        return engines_home().joinpath("downloads", *names)
+    return folder.joinpath(*names) if f.get("tree") else folder / names[-1]
+
+
+def _place(folder: Path, f: dict[str, Any]) -> Path | None:
+    """_dest for a look at the installs there are: None for a file whose name it refuses - an install kept from before
+    the check (ВО28) stops no other's list, count or removal."""
+    try:
+        return _dest(folder, f)
+    except InstallError:
+        return None
+
+
+def _real_dest(folder: Path, f: dict[str, Any]) -> Path:
+    """_dest, looked at on the disk before a byte is written or a file deleted (ВО28's second line): the folder the
+    file lies in, where it really is - a folder inside the install's may be a link to another place -, is still inside
+    the install's folder (the engine's archive: the engines' downloads); else InstallError. The file's own name is
+    written and deleted as a name: a link in its place is replaced or removed itself. A shared part lies where it was
+    written down (`at`). Blocking: in a thread."""
+    dest = _dest(folder, f)
+    if f.get("at") and f["role"] != "engine":
+        return dest
+    home = engines_home() / "downloads" if f["role"] == "engine" else folder
+    try:
+        inside = dest.parent.resolve().is_relative_to(home.resolve())
+    except OSError as exc:
+        raise InstallError(tr("папка {folder} недоступна: {error}", folder=home, error=exc.strerror or exc),
+                           422) from exc  # fmt: skip
+    if not inside:
+        raise InstallError(tr("{file}: его место ведёт за пределы папки {folder} (в ней ссылка на другое место) — AFO "
+                              "туда не пишет", file=f["path"], folder=home), 422)  # fmt: skip
+    return dest
+
+
+def _check_names(folder: Path, files: list[dict[str, Any]]) -> None:
+    """Before an install is queued (ВО28): each file's place is of a checked name (_dest refuses another), and no two
+    files are one file on this computer - their names alike but for capital letters (Windows tells none), or one's
+    name another's part on its way (hf.left_of: `x.part` beside `x`). The same file named twice is one. InstallError,
+    in words."""
+    taken: dict[str, dict[str, Any]] = {}
+    for f in files:
+        dest = _dest(folder, f)
+        for each in (dest, *hf.left_of(dest)):
+            other = taken.setdefault(_key(each), f)
+            if (other.get("repo"), other["path"]) != (f.get("repo"), f["path"]):
+                raise InstallError(tr("{one} и {other}: на этом компьютере это один и тот же файл — AFO такой набор "
+                                      "не скачивает", one=other["path"], other=f["path"]), 422)  # fmt: skip
 
 
 def _key(path: Path) -> str:
@@ -3054,7 +3124,9 @@ def _share(files: list[dict[str, Any]], named: list[dict[str, Any]], shared: Pat
         for g in row["files"]:
             if g["role"] == "engine":
                 continue
-            where = _dest(Path(row["folder"]), g)
+            where = _place(Path(row["folder"]), g)
+            if where is None:  # ВО28: a name from before the check - nothing of it is shared
+                continue
             taken[_key(where)] = g.get("sha256") or ""
             if g.get("repo") and g.get("sha256"):
                 have.setdefault((g["repo"], g["path"], g["sha256"]), where)
@@ -3063,6 +3135,8 @@ def _share(files: list[dict[str, Any]], named: list[dict[str, Any]], shared: Pat
             continue
         there = have.get((f["repo"], f["path"], f["sha256"]))
         if there is None:
+            if not hf.safe_path(f["path"]):  # ВО28: its place is made of its name
+                raise InstallError(hf.unsafe_words(f["path"]), 422)
             there = shared / f["repo"].replace("/", os.sep) / PurePosixPath(f["path"]).name
             if taken.get(_key(there), f["sha256"]) != f["sha256"]:
                 there = there.parent / f["sha256"][:12] / there.name
@@ -3099,7 +3173,9 @@ def _check_room(folder: Path, size: int) -> None:
 def _delete_files(found: dict[str, Any], kept: set[str] | frozenset[str] = frozenset()) -> None:
     """This install's files (their parts and lists of pieces too) gone, then its folder and the author's folder if
     they are empty - only files AFO downloaded: a model found on the drives keeps its files whatever happens (15.1);
-    and not those another install names (`kept`, 47.3) - a shared one's empty folders go with its last model."""
+    and not those another install names (`kept`, 47.3) - a shared one's empty folders go with its last model. Nor a
+    file whose place is not inside the install's folder (ВО28: a name from before the check, a folder that is a link
+    to another place): what lies there is not AFO's to delete - left, with a line in the log."""
     if not found.get("own_files", 1):
         return
     folder = Path(found["folder"])
@@ -3117,7 +3193,11 @@ def _delete_files(found: dict[str, Any], kept: set[str] | frozenset[str] = froze
     for f in found["files"]:
         if f["role"] == "engine":
             continue  # the picture engine stays: the other picture models run on it
-        dest = _dest(folder, f)
+        try:
+            dest = _real_dest(folder, f)
+        except InstallError as exc:
+            log.warning("install %s: a file is left where it is, not deleted: %s", found.get("id"), exc)
+            continue
         if _key(dest) in kept:
             continue
         for path in (dest, *hf.left_of(dest)):
