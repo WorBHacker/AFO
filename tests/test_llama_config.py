@@ -948,7 +948,8 @@ def test_each_models_depths_from_its_file_or_its_template_file(tmp_path):
 
 
 TOOLS_TEMPLATE = ("{%- if tools %}{{- '<tools>' }}{%- for tool in tools %}{{- tool | tojson }}{%- endfor %}"
-                  "{{- '</tools>' }}{%- endif %}{%- for message in messages %}{{- message.content }}{%- endfor %}")  # fmt: skip
+                  "{{- '</tools>' }}{%- endif %}"
+                  "{%- for message in messages %}{{- message.content }}{%- endfor %}")  # fmt: skip
 
 
 def test_each_local_model_says_whether_its_chat_template_takes_tools(tmp_path):
