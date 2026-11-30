@@ -97,24 +97,53 @@ def _blob(root: Path, tree: str, path: str, *, checkout: bool) -> bytes:
     return done.stdout
 
 
+class RestoreError(Exception):
+    """Going back did not get through (ВО10): a file could not be read, written or removed - another program holds
+    it, it is closed for writing, the disk is full. `failed`: such files with the system's error, [(path, error)];
+    `done`: what was put back all the same, as restore() returns it. The files left are as they were: plan() of the
+    same tree lists them again."""
+
+    def __init__(self, failed: list[tuple[str, Exception]], done: dict[str, list[str]]):
+        super().__init__("; ".join(f"{path}: {error}" for path, error in failed))
+        self.failed, self.done = failed, done
+
+
 def restore(root: Path, tree: str) -> dict[str, list[str]]:
     """The working files back as `tree` has them (what plan() says); returns what was done. Every file is read
-    first: one git cannot give stops it all before anything is written."""
+    first: one git cannot give (JudgeError), or one that cannot be read, stops it all before anything is written.
+    Then each file is written or removed by itself: one the system refuses does not stop the others - as much as
+    can be is put back - and RestoreError says which were, and which were not."""
     planned = plan(root, tree)
     written = []
     for path in planned["restore"]:
-        target = projects.resolve_inside(root, path)
-        now = target.read_bytes() if target.is_file() else None
+        try:
+            target = projects.resolve_inside(root, path)
+            now = target.read_bytes() if target.is_file() else None
+        except (OSError, projects.ProjectError) as exc:
+            raise RestoreError([(path, exc)], {"restore": [], "delete": []}) from exc
         data = _blob(root, tree, path, checkout=now is None)
         if now is not None and b"\r\n" in now and b"\0" not in data and b"\r\n" not in data:
             data = data.replace(b"\n", b"\r\n")  # its line ends as it has them now
-        written.append((target, data))
-    for target, data in written:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        write_atomic(target, data)
+        written.append((path, target, data))
+    done: dict[str, list[str]] = {"restore": [], "delete": []}
+    failed: list[tuple[str, Exception]] = []
+    for path, target, data in written:
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            write_atomic(target, data)
+        except OSError as exc:
+            failed.append((path, exc))
+        else:
+            done["restore"].append(path)
     for path in planned["delete"]:
-        target = projects.resolve_inside(root, path)
-        target.unlink(missing_ok=True)
+        try:
+            projects.resolve_inside(root, path).unlink(missing_ok=True)
+        except (OSError, projects.ProjectError) as exc:
+            failed.append((path, exc))
+        else:
+            done["delete"].append(path)
+    if failed:
+        raise RestoreError(failed, done)
     return planned
 
 

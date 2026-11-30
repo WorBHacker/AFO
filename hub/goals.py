@@ -1357,6 +1357,14 @@ class Goals:
             parts.append(f"{project.name}: " + "; ".join(said))
         return "\n".join(parts)
 
+    @staticmethod
+    def _refused(error: Exception) -> str:
+        """Why a file was not put back, in the user's words (ВО10): Windows refuses one another program holds, and
+        one closed for writing, the same way; anything else in the system's own words."""
+        if isinstance(error, PermissionError):
+            return tr("занят другой программой или закрыт от записи")
+        return str(getattr(error, "strerror", None) or error)
+
     async def _back(self, goal: dict[str, Any], verdict: str | None, found: dict[str, Any],
                     mark: tuple[str | None, int], why: str) -> bool:  # fmt: skip
         """A dead end (11.6): back to the last checkpoint - in «Песочница» at once, in the project after a card (the
@@ -1393,18 +1401,35 @@ class Goals:
     async def _go_back(self, goal: dict[str, Any], name: str, plans: list[tuple[Any, str, dict]], why: str, *,
                        verdict: str | None = None, found: dict[str, Any] | None = None,
                        mark: tuple[str | None, int] = (None, 0)) -> None:  # fmt: skip
-        """The files back at checkpoint `name` (once), the check kept, and the next turn told to go another way."""
-        done = []
+        """The files back at checkpoint `name`, the check kept, and the next turn told to go another way. A way back
+        that did not get through (ВО10) - a file another program holds, one git could not give - is not called done:
+        the check says which files were not put back and which were, the goal waits for the person, and the
+        checkpoint stays to go back to."""
+        done, held = [], []
         for project, tree, _planned in plans:
             try:
                 done.append((project, tree, await asyncio.to_thread(checkpoints.restore, project.root, tree)))
-            except (judge.JudgeError, OSError) as exc:
+            except checkpoints.RestoreError as exc:
+                log.warning("goal %s: going back to %s in %s stopped: %s", goal["id"], name, project.name, exc)
+                names = [f"{path} ({self._refused(error)})" for path, error in exc.failed[:10]]
+                held.append(f"{project.name}: " + ", ".join(names) + (" …" if len(exc.failed) > 10 else ""))
+                if exc.done["restore"] or exc.done["delete"]:
+                    done.append((project, tree, exc.done))
+            except (judge.JudgeError, OSError) as exc:  # before anything was written there
                 log.warning("goal %s: going back to %s in %s failed: %s", goal["id"], name, project.name, exc)
+                held.append(f"{project.name}: {exc}")
+        label, said = point_words(name)
+        files = self._files(done)
+        if held:
+            detail = tr("{why}; откат к точке «{point}» не получился: {held}", why=why, point=label,
+                        held="; ".join(held))  # fmt: skip
+            if files:
+                detail += tr("; возвращено: {files}", files=files.replace("\n", "; "))
+            await self._checked(goal, "blocked", verdict, found or {}, detail, mark)
+            return
         await self._db.acall(lambda conn: conn.execute(
             "UPDATE goal_checkpoints SET rolled_back = 1 WHERE goal_id = ? AND name = ?",
             (goal["id"], name)))  # fmt: skip
-        label, said = point_words(name)
-        files = self._files(done)
         detail = tr("файлы возвращены к точке «{point}»: {files}", point=label, files=files)
         await self._checked(goal, "rolled_back", verdict, found or {}, detail, mark)
         current = await self._db.acall(lambda conn: get_goal(conn, goal["id"]))

@@ -536,6 +536,38 @@ def test_a_sandbox_goal_without_its_copy_waits_and_never_goes_back_in_the_projec
     assert [f["path"] for f in changed["files"]] == ["done.txt"]  # from the copy's start, not the project's files
 
 
+def test_a_way_back_that_did_not_get_through_is_said_so_and_the_checkpoint_stays(hub, repo):  # noqa: F811
+    """ВО10: another program holds a file the way back is to remove. The goal called the way back done - «файлы
+    возвращены» with no file named, the worker told so - and the checkpoint was spent. Now the check says the way
+    back did not get through and which file is held, the goal waits for the person, and once the file is let go the
+    same checkpoint is gone back to."""
+    junk = [("write_file", {"project": "proj", "path": "junk.txt", "content": "мусор\n"})]
+    worker = use(hub, Gated("agent", [junk, *DEAD_END, *DEAD_END, WRITE, "Готово."]))
+    started_up(hub)
+    pid, conv = chat_with_project(hub, repo, worker, mode="sandbox")
+    set_goal(hub, conv)
+    held = hub.app.state.chat.sandboxes / conv / pid / "junk.txt"
+    wait(held.exists, timeout=60)
+    with open(held, "rb"):  # as another program would: Windows lets nobody remove a file open so
+        stopped = settled(hub, conv, "blocked")
+        routes = [c["route"] for c in stopped["checks"]]
+        assert "rolled_back" not in routes, [c["detail"] for c in stopped["checks"]]
+        assert routes == ["continue", "investigate", "investigated", "blocked"]
+        assert stopped["goal"]["detail"] == (
+            "одна и та же ошибка 3 хода подряд; откат к точке «начало цели» не получился: proj: junk.txt (занят "
+            "другой программой или закрыт от записи)")  # fmt: skip
+        assert held.exists() and not any("ROLLED BACK" in hub_note(p) for p in worker.prompts)
+        spent = hub.app.state.db.call(lambda c: [tuple(r) for r in c.execute(
+            "SELECT name, rolled_back FROM goal_checkpoints")])  # fmt: skip
+        assert spent == [("start", 0)]  # still there to go back to
+    assert hub.post(f"/v1/conversations/{conv}/goal/resume").status_code == 202  # the file is let go
+    done = settled(hub, conv, "achieved")
+    assert [c["route"] for c in done["checks"]][4:] == ["continue", "investigate", "investigated", "rolled_back",
+                                                        "achieved"]  # fmt: skip
+    assert done["checks"][-2]["detail"] == "файлы возвращены к точке «начало цели»: proj: junk.txt — удалить"
+    assert not held.exists() and (held.parent / "done.txt").exists()
+
+
 def test_going_back_never_passes_a_stage_that_was_accepted(hub, repo):  # noqa: F811
     """ВО8: a checkpoint was gone back to once, so a second dead end in stage 2 went to the one before - the goal's
     start - and took stage 1's files away, while the stage stayed «done» and its turns folded to a line. The last

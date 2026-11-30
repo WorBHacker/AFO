@@ -4,6 +4,8 @@ back to it: what is restored and what goes, then done; the refs of goals no long
 
 import subprocess
 
+import pytest
+
 from hub import checkpoints
 from hub import sandbox as sb
 from tests.conftest import run_git
@@ -62,6 +64,27 @@ def test_going_back_in_a_sandbox_keeps_what_the_user_applied_since(repo, tmp_pat
     assert sb.changes(folder, "conv-1", project)["files"] == []  # nothing offers to take back what went
     plain = checkpoints.save(repo, "g2", "start")  # in the project itself: no parent, its own tree
     assert checkpoints.keeping_applied(repo, plain["commit"], "HEAD") == plain["tree"]
+
+
+def test_a_way_back_that_stopped_at_a_held_file_says_what_went_back_and_what_did_not(repo):
+    """ВО10: another program holds two of the files (Windows lets nobody write over or remove such a file). The way
+    back puts back what it can and says which files it could not - and they go back once they are let go."""
+    saved = checkpoints.save(repo, "g1", "start")
+    (repo / "README.md").write_text("# Сломано\n", encoding="utf-8", newline="\n")
+    (repo / "notes.txt").unlink()
+    (repo / "мусор.txt").write_text("x\n", encoding="utf-8", newline="\n")
+    (repo / "ещё мусор.txt").write_text("y\n", encoding="utf-8", newline="\n")
+    with open(repo / "README.md", "rb"), open(repo / "мусор.txt", "rb"), pytest.raises(checkpoints.RestoreError) as no:
+        checkpoints.restore(repo, saved["tree"])
+    assert [path for path, _error in no.value.failed] == ["README.md", "мусор.txt"]
+    assert all(isinstance(error, PermissionError) for _path, error in no.value.failed)
+    assert no.value.done == {"restore": ["notes.txt"], "delete": ["ещё мусор.txt"]}
+    assert (repo / "README.md").read_text(encoding="utf-8") == "# Сломано\n" and (repo / "мусор.txt").exists()
+    assert (repo / "notes.txt").read_text(encoding="utf-8") == "свежий файл\n" and not (repo / "ещё мусор.txt").exists()
+    assert not list(repo.glob(".README.md.*"))  # the copy written beside the held file is gone
+    left = {"restore": ["README.md"], "delete": ["мусор.txt"]}
+    assert checkpoints.plan(repo, saved["tree"]) == left and checkpoints.restore(repo, saved["tree"]) == left
+    assert (repo / "README.md").read_text(encoding="utf-8") == "# Проект\n" and not (repo / "мусор.txt").exists()
 
 
 def test_the_refs_of_goals_no_longer_kept_go(repo):
