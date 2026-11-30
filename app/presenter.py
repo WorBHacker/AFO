@@ -109,9 +109,14 @@ def answer_meta(usage: dict[str, Any] | None, *, stats: dict | None = None, cost
         parts.append(tr("остановлено"))
     if usage.get("stop_reason") in ("max_tokens", "length"):  # llama.cpp's and OpenAI's word: a limit or the window
         parts.append(tr("обрезано по лимиту"))
-    if usage.get("stop_reason") == "broken_off" and not usage.get("cancelled"):  # the hub's BROKE_OFF (gateway/base)
+    if broken_off(usage):
         parts.append(tr("ответ оборван: модель остановилась посреди ответа"))
     return " · ".join(parts)
+
+
+def broken_off(usage: dict[str, Any] | None) -> bool:
+    """The server stopped the answer midway - the hub's BROKE_OFF (gateway/base): «Продолжить» writes it on (Э2)."""
+    return bool(usage) and usage.get("stop_reason") == "broken_off" and not usage.get("cancelled")
 
 
 def claude_code_limit(info: dict[str, Any]) -> str:

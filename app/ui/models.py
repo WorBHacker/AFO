@@ -25,6 +25,7 @@ ROLES = [
     "hint",
     "note",  # the hub's note: what it says, in short
     "files",  # the files and pictures sent with the user's message
+    "broken",  # the chat's last answer, one the server broke off: «Продолжить» under it (Э2)
 ]
 TREE_ROLES = ["key", "name", "path", "depth", "dir", "open", "status", "size", "secret"]
 

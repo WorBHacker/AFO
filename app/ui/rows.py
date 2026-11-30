@@ -177,7 +177,24 @@ def assistant_row(message: dict[str, Any], models: dict[str, dict]) -> dict[str,
         "streaming": False,
         "notice": fallback_note(usage.get("fallback")),
         "tools": tools_of(message),
+        "broken": presenter.broken_off(usage),
     }
+
+
+GOES_ON = "goes_on"  # the hub's mark (hub/chat.py GOES_ON): an answer written on from the broken-off one before it
+
+
+def goes_on(message: dict[str, Any]) -> bool:
+    return message["role"] == "assistant" and any(b.get(GOES_ON) for b in message["content"] if b.get("type") == "text")
+
+
+def joined(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    """(portion 9, step 6; Э2) A broken-off answer's row and the row of what «Продолжить» wrote on from it: one
+    answer - its text whole, the calls and the line under it the later one's (the hub's `chat.done` finds it by its
+    key)."""
+    text = before["markdown"] + after["markdown"]
+    return {**after, "markdown": text, "segments": segments(text), "thinking": after["thinking"] or before["thinking"],
+            "notice": before["notice"] or after["notice"], "tools": [*before["tools"], *after["tools"]]}  # fmt: skip
 
 
 def fallback_note(fallback: dict[str, Any] | None, answering: str | None = None) -> str:
@@ -547,6 +564,7 @@ def live_row(model_id: str, models: dict[str, dict]) -> dict[str, Any]:
         "streaming": True,
         "notice": "",
         "tools": [],
+        "broken": False,
     }
 
 
@@ -584,7 +602,12 @@ def rows_for(messages: list[dict[str, Any]], models: dict[str, dict]) -> list[di
             if cut_at_limit(m) and (n + 1 == len(shown) or shown[n + 1]["role"] != "assistant"):
                 out.append(limit_row(f"limit{m['id']}"))
             continue
+        if goes_on(m) and out and out[-1]["role"] == "assistant":  # written on from the answer before (Э2)
+            out[-1] = joined(out[-1], message_row(m, models))
+            continue
         out.append(message_row(m, models))
+    for row in out[:-1]:  # «Продолжить» is for the chat's last answer alone
+        row["broken"] = False
     return out
 
 

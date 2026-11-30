@@ -750,6 +750,10 @@ class HubClient:
     def cancel(self, conversation_id: str) -> bool:
         return self._call("POST", f"/v1/conversations/{conversation_id}/cancel")["cancelled"]
 
+    def continue_answer(self, conversation_id: str, effort: str) -> dict:
+        """«Продолжить» under the chat's last answer, one the server broke off (Э2): its model writes it on."""
+        return self._call("POST", f"/v1/conversations/{conversation_id}/continue", {"effort": effort})
+
     # --- budgets (D12) ---
 
     def budgets(self) -> list[dict]:

@@ -85,12 +85,17 @@ def stalled():
 class BrokeOff:
     """llama-swap stopping the model midway because its config changed: as the stand's real llama-swap did it
     (2026-11-30, portion 8 step 3) - the answer's first piece, then the stream closes cleanly, no [DONE], no
-    finish_reason. With `whole`, the same piece ends properly. Its one model is «coder»."""
+    finish_reason. With `whole`, the same piece ends properly. Its one model is «coder». Each request's body is kept
+    (`bodies`); with `no_prefill`, a request ending with an assistant turn is refused, as a server that takes no answer
+    to go on from (portion 9, step 6)."""
 
     PIECE = "При"
 
     def __init__(self):
         self.whole = False
+        self.piece = BrokeOff.PIECE
+        self.no_prefill = False
+        self.bodies: list[dict] = []
         broke = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -108,11 +113,20 @@ class BrokeOff:
                 self.wfile.write(data)
 
             def do_POST(self) -> None:
-                self.rfile.read(int(self.headers["Content-Length"]))
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                broke.bodies.append(body)
+                if broke.no_prefill and body["messages"][-1]["role"] == "assistant":
+                    data = json.dumps({"error": {"message": "Assistant response prefill is not supported"}}).encode()
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
-                piece = {"choices": [{"index": 0, "delta": {"content": BrokeOff.PIECE}, "finish_reason": None}]}
+                piece = {"choices": [{"index": 0, "delta": {"content": broke.piece}, "finish_reason": None}]}
                 self.wfile.write(f"data: {json.dumps(piece)}\n\n".encode())
                 if broke.whole:
                     end = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}

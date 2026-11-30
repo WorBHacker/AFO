@@ -269,6 +269,29 @@ async def send_message(
     return {"user_message": user_message}
 
 
+class GoOn(BaseModel):
+    effort: str = DEFAULT_EFFORT
+
+
+@router.post("/conversations/{conversation_id}/continue", status_code=202)
+async def continue_answer(
+    conversation_id: str, body: GoOn, request: Request, client: Annotated[Client, Depends(require_client)]
+) -> dict:
+    """(portion 9, step 6; Э2) «Продолжить» under the chat's last answer, one the server broke off: its model writes
+    it on (`ChatService.resume`). 409 - nothing to go on with, the chat busy, the model or a budget says no."""
+    await own_conversation(request, client, conversation_id)
+    if body.effort not in EFFORTS:
+        raise HTTPException(status_code=422, detail=f"effort must be one of {sorted(EFFORTS)}")
+    exists = await request.app.state.db.acall(lambda conn: store.conversation_exists(conn, conversation_id))
+    if not exists:
+        raise HTTPException(status_code=404, detail="no such conversation")
+    try:
+        broken = await request.app.state.chat.resume(conversation_id, effort=body.effort, client_id=client.id)
+    except GatewayError as exc:  # a budget's refusal too: no «send anyway» here - the next message may
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"goes_on": broken["id"]}
+
+
 @router.post("/conversations/{conversation_id}/cancel")
 async def cancel_run(
     conversation_id: str, request: Request, client: Annotated[Client, Depends(require_client)]

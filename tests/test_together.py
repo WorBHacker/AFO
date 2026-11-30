@@ -480,6 +480,50 @@ def test_an_answer_the_server_stopped_midway_is_said_to_be_broken_off(served, br
     assert whole["usage"]["stop_reason"] == "stop" and "оборван" not in presenter.answer_meta(whole["usage"])
 
 
+@pytest.mark.parametrize("server", ["local", "cloud", "no_prefill"])
+def test_a_broken_off_answer_goes_on_in_the_same_answer(served, broke_off, server):  # noqa: F811
+    """Portion 9, step 6 (DirectorIssues, recommendation Э2): an answer the server broke off could only be followed by
+    a new message, and the model might start over. Now «Продолжить» (POST .../continue) has its model write it on: a
+    local model's server goes on from the answer's end (the request ends with it), a cloud one - and a server that
+    refuses that - is asked in words. What it writes is a message of its own (D14), going on from the broken one: the
+    window shows one answer, whole, no «оборван»; the model's next request has it as one assistant turn."""
+    from app.ui import rows
+    from hub.chat import GO_ON_NOTE
+
+    broke_off.no_prefill = server == "no_prefill"
+    locality = "cloud" if server == "cloud" else "local"
+    served.app.state.gateway.register(OpenAICompatProvider("cut", broke_off.url, locality=locality))
+    assert served.http.post("/v1/models/sync").status_code == 200
+    cid = served.http.post("/v1/conversations", json={}).json()["id"]
+    body = {"content": "Скажи привет", "model_id": "cut/coder"}
+    assert served.http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
+    served.wait_idle(cid, timeout=10)
+    broke_off.whole, broke_off.piece = True, "вет!"
+    went = served.http.post(f"/v1/conversations/{cid}/continue", json={})
+    assert went.status_code == 202, went.text
+    messages = served.wait_idle(cid, timeout=10)["messages"]
+    asked = broke_off.bodies[-1]["messages"]
+    if server == "local":  # the server goes on from the answer's end
+        assert (asked[-1]["role"], asked[-1]["content"]) == ("assistant", BrokeOff.PIECE)
+        assert asked[-2]["role"] == "user"
+    else:
+        assert (asked[-1]["role"], asked[-1]["content"]) == ("user", GO_ON_NOTE)
+        assert (asked[-2]["role"], asked[-2]["content"]) == ("assistant", BrokeOff.PIECE)
+    if server == "no_prefill":  # refused once with the answer at its end
+        assert broke_off.bodies[-2]["messages"][-1]["role"] == "assistant"
+    answers = [r for r in rows.rows_for(messages, {}) if r["role"] == "assistant"]
+    assert [r["markdown"] for r in answers] == ["Привет!"]
+    assert not answers[0]["broken"] and "оборван" not in answers[0]["footer"]
+    nothing = served.http.post(f"/v1/conversations/{cid}/continue", json={})
+    assert nothing.status_code == 409 and "did not break off" in nothing.text
+
+    body = {"content": "Ещё", "model_id": "cut/coder"}
+    assert served.http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
+    served.wait_idle(cid, timeout=10)
+    turns = [(m["role"], m["content"]) for m in broke_off.bodies[-1]["messages"] if m["role"] != "system"]
+    assert turns == [("user", "Скажи привет"), ("assistant", "Привет!"), ("user", "Ещё")]
+
+
 # --- whether a model calls tools, asked of it (portion 9, step 5)
 
 
@@ -1897,6 +1941,63 @@ def test_the_tools_probe_button_in_a_models_sheet(hub, qapp):  # noqa: F811
             assert quick.warnings == []
     finally:
         probed.close()
+
+
+@pytest.mark.filterwarnings("ignore:You should not use the .timeout. argument")  # the window's client
+def test_the_continue_button_writes_a_broken_off_answer_on_in_its_row(hub, qapp, broke_off):  # noqa: F811
+    """Portion 9, step 6 in the window, on the real hub: under an answer the server broke off - «Продолжить»; a
+    click asks the hub, the row goes on as the live answer from its own text, and the hub's answer (its events, as the
+    hub kept them) makes it one answer: the whole text, no «оборван», no button."""
+    from PySide6.QtCore import QObject
+
+    hub.app.state.gateway.register(OpenAICompatProvider("cut", broke_off.url))
+    assert hub.post("/v1/models/sync").status_code == 200
+    cid = hub.post("/v1/conversations", json={}).json()["id"]
+    body = {"content": "Скажи привет", "model_id": "cut/coder"}
+    assert hub.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
+    wait_until(lambda: not hub.get(f"/v1/conversations/{cid}").json()["busy"], timeout=10)
+    broke_off.whole, broke_off.piece = True, "вет!"
+    with window_on(hub, qapp) as quick:
+        window, app = quick.window, quick.controller
+        window.resize(1200, 800)
+        window.show()
+        wizard = window.findChild(QObject, "wizardSheet")
+        wait_until(lambda: wizard.property("opened"), timeout=10)  # a hub with no engine: «Первый запуск» over all
+        click(window, item_named(window.contentItem(), "wizardLater"))
+        wait_until(lambda: not wizard.property("visible"))
+        app.load_models()
+        app.openChat(cid)
+        wait_until(lambda: not app.bg.busy and any(r.get("broken") for r in app.messages.rows), timeout=10)
+
+        def drawn():
+            window.grabWindow()
+            item = item_named(window.contentItem(), "continueAnswer")
+            return item if item is not None and item.isVisible() else None
+
+        wait_until(drawn, timeout=10)
+        click(window, drawn())
+        live = app.messages.find("live")
+        assert live == len(app.messages.rows) - 1 and app.messages.rows[live]["markdown"] == BrokeOff.PIECE
+        wait_until(lambda: app.busyNow and not app.bg.busy, timeout=10)
+        wait_until(lambda: not hub.get(f"/v1/conversations/{cid}").json()["busy"], timeout=10)
+
+        def kept(conn):
+            found = conn.execute("SELECT type, payload FROM events WHERE type IN ('chat.message', 'chat.done')"
+                                 " ORDER BY id").fetchall()  # fmt: skip
+            return [(t, json.loads(p)) for t, p in found]
+
+        said = [(t, p) for t, p in hub.app.state.db.call(kept) if p.get("conversation_id") == cid]
+        app.on_event({"type": "chat.run_started", "payload": {"conversation_id": cid, "model_id": "cut/coder"}})
+        for kind, payload in said[-2:]:  # the answer that went on, and its end
+            app.on_event({"type": kind, "payload": payload})
+        answers = [r for r in app.messages.rows if r["role"] == "assistant"]
+        assert [r["markdown"] for r in answers] == ["Привет!"] and app.messages.find("live") < 0
+        assert not answers[0]["broken"] and "оборван" not in answers[0]["footer"] and not app.busyNow
+        wait_until(lambda: drawn() is None, timeout=10)
+        app.openChat(cid)  # opened again: the same one answer
+        wait_until(lambda: not app.bg.busy, timeout=10)
+        assert [r["markdown"] for r in app.messages.rows if r["role"] == "assistant"] == ["Привет!"]
+        assert quick.warnings == []
 
 
 def install_of(server, family):

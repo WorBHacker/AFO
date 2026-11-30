@@ -119,7 +119,7 @@ Column {
         visible: !answer.row?.streaming && !!answer.row?.footer
         spacing: 8
         Text {
-            width: Math.max(0, Math.min(implicitWidth, answer.width - 60))
+            width: Math.max(0, Math.min(implicitWidth, answer.width - 60 - (goOn.visible ? goOn.width + 8 : 0)))
             elide: Text.ElideRight
             text: answer.row?.footer || ""
             color: Theme.p.faint
@@ -134,6 +134,16 @@ Column {
             implicitHeight: 22
             tip: qsTr("Копировать ответ")
             onClicked: App.copy(answer.row?.markdown || "")
+        }
+        // the server broke the answer off (Э2): its model writes it on, here in the same answer
+        PlainButton {
+            id: goOn
+            objectName: "continueAnswer"
+            visible: !!answer.row?.broken && !App.busyNow
+            iconName: "send"
+            text: qsTr("Продолжить")
+            anchors.verticalCenter: parent.verticalCenter
+            onClicked: App.continueAnswer()
         }
     }
 }

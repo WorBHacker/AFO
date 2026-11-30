@@ -179,6 +179,14 @@ CUT_CALL = ("[AFO hub] Your last answer was cut off - it ran out of room (the mo
             "call, a long file in parts (write_file with its first part, then edit_file to add the rest), and think "
             "briefly before the call.")  # fmt: skip
 MAX_CUTS = 2
+# «Продолжить» under an answer the server broke off (portion 9, step 6; Э2): the answer written on is a message of its
+# own - messages are only appended (D14) - whose first text block says which one it goes on from; the model's prompt
+# and the window take the two as one answer
+GOES_ON = "goes_on"
+# a cloud API takes the conversation's last assistant turn as a finished one: the model is asked in words instead
+GO_ON_NOTE = ("[AFO hub] Your last answer above broke off midway: the server stopped before it ended. Continue it from "
+              "exactly where it stopped - the next words, with no repeat of what is already written and no word about "
+              "the break.")  # fmt: skip
 # a «yes» typed in answer to the hub's own question (33.2), not a button
 YES = re.compile(r"\s*(да|yes|ok|ок|разрешаю|разрешить)\b", re.IGNORECASE)  # i18n: keep
 
@@ -299,6 +307,41 @@ class ChatService:
         else:
             self._launch(conversation_id, self._run(conversation_id, model, effort, cancel, client_id, asker=CHAT))
         return user_msg.to_json()
+
+    async def resume(self, conversation_id: str, *, effort: str = DEFAULT_EFFORT, client_id: str | None = None) -> dict:
+        """(portion 9, step 6; Э2) «Продолжить» under the chat's last answer, one the server broke off: the same model
+        writes it on from where it stopped - a local one's server continues the answer itself (the request ends with
+        it), a cloud one is asked in words (GO_ON_NOTE) - and what it writes is stored as going on from it (GOES_ON).
+        Raises GatewayError when there is nothing to go on with, or it cannot start. Returns the broken-off message."""
+        self._check_free(conversation_id)
+        cancel = self._runs[conversation_id] = asyncio.Event()  # taken at once: a message sent meanwhile is refused
+        try:
+
+            def last(conn):
+                messages = store.get_messages(conn, conversation_id)
+                found = messages[-1] if messages else None
+                usage = store.usage_by_message(conn, conversation_id).get(found.id) if found else None
+                return found, usage or {}
+
+            broken, usage = await self._db.acall(last)
+            if broken is None or broken.role != "assistant" or usage.get("stop_reason") != BROKE_OFF \
+                    or usage.get("cancelled"):  # fmt: skip
+                raise GatewayError("nothing to continue: the chat's last answer did not break off")
+            model = await self._db.acall(lambda conn: store.get_model(conn, broken.model_id or ""))
+            if model is None or not model["enabled"] or model["provider"] == CLAUDE_CODE:
+                raise GatewayError(f"model {broken.model_id!r} is not available now")
+            if model["locality"] == "cloud":
+                await self._check_cloud(conversation_id)
+            if model["prices"]:
+                estimate = await self._upper_cost(conversation_id, model, GO_ON_NOTE)
+                await self._check_budgets(model["id"], False, client_id, estimate)
+            await self._use_limits(model["id"])  # no new context: the answer goes on under the one it had
+        except BaseException:
+            self._runs.pop(conversation_id, None)
+            raise
+        self._launch(conversation_id, self._run(conversation_id, model, effort, cancel, client_id, asker=CHAT,
+                                                resume=broken))  # fmt: skip
+        return broken.to_json()
 
     def _check_free(self, conversation_id: str) -> None:
         """Nothing starts in a chat with an answer going on, nor in any while the hub stops."""
@@ -519,16 +562,19 @@ class ChatService:
         outcome: Outcome | None = None,
         on_end: Callable[[Outcome], Awaitable[None]] | None = None,
         asker: str = AGENT,
+        resume: store.MessageRow | None = None,
     ):
-        """A turn - the person's message (`asker` CHAT) or a run's, a goal's (AGENT). Its local requests are its
-        asker's; with a local model it counts on the card from start to end (48.9а): between its requests - a tool
-        running - its model stays loaded for the next, and tuning or a trial must not take the card meanwhile."""
+        """A turn - the person's message (`asker` CHAT) or a run's, a goal's (AGENT); `resume`: the broken-off answer
+        it writes on (`resume()`). Its local requests are its asker's; with a local model it counts on the card from
+        start to end (48.9а): between its requests - a tool running - its model stays loaded for the next, and tuning
+        or a trial must not take the card meanwhile."""
         outcome = outcome or Outcome()
         began = time.monotonic()
         local = model.get("locality") != "cloud"
         try:
             with named(asker), self.card.turn(asker, local):
-                await self._steps(conversation_id, model, effort, cancel, client_id, limits or Limits(), outcome)
+                await self._steps(conversation_id, model, effort, cancel, client_id, limits or Limits(), outcome,
+                                  resume)  # fmt: skip
             if outcome.status == "running":
                 outcome.status = "done"
         except GatewayError as exc:
@@ -626,8 +672,12 @@ class ChatService:
                 except Exception:
                     log.exception("the goal of %s did not take the turn's end", conversation_id)
 
-    async def _steps(self, conversation_id, model: dict, effort: str, cancel, client_id, limits: Limits, outcome):
+    async def _steps(self, conversation_id, model: dict, effort: str, cancel, client_id, limits: Limits, outcome,
+                     going_on: store.MessageRow | None = None):  # fmt: skip
+        """`going_on`: the broken-off answer this turn writes on (Э2) - till its first answer is stored; a local
+        model's server continues it from the request's end (`prefill`), unless it refused that once."""
         self._no_project.discard(conversation_id)  # «Без проекта» holds for one answer (31.2)
+        prefill = True
 
         async def setup(model: dict):
             """What answering with this model takes: its provider, the projects it may see (read again: one may have
@@ -703,6 +753,8 @@ class ChatService:
                 history = await self.compact(conversation_id, history, _share(model, system, tools, window, scale,
                                                                               cloud))  # fmt: skip
             prompt = _pictures_for(model, _to_prompt(history, cloud=cloud, blobs=self.blobs))
+            if going_on is not None and (cloud or not prefill) and prompt and prompt[-1]["role"] == "assistant":
+                prompt.append({"role": "user", "content": GO_ON_NOTE})  # it writes on, asked in words (Э2)
             if system:  # in front, the same in every request: the fixed part of the prompt (cache, D15)
                 prompt = [{"role": "system", "content": system}, *prompt]
             # a long run outgrows the model's window: the oldest tool results give way in this request (hub/fit.py)
@@ -730,6 +782,11 @@ class ChatService:
                     log.info("conversation %s: %s refused the length (%s tokens): shorter again, x%.2f",
                              conversation_id, model["id"], counted or "?", scale)  # fmt: skip
                     continue
+                if going_on is not None and prefill and not cloud and not cancel.is_set():  # its server would not go
+                    prefill = False  # on from the answer's end (Э2): asked in words once more
+                    log.info("conversation %s: %s did not take the broken-off answer to go on from (%s): asked in "
+                             "words", conversation_id, model["id"], exc.detail)  # fmt: skip
+                    continue
                 spare = None if fallback or cancel.is_set() else await self._spare(conversation_id, model)
                 if spare is None:
                     raise
@@ -756,6 +813,8 @@ class ChatService:
                     continue
                 outcome.status, outcome.detail = "error", completion.refusal
                 return
+            # what this request answered is stored below, once on each way: the first goes on from the broken-off one
+            on, going_on = (going_on.id if going_on is not None else None), None
             if completion.stop_reason == BROKE_OFF and not completion.cancelled:  # the server stopped it midway
                 log.info("conversation %s: %s's answer stopped midway: kept as it came, «оборван», its calls not run",
                          conversation_id, model["id"])  # fmt: skip
@@ -766,7 +825,7 @@ class ChatService:
                 log.info("conversation %s: %s's tool call was cut off (%s): asked again in smaller pieces",
                          conversation_id, model["id"], completion.stop_reason)  # fmt: skip
                 completion.tool_calls, completion.raw = [], None  # the provider's blocks hold the call that never ran
-                message_id = await self._save_step(conversation_id, model, completion, client_id, run)
+                message_id = await self._save_step(conversation_id, model, completion, client_id, run, on)
                 await self._hub_note(conversation_id, CUT_CALL)
                 continue
             if not completion.tool_calls or completion.cancelled or stopped_short:
@@ -775,14 +834,14 @@ class ChatService:
                 if limits.autonomous and self.autonomy is not None and not completion.cancelled:
                     nudge = await self.autonomy.nudge(conversation_id)  # it stopped before its report (D40)
                 if nudge:
-                    message_id = await self._save_step(conversation_id, model, completion, client_id, run)
+                    message_id = await self._save_step(conversation_id, model, completion, client_id, run, on)
                     await self._hub_note(conversation_id, nudge)
                     continue
-                await self._save(conversation_id, model, completion, client_id, run)
+                await self._save(conversation_id, model, completion, client_id, run, on)
                 if completion.cancelled:
                     outcome.status = "cancelled"
                 return
-            message_id = await self._save_step(conversation_id, model, completion, client_id, run)
+            message_id = await self._save_step(conversation_id, model, completion, client_id, run, on)
             if step >= limits.max_steps:  # it keeps asking: answer without running, and let it finish (or stop)
                 last = bool(last_words)  # an autonomous run may still mark its step and report
                 await self._answer_tools(conversation_id, completion.tool_calls, ctx, cancel,
@@ -1691,22 +1750,26 @@ class ChatService:
             completion.stats["think_s"] = round((answer_at or time.monotonic()) - clock_from, 1)
         return completion
 
-    async def _save_step(self, conversation_id, model: dict, completion: Completion, client_id, run: RunTotals) -> int:
+    async def _save_step(self, conversation_id, model: dict, completion: Completion, client_id, run: RunTotals,
+                         goes_on: int | None = None) -> int:  # fmt: skip
         """An answer that asks for tools: stored with its usage like any answer, but the run goes on."""
-        message, cost, crossings = await self._db.acall(lambda conn: self._write(conn, conversation_id, model,
-                                                                                 completion, client_id))  # fmt: skip
+        message, cost, crossings = await self._db.acall(
+            lambda conn: self._write(conn, conversation_id, model, completion, client_id, goes_on)
+        )
         run.add(completion.usage, cost)
         await self._bus.publish("chat.message", {"conversation_id": conversation_id, "message": message.to_json()})
         await self._publish_crossings(model["id"], crossings)
         return message.id
 
-    def _write(self, conn, conversation_id: str, model: dict, completion: Completion, client_id: str | None):
+    def _write(self, conn, conversation_id: str, model: dict, completion: Completion, client_id: str | None,
+               goes_on: int | None = None):  # fmt: skip
+        """`goes_on`: the broken-off answer this one writes on (Э2) - said in its first text block."""
         cost = cost_usd(completion.usage, model["prices"])
         message = store.add_message(
             conn,
             conversation_id,
             "assistant",
-            completion.blocks(),
+            completion.blocks() if goes_on is None else _going_on(completion.blocks(), goes_on),
             model_id=model["id"],
             provider_raw=completion.raw,
         )
@@ -1732,10 +1795,17 @@ class ChatService:
         return message, cost, budgets.crossed(conn, model["id"], cost)
 
     async def _save(
-        self, conversation_id: str, model: dict, completion: Completion, client_id: str | None, run: RunTotals
+        self,
+        conversation_id: str,
+        model: dict,
+        completion: Completion,
+        client_id: str | None,
+        run: RunTotals,
+        goes_on: int | None = None,
     ):
-        message, cost, crossings = await self._db.acall(lambda conn: self._write(conn, conversation_id, model,
-                                                                                 completion, client_id))  # fmt: skip
+        message, cost, crossings = await self._db.acall(
+            lambda conn: self._write(conn, conversation_id, model, completion, client_id, goes_on)
+        )
         run.add(completion.usage, cost)
         await self._bus.publish("chat.message", {"conversation_id": conversation_id, "message": message.to_json()})
         await self._bus.publish("chat.done", run.done(conversation_id, message.id, completion))
@@ -2018,6 +2088,14 @@ def _to_prompt(history: list[store.MessageRow], *, cloud: bool = False, blobs: P
         ]
         if message.role == "user":  # with the files sent along: their text, their pictures
             text = attachments.prompt_text(message.content)
+        before = prompt[-1] if prompt else {}
+        if goes_on(message.content) and before.get("role") == "assistant" and not before.get("tool_calls"):
+            before["content"] = (before.get("content") or "") + text  # the broken-off answer and what went on from
+            if calls:  # it: one answer (Э2) - a server takes no two assistant turns in a row
+                before["tool_calls"] = calls
+            if message.provider_raw is not None and message.model_id:
+                before["provider"], before["provider_raw"] = message.model_id.partition("/")[0], message.provider_raw
+            continue
         if not text and message.role != "user" and not calls:
             continue
         entry: dict[str, Any] = {"role": message.role, "content": text}
@@ -2030,6 +2108,21 @@ def _to_prompt(history: list[store.MessageRow], *, cloud: bool = False, blobs: P
             entry["provider_raw"] = message.provider_raw
         prompt.append(entry)
     return _answer_open_calls(prompt)
+
+
+def goes_on(content: list[dict[str, Any]]) -> bool:
+    """An assistant message written on from the broken-off one before it (Э2)."""
+    return any(b.get(GOES_ON) for b in content if b.get("type") == "text")
+
+
+def _going_on(blocks: list[dict[str, Any]], of: int) -> list[dict[str, Any]]:
+    """An answer's blocks, its first text block saying it goes on from message `of` - one made for it when the answer
+    is calls alone."""
+    if not any(b.get("type") == "text" for b in blocks):
+        at = next((i for i, b in enumerate(blocks) if b.get("type") == "tool_call"), len(blocks))
+        blocks = [*blocks[:at], {"type": "text", "text": ""}, *blocks[at:]]
+    first = next(i for i, b in enumerate(blocks) if b.get("type") == "text")
+    return [*blocks[:first], {**blocks[first], GOES_ON: of}, *blocks[first + 1 :]]
 
 
 def _share(model: dict, system: str, tools: list[dict] | None, window: int | None, scale: float, cloud: bool

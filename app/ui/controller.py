@@ -250,6 +250,8 @@ class Controller(QObject):
         self._context_latest: dict[str, int] = {}
         self._context_rows: list[dict[str, Any]] = []
         self._chat_ask: dict[str, Any] = {}  # the open chat's question waiting for the user: {id, question, options}
+        # chats whose broken-off answer is written on now (Э2): its row as it was - the run's text starts with it
+        self._going_on: dict[str, dict[str, Any]] = {}
         self._files: list[dict[str, Any]] = []  # files for the next message: {path, name, size, picture}
         self.modelChanged.connect(self.attachmentsChanged)  # «sees pictures?» is the model's
         self._project_chat = False  # «Проекты»: the open session in the main area instead of the project's overview
@@ -1443,7 +1445,7 @@ class Controller(QObject):
         self._set_context(data["messages"], data.get("context"))
         self._set_fill(data.get("fill"))
         last_model = next((m["model_id"] for m in reversed(data["messages"]) if m["role"] == "assistant"), None)
-        self._count = sum(1 for m in data["messages"] if m["role"] in ("user", "assistant"))
+        self._count = sum(1 for m in data["messages"] if m["role"] in ("user", "assistant") and not rows.goes_on(m))
         self._spent = sum((m.get("usage") or {}).get("cost_usd", 0) for m in data["messages"])
         self._last_author = rows.model_name(self.models, last_model) if last_model else ""
         self._title = data.get("title") or tr("Новый чат")
@@ -1852,6 +1854,28 @@ class Controller(QObject):
         self.call_or_fail(make, made, failed)
 
     @Slot()
+    def continueAnswer(self) -> None:
+        """(portion 9, step 6; Э2) «Продолжить» under the chat's last answer, one the server broke off: its model
+        writes it on at the hub, and the window shows it going on in the same row - its text, then what comes."""
+        conversation_id, client = self.current, self.client
+        last = len(self.messages.rows) - 1
+        if not conversation_id or client is None or self.busyNow or last < 0 or not self.messages.rows[last].get(
+                "broken"):  # fmt: skip
+            return
+        self._going_on[conversation_id] = dict(self.messages.rows[last])
+        self.messages.update(last, key="live", streaming=True, footer="", broken=False)
+        effort = self._depth()
+
+        def failed(error: Exception) -> None:
+            self._going_on.pop(conversation_id, None)
+            self.show_error(str(error))
+            if conversation_id == self.current:
+                self.openChat(conversation_id)  # its row as it was
+
+        self.bg.run(lambda: client.continue_answer(conversation_id, effort), lambda _: self._sent(conversation_id),
+                    failed)  # fmt: skip
+
+    @Slot()
     def stop(self) -> None:
         conversation_id = self.current
         if conversation_id:
@@ -1914,6 +1938,8 @@ class Controller(QObject):
         if kind == "chat.run_started":
             self.busy.add(cid)
             self.live[cid] = LiveRun(payload.get("model_id", ""))
+            if cid in self._going_on:  # the broken-off answer written on (Э2): its text, then what comes
+                self.live[cid].text = self._going_on[cid]["markdown"]
             self._run_models[cid] = payload.get("model_id", "")
             if cid == self.current:
                 self._ensure_live_row()
@@ -1962,7 +1988,10 @@ class Controller(QObject):
                         "cancelled": payload.get("cancelled"),
                         "stop_reason": payload.get("stop_reason"),
                     }
-                    changes = {"footer": presenter.answer_meta(usage, stats=stats, cost=payload.get("cost_usd"))}
+                    changes = {
+                        "footer": presenter.answer_meta(usage, stats=stats, cost=payload.get("cost_usd")),
+                        "broken": presenter.broken_off(usage),
+                    }
                     think = self.messages.rows[index].get("thinking")
                     if think and "think_s" in stats:
                         changes["thinking"] = {**think, "seconds": presenter.seconds(stats["think_s"])}
@@ -2130,6 +2159,7 @@ class Controller(QObject):
     def _run_ended(self, conversation_id: str | None) -> None:
         self.busy.discard(conversation_id)
         self.live.pop(conversation_id, None)
+        self._going_on.pop(conversation_id or "", None)
         if conversation_id == self.current and self._chat_ask:
             self._set_chat_question(None)  # the answer ended: its question went with it
         self._run_models.pop(conversation_id, None)
@@ -2145,7 +2175,11 @@ class Controller(QObject):
             for index, tools in rows.answered(self.messages.rows, message["content"]).items():
                 self.messages.update(index, tools=tools)
             return
-        self._count += 1
+        for index, shown in enumerate(self.messages.rows):  # a later message: «Продолжить» is for the last answer
+            if shown.get("broken"):
+                self.messages.update(index, broken=False)
+        went = self._going_on.pop(self.current or "", None) if rows.goes_on(message) else None
+        self._count += 0 if went else 1
         if message["role"] == "assistant":
             self._last_author = rows.model_name(self.models, message.get("model_id"))
         self._update_meta()
@@ -2153,6 +2187,8 @@ class Controller(QObject):
         if message["role"] == "assistant" and live >= 0:
             self._think_timer.stop()
             row = rows.assistant_row(message, self.models)
+            if went:  # one answer with the broken-off one it went on from (Э2)
+                row = rows.joined(went, row)
             before = self.messages.rows[live].get("thinking") or {}
             if row["thinking"]:
                 elapsed = run.think_elapsed if run else None
@@ -2163,7 +2199,8 @@ class Controller(QObject):
                 }
             self.messages.update(live, **row)
             return
-        self.messages.append(rows.message_row(message, self.models))
+        row = rows.message_row(message, self.models)
+        self.messages.append(rows.joined(went, row) if went else row)
 
     def _ensure_live_row(self) -> None:
         if self.messages.find("live") < 0:
