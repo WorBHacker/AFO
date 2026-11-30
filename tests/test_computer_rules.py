@@ -225,6 +225,42 @@ def test_a_real_click_lands_where_the_window_stands_after_the_card(desk):
     assert [r["action"].get("element_name") for r in rows] == ["Сохранить"] * 3  # a click at a point names it too
 
 
+def test_keys_that_leave_the_program_are_refused_however_they_are_written():
+    """The audit of internal errors, ВО66: the ban on the keys that leave the program compared the names as typed,
+    in their order - `ctrl+esc` and `alt+tab` were refused while `ctrl+escape`, `control+esc`, `tab+alt`,
+    `shift+alt+tab`, `ctrl+shift+esc` and `ctrl+alt+tab` went through. Now the keys are compared by what they are:
+    one name for each key, any order, and nothing held besides lifts a ban."""
+    leaving = [
+        "ctrl+esc", "alt+tab", "alt+esc", "alt+shift+tab", "win+r", "win",  # refused before too
+        "ctrl+escape", "control+esc", "tab+alt", "shift+alt+tab", "ctrl+shift+esc", "ctrl+alt+tab",  # the finding's
+        "Control + Escape", "escape+control", "esc+alt", "alt+escape", "escape+shift+control", "tab+shift+alt",
+        "alt+ctrl+shift+tab", "ctrl+alt+esc", "alt+tab+a", "r+win", "ctrl+lwin+d", "shift+rwin+s", "meta+e",
+        "super+l", "windows+d", "cmd+tab",
+    ]  # fmt: skip
+    passed = []
+    for keys in leaving:
+        try:
+            pc.parse_keys(keys)
+        except pc.ScreenError:
+            continue
+        passed.append(keys)
+    assert passed == []
+    for keys in leaving:
+        with pytest.raises(pc.ScreenError, match="leaves the program"):
+            pc.parse_keys(keys)
+    # what stays in the program is pressed as before, by any spelling of a key
+    assert pc.parse_keys("Ctrl+Shift+S") == pc.parse_keys("control + shift + s") == [0x11, 0x10, ord("S")]
+    assert pc.parse_keys("escape") == pc.parse_keys("esc") == [0x1B] and pc.parse_keys("return") == [0x0D]
+    assert pc.parse_keys("del") == pc.parse_keys("delete") == [0x2E] and pc.parse_keys("shift+tab") == [0x10, 0x09]
+    assert pc.parse_keys("ctrl+tab") == [0x11, 0x09] and pc.parse_keys("alt+f4") == [0x12, 0x73]
+    for bad, said in (("ctrl+щ", "unknown key"), ("ctrl+menu", "unknown key"), ("", "a combination")):
+        with pytest.raises(pc.ScreenError, match=said):
+            pc.parse_keys(bad)
+    # Enter that sends is Enter by any name, in any order; with Shift it is a new line
+    assert pc.enter_only("enter") and pc.enter_only("Control+Return") and pc.enter_only("enter+ctrl")
+    assert not pc.enter_only("shift+enter") and not pc.enter_only("ctrl+s") and not pc.enter_only("")
+
+
 def test_no_window_is_under_a_point_off_every_screen():
     """The real question to Windows behind `window_under` (a point far outside every screen: no window is read)."""
     assert pc.window_under(-30000, -30000) is None

@@ -192,8 +192,13 @@ def name_fits(query: str, text: str) -> bool:
 
 # a field Enter does not send from (a search, an address)
 SEARCHES = re.compile(r"поиск|найти|search|find|фильтр|filter|адрес|address|url", re.IGNORECASE)  # i18n: keep
-BLOCKED_KEYS = {"win", "lwin", "rwin", "meta", "super"}  # the Start menu and the shell are outside the program
-BLOCKED_COMBOS = {("alt", "tab"), ("alt", "esc"), ("ctrl", "esc"), ("alt", "shift", "tab")}
+# the keys that leave the program, by the one name each key has (`key_names`): the Windows key with anything - the
+# Start menu and the shell are outside the program - and what switches windows or opens the system's own: Alt+Tab,
+# Alt+Esc, Ctrl+Esc (Start), Ctrl+Shift+Esc (the Task Manager), Ctrl+Alt+Tab (the switcher that stays). A combination
+# is refused when it holds every key of one of these, in any order, whatever else is held with them
+BLOCKED_KEYS = {"win"}
+BLOCKED_COMBOS = (frozenset({"alt", "tab"}), frozenset({"alt", "esc"}), frozenset({"ctrl", "esc"}),
+                  frozenset({"ctrl", "shift", "esc"}), frozenset({"ctrl", "alt", "tab"}))  # fmt: skip
 
 ROLES = {
     50000: "button", 50001: "calendar", 50002: "checkbox", 50003: "combobox", 50004: "edit", 50005: "link",
@@ -541,11 +546,14 @@ def snapshot(hwnd: int) -> bytes:
 
 # ---------------------------------------------------------------- real input (only with the window in front)
 
-VK = {"enter": 0x0D, "return": 0x0D, "tab": 0x09, "esc": 0x1B, "escape": 0x1B, "space": 0x20, "backspace": 0x08,
-      "delete": 0x2E, "del": 0x2E, "insert": 0x2D, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
-      "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27, "ctrl": 0x11, "control": 0x11, "shift": 0x10,
-      "alt": 0x12, **{f"f{n}": 0x6F + n for n in range(1, 13)}}  # fmt: skip
-MODIFIERS = {"ctrl", "control", "shift", "alt"}
+VK = {"enter": 0x0D, "tab": 0x09, "esc": 0x1B, "space": 0x20, "backspace": 0x08, "delete": 0x2E, "insert": 0x2D,
+      "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22, "up": 0x26, "down": 0x28, "left": 0x25,
+      "right": 0x27, "ctrl": 0x11, "shift": 0x10, "alt": 0x12,
+      **{f"f{n}": 0x6F + n for n in range(1, 13)}}  # fmt: skip
+# a key's other spellings -> its one name: the rules compare keys, not how they were written
+KEY_NAMES = {"return": "enter", "escape": "esc", "control": "ctrl", "del": "delete", "lwin": "win", "rwin": "win",
+             "windows": "win", "meta": "win", "super": "win", "cmd": "win"}  # fmt: skip
+MODIFIERS = {"ctrl", "shift", "alt"}
 
 
 class _KeyInput(ctypes.Structure):
@@ -576,12 +584,20 @@ def _key(vk: int = 0, scan: int = 0, up: bool = False, unicode: bool = False) ->
     return _Input(1, _Union(ki=_KeyInput(vk, scan, flags, 0, 0)))
 
 
-def parse_keys(text: str) -> list[int]:
-    """'ctrl+shift+s' -> virtual keys; the Windows key and switching away (alt+tab...) are refused."""
+def key_names(text: str) -> list[str]:
+    """A combination's keys in the order written, each by its one name: 'Control + Escape' -> ['ctrl', 'esc']."""
     names = [k.strip().lower() for k in str(text or "").split("+") if k.strip()]
+    return [KEY_NAMES.get(name, name) for name in names]
+
+
+def parse_keys(text: str) -> list[int]:
+    """'ctrl+shift+s' -> virtual keys; the Windows key and switching away (alt+tab...) are refused - by what the
+    keys are, not by how the combination is written: any spelling of a key, any order, anything held besides."""
+    names = key_names(text)
     if not names:
         raise ScreenError("keys: a combination like 'ctrl+s' or 'enter'")
-    if BLOCKED_KEYS & set(names) or tuple(names) in BLOCKED_COMBOS:
+    held = set(names)
+    if BLOCKED_KEYS & held or any(combo <= held for combo in BLOCKED_COMBOS):
         raise ScreenError(f"not done: {text} leaves the program (the Windows key, switching windows)")
     codes = []
     for name in names:
@@ -596,15 +612,15 @@ def parse_keys(text: str) -> list[int]:
 
 def enter_only(text: str) -> bool:
     """Enter, or ctrl+Enter - what sends a chat's message; shift+Enter is a new line."""
-    names = [k.strip().lower() for k in text.split("+") if k.strip()]
-    return bool(names) and names[-1] in ("enter", "return") and set(names[:-1]) <= {"ctrl", "control"}
+    names = set(key_names(text))
+    return "enter" in names and names <= {"enter", "ctrl"}
 
 
 def enter_or_space(text: str) -> str:
     """'enter' or 'space' when the combination presses that key - whatever else is held, it presses the button, the
     link or the row with the focus, as a click on it would; '' when it presses neither."""
-    names = {k.strip().lower() for k in text.split("+") if k.strip()}
-    return "enter" if names & {"enter", "return"} else "space" if "space" in names else ""
+    names = set(key_names(text))
+    return "enter" if "enter" in names else "space" if "space" in names else ""
 
 
 def press(codes: list[int]) -> None:
