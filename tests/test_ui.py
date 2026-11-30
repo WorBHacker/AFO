@@ -5667,6 +5667,46 @@ def test_a_local_models_launch_in_the_window(app):
     assert setup.launchFailed
 
 
+def test_a_launch_setting_written_while_the_model_answers_is_asked_first(app):
+    """Portion 8, step 3 (found at step 6 of portion 6; DirectorIssues, problem 46): a launch setting written while
+    the model answers makes llama-swap stop it to read its config again, and the answer breaks off midway. Now the
+    sheet asks first, naming the chat: «Отмена» writes nothing; «Записать сейчас» writes; once the answer is over,
+    nothing is asked. A chat on another model asks nothing either."""
+    app._set_models([*MODELS, {"id": "llama-swap/big", "model_ref": "big", "name": "Big", "locality": "local",
+                               "provider": "llama-swap", "prices": {}}])  # fmt: skip
+    title = next(c["title"] for c in app.conversations if c["id"] == "c1") or "чат"
+    setup = app.model_setup
+    setup.open("llama-swap/big")
+    wait_until(lambda: not app.bg.busy and setup.launch.get("engine") == "llama.cpp")
+
+    def launches() -> int:
+        return sum(1 for c in app.client.model_calls if c[0] == "launch")
+
+    send(app, "chat.run_started", {"conversation_id": "c1", "model_id": "llama-swap/big"})
+    setup.setLaunch("context", "16384")
+    before = launches()
+    setup.saveLaunch()
+    assert app.question["title"] == "Модель сейчас отвечает" and f"«{title}»" in app.question["text"]
+    assert "оборвётся" in app.question["text"] and app.question["confirm"] == "Записать сейчас"
+    app.answer(False)  # «Отмена»
+    assert setup.launchStatus == "Не записано." and launches() == before and setup.launchDirty
+    setup.saveLaunch()
+    app.answer(True)  # «Записать сейчас»
+    wait_until(lambda: not app.bg.busy and not setup.launchBusy)
+    assert launches() == before + 1 and not setup.launchDirty
+
+    send(app, "chat.done", {"conversation_id": "c1", "message_id": None})  # the answer is over
+    setup.setLaunch("context", "32768")
+    setup.saveLaunch()
+    wait_until(lambda: not app.bg.busy and not setup.launchBusy)
+    assert not app.question and launches() == before + 2
+    send(app, "chat.run_started", {"conversation_id": "c1", "model_id": "llama-swap/coder"})  # another model
+    setup.setLaunch("context", "16384")
+    setup.saveLaunch()
+    wait_until(lambda: not app.bg.busy and not setup.launchBusy)
+    assert not app.question and launches() == before + 3
+
+
 def test_budgets_and_settings_files_in_the_window(app, tmp_path):
     from app.ui import model_setup as ms
 

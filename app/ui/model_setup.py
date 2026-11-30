@@ -795,7 +795,9 @@ class ModelSetup(QObject):
         changes = strata_changes(self._strata_draft, self._launch)
         if not changes or self._launch_busy:
             return
-        ref = self._launch["id"]
+        self._mind_answers(self._model, lambda: self._save_strata(self._launch["id"], changes))
+
+    def _save_strata(self, ref: str, changes: dict[str, Any]) -> None:
         self._launch_busy, self._launch_failed = True, False
         self._launch_status = tr("Прошу Strata подготовить модель заново…")
         self.changed.emit()
@@ -926,6 +928,30 @@ class ModelSetup(QObject):
         if not changes:
             return
         model_id, ref = self._model, self._launch["id"]
+        self._mind_answers(model_id, lambda: self._save_launch(model_id, ref, changes))
+
+    def _mind_answers(self, model_id: str, then) -> None:
+        """A launch setting written while the model answers cuts the answer midway: llama-swap stops the model to read
+        its config again (portion 8, step 3). Asked first when a chat answers with it now; then `then`."""
+        chats = self.app.answering_with(model_id)
+        if not chats:
+            then()
+            return
+
+        def decide(yes: bool | None) -> None:
+            if yes:
+                then()
+            else:
+                self._launch_status, self._launch_failed = tr("Не записано."), False
+                self.changed.emit()
+
+        self.app._ask(tr("Модель сейчас отвечает"),
+                      tr("Она отвечает в чате «{chats}». Если записать сейчас, llama-swap перезапустит модель, и ответ "
+                         "оборвётся на полуслове. Можно дождаться конца ответа и записать потом.",
+                         chats="», «".join(chats)),
+                      tr("Записать сейчас"), decide)  # fmt: skip
+
+    def _save_launch(self, model_id: str, ref: str, changes: dict[str, Any]) -> None:
         if launch_verdict(self._launch_draft, self._launch, self._vram_mib, self._reserve_gib)[1] != "error":
             self._write_launch(model_id, ref, changes)
             return

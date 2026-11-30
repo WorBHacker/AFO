@@ -109,6 +109,8 @@ def answer_meta(usage: dict[str, Any] | None, *, stats: dict | None = None, cost
         parts.append(tr("остановлено"))
     if usage.get("stop_reason") in ("max_tokens", "length"):  # llama.cpp's and OpenAI's word: a limit or the window
         parts.append(tr("обрезано по лимиту"))
+    if usage.get("stop_reason") == "broken_off" and not usage.get("cancelled"):  # the hub's BROKE_OFF (gateway/base)
+        parts.append(tr("ответ оборван: модель остановилась посреди ответа"))
     return " · ".join(parts)
 
 

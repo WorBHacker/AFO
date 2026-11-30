@@ -2107,6 +2107,12 @@ class Controller(QObject):
         self._errors += 1
         self.messages.append(rows.error_row(f"e{self._errors}", tr("Ответ прервался: хаб остановился.")))
 
+    def answering_with(self, model_id: str) -> list[str]:
+        """The chats answering with this model now, by their titles: a launch setting written meanwhile makes
+        llama-swap stop the model, and the answer breaks off (portion 8, step 3)."""
+        return [next((c["title"] for c in self.conversations if c["id"] == cid), "") or tr("чат")
+                for cid, model in self._run_models.items() if model == model_id and cid in self.busy]  # fmt: skip
+
     def _run_ended(self, conversation_id: str | None) -> None:
         self.busy.discard(conversation_id)
         self.live.pop(conversation_id, None)

@@ -41,7 +41,7 @@ from tests.test_agents import delegate, ended, profile, register, run_of
 from tests.test_attachments import b64
 from tests.test_autonomous import PLAN, Scripted, use
 from tests.test_changes import edit, wait
-from tests.test_gateway import Stalled, stalled  # noqa: F401 - the stalled fixture
+from tests.test_gateway import BrokeOff, Stalled, broke_off, stalled  # noqa: F401 - the stalled, broke_off fixtures
 from tests.test_goals import DEAD_END, DONE, WRITE, Cloudy, Gated, chat_with_project, set_goal, settled
 from tests.test_llama_config import FakeLlamaSwap
 from tests.test_model_install import CLIP, DISTILLED, DRAW, FILM, MACHINE, FakeHub, fake_hub, tiny_gguf, wait_for  # noqa: F401 - the fake_hub fixture
@@ -448,6 +448,35 @@ def test_stop_ends_an_answer_whose_stream_went_silent(served, stalled):  # noqa:
     assert stalled.closed.wait(5), "the hub kept the silent connection open"
     saved = served.wait_idle(cid, timeout=5)["messages"][-1]
     assert [b["text"] for b in saved["content"] if b["type"] == "text"] == [Stalled.PIECE]
+
+
+def test_an_answer_the_server_stopped_midway_is_said_to_be_broken_off(served, broke_off):  # noqa: F811
+    """Portion 8, step 3 (found at step 6 of portion 6; DirectorIssues, problem 46): a launch setting changed while
+    the model answers - llama-swap stops the model to read its config again and closes the stream cleanly midway
+    (seen on the stand's real llama-swap). The hub saved the first word as a whole answer, nothing said. Now the
+    stream with neither [DONE] nor a finish_reason ends «broken_off»: the piece kept, the window writes «ответ
+    оборван» under it - live and when the chat is opened again; a whole answer says nothing of it."""
+    from app import presenter
+
+    served.app.state.gateway.register(OpenAICompatProvider("cut", broke_off.url))
+    assert served.http.post("/v1/models/sync").status_code == 200
+    cid = served.http.post("/v1/conversations", json={}).json()["id"]
+    token = (data_paths().tokens / "app.token").read_text(encoding="utf-8")
+    with window_listening(served, token) as (events, _links):
+        body = {"content": "Привет", "model_id": "cut/coder"}
+        assert served.http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
+        done = wait(lambda: of_kind(events, "chat.done"), timeout=10)[-1]["payload"]
+    assert done["stop_reason"] == "broken_off" and not done["cancelled"]
+    assert "ответ оборван" in presenter.answer_meta({**done["usage"], "stop_reason": done["stop_reason"]})
+    saved = served.wait_idle(cid, timeout=5)["messages"][-1]
+    assert [b["text"] for b in saved["content"] if b["type"] == "text"] == [BrokeOff.PIECE]
+    assert "ответ оборван" in presenter.answer_meta(saved["usage"])  # the chat opened again
+
+    broke_off.whole = True  # the same piece, ended properly
+    body = {"content": "Ещё", "model_id": "cut/coder"}
+    assert served.http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
+    whole = served.wait_idle(cid, timeout=10)["messages"][-1]
+    assert whole["usage"]["stop_reason"] == "stop" and "оборван" not in presenter.answer_meta(whole["usage"])
 
 
 # --- an agent's chat deleted while it waits or works (2026-11-10, the user's word)

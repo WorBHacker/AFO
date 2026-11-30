@@ -113,6 +113,10 @@ def tool_call_block(call_id: str, name: str, args: Any) -> dict[str, Any]:
 
 # a call whose arguments did not parse as JSON: {INVALID_JSON: the text as sent} - the chat answers the model why
 INVALID_JSON = "__invalid_json__"
+# a stream that ended with neither its end mark nor a reason to stop: the server stopped the model midway - llama-swap
+# rereading its config after a launch setting changed (portion 8, step 3), a llama-server that died. The window
+# writes «ответ оборван» under it (app/presenter.py), its tool calls do not run
+BROKE_OFF = "broken_off"
 
 
 def tool_result_block(call_id: str, name: str, output: str, error: bool = False) -> dict[str, Any]:

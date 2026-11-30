@@ -31,7 +31,7 @@ from common.i18n import tr
 
 from .. import llama_config
 from . import text_calls
-from .base import INVALID_JSON, Model, ProviderError, StreamEvent
+from .base import BROKE_OFF, INVALID_JSON, Model, ProviderError, StreamEvent
 
 log = logging.getLogger("hub.gateway.openai")
 
@@ -293,6 +293,7 @@ class OpenAICompatProvider:
         usage: dict = {}
         timings: dict = {}
         finish_reason: str | None = None
+        ended = False  # its [DONE] came
         if self.gate is not None:  # a video or a trial holds the card (29.8а): llama-swap would swap its model out
             waiting = asyncio.ensure_future(self.gate(cancel))
             await asyncio.sleep(0)
@@ -332,6 +333,7 @@ class OpenAICompatProvider:
                         continue
                     data = line[5:].strip()
                     if data == "[DONE]":
+                        ended = True
                         break
                     obj = json.loads(data)
                     if isinstance(obj.get("error"), dict):  # a failure after the stream began (OpenRouter)
@@ -370,6 +372,11 @@ class OpenAICompatProvider:
             raise ProviderError(f"{self.name}: nothing came for {self.READ_TIMEOUT_S:g} s") from exc
         except httpx.HTTPError as exc:
             raise ProviderError(f"{self.name}: {exc}") from exc
+        if not ended and finish_reason is None and not cancel.is_set():
+            # closed cleanly midway, no [DONE], no reason (llama-swap stopping the model for a new config, seen on the
+            # stand 2026-11-30): not an answer that ended - said so, not saved as if it were whole
+            finish_reason = BROKE_OFF
+            log.info("%s: the answer stopped midway (no [DONE], no finish_reason)", model_ref)
         if held := banner.flush():  # it ended while still looking like the banner's start: the model's own
             thought.append(held)
             yield StreamEvent("reasoning", held)

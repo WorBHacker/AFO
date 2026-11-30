@@ -103,7 +103,7 @@ from .db import Database
 from .delegate import TASK_DIFF, models_text, task_models
 from .events import EventBus
 from .gateway import Completion, Gateway, GatewayError, ProviderError, blocks_to_prompt_text
-from .gateway.base import INVALID_JSON, cost_usd, tool_result_block, until_cancelled
+from .gateway.base import BROKE_OFF, INVALID_JSON, cost_usd, tool_result_block, until_cancelled
 from .gpu_card import AGENT, ASKER, CHAT, PERSON_WORDS, GpuCard, aside, named, rank
 from .projects import ProjectError, get_project, list_projects
 from .secret_filter import clean
@@ -727,6 +727,10 @@ class ChatService:
                     continue
                 outcome.status, outcome.detail = "error", completion.refusal
                 return
+            if completion.stop_reason == BROKE_OFF and not completion.cancelled:  # the server stopped it midway
+                log.info("conversation %s: %s's answer stopped midway: kept as it came, «оборван», its calls not run",
+                         conversation_id, model["id"])  # fmt: skip
+                completion.tool_calls = []
             stopped_short = completion.stop_reason in ("max_tokens", "length")  # a cut-off call must not run
             if stopped_short and completion.tool_calls and not completion.cancelled and cuts < MAX_CUTS:
                 cuts += 1  # its call was cut: said to it, and it goes on - not a turn that did nothing («Стабилизация»)
