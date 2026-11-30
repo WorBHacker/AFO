@@ -1,7 +1,11 @@
 """The approval queue (stage 4, D17, D18): asking and waiting, answers once and for the chat, destructive commands,
 previews, expiry, and the API."""
 
+import _winapi
 import asyncio
+import json
+import os
+import time
 
 import pytest
 from starlette.testclient import TestClient
@@ -24,6 +28,7 @@ from hub.db import Database, migrate
 from hub.events import EventBus
 from hub.server import create_app
 from hub.settings import HubSettings
+from tests.test_claude_code import chat_with_project, hub, send  # noqa: F401 - the hub fixture: a stand-in CLI
 
 BASE = "http://127.0.0.1:8765"
 
@@ -397,3 +402,127 @@ def test_an_answer_that_comes_before_the_request_waits_is_not_lost(queue):
     finally:
         db.acall = real
     assert decision.allow is True
+
+
+def test_a_rule_of_the_project_answers_for_no_write_outside_it(queue, tmp_path):
+    """The audit of internal errors (ВО46): «Всегда в проекте» on an edit keeps the rule `write`, and the rule
+    answered for every later write in the project's chats, wherever the file - Claude Code's paths are full ones, so
+    it wrote anywhere on the disk unasked. The rule answers only for a write that lands inside the project, however
+    its path is spelled; the rest is asked as ever: a path that leaves by `..`, by a junction or a link, another
+    drive, a share, a spelling Windows reads its own way, no path at all, a path with no project to count from."""
+    approvals, _seen, db = queue
+    root, outside = tmp_path / "proj", tmp_path / "outside"
+    (root / "src").mkdir(parents=True)
+    outside.mkdir()
+    (root / "src" / "app.py").write_text("x = 1\n", encoding="utf-8", newline="\n")
+    (outside / "x.txt").write_text("чужое\n", encoding="utf-8", newline="\n")
+    _winapi.CreateJunction(str(outside), str(root / "link"))  # a folder of the project that leads out of it
+    pid = db.call(lambda conn: projects.add_project(conn, str(root))).id
+    db.call(lambda conn: conn.execute("INSERT INTO conversations (id, kind) VALUES ('c2', 'chat')"))
+    edit = {"old_string": "x = 1", "new_string": "x = 2"}
+    far = "Q:" if root.drive.upper() != "Q:" else "R:"
+    share = "\\\\localhost\\" + str(root).replace(":", "$", 1)
+    inside = [
+        ("Write", {"file_path": str(root / "docs" / "new.md"), "content": "x\n"}),  # a full path, as Claude Code's
+        ("Edit", {"file_path": "src/app.py", **edit}),
+        ("Edit", {"file_path": "src\\..\\SRC\\APP.PY", **edit}),
+        ("MultiEdit", {"file_path": str(root).upper().replace("\\", "/") + "/SRC/app.py", "edits": [edit]}),
+        ("NotebookEdit", {"notebook_path": str(root / "nb" / "a.ipynb"), "new_source": "1"}),
+        ("write_file", {"path": "docs/new.md", "content": "x\n"}),  # the hub's own: counted from the project
+        ("edit_file", {"path": "src\\app.py", "old_text": "x = 1", "new_text": "x = 2"}),
+    ]
+    paths = [
+        str(outside / "x.txt"), "..\\outside\\x.txt", "src/../../outside/new.txt", f"{root}\\..\\outside\\x.txt",
+        str(outside / "x.txt").upper().replace("\\", "/"), str(outside / "x.txt")[2:],  # another case; no drive
+        f"{far}\\x.txt", f"{far}x.txt", f"{share}\\src\\app.py", f"\\\\?\\{outside}\\x.txt",  # a drive, a share
+        "link/x.txt", str(root / "link" / "new.txt"), "LINK\\sub\\new.txt",  # through the junction
+        # what Windows reads its own way: dots and spaces at a name's end, a stream, a device
+        f"{outside}\\x.txt. ", f"{root}\\..  \\outside\\x.txt", "src/app.py.", "src/app.py ", "src/app.py:hidden",
+        "nul",
+    ]  # fmt: skip
+    try:
+        os.symlink(outside, root / "sym", target_is_directory=True)
+        os.symlink(outside / "x.txt", root / "alias.txt")
+        paths += ["sym/new.txt", str(root / "alias.txt")]
+    except OSError:  # Windows lets no test make a symbolic link (Developer Mode off): the junction stands for them
+        pass
+    out = [("Write", {"file_path": p, "content": "x\n"}) for p in paths]
+    out += [
+        ("Edit", {"file_path": str(outside / "x.txt"), "old_string": "чужое", "new_string": "моё"}),
+        ("NotebookEdit", {"notebook_path": str(outside / "a.ipynb"), "new_source": "1"}),
+        ("Write", {"content": "x\n"}), ("Write", {"file_path": 5, "content": "x\n"}),  # no path at all
+        ("Edit", {"file_path": "  ", **edit}),
+        ("write_file", {"path": "../outside/x.txt", "content": "x\n"}),  # the hub's own write refuses it besides
+    ]  # fmt: skip
+
+    async def verdict(tool, data, chat="c2", where=root):
+        """'auto' - a rule answered; 'asked' - the person was (and said no)."""
+        asking = asyncio.create_task(approvals.ask(tool, data, conversation_id=chat, project_id=pid, root=where))
+        while not asking.done():
+            if waiting := await approvals.pending():
+                await approvals.decide(waiting[0]["id"], allow=False, by="app")
+                await asking
+                return "asked"
+            await asyncio.sleep(0.01)
+        return "auto" if (await asking).allow else "refused"
+
+    async def scenario():
+        first = asyncio.create_task(approvals.ask("Edit", {"file_path": str(root / "src" / "app.py"), **edit},
+                                                  conversation_id="c1", project_id=pid, root=root))  # fmt: skip
+        while not (waiting := await approvals.pending()):
+            await asyncio.sleep(0.01)
+        await approvals.decide(waiting[0]["id"], allow=True, scope="project", by="app")  # «Всегда в проекте»
+        await first
+        said = {"in": [(tool, data, await verdict(tool, data)) for tool, data in inside],
+                "out": [(tool, data, await verdict(tool, data)) for tool, data in out]}  # fmt: skip
+        # a path counted from the project, and no project's folder to count from: not judged
+        said["out"].append(("Edit", "no root", await verdict("Edit", {"file_path": "src/app.py", **edit}, where=None)))
+        await db.acall(lambda conn: conn.execute("UPDATE permission_rules SET grant_key = 'Edit'"))
+        said["old"] = [await verdict("Edit", {"file_path": name, **edit}) for name in ("src/app.py", paths[0])]
+        return said
+
+    said = asyncio.run(scenario())
+    assert [(tool, data) for tool, data, how in said["in"] if how != "auto"] == []  # another chat: the rule answers
+    assert [(tool, data) for tool, data, how in said["out"] if how != "asked"] == []
+    assert said["old"] == ["auto", "asked"]  # a rule kept before 0.1.17 (that tool): the same
+    rows = db.call(lambda conn: conn.execute("SELECT input, status, scope, decided_by FROM approvals"
+                                             " WHERE conversation_id = 'c2' ORDER BY rowid").fetchall())  # fmt: skip
+    assert [tuple(r)[1:] for r in rows][: len(inside)] == [("allowed", "auto", "hub")] * len(inside)
+    assert tuple(rows[len(inside)]) == (json.dumps(out[0][1], ensure_ascii=False), "denied", None, "app")
+    assert (outside / "x.txt").read_text(encoding="utf-8") == "чужое\n"
+
+
+def test_always_in_the_project_does_not_let_claude_code_write_outside_it(hub, tmp_path, monkeypatch):  # noqa: F811
+    """ВО46 the way Claude Code's requests come (its --permission-prompt-tool, the hub's MCP; a stand-in CLI): after
+    «Всегда в проекте» on a write, its next write into the project is not asked in another chat of the project, and
+    one by a full path outside the project is - without a «да» that file is not written."""
+    outside = tmp_path / "outside" / "x.txt"
+    monkeypatch.setenv("FAKE_CLAUDE_WRITE", json.dumps({"docs/new.md": "x\n"}))
+    first = chat_with_project(hub)
+    send(hub, first, "write it")
+    asked = hub.wait_approval()
+    assert asked["tool"] == "Write" and asked["rule"] == "write"
+    answer = {"allow": True, "scope": "project"}
+    assert hub.http.post(f"/v1/approvals/{asked['id']}", json=answer).status_code == 200
+    hub.wait_idle(first)
+    assert (hub.repo / "docs" / "new.md").read_text(encoding="utf-8") == "x\n"
+    assert [r["grant_key"] for r in hub.http.get(f"/v1/projects/{hub.pid}/rules").json()["rules"]] == ["write"]
+
+    monkeypatch.setenv("FAKE_CLAUDE_WRITE", json.dumps({"docs/second.md": "y\n", str(outside): "z\n"}))
+    other = chat_with_project(hub)
+    send(hub, other, "write more")
+    deadline = time.monotonic() + 60
+    while not (pending := hub.http.get("/v1/approvals").json()["approvals"]):
+        if not hub.http.get(f"/v1/conversations/{other}").json()["busy"]:
+            break
+        assert time.monotonic() < deadline, "neither a request nor the turn's end"
+        time.sleep(0.05)
+    assert pending, f"the write outside the project was not asked; the file is there: {outside.exists()}"
+    (asked,) = pending
+    assert asked["tool"] == "Write" and asked["input"]["file_path"] == str(outside)
+    assert (hub.repo / "docs" / "second.md").read_text(encoding="utf-8") == "y\n"  # inside: the rule answered
+    assert not outside.exists()
+    assert hub.http.post(f"/v1/approvals/{asked['id']}", json={"allow": False}).status_code == 200
+    chat = hub.wait_idle(other)
+    assert chat["messages"][-1]["content"][0]["text"] == f"docs/second.md: allow; {outside}: deny"
+    assert not outside.exists()

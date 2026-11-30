@@ -5,10 +5,12 @@ request lands here, in the same queue the hub's own agents will use (stage 5). T
 allow once, allow for this chat, allow always for this project (a rule, stage 5), or deny with a comment the
 agent reads. An answer "for this chat" or "for this project" covers later requests of the same kind there - the same
 tool, or for a command the same command - except destructive commands (git push, reset --hard, rm -r...), which are
-asked every time (D17). Each request is a row in `approvals` with who asked, what, and who answered how; nothing is
-forgotten. The hub's own models ask here too, before they write a file (write_file, edit_file). A write into a file
-the window's editor holds with unsaved edits (`Unsaved`, D47) is asked in every mode, and no answer covers it.
-Such a write's request shows its hunks too (17.2, D51), and the user may allow only some of them - this once.
+asked every time (D17). A project's rule answers for a write only when the write lands inside the project
+(in_project): a file elsewhere on the disk is asked about as ever. Each request is a row in `approvals` with who
+asked, what, and who answered how; nothing is forgotten. The hub's own models ask here too, before they write a file
+(write_file, edit_file). A write into a file the window's editor holds with unsaved edits (`Unsaved`, D47) is asked
+in every mode, and no answer covers it. Such a write's request shows its hunks too (17.2, D51), and the user may
+allow only some of them - this once.
 
 Events: approval.requested {approval}, approval.decided {approval} - both in the feed. A request still open when
 its run ends (or the hub stops) is closed as expired: nobody waits for that answer any more.
@@ -20,6 +22,7 @@ import asyncio
 import contextlib
 import difflib
 import json
+import ntpath
 import os
 import re
 import sqlite3
@@ -289,10 +292,8 @@ def beyond_full(tool: str, data: dict[str, Any], root: Path | None = None, *, un
 def written(tool: str, data: dict[str, Any], root: Path | None) -> Path | None:
     """The file a write names: the hub's tools count their path from the project, Claude Code's is absolute or counts
     from it too; None for what is not a write, or a relative path with no project to count from."""
-    if tool not in WRITE_TOOLS:
-        return None
-    name = data.get("path" if tool in HUB_WRITES else "notebook_path" if tool == "NotebookEdit" else "file_path")
-    if not isinstance(name, str) or not name.strip():
+    name = _named(tool, data)
+    if not name:
         return None
     path = Path(name.strip())
     if not path.is_absolute():
@@ -300,6 +301,39 @@ def written(tool: str, data: dict[str, Any], root: Path | None) -> Path | None:
             return None
         path = root / path
     return path
+
+
+def _named(tool: str, data: dict[str, Any]) -> str:
+    """The path a write names, as it was given; '' for what is not a write or names none."""
+    if tool not in WRITE_TOOLS:
+        return ""
+    name = data.get("path" if tool in HUB_WRITES else "notebook_path" if tool == "NotebookEdit" else "file_path")
+    return name if isinstance(name, str) and name.strip() else ""
+
+
+def in_project(tool: str, data: dict[str, Any], root: Path | None) -> bool:
+    """Does this write land inside the project at `root`? Only then a rule of the project answers for it (the audit
+    of internal errors, ВО46: «Всегда в проекте» on an edit let Claude Code write anywhere on the disk - its paths are
+    full ones). The path is read as the write itself reads it: the hub's own tools' as they resolve it
+    (projects.resolve_inside); Claude Code's - full, or counted from the project - by the real file it leads to, so
+    `..`, a junction or a link out of the project are outside, and the hub's own data inside a project is too. Another
+    drive or a share is outside without being looked at: nothing is opened there. A spelling Windows reads its own way
+    - a name ending in a dot or a space, a stream (`a.txt:x`), a device (`nul`) - is not judged at all, nor is a
+    request with no path, a path with no project to count from, or one that does not resolve: the user is asked.
+    Reads the disk: not for the event loop."""
+    name, path = _named(tool, data), written(tool, data, root)
+    if root is None or path is None:
+        return False
+    try:
+        if tool in HUB_WRITES:
+            projects.resolve_inside(root, name)
+            return True
+        if ntpath.isreserved(name) or path.drive.casefold() != root.drive.casefold():
+            return False
+        real, home = path.resolve(), root.resolve()
+        return real.is_relative_to(home) and not projects.private(home, real)
+    except projects.ProjectError, OSError, ValueError:
+        return False
 
 
 class Unsaved:
@@ -603,22 +637,32 @@ class ApprovalQueue:
     ) -> Decision:
         """Queues the request and waits for the user's answer - or answers at once when an earlier answer "for this
         chat", or a rule of the project, covers it (unless `cover` is off: the coordinator's check commands; nor over
-        the user's unsaved edits, D47). A chat that has read the web is covered too since 0.1.17: its cards say it
-        (`tainted`). `unasked`: an autonomous run in «Полный» (D56) - kept as allowed by the level,
-        nobody waits; what it may not do unasked the caller refused before (beyond_full)."""
+        the user's unsaved edits, D47; a rule covers a write only inside the project, in_project). A chat that has
+        read the web is covered too since 0.1.17: its cards say it (`tainted`). `unasked`: an autonomous run in
+        «Полный» (D56) - kept as allowed by the level, nobody waits; what it may not do unasked the caller refused
+        before (beyond_full)."""
         unsaved = self.unsaved.holds(tool, data, root)
         key = grant_key(tool, data, root) if cover and not unsaved else None
         approval_id = uuid.uuid4().hex[:12]
         shown = await asyncio.to_thread(preview, tool, data, root)
         if project_id is None:  # a part is kept as a change of a project (17.3): no project, no choosing
             shown.pop("hunks", None)
+        # a project's rule answers for a write only inside the project (in_project): looked up on the disk, off the loop
+        ruled = tool not in WRITE_TOOLS or (
+            key is not None and project_id is not None and await asyncio.to_thread(in_project, tool, data, root)
+        )
 
         def write(conn: sqlite3.Connection) -> sqlite3.Row:
             covered = key is not None and (
                 key in SAFE_COMMANDS
                 or _chat_allows(conn, conversation_id, key)
-                or _rule_allows(conn, project_id, key)  # a rule kept before 0.1.17: that tool, that very command
-                or _rule_allows(conn, project_id, rule_key(tool, key))
+                or (
+                    ruled
+                    and (
+                        _rule_allows(conn, project_id, key)  # a rule kept before 0.1.17: that tool, that command
+                        or _rule_allows(conn, project_id, rule_key(tool, key))
+                    )
+                )
             )
             by = FULL_BY if unasked else "hub" if covered else None
             conn.execute(
