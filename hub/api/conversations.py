@@ -207,10 +207,11 @@ async def delete_conversation(
     chat = request.app.state.chat
     chat.after_turn.pop(conversation_id, None)  # nothing waits for its turn now (19.7)
     # an agent's run stops first: one waiting for the GPU would take it with its row gone, and keep it
-    await request.app.state.agents.cancel(conversation_id)
+    await request.app.state.agents.chat_deleting(conversation_id)
     # and the chat goes once its answer has ended (portion 9, step 1): else the answer's end writes into nothing
     if not await chat.ended(conversation_id):
         log.warning("the answer in %s did not end within its time: the chat is deleted under it", conversation_id)
+    await request.app.state.agents.chat_deleted(conversation_id)  # a batch's task: its row while it is found
     attached = await request.app.state.db.acall(lambda conn: _attached(conn, conversation_id))
     deleted = await request.app.state.db.acall(lambda conn: store.delete_conversation(conn, conversation_id))
     if not deleted:

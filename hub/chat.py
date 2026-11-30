@@ -191,6 +191,7 @@ class ChatService:
         self._runs: dict[str, asyncio.Event] = {}  # conversation_id -> cancel flag of its active run
         self._tasks: set[asyncio.Task] = set()  # the answers going on: the hub waits for them when it stops
         self._answers: dict[str, asyncio.Task] = {}  # conversation_id -> its answer's task: deleting waits for it
+        self.end_wait_s = STOP_WAIT_S  # how long (`ended`)
         self.stopping = False  # the hub stops: nothing new starts, and what is stopped is not the user's «Стоп»
         self.terminals = None  # set by the server: the tools read terminals and processes through them
         self.processes = None
@@ -317,13 +318,13 @@ class ChatService:
                                if self._answers.get(conversation_id) is done else None)  # fmt: skip
         task.add_done_callback(log_task_exception)
 
-    async def ended(self, conversation_id: str, wait_s: float = STOP_WAIT_S) -> bool:
-        """(portion 9, step 1) Whether the chat's answer has ended - waited for up to `wait_s`, once it was stopped:
-        a deleted chat goes only after it, or the answer's end writes into a chat no longer there."""
+    async def ended(self, conversation_id: str) -> bool:
+        """(portion 9, step 1) Whether the chat's answer has ended - waited for up to `end_wait_s`, once it was
+        stopped: a deleted chat goes only after it, or the answer's end writes into a chat no longer there."""
         task = self._answers.get(conversation_id)
         if task is None:
             return True
-        done, _ = await asyncio.wait({task}, timeout=wait_s)
+        done, _ = await asyncio.wait({task}, timeout=self.end_wait_s)
         return bool(done)
 
     async def _gone(self, conversation_id: str) -> bool:

@@ -119,6 +119,7 @@ ENDED = {"done": "done", "error": "failed", "cancelled": "cancelled"}  # a run's
 # did not pass in ROUNDS rounds, or cannot be made: a person is needed (16.3)
 STATUSES = ("done", "escalated", "failed", "cancelled", "skipped", "checking", "running", "pending")
 MISSED = {"failed": "failed", "skipped": "was skipped", "cancelled": "was cancelled", "escalated": "needs a person"}
+CHAT_DELETED = "its chat was deleted"  # a run's end when the user deleted its chat (portion 9, step 2)
 DONE_WHEN = "\n\nDONE WHEN (the hub checks it when you end; you cannot declare it done):\n"
 FILES_NOTE = "\n\nTHE FILES OF THIS TASK - their text is in your context (read_file gives more of a long one): "
 UNCHECKED = "the hub restarted before the task was checked: nobody checks it now"
@@ -742,6 +743,7 @@ class AgentRunner:
         self._ended: dict[str, asyncio.Event] = {}  # sub-runs a coordinator waits for
         self._resumed: dict[str, asyncio.Event] = {}  # coordinators whose batch goes on after a restart: their «Стоп»
         self._resuming: set[asyncio.Task] = set()
+        self._why: dict[str, str] = {}  # runs stopped for a reason of the hub's: what their end says (portion 9)
         self.goals = None  # set by the server: the goals' checks check a batch's tasks too (16.3)
 
     @property
@@ -1477,6 +1479,28 @@ class AgentRunner:
             await self._bus.publish("sandbox.discarded", {"conversation_id": coordinator, "task_ids": gone})
         return {"discarded": gone}
 
+    async def chat_deleting(self, run_id: str) -> bool:
+        """(portion 9, step 2) The run's chat is about to be deleted: the run stops, and its end says why."""
+        self._why[run_id] = CHAT_DELETED
+        return await self.cancel(run_id)
+
+    async def chat_deleted(self, run_id: str) -> None:
+        """A batch's task whose chat is about to go, its run not ended in time: deleting the chat lets go of the
+        board row's `run_id`, and the run's end would find no row - it is «cancelled» now, while it can be found."""
+        self._why.pop(run_id, None)
+
+        def mark(conn):
+            row = conn.execute("SELECT coordinator FROM delegated_tasks WHERE run_id = ? AND status = 'running'",
+                               (run_id,)).fetchone()  # fmt: skip
+            if row is not None:
+                conn.execute("UPDATE delegated_tasks SET status = 'cancelled', detail = ?, ended_at = ?"
+                             " WHERE run_id = ? AND status = 'running'", (CHAT_DELETED, utc_now(), run_id))  # fmt: skip
+            return row[0] if row else None
+
+        coordinator = await self._db.acall(mark)
+        if coordinator:
+            await self._told(coordinator)
+
     async def cancel(self, run_id: str) -> bool:
         resumed = self._resumed.get(run_id)
         if resumed is not None:  # a coordinator whose batch goes on after a restart (61.5): stopped with it
@@ -1553,6 +1577,8 @@ class AgentRunner:
             self._gpu.release()
         if self._chat.stopping:  # the hub stops, not the run: it goes on after the restart as it was left (start)
             return
+        if (why := self._why.pop(run_id, None)) and not outcome.detail:
+            outcome.detail = why
         totals = outcome.totals
         status = outcome.status if outcome.status in ("done", "error", "cancelled") else "done"
         if self._chat.computer is not None:  # its hold on the desktop goes with it (D41)

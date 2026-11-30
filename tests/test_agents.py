@@ -418,6 +418,31 @@ def test_stopping_the_coordinator_stops_the_whole_batch(hub):  # noqa: F811
     assert (tasks["b"]["status"], tasks["b"]["run_id"]) == ("cancelled", None)  # it never began
 
 
+@pytest.mark.parametrize("in_time", [True, False])
+def test_a_batch_task_whose_chat_is_deleted_is_cancelled_on_the_board(hub, in_time):  # noqa: F811
+    """«Стабилизация» portion 9, step 2 (the audit of 2026-11-10, set aside by the user): the user deletes the chat
+    of a batch's task while it works. Deleting the chat let go of the board row's `run_id` (ON DELETE SET NULL), and
+    the run's end, looking for its row by that `run_id`, found none: the row stood «running» for ever, under a
+    coordinator that had long finished. Now it is «cancelled», saying its chat was deleted - whether the run ended
+    before its chat went (step 1 waits for it) or not (`in_time` False: the wait over at once)."""
+    provider = plug(hub, ByTask("cloudy", "cloud", {"Сделай дело": [[batch(
+        ("a", "Писатель", "долго"), ("b", "Читатель", "быстро"))]]}, pause=30))  # fmt: skip
+    profile(hub, name="Писатель", model_id="cloudy/echo", tools=[])
+    profile(hub, name="Читатель", model_id="cloudy/echo", tools=[])
+    boss = profile(hub, name="Координатор", model_id="cloudy/echo", tools=["delegate_tasks"])
+    if not in_time:
+        hub.app.state.chat.end_wait_s = 0
+    run_id = hub.post(f"/v1/agents/{boss['id']}/runs", json={"task": "Сделай дело"}).json()["id"]
+    wait(lambda: provider.active == 2)
+    tasks = {t["task_id"]: t for t in hub.get(f"/v1/runs/{run_id}/tasks").json()["tasks"]}
+    assert hub.delete(f"/v1/conversations/{tasks['a']['run_id']}").status_code == 204
+    hub.post(f"/v1/runs/{tasks['b']['run_id']}/cancel")  # b ends too: the coordinator is not kept waiting 30 s
+    assert ended(hub, run_id)["status"] == "done"
+    tasks = {t["task_id"]: t for t in hub.get(f"/v1/runs/{run_id}/tasks").json()["tasks"]}
+    assert (tasks["a"]["status"], tasks["a"]["detail"]) == ("cancelled", "its chat was deleted"), tasks["a"]
+    assert tasks["b"]["status"] == "cancelled"
+
+
 def test_writing_tasks_work_in_sandboxes_and_the_user_applies_them_all(hub, repo):  # noqa: F811
     """16.2 (D50): a task that may write gets a sandbox of its own (the project stays as it is); the task after it
     starts from what it left; the board names the changes; «Применить всё» puts them onto the project in order."""
