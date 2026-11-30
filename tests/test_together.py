@@ -501,6 +501,29 @@ def test_deleting_a_queued_runs_chat_lets_the_gpu_go_on(hub, repo):  # noqa: F81
     assert ended(hub, third, timeout=10)["status"] == "done"
 
 
+def test_deleting_a_chat_mid_answer_ends_the_answer_before_the_chat_goes(served, stalled, caplog):  # noqa: F811
+    """«Стабилизация» portion 9, step 1 (the audit of 2026-11-10, set aside by the user): a chat deleted while its
+    model answers. Deleting stopped the answer and took the chat away at once; the answer, ending a moment later,
+    wrote its piece into a chat no longer there - `IntegrityError`, «chat run … crashed» in the hub's log and
+    `chat.error` to the window for a chat it no longer has. Now the chat goes once its answer has ended."""
+    served.app.state.gateway.register(OpenAICompatProvider("stalled", stalled.url))
+    assert served.http.post("/v1/models/sync").status_code == 200
+    cid = served.http.post("/v1/conversations", json={}).json()["id"]
+    token = (data_paths().tokens / "app.token").read_text(encoding="utf-8")
+    with window_listening(served, token) as (events, _links):
+        body = {"content": "go", "model_id": "stalled/coder"}
+        assert served.http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
+        wait(lambda: of_kind(events, "chat.delta"))
+        assert served.http.delete(f"/v1/conversations/{cid}").status_code == 204
+        assert stalled.closed.wait(5), "the deleted chat's answer still asks the model"
+        wait(lambda: not served.app.state.chat._tasks, timeout=10)  # the answer's task has ended
+        time.sleep(0.3)  # what it would publish reaches the window
+    assert served.http.get(f"/v1/conversations/{cid}").status_code == 404
+    broke = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert not broke, broke
+    assert not [e for e in of_kind(events, "chat.error") if e["payload"].get("conversation_id") == cid]
+
+
 def test_a_coordinator_goes_on_when_its_sub_runs_chat_is_deleted(hub, repo):  # noqa: F811
     """A coordinator waits for its sub-run, and the user deletes the sub-run's chat. The sub-run's end found no row
     to write into and fell before it told the coordinator, who waited for ever - a stop could not end it. Now the

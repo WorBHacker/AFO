@@ -190,6 +190,7 @@ class ChatService:
         self._gateway = gateway
         self._runs: dict[str, asyncio.Event] = {}  # conversation_id -> cancel flag of its active run
         self._tasks: set[asyncio.Task] = set()  # the answers going on: the hub waits for them when it stops
+        self._answers: dict[str, asyncio.Task] = {}  # conversation_id -> its answer's task: deleting waits for it
         self.stopping = False  # the hub stops: nothing new starts, and what is stopped is not the user's «Стоп»
         self.terminals = None  # set by the server: the tools read terminals and processes through them
         self.processes = None
@@ -292,9 +293,10 @@ class ChatService:
             self._runs.pop(conversation_id, None)
             raise
         if agent:
-            self._launch(self._run_agent(conversation_id, model, text, cancel, client_id, effort=effort))
+            self._launch(conversation_id, self._run_agent(conversation_id, model, text, cancel, client_id,
+                                                          effort=effort))  # fmt: skip
         else:
-            self._launch(self._run(conversation_id, model, effort, cancel, client_id, asker=CHAT))
+            self._launch(conversation_id, self._run(conversation_id, model, effort, cancel, client_id, asker=CHAT))
         return user_msg.to_json()
 
     def _check_free(self, conversation_id: str) -> None:
@@ -304,12 +306,29 @@ class ChatService:
         if conversation_id in self._runs:
             raise GatewayError("this conversation already has a run in progress")
 
-    def _launch(self, run: Coroutine[Any, Any, None]) -> None:
-        """An answer under way: kept till it ends, so that the hub stopping waits for it (stop)."""
+    def _launch(self, conversation_id: str, run: Coroutine[Any, Any, None]) -> None:
+        """An answer under way: kept till it ends, so that the hub stopping waits for it (stop), and deleting its
+        chat too (`ended`)."""
         task = asyncio.create_task(run)
         self._tasks.add(task)
+        self._answers[conversation_id] = task
         task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(lambda done: self._answers.pop(conversation_id, None)
+                               if self._answers.get(conversation_id) is done else None)  # fmt: skip
         task.add_done_callback(log_task_exception)
+
+    async def ended(self, conversation_id: str, wait_s: float = STOP_WAIT_S) -> bool:
+        """(portion 9, step 1) Whether the chat's answer has ended - waited for up to `wait_s`, once it was stopped:
+        a deleted chat goes only after it, or the answer's end writes into a chat no longer there."""
+        task = self._answers.get(conversation_id)
+        if task is None:
+            return True
+        done, _ = await asyncio.wait({task}, timeout=wait_s)
+        return bool(done)
+
+    async def _gone(self, conversation_id: str) -> bool:
+        """The chat was deleted while its answer went on (one that did not end in `ended`'s time)."""
+        return not await self._db.acall(lambda conn: store.conversation_exists(conn, conversation_id))
 
     async def _attached_files(self, model: dict, files: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """The blocks of the files sent with a message - refused (GatewayError) when one cannot be read, or when
@@ -427,9 +446,10 @@ class ChatService:
         cancel = asyncio.Event()
         self._runs[conversation_id] = cancel
         self._launch(
+            conversation_id,
             self._run(
                 conversation_id, model, effort, cancel, client_id, limits=limits, outcome=Outcome(), on_end=on_end
-            )
+            ),
         )
 
     async def go_on(
@@ -471,10 +491,10 @@ class ChatService:
             self._runs.pop(conversation_id, None)
             raise
         if agent:
-            self._launch(self._run_agent(conversation_id, model, note, cancel, client_id, max_turns=limits.max_steps,
-                                         effort=effort))  # fmt: skip
+            self._launch(conversation_id, self._run_agent(conversation_id, model, note, cancel, client_id,
+                                                          max_turns=limits.max_steps, effort=effort))  # fmt: skip
         else:
-            self._launch(self._run(conversation_id, model, effort, cancel, client_id, limits=limits))
+            self._launch(conversation_id, self._run(conversation_id, model, effort, cancel, client_id, limits=limits))
 
     async def tool_projects(self, conversation_id: str) -> list:
         """The chat's projects as its tools see them: in «Песочница» a git project is its worktree (D17, 9.4b)."""
@@ -515,6 +535,10 @@ class ChatService:
             await self._bus.publish("chat.error", {"conversation_id": conversation_id, "detail": str(exc),
                                                    "model_id": model["id"]})  # fmt: skip
         except Exception:
+            if await self._gone(conversation_id):  # deleted meanwhile: its end has nowhere to go, and nobody to tell
+                log.info("chat %s was deleted mid-answer: the answer's end is not kept", conversation_id)
+                outcome.status = "cancelled"
+                return
             log.exception("chat run for %s crashed", conversation_id)
             outcome.status, outcome.detail = "error", "internal error"
             await self._bus.publish("chat.error", {"conversation_id": conversation_id, "detail": "internal error",
@@ -579,6 +603,10 @@ class ChatService:
             await self._bus.publish("chat.error", {"conversation_id": conversation_id, "detail": str(exc),
                                                    "model_id": model["id"]})  # fmt: skip
         except Exception:
+            if await self._gone(conversation_id):  # deleted meanwhile, as a chat run's (`_run`)
+                log.info("chat %s was deleted mid-turn: Claude Code's end is not kept", conversation_id)
+                outcome.status = "cancelled"
+                return
             log.exception("claude code turn for %s crashed", conversation_id)
             outcome.status, outcome.detail = "error", "internal error"
             await self._bus.publish("chat.error", {"conversation_id": conversation_id, "detail": "internal error",
