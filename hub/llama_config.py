@@ -46,6 +46,9 @@ KEEP_BACKUPS = 10
 # a write's os.replace refused while another program reads the file (Windows): tried again after these, ~3 s in all
 REPLACE_WAITS_S = (0.05, 0.1, 0.2, 0.4, 0.8, 1.6)
 RELOAD_S = 15.0  # llama-swap rereads the file within a second or two (--watch-config)
+# llama-swap --watch-config looks at the file every 2 s (the real one, 2026-12-01: a change was seen 0.4-1.4 s after
+# the write): a write that nothing in its list tells from the file before it counts as read after this long (ВО18)
+WATCH_S = 3.0
 NOT_ANSWERING = N_("llama-swap не отвечает")  # what reloaded() says, in the language: compared as tr(NOT_ANSWERING)
 
 # the launch settings: the flags that carry each (the first is written when the flag is new)
@@ -1210,7 +1213,8 @@ async def model_efforts(path: Path | None = None) -> dict[str, list[str]]:
 
 async def reloaded(base_url: str, ids: list[str], context: tuple[str, int | str] | None = None, *,
                    timeout_s: float | None = None, gone: list[str] | None = None,
-                   meta: tuple[str, dict[str, Any]] | None = None) -> tuple[bool, str]:  # fmt: skip
+                   meta: tuple[str, dict[str, Any]] | None = None,
+                   watch_s: float = 0.0) -> tuple[bool, str]:  # fmt: skip
     """Whether llama-swap read the file: it lists every model again (and the new context, when that changed) - and
     none of `gone`, the models taken out of the file (52.7): the one sign of a reread when no model is new. `meta`
     (45.5): a block written anew under the same name - its metadata as llama-swap passes it on (meta.llamaswap), each
@@ -1218,9 +1222,14 @@ async def reloaded(base_url: str, ids: list[str], context: tuple[str, int | str]
     meets the old model shutting down («group is shutting down»). `context` - a model and the context its block's
     metadata says now (`told_context`; ВО17: llama-swap tells that and nothing of the command - one who waits for a
     context the metadata does not say waits for nothing), compared as text: a number a person put in quotes comes
-    back as a string."""
+    back as a string. `watch_s` (ВО18) - for a write that nothing in the list tells from the file before it (a
+    flag changed, a copy put back: no model new or gone, no context or metadata told anew): llama-swap looks at its
+    file every 2 s, and until then lists - and runs - what it read before; «yes» is then said not sooner than this
+    long after the call, by its list asked for once more. A llama-swap that does not answer is waited for no longer
+    than without it."""
     url = f"{base_url.rstrip('/')}/v1/models"
-    deadline = time.monotonic() + (timeout_s or RELOAD_S)
+    started = time.monotonic()
+    deadline = started + (timeout_s or RELOAD_S)
     seen = ""
     async with httpx.AsyncClient(timeout=3.0) as http:
         while time.monotonic() < deadline:
@@ -1238,7 +1247,12 @@ async def reloaded(base_url: str, ids: list[str], context: tuple[str, int | str]
                                             for k, v in meta[1].items())  # fmt: skip
                 told = context is None or (said is not None and str(said) == str(context[1]))
                 if not missing and not still and told and fresh:
-                    return True, ""
+                    wait = started + watch_s - time.monotonic()
+                    if wait <= 0:
+                        return True, ""
+                    await asyncio.sleep(wait)  # it answers: by then it has looked at the file - its list once more
+                    deadline = time.monotonic() + (timeout_s or RELOAD_S)
+                    continue
                 seen = tr("llama-swap не видит: {models}", models=", ".join(missing)) if missing else \
                     tr("llama-swap ещё не перечитал файл")  # fmt: skip
             await asyncio.sleep(0.5)

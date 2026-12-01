@@ -486,6 +486,9 @@ def hub(tmp_path, monkeypatch):
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeLlamaSwap)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setattr("hub.llama_config.RELOAD_S", 2.0)
+    # this stand-in reads the file at once: no wait for llama-swap's look at it (ВО18) - one test makes it, with
+    # the stand-in rereading as --watch-config does
+    monkeypatch.setattr("hub.llama_config.WATCH_S", 0.0)
     app = create_app(HubSettings(paths=data_paths(), llama_swap_url=f"http://127.0.0.1:{server.server_port}",
                                  status_interval_s=0, process_interval_s=0))  # fmt: skip
     with TestClient(app, base_url="http://127.0.0.1:8765") as client:
@@ -1587,3 +1590,77 @@ def test_a_new_context_of_a_persons_own_block_is_taken(hub, monkeypatch):
     refused = hub.put("/v1/llama/models/huge", json={"changes": {"context": 65536}})
     assert refused.status_code == 502 and "конфиг возвращён" in refused.json()["detail"]
     assert hub.config.read_text(encoding="utf-8") == before
+
+
+WATCH_S, RELOAD_S = lc.WATCH_S, lc.RELOAD_S  # the real waits: the `hub` fixture's are 0 and 2 s
+
+
+def test_a_change_counts_as_read_when_llama_swap_could_have_read_it(hub, monkeypatch):
+    """The audit of internal errors, part 4, step 4.2 (ВО18): llama-swap looks at its file every 2 s (the real one,
+    2026-12-01: a change was seen 0.4-1.4 s after the write). A change that is no new context has no sign of its own
+    in llama-swap's list, and the hub said «verified» at once - before llama-swap had read the file: «Проверить
+    запуск» right after the save met llama-swap stopping its models («group is shutting down») and the good change
+    was taken back - or was answered by the model still loaded with the old settings, a false «ok». Now such a write
+    counts as read not sooner than llama-swap could have looked at the file (WATCH_S, the tuning's own wait), a copy
+    put back too; and a trial that meets «shutting down» all the same is asked once more before it is judged. The
+    stand-in rereads the file 2 s after it changed, as --watch-config."""
+    monkeypatch.setattr(lc, "WATCH_S", WATCH_S)
+    monkeypatch.setattr(lc, "RELOAD_S", RELOAD_S)
+    for name, value in (("reread_s", 2.0), ("read", None), ("stopping", 0)):
+        monkeypatch.setattr(FakeLlamaSwap, name, value)
+
+    def read_by_llama_swap():
+        return (FakeLlamaSwap.read or ("", None))[0]
+
+    assert hub.post("/v1/llama/models/big/trial").json()["ok"]  # loaded with the settings as they are
+    started = time.monotonic()
+    done = hub.put("/v1/llama/models/big", json={"changes": {"gpu_layers": 40}}).json()
+    took = time.monotonic() - started
+    assert done["changed"] and done["verified"]
+    written = hub.config.read_text(encoding="utf-8")
+    trial = hub.post("/v1/llama/models/big/trial").json()  # at once, as the window's «Проверить запуск»
+    assert trial["ok"] and "restored" not in trial, trial
+    assert hub.config.read_text(encoding="utf-8") == written and lc.model_view(written, "big")["gpu_layers"] == 40
+    assert hub.app.state.llama_trial is None  # it starts with them: the copy is let go
+    assert 2.0 <= took < 2.0 + WATCH_S + 2, f"the save took {took:.2f} s"
+    # a copy put back: no other sign of a reread either
+    back = hub.post("/v1/llama/restore", json={"backup": done["backup"]}).json()
+    assert back["verified"] and hub.config.read_text(encoding="utf-8") == CONFIG
+    assert read_by_llama_swap() == CONFIG, "«verified» before llama-swap had read the copy put back"
+    # a new context is its own sign, as before: «verified» once llama-swap tells it
+    done = hub.put("/v1/llama/models/big", json={"changes": {"context": 49152}}).json()
+    assert done["verified"] and read_by_llama_swap() == hub.config.read_text(encoding="utf-8")
+
+    # llama-swap still stopping its models when the trial comes: asked once more after a pause - then it is judged
+    monkeypatch.setattr(lc, "WATCH_S", 0.0)
+    monkeypatch.setattr(FakeLlamaSwap, "reread_s", 0.0)
+    monkeypatch.setattr("hub.api.llama.TRIAL_RETRY_S", 0.2)
+    hub.put("/v1/llama/models/big", json={"changes": {"gpu_layers": 30}})
+    written = hub.config.read_text(encoding="utf-8")
+    monkeypatch.setattr(FakeLlamaSwap, "stopping", 1)
+    asked = len(FakeLlamaSwap.asked)
+    trial = hub.post("/v1/llama/models/big/trial").json()
+    assert trial["ok"] and "restored" not in trial and len(FakeLlamaSwap.asked) - asked == 2, trial
+    assert hub.config.read_text(encoding="utf-8") == written
+    # twice in a row: a failure as before - the change is taken back
+    done = hub.put("/v1/llama/models/big", json={"changes": {"gpu_layers": 20}}).json()
+    monkeypatch.setattr(FakeLlamaSwap, "stopping", 2)
+    asked = len(FakeLlamaSwap.asked)
+    trial = hub.post("/v1/llama/models/big/trial").json()
+    assert not trial["ok"] and "shutting down" in trial["error"] and trial["restored"] == done["backup"], trial
+    assert len(FakeLlamaSwap.asked) - asked == 2 and hub.config.read_text(encoding="utf-8") == written
+    # a model that does not start is not asked twice
+    hub.put("/v1/llama/models/big", json={"changes": {"gpu_layers": 20}})
+    monkeypatch.setattr(FakeLlamaSwap, "fail", True)
+    asked = len(FakeLlamaSwap.asked)
+    trial = hub.post("/v1/llama/models/big/trial").json()
+    assert not trial["ok"] and trial["restored"] and len(FakeLlamaSwap.asked) - asked == 1
+
+
+def test_a_llama_swap_that_does_not_answer_is_not_waited_for_longer(monkeypatch):
+    """ВО18, the other side: the wait for llama-swap's look at the file is made only when llama-swap answers - a hub
+    without one (it is not started yet, or has fallen) keeps a write as before, after the same time."""
+    monkeypatch.setattr(lc, "RELOAD_S", 0.5)
+    started = time.monotonic()
+    assert asyncio.run(lc.reloaded("http://127.0.0.1:9", ["big"], watch_s=30.0)) == (False, "llama-swap не отвечает")
+    assert time.monotonic() - started < 10.0

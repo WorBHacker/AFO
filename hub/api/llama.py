@@ -24,13 +24,14 @@ from common.llama_memory import draft_load, estimate, moe_load
 from .. import llama_config, store
 from ..auth import APP_CLIENT, Client
 from ..gpu_card import BUTTON, ask_as
-from ..tuning import server_path
+from ..tuning import RELOADING, server_path
 from .deps import require_client
 from .model_settings import run_check
 
 log = logging.getLogger("hub.llama")
 router = APIRouter(prefix="/v1/llama")
 PROVIDER = "llama-swap"
+TRIAL_RETRY_S = 2.0  # a trial that met llama-swap stopping its models is asked again after this long, once (ВО18)
 
 
 def require_app(client: Annotated[Client, Depends(require_client)]) -> Client:
@@ -107,7 +108,13 @@ async def models(request: Request, client: Annotated[Client, Depends(require_app
 
 
 async def _verify(request: Request, ids: list[str], context: tuple[str, str] | None) -> tuple[bool, str]:
-    return await llama_config.reloaded(request.app.state.settings.llama_swap_url, ids, context)
+    """Whether llama-swap read the file just written. A write that changed no context it tells - a flag, the ttl, a
+    copy put back - has no sign of its own in llama-swap's list: it counts as read not sooner than llama-swap could
+    have looked at the file (ВО18: `WATCH_S`, the tuning's own wait). Said «verified» at once, a trial right after the
+    save met llama-swap stopping its models - and the good change went back - or the model still loaded with the old
+    settings: a false «ok»."""
+    watch_s = 0.0 if context else llama_config.WATCH_S
+    return await llama_config.reloaded(request.app.state.settings.llama_swap_url, ids, context, watch_s=watch_s)
 
 
 class Change(BaseModel):
@@ -154,7 +161,9 @@ async def trial(request: Request, model_id: str, client: Annotated[Client, Depen
     were changed by the last write, that write is taken back (Q25; `_take_back`: `restored` - the copy's name, or
     `not_restored` - why nothing came back, in words); when it answers, that write's copy is let go - a later failure
     is not those settings'. When it answers with settings the memory estimate says do not fit, `over` says so: the
-    video card's driver lent it shared memory, it is several times slower (stage 28)."""
+    video card's driver lent it shared memory, it is several times slower (stage 28). A trial that meets llama-swap
+    stopping its models («group is shutting down»: it rereads the file, or lets another model go) is not these
+    settings failing (ВО18): it is asked once more after a pause, and only then judged."""
     state = request.app.state
     model = await state.db.acall(lambda conn: store.get_model(conn, f"{PROVIDER}/{model_id}"))
     if model is None or not model["enabled"]:
@@ -162,6 +171,9 @@ async def trial(request: Request, model_id: str, client: Annotated[Client, Depen
     tried = getattr(state, "llama_trial", None)  # the write this trial tries: read before the check's minutes
     ask_as(BUTTON)  # the settings' trial: the person's (48.9а)
     result = await run_check(state, model, client)
+    if not result.get("ok") and RELOADING in (result.get("error") or ""):
+        await asyncio.sleep(TRIAL_RETRY_S)
+        result = await run_check(state, model, client)
     if result.get("ok") and (judged := await _estimate(request, model_id)) and judged["verdict"] == "over":
         result["over"] = judged["text"]  # it answered from the shared memory the driver lent it: slower (stage 28)
     if tried and tried[0] == model_id:
