@@ -34,8 +34,12 @@ SECRET_FOLDERS = {".ssh", ".gnupg"}  # every file in them but a public key
 SECRET_PATHS = (".docker/config.json", ".kube/config")  # the folder makes these names secret
 NOT_SECRET = (".env.example", ".env.sample", ".env.template", ".env.dist", "*.pub")
 
+_KEY_BEGIN = r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----"
+_KEY_END = r"-----END (?:[A-Z]+ )*PRIVATE KEY-----"
+_KEY = rf"{_KEY_BEGIN}[\s\S]*?{_KEY_END}"  # a private key's block
+_JWT = r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"  # a JWT
 _TOKENS = [
-    r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z]+ )*PRIVATE KEY-----",
+    _KEY,
     r"\bsk-ant-[A-Za-z0-9_\-]{20,}",
     r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}",
     r"\bgh[pousr]_[A-Za-z0-9]{30,}",
@@ -44,7 +48,7 @@ _TOKENS = [
     r"\bAIza[0-9A-Za-z_\-]{35}",
     r"\bxox[abposr]-[A-Za-z0-9\-]{10,}",
     r"\b\d{8,10}:AA[A-Za-z0-9_\-]{33}\b",  # a Telegram bot token
-    r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}",  # a JWT
+    _JWT,
     r"\bhf_[A-Za-z0-9]{30,}",
     r"\bnpm_[A-Za-z0-9]{36}\b",
     r"\bglpat-[A-Za-z0-9_\-]{20,}",  # GitLab
@@ -53,23 +57,43 @@ _TOKENS = [
     r"\blct_[A-Za-z0-9_\-]{40,}",  # the hub's own client tokens (D31, D46)
 ]
 TOKEN = re.compile("|".join(f"(?:{t})" for t in _TOKENS))
+# The filter works in the hub's event loop, over every tool's output and every line of the log, and `re` lets nothing
+# else run meanwhile: a pattern that is tried from every position of a long run of characters, each try reading the
+# run to its end, held the whole hub - 6 seconds on a line of 16 thousand hex characters, four times that on a line
+# twice as long (ВО44).
+# So each pattern below reads a run once. `TOKEN` has two tokens of several parts that did not: a key's block (a
+# BEGIN line with no END after it was read to the text's end, and so was the next BEGIN) and a JWT (the same from
+# every `eyJ` of one run). `_OPENING` is `TOKEN` with only the beginning of these two; `_tokens` finishes them.
+_OPENINGS = {_KEY: rf"(?P<key>{_KEY_BEGIN})", _JWT: r"(?P<jwt>\beyJ)"}
+_OPENING = re.compile("|".join(f"(?:{_OPENINGS.get(t, t)})" for t in _TOKENS))
+_KEY_CLOSING = re.compile(_KEY_END)
+_JWT_WHOLE = re.compile(_JWT)
+_JWT_RUN = re.compile(r"[A-Za-z0-9_\-]*")
 # Authorization: Bearer <token> (a header in a log, a curl command, a request written down) - the scheme stays
 AUTHORIZATION = re.compile(
     r"(?P<head>\b(?:proxy-)?authorization[\"']?\s*[:=]\s*[\"']?(?:bearer|basic|token|bot)\s+)"
     r"(?P<value>[A-Za-z0-9._~+/=\-]{8,})",
     re.I,
 )
-# NAME=value, NAME: value, "name": "value" where the name says it is a secret
+# NAME=value, NAME: value, "name": "value" where the name says it is a secret. A name is a whole run of its
+# characters: it is tried once, where the run begins (a later place in the run would end the same way), a look ahead
+# says whether the run has a secret's word, and the run is taken at once (`++` gives nothing back)
 ASSIGNMENT = re.compile(
     r"""(?ix)
-    (?P<name>["']?[A-Za-z0-9_.\-]*(?:secret|token|passw(?:or)?d|passwd|pwd|api[_\-]?key|apikey|private[_\-]?key|
-        access[_\-]?key|auth[_\-]?key|client[_\-]?secret|credentials?)[A-Za-z0-9_.\-]*["']?)
+    (?P<name>["']?(?<![A-Za-z0-9_.\-])
+        (?=[A-Za-z0-9_.\-]*?(?:secret|token|passw(?:or)?d|passwd|pwd|api[_\-]?key|apikey|private[_\-]?key|
+            access[_\-]?key|auth[_\-]?key|client[_\-]?secret|credentials?))
+        [A-Za-z0-9_.\-]++["']?)
     (?P<sep>\s*(?:=|:)\s*)
     (?P<quote>["']?)(?P<value>[^\s"'#,;}{()\[\]<>`]{6,})(?P=quote)
     """
 )
-# scheme://user:password@host
-URL_PASSWORD = re.compile(r"(?P<head>\b[a-z][a-z0-9+.\-]*://[^:/\s@]+:)(?P<value>[^@\s/]{3,})(?P<tail>@)", re.I)
+# scheme://user:password@host. The scheme is read the same way, once for a run of its characters: the head begins
+# with the run, and the look ahead asks for what a scheme begins with - a letter that begins a word
+URL_PASSWORD = re.compile(
+    r"(?P<head>(?<![a-z0-9+.\-])(?=[a-z0-9+.\-]*?\b[a-z])[a-z0-9+.\-]++://[^:/\s@]+:)(?P<value>[^@\s/]{3,})(?P<tail>@)",
+    re.I,
+)
 CODE_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
 WORD = re.compile(r"[A-Za-z_]+")
 NOT_A_VALUE = {"true", "false", "null", "none", "required", "optional", "string", "example", "changeme", "xxxxxx"}
@@ -104,6 +128,42 @@ def mask_exactly(value: str, shortest: int = EXACT_MIN) -> None:
         if value not in _exact_values:
             _exact_values.add(value)
             _exact = re.compile("|".join(re.escape(v) for v in sorted(_exact_values, key=len, reverse=True)))
+
+
+def _tokens(text: str) -> tuple[str, int]:
+    """`text` with the tokens of `TOKEN` masked, and how many: what `TOKEN.sub` gives, in time proportional to the
+    text. A key's block and a JWT are found by their beginning and finished here, and what one failure says about
+    the beginnings after it is remembered: no END line further on - no later BEGIN has one either; a JWT that did
+    not come out of a run of its characters - none comes out of a later `eyJ` of that run, whose first part ends
+    where this one's did."""
+    parts: list[str] = []
+    count = copied = at = 0  # the text is copied up to `copied`; the search goes on from `at`
+    no_key_end = False
+    no_jwt_before = 0
+    while (found := _OPENING.search(text, at)) is not None:
+        end = found.end()
+        if found.lastgroup == "key":
+            closing = None if no_key_end else _KEY_CLOSING.search(text, end)
+            if closing is None:
+                no_key_end = True
+                at = found.start() + 1
+                continue
+            end = closing.end()
+        elif found.lastgroup == "jwt":
+            whole = None
+            if found.start() >= no_jwt_before:
+                whole = _JWT_WHOLE.match(text, found.start())
+                if whole is None:
+                    no_jwt_before = _JWT_RUN.match(text, found.start()).end()
+            if whole is None:
+                at = found.start() + 1
+                continue
+            end = whole.end()
+        parts += (text[copied : found.start()], MASK)
+        count += 1
+        copied = at = end
+    parts.append(text[copied:])
+    return "".join(parts), count
 
 
 def redact(text: str) -> tuple[str, int]:
@@ -145,7 +205,8 @@ def redact(text: str) -> tuple[str, int]:
 
     if _exact is not None:
         text = _exact.sub(token, text)
-    text = TOKEN.sub(token, text)
+    text, tokens = _tokens(text)
+    count += tokens
     text = AUTHORIZATION.sub(header, text)
     text = URL_PASSWORD.sub(url, text)
     text = ASSIGNMENT.sub(assignment, text)
