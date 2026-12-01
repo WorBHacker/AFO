@@ -47,6 +47,11 @@ from .singleton import AlreadyRunning, InstanceLock
 EXIT_ALREADY_RUNNING = 3
 EXIT_PORT_BUSY = 4
 STOP_TIMEOUT_S = 20
+# how long POST /v1/shutdown may take to answer: it ends the answers going on first (ChatService.stop waits for them)
+ASK_TIMEOUT_S = 30
+# how long the server waits for its requests in work once it is told to end; then they are cut off. What waits for a
+# person is let go before that (server.release_waiting): without a limit one request held the hub for ever (ВО43)
+GRACE_S = 5
 
 
 def serve(settings: HubSettings) -> int:
@@ -108,6 +113,7 @@ def _run_uvicorn(settings: HubSettings) -> None:
         log_config=None,  # uvicorn's loggers go to our handlers (common.logging_setup)
         ws="websockets-sansio",
         lifespan="on",
+        timeout_graceful_shutdown=GRACE_S,
     )
     server = uvicorn.Server(config)
     app.state.request_shutdown = lambda: setattr(server, "should_exit", True)
@@ -147,8 +153,35 @@ def _running_hub(settings: HubSettings) -> tuple[str, str] | None:
     return f"http://{info['host']}:{info['port']}", token
 
 
+def _hub_process(settings: HubSettings):
+    """The running hub's process, by the pid in hub.json (psutil's: it tells the process from a later one with its
+    number); None when it is not read or the process is gone."""
+    import psutil
+
+    try:
+        return psutil.Process(int(json.loads(settings.paths.hub_info.read_text(encoding="utf-8"))["pid"]))
+    except OSError, ValueError, KeyError, TypeError, psutil.Error:
+        return None
+
+
+def _ended(process, lock_path: Path) -> bool:
+    """Has the hub asked to stop ended: its process gone, and hub.lock free for the next hub. The lock is tried only
+    once the process is gone, and let go at once - a hub starting meanwhile is not turned away by this look."""
+    if process is not None and process.is_running():
+        return False
+    lock = InstanceLock(lock_path)
+    try:
+        lock.acquire()
+    except AlreadyRunning:
+        return False
+    lock.release()
+    return True
+
+
 def stop(settings: HubSettings) -> int:
-    """Asks the running hub to stop, as the app client, and waits until it no longer answers."""
+    """Asks the running hub to stop, as the app client, and waits until its process has ended and hub.lock is free
+    (the audit of internal errors, ВО43): a hub that no longer answers may still be ending - or held by something -
+    and until its lock is free the next hub leaves at once, and the installer cannot replace the program's files."""
     import httpx
 
     hub = _running_hub(settings)
@@ -156,8 +189,10 @@ def stop(settings: HubSettings) -> int:
         print(tr("Хаб не запущен (нет hub.json или токена приложения)"), file=sys.stderr)
         return 1
     base, token = hub
+    process = _hub_process(settings)  # before it is asked: a hub that stops removes hub.json
     try:
-        response = httpx.post(f"{base}/v1/shutdown", headers={"Authorization": f"Bearer {token}"}, timeout=10)
+        response = httpx.post(f"{base}/v1/shutdown", headers={"Authorization": f"Bearer {token}"},
+                              timeout=ASK_TIMEOUT_S)  # fmt: skip
     except httpx.HTTPError:
         print(tr("Хаб не отвечает на {address}", address=base), file=sys.stderr)
         return 1
@@ -166,9 +201,7 @@ def stop(settings: HubSettings) -> int:
         return 2
     deadline = time.monotonic() + STOP_TIMEOUT_S
     while time.monotonic() < deadline:
-        try:
-            httpx.get(f"{base}/v1/health", timeout=1)
-        except httpx.HTTPError:
+        if _ended(process, settings.paths.hub_lock):
             print(tr("Хаб остановлен"))
             return 0
         time.sleep(0.2)

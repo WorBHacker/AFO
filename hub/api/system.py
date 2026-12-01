@@ -108,13 +108,16 @@ class Shutdown(BaseModel):
 @router.post("/shutdown", status_code=202)
 async def shutdown(request: Request, client: Annotated[Client, Depends(require_client)],
                    body: Annotated[Shutdown | None, Body()] = None) -> dict:  # fmt: skip
-    """Graceful stop: the hub finishes requests, publishes hub.stopping and removes hub.json. With `everything`, first
-    llama-swap's models are unloaded and llama-swap AFO starts is stopped (autostart.stop_llama_swap)."""
+    """Graceful stop: the hub lets go of what its requests wait for (server.release_waiting: the answers end as by
+    «Стоп», open cards and questions expire), finishes requests, publishes hub.stopping and removes hub.json. With
+    `everything`, llama-swap's models are unloaded and llama-swap AFO starts is stopped too
+    (autostart.stop_llama_swap) - after the answers, which use them."""
     if client.name != APP_CLIENT:
         raise HTTPException(status_code=403, detail="only the desktop app may stop the hub")
     stop = request.app.state.request_shutdown
     if stop is None:
         raise HTTPException(status_code=503, detail="this hub was not started by `python -m hub`")
+    await request.app.state.release_waiting()
     out: dict = {"status": "stopping"}
     if body is not None and body.everything:
         wanted = await request.app.state.db.acall(autostart.llama_swap_wanted)

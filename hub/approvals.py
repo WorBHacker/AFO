@@ -137,6 +137,7 @@ SEARCHES = {"web_search", "WebSearch"}  # a query leaves this computer: asked ev
 SELECT = "SELECT a.*, c.name AS client FROM approvals a LEFT JOIN clients c ON c.id = a.client_id"
 DENIED = "the user denied this"
 EXPIRED = "nobody answered: the run ended before the user did"
+STOPPING = "nobody answered: the hub is stopping"
 FULL_BY = "full"  # who allowed what an autonomous run in «Полный» did unasked (D56)
 FULL_NEVER = ("not done: «Полный» asks nothing, and this {why} - the hub does not do that unasked (D56). "
               "Say so in your report: the user does it, or gives the task in another mode.")  # fmt: skip  # i18n: keep
@@ -604,6 +605,7 @@ class ApprovalQueue:
         self._db = db
         self._bus = bus
         self._waiting: dict[str, asyncio.Future[Decision]] = {}
+        self._stopping = False  # the hub stops (release): nobody will answer, so nothing waits for an answer
         self.unsaved = Unsaved()  # the window's editor's (PUT /v1/editor/dirty)
         # set by the server: has this chat read what others wrote - a page, a search, a letter (ChatService's, D19)
         self.reads: Callable[[str], Awaitable[bool]] | None = None
@@ -684,13 +686,16 @@ class ApprovalQueue:
             if row["status"] == "allowed":
                 await self._bus.publish("approval.decided", {"approval": row}, project_id=project_id, persist=False)
                 return Decision(True, approval_id=approval_id)
-            if not future.done():  # answered already: its `approval.decided` has gone out
+            if self._stopping:  # asked while the hub stops (release): kept, and closed at once
+                with contextlib.suppress(ApprovalError):
+                    await self._close(approval_id, "expired", None, STOPPING, "hub")
+            elif not future.done():  # answered already: its `approval.decided` has gone out
                 await self._bus.publish("approval.requested", {"approval": row}, project_id=project_id)
             with gpu_card.aside():  # a turn waiting for the person holds nothing back on the card (portion 6)
                 return await future
         except asyncio.CancelledError:  # whoever asked went away (its request was cut): close the row
             with contextlib.suppress(ApprovalError):
-                await self._close(approval_id, "expired", None, EXPIRED, "hub")
+                await self._close(approval_id, "expired", None, self._unanswered(), "hub")
             raise
         finally:
             self._waiting.pop(approval_id, None)
@@ -825,7 +830,30 @@ class ApprovalQueue:
         )
         for r in rows:
             with contextlib.suppress(ApprovalError):
-                await self._close(r["id"], "expired", None, EXPIRED, "hub")
+                await self._close(r["id"], "expired", None, self._unanswered(), "hub")
+        return len(rows)
+
+    def _unanswered(self) -> str:
+        """Why a request closes with no answer, as whoever asked reads it."""
+        return STOPPING if self._stopping else EXPIRED
+
+    def stop_waiting(self) -> None:
+        """The hub stops: from now on nothing waits for a person - a request asked is closed at once, and one closed
+        because its run ends (the hub stops the runs first) says the hub is stopping, not that the run ended."""
+        self._stopping = True
+
+    async def release(self) -> int:
+        """The hub stops (the audit of internal errors, ВО43): every open request closes as expired, and whoever
+        waits for its answer hears a «no» that says so - a request asked from now on too. A request of
+        approval_prompt waits for a person up to a day, and the server waits for its requests before it ends: the
+        hub stayed, deaf, with hub.lock held."""
+        self.stop_waiting()
+        rows = await self._db.acall(
+            lambda conn: conn.execute("SELECT id FROM approvals WHERE status = 'pending'").fetchall()
+        )
+        for r in rows:
+            with contextlib.suppress(ApprovalError):
+                await self._close(r["id"], "expired", None, STOPPING, "hub")
         return len(rows)
 
     async def pending(self) -> list[dict]:

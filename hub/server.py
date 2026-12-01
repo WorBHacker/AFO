@@ -360,8 +360,9 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
                 await sweep
             # the answers first, as «Стоп» ends them, while their tools, terminals and the database still work
             # (2026-11-11): their goals and agents go on after the restart; the goals' resuming is cancelled above,
-            # so none of them is refused a turn and blocked
-            await app.state.chat.stop()
+            # so none of them is refused a turn and blocked. POST /v1/shutdown has done it already; a stop that came
+            # another way (Ctrl+C) gets here once the server's time for its requests is over
+            await release_waiting(app)
             await app.state.mcp.stop()
             await app.state.keeper.stop()
             app.state.computer.close()
@@ -401,8 +402,9 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app.add_middleware(
         LocalOnlyMiddleware, allowed_hostnames=settings.allowed_hostnames, allowed_origins=settings.allowed_origins
     )
-    # set by `python -m hub` once the server object exists; POST /v1/shutdown calls it
+    # set by `python -m hub` once the server object exists; POST /v1/shutdown calls it - after release_waiting
     app.state.request_shutdown = None
+    app.state.release_waiting = lambda: release_waiting(app)
     app.include_router(system.router)
     app.include_router(language_api.router)
     app.include_router(events_ws.router)
@@ -451,6 +453,20 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     mcp, mcp_app = mcp_server.build(app)
     app.router.routes.append(Route("/mcp", endpoint=mcp_app))
     return app
+
+
+async def release_waiting(app: FastAPI) -> None:
+    """The hub stops: what its requests wait for is let go before the server is told to end (the audit of internal
+    errors, ВО43). The server waits for the requests in work, and Claude Code's approval_prompt waits for a person up
+    to a day, its AskUserQuestion as long - the hub stopped listening and stayed, with hub.lock held, and the next
+    hub left at once. The answers first, as «Стоп» ends them (ChatService.stop); then every open card and question
+    expires, and whoever asked hears a «no» that says the hub is stopping. Called again, it finds nothing to do."""
+    app.state.approvals.stop_waiting()  # a card closed by its run's end says the hub is stopping too
+    await app.state.chat.stop()
+    cards = await app.state.approvals.release()
+    questions = await app.state.autonomy.expire_all()
+    if cards or questions:
+        log.info("the hub stops: %s approval request(s), %s question(s) nobody answered are closed", cards, questions)
 
 
 async def _sweep_sandboxes(app: FastAPI) -> None:

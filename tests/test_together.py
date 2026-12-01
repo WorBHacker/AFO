@@ -10,8 +10,12 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
+import socket
 import sqlite3
 import struct
+import subprocess
+import sys
 import threading
 import time
 from contextlib import closing, contextmanager
@@ -19,11 +23,13 @@ from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import httpx
+import psutil
 import pytest
 from PySide6.QtCore import Qt
 
 from app.events import TOPICS, EventThread
-from common.paths import data_paths
+from common.paths import PROJECT_ROOT, data_paths
 from hub import claude_code, completion, engines, goals, gpu_card, gpu_prefs, tuning
 from hub import llama_config as lc
 from hub import model_install as mi
@@ -35,9 +41,13 @@ from hub.events import matches
 from hub.gateway import GatewayError
 from hub.gateway.openai_compat import OpenAICompatProvider
 from hub.projects import get_project
+from hub.settings import LLAMA_SWAP_URL_ENV, PORT_ENV
+from hub.singleton import InstanceLock
+from tests import fake_claude
 from tests import test_changes as ch
 from tests import test_claude_code as cc
 from tests import test_commands as tc
+from tests import test_entry_points as ep
 from tests.test_agents import delegate, ended, profile, register, run_of
 from tests.test_attachments import b64
 from tests.test_autonomous import PLAN, Scripted, use
@@ -862,6 +872,121 @@ def test_a_goal_checking_its_turn_while_the_hub_stops_is_not_blocked(served, rep
     with closing(sqlite3.connect(data_paths().db)) as conn:
         status, detail = conn.execute("SELECT status, detail FROM goals WHERE conversation_id = ?", (cid,)).fetchone()
     assert status == "active", detail
+
+
+# --- the hub's own stop lets go of what its requests wait for (the audit of internal errors, ВО43)
+
+STOPPING = "nobody answered: the hub is stopping"  # hub.approvals.STOPPING, as whoever asked reads it
+HEARD_STOPPING = {"behavior": "deny", "message": f"not done: the user said no - {STOPPING}"}
+BUILD = {"command": "node build.js", "description": "build it"}
+
+
+def asked_as_claude_code(tmp_path, base, token, tool, data):
+    """approval_prompt asked over HTTP the way the stand-in CLI asks it (tests/fake_claude.py), by a client's own
+    session, in a thread: the list gets what it heard - the verdict, or the error when the hub went without one."""
+    config = tmp_path / "outside-mcp.json"
+    server = {"url": f"{base}/mcp", "headers": {"Authorization": f"Bearer {token}"}}
+    config.write_text(json.dumps({"mcpServers": {claude_code.SERVER: server}}), encoding="utf-8")
+    heard = []
+
+    def ask():
+        try:
+            heard.append(fake_claude.ask_permission(str(config), claude_code.PERMISSION_TOOL, tool, data))
+        except Exception as exc:
+            heard.append(exc)
+
+    thread = threading.Thread(target=ask, daemon=True)
+    thread.start()
+    return heard, thread
+
+
+def test_shutdown_lets_go_of_the_cards_and_questions_its_requests_wait_for(live, tmp_path, caplog):
+    """ВО43: POST /v1/shutdown only told the server to exit, and uvicorn waits for the requests in work - Claude
+    Code's approval_prompt waits for a person up to a day, its AskUserQuestion as long: the hub stopped listening and
+    stayed, its cards pending. Now the stop lets them go first: the answers end as by «Стоп», the open cards and
+    questions expire - whoever asked hears a «no» that says the hub is stopping - and the server ends in seconds."""
+    server = live.server
+    live.app.state.request_shutdown = lambda: setattr(server, "should_exit", True)  # as `python -m hub` sets it
+    editing = cc.chat_with_project(live)
+    cc.send(live, editing, "edit notes.txt")  # Claude Code's turn: waits for its card
+    asking = live.http.post("/v1/conversations", json={}).json()["id"]
+    cc.send(live, asking, "a question please")  # another's: waits for an answer to its question
+    token = (data_paths().tokens / "app.token").read_text(encoding="utf-8")
+    base = f"http://127.0.0.1:{server.config.port}"
+    heard, outside = asked_as_claude_code(tmp_path, base, token, "PowerShell", BUILD)  # a client's own session
+    wait(lambda: len(live.http.get("/v1/approvals").json()["approvals"]) == 2)
+    question = wait(lambda: live.http.get(f"/v1/conversations/{asking}/questions").json()["questions"])[0]
+    began = time.monotonic()
+    with caplog.at_level(logging.ERROR):
+        assert live.http.post("/v1/shutdown").status_code == 202
+        live.thread.join(20)
+    took = time.monotonic() - began
+    assert not live.thread.is_alive(), f"{took:.0f} s after /v1/shutdown the hub still runs: its requests wait"
+    assert errors_in(caplog) == []
+    outside.join(10)
+    assert heard == [HEARD_STOPPING]
+    with closing(sqlite3.connect(data_paths().db)) as conn:
+        cards = dict(conn.execute("SELECT tool, status || ': ' || comment FROM approvals"))
+        asked = conn.execute("SELECT status FROM run_questions WHERE id = ?", (question["id"],)).fetchone()[0]
+    assert cards == {"Edit": f"expired: {STOPPING}", "PowerShell": f"expired: {STOPPING}"}
+    assert asked == "expired"
+
+
+def test_stop_waits_for_the_hubs_process_to_end_and_the_next_hub_starts(isolated_data_dir, tmp_path):
+    """ВО43, the real processes: a client's approval_prompt waits for a person, `python -m hub stop` asks the hub to
+    stop. It said «Хаб остановлен» as soon as /v1/health went silent, while the process lived on with the card - and
+    with hub.lock, so the next hub left at once. Now the hub ends in seconds, the command waits for its process to
+    end and its lock to be free, and the next hub starts."""
+    port = cc.free_port()
+    env = {**os.environ, PORT_ENV: str(port), LLAMA_SWAP_URL_ENV: "http://127.0.0.1:9"}  # with the tests' isolation
+    base, database = f"http://127.0.0.1:{port}", isolated_data_dir / "hub.db"
+    first, second = subprocess.Popen([sys.executable, "-m", "hub"], cwd=PROJECT_ROOT, env=env), None
+    try:
+        assert ep.wait_healthy(port)["status"] == "ok"
+        token = (isolated_data_dir / "tokens" / "app.token").read_text(encoding="utf-8")
+        auth = {"Authorization": f"Bearer {token}"}
+        pid = json.loads((isolated_data_dir / "hub.json").read_text(encoding="utf-8"))["pid"]
+        heard, outside = asked_as_claude_code(tmp_path, base, token, "PowerShell", BUILD)
+        wait(lambda: httpx.get(f"{base}/v1/approvals", headers=auth, timeout=10).json()["approvals"])
+        began = time.monotonic()
+        stopped = ep.run(env, "hub", "stop", timeout=90)
+        took = time.monotonic() - began
+        assert stopped.returncode == 0 and "Хаб остановлен" in stopped.stdout, stopped.stderr
+        with closing(sqlite3.connect(database)) as conn:
+            card = conn.execute("SELECT status FROM approvals").fetchone()[0]
+        assert not psutil.pid_exists(pid), (
+            f"«Хаб остановлен» was said {took:.1f} s after the stop was asked, and the hub's process still runs: "
+            f"its card is {card}"
+        )
+        with InstanceLock(isolated_data_dir / "hub.lock"):  # free: the next hub may take it
+            pass
+        assert took < 15, f"the hub took {took:.1f} s to stop"
+        assert first.wait(timeout=10) == 0
+        outside.join(10)
+        assert heard == [HEARD_STOPPING]
+        second = subprocess.Popen([sys.executable, "-m", "hub"], cwd=PROJECT_ROOT, env=env)
+        assert ep.wait_healthy(port)["status"] == "ok"  # where the first one listened
+        assert httpx.get(f"{base}/v1/approvals", headers=auth, timeout=10).json()["approvals"] == []
+        with closing(sqlite3.connect(database)) as conn:
+            assert conn.execute("SELECT status, comment FROM approvals").fetchall() == [("expired", STOPPING)]
+        # a request the stop has nothing to let go of - half of it came, the rest never does: the server gives its
+        # requests a few seconds and cuts it off (without a limit this one, too, held the hub for as long as it liked)
+        half = (f"POST /v1/conversations HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\n"
+                "Content-Type: application/json\r\nContent-Length: 64\r\n\r\n{")  # fmt: skip
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as unfinished:
+            unfinished.sendall(half.encode())
+            began = time.monotonic()
+            again = ep.run(env, "hub", "stop", timeout=90)
+            cut = time.monotonic() - began
+            assert again.returncode == 0, again.stderr
+            assert second.wait(timeout=10) == 0
+        said = (isolated_data_dir / "logs" / "hub.log").read_text(encoding="utf-8")
+        assert "timeout graceful shutdown exceeded" in said, "the request was not in work when the hub stopped"
+        assert cut < 15, f"the hub took {cut:.1f} s to stop with a request that never ends"
+    finally:
+        for process in (first, second):
+            if process is not None and process.poll() is None:
+                ep.stop_tree(process)
 
 
 # --- tuning by hand meets a chat (42.4) ---
