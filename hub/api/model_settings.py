@@ -8,7 +8,9 @@ app's alone: the settings decide what every model says and costs.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
+from collections.abc import AsyncIterator
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -20,7 +22,7 @@ from .. import budgets, model_settings, store, tool_probe
 from ..auth import APP_CLIENT, Client
 from ..db import utc_now
 from ..gateway import GatewayError
-from ..gateway.base import cost_usd
+from ..gateway.base import StreamEvent, cost_usd
 from ..gpu_card import BUTTON, ask_as
 from ..limits import LIMITS
 from .deps import require_client
@@ -136,21 +138,65 @@ async def check(request: Request, body: Check, client: Annotated[Client, Depends
 async def probe_tools(request: Request, body: Check, client: Annotated[Client, Depends(require_app)]) -> dict:
     """(portion 9, step 5: Ц2) Whether the model calls tools - one short request with one tool (hub/tool_probe.py):
     "native", "text" (it writes its calls as text, the hub reads them), "none". Kept, and the catalog shows it in
-    place of what the chat template says; the person's own «Инструменты» stays above it."""
+    place of what the chat template says; the person's own «Инструменты» stays above it. A paid model's probe is
+    held to the budgets and counted as «Проверить» is (the audit of internal errors, beside ВО53): not asked once
+    a budget is used up, what its request took recorded as usage of the app."""
     model = await _known(request, body.model_id)
     if model is None or not model["enabled"]:
         raise HTTPException(status_code=404, detail="this model is not offered now")
     ask_as(BUTTON)  # the person's button, as «Проверить» (48.9а)
     state = request.app.state
+    if model["prices"] and await state.db.acall(lambda conn: budgets.reached(conn, model["id"])):
+        raise HTTPException(status_code=402, detail="a budget for this model is used up")
+    counted = _Counted(state.gateway)
     try:
-        result = await tool_probe.probe(state.gateway, model["id"])
+        result = await tool_probe.probe(counted, model["id"])
     except (GatewayError, TimeoutError) as exc:
         raise HTTPException(status_code=502, detail=str(exc) or tr("модель не ответила за 5 минут")) from exc
+    end = counted.end
+    await _spent(state, model, client, (end.usage if end else None) or {},
+                 {"tool_probe": result, "stats": (end.stats if end else None) or {}})  # fmt: skip
     kept = await state.db.acall(lambda conn: tool_probe.keep(conn, model["id"], result))
     number = (await state.db.acall(lambda conn: model_settings.current(conn, model["id"])))[0]
     await state.bus.publish("model.settings", {"model_id": model["id"], "version": number, "name": model["name"],
                                                "tool_probe": result})  # fmt: skip
     return {"model_id": model["id"], **kept}
+
+
+class _Counted:
+    """The gateway as tool_probe.probe asks it - the same provider, the same request - with the answer's end kept:
+    the probe says only what the model did, and what its request took goes into the spending."""
+
+    def __init__(self, gateway: Any):
+        self._gateway = gateway
+        self._provider: Any = None
+        self.end: StreamEvent | None = None
+
+    def resolve(self, model_id: str) -> tuple[Any, str]:
+        self._provider, ref = self._gateway.resolve(model_id)
+        return self, ref
+
+    async def stream_chat(self, *args: Any, **kwargs: Any) -> AsyncIterator[StreamEvent]:
+        async with contextlib.aclosing(self._provider.stream_chat(*args, **kwargs)) as events:
+            async for event in events:
+                if event.kind == "end":
+                    self.end = event
+                yield event
+
+
+async def _spent(state: Any, model: dict[str, Any], client: Client, usage: dict[str, Any], meta: dict) -> float:
+    """A request of the app's own - «Проверить», the tools' probe - in the spending, and the budgets it took over
+    their limits said. What it cost."""
+    cost = cost_usd(usage, model["prices"])
+
+    def record(conn):
+        store.record_usage(conn, client_id=client.id, conversation_id=None, message_id=None, model_id=model["id"],
+                           usage=usage, cost_usd=cost, estimated=bool(usage.get("estimated")), meta=meta)  # fmt: skip
+        return budgets.crossed(conn, model["id"], cost)
+
+    for kind, budget in await state.db.acall(record):
+        await state.bus.publish(f"budget.{kind}", {"model_id": model["id"], "budget": budget})
+    return cost
 
 
 async def run_check(state: Any, model: dict[str, Any], client: Client) -> dict:
@@ -183,18 +229,9 @@ async def run_check(state: Any, model: dict[str, Any], client: Client) -> dict:
         return {"ok": False, "error": str(exc) or "no answer in 5 minutes", "seconds": round(time.monotonic() - started,
                                                                                             1)}  # fmt: skip
     usage = (end.usage if end else None) or {}
-    cost = cost_usd(usage, model["prices"])
-
-    def record(conn):
-        store.record_usage(conn, client_id=client.id, conversation_id=None, message_id=None, model_id=model["id"],
-                           usage=usage, cost_usd=cost, estimated=bool(usage.get("estimated")),
-                           meta={"check": True, "stats": (end.stats if end else None) or {},
-                                 **({"params": params} if params else {}),
-                                 **({"settings_version": number} if number else {})})  # fmt: skip
-        return budgets.crossed(conn, model["id"], cost)
-
-    for kind, budget in await state.db.acall(record):
-        await state.bus.publish(f"budget.{kind}", {"model_id": model["id"], "budget": budget})
+    cost = await _spent(state, model, client, usage, {"check": True, "stats": (end.stats if end else None) or {},
+                                                      **({"params": params} if params else {}),
+                                                      **({"settings_version": number} if number else {})})  # fmt: skip
     stats = (end.stats if end else None) or {}
     said = "".join(text).strip()
     if not said and not (end and end.refusal):  # (45.5) a stream that broke off before a word - not an answer

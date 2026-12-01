@@ -5,7 +5,8 @@ A request's answer is read from its provider in a task of the request's own, whi
 leaving (the audit of internal errors, ВО52, ВО53): a program that goes away midway - its time-out, its «Stop» - stops
 the model, whole answer or stream, and what the answer took by then goes into the spending, as a chat's «Стоп»
 does. The usage row is written in that one place, once: for an answer that ended and for one its client cut off; a
-request the provider failed leaves none, as in chats."""
+request the provider failed leaves none, as in chats. A paid request is held to the budgets as a chat's is: refused
+when one is used up, and when the request may cost more than one has left."""
 
 from __future__ import annotations
 
@@ -128,6 +129,12 @@ async def _complete(request: Request, client: Client, body: dict[str, Any]) -> J
     # the model's settings, and over them what the client asked for; only what the provider takes goes out
     params = model_settings.clean_params({**(own.get("params") or {}), **client_params(body)},
                                          state.gateway.accepts(model_id))  # fmt: skip
+    if model["prices"]:  # as chats (stage 20.2): the most it may cost - the prompt, the longest answer - is weighed
+        estimate = budgets.upper_cost(model, fit.estimate(messages, tools), params)  # against what the budgets have
+        over = await state.db.acall(lambda conn: budgets.too_dear(conn, model_id, estimate))  # left; no one confirms
+        if over:
+            raise ProxyError(402, "insufficient_quota",
+                             f"{budgets.held_back(over, 'this request')} (AFO budgets, D12)")  # fmt: skip
     cancel = asyncio.Event()  # the client is gone: the provider stops, as at a chat's «Стоп»
     answer = _Answer()
     chunks = Chunks(model_id)

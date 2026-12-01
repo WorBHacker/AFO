@@ -16,7 +16,8 @@ import pytest
 from starlette.testclient import TestClient
 
 from common.paths import data_paths
-from hub.auth import create_client
+from hub import budgets
+from hub.auth import APP_CLIENT, create_client
 from hub.gateway.base import STOP_GRACE_S, Model, StreamEvent
 from hub.gateway.openai_compat import OpenAICompatProvider
 from hub.server import create_app
@@ -402,3 +403,51 @@ def test_a_request_that_ended_leaves_one_row_and_one_the_provider_failed_none(se
     assert "error" in json.loads(lines[-1]) and "[DONE]" not in lines
     assert len(spent(served)) == 2
     assert at_work(served) == []
+
+
+def budget(served, hard_usd: float) -> None:
+    served.app.state.db.call(lambda c: budgets.upsert_budget(c, scope="total", period="month", soft_usd=None,
+                                                             hard_usd=hard_usd))  # fmt: skip
+
+
+def test_a_request_that_may_cost_more_than_the_budget_has_left_is_refused(served, slow):
+    """Step 3.8, beside ВО53: the proxy held a paid request back only once a budget was used up - with a cent left
+    any request went. Chats weigh the most a request may cost, its prompt and the longest answer (stage 20.2),
+    against what the budgets have left; the proxy does too: such a request is refused before the provider is asked,
+    in words that say how much, and leaves no row. One that fits goes."""
+    client = paid(served, slow)
+    slow.pieces = 2
+    budget(served, 1.0)
+    body = {"model": "paid/big", "messages": LONG}
+    dear = client.post("/v1/openai/chat/completions", json=body)  # the longest answer: 64 000 tokens at $30 per 1M
+    assert dear.status_code == 402, f"with $1 left a request that may cost $1.92 was answered {dear.status_code}"
+    error = dear.json()["error"]
+    assert error["type"] == "insufficient_quota" and "may cost up to $1.92" in error["message"], error
+    assert slow.asked == [] and spent(served) == []
+    fits = client.post("/v1/openai/chat/completions", json={**body, "max_tokens": 100})
+    assert fits.status_code == 200, fits.text
+    assert slow.asked[0]["max_tokens"] == 100 and len(spent(served)) == 1
+
+
+def test_the_tools_probe_of_a_paid_model_is_counted_and_held_to_the_budget(served, slow):
+    """Step 3.8, beside ВО53: POST /v1/models/tool_probe asked a paid model too, with no look at the budgets and no
+    usage row (the window gives its button to local models only; the route takes any). Now, as «Проверить»: what
+    the probe's request took is recorded as usage of the app, and a paid model whose budget is used up is not asked."""
+    paid(served, slow)
+    slow.pieces = 1
+    cost = round((1000 * Paid.PRICES["input"] + 50 * Paid.PRICES["output"]) / 1_000_000, 6)
+    probed = served.http.post("/v1/models/tool_probe", json={"model_id": "paid/big"})
+    assert probed.status_code == 200 and probed.json()["result"] == "none", probed.text
+    rows = spent(served)
+    assert len(rows) == 1, f"{len(rows)} usage rows for the probe of a paid model"
+    (row,) = rows
+    assert (row["model_id"], row["name"], row["cost_usd"], row["estimated"]) == ("paid/big", APP_CLIENT, cost, 0)
+    assert row["meta"]["tool_probe"] == "none"
+    budget(served, 0.01)  # less than the probe took: used up
+    refused = served.http.post("/v1/models/tool_probe", json={"model_id": "paid/big"})
+    assert refused.status_code == 402, f"its budget used up, the paid model was probed again: {refused.status_code}"
+    assert len(slow.asked) == 1 and len(spent(served)) == 1
+    slow.fail = True  # a probe the provider failed: said so, nothing counted
+    budget(served, 100.0)
+    assert served.http.post("/v1/models/tool_probe", json={"model_id": "paid/big"}).status_code == 502
+    assert len(slow.asked) == 2 and len(spent(served)) == 1
