@@ -7,7 +7,8 @@ agent reads. An answer "for this chat" or "for this project" covers later reques
 tool, or for a command the same command - except destructive commands (git push, reset --hard, rm -r...), which are
 asked every time (D17). A project's rule answers for a write only when the write lands inside the project
 (in_project): a file elsewhere on the disk is asked about as ever. Each request is a row in `approvals` with who
-asked, what, and who answered how; nothing is forgotten. The hub's own models ask here too, before they write a file
+asked, what, and who answered how; nothing is forgotten. Whether it is destructive, or runs what its line does not
+name, is read once, when it is asked, and kept with the row. The hub's own models ask here too, before they write a file
 (write_file, edit_file). A write into a file the window's editor holds with unsaved edits (`Unsaved`, D47) is asked
 in every mode, and no answer covers it. Such a write's request shows its hunks too (17.2, D51), and the user may
 allow only some of them - this once.
@@ -102,17 +103,22 @@ NETWORK = re.compile(
 )
 # what runs something the line does not name (D46, step 13.11): a string made into code, a new alias or function,
 # git's aliases, a command named by a variable, decoded text run - nobody reads what it does before it runs, so it is
-# asked as a destructive command is. A computed name after `&` or `.` is CALL's
+# asked as a destructive command is. A computed name after `&` or `.` is CALL's, decoded text run is decoded_run's
 OPAQUE = re.compile(
     r"\[scriptblock\]::Create|\bNewScriptBlock\b|\.Invoke(?:Script|ReturnAsIs)?\s*\("
     r"|\b(?:Set-Alias|New-Alias)\b|\b(?:sal|nal)\s+(?:-\w+\s+)?[\w-]+\s+[\w.\\/:-]+|\balias\s+[\w-]+="
     r"|\b(?:function|filter)\s+[\w-]+\s*(?:\([^)]*\)\s*)?\{|\bfunction:|\b[\w-]+\s*\(\)\s*\{|\beval\s+[\"'$]"
     r"|(?:^|[;&|]\s*)[\"']?\$\{?\w+\}?[\"']?\s+\w"  # sh: `$g push` (not PowerShell's `foreach ($f in ...)`)
-    r"|\bgit\b[^;&|\n]*\balias\.|\bGIT_CONFIG_(?:PARAMETERS|COUNT|KEY_\d+)\b"
-    r"|(?=[^\n]*\b(?:exec|eval|system|popen|subprocess|spawn\w*|execSync|child_process|Start-Process)\b)[^\n]*"
-    r"(?:b64decode|base64|fromhex|unhexlify|decompress|\batob\b|\bchr\s*\(|fromCharCode|\[char\])",
+    r"|\bgit\b[^;&|\n]*\balias\.|\bGIT_CONFIG_(?:PARAMETERS|COUNT|KEY_\d+)\b",
     re.IGNORECASE,
 )
+# decoded text run: a line that launches something and decodes something. Two plain searches in a line - as one more
+# branch of OPAQUE they looked to the line's end from every position of it, and a long command in one line held the
+# hub for seconds (the audit of internal errors, ВО45)
+LAUNCH = re.compile(r"\b(?:exec|eval|system|popen|subprocess|spawn\w*|execSync|child_process|Start-Process)\b",
+                    re.IGNORECASE)  # fmt: skip
+DECODING = re.compile(r"b64decode|base64|fromhex|unhexlify|decompress|\batob\b|\bchr\s*\(|fromCharCode|\[char\]",
+                      re.IGNORECASE)  # fmt: skip
 # PowerShell's call operator and dot-sourcing, and what they call: `& "C:\...\git.exe"` names its program, `& $x`
 # and `& ('g'+'it')` do not
 CALL = re.compile(r"""(?:(?<![&\w])&(?!&)|(?:^|(?<=[;|({&"']))\s*\.(?=\s))\s*(?P<target>"[^"]*"|'[^']*'|[^\s;|&]+)""")
@@ -217,16 +223,34 @@ def opaque(tool: str, data: dict[str, Any]) -> bool:
     if tool not in COMMAND_TOOLS:
         return False
     plain = spellings(str(data.get("command", "")))[1]
-    return bool(OPAQUE.search(plain)) or any(_unnamed(m.group("target")) for m in CALL.finditer(plain))
+    if OPAQUE.search(plain) or decoded_run(plain):
+        return True
+    return any(_unnamed(m.group("target")) for m in CALL.finditer(plain))
+
+
+def decoded_run(text: str) -> bool:
+    """Text made into what runs: some line of `text` both launches something and decodes something."""
+    return any(LAUNCH.search(line) and DECODING.search(line) for line in text.split("\n"))
 
 
 def destructive(tool: str, data: dict[str, Any]) -> bool:
+    return _wipes(tool, data) or opaque(tool, data)
+
+
+def _wipes(tool: str, data: dict[str, Any]) -> bool:
+    """Destructive by its class or by its command's own words - what its line does not name aside (opaque)."""
     if CLASSED.get(tool) == "destructive" or tool == "goal_rollback":  # a goal's files put back (11.6): the user's
         return True
     if tool not in COMMAND_TOOLS:
         return False
-    found = any(DESTRUCTIVE.search(s) for s in spellings(str(data.get("command", ""))))
-    return found or opaque(tool, data)
+    return any(DESTRUCTIVE.search(s) for s in spellings(str(data.get("command", ""))))
+
+
+def flags(tool: str, data: dict[str, Any]) -> tuple[bool, bool]:
+    """(destructive, opaque) of a request, each read once: worked out when the request is asked or refused, and kept
+    with its row (ВО45) - the lists read the row, not the command again."""
+    hidden = opaque(tool, data)
+    return hidden or _wipes(tool, data), hidden
 
 
 def hub_data(tool: str, data: dict[str, Any], root: Path | None = None) -> bool:
@@ -374,10 +398,11 @@ def network(tool: str, data: dict[str, Any]) -> bool:
     return tool in COMMAND_TOOLS and any(NETWORK.search(s) for s in spellings(str(data.get("command", ""))))
 
 
-def grant_key(tool: str, data: dict[str, Any], root: Path | None = None) -> str | None:
+def grant_key(tool: str, data: dict[str, Any], root: Path | None = None, *, wipes: bool | None = None) -> str | None:
     """What an answer "for this chat" covers; None when nothing may be covered so (a destructive command, one that
-    reaches the network or the hub's own data)."""
-    if destructive(tool, data) or network(tool, data) or sends(tool) or hub_data(tool, data, root):
+    reaches the network or the hub's own data). `wipes` - is it destructive, when the caller has read that already."""
+    wipes = destructive(tool, data) if wipes is None else wipes
+    if wipes or network(tool, data) or sends(tool) or hub_data(tool, data, root):
         return None
     if tool == "screen_act":  # "for this task" covers this program, not the desktop
         return f"screen_act:{data.get('program', '')}"
@@ -564,10 +589,12 @@ def _cut(text: str) -> str:
 
 def _row(row: sqlite3.Row) -> dict[str, Any]:
     data = json.loads(row["input"])
+    wipes, hidden = row["destructive"], row["opaque"]  # as read when it was asked (flags), kept with the row
+    if wipes is None or hidden is None:  # a request kept before they were (migration 068): from its command
+        wipes, hidden = flags(row["tool"], data)
     return dict(row) | {"input": data, "hunks": json.loads(row["hunks"]) if row["hunks"] else None,
-                        "kind": kind(row["tool"]), "destructive": destructive(row["tool"], data),
-                        "opaque": opaque(row["tool"], data), "network": network(row["tool"], data),
-                        "class": CLASSED.get(row["tool"], ""),
+                        "kind": kind(row["tool"]), "destructive": bool(wipes), "opaque": bool(hidden),
+                        "network": network(row["tool"], data), "class": CLASSED.get(row["tool"], ""),
                         "rule": rule_key(row["tool"], row["grant_key"]) or ""}  # fmt: skip
 
 
@@ -644,7 +671,8 @@ class ApprovalQueue:
         «Полный» (D56) - kept as allowed by the level, nobody waits; what it may not do unasked the caller refused
         before (beyond_full)."""
         unsaved = self.unsaved.holds(tool, data, root)
-        key = grant_key(tool, data, root) if cover and not unsaved else None
+        wipes, hidden = flags(tool, data)  # read once, here: kept with the row for every list of it (ВО45)
+        key = grant_key(tool, data, root, wipes=wipes) if cover and not unsaved else None
         approval_id = uuid.uuid4().hex[:12]
         shown = await asyncio.to_thread(preview, tool, data, root)
         if project_id is None:  # a part is kept as a change of a project (17.3): no project, no choosing
@@ -668,9 +696,11 @@ class ApprovalQueue:
             )
             by = FULL_BY if unasked else "hub" if covered else None
             conn.execute(
-                "INSERT INTO approvals (id, conversation_id, project_id, client_id, tool, input, grant_key, status,"
-                " scope, decided_at, decided_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO approvals (id, conversation_id, project_id, client_id, tool, input, grant_key,"
+                " destructive, opaque, status, scope, decided_at, decided_by)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (approval_id, conversation_id, project_id, client_id, tool, json.dumps(data, ensure_ascii=False), key,
+                 int(wipes), int(hidden),
                  *(("allowed", "auto", utc_now(), by) if by else ("pending", None, None, None))),
             )  # fmt: skip
             return conn.execute(f"{SELECT} WHERE a.id = ?", (approval_id,)).fetchone()
@@ -726,13 +756,14 @@ class ApprovalQueue:
         """What a trusted chat's rules refused (trusted_refuses): nobody was asked, and the row stays with the
         others as the log of it - denied by the rules, `why` as the model read it."""
         approval_id = uuid.uuid4().hex[:12]
+        wipes, hidden = flags(tool, data)
 
         def write(conn: sqlite3.Connection) -> sqlite3.Row:
             conn.execute(
-                "INSERT INTO approvals (id, conversation_id, project_id, client_id, tool, input, status, comment,"
-                " decided_at, decided_by) VALUES (?, ?, ?, ?, ?, ?, 'denied', ?, ?, ?)",
-                (approval_id, conversation_id, project_id, client_id, tool, json.dumps(data, ensure_ascii=False), why,
-                 utc_now(), RULES_BY),
+                "INSERT INTO approvals (id, conversation_id, project_id, client_id, tool, input, destructive, opaque,"
+                " status, comment, decided_at, decided_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'denied', ?, ?, ?)",
+                (approval_id, conversation_id, project_id, client_id, tool, json.dumps(data, ensure_ascii=False),
+                 int(wipes), int(hidden), why, utc_now(), RULES_BY),
             )  # fmt: skip
             return conn.execute(f"{SELECT} WHERE a.id = ?", (approval_id,)).fetchone()
 

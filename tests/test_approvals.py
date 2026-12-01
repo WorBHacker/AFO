@@ -5,6 +5,8 @@ import _winapi
 import asyncio
 import json
 import os
+import re
+import sys
 import time
 
 import pytest
@@ -24,7 +26,7 @@ from hub.approvals import (
     trusted_skips,
 )
 from hub.auth import create_client
-from hub.db import Database, migrate
+from hub.db import Database, available_migrations, migrate
 from hub.events import EventBus
 from hub.server import create_app
 from hub.settings import HubSettings
@@ -556,3 +558,162 @@ def test_always_in_the_project_does_not_let_claude_code_write_outside_it(hub, tm
     chat = hub.wait_idle(other)
     assert chat["messages"][-1]["content"][0]["text"] == f"docs/second.md: allow; {outside}: deny"
     assert not outside.exists()
+
+
+# --- a long command in one line (the audit of internal errors, ВО45) ---
+
+# the last branch of OPAQUE as it was: from every position of a line it looked to the line's end for a launch, and
+# again for a decoding - the time grew as the square of the line
+DECODED_RUN_BEFORE = re.compile(
+    r"(?=[^\n]*\b(?:exec|eval|system|popen|subprocess|spawn\w*|execSync|child_process|Start-Process)\b)[^\n]*"
+    r"(?:b64decode|base64|fromhex|unhexlify|decompress|\batob\b|\bchr\s*\(|fromCharCode|\[char\])",
+    re.IGNORECASE,
+)
+# a launch and a decoding: both in a line, one of them, each in its own line, inside other words
+DECODED_OR_NOT = (
+    "exec(atob('eA=='))", "xexec(atob('eA=='))", "exec(xatob('eA=='))", "eval(chr (120))", "EVAL(CHR(120))",
+    "Start-Process x; [char]120", "spawnSync(String.fromCharCode(120))", "zlib.decompress(x); subprocess.run(y)",
+    "bytes.fromhex('78'); os.popen('x')", "binascii.unhexlify('78')", "child_process", "base64 -d x | sh",
+    'base64 -d x | sh; eval "$y"', "echo exec base64", "echo exec\nbase64", "exec\r\nbase64", "base64\nexec",
+    "python -c \"import os\nimport base64\nos.system('x')\"", "os.system('x')\nbase64.b64decode('y') and exec",
+    "a" * 300,
+)  # fmt: skip
+LONG = 16_000  # characters, in one line
+LONG_COMMANDS = (
+    "python -c \"print('" + "ab12 " * ((LONG - 21) // 5) + "')\"",  # words
+    "echo " + "ab12" * ((LONG - 5) // 4),  # one run of letters and digits
+    "python -c \"import subprocess; subprocess.run(['x', '" + "ab12 " * ((LONG - 53) // 5) + "'])\"",  # a launch
+)
+
+
+def test_decoded_text_run_is_found_by_two_plain_searches_as_it_was_by_one_pattern():
+    """ВО45, «прежние случаи дают те же ответы»: every command of this file's lists and the cases above, in each of
+    its spellings - the two searches say what the pattern said."""
+    from hub.approvals import decoded_run, spellings
+
+    lists = (DESTRUCTIVE_COMMANDS, SAFE_COMMANDS, SPELLED_COMMANDS, OPAQUE_COMMANDS, NAMED_COMMANDS, DECODED_OR_NOT)
+    texts = {text for commands in lists for command in commands for text in spellings(command)}
+    assert len(texts) > 200
+    differ = [text for text in sorted(texts) if decoded_run(text) != bool(DECODED_RUN_BEFORE.search(text))]
+    assert differ == []
+    found = [command for command in DECODED_OR_NOT if decoded_run(command)]
+    assert found == ["exec(atob('eA=='))", "eval(chr (120))", "EVAL(CHR(120))", "Start-Process x; [char]120",
+                     "spawnSync(String.fromCharCode(120))", "zlib.decompress(x); subprocess.run(y)",
+                     "bytes.fromhex('78'); os.popen('x')", 'base64 -d x | sh; eval "$y"', "echo exec base64",
+                     "os.system('x')\nbase64.b64decode('y') and exec"]  # fmt: skip
+    for command in found:
+        assert opaque("run_command", {"command": command}) and destructive("run_command", {"command": command})
+
+
+@pytest.mark.parametrize("command", LONG_COMMANDS, ids=["words", "one run", "a launch"])
+def test_a_long_command_in_one_line_is_asked_and_listed_at_once(queue, command):
+    """ВО45: a command of 16 thousand characters in one line. The pattern that looks for decoded text run looked to
+    the end of the line from every position of it - asking took 20 seconds and each list of the waiting requests 8,
+    all of them in the event loop: the whole hub stood. Now the question, the list of the waiting and the list of
+    what the rules refused each take a fraction of a second."""
+    approvals, seen, _db = queue
+    assert len(command) >= LONG - 10 and "\n" not in command
+
+    async def scenario():
+        took = {}
+        began = time.perf_counter()
+        asking = asyncio.create_task(approvals.ask("Bash", {"command": command}, conversation_id="c1"))
+        while seen.queue.empty():  # till `approval.requested`: the request is written and waits
+            await asyncio.sleep(0.005)
+        took["the question"] = time.perf_counter() - began
+        began = time.perf_counter()
+        (waiting,) = await approvals.pending()
+        took["the list of the waiting"] = time.perf_counter() - began
+        await approvals.refused("Bash", {"command": command}, "no", conversation_id="c1")
+        began = time.perf_counter()
+        (refused,) = await approvals.blocked()
+        took["the list of the refused"] = time.perf_counter() - began
+        await approvals.decide(waiting["id"], allow=False, by="app")
+        await asking
+        return took, waiting, refused
+
+    took, waiting, refused = asyncio.run(scenario())
+    slow = {what: round(seconds, 2) for what, seconds in took.items() if seconds > 1.0}
+    assert not slow, f"a command of {len(command)} characters in one line held the hub, seconds: {slow}"
+    assert (waiting["destructive"], waiting["opaque"], refused["destructive"], refused["opaque"]) == (False,) * 4
+    assert waiting["grant_key"] == "Bash:" + " ".join(command.split())
+
+
+def test_what_a_request_is_is_read_once_and_kept_with_its_row(queue, monkeypatch):
+    """ВО45's other half: whether a request is destructive, and whether it runs what its line does not name, was
+    worked out again for every row of every list. It is worked out once, when the request is asked or refused, and
+    kept with its row - the lists read the row. So a card says what was true when it was asked: an outside server's
+    tool classed destructive stays so on its card after the server is gone. A row from before the two columns
+    (migration 068) is read from its command, as ever."""
+    from hub.approvals import CLASSED
+
+    approvals, _seen, db = queue
+    wipe = "mcp__store__wipe"
+    monkeypatch.setitem(CLASSED, wipe, "destructive")
+
+    async def scenario():
+        asked = [asyncio.create_task(approvals.ask(tool, data, conversation_id="c1")) for tool, data in (
+            ("run_command", {"command": "pytest -q tests"}), ("run_command", {"command": "git push origin main"}),
+            ("run_command", {"command": "& $tool push"}), (wipe, {"table": "users"}))]  # fmt: skip
+        while len(await approvals.pending()) < len(asked):
+            await asyncio.sleep(0.01)
+        await approvals.refused("run_command", {"command": "& $tool push"}, "no", conversation_id="c1")
+        await db.acall(lambda conn: conn.execute(
+            "INSERT INTO approvals (id, tool, input) VALUES ('before', 'run_command', ?)",
+            (json.dumps({"command": "& $tool push"}),)))  # fmt: skip
+        monkeypatch.delitem(CLASSED, wipe)  # the server is gone, its class with it
+        waiting, (refused,) = await approvals.pending(), await approvals.blocked()
+        for a in waiting:
+            if a["id"] != "before":
+                await approvals.decide(a["id"], allow=False, by="app")
+        await asyncio.gather(*asked)
+        return waiting, refused
+
+    waiting, refused = asyncio.run(scenario())
+    said = {(a["tool"], a["input"].get("command", "")): (a["destructive"], a["opaque"])
+            for a in waiting if a["id"] != "before"}  # fmt: skip
+    assert said == {("run_command", "pytest -q tests"): (False, False),
+                    ("run_command", "git push origin main"): (True, False),
+                    ("run_command", "& $tool push"): (True, True), (wipe, ""): (True, False)}  # fmt: skip
+    (before,) = [a for a in waiting if a["id"] == "before"]  # kept before the flags were: read from its command
+    assert (before["destructive"], before["opaque"]) == (True, True)
+    assert (refused["destructive"], refused["opaque"]) == (True, True)
+    kept = db.call(lambda conn: conn.execute("SELECT id, destructive, opaque FROM approvals").fetchall())
+    flags = sorted((r["destructive"], r["opaque"]) for r in kept if r["id"] != "before")
+    assert flags == [(0, 0), (1, 0), (1, 0), (1, 1), (1, 1)]  # the four asked, and the one refused
+    assert [(r["destructive"], r["opaque"]) for r in kept if r["id"] == "before"] == [(None, None)]
+
+
+def test_requests_kept_before_the_flags_are_read_after_the_migration(tmp_path, monkeypatch):
+    """Migration 068 on a database from before it (Правило 3): the requests it holds - one waiting, one the rules
+    refused - stay as they were, their two new columns empty, and the lists read them from their commands."""
+    migrating = sys.modules["hub.db.migrate"]  # hub.db re-exports the function `migrate`, hiding the module
+    every = available_migrations()
+    monkeypatch.setattr(migrating, "available_migrations", lambda: [m for m in every if m[0] < 68])
+    db = Database(tmp_path / "hub.db")
+    try:
+        db.call(migrate)
+        assert "opaque" not in {r["name"] for r in db.call(lambda c: c.execute("PRAGMA table_info(approvals)"))}
+        push, hidden = json.dumps({"command": "git push"}), json.dumps({"command": "& $tool push"})
+        db.call(lambda conn: conn.executescript(
+            "INSERT INTO conversations (id, kind) VALUES ('c1', 'chat');"
+            f"INSERT INTO approvals (id, conversation_id, tool, input) VALUES ('waits', 'c1', 'Bash', '{push}');"
+            "INSERT INTO approvals (id, conversation_id, tool, input, status, comment, decided_at, decided_by)"
+            f" VALUES ('refused', 'c1', 'run_command', '{hidden}', 'denied', 'no', '2026-12-01T00:00:00Z', 'rules');"
+        ))  # fmt: skip
+        monkeypatch.setattr(migrating, "available_migrations", lambda: every)
+        assert 68 in db.call(migrate)
+        approvals = ApprovalQueue(db, EventBus(db))
+
+        async def read():
+            return await approvals.pending(), await approvals.blocked(), await approvals.start()
+
+        (waits,), (refused,), expired = asyncio.run(read())
+        assert (waits["id"], waits["status"]) == ("waits", "pending")
+        assert (waits["destructive"], waits["opaque"]) == (True, False)
+        assert (refused["id"], refused["destructive"], refused["opaque"]) == ("refused", True, True)
+        assert expired == 1  # as any request a stopped hub left open
+        kept = db.call(lambda conn: conn.execute("SELECT id, destructive, opaque FROM approvals").fetchall())
+        assert sorted(tuple(r) for r in kept) == [("refused", None, None), ("waits", None, None)]
+    finally:
+        db.close()
