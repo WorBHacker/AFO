@@ -1193,7 +1193,7 @@ def _command_facts(view: dict[str, Any]) -> tuple[list[str], bool | None]:
 def efforts_now(path: Path | None = None) -> dict[str, list[str]]:
     """Each llama.cpp model of the config whose chat template names the depths it takes, with them; a model whose
     template names none is not here. The config is read each time, a template once per file (_TEMPLATES)."""
-    text = (path or config_path()).read_bytes().decode("utf-8", "replace")  # only read: a file not in UTF-8 too
+    text = shown(path or config_path())[0]  # only read: a file not in UTF-8 too; without the mark (ВО23)
     out: dict[str, list[str]] = {}
     for model_id in model_blocks(text):
         with contextlib.suppress(ConfigError):
@@ -1206,7 +1206,7 @@ def efforts_now(path: Path | None = None) -> dict[str, list[str]]:
 def tools_now(path: Path | None = None) -> dict[str, bool]:
     """(portion 6) Each llama.cpp model of the config whose chat template is known: whether it takes tools. As
     efforts_now: the config read each time, a template once per file."""
-    text = (path or config_path()).read_bytes().decode("utf-8", "replace")
+    text = shown(path or config_path())[0]
     out: dict[str, bool] = {}
     for model_id in model_blocks(text):
         with contextlib.suppress(ConfigError):

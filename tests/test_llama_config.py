@@ -376,7 +376,7 @@ class FakeLlamaSwap(BaseHTTPRequestHandler):
         pass
 
     def _text(self) -> str:
-        now = self.config.read_text(encoding="utf-8")
+        now = self.config.read_text(encoding="utf-8-sig")  # the real one reads a file with the UTF-8 mark as usual
         served, since = FakeLlamaSwap.read or (now, None)
         if served != now and since is None:
             since = time.monotonic()
@@ -386,7 +386,7 @@ class FakeLlamaSwap(BaseHTTPRequestHandler):
         return served
 
     def _rereading(self) -> bool:
-        return self.reread_s > 0 and self._text() != self.config.read_text(encoding="utf-8")
+        return self.reread_s > 0 and self._text() != self.config.read_text(encoding="utf-8-sig")
 
     def _stream_log(self, model_id):
         """llama-swap's log of a model: what it kept comes at once, then the stream waits for more."""
@@ -1664,3 +1664,19 @@ def test_a_llama_swap_that_does_not_answer_is_not_waited_for_longer(monkeypatch)
     started = time.monotonic()
     assert asyncio.run(lc.reloaded("http://127.0.0.1:9", ["big"], watch_s=30.0)) == (False, "llama-swap не отвечает")
     assert time.monotonic() - started < 10.0
+
+
+def test_the_models_templates_are_read_from_a_config_that_begins_with_the_utf8_mark(tmp_path):
+    """The audit of internal errors, ВО23, the two readers step 4.6 left: the depths of reasoning and whether a
+    template takes tools were read from the file's bytes as they are - in a file saved with the UTF-8 mark `models:`
+    on the first line was not found, and every local model lost both."""
+    qwen = gguf(tmp_path / "qwen.gguf", {"general.architecture": "qwen35", "tokenizer.chat_template": QWEN38})
+    config = tmp_path / "config.yaml"
+    command = ["      D:/llama.cpp/llama-server.exe", f'      -m "{qwen.as_posix()}" --jinja']
+    body = "\n".join(["models:", '  "qwen":', "    cmd: |", *command, "      --host 127.0.0.1 --port ${PORT}", ""])
+    config.write_bytes(body.encode())
+    efforts, tools = lc.efforts_now(config), lc.tools_now(config)
+    assert efforts == {"qwen": ["low", "medium", "xhigh"]} and set(tools) == {"qwen"}
+    config.write_bytes(lc.MARK + body.encode())
+    assert lc.efforts_now(config) == efforts and lc.tools_now(config) == tools
+    assert asyncio.run(lc.model_efforts(config)) == efforts and asyncio.run(lc.model_tools(config)) == tools

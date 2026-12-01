@@ -2988,10 +2988,7 @@ def test_a_config_that_begins_with_the_utf8_mark_is_read_and_keeps_it(installs, 
     copy restored by hand leave exactly one."""
     hub = installs  # noqa: F811
     config = hub.config
-    # llama-swap reads a file with the mark as usual (checked live on v267, 2026-12-01); its stand-in reads the
-    # file's text as it is - here it leaves the mark out, as the real one does
-    plain = FakeLlamaSwap._text
-    monkeypatch.setattr(FakeLlamaSwap, "_text", lambda self: plain(self).removeprefix("\ufeff"))
+    # llama-swap reads a file with the mark as usual (checked live on v267, 2026-12-01), and so does its stand-in
     monkeypatch.setattr(lc, "configured", lc.configured)  # the choice made below is taken back with the test
     server = hub.tmp / "llama.cpp" / "llama-server.exe"
     macros = f"macros:\n  llama_server: {engines.macro_of(server)}\n"

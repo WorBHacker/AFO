@@ -2626,7 +2626,7 @@ class Installer:
                     server = engines.sd_server_in(target)
                 except engines.EngineError as exc:
                     raise InstallError(str(exc), 502) from exc
-                text = llama_config.with_macro(text, macro, "'\"" + str(server).replace("\\", "/") + "\"'")
+                text = llama_config.with_macro(text, macro, engines.macro_of(server))  # ВО22: an apostrophe in it
             if sd_server(text) is None:
                 raise InstallError(tr("в config.yaml нет движка картинок (sd-server) — поставьте модель заново"))
             # (52.7 live, «Добавить звук») its own block written again under the same name: llama-swap names the

@@ -30,7 +30,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from common import gguf, llama_memory, picture_sizes
-from common.paths import data_paths, engines_home
+from common.paths import HOME_ENV, data_paths, engines_home
 from hub import engines, hf, tuning, visual
 from hub import llama_config as lc
 from hub import model_install as mi
@@ -850,6 +850,7 @@ def hub(tmp_path, monkeypatch, fake_hub):
     swap = ThreadingHTTPServer(("127.0.0.1", 0), FakeLlamaSwap)
     threading.Thread(target=swap.serve_forever, daemon=True).start()
     monkeypatch.setattr("hub.llama_config.RELOAD_S", 2.0)
+    monkeypatch.setattr("hub.llama_config.WATCH_S", 0.0)  # the stand-in rereads at once (ВО18)
     monkeypatch.setattr(mi, "RETRIES_S", (0.1, 0.1, 0.1))
     catalog = tmp_path / "catalog.json"
     catalog.write_text(json.dumps({"models": [{"id": "tiny", "repo": "test/Tiny-GGUF", "name": "Tiny",
@@ -3147,3 +3148,28 @@ def test_two_models_speeding_up_at_once_each_have_their_own_word(hub, tmp_path, 
     assert downloading and all(p["draftings"].get(other) == looking for p in downloading), (
         "an event of the one's download wrote over the other's word")  # fmt: skip
     assert said[-1]["draftings"] == {} and ms.draft_on_its_way(said[-1], other) == {}
+
+
+def test_a_picture_engine_under_a_folder_with_an_apostrophe_leaves_the_config_valid(hub, monkeypatch, tmp_path):
+    """The audit of internal errors, ВО22, the writer step 4.6 left: the first picture model brings the picture engine
+    and names it in the `sd_server` macro, inside YAML single quotes - with AFO's folder in the profile of a user
+    named O'Brien the lone `'` made the whole config no YAML: llama-swap did not start again, no local model did."""
+    from tests.test_engines import yaml_reads
+
+    home = tmp_path / "O'Brien" / "AppData" / "Local" / "AFO"
+    monkeypatch.setenv(HOME_ENV, str(home))
+    monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{FakeHub.port}")
+    catalog = json.loads(mi.CATALOG.read_text(encoding="utf-8"))
+    catalog["pictures"] = [DRAW]
+    mi.CATALOG.write_text(json.dumps(catalog), encoding="utf-8")
+    installer = hub.app.state.installer
+    monkeypatch.setattr(installer, "machine", lambda: MACHINE)
+    monkeypatch.setattr(installer, "token", lambda: "hf_good")
+    job = hub.post("/v1/install/pictures", json={"id": "draw"}).json()["job"]
+    done = wait_for(hub, job["id"], "done", "failed")
+    assert done["status"] == "done", done["error"]
+    text = hub.config.read_text(encoding="utf-8")
+    for macro, build in ((mi.SD_MACRO, "cuda12"), (mi.SD_CPU_MACRO, "cpu")):
+        server = home / "engines" / "stable-diffusion.cpp" / f"{engines.SD_TAG}-{build}" / "sd-server.exe"
+        assert yaml_reads(text, macro) == f'"{server.as_posix()}"'  # the old code: «not YAML»
+        assert mi.sd_server(text, macro) == server and server.is_file()
