@@ -1145,3 +1145,132 @@ def test_a_command_afo_does_not_read_breaks_nothing_else(hub):
     assert refused.status_code == 422 and "UTF-8" in refused.json()["detail"], refused.text
     assert hub.config.read_bytes() == ansi and not lc.backups(hub.config)[1:]  # not a byte of it, no copy made
     assert asyncio.run(lc.model_tools(hub.config)) == {"huge": True}
+
+
+# --- a model's command read and changed as llama-swap reads it (the audit of internal errors, part 4: ВО19, ВО20) ---
+
+# what a person writes to switch a model's thinking off: a JSON in double quotes, its own quotes escaped
+KWARGS = '--chat-template-kwargs "{\\"enable_thinking\\":false}"'
+
+
+def windows_words(command):
+    """A command line split into its words by Windows itself (CommandLineToArgvW): what a program started with it
+    gets."""
+    import ctypes  # this helper's only
+
+    shell32, count = ctypes.windll.shell32, ctypes.c_int()
+    shell32.CommandLineToArgvW.restype = ctypes.POINTER(ctypes.c_wchar_p)
+    shell32.CommandLineToArgvW.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_int)]
+    ctypes.windll.kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    words = shell32.CommandLineToArgvW(command, ctypes.byref(count))
+    try:
+        return [words[i] for i in range(count.value)]
+    finally:
+        ctypes.windll.kernel32.LocalFree(ctypes.cast(words, ctypes.c_void_p))
+
+
+def the_program_gets(text, model_id):
+    """The words llama-swap starts a model's program with, read from the file past the hub's reader of commands - as
+    the real llama-swap was seen to read a `cmd: |` block (v267 on Windows, 2026-12-01): a line that is only a comment
+    is thrown away, a `\\` at a line's end is taken off, the lines are one command, split as Windows splits it."""
+    lines = text.splitlines()
+    key = lines.index(f'  "{model_id}":')
+    head = next(i for i in range(key + 1, len(lines)) if lines[i].strip() == "cmd: |")
+    deep = len(lines[head]) - len(lines[head].lstrip())
+    kept = []
+    for line in lines[head + 1 :]:
+        if line.strip() and len(line) - len(line.lstrip()) <= deep:
+            break
+        said = line.strip()
+        if not said.startswith("#"):
+            kept.append(said[:-1] + " " if said.endswith("\\") else said)
+    command = " ".join(kept)
+    for name, value in lc.macros(text).items():
+        command = command.replace(f"${{{name}}}", value)
+    return windows_words(command)
+
+
+def line_with(text, word):
+    return next(line for line in text.splitlines() if word in line)
+
+
+def saved_under_a_reader(path, text):
+    """The text written over the file (llama_config.write) while another thread reads the file the whole time, as
+    llama-swap's --watch-config does: what it saw."""
+    seen, stop = [], threading.Event()
+
+    def llama_swap():
+        while not stop.is_set():
+            with contextlib.suppress(OSError):  # the moment the file is replaced
+                seen.append(path.read_bytes().decode("utf-8"))
+            time.sleep(0.002)
+
+    reader = threading.Thread(target=llama_swap)
+    reader.start()
+    try:
+        time.sleep(0.05)
+        lc.write(path, text)
+        deadline = time.monotonic() + 5
+        while text not in seen and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        stop.set()
+        reader.join()
+    return seen
+
+
+def test_a_changed_flag_changes_only_its_own_word_in_the_line(tmp_path):
+    """The audit of internal errors, part 4, step 4.4 (ВО20): every rewrite split a line of a command into words and
+    joined them back with single spaces - fitting the commands to a new llama.cpp («Обновить движок», the hub's
+    start), a change of any flag of the line. `"{\\"enable_thinking\\":false}"` was read as two words, and the space
+    put between them made the key « enable_thinking»: the model started and went on thinking, without a word. A
+    person's alignment - two spaces, a tab - went too. Now a word changed, taken off or added leaves every other byte
+    of its line, a line no flag of which changed is not written anew, and `\\"` inside double quotes is a quote
+    character of the word, as llama-swap gives it to the program. The file is on the disk, another thread reads it
+    while it is written."""
+    flags = f"      -ngl 99  -fa on\t-c 32768   {KWARGS} -ctk q8_0 -ctv q8_0 -np 1  "
+    text = CONFIG.replace("      -ngl 99 -fa on -c 32768 -ctk q8_0 -ctv q8_0 -np 1", flags).replace(
+        "      --jinja --temp 1.0", "      --jinja   --draft-max 8  --temp 1.0")  # fmt: skip
+    assert text.count(KWARGS) == 1 and text.count("--draft-max 8") == 1
+    path = tmp_path / "config.yaml"
+    path.write_bytes(text.encode())
+    build = lc.parse_help(HELP)
+
+    # a new llama.cpp that took --draft-max away: its new name in that word's place, nothing else of the file
+    fitted = lc.match_build(text, build)
+    assert line_with(fitted, "--chat-template-kwargs") == flags
+    assert fitted == text.replace("--draft-max 8", "--spec-draft-n-max 8")
+    assert lc.match_build(fitted, build) == fitted
+    # a flag it took away with nothing for it, on the JSON's own line: its two words go, a gap with each
+    removed = fitted.replace(f"   {KWARGS}", f" --spec-ngram-size-n 4   {KWARGS}")
+    assert removed != fitted and lc.match_build(removed, build) == fitted
+    assert set(saved_under_a_reader(path, fitted)) == {text, fitted}
+
+    # the window changes the flags beside the JSON: their words only
+    new = lc.edit(fitted, "big", {"context": 49152, "parallel": 2})
+    assert line_with(new, "--chat-template-kwargs") == flags.replace("32768", "49152").replace("-np 1", "-np 2")
+    assert new == fitted.replace("32768", "49152").replace("-np 1", "-np 2")
+    assert set(saved_under_a_reader(path, new)) == {fitted, new}
+    on_disk = path.read_bytes().decode("utf-8")
+    assert on_disk == new and list(lc.model_blocks(on_disk)) == ["fast", "big", "huge"]
+    # a flag taken off - its words and one gap; a new one - after the line's last word
+    auto = lc.edit(fitted, "big", {"gpu_layers": "auto"})
+    changed = line_with(auto, "--chat-template-kwargs")
+    assert changed == flags.replace("-ngl 99  ", "").replace("-np 1", "-np 1 --fit on")
+    assert auto.replace(changed, flags) == fitted
+    # nothing asked for, or what the file says already: not a byte changes
+    same = {"context": 32768, "gpu_layers": "all", "flash_attn": "on", "cache_type": "q8_0", "parallel": 1}
+    assert lc.edit(fitted, "big", {}) == fitted and lc.edit(fitted, "big", same) == fitted
+
+    # the words as the program gets them: the JSON whole, its quotes plain - and the flags after it
+    view = lc.model_view(on_disk, "big")
+    words = lc.arguments(view["command"])
+    assert '{"enable_thinking":false}' in words and words == the_program_gets(on_disk, "big")
+    assert (view["context"], view["parallel"], view["cache_type"]) == (49152, 2, "q8_0")
+    # a JSON with spaces and a flag's name inside is one word all the same: the flag after it is the one read and set
+    spaced = on_disk.replace(KWARGS, '--chat-template-kwargs "{\\"enable_thinking\\": false, \\"note\\": \\"-np 4\\"}"')
+    view = lc.model_view(spaced, "big")
+    assert view["parallel"] == 2 and "as_written" not in view
+    assert lc.arguments(view["command"]) == the_program_gets(spaced, "big")
+    assert '{"enable_thinking": false, "note": "-np 4"}' in lc.arguments(view["command"])
+    assert lc.edit(spaced, "big", {"parallel": 3}) == spaced.replace("-np 2", "-np 3")

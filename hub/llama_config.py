@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import itertools
 import os
 import re
 import shutil
@@ -86,7 +87,10 @@ SWITCHES = ("cpu_moe",)  # flags without a value
 MOE_CACHE_MAX_MIB = 1 << 20
 CACHE_TYPES = ("f16", "bf16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0")
 SD_ENGINE = runtimes.SD  # a picture model's sd-server (D55, 29.3)
-_TOKEN = re.compile(r'"[^"]*"|\'[^\']*\'|\S+')
+# a word of a command: in double quotes a `\"` is a quote character of the word, not its end (ВО20; llama-swap on
+# Windows, seen 2026-12-01: `"{\"a\":false}"` reaches the program as `{"a":false}`) - so is a quote after any odd
+# number of backslashes, Windows' own rule
+_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|\'[^\']*\'|\S+')
 _MODEL_KEY = re.compile(r'^  (?:"([^"]+)"|\'([^\']+)\'|([^\s:#][^:]*)):\s*(?:#.*)?$')
 
 
@@ -240,9 +244,49 @@ def _flag(tokens: list[str], names: tuple[str, ...]) -> int | None:
     return next((i for i, t in enumerate(tokens) if t in names), None)
 
 
+def _argument(word: str) -> str:
+    """A command's word as the program gets it: without the quotes around it (a path with spaces); in double quotes
+    `\\"` is a quote (ВО20: a JSON for --chat-template-kwargs), and of the backslashes before a quote - the word's
+    last too - each two are one, as Windows reads a command line."""
+    if len(word) >= 2 and word[0] == word[-1] == '"':
+        return re.sub(r'(\\+)("|$)', lambda m: "\\" * (len(m.group(1)) // 2) + m.group(2), word[1:-1])
+    return _unquote(word)
+
+
 def arguments(command: str) -> list[str]:
-    """A command's words as the program gets them: a quoted one without its quotes (a path with spaces)."""
-    return [_unquote(t) for t in _TOKEN.findall(command)]
+    """A command's words as the program gets them (_argument)."""
+    return [_argument(t) for t in _TOKEN.findall(command)]
+
+
+class _Row:
+    """A line of a command as its words and every byte around them - its indent, the gaps between the words, its
+    end (ВО20): a word changed, taken off or put in leaves the rest of the line as it was. Split and joined back with
+    single spaces, a line lost a person's alignment - and got a space inside a word the hub read as two."""
+
+    def __init__(self, line: str) -> None:
+        found = list(_TOKEN.finditer(line))
+        self.words = [m.group(0) for m in found]
+        self.gaps = [line[a.end() : b.start()] for a, b in itertools.pairwise(found)]
+        self.indent = line[: found[0].start()] if found else line
+        self.tail = line[found[-1].end() :] if found else ""
+        self.had = bool(found)  # a line emptied by a change, not one that had no words
+
+    def text(self) -> str:
+        return self.indent + "".join(w + g for w, g in zip(self.words, [*self.gaps, ""], strict=False)) + self.tail
+
+    def drop(self, at: int, count: int = 1) -> None:
+        """Words taken off, a gap with each: the one before it - after it for the line's first, whose indent stays."""
+        for _ in range(min(count, len(self.words) - at)):
+            del self.words[at]
+            if self.gaps:
+                del self.gaps[max(at - 1, 0)]
+
+    def put(self, at: int, *words: str) -> None:
+        """Words put in before the word at `at` (len(words): after the last), a space beside each."""
+        for n, word in enumerate(words, at):
+            if self.words:
+                self.gaps.insert(max(n - 1, 0), " ")
+            self.words.insert(n, word)
 
 
 # --- what a llama-server build takes (42.1): its --help, read once per file ---
@@ -398,8 +442,8 @@ def match_build(text: str, build: dict[str, Any]) -> str:
             names = {setting: (every, None) for setting, (every, _) in names.items()}
         names.update({setting: spelled(setting, build) for setting in MOE})  # 44.1: the experts' flags it has
         for i in range(last - 1, first - 1, -1):
-            indent = lines[i][: len(lines[i]) - len(lines[i].lstrip())]
-            tokens = _TOKEN.findall(lines[i])
+            row = _Row(lines[i])
+            tokens = row.words  # changed through the row: the line's other bytes stay (ВО20)
             at = 0
             while at < len(tokens):
                 setting = next((s for s, (every, _) in names.items() if tokens[at] in every), None)
@@ -412,18 +456,19 @@ def match_build(text: str, build: dict[str, Any]) -> str:
                 elif setting is not None or tokens[at] in build["removed"] or (
                         _SPEC_FAMILY.match(tokens[at]) and tokens[at] not in build["known"]):  # fmt: skip
                     alone = setting in SWITCHES or not _has_value(tokens, at)
-                    del tokens[at : at + (1 if alone else 2)]
+                    row.drop(at, 1 if alone else 2)
                 elif whole and tokens[at] in RENAMED and tokens[at] not in build["known"] and (
                         RENAMED[tokens[at]][0] in build["known"]):  # fmt: skip
-                    tokens[at : at + 1] = list(RENAMED[tokens[at]])
+                    tokens[at], value = RENAMED[tokens[at]]
+                    row.put(at + 1, value)
                     at += 2
                 elif whole and _OPTION.fullmatch(tokens[at]) and tokens[at] not in build["known"]:
-                    del tokens[at : at + (2 if _has_value(tokens, at) else 1)]
+                    row.drop(at, 2 if _has_value(tokens, at) else 1)
                 else:
                     at += 1
             if tokens:
-                lines[i] = indent + " ".join(tokens)
-            else:
+                lines[i] = row.text()
+            elif row.had:
                 del lines[i]
     out = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
     if set(model_blocks(out)) != set(model_blocks(text)):
@@ -449,7 +494,7 @@ def model_view(text: str, model_id: str) -> dict[str, Any]:
 
     def value(setting: str) -> str | None:
         at = _flag(tokens, FLAGS[setting])
-        return _unquote(tokens[at + 1]) if at is not None and at + 1 < len(tokens) else None
+        return _argument(tokens[at + 1]) if at is not None and at + 1 < len(tokens) else None
 
     # a number the hub does not read (`-c 32k`, `-np auto`; ВО16: it was a ValueError, and every model's list, tuning
     # and fitting to a build fell with it): the setting -> its words as written. The view has what stands for «not
@@ -485,7 +530,7 @@ def model_view(text: str, model_id: str) -> dict[str, Any]:
     if runtime.flags and not edited_here:
         view["problem"] = tr("команда записана в одну строку — её настройки меняются в самом config.yaml")
     if engine == runtimes.STRATA:
-        view["profile"] = value("model") or next((_unquote(tokens[i + 1]) for i, t in enumerate(tokens)
+        view["profile"] = value("model") or next((_argument(tokens[i + 1]) for i, t in enumerate(tokens)
                                                   if t == "--profile" and i + 1 < len(tokens)), "")  # fmt: skip
         meta = {m.group(1): _unquote(m.group(2)) for line in block
                 if (m := re.match(r"^\s{6}(\w+):\s*(.+?)\s*$", line))}  # fmt: skip
@@ -626,29 +671,35 @@ def check_changes(changes: dict[str, Any], view: dict[str, Any], build: dict[str
 
 def _set_flag(lines: list[str], first: int, last: int, names: tuple[str, ...], value: str | None,
               write_as: str | None = None) -> None:  # fmt: skip
-    """Sets (or with None removes) a flag and its value in the cmd lines, keeping each line's indent; a new flag
-    goes to the line with the other options (the one with -c / -ngl / -fa, else the one before --host). `write_as` -
-    the name to write it under (the build's own, 42.1), also over another name it had."""
+    """Sets (or with None removes) a flag and its value in the cmd lines: its own words, every other byte of the line
+    as it was (ВО20); a new flag goes to the line with the other options (the one with -c / -ngl / -fa, else the one
+    before --host), after its last word. `write_as` - the name to write it under (the build's own, 42.1), also over
+    another name it had."""
     for i in range(first, last):
-        indent = lines[i][: len(lines[i]) - len(lines[i].lstrip())]
-        tokens = _TOKEN.findall(lines[i])
-        at = _flag(tokens, names)
+        row = _Row(lines[i])
+        at = _flag(row.words, names)
         if at is None:
             continue
         if value is None:
-            del tokens[at : at + 2]
+            row.drop(at, 2)
         else:
-            tokens[at] = write_as or tokens[at]
-            if at + 1 < len(tokens):
-                tokens[at + 1] = value
+            row.words[at] = write_as or row.words[at]
+            if at + 1 < len(row.words):
+                row.words[at + 1] = value
             else:
-                tokens.append(value)
-        lines[i] = indent + " ".join(tokens)
+                row.put(at + 1, value)
+        lines[i] = row.text()
         return
     if value is None:
         return
-    home = _home(lines, first, last)
-    lines[home] = lines[home].rstrip() + f" {write_as or names[0]} {value}"
+    _add(lines, _home(lines, first, last), write_as or names[0], value)
+
+
+def _add(lines: list[str], home: int, *words: str) -> None:
+    """New words after a line's last one."""
+    row = _Row(lines[home])
+    row.put(len(row.words), *words)
+    lines[home] = row.text()
 
 
 def _home(lines: list[str], first: int, last: int) -> int:
@@ -666,16 +717,16 @@ def _set_switch(lines: list[str], first: int, last: int, names: tuple[str, ...],
     after it is another flag's."""
     found = False
     for i in range(first, last):
-        tokens = _TOKEN.findall(lines[i])
-        if _flag(tokens, names) is None:
+        row = _Row(lines[i])
+        if _flag(row.words, names) is None:
             continue
         found = True
         if not on:
-            indent = lines[i][: len(lines[i]) - len(lines[i].lstrip())]
-            lines[i] = indent + " ".join(t for t in tokens if t not in names)
+            while (at := _flag(row.words, names)) is not None:
+                row.drop(at)
+            lines[i] = row.text()
     if on and not found:
-        home = _home(lines, first, last)
-        lines[home] = lines[home].rstrip() + f" {names[-1]}"
+        _add(lines, _home(lines, first, last), names[-1])
 
 
 def _set_spec(lines: list[str], first: int, last: int, changes: dict[str, Any], view: dict[str, Any],
@@ -957,7 +1008,7 @@ def _command_facts(view: dict[str, Any]) -> tuple[list[str], bool | None]:
 
     def value(flag: str) -> str | None:
         at = _flag(tokens, (flag,))
-        return _unquote(tokens[at + 1]) if at is not None and at + 1 < len(tokens) else None
+        return _argument(tokens[at + 1]) if at is not None and at + 1 < len(tokens) else None
 
     if _flag(tokens, ("--no-jinja",)) is not None:
         return [], False
