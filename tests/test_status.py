@@ -2,8 +2,13 @@
 
 import asyncio
 import ctypes
+import logging
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
+import pytest
 from starlette.testclient import TestClient
 
 from common.paths import data_paths
@@ -114,6 +119,123 @@ def test_who_holds_llama_swaps_port_and_llama_swap_once_it_is_free(monkeypatch):
 
     assert "taken_by" not in asyncio.run(samples())["local"]
     assert again == [True]
+
+
+FAILED = "status sample failed"
+
+
+async def _watch(monitor, bus, rounds_s=0.6):
+    """The monitor's own loop, for a little longer than its first `system.status` takes (or 5 s without one)."""
+    monitor.start()
+    try:
+        deadline = asyncio.get_running_loop().time() + 5
+        while not bus.published and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(rounds_s)
+    finally:
+        await monitor.stop()
+
+
+@pytest.mark.parametrize(
+    ("kind", "body"),
+    [
+        ("text/html", b"<html><body>a page of another program</body></html>"),
+        ("application/json", b'["a", "list"]'),
+        ("application/json", b'{"status": "ok"}'),
+        ("application/json", b'{"running": "yes"}'),
+        ("application/json", b'{"running": ["coder"]}'),
+        ("application/json", b"\xff\xfe not UTF-8"),
+    ],
+    ids=["a page", "a list", "another object", "running is no list", "running of names", "not UTF-8"],
+)
+def test_another_programs_answer_on_llama_swaps_port_is_llama_swap_not_answering(kind, body, caplog):
+    """ВО3: a program on llama-swap's port that answers 200 with anything but llama-swap's /running - a page, a JSON
+    of another shape - failed every sample: the line of the log every 2 s, and no `system.status` at all - no card,
+    no memory and no «порт занят программой …» in the window. It is llama-swap not answering, and the port's holder
+    is named. A real small server here, on a port the system gives."""
+
+    class Other(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Other)
+    serving = threading.Thread(target=server.serve_forever, daemon=True)
+    serving.start()
+    try:
+        port = server.server_address[1]
+        bus = FakeBus()
+        monitor = StatusMonitor(bus, f"http://127.0.0.1:{port}", interval_s=0.05, gpu=FixedGpu())
+        with caplog.at_level(logging.INFO, logger="hub.status"):
+            asyncio.run(_watch(monitor, bus))
+    finally:
+        server.shutdown()
+        server.server_close()
+        serving.join(5)
+    failures = [record for record in caplog.records if FAILED in record.getMessage()]
+    assert bus.published, f"no system.status went out; «{FAILED}» in the log: {len(failures)} times"
+    assert {(event, persist) for event, _, persist in bus.published} == {("system.status", False)}
+    local = bus.published[-1][1]["local"]
+    assert local["reachable"] is False and local["running"] == []
+    assert local["taken_by"]["port"] == port and local["taken_by"]["pid"] == os.getpid()
+    assert local["taken_by"]["name"].lower().startswith("python")
+    assert bus.published[-1][1]["gpu"]["name"] == "GPU" and failures == []
+
+
+class BrokenGpu:
+    """A card whose driver stopped answering: every look at it fails, the same way - until `mended`."""
+
+    def __init__(self):
+        self.looks, self.why, self.mended = 0, "the driver is gone", False
+
+    def sample(self):
+        self.looks += 1
+        if self.mended:
+            return None
+        raise OSError(self.why)
+
+
+def test_the_same_failure_of_the_status_loop_is_written_once(caplog):
+    """ВО3: a sample that fails the same way every 2 seconds wrote its line and its traceback every 2 seconds - in
+    hours hub.log's own limit pushed everything else out. The same failure is written once; another one, and the
+    same one after a sample that came out, are written again."""
+    bus, gpu = FakeBus(), BrokenGpu()
+    monitor = StatusMonitor(bus, "http://127.0.0.1:9", interval_s=0.02, gpu=gpu)
+
+    def written():
+        return [record.exc_info[1].args[0] for record in caplog.records if FAILED in record.getMessage()]
+
+    async def rounds():
+        monitor.start()
+        try:
+            while gpu.looks < 6:
+                await asyncio.sleep(0.01)
+            first = written()
+            gpu.why, seen = "the card fell off the bus", gpu.looks
+            while gpu.looks < seen + 4:
+                await asyncio.sleep(0.01)
+            second = written()
+            gpu.mended = True
+            while not bus.published:
+                await asyncio.sleep(0.01)
+            gpu.mended, seen = False, gpu.looks
+            while gpu.looks < seen + 4:
+                await asyncio.sleep(0.01)
+            return first, second, written()
+        finally:
+            await monitor.stop()
+
+    with caplog.at_level(logging.INFO, logger="hub.status"):
+        first, second, third = asyncio.run(asyncio.wait_for(rounds(), 30))
+    assert first == ["the driver is gone"]
+    assert second == ["the driver is gone", "the card fell off the bus"]
+    assert third == ["the driver is gone", "the card fell off the bus", "the card fell off the bus"]
 
 
 def test_status_and_unload_endpoints():

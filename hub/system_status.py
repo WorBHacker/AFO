@@ -7,8 +7,9 @@ or a stopped llama-swap gives `null` / `reachable: false`, never an error.
 - GPU: NVML through ctypes (nvml.dll ships with the NVIDIA driver), no extra package and no nvidia-smi process
 - memory: GlobalMemoryStatusEx - physical RAM and the commit charge against the commit limit (RAM + page
   file), which is what large MoE models run into (ARCHITECTURE.md, section 2)
-- llama-swap: GET /running; when it does not answer and another program holds its port here, that program
-  (`taken_by`), and once the program lets the port go, the hub starts llama-swap (23.4)
+- llama-swap: GET /running; when it does not answer (or what answers is not llama-swap's /running) and another
+  program holds its port here, that program (`taken_by`), and once the program lets the port go, the hub starts
+  llama-swap (23.4)
 """
 
 from __future__ import annotations
@@ -131,17 +132,39 @@ def memory_sample() -> dict[str, float] | None:
     }
 
 
+def _running(answer: Any) -> list[dict[str, str]] | None:
+    """The models of llama-swap's /running; None when the answer is not llama-swap's: no object, no list in
+    `running` (as `resources.llama_swap_answers` asks), or something else than a model with its state in the list."""
+    running = answer.get("running") if isinstance(answer, dict) else None
+    if not isinstance(running, list):
+        return None
+    models = []
+    for item in running:
+        if not isinstance(item, dict):
+            return None
+        model, state = item.get("model", ""), item.get("state", "")
+        if not isinstance(model, str) or not isinstance(state, str):
+            return None
+        models.append({"model": model, "state": state})
+    return models
+
+
 async def llama_swap_sample(base_url: str, transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
+    """What llama-swap has loaded. Anything but llama-swap's own answer is llama-swap not answering - no answer, an
+    error, and also 200 with a page or a JSON of another shape, which another program on its port gives (ВО3: read
+    as llama-swap's, it failed every sample, and no status went out at all); then the program that holds the port
+    is looked for - in a thread, the list of the computer's connections is not for the event loop."""
+    running = None
     try:
         async with httpx.AsyncClient(timeout=2.0, transport=transport) as client:
             response = await client.get(f"{base_url.rstrip('/')}/running")
             response.raise_for_status()
-    except httpx.HTTPError:
+        running = _running(response.json())
+    except httpx.HTTPError, ValueError:  # ValueError: not JSON, or not text at all
+        pass
+    if running is None:
         taken = await asyncio.to_thread(autostart.port_taken, base_url)
         return {"reachable": False, "running": [], **({"taken_by": taken} if taken else {})}
-    running = [
-        {"model": item.get("model", ""), "state": item.get("state", "")} for item in response.json().get("running", [])
-    ]
     return {"reachable": True, "running": running}
 
 
@@ -204,9 +227,17 @@ class StatusMonitor:
                     await task
 
     async def _loop(self) -> None:
+        failed = None  # the last sample's failure: the same one again is not written again (ВО3)
         while True:
             try:
                 await self.sample()
-            except Exception:
-                log.exception("status sample failed")
+                if failed is not None:
+                    log.info("status sample works again")
+                failed = None
+            except Exception as exc:
+                # every 2 seconds, with its traceback, the same line pushed everything else out of hub.log in hours
+                what = (type(exc), str(exc))
+                if what != failed:
+                    failed = what
+                    log.exception("status sample failed")
             await asyncio.sleep(self._interval)
