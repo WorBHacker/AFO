@@ -1,16 +1,27 @@
 """The hub as an OpenAI-compatible server (stage 6.3, D33): models, answers whole and streamed, tool calls both ways,
 usage recorded for the client, budgets, errors in OpenAI's shape."""
 
+import asyncio
 import json
+import select
+import socket
+import threading
+import time
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import ClassVar
 
+import httpx
 import pytest
 from starlette.testclient import TestClient
 
 from common.paths import data_paths
 from hub.auth import create_client
-from hub.gateway.base import Model, StreamEvent
+from hub.gateway.base import STOP_GRACE_S, Model, StreamEvent
+from hub.gateway.openai_compat import OpenAICompatProvider
 from hub.server import create_app
 from hub.settings import HubSettings
+from tests.test_claude_code import LiveHub
 
 BASE = "http://127.0.0.1:8765"
 
@@ -148,3 +159,246 @@ def test_errors_in_openais_shape(hub):
     over = hub.post("/v1/openai/chat/completions", json={"model": "fake/echo", "messages": USER})
     assert over.status_code == 402 and over.json()["error"]["type"] == "insufficient_quota"
     assert hub.get("/v1/openai/models", headers={"Authorization": "Bearer wrong"}).status_code == 401
+
+
+# --- a client that leaves, and what a request leaves in the spending: a real socket on both sides of the hub
+
+
+class Slow:
+    """A paid cloud service as the OpenAI-compatible adapter meets it, on a real socket: its one model «big», whose
+    answer comes a piece every PIECE_S - `pieces` of them, five seconds - and ends with the service's own count
+    (USAGE). `silent`: after the first piece not a word more, the connection held (a server that hung). `fail`: it
+    answers 500. `closed` is set once the hub lets a connection go before its answer's end (`closed_at` - when),
+    `over` - once a request is over either way."""
+
+    PIECE = "word "
+    PIECE_S = 0.05
+    USAGE: ClassVar[dict[str, int]] = {"prompt_tokens": 1000, "completion_tokens": 50}
+
+    def __init__(self):
+        self.pieces = 100
+        self.silent = False
+        self.fail = False
+        self.asked: list[dict] = []
+        self.began = threading.Event()  # an answer's first piece went out
+        self.closed = threading.Event()
+        self.closed_at = 0.0
+        self.over = threading.Event()
+        self.stopping = threading.Event()
+        slow = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"  # the end of a stream is the closed connection
+
+            def log_message(self, *_args) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                self.whole(200, {"data": [{"id": "big"}]})
+
+            def whole(self, status: int, body: dict) -> None:
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def gone(self, wait_s: float) -> bool:
+                """Whether the hub closed the connection within `wait_s`."""
+                try:
+                    readable, _, _ = select.select([self.connection], [], [], wait_s)
+                    if not readable or self.connection.recv(1024):
+                        return False
+                except OSError:
+                    pass
+                slow.closed_at = time.monotonic()
+                slow.closed.set()
+                return True
+
+            def say(self, chunk: dict) -> None:
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                self.wfile.flush()
+
+            def do_POST(self) -> None:
+                slow.asked.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                try:
+                    if slow.fail:
+                        self.whole(500, {"error": {"message": "the service is down"}})
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    for _ in range(slow.pieces):
+                        self.say({"choices": [{"index": 0, "delta": {"content": Slow.PIECE}}]})
+                        slow.began.set()
+                        while slow.silent and not slow.stopping.is_set():
+                            if self.gone(Slow.PIECE_S):
+                                return
+                        if self.gone(Slow.PIECE_S):
+                            return
+                    self.say({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+                    self.say({"choices": [], "usage": Slow.USAGE})
+                    self.wfile.write(b"data: [DONE]\n\n")
+                except OSError:  # the hub was gone at a write
+                    slow.closed_at = time.monotonic()
+                    slow.closed.set()
+                finally:
+                    slow.over.set()
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.stopping.set()
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class Paid(OpenAICompatProvider):
+    """A paid cloud provider: the hub's real OpenAI-compatible adapter, its models with a price."""
+
+    PRICES: ClassVar[dict[str, float]] = {"input": 10.0, "output": 30.0}  # USD per 1M tokens
+
+    def __init__(self, url: str):
+        super().__init__("paid", url, locality="cloud")
+
+    async def list_models(self):
+        return [replace(m, prices=dict(Paid.PRICES)) for m in await super().list_models()]
+
+
+@pytest.fixture
+def served():
+    """The hub served by uvicorn on a port of its own: a client's leaving is a socket's end, as the hub sees it."""
+    server = LiveHub()
+    try:
+        yield server
+    finally:
+        server.close()
+
+
+@pytest.fixture
+def slow():
+    server = Slow()
+    yield server
+    server.close()
+
+
+def paid(served, slow) -> httpx.Client:
+    """The paid model «paid/big» in the hub's catalog, and an outside client program to ask it."""
+    served.app.state.gateway.register(Paid(slow.url))
+    assert served.http.post("/v1/models/sync").status_code == 200
+    token = served.app.state.db.call(lambda c: create_client(c, "cline", cloud=False))
+    return httpx.Client(base_url=served.http.base_url, headers={"Authorization": f"Bearer {token}"}, timeout=30)
+
+
+def leave(client: httpx.Client, body: dict, slow: Slow) -> float:
+    """A client program that sends its request and goes away - its socket closed, as a time-out or its «Stop» does
+    it: a stream's after the answer's first piece reached it, a whole answer's 0.3 s after the model began. When it
+    left."""
+    data = json.dumps(body).encode()
+    port = client.base_url.port
+    head = (f"POST /v1/openai/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            f"Authorization: {client.headers['Authorization']}\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {len(data)}\r\n\r\n").encode()  # fmt: skip
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+        sock.sendall(head + data)
+        if body.get("stream"):
+            got = b""
+            while Slow.PIECE.encode() not in got:
+                piece = sock.recv(4096)
+                assert piece, f"the hub closed the stream: {got!r}"
+                got += piece
+        else:
+            assert slow.began.wait(10), "the provider was not asked"
+            time.sleep(0.3)
+    return time.monotonic()
+
+
+def spent(served) -> list[dict]:
+    """The usage rows, oldest first, each with its client's name and its meta read."""
+    rows = served.app.state.db.call(lambda c: c.execute(
+        "SELECT u.model_id, u.input_tokens, u.output_tokens, u.cost_usd, u.estimated, u.meta, c.name"
+        " FROM usage u JOIN clients c ON c.id = u.client_id ORDER BY u.id").fetchall())  # fmt: skip
+    return [{**dict(row), "meta": json.loads(row["meta"])} for row in rows]
+
+
+def at_work(served) -> list[str]:
+    """The hub's tasks still busy with a request to /v1/openai: the reading of its provider, the watch for its
+    client's leaving."""
+
+    async def named() -> list[str]:
+        return [repr(task.get_coro()) for task in asyncio.all_tasks() if task is not asyncio.current_task()]
+
+    loop = served.server.servers[0].get_loop()
+    names = asyncio.run_coroutine_threadsafe(named(), loop).result(10)
+    return [name for name in names if any(mark in name for mark in ("_complete", "_left", "until_cancelled"))]
+
+
+LONG = [{"role": "user", "content": "Напиши длинный ответ. " * 40}]
+
+
+@pytest.mark.parametrize(
+    ("streamed", "silent", "within_s"),
+    [(False, False, 1.0), (True, False, 1.0), (False, True, STOP_GRACE_S + 1.0)],
+    ids=["whole", "streamed", "whole-silent"],
+)
+def test_a_client_that_left_stops_the_model_and_its_answer_is_counted(served, slow, streamed, silent, within_s):
+    """The audit of internal errors, part 3, step 3.8 (ВО52, ВО53). A program asks a paid model through /v1/openai
+    and goes away midway - its time-out, its «Stop». The request without a stream never looked whether its client
+    was there: the model answered no one to the end (a local one busy for nobody, a client that asks again after its
+    time-out heaping such runs). The stream stopped the model and wrote nothing of it: the service took its money, the
+    hub's spending and budgets knew nothing. Now both stop the provider - its connection is let go within a second,
+    a provider that says nothing after the provider's second of grace - and leave one row: what the provider counted,
+    and what it could not count by the size of what was sent and received, marked an estimate and cut off."""
+    client = paid(served, slow)
+    slow.silent = silent
+    left = leave(client, {"model": "paid/big", "stream": streamed, "messages": LONG}, slow)
+    assert slow.over.wait(10), "10 s after its client left the request to the provider still goes on"
+    went_on = time.monotonic() - left
+    assert slow.closed.is_set(), f"the client left, and the model answered no one to its end, {went_on:.1f} s more"
+    took = slow.closed_at - left
+    assert took < within_s, f"the provider was stopped {took:.2f} s after the client left"
+    deadline = time.monotonic() + 5
+    while not spent(served) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    time.sleep(0.5)  # a second row would come by now
+    rows = spent(served)
+    assert len(rows) == 1, f"{len(rows)} usage rows for the request its client cut off"
+    (row,) = rows
+    assert (row["model_id"], row["name"], row["estimated"]) == ("paid/big", "cline", 1)
+    assert row["meta"]["proxy"] is True and row["meta"]["cancelled"] is True
+    assert row["input_tokens"] > 0 and row["output_tokens"] > 0 and row["cost_usd"] > 0, row
+    assert at_work(served) == []
+    print(f"\nthe provider's connection closed {took:.3f} s after the client left; the row: {row}")
+
+
+def test_a_request_that_ended_leaves_one_row_and_one_the_provider_failed_none(served, slow):
+    """The other endings of a request to a paid model, on the same sockets: an answer that ended, whole or streamed -
+    one row each, the provider's own count, neither an estimate nor cut off; a request the provider failed - none,
+    as in chats."""
+    client = paid(served, slow)
+    slow.pieces = 3
+    cost = round((1000 * Paid.PRICES["input"] + 50 * Paid.PRICES["output"]) / 1_000_000, 6)
+    body = {"model": "paid/big", "messages": LONG}
+    whole = client.post("/v1/openai/chat/completions", json=body)
+    assert whole.status_code == 200, whole.text
+    assert whole.json()["choices"][0]["message"]["content"] == Slow.PIECE * 3
+    assert whole.json()["usage"]["prompt_tokens"] == 1000
+    with client.stream("POST", "/v1/openai/chat/completions", json={**body, "stream": True}) as response:
+        lines = [line.removeprefix("data: ") for line in response.iter_lines() if line.startswith("data: ")]
+    assert lines[-1] == "[DONE]"
+    said = [json.loads(line)["choices"][0]["delta"].get("content", "") for line in lines[:-1]]
+    assert "".join(said) == Slow.PIECE * 3
+    rows = spent(served)
+    assert [(r["input_tokens"], r["output_tokens"], r["cost_usd"], r["estimated"], r["meta"]["cancelled"])
+            for r in rows] == [(1000, 50, cost, 0, False)] * 2  # fmt: skip
+    slow.fail = True
+    failed = client.post("/v1/openai/chat/completions", json=body)
+    assert failed.status_code == 502 and failed.json()["error"]["type"] == "upstream_error"
+    with client.stream("POST", "/v1/openai/chat/completions", json={**body, "stream": True}) as response:
+        lines = [line.removeprefix("data: ") for line in response.iter_lines() if line.startswith("data: ")]
+    assert "error" in json.loads(lines[-1]) and "[DONE]" not in lines
+    assert len(spent(served)) == 2
+    assert at_work(served) == []
