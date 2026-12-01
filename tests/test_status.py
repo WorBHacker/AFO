@@ -1,6 +1,7 @@
 """System status (GPU, memory, llama-swap) and freeing the GPU."""
 
 import asyncio
+import contextlib
 import ctypes
 import logging
 import os
@@ -186,6 +187,79 @@ def test_another_programs_answer_on_llama_swaps_port_is_llama_swap_not_answering
     assert local["taken_by"]["port"] == port and local["taken_by"]["pid"] == os.getpid()
     assert local["taken_by"]["name"].lower().startswith("python")
     assert bus.published[-1][1]["gpu"]["name"] == "GPU" and failures == []
+
+
+def test_the_monitors_stop_ends_a_loop_whose_cancel_was_lost(monkeypatch):
+    """ВО89: a cancel that lands while httpx is connecting is now and then lost - anyio takes it for its own, the
+    question goes on (one of 6000 cancels against a real local server, anyio 4.15.1, httpx 0.28.1; the whole test
+    run stood on it for five hours, the test above at `await monitor.stop()`). The loop then goes on for ever, and
+    `stop`, which said cancel() once and waited, never came back. It says it again until the loop has ended. The
+    question here is the test's own, deaf to its first cancel as that one was."""
+    lost, asking = [], []
+
+    async def deaf_once(_url):
+        asking[0].set()
+        try:
+            await asyncio.sleep(0.05)
+        except asyncio.CancelledError:
+            if lost:
+                raise
+            lost.append(True)
+        return {"reachable": False, "running": []}
+
+    monkeypatch.setattr("hub.system_status.llama_swap_sample", deaf_once)
+    monkeypatch.setattr("hub.cancelling.AGAIN_S", 0.05, raising=False)
+    monitor = StatusMonitor(FakeBus(), "http://127.0.0.1:9", interval_s=0.01, gpu=FixedGpu())
+
+    async def stopped() -> bool:
+        asking.append(asyncio.Event())
+        monitor.start()
+        await asyncio.wait_for(asking[0].wait(), 5)  # the loop is inside its question: the cancel lands there
+        stopping = asyncio.ensure_future(monitor.stop())
+        done, _ = await asyncio.wait({stopping}, timeout=5)
+        if not done:  # the stop still waits: the loop is told once more, so that nothing is left for the next test
+            monitor._task.cancel()
+            await asyncio.wait({stopping}, timeout=5)
+        return bool(done)
+
+    assert asyncio.run(stopped()), "the monitor's stop waits for a loop that goes on: its cancel was lost"
+    assert lost == [True] and monitor._task.done()
+
+
+def test_the_hubs_end_goes_on_past_a_part_that_does_not_stop(monkeypatch, caplog):
+    """ВО89: the hub's end waited for each of its parts without a limit - one part whose stop never came back (a
+    lost cancel, as above) left the hub's process running for ever, its hub.lock held: «Хаб не остановился за 20 с»,
+    and the next hub leaving at once. A part's stop has a time now: after it the part is told again, named in the log
+    and left behind, and the rest of the hub ends - the database is closed, «hub stopped» is written. The real hub's
+    own start and end, in one task as the server runs them."""
+    monkeypatch.setattr("hub.server.STOP_S", 0.3, raising=False)
+    monkeypatch.setattr("hub.server.LEFT_S", 0.3, raising=False)
+    app = create_app(HubSettings(paths=data_paths(), llama_swap_url="http://127.0.0.1:9", status_interval_s=0))
+
+    async def ended() -> bool:
+        let_go = asyncio.Event()
+
+        async def deaf() -> None:
+            while not let_go.is_set():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await let_go.wait()
+
+        async def life() -> None:
+            async with app.router.lifespan_context(app):
+                app.state.status.stop = deaf
+
+        whole = asyncio.ensure_future(life())
+        done, _ = await asyncio.wait({whole}, timeout=20)
+        let_go.set()  # the part ends at last: the end that still waits for it goes on, nothing is left behind
+        await asyncio.wait({whole}, timeout=30)
+        whole.result()
+        return bool(done)
+
+    with caplog.at_level(logging.INFO, logger="hub"):
+        assert asyncio.run(ended()), "the hub's end waits for a part whose stop does not come back"
+    said = [record.getMessage() for record in caplog.records]
+    assert any("status" in line and "did not stop" in line for line in said), said[-8:]
+    assert said[-1] == "hub stopped"
 
 
 class BrokenGpu:

@@ -15,7 +15,6 @@ or a stopped llama-swap gives `null` / `reachable: false`, never an error.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import ctypes
 import logging
 import os
@@ -25,7 +24,7 @@ from typing import Any
 
 import httpx
 
-from . import autostart
+from . import autostart, cancelling
 
 log = logging.getLogger("hub.status")
 
@@ -220,11 +219,9 @@ class StatusMonitor:
             self._task = asyncio.create_task(self._loop())
 
     async def stop(self) -> None:
-        for task in (self._task, self._again):
-            if task is not None:
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await task
+        # not cancel() once and `await`: a cancel that lands while httpx connects may be lost, the loop then goes on
+        # for ever - and so did this wait (ВО89)
+        await cancelling.ended(self._task, self._again)
 
     async def _loop(self) -> None:
         failed = None  # the last sample's failure: the same one again is not written again (ВО3)

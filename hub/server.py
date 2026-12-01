@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import AsyncIterator, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import Any
@@ -18,7 +18,7 @@ from starlette.routing import Route
 from common import __version__
 from common.paths import models_home
 
-from . import autostart, language, mcp_server
+from . import autostart, cancelling, language, mcp_server
 from .agent_tools import AgentToolbox
 from .agents import AgentRunner
 from .api import (
@@ -125,6 +125,31 @@ from .visual import Visual
 from .watch import ProjectWatcher
 
 log = logging.getLogger("hub")
+
+# The hub's end (ВО89). Each part's stop waited for its background task without a limit, and a cancel may be lost
+# (hub/cancelling.py): one part that did not come back left the process running for ever with hub.lock held - «Хаб
+# не остановился за 20 с», and the next hub leaving at once. The whole end is meant to fit `hub stop`'s 20 s, so no
+# part that stops as it should is cut short by STOP_S.
+STOP_S = 30.0  # how long one part may take to stop
+LEFT_S = 5.0  # and how long it is told to stop again after that, before it is left behind
+
+
+async def _stopped(name: str, stopping: Awaitable[Any]) -> None:
+    """One part's stop at the hub's end, in a task of its own: its failure is the end's as before; past STOP_S the
+    part is named in the log, told to stop until LEFT_S is over (a second cancel ends what lost its first) and left
+    behind."""
+    task = asyncio.ensure_future(stopping)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=STOP_S)
+    except asyncio.CancelledError:
+        task.cancel()  # the end itself is cancelled: so is what it waited for, as when it was awaited here
+        raise
+    if done:
+        if not task.cancelled():
+            task.result()
+        return
+    log.error("the hub's end: %s did not stop in %g s - it is told again, and the end goes on", name, STOP_S)
+    await cancelling.ended(task, limit_s=LEFT_S)
 
 
 def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -> FastAPI:
@@ -352,45 +377,43 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             servers.cancel()
             goals_on.cancel()
             sweep.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await servers
-            with contextlib.suppress(asyncio.CancelledError):
-                await goals_on
-            with contextlib.suppress(asyncio.CancelledError):
-                await sweep
+            # each part's stop within STOP_S (`_stopped`, ВО89): one that does not come back is named in the log and
+            # left behind, the rest of the hub ends
+            await _stopped("the MCP servers' start", servers)
+            await _stopped("the goals' going on", goals_on)
+            await _stopped("the sandboxes' sweep", sweep)
             # the answers first, as «Стоп» ends them, while their tools, terminals and the database still work
             # (2026-11-11): their goals and agents go on after the restart; the goals' resuming is cancelled above,
             # so none of them is refused a turn and blocked. POST /v1/shutdown has done it already; a stop that came
             # another way (Ctrl+C) gets here once the server's time for its requests is over
             await release_waiting(app)
-            await app.state.mcp.stop()
-            await app.state.keeper.stop()
+            await _stopped("mcp", app.state.mcp.stop())
+            await _stopped("keeper", app.state.keeper.stop())
             app.state.computer.close()
-            with contextlib.suppress(asyncio.CancelledError):
-                await catalog
-            await app.state.status.stop()
-            await app.state.watcher.stop()
-            await app.state.processes.stop()
-            await app.state.rescanner.stop()
-            await app.state.ripgrep.stop()
-            await app.state.programs.stop()
-            await app.state.backup.stop()
-            await app.state.scheduler.stop()
-            await app.state.installer.stop()
-            await app.state.gpu.stop()
-            await app.state.director.close()  # a film being shot: before the Studio's queue is closed
-            await app.state.pieces.stop()  # the Studio's piece of sound going on: before the engine's parts
-            await app.state.sound.close()  # a part's download: what came stays
-            await app.state.enhance.close()
-            await app.state.visual.stop()
-            await app.state.resources.stop()  # a failed fetch's next try (39.1)
-            await app.state.setup.stop()
-            await app.state.releases.stop()
-            await app.state.scanner.stop()
-            await app.state.tuner.stop()
-            await app.state.telegram.stop()
-            await app.state.claude_code.stop()
-            await app.state.terminals.stop()
+            await _stopped("the catalog's first reading", catalog)
+            await _stopped("status", app.state.status.stop())
+            await _stopped("watcher", app.state.watcher.stop())
+            await _stopped("processes", app.state.processes.stop())
+            await _stopped("rescanner", app.state.rescanner.stop())
+            await _stopped("ripgrep", app.state.ripgrep.stop())
+            await _stopped("programs", app.state.programs.stop())
+            await _stopped("backup", app.state.backup.stop())
+            await _stopped("scheduler", app.state.scheduler.stop())
+            await _stopped("installer", app.state.installer.stop())
+            await _stopped("gpu", app.state.gpu.stop())
+            await _stopped("director", app.state.director.close())  # a film being shot: before the Studio's queue
+            await _stopped("pieces", app.state.pieces.stop())  # the Studio's piece of sound: before the engine's parts
+            await _stopped("sound", app.state.sound.close())  # a part's download: what came stays
+            await _stopped("enhance", app.state.enhance.close())
+            await _stopped("visual", app.state.visual.stop())
+            await _stopped("resources", app.state.resources.stop())  # a failed fetch's next try (39.1)
+            await _stopped("setup", app.state.setup.stop())
+            await _stopped("releases", app.state.releases.stop())
+            await _stopped("scanner", app.state.scanner.stop())
+            await _stopped("tuner", app.state.tuner.stop())
+            await _stopped("telegram", app.state.telegram.stop())
+            await _stopped("claude_code", app.state.claude_code.stop())
+            await _stopped("terminals", app.state.terminals.stop())
             await bus.publish("hub.stopping", {})
             db.close()
             log.info("hub stopped")
