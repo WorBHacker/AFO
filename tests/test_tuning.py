@@ -660,6 +660,204 @@ def test_a_renamed_model_keeps_what_was_measured(hub, setup):  # noqa: F811
     assert list(found.results) == ["bigger"] and list(hub.app.state.db.call(tuning.load_results)) == ["bigger"]
 
 
+# --- the write and its check are one whole (the audit of internal errors, ВО21) ---
+
+FASTER = {"q8_0": [(512, 900, 40), (2048, 1500, 52)]}  # ubatch 2048 wins: the tuning writes it
+
+
+def started_again(db_hub):
+    """The next hub's tuner on the same database and file, after its start(): what it queued - asked before any of
+    it began - and whether the record of an unchecked write is still kept."""
+    found = tuner(db_hub, measured={})
+
+    async def start():
+        await found.start()
+        queue = list(found._queue)
+        await found.stop()
+        return queue
+
+    return asyncio.run(start()), db_hub.app.state.db.call(tuning.checking)
+
+
+def test_the_hubs_stop_during_the_check_takes_the_settings_back_and_they_are_measured_again(hub, setup,  # noqa: F811
+                                                                                             monkeypatch):  # fmt: skip
+    """The audit of internal errors, part 4, step 4.5 (ВО21): the tuning wrote its settings into config.yaml and
+    loaded the model to check them - minutes for a large one; «Выход» from AFO meanwhile (Tuner.stop) cancelled the
+    check, and the settings stayed in the file: not checked, no result kept, the next start knew nothing of them - a
+    model that did not start with them, and nobody could say why. Now the stop takes them back - the whole copy while
+    the file is as the tuning left it, only the model's lines when another wrote it meanwhile -, without a word to
+    llama-swap, and the next hub measures the model again: as background work, automatic or not as it was asked."""
+    monkeypatch.setattr(gpu_card, "QUIET_S", 0.1)
+    monkeypatch.setattr(tuning, "WAIT_S", 0.05)
+    from tests.test_llama_config import ADDED
+
+    reread = []
+
+    async def reloaded(url, ids, context=None, **_):  # llama-swap asked whether it read the file again
+        reread.append(ids)
+        return True, ""
+
+    monkeypatch.setattr(lc, "reloaded", reloaded)
+    before = setup.read_text(encoding="utf-8")
+    db = hub.app.state.db
+
+    def stopped_while_checked(automatic, meanwhile=None):
+        found = tuner(hub, measured=FASTER)
+
+        async def stop():
+            checking = asyncio.Event()
+
+            async def check(model_id):  # the model loads for minutes: «Выход» comes meanwhile
+                checking.set()
+                await asyncio.sleep(60)
+                return {"ok": True, "error": ""}
+
+            found._check = check
+            found.request("big", auto=automatic)
+            await asyncio.wait_for(checking.wait(), 10)
+            written = setup.read_text(encoding="utf-8")
+            meanwhile and meanwhile()
+            asked, began = len(reread), time.monotonic()
+            await found.stop()
+            return written, time.monotonic() - began, len(reread) - asked
+
+        return asyncio.run(stop())
+
+    written, took, asked = stopped_while_checked(False)
+    assert lc.model_view(written, "big")["ubatch"] == 2048, "the check began before the settings were written"
+    assert setup.read_text(encoding="utf-8") == before, "the settings written and not checked stayed in the config"
+    assert took < 3 and not asked, f"the hub's stop waited for llama-swap: {took:.1f} s, asked {asked} times"
+    assert "big" not in db.call(tuning.load_results)
+    # the person changes the model in the file while AFO is closed: the next start measures again, puts nothing back
+    edited = lc.edit(before, "big", {"context": 8192})
+    setup.write_bytes(edited.encode("utf-8"))
+    queue, record = started_again(hub)
+    assert queue == [("big", False, True)] and record is None, (queue, record)
+    assert setup.read_text(encoding="utf-8") == edited
+    assert started_again(hub) == ([], None), "measured again at each start"
+
+    def install():  # an install adds its model while the settings are checked
+        text = setup.read_text(encoding="utf-8")
+        setup.write_bytes(lc.add_model(text, "late", ADDED.replace("added", "late")).encode("utf-8"))
+
+    setup.write_bytes(before.encode("utf-8"))
+    stopped_while_checked(True, install)
+    assert setup.read_text(encoding="utf-8") == lc.add_model(before, "late", ADDED.replace("added", "late"))
+    queue, record = started_again(hub)
+    assert queue == [("big", True, True)] and record is None, (queue, record)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows makes a write wait for a reader of the file")
+def test_the_hubs_stop_does_not_cut_the_tunings_write_in_half(hub, setup):  # noqa: F811
+    """ВО21, the stop that comes while the write itself is going on: another program reads config.yaml (llama-swap
+    rereads it; Windows then refuses to replace the file and the write waits the reader out, in its thread), and the
+    tuning's task is cancelled meanwhile. A cancelled wait does not stop a thread: the stop would look at the file,
+    find the old settings still there and be done - and the write would land after it, unchecked and with no record.
+    The stop waits for the write to end, then takes it back. The reader is real: the file held open."""
+    before = setup.read_text(encoding="utf-8")
+    db = hub.app.state.db
+    found = tuner(hub, measured=FASTER, space={"vram_gib": 0.1, "ram_gib": 64.0})  # q8_0 only: one run of llama-bench
+    measure, check = found._run, found._check
+    readers, checked = [], []
+
+    def held(seconds):
+        opened = threading.Event()
+
+        def reader():
+            with setup.open(encoding="utf-8") as file:
+                file.read()
+                opened.set()
+                time.sleep(seconds)
+
+        thread = threading.Thread(target=reader)
+        thread.start()
+        assert opened.wait(5)
+        return thread
+
+    def run(command, progress):  # the measuring ends: the write is next - a reader has the file by then
+        lines = measure(command, progress)
+        readers.append(held(0.6))
+        return lines
+
+    async def loaded(model_id):
+        checked.append(model_id)
+        return await check(model_id)
+
+    found._run, found._check = run, loaded
+
+    async def stop():
+        found.request("big")
+        await until(lambda: db.call(tuning.checking), "the write's record")
+        await found.stop()
+
+    asyncio.run(stop())
+    readers[0].join()
+    assert not checked, "the write was over before the stop: nothing was cut"
+    assert setup.read_text(encoding="utf-8") == before, "the write landed after the hub's stop had looked at the file"
+    assert not setup.with_name("config.yaml.part").exists()
+    assert started_again(hub) == ([("big", False, True)], None)
+    assert setup.read_text(encoding="utf-8") == before
+
+
+def test_settings_a_killed_hub_left_unchecked_are_taken_back_at_the_next_start(hub, setup, caplog):  # noqa: F811
+    """ВО21, the other half: a hub that was killed (or fell) while the model loaded to check the tuning's settings
+    put nothing back - its record of the write, made before the write, is all that is left. The next hub takes the
+    settings back by it at its start, forgets the record and measures the model again. The copy gone (ten later writes
+    pushed it out), the model gone from the file: said in the log, nothing put back, nothing broken; a file that is not
+    to be read: the hub starts all the same and the record waits for the next start; a model renamed meanwhile: its
+    lines go back under its new name. The record is made by the tuning's own function, as it makes it before the
+    check; the files and the database are real."""
+    from tests.test_llama_config import ADDED
+
+    before = setup.read_text(encoding="utf-8")
+    new = lc.edit(before, "big", {"ubatch": 2048, "batch": 2048, "threads": 16})
+    db = hub.app.state.db
+
+    def killed(automatic=False):
+        """The tuning's write, and no verdict after it."""
+        setup.write_bytes(before.encode("utf-8"))
+        return tuner(hub, measured={})._marked(setup, "big", new, automatic)
+
+    copy = killed()
+    assert setup.read_text(encoding="utf-8") == new and copy.read_text(encoding="utf-8") == before
+    record = db.call(tuning.checking)
+    assert (record["model_id"], record["backup"], record["automatic"]) == ("big", copy.name, False), record
+    assert started_again(hub) == ([("big", False, True)], None)
+    assert setup.read_text(encoding="utf-8") == before
+
+    killed(automatic=True)  # another wrote the file since: only the model's lines go back
+    setup.write_bytes(lc.add_model(new, "late", ADDED.replace("added", "late")).encode("utf-8"))
+    assert started_again(hub) == ([("big", True, True)], None)
+    assert setup.read_text(encoding="utf-8") == lc.add_model(before, "late", ADDED.replace("added", "late"))
+
+    killed().unlink()  # the copy is gone: nothing to put back - said, and the model is measured again all the same
+    with caplog.at_level("WARNING", logger="hub.tuning"):
+        assert started_again(hub) == ([("big", False, True)], None)
+    assert setup.read_text(encoding="utf-8") == new and "is gone" in caplog.text, caplog.text
+
+    killed()  # the model taken out of the file since: nothing to put back, nothing to measure
+    gone = lc.remove_model(new, "big")
+    setup.write_bytes(gone.encode("utf-8"))
+    assert started_again(hub) == ([], None)
+    assert setup.read_text(encoding="utf-8") == gone
+
+    killed()  # the file saved in the computer's own encoding since: the hub starts, the record waits
+    ansi = new.replace("one address for every local model", "один адрес для всех моделей").encode("cp1251")
+    setup.write_bytes(ansi)
+    queue, record = started_again(hub)
+    assert queue == [] and record and record["model_id"] == "big", (queue, record)
+    assert setup.read_bytes() == ansi
+    setup.write_bytes(new.encode("utf-8"))  # saved in UTF-8 again: the next start takes the settings back
+    assert started_again(hub) == ([("big", False, True)], None)
+    assert setup.read_text(encoding="utf-8") == before
+
+    killed()  # the model under a new id since (36.1): the record goes with it, its lines back under the new id
+    setup.write_bytes(lc.rename_model(new, "big", "bigger", "Bigger").encode("utf-8"))
+    asyncio.run(tuner(hub, measured={}).rename("big", "bigger"))
+    assert started_again(hub) == ([("bigger", False, True)], None)
+    assert setup.read_text(encoding="utf-8") == lc.rename_model(before, "big", "bigger", "Bigger")
+
+
 # --- guessing ahead, measured by llama-server itself (42.4) ---
 
 SERVER = r'''"""A stand-in llama-server (42.4): says its --help; else serves /health (503 while «loading») and
