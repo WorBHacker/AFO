@@ -1021,8 +1021,9 @@ class Tuner:
             await self._publish()
             backup = await self._whole(self._marked, path, model_id, new, self._automatic)
             await asyncio.sleep(WATCH_S)  # llama-swap has seen the new file: the check is not answered by the old one
-            ids, context = list(llama_config.model_blocks(new)), llama_config.model_view(new, model_id)["context"]
-            ok, problem = await llama_config.reloaded(self._url, ids, (model_id, context))
+            # only what this write changed is asked of llama-swap, and it changes no context (ВО17: llama-swap tells
+            # none of a person's own block - waited for, every tuning of it ended «не запустилась», the model not asked)
+            ok, problem = await llama_config.reloaded(self._url, list(llama_config.model_blocks(new)))
         checked = await self._check(model_id) if ok or problem == tr(llama_config.NOT_ANSWERING) else {
             "ok": False, "error": problem}  # fmt: skip
         if not checked.get("ok"):

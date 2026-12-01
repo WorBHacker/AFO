@@ -321,9 +321,34 @@ PICTURE = png(32, 32, lambda x, y: (_noise.randrange(256), _noise.randrange(256)
 GREY = png(32, 32, lambda x, y: (128, 128, 128))
 
 
+def told(block):
+    """What llama-swap tells of a model in /v1/models as `meta.llamaswap` (the real one, v267 on Windows, 2026-12-01):
+    the block's `metadata:` as written - a number a number, a quoted one a string - and `type: model`; a block without
+    `metadata:` - `{"type": "model"}` alone, no context (ВО17: the stand-in made one up from the command's `-c`, and
+    a person's block looked like AFO's own). Read past the hub's own reader of the metadata."""
+
+    def scalar(value):
+        value = re.sub(r"\s+#.*$", "", value)
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            return value[1:-1]
+        if re.fullmatch(r"-?\d+", value):
+            return int(value)
+        return {"true": True, "false": False}.get(value, value)
+
+    at = next((i for i, line in enumerate(block) if re.fullmatch(r"\s{4}metadata:\s*(#.*)?", line)), len(block))
+    meta = {}
+    for line in block[at + 1 :]:
+        if line.strip() and not line.startswith("     "):  # the block's next key: the metadata is over
+            break
+        if m := re.match(r"^\s{6}(\w+):\s*(.+?)\s*$", line):
+            meta[m.group(1)] = scalar(m.group(2))
+    return {**meta, "type": "model"}
+
+
 class FakeLlamaSwap(BaseHTTPRequestHandler):
     """llama-swap as the hub sees it: the models of the config file as it is now (it rereads the file, like
-    --watch-config), unless `frozen`; a chat completion that answers, or fails when the model does not start."""
+    --watch-config), unless `frozen` - of each what its `metadata:` says (`told`); a chat completion that answers,
+    or fails when the model does not start."""
 
     config = None
     frozen = None
@@ -398,16 +423,7 @@ class FakeLlamaSwap(BaseHTTPRequestHandler):
         lines = text.splitlines()
         for model_id, (start, end) in lc.model_blocks(text).items():
             view = lc.model_view(text, model_id)
-            meta = {"context": view.get("context") or 65536}
-            if view["engine"] == lc.SD_ENGINE:  # what the config's metadata says, as llama-swap passes it on
-                meta = {"engine": lc.SD_ENGINE}
-            if view["engine"] == "strata":  # (45.5) a Strata block's metadata, all of it, as llama-swap passes it on
-                block = lines[start:end]
-                at = next((i for i, line in enumerate(block) if line.strip() == "metadata:"), len(block))
-                meta = {m.group(1): m.group(2).strip("\"'") for line in block[at + 1:]
-                        if (m := re.match(r"^\s{6}(\w+):\s*(.+?)\s*$", line))}  # fmt: skip
-                meta["context"] = int(meta["context"])
-            data.append({"id": model_id, "name": view["name"], "meta": {"llamaswap": meta}})
+            data.append({"id": model_id, "name": view["name"], "meta": {"llamaswap": told(lines[start:end])}})
         FakeLlamaSwap.listed.append([m["id"] for m in data])
         self._send(200, {"data": data})
 
@@ -1433,3 +1449,141 @@ def test_a_command_is_read_and_changed_as_llama_swap_reads_it(tmp_path):
     given = lc.with_flags(pictures, "pictures", ["--max-vram", "12", "--diffusion-model", "F:/other.gguf"])
     assert given == pictures.replace('"F:/p.gguf" \\', '"F:/p.gguf" --max-vram 12 \\')
     assert lc.with_flags(given, "pictures", ["--max-vram", "12"]) == given
+
+
+# --- what llama-swap tells of a model, and when a write counts as read (the audit of internal errors, part 4: ВО17,
+# ВО18) ---
+
+BIG_METADATA = "    metadata:\n      engine: llama.cpp\n      context: 32768   # what the window shows\n"
+OWN = CONFIG.replace(BIG_METADATA, "")  # "big" as a person writes a model: no `metadata:`, as "huge" has none
+END = "    checkEndpoint: /health\n"  # the last line of "big" then
+NEW_METADATA = "    metadata:\n      context: 49152\n"
+
+
+def block_of(text, model_id):
+    start, end = lc.model_blocks(text)[model_id]
+    return text.splitlines()[start:end]
+
+
+def test_a_new_context_is_written_into_the_blocks_metadata():
+    """The audit of internal errors, part 4, step 4.1 (ВО17): llama-swap tells a model's context only when its block's
+    `metadata:` has `context:` - AFO's own blocks have it, a person's have not. A change of the context wrote `-c N`
+    and left the metadata as it was: a block without the line told no context, one with a quoted number («"32768"»)
+    told the old one - and the hub, waiting for llama-swap to tell N, took the change back. Now a new context is
+    written there too: over the number where the line is (quoted or not, its comment kept), as a new line where
+    `metadata:` has none, with `metadata:` itself at the block's end where there is none - and every other byte of
+    the file stays. What llama-swap would tell is read past the hub's reader (`told`)."""
+    assert OWN != CONFIG and OWN.count(END) == 1 and told(block_of(OWN, "big")) == {"type": "model"}
+    assert told(block_of(CONFIG, "big")) == {"engine": "llama.cpp", "context": 32768, "type": "model"}
+    more = OWN.replace("-c 32768", "-c 49152")
+
+    # no `metadata:`: made at the block's end - before the blank line and the next model, and a comment about it
+    new = lc.edit(OWN, "big", {"context": 49152})
+    assert new == more.replace(END, END + NEW_METADATA)
+    assert told(block_of(new, "big")) == {"context": 49152, "type": "model"}
+    assert [told(block_of(new, m)).get("context") for m in ("fast", "huge")] == [65536, None]  # the others' as before
+    noted = OWN.replace('\n  "huge":', '\n  # the next one is half in RAM\n\n  "huge":')
+    assert noted != OWN and lc.edit(noted, "big", {"context": 49152}) == noted.replace("-c 32768", "-c 49152").replace(
+        END, END + NEW_METADATA)  # fmt: skip
+    inside = OWN.replace(END, END + "    # checked by hand\n")  # a comment of the block's own: the metadata after it
+    assert lc.edit(inside, "big", {"context": 49152}) == inside.replace("-c 32768", "-c 49152").replace(
+        "    # checked by hand\n", "    # checked by hand\n" + NEW_METADATA)  # fmt: skip
+
+    # the file's last block: with a newline at the file's end and without, before blank lines, a comment, a section
+    last = "    metadata:\n      context: 32768"
+    huge = CONFIG.replace("-c 16384", "-c 32768")
+    assert lc.edit(CONFIG, "huge", {"context": 32768}) == huge + last + "\n"
+    assert lc.edit(CONFIG[:-1], "huge", {"context": 32768}) == huge + last
+    assert lc.edit(CONFIG + "\n\n", "huge", {"context": 32768}) == huge + last + "\n\n\n"
+    groups = "\n# who works with whom\ngroups:\n  pair:\n    members: [big, huge]\n"
+    assert lc.edit(CONFIG + groups, "huge", {"context": 32768}) == huge + last + "\n" + groups
+    assert told(block_of(huge + last + "\n" + groups, "huge")) == {"context": 32768, "type": "model"}
+
+    # `metadata:` without the line: added after its last one - also where it is empty, or not the block's last key
+    bare = CONFIG.replace("      context: 32768   # what the window shows\n", "")
+    assert lc.edit(bare, "big", {"context": 49152}) == bare.replace("-c 32768", "-c 49152").replace(
+        "      engine: llama.cpp\n", "      engine: llama.cpp\n      context: 49152\n")  # fmt: skip
+    empty = OWN.replace(END, END + "    metadata:   # nothing yet\n")
+    assert lc.edit(empty, "big", {"context": 49152}) == empty.replace("-c 32768", "-c 49152").replace(
+        "    metadata:   # nothing yet\n", "    metadata:   # nothing yet\n      context: 49152\n")  # fmt: skip
+    first = OWN.replace(END, "    metadata:\n      engine: llama.cpp\n\n" + END)
+    assert lc.edit(first, "big", {"context": 49152}) == first.replace("-c 32768", "-c 49152").replace(
+        "      engine: llama.cpp\n\n", "      engine: llama.cpp\n      context: 49152\n\n")  # fmt: skip
+
+    # the line is there: its number - a quoted one too, which llama-swap tells as a string - and nothing else of it
+    for written in ('"32768"', "'32768'", "32768", "8192", "32k"):
+        was = CONFIG.replace("context: 32768   # what", f"context: {written}   # what")
+        new = lc.edit(was, "big", {"context": 49152})
+        assert new == CONFIG.replace("32768", "49152"), written
+        assert told(block_of(new, "big"))["context"] == 49152
+    # ... on the key's own line, as a person may write it
+    for written, after in (("{context: 32768}", "{context: 49152}"), ("{}", "{context: 49152}"),
+                           ('{engine: "llama.cpp", context: "32768"}  # by hand',
+                            '{engine: "llama.cpp", context: 49152}  # by hand'),
+                           ("{vision: true}", "{context: 49152, vision: true}")):  # fmt: skip
+        was = OWN.replace(END, END + f"    metadata: {written}\n")
+        assert lc.edit(was, "big", {"context": 49152}) == more.replace(END, END + f"    metadata: {after}\n"), written
+    # keys deeper than AFO writes them: the metadata as deep as the block's `cmd:`
+    deep = ('models:\n  "deep":\n      cmd: |\n        "D:/llama.cpp/llama-server.exe" -m "F:/models/d.gguf" -c 4096\n'
+            "        --host 127.0.0.1 --port ${PORT}\n")  # fmt: skip
+    assert lc.edit(deep, "deep", {"context": 8192}) == deep.replace("-c 4096", "-c 8192") + (
+        "      metadata:\n        context: 8192\n")  # fmt: skip
+
+    # nothing new asked for: not a byte - no metadata made for a context the command has already, none for a change
+    # of another setting; a line that says another number than the command is set right
+    assert lc.edit(OWN, "big", {}) == OWN and lc.edit(OWN, "big", {"context": 32768}) == OWN
+    assert lc.edit(OWN, "big", {"gpu_layers": 40, "context": 32768}) == OWN.replace("-ngl 99", "-ngl 40")
+    quoted = CONFIG.replace("context: 32768   # what", 'context: "32768"   # what')
+    assert lc.edit(quoted, "big", {"context": 32768}) == quoted and lc.edit(CONFIG, "big", {"context": 32768}) == CONFIG
+    apart = CONFIG.replace("context: 32768   # what", "context: 8192   # what")
+    assert lc.edit(apart, "big", {"context": 32768}) == CONFIG
+    # what the hub waits for llama-swap to tell after a write: the metadata's context as the file has it
+    assert [lc.told_context(text, "big") for text in (CONFIG, quoted, OWN, bare, empty)] == [
+        "32768", "32768", None, None, None]  # fmt: skip
+    assert lc.told_context(OWN.replace(END, END + "    metadata: {context: 8192}\n"), "big") == "8192"
+    assert lc.told_context(CONFIG, "huge") is None and lc.told_context(CONFIG, "fast") == "65536"
+
+
+def test_a_new_context_of_a_persons_own_block_is_taken(hub, monkeypatch):
+    """The audit of internal errors, part 4, step 4.1 (ВО17), through the hub and the stand-in llama-swap, which
+    tells of a model what its `metadata:` says and nothing more - as the real one (v267, 2026-12-01). «huge» is a
+    block written by hand, without `metadata:`: its new context waited 15 s for llama-swap to tell a context it never
+    tells, and came back with 502 «llama-swap не принял правку (ещё не перечитал файл) — конфиг возвращён»."""
+    import httpx  # this test's only: what the stand-in tells, asked past the hub
+
+    def tells(model_id):
+        listed = httpx.get(hub.app.state.settings.llama_swap_url + "/v1/models").json()["data"]
+        return next(m for m in listed if m["id"] == model_id)["meta"]["llamaswap"]
+
+    def catalog(model_id):
+        models = hub.get("/v1/models").json()["models"]
+        return next(m for m in models if m["id"] == f"llama-swap/{model_id}")["capabilities"]["context"]
+
+    assert tells("huge") == {"type": "model"} and catalog("huge") is None
+    done = hub.put("/v1/llama/models/huge", json={"changes": {"context": 32768}})
+    assert done.status_code == 200, done.json()
+    assert done.json()["changed"] and done.json()["verified"] and done.json()["problem"] == ""
+    text = hub.config.read_text(encoding="utf-8")
+    assert text == CONFIG.replace("-c 16384", "-c 32768") + "    metadata:\n      context: 32768\n"
+    assert tells("huge") == {"context": 32768, "type": "model"} and catalog("huge") == 32768
+    # another setting of it, with the context it has: nothing new for llama-swap to tell - and no wait for it
+    done = hub.put("/v1/llama/models/huge", json={"changes": {"context": 32768, "gpu_layers": 20}})
+    assert done.status_code == 200 and done.json()["verified"], done.json()
+    assert lc.model_view(hub.config.read_text(encoding="utf-8"), "huge")["gpu_layers"] == 20
+
+    # a number a person put in quotes: llama-swap tells it as a string
+    hub.config.write_text(CONFIG.replace("context: 32768   # what", 'context: "32768"   # what'), encoding="utf-8")
+    assert tells("big")["context"] == "32768"
+    done = hub.put("/v1/llama/models/big", json={"changes": {"gpu_layers": 40}})
+    assert done.status_code == 200 and done.json()["verified"], done.json()
+    assert tells("big")["context"] == "32768"  # not the hub's to rewrite while the context is not changed
+    done = hub.put("/v1/llama/models/big", json={"changes": {"context": 49152}})
+    assert done.status_code == 200 and done.json()["verified"], done.json()
+    assert tells("big")["context"] == 49152 and catalog("big") == 49152
+
+    # llama-swap that does not read the file: as before - the copy back, in words
+    before = hub.config.read_text(encoding="utf-8")
+    monkeypatch.setattr(FakeLlamaSwap, "frozen", before)
+    refused = hub.put("/v1/llama/models/huge", json={"changes": {"context": 65536}})
+    assert refused.status_code == 502 and "конфиг возвращён" in refused.json()["detail"]
+    assert hub.config.read_text(encoding="utf-8") == before

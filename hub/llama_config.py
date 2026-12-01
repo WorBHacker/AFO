@@ -811,6 +811,96 @@ def _set_spec(lines: list[str], first: int, last: int, changes: dict[str, Any], 
         put("draft_cache_v", changes["draft_cache_type"])
 
 
+# --- the context llama-swap tells of a model (ВО17): `context:` of the block's `metadata:`, and nothing else ---
+
+_BARE = re.compile(r"\s*metadata:\s*(?:#.*)?")  # the key alone on its line: what it holds is on the lines under it
+_INLINE = re.compile(r"^(\s*metadata:\s*\{)(.*)(\}\s*(?:#.*)?)$")  # `metadata: {…}`, all on the key's line
+_TOLD = re.compile(r"""^(\s*context:[ \t]*)("[^"]*"|'[^']*'|[^\s#]*)""")
+_TOLD_INLINE = re.compile(r"""((?<![\w-])context:\s*)("[^"]*"|'[^']*'|[^\s,}]*)""")
+
+
+def _depth(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def _says(line: str) -> bool:
+    """A line that is not blank and not only a comment."""
+    return bool(line.strip()) and not line.lstrip().startswith("#")
+
+
+def _metadata(lines: list[str], start: int, end: int) -> tuple[int | None, list[int], int]:
+    """A model's `metadata:` - what llama-swap tells of the model in its list (`meta.llamaswap`), as written: the
+    key's line (None - the block has none), the lines under it that say something, and how deep the block's keys
+    are - as deep as its `cmd:` (4 spaces as AFO writes them)."""
+    deep = next((_depth(lines[i]) for i in range(start + 1, end) if re.match(r"^\s+cmd:", lines[i])), 4)
+    key = next((i for i in range(start + 1, end) if re.match(rf"^\s{{{deep}}}metadata:(\s|$)", lines[i])), None)
+    if key is None:
+        return None, [], deep
+    own = itertools.takewhile(lambda i: not _says(lines[i]) or _depth(lines[i]) > deep, range(key + 1, end))
+    return key, [i for i in own if _says(lines[i])], deep
+
+
+def _told_line(lines: list[str], key: int, said: list[int]) -> int | None:
+    """The line of `context:` among a metadata's own keys; None - it has none, or is not written on lines of its own."""
+    if not _BARE.fullmatch(lines[key]):
+        return None
+    return next((i for i in said if _depth(lines[i]) == _depth(lines[said[0]]) and _TOLD.match(lines[i])), None)
+
+
+def told_context(text: str, model_id: str) -> str | None:
+    """The context llama-swap tells of a model with this file (`meta.llamaswap.context`; the real one, v267,
+    2026-12-01: the block's `metadata:` as written and nothing more - no word of the command's `-c`): the words of
+    its `context:` without their quotes; None - the block says none (a person's own: AFO writes the line into the
+    blocks it makes). What a write that changed it waits for (`reloaded`, ВО17)."""
+    return _told(text.splitlines(), *model_blocks(text).get(model_id, (0, 0)))
+
+
+def _told(lines: list[str], start: int, end: int) -> str | None:
+    key, said, _ = _metadata(lines, start, end)
+    if key is None:
+        return None
+    if inline := _INLINE.match(lines[key]):
+        found = _TOLD_INLINE.search(inline.group(2))
+    else:
+        at = _told_line(lines, key, said)
+        found = _TOLD.match(lines[at]) if at is not None else None
+    return (_unquote(found.group(2)) or None) if found else None
+
+
+def _tell_context(lines: list[str], start: int, end: int, context: int) -> int:
+    """A model's context written where llama-swap reads it to tell (ВО17: the hub's catalog shows it, and a write of
+    it is verified by it): over the words of `context:` in the block's `metadata:` - a quoted number too, the line's
+    comment kept; as a new line after the metadata's last where it has none; with `metadata:` itself where the block
+    has none - after the block's last line, before the blank lines and the comments on what comes next. A metadata
+    written on its key's line some other way than `{…}` is left as it is. How many lines were added."""
+    key, said, deep = _metadata(lines, start, end)
+    if key is None:
+        at = end
+        while at > start + 1 and (not lines[at - 1].strip() or (
+                not _says(lines[at - 1]) and _depth(lines[at - 1]) <= _depth(lines[start]))):  # fmt: skip
+            at -= 1
+        lines[at:at] = [f"{' ' * deep}metadata:", f"{' ' * (deep + 2)}context: {context}"]
+        return 2
+    if inline := _INLINE.match(lines[key]):
+        head, inner, tail = inline.groups()
+        if _TOLD_INLINE.search(inner):
+            inner = _TOLD_INLINE.sub(lambda m: f"{m.group(1)}{context}", inner, count=1)
+        else:
+            inner = f"context: {context}" + (f", {inner.lstrip()}" if inner.strip() else "")
+        lines[key] = head + inner + tail
+        return 0
+    if not _BARE.fullmatch(lines[key]):
+        return 0
+    at = _told_line(lines, key, said)
+    if at is None:
+        indent = " " * (_depth(lines[said[0]]) if said else deep + 2)
+        lines.insert((said[-1] if said else key) + 1, f"{indent}context: {context}")
+        return 1
+    gap = "" if _TOLD.match(lines[at]).group(1)[-1:].isspace() else " "  # `context:` with nothing after it
+    lines[at] = _TOLD.sub(lambda m: f"{m.group(1)}{gap}{context}", lines[at], count=1)
+    return 0
+
+
 def edit(text: str, model_id: str, changes: dict[str, Any], *, build: dict[str, Any] | None = None) -> str:
     """The config with this model's settings changed; every other line as it was. `build` - what the llama-server
     in the config takes (server_flags): guessing ahead is written only with it, under its names."""
@@ -835,9 +925,12 @@ def edit(text: str, model_id: str, changes: dict[str, Any], *, build: dict[str, 
     first, last = _cmd_lines(lines, start, end)
     if "context" in changes:
         _set_flag(lines, first, last, FLAGS["context"], str(changes["context"]))
-        meta = next((i for i in range(start, end) if re.match(r"^\s{6}context:\s*\d+", lines[i])), None)
-        if meta is not None:  # what llama-swap tells about the model (the hub's catalog reads it)
-            lines[meta] = re.sub(r"(context:\s*)\d+", rf"\g<1>{changes['context']}", lines[meta])
+        # what llama-swap tells about the model is its metadata's (the hub's catalog reads it, a write is verified by
+        # it): a context that is new for the model is written there too - also where the block has no such line, a
+        # person's own (ВО17) -, and a line that says another number is set right; else not a byte
+        if changes["context"] != view["context"] or _told(lines, start, end) not in (None, str(changes["context"])):
+            end += _tell_context(lines, start, end, changes["context"])
+            first, last = _cmd_lines(lines, start, end)  # a metadata above the command: its lines moved down
     if "gpu_layers" in changes:
         layers = changes["gpu_layers"]
         if layers == "auto":
@@ -1115,14 +1208,17 @@ async def model_efforts(path: Path | None = None) -> dict[str, list[str]]:
         return {}
 
 
-async def reloaded(base_url: str, ids: list[str], context: tuple[str, int] | None = None, *,
+async def reloaded(base_url: str, ids: list[str], context: tuple[str, int | str] | None = None, *,
                    timeout_s: float | None = None, gone: list[str] | None = None,
                    meta: tuple[str, dict[str, Any]] | None = None) -> tuple[bool, str]:  # fmt: skip
     """Whether llama-swap read the file: it lists every model again (and the new context, when that changed) - and
     none of `gone`, the models taken out of the file (52.7): the one sign of a reread when no model is new. `meta`
     (45.5): a block written anew under the same name - its metadata as llama-swap passes it on (meta.llamaswap), each
     value as written, None - not there: until then llama-swap answers from the file it read before, and a question
-    meets the old model shutting down («group is shutting down»)."""
+    meets the old model shutting down («group is shutting down»). `context` - a model and the context its block's
+    metadata says now (`told_context`; ВО17: llama-swap tells that and nothing of the command - one who waits for a
+    context the metadata does not say waits for nothing), compared as text: a number a person put in quotes comes
+    back as a string."""
     url = f"{base_url.rstrip('/')}/v1/models"
     deadline = time.monotonic() + (timeout_s or RELOAD_S)
     seen = ""
@@ -1134,13 +1230,14 @@ async def reloaded(base_url: str, ids: list[str], context: tuple[str, int] | Non
                 seen = tr(NOT_ANSWERING)
             else:
                 missing = [m for m in ids if m not in listed]
-                said = context and ((listed.get(context[0]) or {}).get("meta") or {}).get("llamaswap", {}).get(
+                said = context and (((listed.get(context[0]) or {}).get("meta") or {}).get("llamaswap") or {}).get(
                     "context")  # fmt: skip
                 still = [m for m in gone or [] if m in listed]
                 shown = (((listed.get(meta[0]) or {}).get("meta") or {}).get("llamaswap") or {}) if meta else {}
                 fresh = meta is None or all(shown.get(k) is None if v is None else str(shown.get(k)) == str(v)
                                             for k, v in meta[1].items())  # fmt: skip
-                if not missing and not still and (context is None or said == context[1]) and fresh:
+                told = context is None or (said is not None and str(said) == str(context[1]))
+                if not missing and not still and told and fresh:
                     return True, ""
                 seen = tr("llama-swap не видит: {models}", models=", ".join(missing)) if missing else \
                     tr("llama-swap ещё не перечитал файл")  # fmt: skip

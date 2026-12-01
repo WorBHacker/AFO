@@ -1845,3 +1845,49 @@ def test_a_step_that_falls_as_nobody_foresaw_keeps_what_the_steps_before_gave(hu
     assert lc.model_view(setup.read_text(encoding="utf-8"), "big")["ubatch"] == 2048
     assert result["spec"]["status"] == "failed" and "the search for a draft broke" in result["spec"]["error"], result
     assert found.job["status"] == "idle" and hub.app.state.db.call(tuning.load_results)["big"]["status"] == "better"
+
+
+REAL_RELOADED = lc.reloaded  # `setup` puts a stand-in in its place; the test below asks the stand-in llama-swap itself
+
+
+def test_the_tuning_of_a_persons_own_block_is_applied(hub, setup, monkeypatch):  # noqa: F811
+    """The audit of internal errors, part 4, step 4.1 (ВО17): llama-swap tells a model's context only when its block's
+    `metadata:` has `context:` - a block a person wrote has none. The tuning, after its write, waited for llama-swap
+    to tell the context of the model - one it had not even changed - for 15 s, took the settings back and said «с
+    новыми настройками модель не запустилась (llama-swap ещё не перечитал файл)»: every tuning of such a model, with
+    the model never asked. It verifies only what it wrote - that llama-swap lists the models. The stand-in llama-swap
+    reads the file and tells of a model what its `metadata:` says, as the real one."""
+    from http.server import ThreadingHTTPServer
+
+    from tests.test_llama_config import BIG_METADATA, FakeLlamaSwap, block_of, told
+
+    own = setup.read_text(encoding="utf-8").replace(BIG_METADATA, "")
+    setup.write_bytes(own.encode("utf-8"))
+    assert told(block_of(own, "big")) == {"type": "model"}  # as a person's own block: no context told
+    for name, value in (("config", setup), ("frozen", None), ("fail", False), ("reread_s", 0.0), ("stopping", 0)):
+        monkeypatch.setattr(FakeLlamaSwap, name, value)
+    monkeypatch.setattr(lc, "reloaded", REAL_RELOADED)
+    monkeypatch.setattr(lc, "RELOAD_S", 1.5)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), FakeLlamaSwap)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    checked = []
+    found = tuner(hub, measured=FASTER)
+    found._url = f"http://127.0.0.1:{server.server_port}"
+    check = found._check
+
+    async def loaded(model_id):
+        checked.append(lc.model_view(setup.read_text(encoding="utf-8"), model_id)["ubatch"])
+        return await check(model_id)
+
+    found._check = loaded
+    try:
+        result = asyncio.run(found.tune("big"))
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert result["status"] == "better" and result["settings"]["ubatch"] == 2048, result
+    assert checked == [2048], "the model was not asked with the new settings"
+    text = setup.read_text(encoding="utf-8")
+    assert text == lc.edit(own, "big", tuning.changes_for({"flash_attn": "on", "cache_type": "q8_0", "ubatch": 2048,
+                                                           "threads": 16}))  # fmt: skip
+    assert told(block_of(text, "big")) == {"type": "model"}  # the context is not the tuning's to write

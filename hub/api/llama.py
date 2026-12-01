@@ -106,7 +106,7 @@ async def models(request: Request, client: Annotated[Client, Depends(require_app
     return await _listing(request)
 
 
-async def _verify(request: Request, ids: list[str], context: tuple[str, int] | None) -> tuple[bool, str]:
+async def _verify(request: Request, ids: list[str], context: tuple[str, str] | None) -> tuple[bool, str]:
     return await llama_config.reloaded(request.app.state.settings.llama_swap_url, ids, context)
 
 
@@ -130,7 +130,10 @@ async def change(request: Request, model_id: str, body: Change, client: Annotate
             return {"changed": False, "verified": True, "backup": "", **await _listing(request)}
         backup = await asyncio.to_thread(llama_config.write, path, new)
         ids = list(llama_config.model_blocks(new))
-        context = (model_id, body.changes["context"]) if body.changes.get("context") else None
+        # the sign that llama-swap read this write: the context it tells of the model, where the write changed it -
+        # what the block's metadata says now, not what was asked for (ВО17: it tells nothing of the command's `-c`)
+        told = llama_config.told_context(new, model_id)
+        context = (model_id, told) if told is not None and told != llama_config.told_context(text, model_id) else None
         verified, problem = await _verify(request, ids, context)
         if not verified and problem != tr(llama_config.NOT_ANSWERING):  # it read the file, something is wrong: undo
             await asyncio.to_thread(llama_config.restore, path, backup)
