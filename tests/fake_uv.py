@@ -34,7 +34,7 @@ def appended(path, line):
     while held is None and time.monotonic() < deadline:
         try:
             held = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
+        except FileExistsError, PermissionError:  # PermissionError: Windows, while its holder is taking it away
             time.sleep(0.01)
     try:
         with open(path, "a", encoding="utf-8") as out:
