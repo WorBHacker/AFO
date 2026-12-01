@@ -6,6 +6,7 @@ gets the page's picture too. Nothing is fetched from the internet."""
 import base64
 import logging
 import re
+import time
 
 import pytest
 from PySide6.QtGui import QColor, QImage
@@ -137,6 +138,46 @@ def test_a_clean_page_is_told_clean_and_a_phone_hears_of_the_viewport(tmp_path, 
     for wrong in ([100], [1, 2, 3, 4], "1280", [True]):
         with pytest.raises(snapshot.SnapshotError):
             pagecheck.widths_of({"widths": wrong})
+
+
+ALERT = "<!doctype html><html><body><script>alert('hello')</script><p>after the window</p></body></html>"
+ASKING = ("<!doctype html><html><head><meta name='viewport' content='width=device-width'></head><body><script>"
+          "alert('hello');\nconst sure = confirm('Sure?');\nconst name = prompt('Your name?', 'Bob');\n"
+          "console.error('answered ' + sure + ' ' + name + ' ' + prompt(''));</script></body></html>")  # fmt: skip
+ENDLESS = "<!doctype html><html><body><script>while (true) alert('again')</script></body></html>"
+
+
+@needs_edge
+def test_a_page_that_opens_an_alert_is_checked_and_its_windows_are_told(tmp_path):
+    """ВО65: a page that opens alert(), confirm() or prompt() as it loads waited for the answer of the check, which
+    never gave one - the load did not end, the check's own script got no answer, and after half a minute the model
+    was told «Edge did not answer (Runtime.evaluate)», not a word of the page. The real Edge: the check presses OK
+    in each window (a prompt is answered with its own default), the page is checked in seconds as any other, and
+    the report says which windows it opened, with their text. A page that opens them without end is not checked,
+    and that is said, with the text too. No Edge is left."""
+    root = site(tmp_path)
+    for name, page in {"alert.html": ALERT, "asking.html": ASKING, "endless.html": ENDLESS}.items():
+        (root / name).write_bytes(page.encode())
+    before = {p.pid for p in snapshot._left("afo-check-")}
+    started = time.monotonic()
+    found, _ = pagecheck.check(snapshot.page_file(root, "alert.html"), [1280, 375], picture=False)
+    took = time.monotonic() - started
+    text = pagecheck.report(found, "site/alert.html", picture=False)
+    assert took < 15 and all(width.loaded for width in found["widths"]), (took, text)
+    assert "The page opened dialog windows (1)" in text and "\n- alert: hello\n" in text, text
+    assert "the check pressed OK" in text and "(at " not in text, text  # at both widths: no width is named
+    found, _ = pagecheck.check(snapshot.page_file(root, "asking.html"), [800], picture=False)
+    text = pagecheck.report(found, "site/asking.html", picture=False)
+    assert "The page opened dialog windows (4)" in text, text
+    for said in ("- alert: hello", "- confirm: Sure?", "- prompt: Your name? - answered with its own `Bob`",
+                 "- prompt: (no text) - answered with an empty line",
+                 "console.error: answered true Bob "):  # fmt: skip
+        assert said in text, (said, text)
+    started = time.monotonic()
+    with pytest.raises(snapshot.SnapshotError, match="alert: again") as refused:
+        pagecheck.check(snapshot.page_file(root, "endless.html"), [1280], picture=False)
+    assert time.monotonic() - started < 15 and "one after another" in str(refused.value), refused.value
+    assert {p.pid for p in snapshot._left("afo-check-")} <= before
 
 
 GROUND, DOT, FAR = "#ffcc00", "#00aa00", "#ff0000"  # the page's own background, its picture, the file outside

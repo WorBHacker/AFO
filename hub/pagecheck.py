@@ -8,7 +8,8 @@ DevTools (`--remote-debugging-port=0`: a port of this computer only, for the few
 and written in the profile's folder). The page is opened at two or three window widths and told back in words: the
 errors of its console (scripts, files not loaded), the CSS the browser dropped (an unknown property, a value it does
 not take, a selector it cannot read, an at-rule it does not know), blocks past the window's edge or of zero size,
-pictures not shown. A model that sees pictures gets the page's picture at the first width as well."""
+pictures not shown, and the windows the page opened - alert, confirm, prompt: the check presses OK in each, or the
+page would stand still. A model that sees pictures gets the page's picture at the first width as well."""
 
 from __future__ import annotations
 
@@ -43,6 +44,8 @@ SHOWN = 12  # of each kind of problem in the answer
 CHARS = 6000  # of the whole answer
 ITEMS = 4000  # CSS declarations and selectors weighed
 MESSAGE = 300  # characters of one console message
+DIALOG = "Page.javascriptDialogOpening"  # the page opened alert(), confirm() or prompt(): it waits for the answer
+DIALOGS = 20  # windows one opening of a page may show; more - the page opens them without end
 
 PAGE_CHECK: dict[str, Any] = {
     "name": NAME,
@@ -339,11 +342,33 @@ def _check(page: str, widths: list[int], picture: bool, rules: list[str], progra
 
 
 class _DevTools:
-    """Edge's DevTools over its socket: a command and its answer; the events that came meanwhile, kept."""
+    """Edge's DevTools over its socket: a command and its answer; the events that came meanwhile, kept; a window
+    the page opened (alert, confirm, prompt), answered at once."""
 
     def __init__(self, socket, deadline: float):
         self.socket, self.deadline, self.seq = socket, deadline, 0
         self.events: list[dict[str, Any]] = []
+
+    def _took(self, got: dict[str, Any]) -> None:
+        """What came and is not the answer waited for: an event is kept. A window of the page is answered here, as
+        its event comes - until then the page stands still: it does not finish loading and no script of the check
+        runs in it (ВО65: half a minute, then «Edge did not answer»). OK is pressed, a prompt gets its own default
+        text; the answer to this command is not waited for - it comes among the next messages and is passed over."""
+        if "method" not in got:
+            return
+        self.events.append(got)
+        if got["method"] != DIALOG:
+            return
+        shown = [_dialog(event) for event in self.events if event.get("method") == DIALOG]
+        if len(shown) > DIALOGS:
+            raise SnapshotError(
+                f"the page opens dialog windows one after another - {len(shown)} of them, and no end: it cannot be "
+                f"checked. The last: {'; '.join(dict.fromkeys(shown[-3:]))}"
+            )
+        self.seq += 1
+        params = {"accept": True, "promptText": str((got.get("params") or {}).get("defaultPrompt") or "")}
+        sent = {"id": self.seq, "method": "Page.handleJavaScriptDialog", "params": params}
+        self.socket.send(json.dumps(sent | ({"sessionId": got["sessionId"]} if got.get("sessionId") else {})))
 
     def _next(self, wait: float) -> dict[str, Any] | None:
         left = self.deadline - time.monotonic()
@@ -356,17 +381,18 @@ class _DevTools:
 
     def call(self, method: str, params: dict[str, Any] | None = None, session: str | None = None) -> dict[str, Any]:
         self.seq += 1
-        sent = {"id": self.seq, "method": method, "params": params or {}} | ({"sessionId": session} if session else {})
+        mine = self.seq  # a window answered while this one is waited for takes the next number
+        sent = {"id": mine, "method": method, "params": params or {}} | ({"sessionId": session} if session else {})
         self.socket.send(json.dumps(sent))
         while True:
             got = self._next(LOAD_S)
             if got is None:
                 raise SnapshotError(f"Edge did not answer ({method})")
-            if got.get("id") == self.seq:
+            if got.get("id") == mine:
                 if "error" in got:
                     raise SnapshotError(f"Edge: {method}: {got['error'].get('message', got['error'])}")
                 return got.get("result") or {}
-            self.events.append(got)
+            self._took(got)
 
     def wait(self, seconds: float, until: str = "") -> bool:
         """Events for `seconds`, or until one named `until` came (True)."""
@@ -374,7 +400,7 @@ class _DevTools:
         while (left := end - time.monotonic()) > 0:
             got = self._next(min(left, 0.25))
             if got is not None:
-                self.events.append(got)
+                self._took(got)
                 if until and got.get("method") == until:
                     return True
         return False
@@ -406,7 +432,7 @@ def _checked(port_file: Path, page: str, widths: list[int], picture: bool, deadl
         session = tools.call("Target.attachToTarget", {"targetId": target["targetId"], "flatten": True})["sessionId"]
         for domain in ("Page", "Runtime", "Log", "DOM", "CSS"):
             tools.call(f"{domain}.enable", session=session)
-        found: dict[str, Any] = {"widths": [], "console": {}, "css": []}
+        found: dict[str, Any] = {"widths": [], "console": {}, "css": [], "dialogs": {}}
         shot = None
         for k, width in enumerate(widths):
             tools.events.clear()
@@ -423,6 +449,11 @@ def _checked(port_file: Path, page: str, widths: list[int], picture: bool, deadl
                 seen = found["console"].setdefault(said, [])
                 if width not in seen:
                     seen.append(width)
+            for event in tools.events:
+                if event.get("method") == DIALOG:
+                    seen = found["dialogs"].setdefault(_dialog(event), [])
+                    if width not in seen:
+                        seen.append(width)
             if k == 0:
                 found["css"] = _dropped(tools, session, layout.get("styles") or [])
                 if picture:
@@ -444,6 +475,17 @@ def _file(url: str) -> str:
 def _local(url: str) -> bool:
     parts = urlsplit(url or "")
     return parts.scheme in ("file", "data", "blob", "about", "") or (parts.hostname or "").lower() in snapshot.LOOPBACK
+
+
+def _dialog(event: dict[str, Any]) -> str:
+    """A window the page opened, in the answer's words: its kind, its text, what a prompt was answered with."""
+    params = event.get("params") or {}
+    kind = str(params.get("type") or "alert")
+    said = f"{kind}: {' '.join(str(params.get('message') or '').split())[:MESSAGE] or '(no text)'}"
+    if kind == "prompt":
+        default = str(params.get("defaultPrompt") or "")[:MESSAGE]
+        said += f" - answered with its own `{default}`" if default else " - answered with an empty line"
+    return said
 
 
 def _console(events: list[dict[str, Any]]) -> list[tuple[str, str]]:
@@ -538,6 +580,12 @@ def report(found: dict[str, Any], shown: str, *, picture: bool) -> str:
     def at(seen: list[int]) -> str:
         return "" if len(seen) == every else f" (at {', '.join(map(str, seen))} px)"
 
+    dialogs = found.get("dialogs") or {}
+    if dialogs:
+        lines = [f"- {said}{at(seen)}" for said, seen in dialogs.items()]
+        more = [f"- … and {len(lines) - SHOWN} more"] if len(lines) > SHOWN else []
+        parts.append(f"The page opened dialog windows ({len(lines)}) - a visitor has to answer each before the page "
+                     "goes on; the check pressed OK in each:\n" + "\n".join(lines[:SHOWN] + more))  # fmt: skip
     console = found["console"]
     listed("Console errors", [f"{w}{at(s)}" for (k, w), s in console.items() if k == "error"])
     listed("Console warnings", [f"{w}{at(s)}" for (k, w), s in console.items() if k == "warning"])
