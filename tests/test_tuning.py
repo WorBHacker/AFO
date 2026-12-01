@@ -536,6 +536,25 @@ def test_the_window_asks_and_reads(hub, setup, monkeypatch):  # noqa: F811
     assert hub.post("/v1/tune/nope").status_code == 404
 
 
+def test_a_tuning_is_asked_for_with_a_config_not_in_utf8(hub, setup, monkeypatch):  # noqa: F811
+    """The audit of internal errors, part 3, step 3.6 (ВО16), the route's half: with config.yaml saved in the
+    computer's own encoding «Подобрать» and «Подобрать для всех» answered 500 - the route read the file as UTF-8
+    before the tuner, which says in words what is wrong with it, was asked at all. The route only looks whether the
+    model is in the file: it reads it as the list does, and the tuning's own answer says the rest."""
+    ansi = setup.read_text(encoding="utf-8").replace("one address for every local model",
+                                                     "один адрес для всех моделей").encode("cp1251")  # fmt: skip
+    setup.write_bytes(ansi)
+    calls = []
+    monkeypatch.setattr(hub.app.state.tuner, "request", lambda model_id, auto=False: calls.append(model_id))
+    one = hub.post("/v1/tune/big")
+    assert one.status_code == 200, one.text
+    every = hub.post("/v1/tune/all")
+    assert every.status_code == 200, every.text
+    assert calls[0] == "big" and set(calls[1:]) == {"big", "huge"}
+    assert hub.post("/v1/tune/nope").status_code == 404
+    assert setup.read_bytes() == ansi
+
+
 def test_what_an_install_added_while_it_measured_stays(hub, setup):  # noqa: F811
     """34.4 (2026-11-08, the user's config): tuning read the config before measuring and wrote its change over that
     text minutes later - three models an install had added meanwhile were gone from it (gemma4:12b, deepseek-r1:8b,

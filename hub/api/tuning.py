@@ -27,8 +27,10 @@ async def _state(request: Request) -> dict:
 
 
 def _config() -> str:
+    """The config, to see which models it names. Read as the list reads it (ВО16): of a file not in UTF-8 the
+    tuning itself says what is wrong, in words - a 500 here kept it from being asked."""
     try:
-        return llama_config.config_path().read_text(encoding="utf-8")
+        return llama_config.shown(llama_config.config_path())[0]
     except OSError as exc:
         raise HTTPException(status_code=409, detail=tr("нет конфига llama-swap")) from exc
 

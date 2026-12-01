@@ -16,7 +16,8 @@ if TYPE_CHECKING:
     from .controller import Controller
 
 STATES = {"ready": N_("работает"), "starting": N_("запускается…"), "error": N_("ошибка"), "off": N_("выключен"),
-          "stopped": N_("остановлен")}  # fmt: skip
+          "stopped": N_("остановлен"),
+          "unresponsive": N_("не отвечает")}  # was ready, and is gone or silent (ВО51)  # fmt: skip
 CLASSES = [  # as the class menu lists them: id, name, what the hub does
     {"id": "read", "name": N_("только читает"), "note": N_("без вопроса")},
     {"id": "write", "name": N_("меняет данные"), "note": N_("спросить; ответ «для этого чата» запоминается")},

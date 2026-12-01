@@ -5628,6 +5628,11 @@ def test_a_local_models_launch_in_the_window(app):
     assert "помещается в видеопамять целиком" in ms.launch_estimate(draft, big, 16384)
     assert "не поместится" in ms.launch_estimate({**draft, "context": "1048576", "cache_type": "f16"}, big, 16384)
     assert ms.launch_estimate(draft, {**big, "info": None, "file_error": "нет файла"}, 16384).endswith("нет файла")
+    # ВО16: a number of the command the hub did not read, a file not in UTF-8 - said beside the model's settings
+    odd = {**big, "context": 0, "as_written": {"context": "32k"}, "unread": "-c 32k"}
+    assert ms.launch_problem(big) == "" and "-c 32k" in ms.launch_problem(odd)
+    assert ms.launch_problem(odd, "config.yaml сохранён не в UTF-8").endswith("config.yaml сохранён не в UTF-8")
+    assert ms.launch_problem({"problem": "команда записана в одну строку"}) == "команда записана в одну строку"
 
     app._set_models([*MODELS, {"id": "llama-swap/big", "model_ref": "big", "name": "Big", "locality": "local",
                                "provider": "llama-swap", "prices": {}}])  # fmt: skip
@@ -6049,9 +6054,12 @@ def test_outside_mcp_servers_in_connections(qapp):
     from PySide6.QtCore import QMetaObject, QObject
 
     from app.ui.main import QuickApp
-    from app.ui.mcp_view import env_lines
+    from app.ui.mcp_view import env_lines, server_rows
 
     assert env_lines("TOKEN=a=b; OWNER = Анна;\n X=1 ") == "TOKEN=a=b\nOWNER = Анна\nX=1"
+    # ВО51: a server that was ready and is gone or silent - the hub's new state has its word, and why stays beside it
+    lost = server_rows({"servers": [{"name": "notes", "state": "unresponsive", "detail": "no answer in 20 s"}]}, set())
+    assert (lost[0]["status"], lost[0]["detail"]) == ("не отвечает", "no answer in 20 s")
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
     try:
         app = quick.controller

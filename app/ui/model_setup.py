@@ -305,6 +305,17 @@ STRATA_CHOICES = {
 }  # fmt: skip
 
 
+def launch_problem(view: dict[str, Any], whole: str = "") -> str:
+    """What the sheet says is wrong beside a model's launch settings: its block's own problem (a one-line
+    command, a block the hub cannot read), the numbers of its command the hub did not read (ВО16: `unread`, as
+    the command says them), and what is wrong with the whole file (`whole`: saved not in UTF-8)."""
+    said = [view.get("problem") or ""]
+    if view.get("unread"):
+        said.append(tr("AFO не разобрала в команде модели: {words}. В поле показано обычное значение, а в файле "
+                       "написанное остаётся, пока вы не поменяете это поле.", words=view["unread"]))  # fmt: skip
+    return " ".join(s for s in (*said, whole) if s)
+
+
 def strata_draft(view: dict[str, Any]) -> dict[str, str]:
     """(45.1в) Its Strata settings as the panel's choices; {} - not a model of AFO's Strata."""
     found = view.get("strata") or {}
@@ -712,6 +723,7 @@ class ModelSetup(QObject):
         self._checking = False
         self._loading = False
         self._launch: dict[str, Any] = {}  # this model in llama-swap's config (local models), and the memory it has
+        self._config_problem = ""  # what is wrong with the whole config.yaml, in the hub's words (ВО16)
         self._strata_draft: dict[str, str] = {}  # (45.1в) a model of AFO's Strata: its settings as chosen
         self._tune: dict[str, Any] = {}  # launch settings by measurement (15.2): the job, each model's result, auto
         # the drafts on their way (42.5): the hub's answer or event - each model's own (portion 2, step 6), `_drafting`
@@ -796,7 +808,8 @@ class ModelSetup(QObject):
         view = self._launch
         return {"engine": view.get("engine", ""), "editable": bool(view.get("editable")),
                 "profile": view.get("profile", ""), "file": view.get("file", ""), "mmproj": view.get("mmproj", ""),
-                "problem": view.get("problem", ""), "strata": bool(view.get("strata"))} if view else {}  # fmt: skip
+                "problem": launch_problem(view, self._config_problem),
+                "strata": bool(view.get("strata"))} if view else {}  # fmt: skip
 
     @Property("QVariantMap", notify=changed)
     def strataDraft(self) -> dict:
@@ -945,7 +958,7 @@ class ModelSetup(QObject):
     def _load_launch(self, model_id: str) -> None:
         model = self.app.models.get(model_id) or {}
         self._launch, self._launch_draft, self._launch_status, self._launch_failed = {}, {}, "", False
-        self._strata_draft = {}
+        self._strata_draft, self._config_problem = {}, ""
         self._launch_asked = model.get("provider", model_id.partition("/")[0]) == "llama-swap"
         if not self._launch_asked:
             return
@@ -959,6 +972,7 @@ class ModelSetup(QObject):
             self._strata_draft = strata_draft(self._launch)  # 45.1в
             self._vram_mib = listing.get("vram_total_mib")
             self._reserve_gib = listing.get("vram_reserve_gib")
+            self._config_problem = listing.get("problem") or ""
             self._launch_asked = False
             self.changed.emit()
 

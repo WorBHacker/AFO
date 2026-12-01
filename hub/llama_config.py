@@ -521,6 +521,7 @@ def model_view(text: str, model_id: str) -> dict[str, Any]:
         })  # fmt: skip
     if as_written:
         view["as_written"] = as_written
+        view["unread"] = unread(view)  # the same as the command says it, for the window: «-c 32k, -np auto»
     return view
 
 
