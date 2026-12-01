@@ -182,3 +182,207 @@ def test_a_server_that_does_not_start(hub):  # noqa: F811
                       headers=headers).json()  # fmt: skip
     assert broken["state"] == "error" and broken["detail"] and broken["tools"] == []
     assert hub.get("/v1/mcp/servers").json()["servers"][0]["state"] == "error"  # kept: the user may fix it
+
+
+def end(processes):
+    """Each program ended with what it started: a venv's launcher killed alone leaves the real server holding the
+    pipes, and answering."""
+    for process in processes:
+        with contextlib.suppress(psutil.Error):
+            for child in process.children(recursive=True):
+                with contextlib.suppress(psutil.Error):
+                    child.kill()
+        with contextlib.suppress(psutil.Error):
+            process.kill()
+
+
+def told(hub, heard):  # noqa: F811
+    """The states `mcp.status` has told since the last look (the hub's own bus, read on its loop)."""
+
+    async def drain():
+        out = []
+        while not heard.queue.empty():
+            out.append(heard.queue.get_nowait().payload["state"])
+        return out
+
+    return hub.portal.call(drain)
+
+
+def watchers_left(hub):  # noqa: F811
+    """The tasks of the hub's MCP client still on its loop: a session held, a server being started again."""
+
+    async def look():
+        return sorted(name for task in asyncio.all_tasks()
+                      if "McpServers." in (name := getattr(task.get_coro(), "__qualname__", "")))  # fmt: skip
+
+    return hub.portal.call(look)
+
+
+FAST = 0.2  # how often a ready server is looked at, in these tests
+
+
+def test_a_server_that_died_after_its_start_is_seen_and_started_again(hub, monkeypatch):  # noqa: F811
+    """The audit of internal errors, part 3, step 3.7 (ВО51): the session was held by a wait for the hub's own
+    «close» and nothing looked at it meanwhile - the SDK closes its streams quietly when the server's program ends, so
+    the server stayed «ready» for good, its three tools went into every new chat, and each call answered «MCPError:
+    Connection closed» until the person pressed «Перезапустить». Now the session is watched: within seconds the
+    server is «unresponsive» and its tools are out of new chats, the window is told, and the hub starts it again
+    once, in the server's own queue - one program, not two. A call that meets the closed connection leads to the same
+    at once. A server that dies right after the hub's own start of it is not started again by itself - one that has
+    worked for STEADY_S since is. And nothing is left when the hub stops in the middle of it: no task, no program.
+    The real fake_mcp_server.py, its programs killed and counted by pid."""
+    monkeypatch.setattr(mc, "WATCH_S", FAST, raising=False)
+    headers = unlocked(hub)
+    mcp = hub.app.state.mcp
+    heard = hub.app.state.bus.subscribe(("mcp.status",))
+    seen = []  # every program of the server this test saw: ended in `finally`
+
+    def programs():
+        found = server_processes()
+        seen.extend(p for p in found if p not in seen)
+        return found
+
+    def state():
+        return mcp.status.get("notes", {}).get("state")
+
+    def started_again():
+        """Until the server, lost, is ready anew: the states told meanwhile."""
+        states = []
+
+        def ready_anew():
+            states.extend(told(hub, heard))
+            return "unresponsive" in states and states[-1] == "ready"
+
+        wait(ready_anew)
+        return states
+
+    try:
+        new = {"name": "notes", "target": f'"{sys.executable}" "{SERVER}"'}
+        assert hub.post("/v1/mcp/servers", json=new, headers=headers).json()["state"] == "ready"
+        first = programs()
+        assert len(first) == 1 and len(mcp.definitions()) == 3
+        told(hub, heard)
+
+        end(first)  # the server's program dies
+        deadline = time.monotonic() + 5.0
+        while state() == "ready" or mcp.definitions():
+            assert time.monotonic() < deadline, (f"5 s after its program was killed the server is «{state()}», "
+                                                 f"{len(mcp.definitions())} of its tools go to new chats")  # fmt: skip
+            time.sleep(0.02)
+        states = started_again()  # by itself
+        assert states[0] == "unresponsive" and states[-2:] == ["starting", "ready"], states
+        assert len(mcp.definitions()) == 3
+        time.sleep(1.0)  # an old one's program has had time to go
+        second = programs()
+        assert len(second) == 1 and second[0].pid != first[0].pid, "one program after the start again"
+        output, failed = hub.portal.call(mcp.call, "mcp__notes__list_notes", {})
+        assert not failed and output.endswith("no notes"), output
+
+        # lost again after it has worked long since that start (here: no time is long enough): started again
+        monkeypatch.setattr(mc, "STEADY_S", 0.0, raising=False)
+        end(second)
+        started_again()
+        time.sleep(1.0)
+        third = programs()
+        assert len(third) == 1 and third[0].pid != second[0].pid and len(mcp.definitions()) == 3
+        monkeypatch.setattr(mc, "STEADY_S", 300.0)
+
+        # a call that meets the closed connection tells of it at once - and this server died right after the hub's own
+        # start of it: no second start by itself
+        monkeypatch.setattr(mc, "WATCH_S", 60.0)
+        time.sleep(0.6)  # the watcher is in its long wait: only the call will tell
+        end(third)
+        time.sleep(0.3)
+        output, failed = hub.portal.call(mcp.call, "mcp__notes__list_notes", {})
+        assert failed and "Connection closed" in output, output
+        wait(lambda: state() == "unresponsive", 5.0)
+        time.sleep(1.5)
+        assert state() == "unresponsive" and mcp.definitions() == [] and not programs(), told(hub, heard)
+        listed = hub.get("/v1/mcp/servers").json()["servers"][0]
+        assert listed["state"] == "unresponsive" and listed["detail"] and listed["tools"] == []
+        output, failed = hub.portal.call(mcp.call, "mcp__notes__list_notes", {})
+        assert failed and "not connected now" in output
+
+        # the person's «Перезапустить» starts it; lost again and the hub's MCP client stopped at once, the start
+        # again on its way: nothing is left behind
+        monkeypatch.setattr(mc, "WATCH_S", FAST)
+        again = hub.post("/v1/mcp/servers/notes/restart", headers=headers).json()
+        assert again["state"] == "ready" and len(again["tools"]) == 3
+        fourth = programs()
+        assert len(fourth) == 1
+        told(hub, heard)
+        end(fourth)
+        wait(lambda: "unresponsive" in told(hub, heard), 5.0)
+        hub.portal.call(mcp.stop)
+        wait(lambda: not programs(), 15.0)
+        assert watchers_left(hub) == [] and not mcp._held and not mcp._retries
+        time.sleep(1.0)
+        assert not programs(), "a program started after the stop"
+    finally:
+        hub.app.state.bus.unsubscribe(heard)
+        end([*seen, *server_processes()])
+
+
+def test_a_server_that_stopped_answering_is_seen_too(hub, monkeypatch):  # noqa: F811
+    """Step 3.7 (ВО51), the other sign: the program is there and silent (here: suspended). The check's question
+    gets no answer in PROBE_WAIT_S - «unresponsive», its tools out of new chats; the hung program is ended with what
+    it started, and the server is started again: one program."""
+    monkeypatch.setattr(mc, "WATCH_S", FAST, raising=False)
+    monkeypatch.setattr(mc, "PROBE_WAIT_S", 1.0, raising=False)
+    headers = unlocked(hub)
+    mcp = hub.app.state.mcp
+    heard = hub.app.state.bus.subscribe(("mcp.status",))
+    hung = []
+    try:
+        new = {"name": "notes", "target": f'"{sys.executable}" "{SERVER}"'}
+        assert hub.post("/v1/mcp/servers", json=new, headers=headers).json()["state"] == "ready"
+        first = server_processes()
+        assert len(first) == 1
+        hung = [*first[0].children(recursive=True), first[0]]
+        told(hub, heard)
+        for process in hung:
+            process.suspend()
+        deadline = time.monotonic() + 8.0
+        while mcp.status.get("notes", {}).get("state") == "ready" or mcp.definitions():
+            assert time.monotonic() < deadline, "8 s of silence, and the server is still «ready» with its tools"
+            time.sleep(0.02)
+        wait(lambda: mcp.status.get("notes", {}).get("state") == "ready", 30.0)
+        states = told(hub, heard)
+        assert states[0] == "unresponsive" and states[-1] == "ready", states
+        time.sleep(1.0)
+        now = server_processes()
+        assert len(now) == 1 and now[0].pid != first[0].pid and len(mcp.definitions()) == 3
+        assert not any(process.is_running() for process in hung), "the hung program is left running"
+        assert hub.delete("/v1/mcp/servers/notes", headers=headers).json() == {"removed": "notes"}
+        wait(lambda: not server_processes())
+        assert watchers_left(hub) == []
+    finally:
+        hub.app.state.bus.unsubscribe(heard)
+        end([*hung, *server_processes()])
+
+
+def test_a_server_busy_with_a_long_call_is_not_taken_for_a_dead_one(hub, monkeypatch):  # noqa: F811
+    """Step 3.7 (ВО51), what the watching must not do: a server that answers nobody while it works on a call (one
+    thread, a long tool) is not asked meanwhile - the call's own end says what became of it. Else the check would
+    find it silent, end its program and take the answer away from the chat that waits for it."""
+    monkeypatch.setattr(mc, "WATCH_S", FAST, raising=False)
+    monkeypatch.setattr(mc, "PROBE_WAIT_S", 0.5, raising=False)
+    headers = unlocked(hub)
+    mcp = hub.app.state.mcp
+    heard = hub.app.state.bus.subscribe(("mcp.status",))
+    try:
+        new = {"name": "notes", "target": f'"{sys.executable}" "{SERVER}"', "env": "NOTES_SLOW=1"}
+        added = hub.post("/v1/mcp/servers", json=new, headers=headers).json()
+        assert added["state"] == "ready" and "slow_note" in {t["tool"] for t in added["tools"]}
+        first = server_processes()
+        told(hub, heard)
+        started = time.monotonic()
+        output, failed = hub.portal.call(mcp.call, "mcp__notes__slow_note", {"seconds": 3})
+        assert not failed and output.endswith("slow note kept") and time.monotonic() - started >= 3, output
+        time.sleep(1.0)  # looked at again after the call: it answers
+        assert told(hub, heard) == [] and mcp.status["notes"]["state"] == "ready"
+        assert [p.pid for p in server_processes()] == [p.pid for p in first]
+    finally:
+        hub.app.state.bus.unsubscribe(heard)
+        hub.delete("/v1/mcp/servers/notes", headers=headers)
+        end(server_processes())

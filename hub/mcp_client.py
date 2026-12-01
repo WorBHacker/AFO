@@ -13,7 +13,15 @@ destructive are asked every time (D17, D19). What a tool answers is data, never 
 secret filter. Adding a server, its environment (API keys, in the secret store), a class: behind the connections'
 password - a server is a program that runs as the user.
 
-Events: mcp.status {server, state, detail, tools} - not kept in the feed.
+A ready session of a server the hub started as a program is watched (the audit of internal errors, ВО51): the server
+is asked for its tools every WATCH_S while no call of the hub's is at work in it, and at once after a call that failed
+or got no answer. The program gone (the SDK closes its streams quietly: «Connection closed») or no answer in
+PROBE_WAIT_S - the server is «unresponsive»: its tools leave new chats, the session is closed (a hung program ended),
+and the hub starts it again once, in the server's own queue; a server lost again soon after such a start waits for
+the user's «restart».
+
+Events: mcp.status {server, state, detail, tools} - not kept in the feed; state: starting | ready | error (it did not
+start) | unresponsive (it was ready; detail - why) | stopped.
 """
 
 from __future__ import annotations
@@ -26,6 +34,7 @@ import re
 import shlex
 import sqlite3
 import subprocess
+import time
 from typing import Any
 
 from . import approvals
@@ -43,6 +52,15 @@ ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 PREFIX = "mcp__"
 CONNECT_WAIT_S = 30.0
 CALL_TIMEOUT_S = 120.0
+# a ready server the hub started as a program is asked whether it is there this often (ВО51). Not one reached by its
+# address: there a moment without the network (the computer waking up) would end a session that goes on working once
+# the network is back - with the one start again spent on a server that is not there yet
+WATCH_S = 10.0
+PROBE_WAIT_S = 20.0  # no answer to that question for this long: it does not answer
+# a server the hub itself started again is started again by itself only once it has worked this long: one that dies at
+# every start is not started in a loop
+STEADY_S = 300.0
+LOST = "unresponsive"  # mcp.status's state of a server that was ready and is gone or silent
 OUTPUT_CHARS = 30_000
 SECRET_ENV = "mcp_env."  # the secret store keeps a server's environment as JSON: "mcp_env.<server>"
 
@@ -191,8 +209,11 @@ class McpServers:
         self._bus = bus
         self._secrets = secrets
         self._wait = connect_wait
-        self._held: dict[str, tuple[asyncio.Task, asyncio.Event]] = {}
+        # server -> its session's task, «close it» and «look at it now» (a call failed or got no answer, ВО51)
+        self._held: dict[str, tuple[asyncio.Task, asyncio.Event, asyncio.Event]] = {}
         self._turns: dict[str, asyncio.Lock] = {}  # server -> one start or stop at a time (audit #10)
+        self._retries: dict[str, asyncio.Task] = {}  # server -> the hub's own start of it again, after it was lost
+        self._calls: dict[str, int] = {}  # server -> the hub's calls at work in it now: it is not asked meanwhile
         self._clients: dict[str, Any] = {}
         self._tools: dict[str, list[dict[str, Any]]] = {}  # server -> its tools as listed
         self._classes: dict[str, dict[str, str]] = {}  # server -> the user's classes
@@ -204,6 +225,11 @@ class McpServers:
 
     async def stop(self) -> None:
         await asyncio.gather(*(self.disconnect(name) for name in list(self._held)))
+        left = list(self._retries.values())  # none is: a lost server stays held until it is started again or closed
+        for retry in left:
+            retry.cancel()
+        await asyncio.gather(*left, return_exceptions=True)
+        self._retries.clear()
 
     # --- the environment: in the secret store, never shown back ---
 
@@ -224,28 +250,41 @@ class McpServers:
 
     # --- sessions ---
 
-    async def connect(self, server: dict[str, Any]) -> dict[str, Any]:
+    async def connect(self, server: dict[str, Any], *, after: asyncio.Task | None = None) -> dict[str, Any]:
         """Starts (or restarts) the session and waits a while for its tools; a slow server goes on starting.
         The old session's stop and the new one's start are one turn: a second start of the same server, coming
-        while the old one stops, waits and then stops this one - it does not start a program no one holds."""
+        while the old one stops, waits and then stops this one - it does not start a program no one holds.
+        `after` - the hub's own start again of a server it lost (ВО51), that session's task: only while that session
+        is still the server's - started anew, turned off or removed meanwhile, it is not started a second time."""
         ready = asyncio.Event()
         closing = asyncio.Event()
-        async with self._turn(server["name"]):
-            await self._disconnect(server["name"])
-            self._held[server["name"]] = (asyncio.create_task(self._hold(server, ready, closing)), closing)
+        look = asyncio.Event()
+        name = server["name"]
+        async with self._turn(name):
+            if after is not None and (name not in self._held or self._held[name][0] is not after):
+                return self.status.get(name, {})
+            await self._disconnect(name)
+            session = asyncio.create_task(self._hold(server, ready, closing, look, again=after is None))
+            self._held[name] = (session, closing, look)
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(ready.wait(), self._wait)
-        return self.status.get(server["name"], {})
+        return self.status.get(name, {})
 
     async def _say(self, name: str, state: str, detail: str = "") -> None:
         self.status[name] = {"state": state, "detail": detail, "tools": len(self._tools.get(name, []))}
         await self._bus.publish("mcp.status", {"server": name, **self.status[name]}, persist=False)
 
-    async def _hold(self, server: dict[str, Any], ready: asyncio.Event, closing: asyncio.Event) -> None:
+    async def _hold(self, server: dict[str, Any], ready: asyncio.Event, closing: asyncio.Event, look: asyncio.Event,
+                    *, again: bool = True) -> None:  # fmt: skip
+        """A server's session, open until the hub closes it (`closing`) - or until the server is lost (`_watch`):
+        then it is said, and started again once (`again`: not a session that is itself such a start, until it has
+        worked for STEADY_S)."""
         from mcp.client import Client
         from mcp.client.stdio import StdioServerParameters
 
         name = server["name"]
+        since: float | None = None  # ready since then
+        lost = ""  # why a session that was ready is no more, when it is not the hub that closed it
         await self._say(name, "starting")
         try:
             if server["transport"] == "http":
@@ -266,19 +305,84 @@ class McpServers:
                 self._register(name)
                 await self._say(name, "ready")
                 ready.set()
-                await closing.wait()
+                since = time.monotonic()
+                lost = await self._watch(server, client, closing, look)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # a server that does not start, or breaks: said, never a crash of the hub
             exc = _first_error(exc)
             log.warning("MCP server %s: %s: %s", name, type(exc).__name__, str(exc)[:300])
-            self._clients.pop(name, None)
-            for t in self._tools.pop(name, []):
-                approvals.CLASSED.pop(t["name"], None)
-            await self._say(name, "error", f"{type(exc).__name__}: {exc}"[:300])
+            if since is not None and not closing.is_set():  # it was ready: lost, not «did not start»
+                lost = lost or f"{type(exc).__name__}: {exc}"[:300]
+            else:
+                lost = ""
+                self._clients.pop(name, None)
+                for t in self._tools.pop(name, []):
+                    approvals.CLASSED.pop(t["name"], None)
+                await self._say(name, "error", f"{type(exc).__name__}: {exc}"[:300])
         finally:
             self._clients.pop(name, None)
             ready.set()
+        if lost and since is not None and not closing.is_set():  # closed by the hub meanwhile: that says its own
+            await self._lost(server, lost, again=again or time.monotonic() - since >= STEADY_S)
+
+    async def _watch(self, server: dict[str, Any], client: Any, closing: asyncio.Event, look: asyncio.Event) -> str:
+        """Beside a ready session (ВО51: nothing looked at it, a dead server stayed «ready» for good): every WATCH_S,
+        and at once when a call says so (`look`), the server is asked for its tools past the SDK's cache - not while
+        a call of the hub's is at work in it: a server of one thread answers nobody meanwhile, and that call's own
+        end tells what became of it. '' - the hub closes the session; else why the server is lost: its program
+        ended (the SDK's «Connection closed»), or no answer in PROBE_WAIT_S. A server reached by its address is not
+        watched (WATCH_S): its session waits for the hub's «close», as before."""
+        name = server["name"]
+        if server["transport"] != "stdio":
+            await closing.wait()
+            return ""
+        while True:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(look.wait(), WATCH_S)
+            if closing.is_set():
+                return ""
+            look.clear()
+            if self._calls.get(name):
+                continue
+            asking = asyncio.ensure_future(client.list_tools(cache_mode="bypass"))
+            closed = asyncio.ensure_future(closing.wait())
+            try:
+                done, _ = await asyncio.wait({asking, closed}, timeout=PROBE_WAIT_S,
+                                             return_when=asyncio.FIRST_COMPLETED)  # fmt: skip
+            finally:
+                closed.cancel()
+                if not asking.done():
+                    asking.cancel()
+                await asyncio.gather(asking, return_exceptions=True)  # its end, whatever it is, is read below
+            if closing.is_set():
+                return ""
+            if asking not in done or asking.cancelled():
+                return f"no answer in {PROBE_WAIT_S:.0f} s"
+            if (exc := asking.exception()) is not None:
+                exc = _first_error(exc)
+                return f"{type(exc).__name__}: {exc}"[:300]
+
+    async def _lost(self, server: dict[str, Any], why: str, *, again: bool) -> None:
+        """A server that was ready is gone or silent: its tools out of new chats (a chat that has them hears «not
+        connected»), the window told, and - `again` - one start of it anew, as a task of its own: the session's task
+        ends here, and the start waits for it in the server's queue."""
+        name = server["name"]
+        log.warning("MCP server %s does not answer: %s%s", name, why, "; started again" if again else "")
+        self._clients.pop(name, None)
+        for t in self._tools.pop(name, []):
+            approvals.CLASSED.pop(t["name"], None)
+        await self._say(name, LOST, why)
+        session = asyncio.current_task()
+        if again and session is not None and self._held.get(name, (None,))[0] is session:
+            self._retries[name] = asyncio.create_task(self._again(server, session))
+
+    async def _again(self, server: dict[str, Any], lost: asyncio.Task) -> None:
+        try:
+            await self.connect(server, after=lost)
+        finally:
+            if self._retries.get(server["name"]) is asyncio.current_task():
+                del self._retries[server["name"]]
 
     def _turn(self, name: str) -> asyncio.Lock:
         return self._turns.setdefault(name, asyncio.Lock())
@@ -288,14 +392,20 @@ class McpServers:
             await self._disconnect(name)
 
     async def _disconnect(self, name: str) -> None:
+        retry = self._retries.get(name)
+        if retry is not None and retry is not asyncio.current_task():  # not the start again that asks for this
+            del self._retries[name]
+            retry.cancel()  # it waits for this turn, or for its session's tools: neither is its to wait for now
+            await asyncio.gather(retry, return_exceptions=True)
         held = self._held.pop(name, None)
         self._clients.pop(name, None)
         for t in self._tools.pop(name, []):
             approvals.CLASSED.pop(t["name"], None)
         if held is None:
             return
-        task, closing = held
+        task, closing, look = held
         closing.set()
+        look.set()  # the watcher's wait ends at once
         try:
             await asyncio.wait_for(task, 10)
         except BaseException:
@@ -357,25 +467,36 @@ class McpServers:
         if found is None or client is None:
             return f"not run: the MCP server of {name} is not connected now", True
         server, listed = found
-        calling = asyncio.ensure_future(client.call_tool(listed["tool"], args or {}))
-        stopping = asyncio.ensure_future(cancel.wait() if cancel is not None else asyncio.Event().wait())
+        # the watcher (ВО51) does not ask a server at work on a call; one that failed or got no answer tells it to
+        # look at once - the session's program may be gone («Connection closed»)
+        self._calls[server] = self._calls.get(server, 0) + 1
+        suspect = False
         try:
-            done, _ = await asyncio.wait({calling, stopping}, timeout=CALL_TIMEOUT_S,
-                                         return_when=asyncio.FIRST_COMPLETED)  # fmt: skip
+            calling = asyncio.ensure_future(client.call_tool(listed["tool"], args or {}))
+            stopping = asyncio.ensure_future(cancel.wait() if cancel is not None else asyncio.Event().wait())
+            try:
+                done, _ = await asyncio.wait({calling, stopping}, timeout=CALL_TIMEOUT_S,
+                                             return_when=asyncio.FIRST_COMPLETED)  # fmt: skip
+            finally:
+                stopping.cancel()
+            if calling not in done:
+                calling.cancel()
+                with contextlib.suppress(BaseException):
+                    await calling
+                if cancel is not None and cancel.is_set():
+                    return "not run: the user stopped the run", True
+                suspect = True
+                return f"{name}: no answer in {CALL_TIMEOUT_S:.0f} s", True
+            try:
+                result = calling.result()
+            except Exception as exc:
+                exc = _first_error(exc)
+                suspect = True
+                return f"{name} failed: {type(exc).__name__}: {exc}"[:500], True
         finally:
-            stopping.cancel()
-        if calling not in done:
-            calling.cancel()
-            with contextlib.suppress(BaseException):
-                await calling
-            if cancel is not None and cancel.is_set():
-                return "not run: the user stopped the run", True
-            return f"{name}: no answer in {CALL_TIMEOUT_S:.0f} s", True
-        try:
-            result = calling.result()
-        except Exception as exc:
-            exc = _first_error(exc)
-            return f"{name} failed: {type(exc).__name__}: {exc}"[:500], True
+            self._calls[server] -= 1
+            if suspect and server in self._held:
+                self._held[server][2].set()
         parts = []
         for block in result.content or []:
             kind = getattr(block, "type", "content")

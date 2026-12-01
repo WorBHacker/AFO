@@ -1,8 +1,10 @@
 """An outside MCP server for the tests of the hub's MCP client (stage 9.5): stdio, three tools with their hints
 (list_notes says its notes stay within the server: it brings in no one else's text, D19); the NOTES_OWNER from its
-environment (as a server's API key would come) is in what add_note answers."""
+environment (as a server's API key would come) is in what add_note answers. With NOTES_SLOW in its environment - a
+fourth tool, slow_note: the whole server busy with one call (the hub's watching of a session, ВО51)."""
 
 import os
+import time
 
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
@@ -29,6 +31,15 @@ def wipe_notes() -> str:
     """Delete every note."""
     NOTES.clear()
     return "wiped"
+
+
+if os.environ.get("NOTES_SLOW"):  # a fourth tool only for the test that asks for it: the others count three
+
+    @server.tool()
+    async def slow_note(seconds: float) -> str:
+        """Keep the whole server busy for a while - it answers nobody meanwhile - then say so."""
+        time.sleep(seconds)  # not asyncio's: the server's one loop stands still, as a one-thread server's does
+        return "slow note kept"
 
 
 if __name__ == "__main__":
