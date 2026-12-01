@@ -569,3 +569,25 @@ def test_new_settings_are_tried_once_llama_swap_has_read_them_and_an_empty_answe
     job = hub.post("/v1/install/strata", json={"id": CODER}).json()["job"]
     failed = wait_for(hub, job["id"], "failed", "done", timeout=60.0)
     assert failed["status"] == "failed" and "модель ничего не ответила — ответ оборвался" in failed["error"]
+
+
+def test_two_looks_at_once_put_strata_in_once(github, monkeypatch, tmp_path):
+    """ВО24: two looks that came together (the window asked twice: its own `load()` and the wizard's as it opened)
+    both passed «is it being fetched already?» - the disk and the card are read in threads between that look and the
+    fetch's start - and each started an install of Strata into the one folder. The look and the start are one piece
+    now: one install, and the look that waited is told it is being fetched."""
+    a_computer(monkeypatch, tmp_path)
+
+    async def run():
+        found = scanner()
+        answers = await asyncio.gather(found.strata_check(), found.strata_check())
+        # every install that was started is let end before the folder is looked at (and before tmp_path goes)
+        started = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
+        await asyncio.gather(*started, return_exceptions=True)
+        return answers, await found.strata_check()
+
+    answers, then = asyncio.run(run())
+    assert github.asked.count(f"/repos/{strata.REPO}/releases/tags/{strata.TAG}") == 1  # one install began
+    assert [a["status"] for a in answers] == ["fetching", "fetching"] and then == {"status": "ready", "words": ""}
+    runs = json.loads((strata.data(strata.home()) / "seen.json").read_text())
+    assert [r["args"][:2] for r in runs] == [["update", "--check"], ["update", "--no-control"]]  # Strata's own: once

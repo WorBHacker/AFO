@@ -7357,6 +7357,84 @@ def test_the_engine_fetched_by_itself_shows_in_the_status_bar_then_offers_a_mode
         quick.close()
 
 
+def test_the_window_asks_the_hub_to_look_one_question_at_a_time(qapp):
+    """ВО24: the engine in, the window asked the hub to look (`load()`) and opened the wizard, which asked again as it
+    opened (WizardSheet's onAboutToShow) - two looks at the hub together, and its scanner began two installs of Strata
+    into the one folder. One question at a time now: a `load()` asked for while the hub has not answered goes once it
+    has (the answer on its way may be older than what that `load()` was about). The mark goes on an answer and on a
+    failure: a hub that failed once does not leave the wizard never asking again."""
+    import threading
+
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    gate = threading.Event()
+    gate.set()
+    count = threading.Lock()
+
+    class SlowHub(FakeClient):
+        looks, looking, together, fail = 0, 0, 0, False
+
+        def setup_check(self):
+            with count:
+                self.looks += 1
+                self.looking += 1
+                self.together = max(self.together, self.looking)
+            try:
+                gate.wait(10)
+                return super().setup_check()
+            finally:
+                with count:
+                    self.looking -= 1
+
+        def setup_state(self):
+            if self.fail:
+                raise HubError("хаб не ответил")
+            return super().setup_state()
+
+    def drawn():
+        for _ in range(20):
+            QApplication.processEvents()
+            time.sleep(0.01)
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = SlowHub()
+        app.attach(client, start_events=False)
+        view = app.setup_view
+        wait_until(lambda: not app.bg.busy and view.loaded)
+        assert client.looks == 1
+        sheet = quick.window.findChild(QObject, "wizardSheet")
+        gate.clear()  # the hub looks for a while: the disk, the card
+        app.on_event({"type": "setup.changed", "payload": {"job": {"status": "done", "auto": True}}})
+        wait_until(lambda: sheet.property("opened"))  # by itself (39.3), asking as it opens
+        drawn()
+        assert (client.looks, client.together) == (2, 1)  # the old code: the wizard's question beside the event's
+        view.load()
+        drawn()
+        assert (client.looks, client.together) == (2, 1)
+        gate.set()
+        wait_until(lambda: not app.bg.busy and client.looks == 3)  # the one that waited, after the answer
+        drawn()
+        assert client.looks == 3
+        view.load()  # the hub has answered: asked at once
+        wait_until(lambda: not app.bg.busy and client.looks == 4)
+        client.fail = True
+        view.load()
+        wait_until(lambda: not app.bg.busy and client.looks == 5)
+        client.fail = False
+        view.load()  # after a failure too
+        wait_until(lambda: not app.bg.busy and client.looks == 6)
+        assert client.together == 1
+        drawn()
+        assert quick.warnings == []
+    finally:
+        gate.set()
+        quick.close()
+
+
 def test_the_wizard_waits_while_a_list_is_open(qapp):
     """2026-10-28: the wizard opening by itself does not take the keys from an open list (a comment being typed in an
     approval card): it opens once the list closes. Asked for from Settings, it opens at once."""

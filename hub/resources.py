@@ -14,6 +14,7 @@ import json
 import logging
 import threading
 import time
+import weakref
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -86,6 +87,18 @@ class Resources:
         self._strata_cancel = threading.Event()
         self._strata_failed: tuple[float, str] | None = None  # when and why it last failed
         self.strata_progress: tuple[int, int] = (0, 0)  # bytes fetched, of
+        self._strata_looks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+            weakref.WeakKeyDictionary()
+        )
+
+    def _strata_look(self) -> asyncio.Lock:
+        """The lock one look at Strata is made under (ВО24): «is it being fetched?» and the fetch's start are one
+        piece - not held while Strata downloads. One for the hub's loop - tests run several loops."""
+        loop = asyncio.get_running_loop()
+        lock = self._strata_looks.get(loop)
+        if lock is None:
+            lock = self._strata_looks[loop] = asyncio.Lock()
+        return lock
 
     async def stop(self) -> None:
         self._strata_cancel.set()
@@ -148,28 +161,33 @@ class Resources:
         """(45.2б) {status: ready | fetching | failed | own | unfit | off, words}: AFO's own Strata, put in by itself
         where its smallest model fits (strata.fits: llama.cpp's CUDA build, 8 GB on the card, RAM for the experts)
         and the person has no Strata of their own; one fetch at a time, a failed one tried again RETRY_S later, at a
-        look. Its models still come by a click (the user's word 2026-11-12)."""
+        look. Its models still come by a click (the user's word 2026-11-12).
+
+        One look at a time (ВО24): the disk and the card are read in threads between «is it being fetched?» and the
+        fetch's start - two looks that came together both passed it and each put Strata into the one folder. A look
+        that waited for another finds its fetch going on."""
         base = strata.home()
-        if await asyncio.to_thread(strata.installed, base):
-            return {"status": "ready", "words": ""}
-        if self._strata is not None and not self._strata.done():
-            done, total = self.strata_progress
-            return {"status": "fetching", "words": tr("Скачиваю Strata… {done} из {total} МБ", done=done >> 20,
-                                                      total=total >> 20)}  # fmt: skip
-        if await asyncio.to_thread(strata.persons_own) is not None:
-            return {"status": "own", "words": tr("Strata у вас своя — AFO свою не ставит и вашу не трогает")}
-        build, vram, ram = await asyncio.to_thread(strata.computer)
-        if not strata.fits(build, vram, ram):
-            return {"status": "unfit", "words": ""}
-        if not self._enabled:
-            return {"status": "off", "words": tr("Strata не установлена")}
-        if self._strata_failed is not None and time.monotonic() - self._strata_failed[0] < RETRY_S:
-            return {"status": "failed", "words": tr("Strata не скачалась: {error}. Попробую снова позже",
-                                                    error=self._strata_failed[1])}  # fmt: skip
-        log.info("Strata's smallest model fits here (%s, %.1f GB on the card, %.1f GB of RAM): putting Strata in",
-                 build, vram, ram)  # fmt: skip
-        self._strata = asyncio.create_task(self._fetch_strata(base))
-        return {"status": "fetching", "words": tr("Скачиваю Strata…")}
+        async with self._strata_look():
+            if await asyncio.to_thread(strata.installed, base):
+                return {"status": "ready", "words": ""}
+            if self._strata is not None and not self._strata.done():
+                done, total = self.strata_progress
+                return {"status": "fetching", "words": tr("Скачиваю Strata… {done} из {total} МБ", done=done >> 20,
+                                                          total=total >> 20)}  # fmt: skip
+            if await asyncio.to_thread(strata.persons_own) is not None:
+                return {"status": "own", "words": tr("Strata у вас своя — AFO свою не ставит и вашу не трогает")}
+            build, vram, ram = await asyncio.to_thread(strata.computer)
+            if not strata.fits(build, vram, ram):
+                return {"status": "unfit", "words": ""}
+            if not self._enabled:
+                return {"status": "off", "words": tr("Strata не установлена")}
+            if self._strata_failed is not None and time.monotonic() - self._strata_failed[0] < RETRY_S:
+                return {"status": "failed", "words": tr("Strata не скачалась: {error}. Попробую снова позже",
+                                                        error=self._strata_failed[1])}  # fmt: skip
+            log.info("Strata's smallest model fits here (%s, %.1f GB on the card, %.1f GB of RAM): putting Strata in",
+                     build, vram, ram)  # fmt: skip
+            self._strata = asyncio.create_task(self._fetch_strata(base))
+            return {"status": "fetching", "words": tr("Скачиваю Strata…")}
 
     async def _fetch_strata(self, base) -> None:
         def report(done: int, total: int) -> None:

@@ -100,6 +100,8 @@ class SetupView(QObject):
         self._state: dict[str, Any] = {}
         self._models: dict[str, Any] = {}
         self._models_loading = False
+        self._loading = False  # the hub was asked to look and has not answered yet (ВО24)
+        self._load_again = False  # asked for meanwhile: once more after the answer
         self._build = ""
         self._asked = False
         self._update: dict[str, Any] = {}  # the llama.cpp build running against the checked one (10.4, 12а)
@@ -209,7 +211,15 @@ class SetupView(QObject):
 
     @Slot()
     def load(self) -> None:
+        """The hub looks at what local models need and says what it found. One question at a time (ВО24): the engine
+        in, this was called and the wizard opened - which calls it as it opens - and the two looks at the hub together
+        began two installs of Strata into one folder. Called while the hub has not answered, it goes once it has: the
+        answer on its way may be older than what this call was about (the engine just in, the hub back after a
+        break)."""
         if self.app.client is None:
+            return
+        if self._loading:
+            self._load_again = True
             return
         client = self.app.client
 
@@ -218,7 +228,17 @@ class SetupView(QObject):
                 client.setup_check()
             return client.setup_state()
 
+        def again() -> None:  # the one asked for meanwhile - unless the answer's own showing has asked since
+            asked, self._load_again = self._load_again, False
+            if asked and not self._loading:
+                self.load()
+
+        def failed(_error: Exception) -> None:  # the mark goes here too: left, nothing would ever be asked again
+            self._loading = False
+            again()
+
         def show(state: dict[str, Any]) -> None:
+            self._loading = False
             self._state = state
             self.changed.emit()
             if not self._asked:
@@ -230,8 +250,9 @@ class SetupView(QObject):
                 self._load_models()
             if not state.get("needed"):
                 self._load_update()
+            again()
 
-        self.app._call(looked, show, lambda _e: None)
+        self._loading = self.app._call(looked, show, failed)
 
     def _load_update(self) -> None:
         def show(found: dict[str, Any]) -> None:
