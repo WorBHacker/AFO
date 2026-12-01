@@ -5623,6 +5623,19 @@ def test_a_local_models_launch_in_the_window(app):
     changed = {**draft, "context": "65536", "gpu_mode": "n", "gpu_n": "40", "ttl_min": "15", "cache_type": "q4_0"}
     assert ms.launch_changes(changed, big) == {"ttl": 900, "context": 65536, "gpu_layers": 40, "cache_type": "q4_0"}
     assert ms.launch_changes({**draft, "context": "65536", "ttl_min": "5"}, LLAMA[0]) == {"ttl": 300}  # Strata: ttl
+    # the file keeps a ttl in seconds, the field shows minutes to a tenth: read back from the field, 100 s was 102 at
+    # any save, 500 was 498 and 2 was «0» - none. Only a field the person changed is written
+    for seconds, minutes in ((100, "1.7"), (500, "8.3"), (2, "0.03"), (1, "0.02"), (900, "15"), (0, "0")):
+        kept = {**big, "ttl": seconds}
+        as_shown = ms.launch_draft(kept)
+        assert as_shown["ttl_min"] == minutes
+        assert ms.launch_changes(as_shown, kept) == {}
+        assert ms.launch_changes({**as_shown, "context": "65536"}, kept) == {"context": 65536}
+        assert ms.launch_changes({**as_shown, "ttl_min": "15"}, kept) == ({"ttl": 900} if seconds != 900 else {})
+    kept = {**big, "ttl": 100}
+    assert ms.launch_changes({**ms.launch_draft(kept), "ttl_min": " 1,7 "}, kept) == {}  # the same number, typed
+    assert ms.launch_changes({**ms.launch_draft(kept), "ttl_min": "0"}, kept) == {"ttl": 0}
+    assert ms.launch_changes({**ms.launch_draft(kept), "ttl_min": ""}, kept) == {"ttl": 0}
     with pytest.raises(ValueError, match="не число"):
         ms.launch_changes({**draft, "context": "много"}, big)
     assert "помещается в видеопамять целиком" in ms.launch_estimate(draft, big, 16384)
@@ -10855,6 +10868,16 @@ def test_writing_a_model_larger_than_the_card_asks_first(qapp):
         setup.saveLaunch()
         wait_until(lambda: not app.bg.busy and not setup.launchBusy)
         assert app.question == {} and written()[-1] == ("launch", "big", {"ttl": 900})
+
+        client.llama_big = {"ttl": 100}  # seconds in the file; the field shows «1.7» minutes - 102 s read back
+        app._set_models(big)
+        setup.open("llama-swap/big")
+        wait_until(lambda: not app.bg.busy and setup.launchDraft.get("ttl_min") == "1.7")
+        assert not setup.launchDirty  # nothing changed: nothing to write (the old code: «Записать» lit at once)
+        setup.setLaunch("flash_attn", "off")
+        setup.saveLaunch()
+        wait_until(lambda: not app.bg.busy and not setup.launchBusy and len(written()) == 3)
+        assert written()[-1] == ("launch", "big", {"flash_attn": "off"})  # the ttl stays as written: 100
         assert quick.warnings == []
     finally:
         quick.close()

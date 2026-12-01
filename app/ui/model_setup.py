@@ -329,6 +329,13 @@ def strata_changes(draft: dict[str, str], view: dict[str, Any]) -> dict[str, Any
             if was and value != was.get(key)}  # fmt: skip
 
 
+def ttl_shown(view: dict[str, Any]) -> str:
+    """A model's `ttl` - seconds in the file - as the field's minutes: to a tenth, finer where a tenth would show a
+    ttl that is not zero as «0» (0 is «never»)."""
+    minutes = view.get("ttl", 0) / 60
+    return shown(round(minutes, 1) or round(minutes, 2) or minutes)
+
+
 def launch_draft(view: dict[str, Any]) -> dict[str, str]:
     """A llama-swap model's launch settings as the panel's fields; a Mixture-of-Experts model's - where its experts
     are too (44.5: `moe_mode` card / n / ram, `moe_n` layers, `moe_cache` MB)."""
@@ -336,7 +343,7 @@ def launch_draft(view: dict[str, Any]) -> dict[str, str]:
     out = {"context": str(view.get("context") or ""), "gpu_mode": layers if layers in ("all", "auto") else "n",
            "gpu_n": "" if layers in ("all", "auto") else str(layers), "flash_attn": view.get("flash_attn", "auto"),
            "cache_type": view.get("cache_type", "f16"), "parallel": str(view.get("parallel") or 1),
-           "ttl_min": shown(round(view.get("ttl", 0) / 60, 1))}  # fmt: skip
+           "ttl_min": ttl_shown(view)}  # fmt: skip
     if (view.get("info") or {}).get("experts"):
         out.update(moe_mode="ram" if view.get("cpu_moe") else "n" if view.get("n_cpu_moe") else "card",
                    moe_n=str(view.get("n_cpu_moe") or ""), moe_cache=str(view.get("moe_cache_mib") or ""))  # fmt: skip
@@ -398,10 +405,13 @@ def moe_text(state: dict[str, Any], model_id: str, launch: dict[str, Any]) -> tu
 def launch_changes(draft: dict[str, str], view: dict[str, Any]) -> dict[str, Any]:
     """The fields back as the hub's changes - only what differs from the config now (ValueError when unreadable)."""
     out: dict[str, Any] = {}
-    ttl = number(draft["ttl_min"], tr("Выгружать через"), whole=False)
-    ttl_s = round((ttl or 0) * 60)
-    if ttl_s != view.get("ttl", 0):
-        out["ttl"] = ttl_s
+    ttl = number(draft["ttl_min"], tr("Выгружать через"), whole=False) or 0
+    # the field is minutes, the file keeps seconds: only a field the person changed is written - 100 s shows as 1.7,
+    # and read back from the field it was 102 at any save of another setting
+    if ttl != float(ttl_shown(view)):
+        ttl_s = round(ttl * 60)
+        if ttl_s != view.get("ttl", 0):
+            out["ttl"] = ttl_s
     if not view.get("editable"):
         return out
     context = number(draft["context"], tr("Контекст"), whole=True)
