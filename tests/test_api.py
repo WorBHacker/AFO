@@ -69,6 +69,23 @@ def test_shutdown_only_for_the_app(hub):
     assert calls == [True]
 
 
+def test_the_hub_stops_even_when_letting_go_of_its_requests_fails(hub):
+    """The audit of internal errors, part 3, beside step 3.1 (ВО43): the stop lets go of what the requests wait for
+    before the server is told to end - and a failure there (an answer that did not end as «Стоп» ends it) would have
+    answered 500 with the hub left running, deaf to «Выход» and to `hub stop`. The failure goes to the log, the
+    server is told to end all the same: its own time for the requests in work cuts off what was not let go."""
+    calls = []
+    hub.app.state.request_shutdown = lambda: calls.append(True)
+
+    async def broken() -> None:
+        raise RuntimeError("the answers did not end")
+
+    hub.app.state.release_waiting = broken
+    answer = hub.post("/v1/shutdown", headers=auth(hub.app_token))
+    assert answer.status_code == 202 and answer.json()["status"] == "stopping", answer.text
+    assert calls == [True]
+
+
 def test_foreign_host_is_refused(hub):
     response = hub.get("/v1/health", headers={"Host": "evil.example:8765"})
     assert response.status_code == 403

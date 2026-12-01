@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from datetime import UTC, datetime
@@ -18,6 +19,7 @@ from ..auth import APP_CLIENT, Client
 from ..db import current_version
 from .deps import require_client
 
+log = logging.getLogger("hub.system")
 router = APIRouter(prefix="/v1")
 
 
@@ -117,7 +119,10 @@ async def shutdown(request: Request, client: Annotated[Client, Depends(require_c
     stop = request.app.state.request_shutdown
     if stop is None:
         raise HTTPException(status_code=503, detail="this hub was not started by `python -m hub`")
-    await request.app.state.release_waiting()
+    try:
+        await request.app.state.release_waiting()
+    except Exception:  # the hub stops all the same: the server's own time for its requests cuts off the rest
+        log.exception("the hub stops: what its requests wait for was not let go")
     out: dict = {"status": "stopping"}
     if body is not None and body.everything:
         wanted = await request.app.state.db.acall(autostart.llama_swap_wanted)
