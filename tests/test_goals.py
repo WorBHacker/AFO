@@ -6,8 +6,11 @@ wait for the judge; what a goal refuses; an active goal going on after a hub res
 import asyncio
 import json
 import subprocess
+import sys
 import threading
 import time
+
+import psutil
 
 from hub import chat, fit, goals, sandbox
 from hub.auth import create_client
@@ -694,6 +697,162 @@ def test_pause_steer_resume_and_clear(hub, repo):  # noqa: F811
     after = goal(hub, conv)
     assert after["goal"]["status"] == "cleared" and len(worker.prompts) == 2  # no next turn
     assert hub.post(f"{url}/resume").status_code == 404  # a cleared goal is not open: a new one may be set
+
+
+# --- «Пауза», «Снять» and «Стоп» pressed while the goal's check runs (ВО5) ---
+
+HOLD = ("import pathlib, sys, time\n"
+        "held = open('held.txt', 'w')\n"
+        "time.sleep(float(sys.argv[1]))\n"
+        "pathlib.Path('ended.txt').write_text('ran to its end')\n"
+        "sys.exit(1)\n")  # fmt: skip
+
+
+def holding(repo, seconds=30):
+    """A criterion whose command works for `seconds` in processes of its own under the terminal's shell, a file of
+    the project held open meanwhile; left alone, it writes `ended.txt` and ends with 1."""
+    (repo / "hold.py").write_text(HOLD, encoding="utf-8", newline="\n")
+    return {"command": f"& '{sys.executable}' hold.py {seconds}", "timeout_s": 120}
+
+
+def check_at_work(hub, pid, repo):  # noqa: F811
+    """The check's command works now - its file is held: its processes, the terminal's shell and what that started."""
+    wait(lambda: (repo / "held.txt").exists(), timeout=60)
+    running = [t for t in hub.get("/v1/terminals", params={"project_id": pid}).json()["terminals"]
+               if t["created_by"] == "goal" and t["status"] == "running"]  # fmt: skip
+    assert len(running) == 1
+    shell = psutil.Process(running[0]["pid"])
+    tree = [shell, *shell.children(recursive=True)]
+    assert len(tree) > 1  # the command is not the shell itself: a process the shell started
+    return tree
+
+
+def ended_not_waited_for(tree, repo):
+    """The check's command was ended: none of its processes is left, it did not get to its end, and nothing holds
+    the project's file any more (Windows deletes no file a process has open)."""
+    _, alive = psutil.wait_procs(tree, timeout=10)
+    assert not alive, f"the check's command still runs: {alive}"
+    assert not (repo / "ended.txt").exists()
+    (repo / "held.txt").unlink()
+
+
+def checked(hub, conv):  # noqa: F811
+    """The goal's check going on has ended, and a second has passed - in which a turn it began would have asked the
+    model."""
+    wait(lambda: not goal(hub, conv)["checking"], timeout=60)
+    time.sleep(1.0)
+    return goal(hub, conv)
+
+
+def test_pause_and_stop_pressed_while_the_check_runs_hold(hub, repo):  # noqa: F811
+    """ВО5: «Пауза» pressed while the goal's check ran answered «paused» - and when the criterion's command ended,
+    the check went its way all the same: the next turn began. Now the command is ended at once, with everything it
+    started; what the check found by then is kept and decides nothing: no next turn until «Продолжить». «Стоп» in
+    that minute found no answer of the chat to stop and did nothing: the goal's side of it (`Goals.stop`) ends the
+    check's command and leaves the goal waiting, as a stopped turn does."""
+    started_up(hub)
+    worker = use(hub, Gated("agent", ["Работаю.", "Ещё работаю.", "И ещё."]))
+    pid, conv = chat_with_project(hub, repo, worker)
+    url, goals_ = f"/v1/conversations/{conv}/goal", hub.app.state.goals
+    set_goal(hub, conv, criteria=[holding(repo)])
+    tree = check_at_work(hub, pid, repo)
+    paused = hub.post(f"{url}/pause")
+    assert paused.status_code == 202 and paused.json()["goal"]["status"] == "paused"
+    held = checked(hub, conv)  # the code before: when the command had worked its 30 s
+    assert (held["goal"]["status"], held["goal"]["turns_used"], len(worker.prompts)) == ("paused", 1, 1)
+    ended_not_waited_for(tree, repo)
+    check = held["checks"][-1]
+    assert (check["route"], check["verdict"], check["turn"]) == ("paused", None, 1)
+    assert check["results"][0]["met"] is False and check["results"][0]["why"].startswith("stopped: ")
+    assert held["goal"]["detail"] == "на паузе (app)" and not held["goal"]["ended_at"]
+    assert hub.portal.call(goals_.stop, conv) is False  # no check runs: nothing here for «Стоп»
+
+    assert hub.post(f"{url}/resume").status_code == 202
+    tree = check_at_work(hub, pid, repo)  # one more turn, and its check at work
+    assert len(worker.prompts) == 2 and "The user resumed the goal (app)." in hub_note(worker.prompts[1])
+    assert hub.portal.call(goals_.stop, conv) is True
+    stopped = checked(hub, conv)
+    assert (stopped["goal"]["status"], stopped["goal"]["turns_used"], len(worker.prompts)) == ("paused", 2, 2)
+    assert stopped["goal"]["detail"] == "остановлено: проверка прервана"
+    ended_not_waited_for(tree, repo)
+    assert [(c["route"], c["turn"]) for c in stopped["checks"]] == [("paused", 1), ("paused", 2)]
+
+
+def test_clear_pressed_while_the_check_runs_holds_and_a_new_goal_may_be_set(hub, repo):  # noqa: F811
+    """ВО5: a goal cleared while its check ran went on when the criterion's command ended - a turn of a goal that is
+    no more, counted to whichever goal the chat had by then; a check that stopped it wrote its status over «cleared»
+    with no end, and no new goal could be set. Now the command is ended at once, the check is kept and decides
+    nothing, the goal stays cleared with its end - and a new goal set that very moment works."""
+    started_up(hub)
+    worker = use(hub, Gated("agent", ["Работаю.", WRITE, "Записал done.txt."]))
+    pid, conv = chat_with_project(hub, repo, worker)
+    db = hub.app.state.db
+    old = set_goal(hub, conv, criteria=[holding(repo)])
+    tree = check_at_work(hub, pid, repo)
+    cleared = hub.delete(f"/v1/conversations/{conv}/goal").json()["goal"]
+    assert cleared["status"] == "cleared" and cleared["ended_at"]
+    new = set_goal(hub, conv)  # at once: the old goal's check is still being put away
+    done = settled(hub, conv, "achieved")
+    assert done["goal"]["id"] == new["id"]
+    wait(lambda: db.call(lambda c: goals.checks(c, old["id"])), timeout=60)  # the code before: after the 30 s
+    done = checked(hub, conv)
+    was = db.call(lambda c: goals.get_goal(c, old["id"]))
+    assert (was["status"], was["ended_at"], len(worker.prompts)) == ("cleared", cleared["ended_at"], 3)
+    assert (was["turns_used"], done["goal"]["turns_used"]) == (1, 1)  # each goal its own one turn
+    ended_not_waited_for(tree, repo)
+    kept = db.call(lambda c: goals.checks(c, old["id"]))
+    assert [(c["route"], c["verdict"], c["turn"], c["detail"]) for c in kept] == [("paused", None, 1, "снята (app)")]
+    assert kept[0]["results"][0]["why"].startswith("stopped: ")
+
+
+def pressed_at_the_checks_word(hub, monkeypatch):  # noqa: F811
+    """What the person presses the moment a check's word is said - before the goal has taken the way it found:
+    `press` - the goal's own calls, one per check."""
+    real, press = hub.app.state.bus.publish, []
+
+    async def at_the_word(kind, payload, *args, **kwargs):
+        if kind == "goal.check" and press:
+            await press.pop(0)(payload["conversation_id"], by="app")
+        return await real(kind, payload, *args, **kwargs)
+
+    monkeypatch.setattr(hub.app.state.bus, "publish", at_the_word)
+    return press
+
+
+def test_pause_pressed_as_the_check_ends_holds(hub, repo, monkeypatch):  # noqa: F811
+    """ВО5: the check has said «not met» and is about to begin the next turn - «Пауза» lands in between. The turn
+    began all the same: nothing looked at the goal's status before it."""
+    started_up(hub)
+    press = pressed_at_the_checks_word(hub, monkeypatch)
+    worker = use(hub, Gated("agent", ["Пробую.", WRITE, "Записал done.txt."]))
+    _pid, conv = chat_with_project(hub, repo, worker)
+    press.append(hub.app.state.goals.pause)
+    set_goal(hub, conv)
+    wait(lambda: not press)
+    held = checked(hub, conv)
+    assert (held["goal"]["status"], held["goal"]["turns_used"], len(worker.prompts)) == ("paused", 1, 1)
+    assert [c["route"] for c in held["checks"]] == ["continue"]  # the check's word stays as it was said
+    assert hub.post(f"/v1/conversations/{conv}/goal/resume").status_code == 202
+    done = settled(hub, conv, "achieved")
+    assert done["goal"]["turns_used"] == 2 and len(worker.prompts) == 3
+
+
+def test_clear_pressed_as_the_check_ends_is_not_written_over(hub, repo, monkeypatch):  # noqa: F811
+    """ВО5: the check has said «the limit» and is about to park the goal - «Снять» lands in between. The check's
+    status was written over «cleared», its end taken away: an open goal nobody had, and no new one could be set."""
+    started_up(hub)
+    press = pressed_at_the_checks_word(hub, monkeypatch)
+    worker = use(hub, Gated("agent", ["Пробую.", WRITE, "Записал done.txt."]))
+    _pid, conv = chat_with_project(hub, repo, worker)
+    press.append(hub.app.state.goals.clear)
+    old = set_goal(hub, conv, limits={"max_turns": 1})
+    wait(lambda: not press)
+    checked(hub, conv)
+    was = hub.app.state.db.call(lambda c: goals.get_goal(c, old["id"]))
+    assert (was["status"], bool(was["ended_at"])) == ("cleared", True)
+    assert [c["route"] for c in goal(hub, conv)["checks"]] == ["budget"]
+    set_goal(hub, conv)  # the chat has no open goal: a new one is set
+    assert settled(hub, conv, "achieved")["goal"]["turns_used"] == 1
 
 
 def test_the_persons_word_waits_until_a_turn_with_it_has_begun(hub, repo):  # noqa: F811

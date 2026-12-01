@@ -33,7 +33,8 @@ may be the worker, alone: the hub starts its turns the same way, and its guard i
 requests (hub/mcp_server.py).
 The user may pause it (the running turn finishes, no next one starts), resume it (a parked one with higher limits),
 clear it, and write to it while it works: steering, read at the start of the next turn. Active goals go on after a
-hub restart (D16).
+hub restart (D16). «Пауза» and «Снять» come at any moment, a check's too: its command is ended, what it found is kept
+and decides nothing; a status is written only over the one it was decided on, in one step with the look (`_status`).
 
 The check has two contours (Q26, hub/judge.py). First without a model: each criterion "command" runs in a hub
 terminal of its project (in «Песочница» - in the worktree) and must end with its exit code; the files changed since
@@ -92,6 +93,8 @@ SUMMARY_CHARS = 300  # a stage's «STAGE DONE» line, kept
 STAGE_DONE = re.compile(r"^\W*(?:STAGE DONE|ЭТАП ГОТОВ)\W*:\s*(?P<said>.+?)\s*$", re.M | re.I)  # i18n: keep
 CHECK_TIMEOUT_S = 300  # a criterion's command, by default
 TAIL_LINES = 30  # of a failed criterion's command, for the worker
+STOPPED = "stopped: the goal was paused or cleared while it ran"  # a criterion's command the person's word ended
+NOT_RUN = "was not run: the check was stopped"  # and those after it
 TITLE_CHARS = 48
 NO_JUDGE = "none"  # `judge_model_id` that says: no judge, not even the role's (the proving ground's exams, D45)
 REGRESSED_AGAIN = N_("второй раз подряд потеряно то, что работало (тесты или ограничения)")
@@ -943,6 +946,36 @@ def _found_of(check: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------- the orchestrator
 
 
+@dataclasses.dataclass
+class _Check:
+    """A goal's check going on: what «Пауза», «Снять» and «Стоп» need of it (ВО5)."""
+
+    commands: bool = True  # its criteria's commands are still ahead or run now; after them - the hub's look, the judge
+    terminal: str = ""  # the terminal its command runs in now
+    stopped: bool = False  # the person's word ended its commands before they were through: it decides nothing
+
+
+class _Watched:
+    """The terminals as a goal's check starts its commands in them (ВО5): which terminal a command runs in is known
+    while it runs - `commands.execute` says it only when the command is over - and one that starts after the check
+    was stopped is ended at once."""
+
+    def __init__(self, terminals: Any, check: _Check):
+        self._terminals = terminals
+        self._check = check
+
+    async def create(self, **how: Any) -> dict[str, Any]:
+        info = await self._terminals.create(**how)
+        self._check.terminal = info["id"]
+        if self._check.stopped:  # stopped while it was starting
+            with contextlib.suppress(Exception):
+                await self._terminals.kill(info["id"])
+        return info
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._terminals, name)
+
+
 class Goals:
     """Sets, pauses, resumes and clears chats' goals; after each turn of such a chat checks it and goes on, or not."""
 
@@ -959,7 +992,7 @@ class Goals:
         self._laned: set[str] = set()  # chats whose goal's turn holds the card's queue (61.8) till the turn ends
         self._later: set[asyncio.Task] = set()  # goals' turns waiting in that queue
         self._folded: dict[str, tuple[str, int]] = {}  # chat -> (its goal, the message its request folds to: compact)
-        self._checking: set[str] = set()  # chats whose goal's check runs now (`get`)
+        self._checking: dict[str, _Check] = {}  # chats whose goal's check runs now (`get`), and the check
 
     async def start(self) -> list[str]:
         """Goals the last hub left at work go on (D16): each active one gets its next turn."""
@@ -1103,11 +1136,17 @@ class Goals:
                 await self._keep(goal, project, name)
 
     async def pause(self, conversation_id: str, *, by: str) -> dict[str, Any]:
-        """No next turn starts; a turn running now finishes (and counts)."""
+        """No next turn starts; a turn running now finishes (and counts). A check running now ends at once (ВО5): its
+        command is stopped, and what it found decides nothing."""
         goal = await self._open(conversation_id)
-        if goal["status"] != "active":
+        paused = None
+        if goal["status"] == "active":
+            paused = await self._status(goal, "paused", tr("на паузе ({by})", by=by), over=("active",))
+        if paused is None:  # not at work - or no longer: a check has just stopped or closed it
+            goal = await self._open(conversation_id)
             raise GoalConflict(f"the goal is {goal['status']}, not at work")
-        return await self._status(goal, "paused", tr("на паузе ({by})", by=by))
+        await self._stop_check(conversation_id)
+        return paused
 
     async def resume(self, conversation_id: str, limits: dict[str, Any] | None, *, by: str) -> dict[str, Any]:
         """Back to work - a parked goal with limits it has not used up yet; the next turn starts."""
@@ -1127,19 +1166,51 @@ class Goals:
                 raise GoalConflict("its limits are used up: raise them to resume it")
             await self._db.acall(lambda conn: conn.execute("UPDATE goals SET last_turn = 0 WHERE id = ?",
                                                            (goal["id"],)))  # fmt: skip
+        resumed = await self._status(goal, "active", "", over=("paused", "blocked", "budget"))
+        if resumed is None:  # resumed or cleared in between
+            await self._open(conversation_id)  # no open goal any more: said so
+            raise GoalConflict("the goal is at work already")
+        goal = resumed
         if (offer := self._offers.pop(goal["id"], None)) is not None:
             offer.cancel()  # resumed as it is: the card to go back closes unanswered
-        goal = await self._status(goal, "active", "")
         if conversation_id not in self._chat.busy:  # else the turn that runs now hands over when it ends
             await self._next(goal, head=f"The user resumed the goal ({by}).")
         return await self._db.acall(lambda conn: get_goal(conn, goal["id"]))
 
     async def clear(self, conversation_id: str, *, by: str) -> dict[str, Any]:
-        """The goal is given up: no next turn (a turn running now finishes)."""
+        """The goal is given up: no next turn (a turn running now finishes; a check running now ends at once, its
+        command stopped - ВО5)."""
         goal = await self._open(conversation_id)
+        cleared = await self._status(goal, "cleared", tr("снята ({by})", by=by), over=OPEN, ended=True)
+        if cleared is None:  # a check closed it a moment ago
+            raise GoalMissing("the chat has no goal")
         if (offer := self._offers.pop(goal["id"], None)) is not None:
             offer.cancel()
-        return await self._status(goal, "cleared", tr("снята ({by})", by=by), ended=True)
+        await self._stop_check(conversation_id)
+        return cleared
+
+    async def stop(self, conversation_id: str) -> bool:
+        """«Стоп» pressed while the goal's check runs - the chat has no answer to stop then (ВО5): the check's
+        command is ended, and the goal waits as after a stopped turn. False: no check runs there now."""
+        if conversation_id not in self._checking:
+            return False
+        goal = await self._db.acall(lambda conn: goal_of(conn, conversation_id))
+        if goal is not None:
+            await self._status(goal, "paused", tr("остановлено: проверка прервана"), over=("active",))
+        await self._stop_check(conversation_id)
+        return True
+
+    async def _stop_check(self, conversation_id: str) -> None:
+        """The chat's goal's check, if one runs, is stopped (ВО5): the command at work in it is ended now - its whole
+        tree, as a terminal the person stops - and no next one starts. Past its commands (the hub's look, the judge)
+        there is nothing to end: it finishes, and the goal's status says whether its word counts."""
+        check = self._checking.get(conversation_id)
+        if check is None or not check.commands:
+            return
+        check.stopped = True
+        if check.terminal and self._chat.terminals is not None:
+            with contextlib.suppress(Exception):  # it ended by itself just now
+                await self._chat.terminals.kill(check.terminal)
 
     async def steer(self, conversation_id: str, text: str, *, by: str) -> dict[str, Any]:
         """The user's word while the goal works: the worker reads it at the start of its next turn."""
@@ -1165,15 +1236,24 @@ class Goals:
             raise GoalMissing("the chat has no goal")
         return goal
 
-    async def _status(self, goal: dict[str, Any], status: str, detail: str, *, ended: bool = False,
-                      subscription: float | None = None) -> dict:  # fmt: skip
-        """The goal's status, kept and told; `subscription`: it waits for Claude Code's limit to reset (20.3) - when
-        (0: not said), for the window's and Telegram's notice."""
+    async def _status(self, goal: dict[str, Any], status: str, detail: str, *, over: tuple[str, ...],
+                      ended: bool = False, subscription: float | None = None) -> dict | None:  # fmt: skip
+        """The goal's status, kept and told - written only over one of `over`, in one step with the look (ВО5): what
+        the person pressed a moment ago, or what a check found, is not written over - None then, and nothing is
+        told. `subscription`: it waits for Claude Code's limit to reset (20.3) - when (0: not said), for the window's
+        and Telegram's notice."""
         now = utc_now()
-        await self._db.acall(lambda conn: conn.execute(
-            "UPDATE goals SET status = ?, detail = ?, updated_at = ?, ended_at = ? WHERE id = ?",
-            (status, detail, now, now if ended else None, goal["id"])))  # fmt: skip
-        changed = await self._db.acall(lambda conn: get_goal(conn, goal["id"]))
+
+        def write(conn):
+            marks = ", ".join("?" * len(over))
+            done = conn.execute(
+                f"UPDATE goals SET status = ?, detail = ?, updated_at = ?, ended_at = ? WHERE id = ? AND status IN"
+                f" ({marks})", (status, detail, now, now if ended else None, goal["id"], *over)).rowcount  # fmt: skip
+            return get_goal(conn, goal["id"]) if done else None
+
+        changed = await self._db.acall(write)
+        if changed is None:
+            return None
         # a run of the proving ground (D45) is not the person's goal: its end is told by the exam, not by a notice
         await self._bus.publish("goal.status", {"conversation_id": goal["conversation_id"], "goal_id": goal["id"],
                                                 "status": status, "detail": detail, "goal": changed,
@@ -1191,7 +1271,7 @@ class Goals:
             try:
                 await self._turn_ended(conversation_id, outcome)
             finally:
-                self._checking.discard(conversation_id)
+                self._checking.pop(conversation_id, None)
 
     async def _turn_ended(self, conversation_id: str, outcome: Outcome) -> None:
         """`turn_ended`, under the chat's lock: what the turn used is said at once (`goal.counted`), the check
@@ -1237,16 +1317,26 @@ class Goals:
         if lost := await self._no_copy(conversation_id):  # the copy is gone meanwhile: no check in the project itself
             await self._checked(goal, "blocked", None, {}, lost)
             return
-        self._checking.add(conversation_id)
+        check = self._checking[conversation_id] = _Check()
         await self._bus.publish("goal.checking", {"conversation_id": conversation_id, "goal_id": goal["id"]},
                                 persist=False)  # fmt: skip
         changed = await self._changed(conversation_id, began or {})  # before the checks' commands run
         results = await self.run_checks(goal)
-        found = await self.contour(goal, results)
+        check.commands = False
+        if check.stopped:  # its commands were ended (ВО5): nothing to look at, nothing for the judge, no stage done
+            found: dict[str, Any] = {"results": results, "verdict": None}
+        else:
+            found = await self.contour(goal, results)
         found["turn_files"] = changed
-        if (stage := await self._stage(goal, found)) is not None:  # «STAGE DONE» (11.5)
+        if not check.stopped and (stage := await self._stage(goal, found)) is not None:  # «STAGE DONE» (11.5)
             found["stage"] = stage
         goal = await self._db.acall(lambda conn: get_goal(conn, goal["id"]))  # the judge's use counted
+        if check.stopped or goal["status"] != "active":
+            # «Пауза», «Снять» or «Стоп» came while it ran (ВО5): what the check found is kept - as a check that
+            # stopped the goal, the one such way a check's row may name (migration 041), with the person's word as
+            # its detail -, the goal's status stays theirs, and no next turn begins from here
+            await self._record(goal, "paused", found["verdict"], found, goal["detail"])
+            return
         verdict = found["verdict"]
         if verdict == "ACHIEVED":
             await self._checked(goal, "achieved", "ACHIEVED", found, found["detail"])
@@ -1379,7 +1469,8 @@ class Goals:
             await self._go_back(goal, name, plans, why, verdict=verdict, found=found, mark=mark)
             return True
         offer = tr(" — или откатить файлы к точке «{point}»: ответ — в карточке подтверждения", point=label)
-        await self._checked(goal, "blocked", verdict, found, why + offer, mark)
+        if not await self._checked(goal, "blocked", verdict, found, why + offer, mark):
+            return True  # paused or cleared a moment ago (ВО5): no card for a goal that does not wait for it
         paths = [str(project.root / p) for project, _tree, planned in plans
                  for p in planned["restore"] + planned["delete"]]  # fmt: skip
         data = {"checkpoint": label, "goal": goal["objective"], "files": self._files(plans), "why": why,
@@ -1388,9 +1479,7 @@ class Goals:
         async def ask() -> None:
             decision = await self._chat.approvals.ask(ROLLBACK, data, conversation_id=goal["conversation_id"],
                                                       cover=False)  # fmt: skip
-            current = await self._db.acall(lambda conn: get_goal(conn, goal["id"]))
-            if decision.allow and current["status"] == "blocked":
-                await self._status(current, "active", "")
+            if decision.allow and (current := await self._status(goal, "active", "", over=("blocked",))) is not None:
                 await self._go_back(current, name, plans, why)
 
         if self._chat.approvals is not None:
@@ -1669,8 +1758,14 @@ class Goals:
         return await self._db.acall(write)
 
     async def run_checks(self, goal: dict[str, Any]) -> list[dict[str, Any]]:
-        """The first contour: each command criterion, run in a terminal of its project; met - its exit code."""
+        """The first contour: each command criterion, run in a terminal of its project; met - its exit code. A chat's
+        goal's check may be stopped meanwhile (`_stop_check`, ВО5): the command at work is ended, the rest do not
+        run, and neither counts as met or failed by its exit code."""
         projects = {p.id: p for p in await self._chat.tool_projects(goal["conversation_id"])}
+        check = self._checking.get(goal["conversation_id"])  # None: a coordinator's task's check (hub/agents.py)
+        terminals = self._chat.terminals
+        if check is not None and terminals is not None:
+            terminals = _Watched(terminals, check)
         results = []
         for c in goal["criteria"]:
             if c["kind"] == "semantic":
@@ -1681,16 +1776,25 @@ class Goals:
             if project is None:
                 results.append({**result, "why": "was not run: its project is no longer attached to the chat"})
                 continue
+            if check is not None and check.stopped:
+                results.append({**result, "why": NOT_RUN})
+                continue
             short = c["command"] if len(c["command"]) <= TITLE_CHARS else c["command"][: TITLE_CHARS - 1] + "…"
             try:
-                done = await commands.execute(self._chat.terminals, project, c["command"], folder=c["path"],
+                done = await commands.execute(terminals, project, c["command"], folder=c["path"],
                                               timeout=c["timeout_s"], by="goal",
                                               title=tr("Цель: {command}", command=short))  # fmt: skip
             except Exception as exc:  # a folder gone, a terminal that would not start
                 log.warning("goal %s: criterion %s did not run: %s", goal["id"], c["n"], exc)
                 results.append({**result, "why": f"did not run: {exc}"})
                 continue
+            finally:
+                if check is not None:
+                    check.terminal = ""
             tail = clean("\n".join(done["lines"][-TAIL_LINES:]))
+            if check is not None and check.stopped:  # ended by the person's word, not by itself
+                results.append({**result, "why": STOPPED, "tail": tail, "terminal": done["terminal"]})
+                continue
             if done["status"] == "asked":  # stopped already (hub/commands.py): nobody answers a check
                 results.append({**result, "why": f"stopped: it waited for an answer ({done['question']})",
                                 "tail": tail, "terminal": done["terminal"]})  # fmt: skip
@@ -1712,10 +1816,21 @@ class Goals:
 
     async def _checked(self, goal: dict[str, Any], route: str, verdict: str | None, found: dict[str, Any],
                        detail: str, mark: tuple[str | None, int] = (None, 0), *,
-                       subscription: float | None = None) -> None:  # fmt: skip
-        """The check is appended (D14), and the goal takes the way it found. `found` (from contour): the criteria's
-        results, what else is missing, the judge's word, what changed - kept with the check. `subscription`: it
-        waits for Claude Code's limit (20.3)."""
+                       subscription: float | None = None) -> bool:  # fmt: skip
+        """The check is kept (`_record`), and the goal takes the way it found. A way that changes the goal's status
+        is taken only while the goal is still at work (ВО5): «Пауза» or «Снять» pressed a moment ago stands - False
+        then. `subscription`: it waits for Claude Code's limit (20.3)."""
+        await self._record(goal, route, verdict, found, detail, mark)
+        status = {"achieved": "achieved", "blocked": "blocked", "budget": "budget", "paused": "paused"}.get(route)
+        if status is None:
+            return True
+        return await self._status(goal, status, detail, over=("active",), ended=status == "achieved",
+                                  subscription=subscription) is not None  # fmt: skip
+
+    async def _record(self, goal: dict[str, Any], route: str, verdict: str | None, found: dict[str, Any],
+                      detail: str, mark: tuple[str | None, int] = (None, 0)) -> None:  # fmt: skip
+        """The check is appended (D14) and told; the goal's status is not touched. `found` (from contour): the
+        criteria's results, what else is missing, the judge's word, what changed - kept with the check."""
         criteria = found.get("results") or []
         missing = [line[2:] for line in missing_text(criteria, found.get("extra")).splitlines()
                    if line.startswith("- ")]  # fmt: skip
@@ -1740,12 +1855,9 @@ class Goals:
             return checks(conn, goal["id"], 1)[0] if cur.lastrowid else None
 
         check = await self._db.acall(write)
-        self._checking.discard(goal["conversation_id"])  # checked: the window reads it so from here on
+        self._checking.pop(goal["conversation_id"], None)  # checked: the window reads it so from here on
         await self._bus.publish("goal.check", {"conversation_id": goal["conversation_id"], "goal_id": goal["id"],
                                                "check": check})  # fmt: skip
-        status = {"achieved": "achieved", "blocked": "blocked", "budget": "budget", "paused": "paused"}.get(route)
-        if status is not None:
-            await self._status(goal, status, detail, ended=status == "achieved", subscription=subscription)
 
     async def _words(self, goal: dict[str, Any]) -> tuple[list[str], list[int]]:
         """What the user wrote to the goal and the worker has not read: the words for the next turn's note, and
@@ -1776,6 +1888,8 @@ class Goals:
         whoever asked goes on. `read`: the rows of the user's words the note holds (`_words`)."""
         conversation_id = goal["conversation_id"]
         if conversation_id in self._chat.busy:  # the user is chatting: their turn hands over when it ends
+            return
+        if not await self._at_work(goal["id"]):  # paused or cleared a moment ago (ВО5): the caller's copy is older
             return
         model_id = worker(goal, hard)[0]
         if await self._db.acall(lambda conn: on_card(store.get_model(conn, model_id))):
@@ -1814,6 +1928,13 @@ class Goals:
             self._laned.discard(conversation_id)
             self._chat.card.lane.release()
 
+    async def _at_work(self, goal_id: str) -> bool:
+        """Whether the goal is at work - as the database says now, not a copy read before: «Пауза» and «Снять» come
+        at any moment (ВО5)."""
+        row = await self._db.acall(lambda conn: conn.execute("SELECT status FROM goals WHERE id = ?",
+                                                             (goal_id,)).fetchone())  # fmt: skip
+        return row is not None and row[0] == "active"
+
     async def _begin_turn(self, goal: dict[str, Any], note: str, hard: str, read: list[int]) -> None:
         """The turn itself (`_turn`): it ends in `turn_ended`, which lets the card's queue go on; one that does not
         start lets it go here. Once it has begun, the user's words its note holds (`read`) are read (ВО11)."""
@@ -1826,13 +1947,17 @@ class Goals:
         try:
             if lost := await self._no_copy(conversation_id):  # no turn in the project itself (ВО6): for the human
                 self._free_lane(conversation_id)
-                current = await self._db.acall(lambda conn: get_goal(conn, goal["id"]))
-                if current["status"] == "active":
-                    await self._status(current, "blocked", lost)
+                await self._status(goal, "blocked", lost, over=("active",))
                 return
             if not goal["turns_used"]:  # a project with no starting point yet: its copy was made only now
                 await self._baselines(goal)
-            self._began[conversation_id] = await self._trees(conversation_id)  # what the turn changes: from here
+            began = await self._trees(conversation_id)  # what the turn changes: from here
+            # paused or cleared while it got ready (ВО5): the turn does not begin. The last look - nothing is awaited
+            # between it and the chat's taking the turn (`go_on`)
+            if not await self._at_work(goal["id"]):
+                self._free_lane(conversation_id)
+                return
+            self._began[conversation_id] = began
             self._counted.add(conversation_id)
             # what the chat asks at each tool call of this turn (11.4): the constraints, whether it investigates
             self._chat.guards[conversation_id] = guard.TurnGuard(guard.rules(goal["constraints"]),
@@ -1855,9 +1980,7 @@ class Goals:
             self._began.pop(conversation_id, None)
             if conversation_id in self._chat.busy or self._chat.stopping:  # the hub stops: at work after the restart
                 return
-            current = await self._db.acall(lambda conn: get_goal(conn, goal["id"]))
-            if current["status"] == "active":
-                await self._status(current, "blocked", tr("следующий ход не начался: {error}", error=exc))
+            await self._status(goal, "blocked", tr("следующий ход не начался: {error}", error=exc), over=("active",))
         except BaseException:
             self._free_lane(conversation_id)
             raise
