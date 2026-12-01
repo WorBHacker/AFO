@@ -432,7 +432,8 @@ def match_build(text: str, build: dict[str, Any]) -> str:
 
 
 def model_view(text: str, model_id: str) -> dict[str, Any]:
-    """What the window shows of a model: its engine, files and launch settings (llama.cpp), or its profile (Strata)."""
+    """What the window shows of a model: its engine, files and launch settings (llama.cpp), or its profile (Strata).
+    `as_written` - only when there is one: the settings whose number the hub did not read, each with its words."""
     blocks = model_blocks(text)
     if model_id not in blocks:
         raise ConfigError(tr("в config.yaml нет модели {model}", model=model_id))
@@ -450,6 +451,31 @@ def model_view(text: str, model_id: str) -> dict[str, Any]:
         at = _flag(tokens, FLAGS[setting])
         return _unquote(tokens[at + 1]) if at is not None and at + 1 < len(tokens) else None
 
+    # a number the hub does not read (`-c 32k`, `-np auto`; ВО16: it was a ValueError, and every model's list, tuning
+    # and fitting to a build fell with it): the setting -> its words as written. The view has what stands for «not
+    # said» there, the file keeps the words - no change of another setting touches them
+    as_written: dict[str, str] = {}
+
+    def count(setting: str, text: str | None, unsaid: int = 0) -> int:
+        if not text:
+            return unsaid
+        try:
+            return int(text)
+        except ValueError:
+            as_written[setting] = text
+            return unsaid
+
+    def placed(layers: str | None) -> str | int:
+        """The layers on the graphics card: the words the build takes for them (b11899: auto, all), or a number."""
+        if not layers or layers in ("auto", "all"):
+            return layers or "auto"
+        try:
+            n = int(layers)
+        except ValueError:
+            as_written["gpu_layers"] = layers
+            return "auto"
+        return "all" if n >= 99 else n
+
     ttl = next((int(m.group(1)) for line in block if (m := re.match(r"^\s{4}ttl:\s*(\d+)", line))), 0)
     name = next((_unquote(m.group(1)) for line in block if (m := re.match(r"^\s{4}name:\s*(.+?)\s*$", line))),
                 model_id)  # fmt: skip
@@ -464,39 +490,46 @@ def model_view(text: str, model_id: str) -> dict[str, Any]:
         meta = {m.group(1): _unquote(m.group(2)) for line in block
                 if (m := re.match(r"^\s{6}(\w+):\s*(.+?)\s*$", line))}  # fmt: skip
         if meta.get("localchat_install"):  # 45.1в: AFO's own Strata installed it - the window changes these
-            view["strata"] = {
-                "context": int(meta.get("context") or 0),
+            view["strata"] = {  # a comment after a number is not part of it
+                "context": count("context", re.sub(r"\s+#.*$", "", meta.get("context") or "")),
                 "kv": meta.get("kv") or "int8",
-                "parallel": int(meta.get("parallel") or 0),
+                "parallel": count("parallel", re.sub(r"\s+#.*$", "", meta.get("parallel") or "")),
                 "drafting": meta.get("drafting") or "auto",
             }
     if runtime.flags:  # llama.cpp's flags (FLAGS)
-        layers = value("gpu_layers")
-        fit = value("fit")
         view.update({
             "file": value("model") or "",
             "mmproj": value("mmproj") or "",
             "mmproj_on_gpu": "--no-mmproj-offload" not in tokens,
-            "context": int(value("context") or 0),
-            "gpu_layers": "auto" if fit == "on" and layers is None else "all" if layers and int(layers) >= 99
-                          else int(layers) if layers else "auto",
+            "context": count("context", value("context")),
+            "gpu_layers": placed(value("gpu_layers")),  # none said: llama.cpp's own placing, with --fit or without
             "flash_attn": value("flash_attn") or "auto",
             "cache_type": value("cache_k") or "f16",
-            "parallel": int(value("parallel") or 1),
+            "parallel": count("parallel", value("parallel"), 1),
             # 0: not in the command - llama.cpp's own (batch 2048, ubatch 512, threads by the processor, no experts on
             # the processor)
-            "batch": int(value("batch") or 0),
-            "ubatch": int(value("ubatch") or 0),
-            "threads": int(value("threads") or 0),
-            "n_cpu_moe": int(value("n_cpu_moe") or 0),
+            "batch": count("batch", value("batch")),
+            "ubatch": count("ubatch", value("ubatch")),
+            "threads": count("threads", value("threads")),
+            "n_cpu_moe": count("n_cpu_moe", value("n_cpu_moe")),
             "cpu_moe": _flag(tokens, FLAGS["cpu_moe"]) is not None,  # 44.1: no value - the word after it is another's
-            "moe_cache_mib": int(value("moe_cache_mib") or 0),
+            "moe_cache_mib": count("moe_cache_mib", value("moe_cache_mib")),
             # guessing ahead (42.1): its kinds ('' - off), the draft model and how it runs
             "spec": {"type": value("spec_type") or "", "draft": value("draft_model") or "",
                      "draft_gpu_layers": _layers(value("draft_gpu_layers")), "draft_max": _whole(value("draft_max")),
                      "draft_cache_type": value("draft_cache_k") or ""},
         })  # fmt: skip
+    if as_written:
+        view["as_written"] = as_written
     return view
+
+
+def unread(view: dict[str, Any]) -> str:
+    """The settings of a view whose number the hub did not read (`as_written`), as the command says them: «-c 32k,
+    -np auto»; '' - it read them all."""
+    words = arguments(view.get("command") or "")
+    return ", ".join(f"{next((w for w in words if w in FLAGS.get(setting, ())), setting)} {text}"
+                     for setting, text in (view.get("as_written") or {}).items())  # fmt: skip
 
 
 def _whole(value: str | None) -> int:
@@ -745,6 +778,24 @@ def fingerprint(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def read(path: Path) -> str:
+    """The config's text for one who will change the file (blocking). A file not in UTF-8 - ConfigError, in words
+    (ВО16: it was a UnicodeDecodeError nobody caught): written back, its other bytes would not be as they were."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ConfigError(tr("config.yaml сохранён не в UTF-8 — AFO его не меняет; сохраните файл в UTF-8")) from exc
+
+
+def shown(path: Path) -> tuple[str, str]:
+    """The config's text for one who only shows it, and what is wrong with the file ('' - nothing): one not in UTF-8
+    is read all the same, each byte that is not a letter of it as «�» (blocking)."""
+    try:
+        return read(path), ""
+    except ConfigError as exc:
+        return path.read_text(encoding="utf-8", errors="replace"), str(exc)
+
+
 def write(path: Path, text: str, *, now: datetime | None = None) -> Path:
     """A copy of the file as it was beside it, then the new text in its place (whole or not at all)."""
     stamp = (now or datetime.now()).strftime("%Y-%m-%d-%H%M%S")
@@ -923,7 +974,7 @@ def _command_facts(view: dict[str, Any]) -> tuple[list[str], bool | None]:
 def efforts_now(path: Path | None = None) -> dict[str, list[str]]:
     """Each llama.cpp model of the config whose chat template names the depths it takes, with them; a model whose
     template names none is not here. The config is read each time, a template once per file (_TEMPLATES)."""
-    text = (path or config_path()).read_bytes().decode("utf-8")
+    text = (path or config_path()).read_bytes().decode("utf-8", "replace")  # only read: a file not in UTF-8 too
     out: dict[str, list[str]] = {}
     for model_id in model_blocks(text):
         with contextlib.suppress(ConfigError):
@@ -936,7 +987,7 @@ def efforts_now(path: Path | None = None) -> dict[str, list[str]]:
 def tools_now(path: Path | None = None) -> dict[str, bool]:
     """(portion 6) Each llama.cpp model of the config whose chat template is known: whether it takes tools. As
     efforts_now: the config read each time, a template once per file."""
-    text = (path or config_path()).read_bytes().decode("utf-8")
+    text = (path or config_path()).read_bytes().decode("utf-8", "replace")
     out: dict[str, bool] = {}
     for model_id in model_blocks(text):
         with contextlib.suppress(ConfigError):

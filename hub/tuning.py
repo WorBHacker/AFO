@@ -116,6 +116,21 @@ class _Halted(Exception):
     """Automatic measuring stopped for a chat: the model is measured again later."""
 
 
+FORESEEN = (_Halted, TuneError, llama_config.ConfigError, GGUFError, OSError)  # a failure that says itself in words
+
+
+def _words(exc: Exception, what: str) -> str:
+    """A failure of one model's tuning, for the window and the log: a foreseen one says itself; any other (the audit
+    of internal errors, ВО16: it ended the worker's task, the job stayed «measuring» for good) - what it is, and the
+    rest is in the hub's log."""
+    if isinstance(exc, FORESEEN):
+        log.info("%s: %s", what, exc)
+        return str(exc)
+    log.error("%s", what, exc_info=exc)
+    return tr("подбор прервала ошибка в AFO ({error}) — подробности в журнале хаба",
+              error=f"{type(exc).__name__}: {exc}")  # fmt: skip
+
+
 def server_path(text: str) -> Path:
     """llama-server's program, as the config names it (directly or through a macro)."""
     command = llama_config.server_command(text)
@@ -508,8 +523,8 @@ class Tuner:
 
     def request_all(self, auto: bool = False) -> dict[str, Any]:
         """Every llama.cpp model of the config (after llama.cpp's update; «Подобрать для всех»)."""
-        try:
-            text = llama_config.config_path().read_text(encoding="utf-8")
+        try:  # a file not in UTF-8 names its models too: each one's tuning says what is wrong with it (ВО16)
+            text = llama_config.shown(llama_config.config_path())[0]
         except OSError:
             return self.state_job()
         for model_id in tunable(text):
@@ -627,7 +642,7 @@ class Tuner:
             result = await self._tune(model_id)
             if self._played.look():  # a game came meanwhile (48.9б4): stopped work, not a result
                 raise _Halted
-        except (_Halted, TuneError, llama_config.ConfigError, GGUFError, OSError) as exc:
+        except Exception as exc:  # any failure is this model's own (ВО16): said in words, the queue goes on
             if self._stopped:  # «Остановить»: what was kept before stays (0.1.15 3а)
                 log.info("tuning %s stopped by the person", model_id)
                 self.job = {"status": "idle"}
@@ -640,8 +655,7 @@ class Tuner:
                 self.job = {"status": "idle"}
                 await self._publish()
                 return {"status": "halted"}
-            result = {"status": "failed", "error": str(exc)}
-            log.info("tuning %s: %s", model_id, exc)
+            result = {"status": "failed", "error": _words(exc, f"tuning {model_id}")}
         finally:
             watch.cancel()
         result["at"] = utc_now()
@@ -670,15 +684,14 @@ class Tuner:
                 if self._halt.is_set():  # stopped during the check before: no step unloads a senior's model (48.9б1)
                     raise _Halted
                 found = await step(model_id)
-            except (_Halted, TuneError, llama_config.ConfigError, GGUFError, OSError) as exc:
+            except Exception as exc:  # one nobody foresaw too (ВО16): the step's own, what was written stays said
                 if self._stopped:
                     if result["status"] == "failed":  # llama-bench's failure is not what a stop keeps (3б)
                         raise
                     return result
                 if self._halt.is_set() or isinstance(exc, _Halted):  # a senior; a game (48.9б4) - the whole tuning's
                     raise
-                log.info("%s for %s: %s", key, model_id, exc)
-                found = {"status": "failed", "error": str(exc)}
+                found = {"status": "failed", "error": _words(exc, f"{key} for {model_id}")}
             if found is not None:
                 result[key] = found
         return result
@@ -689,7 +702,7 @@ class Tuner:
         (moe_choice) written and checked as the rest. None - not such a model, or nothing to measure. {status: better
         (written) | same, kind, settings, placed (where the command keeps the experts after it), before and after
         ({tg, pp}), measured}."""
-        text = await asyncio.to_thread(llama_config.config_path().read_text, encoding="utf-8")
+        text = await asyncio.to_thread(llama_config.read, llama_config.config_path())
         view = llama_config.model_view(text, model_id)
         info = await asyncio.to_thread(model_info, Path(view["file"]))
         if not info.get("expert_bytes"):
@@ -740,7 +753,7 @@ class Tuner:
         llama-server itself, the pick (spec_choice) written and checked as the rest. {status: better (written) |
         same | unsupported (the build has no --spec-type), kind, spec_type, before (tokens a second without it),
         after, accepted, measured, short (what a draft lacks), draft (the picked one's file name)}."""
-        text = await asyncio.to_thread(llama_config.config_path().read_text, encoding="utf-8")
+        text = await asyncio.to_thread(llama_config.read, llama_config.config_path())
         build = await asyncio.to_thread(llama_config.server_flags, server_path(text))
         if build is None or llama_config.spelled("spec_type", build)[1] is None:  # 12д: and where a build that can is
             return {"status": "unsupported", "advice": await asyncio.to_thread(engines.advice, server_path(text))}
@@ -816,7 +829,7 @@ class Tuner:
             raise _Halted
         path = llama_config.config_path()
         async with llama_config.writing():
-            text = await asyncio.to_thread(path.read_text, encoding="utf-8")
+            text = await asyncio.to_thread(llama_config.read, path)
             if model_id not in llama_config.model_blocks(text):
                 raise TuneError(tr("«{model}» убрали из config.yaml, пока шёл замер", model=model_id))
             new = edit(text)
@@ -832,7 +845,7 @@ class Tuner:
             "ok": False, "error": problem}  # fmt: skip
         if not checked.get("ok"):
             async with llama_config.writing():  # its own model's lines back; what others wrote meanwhile stays
-                now = await asyncio.to_thread(path.read_text, encoding="utf-8")
+                now = await asyncio.to_thread(llama_config.read, path)
                 back = text if now == new else llama_config.with_block(now, model_id, text)
                 if now == new:
                     await asyncio.to_thread(llama_config.restore, path, backup)
@@ -847,14 +860,17 @@ class Tuner:
         """llama-bench's settings: measured, the fastest written and checked. llama-bench missing, fallen or giving
         nothing (0.1.15 3б), or the model not started with its settings - the config back (portion 2, step 3) -
         {status: failed, error}: the experts and guessing ahead are measured all the same, with the config's settings;
-        nothing to measure for the model (not llama.cpp's, no file, an unreadable header, gone from the config while it
-        measured) - TuneError."""
+        nothing to measure for the model (not llama.cpp's, a number in its command the hub did not read, no file, an
+        unreadable header, gone from the config while it measured) - TuneError."""
         path = llama_config.config_path()
-        text = await asyncio.to_thread(path.read_text, encoding="utf-8")
+        text = await asyncio.to_thread(llama_config.read, path)
         view = llama_config.model_view(text, model_id)
         if not runtimes.measured(view):
             raise TuneError(tr("«{model}» запускается не llama.cpp или её команда записана в одну строку — подбирать "
                                "нечего", model=model_id))  # fmt: skip
+        if unread := llama_config.unread(view):  # ВО16: measured with another number, it would be another model's
+            raise TuneError(tr("в команде «{model}» AFO не разобрала {flags} — запишите в config.yaml число, тогда "
+                               "подбор пойдёт", model=model_id, flags=unread))  # fmt: skip
         file = Path(view["file"])
         if not file.is_file():
             raise TuneError(tr("нет файла модели: {path}", path=file))

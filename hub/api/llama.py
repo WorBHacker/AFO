@@ -40,8 +40,19 @@ def require_app(client: Annotated[Client, Depends(require_client)]) -> Client:
 
 
 def _read(path: Path) -> str:
+    """The config for a change of it: one not in UTF-8 is not changed - 422, in words (ВО16: it was a 500)."""
     try:
-        return path.read_text(encoding="utf-8")
+        return llama_config.read(path)
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail=f"llama-swap's config is not readable: {exc}") from exc
+    except llama_config.ConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _shown(path: Path) -> tuple[str, str]:
+    """The config for the list, and what is wrong with the file ('' - nothing): one not in UTF-8 is shown too."""
+    try:
+        return llama_config.shown(path)
     except OSError as exc:
         raise HTTPException(status_code=404, detail=f"llama-swap's config is not readable: {exc}") from exc
 
@@ -69,11 +80,11 @@ def _files(view: dict[str, Any]) -> dict[str, Any]:
 
 async def _listing(request: Request) -> dict[str, Any]:
     path = llama_config.config_path()
-    text = _read(path)
+    text, problem = _shown(path)
     try:
         ids = list(llama_config.model_blocks(text))
-    except llama_config.ConfigError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except llama_config.ConfigError as exc:  # a file in another encoding altogether: that is what is wrong with it
+        raise HTTPException(status_code=422, detail=problem or str(exc)) from exc
     views = []
     for model_id in ids:  # a block the hub cannot read is said on its own row; the others still show (2026-10-28)
         try:
@@ -86,7 +97,8 @@ async def _listing(request: Request) -> dict[str, Any]:
     status = request.app.state.status.latest or {}
     return {"path": str(path), "models": views, "vram_total_mib": (status.get("gpu") or {}).get("vram_total_mib"),
             "vram_reserve_gib": request.app.state.installer.reserve["vram_gib"],  # the user's (38.3)
-            "backups": [p.name for p in llama_config.backups(path)]}  # fmt: skip
+            "backups": [p.name for p in llama_config.backups(path)],
+            **({"problem": problem} if problem else {})}  # the whole file's: it is shown, and not changed  # fmt: skip
 
 
 @router.get("/models")

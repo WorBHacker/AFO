@@ -1079,3 +1079,69 @@ def test_a_model_under_a_new_id_and_name():
     grouped = text + 'groups:\n  main:\n    members:\n      - "sha256-aa"\n'
     with pytest.raises(lc.ConfigError):
         lc.rename_model(grouped, "sha256-aa", "x", "x")  # llama-swap would refuse a group with a member gone
+
+
+def test_a_command_afo_does_not_read_breaks_nothing_else(hub):
+    """The audit of internal errors, part 3, step 3.6 (ВО16): `-ngl all` in one model's command - b11899 takes the
+    word, its own --help says so (HELP) - was an `int("all")`: a ValueError where only ConfigError is caught. The whole
+    list of launch settings answered 500, no local model said whether it takes tools or which depths, the commands
+    could not be fitted to a new llama.cpp. The same with `-c 32k`, `-np auto`, and a file saved not in UTF-8. Now the
+    words the build takes for the layers are read; a number the hub does not read is kept as written and its field
+    marked (`as_written`) - it comes back to the file unchanged when another field is saved; a file not in UTF-8 is
+    shown, and not changed. The file is on the disk, another thread reads it while the hub writes."""
+    odd = CONFIG.replace("-ngl 99 -fa on -c 32768", "-ngl all -fa on -c 32k").replace(
+        "--fit on -fa on -c 16384 --no-mmap",
+        '-ngl auto -fa on -c 16384 -np auto -t many --chat-template "{%- if tools %}t{%- endif %}"')  # fmt: skip
+    assert odd.count("32k") == 1 and odd.count("-np auto") == 1
+    hub.config.write_bytes(odd.encode())
+    stop, torn = threading.Event(), []
+
+    def reader():  # another program reads the file all the while, as llama-swap's --watch-config does
+        while not stop.is_set():
+            with contextlib.suppress(OSError):
+                text = hub.config.read_bytes().decode("utf-8")
+                if list(lc.model_blocks(text)) != ["fast", "big", "huge"]:
+                    torn.append(text)
+            time.sleep(0.005)
+
+    reading = threading.Thread(target=reader)
+    reading.start()
+    try:
+        listed = hub.get("/v1/llama/models")
+        assert listed.status_code == 200, listed.text
+        models = {m["id"]: m for m in listed.json()["models"]}
+        assert list(models) == ["fast", "big", "huge"]  # the others are there too
+        big, huge = models["big"], models["huge"]
+        assert (big["gpu_layers"], big["context"], big["as_written"]) == ("all", 0, {"context": "32k"})
+        assert (huge["gpu_layers"], huge["context"], huge["parallel"], huge["threads"]) == ("auto", 16384, 1, 0)
+        assert huge["as_written"] == {"parallel": "auto", "threads": "many"}
+        assert "as_written" not in models["fast"] and "problem" not in listed.json()
+        done = hub.put("/v1/llama/models/big", json={"changes": {"cache_type": "q4_0", "ttl": 300}})
+        assert done.status_code == 200 and done.json()["changed"] and done.json()["verified"], done.text
+    finally:
+        stop.set()
+        reading.join()
+    assert not torn, "a reader saw the file half written"
+    written = hub.config.read_bytes().decode("utf-8")
+    assert "      -ngl all -fa on -c 32k -ctk q4_0 -ctv q4_0 -np 1" in written.splitlines()  # as written: unchanged
+    assert written.split('  "huge":')[1] == odd.split('  "huge":')[1]
+    assert asyncio.run(lc.model_tools(hub.config)) == {"huge": True}  # one odd command hid every model's
+    assert lc.match_build(written, lc.parse_help(full_help(written))) == written  # a new llama.cpp: nothing to fit
+
+    # a block of AFO's Strata: its metadata's numbers, a comment after one
+    strata = CONFIG.replace("      context: 65536\n", '      context: 64k\n      parallel: 2  # two chats\n'
+                                                       '      localchat_install: "i1"\n')  # fmt: skip
+    fast = lc.model_view(strata, "fast")
+    assert (fast["strata"]["context"], fast["strata"]["parallel"], fast["as_written"]) == (0, 2, {"context": "64k"})
+
+    # the file saved in the computer's own encoding (a comment in Russian): shown, and not changed
+    FakeLlamaSwap.frozen = written  # llama-swap goes on with the file it read
+    ansi = written.replace("one address for every local model", "один адрес для всех моделей").encode("cp1251")
+    hub.config.write_bytes(ansi)
+    listed = hub.get("/v1/llama/models")
+    assert listed.status_code == 200, listed.text
+    assert [m["id"] for m in listed.json()["models"]] == ["fast", "big", "huge"] and "UTF-8" in listed.json()["problem"]
+    refused = hub.put("/v1/llama/models/big", json={"changes": {"cache_type": "f16"}})
+    assert refused.status_code == 422 and "UTF-8" in refused.json()["detail"], refused.text
+    assert hub.config.read_bytes() == ansi and not lc.backups(hub.config)[1:]  # not a byte of it, no copy made
+    assert asyncio.run(lc.model_tools(hub.config)) == {"huge": True}

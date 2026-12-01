@@ -1547,3 +1547,84 @@ def test_the_measuring_says_how_much_there_is_before_its_first_line(hub, setup, 
     for job in jobs:
         assert "?" not in ms.tune_text({"job": job, "results": {}}, "big"), job
     assert result["status"] in ("better", "same") and "spec" in result
+
+
+def test_a_command_afo_does_not_read_ends_its_tuning_in_words(hub, setup, monkeypatch):  # noqa: F811
+    """The audit of internal errors, part 3, step 3.6 (ВО16): `-ngl all` in the model's command - b11899 takes the
+    word - was an `int("all")` in the tuning's worker task, which catches only its own kinds of failure: the task
+    died, the job stayed «measuring» for good, the card stayed the tuning's, and «Подобрать» for that model was never
+    taken again. The same with `-c 32k` and a config saved not in UTF-8. Now `all` is read and measured as 99 layers;
+    a number the hub does not read, or a file it cannot read whole, ends that model's tuning «не вышло» in words, not a
+    byte of the file changed - and any other failure of one model does too: the queue goes on, the next «Подобрать» is
+    taken. The config is a file on the disk; llama-bench and the check are the stand-ins of this file's tests."""
+    monkeypatch.setattr(tuning, "WAIT_S", 0.05)
+    good = setup.read_text(encoding="utf-8")
+    numbers = {"q8_0": [(512, 900, 40), (2048, 1500, 52)]}
+
+    async def asked(found, *models):
+        """«Подобрать» for each, to the queue's end: the worker's task does not fall, the card is free again."""
+        for model in models:
+            found.request(model)
+        await until(lambda: found._task.done(), "the tuning ends", 30.0)
+        await asyncio.sleep(0.1)
+        error = found._task.exception()
+        assert error is None, f"the tuning's task fell: {error!r}"
+        assert found.job["status"] == "idle" and not found._queue and found._card.holder == "", found.job
+
+    commands = []
+    found = tuner(hub, measured=numbers, asked=commands)
+    setup.write_bytes(good.replace("-ngl 99", "-ngl all").encode())
+    asyncio.run(asked(found, "big"))
+    assert found.results["big"]["status"] == "better", found.results["big"]
+    assert commands and all(c[c.index("-ngl") + 1] == "99" for c in commands)  # all the layers, as llama-bench takes
+    written = setup.read_text(encoding="utf-8")
+    assert "-ngl all -fa on -c 32768" in written and "-ngl 99" not in written  # the word stays as the person wrote it
+    assert lc.model_view(written, "big")["ubatch"] == 2048 and "as_written" not in lc.model_view(written, "big")
+
+    async def then_again(found, bad):
+        setup.write_bytes(bad)
+        copies = lc.backups(setup)
+        await asked(found, "big")
+        first = dict(found.results.get("big") or {})
+        assert setup.read_bytes() == bad and lc.backups(setup) == copies, "the tuning wrote a file it did not read"
+        setup.write_bytes(good.encode())  # the person corrects the file
+        await asked(found, "big")  # and «Подобрать» is taken
+        return first, found.results["big"]
+
+    first, second = asyncio.run(then_again(tuner(hub, measured=numbers), good.replace("-c 32768", "-c 32k").encode()))
+    assert first["status"] == "failed" and "-c 32k" in first["error"], first
+    assert second["status"] == "better", second
+    ansi = good.replace("one address for every local model", "один адрес для всех моделей").encode("cp1251")
+    first, second = asyncio.run(then_again(tuner(hub, measured=numbers), ansi))
+    assert first["status"] == "failed" and "UTF-8" in first["error"], first
+    assert second["status"] == "better", second
+
+    def broken(command, progress):  # a failure nobody foresaw, in llama-bench's place
+        raise RuntimeError("the reader of llama-bench broke")
+
+    found = tuner(hub, measured=numbers)
+    found._run = broken
+    setup.write_bytes(good.encode())
+    asyncio.run(asked(found, "big", "huge"))
+    assert found.results["big"]["status"] == "failed" and "the reader of llama-bench broke" in found.results["big"][
+        "error"], found.results["big"]  # fmt: skip
+    assert found.results["huge"]["status"] == "failed" and "huge.gguf" in found.results["huge"]["error"]  # the next one
+    assert hub.app.state.db.call(tuning.load_results)["big"]["status"] == "failed"  # kept: the window says why
+
+
+def test_a_step_that_falls_as_nobody_foresaw_keeps_what_the_steps_before_gave(hub, setup, spec_server):  # noqa: F811
+    """The audit of internal errors, part 3, step 3.6 (ВО16), the other half: a failure of a kind the tuning does not
+    know, in a step after llama-bench's settings were written, ended the worker's task as well - and nothing said that
+    the config had been changed. Each step's failure is its own, this one too: what llama-bench gave is kept and said,
+    the step says in words what broke."""
+    found = tuner(hub, measured={"q8_0": [(512, 900, 40), (2048, 1500, 52)]})
+
+    async def lost(model_id, file):
+        raise RuntimeError("the search for a draft broke")
+
+    found._drafts = lost
+    result = asyncio.run(found.tune("big"))
+    assert result["status"] == "better" and result["settings"]["ubatch"] == 2048, result
+    assert lc.model_view(setup.read_text(encoding="utf-8"), "big")["ubatch"] == 2048
+    assert result["spec"]["status"] == "failed" and "the search for a draft broke" in result["spec"]["error"], result
+    assert found.job["status"] == "idle" and hub.app.state.db.call(tuning.load_results)["big"]["status"] == "better"
