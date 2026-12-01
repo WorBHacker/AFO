@@ -214,8 +214,7 @@ class Setup:
                 if not command.startswith("${"):
                     raise engines.EngineError(tr("в config.yaml llama-server указан в каждой модели, а не в макросе — "
                                                  "поменяйте путь на {server} сами", server=server))  # fmt: skip
-                new = llama_config.set_macro(text, command.strip("${}"),
-                                             "'\"" + str(server).replace("\\", "/") + "\"'")  # fmt: skip
+                new = llama_config.set_macro(text, command.strip("${}"), engines.macro_of(server))
                 if build is not None:
                     new = llama_config.match_build(new, build)
                 backup = await asyncio.to_thread(llama_config.write, path, new)

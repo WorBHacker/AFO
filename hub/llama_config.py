@@ -173,6 +173,15 @@ def model_blocks(text: str) -> dict[str, tuple[int, int]]:
     return out
 
 
+def _scalar(value: str) -> str:
+    """A value without its quotes, as YAML gives it to llama-swap: inside single quotes `''` is one `'` (ВО22:
+    engines.single_quoted writes a path with an apostrophe so - left doubled, the program it names is not there)."""
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    return _unquote(value)
+
+
 def macros(text: str) -> dict[str, str]:
     lines = text.splitlines()
     section = _section(lines, "macros")
@@ -180,7 +189,7 @@ def macros(text: str) -> dict[str, str]:
     for i in range(*(section or (0, 0))):
         match = re.match(r"^\s+([\w-]+):\s*(.+?)\s*$", lines[i])
         if match:  # a comment after the value is not part of it
-            out[match.group(1)] = _unquote(re.sub(r"\s+#.*$", "", match.group(2)))
+            out[match.group(1)] = _scalar(re.sub(r"\s+#.*$", "", match.group(2)))
     return out
 
 
@@ -1347,7 +1356,7 @@ def strata_block(model_id: str, *, name: str, description: str, command: list[st
     run = quoted(profile.replace(os.sep, "/"))
     lines += ["    cmd: |", f"      {program} {script} serve", f"      --profile {run}",
               "      --host 127.0.0.1 --port ${PORT}", "    env:"]  # fmt: skip
-    lines += ["      - '" + entry.replace("'", "''") + "'" for entry in env]
+    lines += ["      - " + engines.single_quoted(entry) for entry in env]
     lines += ["    checkEndpoint: /health", "    metadata:", f"      engine: {runtimes.STRATA}",
               f"      context: {context}"]  # fmt: skip
     for key, value in (metadata or {}).items():

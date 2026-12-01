@@ -109,3 +109,58 @@ def test_an_archive_without_its_sha256_is_not_put_in(tmp_path):
 )  # fmt: skip
 def test_download_addresses_from_the_environment_are_https_or_this_computer(override, used):
     assert hf.safe_base(override, "https://huggingface.co") == used
+
+
+def yaml_reads(text: str, key: str) -> str:
+    """The value of the line `key: '…'` as a YAML reader takes a single-quoted scalar (PyYAML is not among the
+    project's packages; the same text was read by it once, by hand): `''` inside is one `'`, a lone `'` ends it, and
+    only a comment may follow - anything else it refuses («expected <block end>, but found '<scalar>'»), and
+    llama-swap does not start."""
+    line = next(line for line in text.splitlines() if line.strip().startswith(f"{key}:"))
+    value = line.split(":", 1)[1].strip()
+    assert value.startswith("'"), line
+    out, at = [], 1
+    while True:
+        end = value.find("'", at)
+        assert end != -1, f"not YAML: {line!r} - the quote is never closed"
+        out.append(value[at:end])
+        if value[end + 1 : end + 2] != "'":
+            break
+        out.append("'")
+        at = end + 2
+    rest = value[end + 1 :].strip()
+    assert not rest or rest.startswith("#"), f"not YAML: {line!r} - after the closing quote comes {rest!r}"
+    return "".join(out)
+
+
+def test_an_apostrophe_in_the_engines_folder_leaves_the_first_config_valid(tmp_path):
+    """The audit of internal errors, ВО22: the wizard's config has llama-server's path inside YAML single quotes, and
+    the profile of a user named O'Brien put a lone `'` there - llama-swap did not read the file and did not start.
+    Now it is doubled, as YAML asks, and the hub reads it back as one: the program it looks for is the one there."""
+    assert yaml_reads("  a: 'it''s'   # ok", "a") == "it's"  # the reader itself: YAML's own doubling
+    with pytest.raises(AssertionError, match="not YAML"):
+        yaml_reads("  a: 'it's'", "a")
+    server = tmp_path / "O'Brien" / "engines" / "llama.cpp" / "b1-cpu" / "llama-server.exe"
+    server.parent.mkdir(parents=True)
+    server.write_bytes(b"MZ")
+    config = tmp_path / "O'Brien" / "engines" / "llama-swap" / "config.yaml"
+    engines.write_config(config, server)
+    text = config.read_text(encoding="utf-8")
+    assert yaml_reads(text, "llama_server") == f'"{server.as_posix()}"'  # the old code: «not YAML»
+    assert lc.macros(text)["llama_server"] == f'"{server.as_posix()}"'
+    assert lc.server_of(text) == server and lc.server_of(text).is_file()
+    # a model's command gets the macro's value as llama-swap puts it there: the program with one apostrophe
+    block = lc.model_block("a", name="A", description="", server=lc.server_command(text), model="a.gguf",
+                           context=4096, gpu_layers="auto")  # fmt: skip
+    command = lc.model_view(lc.add_model(text, "a", block), "a")["command"]
+    assert lc.arguments(command)[0] == server.as_posix()
+    # the next build's path over it (the update): the whole value goes, doubled quote and all
+    newer = server.parents[1] / "b2-cpu" / "llama-server.exe"
+    updated = lc.set_macro(text, "llama_server", engines.macro_of(newer))
+    assert yaml_reads(updated, "llama_server") == f'"{newer.as_posix()}"' and lc.server_of(updated) == newer
+    assert updated.replace("b2-cpu", "b1-cpu") == text
+    # what `strata_block` wrote before is written by the same function: an entry of `env` with an apostrophe
+    strata = lc.strata_block("s", name="S", description="", command=["python.exe", "strata.py"], profile="p.yaml",
+                             env=["HF_HOME=C:\\Users\\O'Brien\\hf"], context=4096)  # fmt: skip
+    assert "      - 'HF_HOME=C:\\Users\\O''Brien\\hf'" in strata.splitlines()
+    assert engines.single_quoted("it's") == "'it''s'"

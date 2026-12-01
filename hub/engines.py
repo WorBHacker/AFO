@@ -59,7 +59,7 @@ globalTTL: 0                 # a model stays loaded until another one is asked f
 logLevel: info
 
 macros:
-  llama_server: '"{server}"'
+  llama_server: {server}
 
 models:
 """
@@ -267,13 +267,25 @@ def server_in(folder: Path) -> Path:
     return found
 
 
+def single_quoted(value: str) -> str:
+    """A YAML single-quoted scalar: the value as it is - a Windows path's backslashes, double quotes - with each `'`
+    doubled (the audit of internal errors, ВО22: a lone one, from the profile of a user named O'Brien, made the
+    config no YAML at all - llama-swap did not start). `llama_config.macros` reads it back as one."""
+    return "'" + value.replace("'", "''") + "'"
+
+
+def macro_of(server: Path) -> str:
+    """The value of a macro that names a program: its path in double quotes - spaces in it - inside single ones."""
+    return single_quoted('"' + str(server).replace("\\", "/") + '"')
+
+
 def write_config(path: Path, server: Path) -> None:
     """llama-swap's first config: no models yet, llama-server in the macro the installer looks for. An existing
     config is never overwritten."""
     if path.exists():
         raise EngineError(tr("{path} уже есть — его не трогаю", path=path))
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = CONFIG.format(server=str(server).replace("\\", "/"), installer=tr("«Установка моделей»"))
+    text = CONFIG.format(server=macro_of(server), installer=tr("«Установка моделей»"))
     path.write_bytes(text.encode("utf-8"))
 
 

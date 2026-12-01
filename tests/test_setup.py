@@ -17,11 +17,12 @@ import pytest
 from starlette.testclient import TestClient
 
 from common import hardware
-from common.paths import data_paths
+from common.paths import HOME_ENV, data_paths
 from hub import autostart, engines, setup
 from hub import llama_config as lc
 from hub.server import create_app
 from hub.settings import HubSettings
+from tests.test_engines import yaml_reads
 from tests.test_llama_config import HELP
 from tests.test_tools import BASE, hub  # noqa: F401 - the hub fixture
 
@@ -516,3 +517,25 @@ def test_the_window_asks_which_build_to_put(hub, github, monkeypatch, tmp_path):
         again = hub.post("/v1/setup/update", json=body)
         assert again.status_code == 409 and "проверенная сборка уже стоит" in again.json()["detail"], body
     assert hub.post("/v1/setup/update", json={"target": "metal"}).status_code == 422
+
+
+def test_an_update_under_a_folder_with_an_apostrophe_leaves_the_config_valid(hub, github, monkeypatch, tmp_path):  # noqa: F811
+    """The audit of internal errors, ВО22: the update writes the new llama-server's path into the macro, inside YAML
+    single quotes - with AFO's folder in the profile of a user named O'Brien the lone `'` made the config no YAML at
+    all: the job said «done», and llama-swap did not start the next time. Now it is doubled, the hub reads it back as
+    one, and the build it names is the one that came."""
+    home = tmp_path / "O'Brien" / "AppData" / "Local" / "AFO"
+    monkeypatch.setenv(HOME_ENV, str(home))
+    monkeypatch.setattr(lc, "RELOAD_S", 0.5)  # no llama-swap here: the write is kept, not checked
+    monkeypatch.setattr(lc, "server_flags", lambda server: lc.parse_help(HELP))
+    config = run_build(monkeypatch, tmp_path, "b100")
+    hub.post("/v1/setup/update")
+    job = until_ended(hub.app.state.setup)
+    assert job["status"] == "done", job
+    new = home / "engines" / "llama.cpp" / "b200-vulkan" / "llama-server.exe"
+    text = config.read_text(encoding="utf-8")
+    assert yaml_reads(text, "llama_server") == f'"{new.as_posix()}"'  # the old code: «not YAML»
+    assert lc.server_of(text) == new and new.is_file() and set(lc.model_blocks(text)) == {"a"}
+    assert lc.arguments(lc.model_view(text, "a")["command"])[0] == new.as_posix()
+    found = hub.get("/v1/setup/update").json()  # the hub finds the build it has just put: nothing more to fetch
+    assert (found["current"], found["newer"], found["server"]) == ("b200", False, str(new))
