@@ -51,7 +51,7 @@ def scan() -> dict[str, Any]:
         missing.append({"what": "config", "path": str(config)})
     else:
         try:
-            server = server_path(config.read_text(encoding="utf-8"))
+            server = server_path(llama_config.shown(config)[0])
         except OSError, llama_config.ConfigError:
             server = None
         if server is None or not str(server) or not server.is_file():

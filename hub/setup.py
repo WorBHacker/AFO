@@ -90,7 +90,7 @@ class Setup:
         server = ""
         if config.is_file():
             with contextlib.suppress(OSError, llama_config.ConfigError):
-                server = llama_config.server_command(config.read_text(encoding="utf-8"))
+                server = llama_config.server_command(llama_config.shown(config)[0])
         start = autostart.llama_swap_script()
         return {"config": str(config), "config_found": config.is_file(), "server": server, "start": str(start),
                 "start_found": start.is_file()}  # fmt: skip
@@ -153,7 +153,7 @@ class Setup:
     def _server(self) -> Path | None:
         config = llama_config.config_path()
         try:
-            text = config.read_text(encoding="utf-8")
+            text = llama_config.shown(config)[0]
             command = llama_config.server_command(text)
         except OSError, llama_config.ConfigError:
             return None
@@ -209,7 +209,7 @@ class Setup:
             build = await asyncio.to_thread(llama_config.server_flags, server)
             path = llama_config.config_path()
             async with llama_config.writing():  # 34.4: an install or the tuning does not write in between
-                text = await asyncio.to_thread(path.read_text, encoding="utf-8")
+                text = await asyncio.to_thread(llama_config.read, path)
                 command = llama_config.server_command(text)
                 if not command.startswith("${"):
                     raise engines.EngineError(tr("в config.yaml llama-server указан в каждой модели, а не в макросе — "

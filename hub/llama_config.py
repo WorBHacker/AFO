@@ -984,31 +984,44 @@ def fingerprint(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+# the mark a UTF-8 file may begin with (BOM): PowerShell 5.1 and the old Notepad save with it, llama-swap reads such a
+# file as usual. It is not a letter of the first line (ВО23: `models:` there was not found): the readers below give
+# the text without it (the «utf-8-sig» codec leaves it out), `write` begins the file with it again
+MARK = b"\xef\xbb\xbf"
+
+
 def read(path: Path) -> str:
-    """The config's text for one who will change the file (blocking). A file not in UTF-8 - ConfigError, in words
-    (ВО16: it was a UnicodeDecodeError nobody caught): written back, its other bytes would not be as they were."""
+    """The config's text for one who will change the file (blocking), without the mark it may begin with (MARK). A
+    file not in UTF-8 - ConfigError, in words (ВО16: it was a UnicodeDecodeError nobody caught): written back, its
+    other bytes would not be as they were."""
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError as exc:
         raise ConfigError(tr("config.yaml сохранён не в UTF-8 — AFO его не меняет; сохраните файл в UTF-8")) from exc
 
 
 def shown(path: Path) -> tuple[str, str]:
     """The config's text for one who only shows it, and what is wrong with the file ('' - nothing): one not in UTF-8
-    is read all the same, each byte that is not a letter of it as «�» (blocking)."""
+    is read all the same, each byte that is not a letter of it as «�» (blocking). Without the mark, as `read`."""
     try:
         return read(path), ""
     except ConfigError as exc:
-        return path.read_text(encoding="utf-8", errors="replace"), str(exc)
+        return path.read_text(encoding="utf-8-sig", errors="replace"), str(exc)
 
 
 def write(path: Path, text: str, *, now: datetime | None = None) -> Path:
-    """A copy of the file as it was beside it, then the new text in its place (whole or not at all)."""
+    """A copy of the file as it was beside it, then the new text in its place (whole or not at all). A file that
+    began with the mark (MARK) begins with it again (ВО23): `read` gave its text without it, and the program the
+    person saves the file with reads it by that mark; a text that has the mark itself - a copy's, read as it is -
+    gets no second one."""
     stamp = (now or datetime.now()).strftime("%Y-%m-%d-%H%M%S")
     backup = path.with_name(f"{path.name}.bak-{stamp}")
     shutil.copy2(path, backup)
+    with open(backup, "rb") as was:  # the copy just made: the file as this write found it
+        marked = was.read(len(MARK)) == MARK
+    data = text.encode("utf-8")
     partial = path.with_name(f"{path.name}.part")
-    partial.write_bytes(text.encode("utf-8"))
+    partial.write_bytes(data if data.startswith(MARK) or not marked else MARK + data)
     _replace(partial, path)
     for old in backups(path)[:-KEEP_BACKUPS]:
         old.unlink(missing_ok=True)

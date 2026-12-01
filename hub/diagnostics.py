@@ -161,7 +161,7 @@ async def check(state: Any) -> list[dict[str, Any]]:
     config = llama_config.config_path()
     text = ""
     try:
-        text = config.read_text(encoding="utf-8")
+        text = llama_config.shown(config)[0]
     except OSError:
         advice = tr("Укажите его в «Настройки → Запуск» или поставьте движок в «Мастере первого запуска».")
         lines.append(_line("config", tr("Конфиг llama-swap"), False, tr("нет файла {path}", path=config), advice))
@@ -272,7 +272,7 @@ def report(paths: Any, lines: list[dict[str, Any]]) -> Path:
                 zf.writestr(f"logs/{log.name}", secret_filter.clean(_tail(log)))
         config = llama_config.config_path()
         with contextlib.suppress(OSError):
-            zf.writestr("llama-swap/config.yaml", secret_filter.clean(config.read_text(encoding="utf-8")))
+            zf.writestr("llama-swap/config.yaml", secret_filter.clean(llama_config.shown(config)[0]))
         swap_log = config.parent / "llama-swap.log"
         with contextlib.suppress(OSError):
             zf.writestr("llama-swap/llama-swap.log", secret_filter.clean(_tail(swap_log)))

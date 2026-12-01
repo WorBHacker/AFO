@@ -2971,7 +2971,7 @@ def _delete_draft(path: Path) -> None:
 def config_text() -> str:
     path = llama_config.config_path()
     try:
-        return path.read_text(encoding="utf-8")
+        return llama_config.read(path)
     except OSError as exc:
         raise InstallError(tr("нет конфига llama-swap ({path}): сначала нужен llama-swap (мастер первого запуска)",
                               path=path), 409) from exc  # fmt: skip

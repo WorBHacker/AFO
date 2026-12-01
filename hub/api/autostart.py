@@ -86,7 +86,7 @@ async def set_autostart(body: Change, request: Request, client: Annotated[Client
         chosen = _checked(body.llama_swap_config, (".yaml", ".yml"), tr("Конфиг llama-swap"))
         if chosen:
             try:
-                llama_config.model_blocks(Path(chosen).read_text(encoding="utf-8"))
+                llama_config.model_blocks(llama_config.read(Path(chosen)))
             except (OSError, UnicodeDecodeError, llama_config.ConfigError) as exc:
                 raise HTTPException(status_code=422, detail=tr("Это не конфиг llama-swap: {error}", error=exc)) from exc
         await state.db.acall(lambda conn: autostart.set_choice(conn, llama_config.CONFIG_SETTING, chosen))

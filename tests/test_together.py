@@ -2952,3 +2952,108 @@ def test_what_the_rules_refused_is_listed_and_can_be_let_through_once(hub, repo)
     assert again["output"].startswith("not done: «Доверенный» does not do this unasked")  # once means once
     states = [b["pass"] for b in hub.get("/v1/approvals/blocked").json()["blocked"]]
     assert states == [None, None, "used"]  # the new refusal, the hub's data, the one let through
+
+
+MARK = b"\xef\xbb\xbf"  # the UTF-8 mark (BOM) PowerShell 5.1 and the old Notepad begin a file with
+MARKED_MODELS = """models:
+  "big":
+    name: "Big model"
+    cmd: |
+      ${llama_server}
+      -m "F:/models/big.gguf"
+      -ngl 99 -fa on -c 32768 -ctk q8_0 -ctv q8_0 -np 1
+      --host 127.0.0.1 --port ${PORT}
+    checkEndpoint: /health
+    metadata:
+      engine: llama.cpp
+      context: 32768
+"""
+
+
+def marks(path):
+    """How many UTF-8 marks the file begins with."""
+    data, count = path.read_bytes(), 0
+    while data.startswith(MARK):
+        data, count = data[len(MARK) :], count + 1
+    return count
+
+
+@pytest.mark.parametrize("first", ["models", "macros"])
+def test_a_config_that_begins_with_the_utf8_mark_is_read_and_keeps_it(installs, monkeypatch, first):  # noqa: F811
+    """The audit of internal errors, ВО23: a config saved by PowerShell 5.1 or the old Notepad begins with the UTF-8
+    mark, and the hub read it as a letter of the first line - with `models:` there the launch sheet and every install
+    said «в config.yaml нет раздела models», with `macros:` there llama-server's macro was not found. llama-swap
+    itself reads such a file. Now the hub reads the text without the mark, by one function, and a write puts the mark
+    back: the sheet's change, a failed trial's settings taken back - the whole copy, or the model's own lines - and a
+    copy restored by hand leave exactly one."""
+    hub = installs  # noqa: F811
+    config = hub.config
+    # llama-swap reads a file with the mark as usual (checked live on v267, 2026-12-01); its stand-in reads the
+    # file's text as it is - here it leaves the mark out, as the real one does
+    plain = FakeLlamaSwap._text
+    monkeypatch.setattr(FakeLlamaSwap, "_text", lambda self: plain(self).removeprefix("\ufeff"))
+    monkeypatch.setattr(lc, "configured", lc.configured)  # the choice made below is taken back with the test
+    server = hub.tmp / "llama.cpp" / "llama-server.exe"
+    macros = f"macros:\n  llama_server: {engines.macro_of(server)}\n"
+    text = MARKED_MODELS + "\n" + macros if first == "models" else macros + "\n" + MARKED_MODELS
+    as_saved = MARK + text.encode("utf-8")
+    config.write_bytes(as_saved)
+
+    listed = hub.get("/v1/llama/models")  # the old code, `models:` first: 422 «в config.yaml нет раздела models»
+    assert listed.status_code == 200, listed.text
+    (big,) = listed.json()["models"]
+    # the macro is found (the old code, `macros:` first: the command kept its «${llama_server}»)
+    assert lc.arguments(big["command"])[0] == server.as_posix()
+    assert (big["id"], big["engine"], big["editable"], big["context"]) == ("big", "llama.cpp", True, 32768)
+    assert "problem" not in listed.json() and "problem" not in big
+    assert lc.server_of(lc.read(config)) == server and lc.read(config) == text and lc.shown(config) == (text, "")
+    chosen = hub.put("/v1/autostart", json={"llama_swap_config": str(config)})  # «Настройки → Запуск» takes it
+    assert chosen.status_code == 200, chosen.text
+    hub.put("/v1/autostart", json={"llama_swap_config": ""})
+    seen = hub.get("/v1/setup").json()  # the wizard's look at the file, and the scanner's of what local models need
+    assert seen["engine"]["server"] == "${llama_server}" and seen["resources"]["server"] == str(server)
+    assert hub.get("/v1/setup/update").json()["server"] == str(server)  # and the update's
+    job = hub.post("/v1/install", json={"repo": "test/Tiny-GGUF", "quant": "Q8_0"})  # an install: read, then written
+    assert job.status_code == 200, job.text
+    done = wait_for(hub, job.json()["job"]["id"], "done", "failed")
+    assert done["status"] == "done", done["error"]
+    assert marks(config) == 1 and set(lc.model_blocks(lc.read(config))) == {"big", "tiny-q8_0"}
+    hub.delete("/v1/install/models/tiny-q8_0")  # and taken out again: the mark stays, one
+    assert marks(config) == 1 and set(lc.model_blocks(lc.read(config))) == {"big"}
+    if first == "macros":
+        assert config.read_bytes() == as_saved  # the file as it was saved, to the byte
+    text, as_saved = lc.read(config), config.read_bytes()  # (`models:` not the last section: a blank line more stays)
+
+    written = hub.put("/v1/llama/models/big", json={"changes": {"context": 16384}})
+    assert written.status_code == 200, written.text
+    written = written.json()
+    assert written["changed"] and written["verified"] and written["models"][0]["context"] == 16384
+    assert marks(config) == 1 and "-c 16384" in lc.read(config)
+    assert config.read_bytes() == MARK + lc.edit(text, "big", {"context": 16384}).encode("utf-8")
+    assert (config.parent / written["backup"]).read_bytes() == as_saved  # the copy: the file as it was
+
+    FakeLlamaSwap.fail = True  # it does not start with them: nobody wrote since - the whole copy comes back
+    trial = hub.post("/v1/llama/models/big/trial").json()
+    assert not trial["ok"] and trial["restored"] == written["backup"]
+    assert config.read_bytes() == as_saved
+
+    FakeLlamaSwap.fail = False
+    written = hub.put("/v1/llama/models/big", json={"changes": {"context": 8192}}).json()
+    mine = lc.read(config).replace("macros:\n", "macros:\n  mine: x\n")  # the person's own edit since, the mark kept
+    config.write_bytes(MARK + mine.encode("utf-8"))
+    FakeLlamaSwap.fail = True  # written by another since: only the model's own lines come back
+    trial = hub.post("/v1/llama/models/big/trial").json()
+    assert not trial["ok"] and trial["restored"] == written["backup"]
+    assert config.read_bytes() == MARK + text.replace("macros:\n", "macros:\n  mine: x\n").encode("utf-8")
+
+    FakeLlamaSwap.fail = False
+    old = config.with_name(f"{config.name}.bak-2026-01-01-000000")  # a copy with the mark, the file without it
+    old.write_bytes(as_saved)
+    config.write_bytes(text.replace("32768", "4096").encode("utf-8"))
+    back = hub.post("/v1/llama/restore", json={"backup": old.name})
+    assert back.status_code == 200 and back.json()["verified"], back.text
+    assert config.read_bytes() == as_saved  # the copy's mark is not lost
+    old.write_bytes(text.replace("32768", "4096").encode("utf-8"))  # a copy without the mark, the file with it
+    back = hub.post("/v1/llama/restore", json={"backup": old.name})
+    assert back.status_code == 200 and back.json()["models"][0]["context"] == 4096
+    assert marks(config) == 1 and lc.read(config) == text.replace("32768", "4096")  # the file's mark stays, one

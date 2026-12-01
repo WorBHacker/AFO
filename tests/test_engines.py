@@ -2,11 +2,13 @@
 which GitHub release holds it, the archives unpacked safely, and llama-swap's first config."""
 
 import zipfile
+from datetime import datetime
 
 import pytest
 
 from common.hardware import build_for
-from hub import engines, hf
+from common.paths import DataPaths
+from hub import diagnostics, engines, hf
 from hub import llama_config as lc
 
 
@@ -164,3 +166,46 @@ def test_an_apostrophe_in_the_engines_folder_leaves_the_first_config_valid(tmp_p
                              env=["HF_HOME=C:\\Users\\O'Brien\\hf"], context=4096)  # fmt: skip
     assert "      - 'HF_HOME=C:\\Users\\O''Brien\\hf'" in strata.splitlines()
     assert engines.single_quoted("it's") == "'it''s'"
+
+
+def test_the_utf8_mark_is_not_the_configs_text_and_a_write_keeps_it(tmp_path, monkeypatch):
+    """The audit of internal errors, ВО23: a config saved by PowerShell 5.1 or the old Notepad begins with the UTF-8
+    mark (BOM). It is not a letter of the first line: `read` and `shown` give the text without it - every reader of
+    the config goes through them - and `write` begins the file with it again when the file it replaces had one; a
+    file without it gets none, a text that has one gets no second, and `restore` puts the copy back byte for byte."""
+    mark = b"\xef\xbb\xbf"
+    text = 'models:\n  "a":\n    cmd: |\n      llama-server -m a.gguf\n'
+    path = tmp_path / "config.yaml"
+    path.write_bytes(mark + text.encode("utf-8"))
+    assert lc.read(path) == text  # the old code: '\ufeff' before `models:` - «в config.yaml нет раздела models»
+    assert lc.shown(path) == (text, "") and set(lc.model_blocks(lc.read(path))) == {"a"}
+    new = text.replace("a.gguf", "b.gguf")
+    backup = lc.write(path, new, now=datetime(2026, 1, 1, 0, 0, 1))
+    assert backup.read_bytes() == mark + text.encode("utf-8")  # the copy: the file as it was
+    assert path.read_bytes() == mark + new.encode("utf-8") and lc.read(path) == new
+    assert lc.fingerprint(lc.read(path)) == lc.fingerprint(new)  # a writer knows its own write by this
+    lc.write(path, "\ufeff" + text, now=datetime(2026, 1, 1, 0, 0, 2))  # a text with the mark: no second one
+    assert path.read_bytes() == mark + text.encode("utf-8")
+    lc.restore(path, backup)
+    assert path.read_bytes() == backup.read_bytes()
+
+    plain = tmp_path / "plain" / "config.yaml"  # no mark: none comes
+    plain.parent.mkdir()
+    plain.write_bytes(text.encode("utf-8"))
+    kept = lc.write(plain, new, now=datetime(2026, 1, 1, 0, 0, 3))
+    assert plain.read_bytes() == new.encode("utf-8") and kept.read_bytes() == text.encode("utf-8")
+    lc.write(plain, "\ufeff" + text, now=datetime(2026, 1, 1, 0, 0, 4))  # a copy's text with its mark (the window's
+    assert plain.read_bytes() == mark + text.encode("utf-8")  # «Вернуть копию»): the mark comes with it
+    lc.restore(plain, kept)
+    assert plain.read_bytes() == text.encode("utf-8")  # the copy's bytes: no mark where the copy had none
+
+    path.write_bytes(mark + "models:\n  # caf\xe9\n".encode("cp1252"))  # not UTF-8 after the mark
+    seen, problem = lc.shown(path)
+    assert seen.startswith("models:\n") and "\ufffd" in seen and "UTF-8" in problem  # shown all the same
+    with pytest.raises(lc.ConfigError, match="UTF-8"):
+        lc.read(path)
+    assert not [p.name for p in tmp_path.rglob("*.part")]
+    # the archive for support has the text as the hub shows it - of such a file too (it was an error out of it)
+    monkeypatch.setenv(lc.CONFIG_ENV, str(path))
+    with zipfile.ZipFile(diagnostics.report(DataPaths(tmp_path / "data").ensure(), [])) as zf:
+        assert zf.read("llama-swap/config.yaml").decode("utf-8") == seen

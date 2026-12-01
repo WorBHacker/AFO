@@ -202,12 +202,12 @@ async def _take_back(request: Request, tried: tuple[str, Path, str]) -> dict[str
             return {}
         state.llama_trial = None
         try:
-            copy = await asyncio.to_thread(backup.read_text, encoding="utf-8")
+            copy = await asyncio.to_thread(llama_config.read, backup)
         except OSError:
             return {"not_restored": tr("копии прежних настроек ({backup}) уже нет — настройки модели остались как "
                                        "записаны", backup=backup.name)}  # fmt: skip
         try:
-            now = await asyncio.to_thread(path.read_text, encoding="utf-8")
+            now = await asyncio.to_thread(llama_config.read, path)
         except OSError:  # no file to keep anything of: the copy, as before
             now = None
         if now is None or llama_config.fingerprint(now) == left:
@@ -256,6 +256,7 @@ async def restore(request: Request, body: Restore, client: Annotated[Client, Dep
     if found is None:
         raise HTTPException(status_code=404, detail=f"no copy {body.backup!r} beside the config")
     async with llama_config.writing():
+        # the copy's text as it is, the mark it may begin with too (ВО23): `write` puts no second one
         await asyncio.to_thread(llama_config.write, path, found.read_text(encoding="utf-8"))  # the current one kept
         request.app.state.llama_trial = None  # the person's own choice of the file: no trial takes a write back now
         verified, problem = await _verify(request, list(llama_config.model_blocks(_read(path))), None)
