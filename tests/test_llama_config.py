@@ -1274,3 +1274,162 @@ def test_a_changed_flag_changes_only_its_own_word_in_the_line(tmp_path):
     assert lc.arguments(view["command"]) == the_program_gets(spaced, "big")
     assert '{"enable_thinking": false, "note": "-np 4"}' in lc.arguments(view["command"])
     assert lc.edit(spaced, "big", {"parallel": 3}) == spaced.replace("-np 2", "-np 3")
+
+
+# blocks written by hand, as the finding's (ВО19): a comment line above the real one, lines that end in `\`, a flag
+# given twice; a `#` inside a line is not a comment for llama-swap
+BY_HAND = """
+  "commented":
+    name: "A comment above the real line"
+    cmd: |
+      ${llama_server} -m "F:/models/c.gguf"
+      # -c 8192 -ngl 20   --draft-max 8
+      -c 4096 -ngl 10 -fa on
+        # by hand: do not move
+      --host 127.0.0.1 --port ${PORT} # tail
+    metadata:
+      context: 4096
+
+  "continued":
+    name: "Lines that end in a backslash"
+    cmd: |
+      ${llama_server} \\
+      -m "F:/models/k.gguf" \\
+      -c \\
+      8192 -fa on \\
+      -t \\
+      8 \\
+      --draft-max \\
+      4 \\
+      --spec-ngram-size-n \\
+      3 \\
+      --host 127.0.0.1 --port ${PORT}
+    metadata:
+      context: 8192
+
+  "twice":
+    name: "A flag given twice"
+    cmd: |
+      ${llama_server} -m "F:/models/t.gguf"
+      -c 4096 -ngl 10 -t 4
+      --jinja --ctx-size 8192 -t 8
+      --host 127.0.0.1 --port ${PORT}
+    metadata:
+      context: 8192
+
+  "bare":
+    name: "No flag of the window's yet"
+    cmd: |
+      ${llama_server} -m "F:/models/b.gguf" --jinja \\
+      # -np 4
+      --host 127.0.0.1 --port ${PORT}
+"""
+
+
+def test_a_command_is_read_and_changed_as_llama_swap_reads_it(tmp_path):
+    """The audit of internal errors, part 4, step 4.3 (ВО19): in a `cmd: |` block written by hand the hub took a
+    comment line and a `\\` at a line's end for the command's own words. The sheet showed `-c 8192 -ngl 20` of a
+    comment above the real line; a save changed the comment and said «записано» while llama-server went on with the
+    old numbers; a new flag was put after a line's `\\` - the program got a `\\` for a word and the model did not
+    start; of a flag given twice the first was read and changed, and llama.cpp takes the last. Now the command is
+    read as the real llama-swap was seen to read it (v267, 2026-12-01): a line that is only a comment is none of it -
+    not read, not changed, no place for a new flag; a `\\` at a line's end is taken off - a flag and its value may
+    stand on two lines; a `#` inside a line is a word; the last of a repeated flag is the one read and set, and each
+    of them goes when the flag is taken off. The file is on the disk, another thread reads it while it is written;
+    what the program would get is read from it past the hub's reader (the_program_gets)."""
+    from hub import tuning  # its launch of a model past llama-swap reads the command with the same reader
+
+    text = CONFIG + BY_HAND
+    models = ("commented", "continued", "twice", "bare")
+    path = tmp_path / "config.yaml"
+    path.write_bytes(text.encode())
+    assert list(lc.model_blocks(text)) == ["fast", "big", "huge", *models]
+
+    # read: the real numbers, and the command as llama-swap would run it
+    commented, continued, twice = (lc.model_view(text, model) for model in models[:3])
+    assert (commented["context"], commented["gpu_layers"]) == (4096, 10)
+    assert (continued["context"], continued["threads"], continued["flash_attn"]) == (8192, 8, "on")
+    assert continued["spec"]["draft_max"] == 4 and "as_written" not in continued
+    assert (twice["context"], twice["threads"], twice["gpu_layers"]) == (8192, 8, 10)
+    for model in models:
+        view = lc.model_view(text, model)
+        assert view["editable"] and lc.arguments(view["command"]) == the_program_gets(text, model)
+        assert "\\" not in view["command"] and "8192 -ngl 20" not in view["command"] and "-np 4" not in view["command"]
+    assert lc.arguments(commented["command"])[-3:] == ["${PORT}", "#", "tail"]  # a `#` inside a line: the program's
+
+    def saved(new, model, before=text):
+        """A change written to the file beside its reader; the words the program would get after it - the same by
+        the hub's reader and past it."""
+        path.write_bytes(before.encode())
+        assert set(saved_under_a_reader(path, new)) == {before, new}
+        on_disk = path.read_bytes().decode("utf-8")
+        assert on_disk == new and list(lc.model_blocks(on_disk)) == ["fast", "big", "huge", *models]
+        words = the_program_gets(on_disk, model)
+        assert lc.arguments(lc.model_view(on_disk, model)["command"]) == words
+        return words
+
+    def after(words, flag):
+        return [words[i + 1] for i, word in enumerate(words) if word == flag]
+
+    # a comment line above the real one: the real line changes, the comment not by a byte; a new flag - to a real line
+    new = lc.edit(text, "commented", {"context": 16384, "gpu_layers": 30})
+    assert new == text.replace("-c 4096 -ngl 10 -fa on", "-c 16384 -ngl 30 -fa on").replace(
+        "      context: 4096", "      context: 16384")  # fmt: skip
+    words = saved(new, "commented")
+    assert (after(words, "-c"), after(words, "-ngl")) == (["16384"], ["30"])
+    auto = lc.edit(text, "commented", {"gpu_layers": "auto", "parallel": 2})
+    assert auto == text.replace("-c 4096 -ngl 10 -fa on", "-c 4096 -fa on --fit on -np 2")
+    alone = text.replace("-c 4096 -ngl 10 -fa on", "-c 4096 -ngl 10 -fa")  # a flag that ends its line with no value:
+    given = lc.edit(alone, "commented", {"flash_attn": "off"})  # the next line's --host is not its value
+    assert given == alone.replace("-c 4096 -ngl 10 -fa", "-c 4096 -ngl 10 -fa off")
+    bare = lc.edit(text, "bare", {"parallel": 2})  # the line before --host is a comment: the one before it, in its `\`
+    assert bare == text.replace('"F:/models/b.gguf" --jinja \\', '"F:/models/b.gguf" --jinja -np 2 \\')
+    assert after(saved(bare, "bare"), "-np") == ["2"]
+
+    # lines that end in `\`: a value on the next line is the flag's; a new flag stands before the `\`, and before a
+    # flag whose value is on the next line; a flag taken off takes its value from the next line with it
+    changes = {"context": 16384, "gpu_layers": 20, "threads": 0}
+    new = lc.edit(text, "continued", changes)
+    assert new == text.replace(
+        "      -c \\\n      8192 -fa on \\", "      -ngl 20 -c \\\n      16384 -fa on \\").replace(
+        "      -t \\\n      8 \\", "       \\\n       \\").replace(
+        '      context: 8192\n\n  "twice"', '      context: 16384\n\n  "twice"')  # fmt: skip
+    words = saved(new, "continued")
+    assert words == ["D:/llama.cpp/llama-server.exe", "-m", "F:/models/k.gguf", "-ngl", "20", "-c", "16384", "-fa",
+                     "on", "--draft-max", "4", "--spec-ngram-size-n", "3", "--host", "127.0.0.1", "--port",
+                     "${PORT}"]  # fmt: skip
+    # the tuning's own launch of the model with these settings: the same words
+    assert tuning.spec_command(text, "continued", changes, None, 4321) == [w.replace("${PORT}", "4321") for w in words]
+    off = lc.edit(text, "continued", {"spec_type": "none"})  # guessing ahead off: --draft-max and the 4 under it
+    assert off == text.replace("      --draft-max \\\n      4 \\", "       \\\n       \\")
+    assert "--draft-max" not in saved(off, "continued") and "4" not in the_program_gets(off, "continued")
+
+    # a flag given twice: the last is the one llama.cpp takes - set there; taken off - each of them
+    new = lc.edit(text, "twice", {"context": 16384, "threads": 0})
+    assert new == text.replace("-c 4096 -ngl 10 -t 4", "-c 4096 -ngl 10").replace(
+        "--jinja --ctx-size 8192 -t 8", "--jinja --ctx-size 16384").replace(
+        '      context: 8192\n\n  "bare"', '      context: 16384\n\n  "bare"')  # fmt: skip
+    words = saved(new, "twice")
+    assert (after(words, "-c"), after(words, "--ctx-size"), "-t" in words) == (["4096"], ["16384"], False)
+    view = lc.model_view(new, "twice")
+    assert (view["context"], view["threads"]) == (16384, 0)
+
+    # nothing asked for: not a byte
+    assert all(lc.edit(text, model, {}) == text for model in models)
+    assert lc.edit(text, "twice", {"context": 8192, "threads": 8, "gpu_layers": 10}) == text
+
+    # a new llama.cpp: the comment lines stay as they are, a flag's value is taken from the next line with it
+    build = lc.parse_help(HELP)
+    fitted = lc.match_build(text, build)
+    assert fitted == text.replace("      --draft-max \\", "      --spec-draft-n-max \\").replace(
+        "      --spec-ngram-size-n \\\n      3 \\\n", "")  # fmt: skip
+    assert lc.match_build(fitted, build) == fitted
+    words = saved(fitted, "continued")
+    assert after(words, "--spec-draft-n-max") == ["4"] and "3" not in words and "--draft-max" not in words
+
+    # a picture model's flags (with_flags): one named only in a comment is not there yet; it goes before the `\`
+    pictures = text + ('\n  "pictures":\n    cmd: |\n      ${sd_server} \\\n      --diffusion-model "F:/p.gguf" \\\n'
+                       "      # --max-vram 8\n      --listen-ip 127.0.0.1 --listen-port ${PORT}\n")  # fmt: skip
+    given = lc.with_flags(pictures, "pictures", ["--max-vram", "12", "--diffusion-model", "F:/other.gguf"])
+    assert given == pictures.replace('"F:/p.gguf" \\', '"F:/p.gguf" --max-vram 12 \\')
+    assert lc.with_flags(given, "pictures", ["--max-vram", "12"]) == given

@@ -228,8 +228,9 @@ def _cmd_lines(lines: list[str], start: int, end: int) -> tuple[int, int]:
 
 
 def _command(lines: list[str], start: int, end: int) -> tuple[str, bool]:
-    """A model's command and whether it is the `cmd: |` block the window edits; a one-line `cmd: ...` (llama-swap
-    takes it too) is read, not edited (2026-10-28: such a block made the whole list of launch settings fail)."""
+    """A model's command and whether it is the `cmd: |` block the window edits - on one line, as llama-swap runs it
+    (_Cmd, ВО19: without the comment lines and the `\\` at a line's end); a one-line `cmd: ...` (llama-swap takes it
+    too) is read, not edited (2026-10-28: such a block made the whole list of launch settings fail)."""
     try:
         first, last = _cmd_lines(lines, start, end)
     except ConfigError:
@@ -237,11 +238,13 @@ def _command(lines: list[str], start: int, end: int) -> tuple[str, bool]:
         if head is None:
             raise
         return _unquote(lines[head].split("cmd:", 1)[1].strip()), False
-    return " ".join(line.strip() for line in lines[first:last]), True
+    return _Cmd(lines, first, last).said(), True
 
 
 def _flag(tokens: list[str], names: tuple[str, ...]) -> int | None:
-    return next((i for i, t in enumerate(tokens) if t in names), None)
+    """Where a flag is among a command's words, under any of its names: the last time it is given - the one
+    llama.cpp takes (ВО19)."""
+    return next((i for i in range(len(tokens) - 1, -1, -1) if tokens[i] in names), None)
 
 
 def _argument(word: str) -> str:
@@ -264,15 +267,21 @@ class _Row:
     single spaces, a line lost a person's alignment - and got a space inside a word the hub read as two."""
 
     def __init__(self, line: str) -> None:
-        found = list(_TOKEN.finditer(line))
+        body = line.rstrip()
+        # a `\` at the line's end is no word: llama-swap takes it off, the next line goes on with the command (ВО19)
+        found = list(_TOKEN.finditer(line, 0, len(body) - body.endswith("\\")))
         self.words = [m.group(0) for m in found]
         self.gaps = [line[a.end() : b.start()] for a, b in itertools.pairwise(found)]
-        self.indent = line[: found[0].start()] if found else line
-        self.tail = line[found[-1].end() :] if found else ""
+        self.indent = line[: found[0].start()] if found else line[: len(line) - len(line.lstrip())]
+        self.tail = line[found[-1].end() :] if found else line[len(self.indent) :]
         self.had = bool(found)  # a line emptied by a change, not one that had no words
 
+    def said(self) -> str:
+        """The line's words as they stand in it, without its indent and its end."""
+        return "".join(w + g for w, g in zip(self.words, [*self.gaps, ""], strict=False))
+
     def text(self) -> str:
-        return self.indent + "".join(w + g for w, g in zip(self.words, [*self.gaps, ""], strict=False)) + self.tail
+        return self.indent + self.said() + self.tail
 
     def drop(self, at: int, count: int = 1) -> None:
         """Words taken off, a gap with each: the one before it - after it for the line's first, whose indent stays."""
@@ -287,6 +296,71 @@ class _Row:
             if self.words:
                 self.gaps.insert(max(n - 1, 0), " ")
             self.words.insert(n, word)
+
+
+class _Cmd:
+    """A model's `cmd: |` block as llama-swap reads it (ВО19; the real one, v267 on Windows, 2026-12-01): its lines
+    are one command. A line that is only a comment is none of it - not read, not changed, no place for a new flag; a
+    `#` inside a line is a word like any other. A `\\` at a line's end is taken off: a flag and its value may stand on
+    two lines. Its words are counted through all its lines; changed, they are written back each into its own line
+    (_Row)."""
+
+    def __init__(self, lines: list[str], first: int, last: int) -> None:
+        self.lines = lines
+        self.rows = {i: _Row(lines[i]) for i in range(first, last) if not lines[i].lstrip().startswith("#")}
+
+    def _places(self) -> list[tuple[_Row, int]]:
+        return [(row, k) for row in self.rows.values() for k in range(len(row.words))]
+
+    def words(self) -> list[str]:
+        return [row.words[k] for row, k in self._places()]
+
+    def said(self) -> str:
+        """The command as llama-swap runs it, on one line: no comment lines, no `\\` at a line's end."""
+        return " ".join(row.said() for row in self.rows.values() if row.words)
+
+    def set(self, at: int, word: str) -> None:
+        row, k = self._places()[at]
+        row.words[k] = word
+
+    def drop(self, at: int, count: int = 1) -> None:
+        for row, k in reversed(self._places()[at : at + count]):
+            row.drop(k)
+
+    def put(self, at: int, *words: str) -> None:
+        """Words put in after the word at `at`, in its line."""
+        row, k = self._places()[at]
+        row.put(k + 1, *words)
+
+    def before(self, word: str) -> _Row | None:
+        """The line a new flag goes to when it is the one before the line with `word` (--host: the options are above
+        it): the last with words of its own there - else the command's last such; None - the command has no word."""
+        rows = [row for row in self.rows.values() if row.words]
+        above = list(itertools.takewhile(lambda row: word not in row.words, rows))
+        return (above[-1] if above and len(above) < len(rows) else rows[-1]) if rows else None
+
+    def home(self) -> _Row | None:
+        """The line a new flag goes to: the one with the other options (-c / -ngl / -fa), else the one before --host."""
+        options = tuple(name for setting in ("context", "gpu_layers", "flash_attn", "fit") for name in FLAGS[setting])
+        named = next((row for row in self.rows.values() if _flag(row.words, options) is not None), None)
+        return named or self.before("--host")
+
+    def add(self, row: _Row | None, *words: str) -> None:
+        """New words after a line's last one - before it when it is a flag whose value stands on the next line."""
+        if row is None:
+            raise ConfigError(tr("у модели нет команды запуска (cmd: |)"))
+        last = next(n for n, (its, k) in enumerate(self._places()) if its is row and k == len(row.words) - 1)
+        dangling = bool(_OPTION.fullmatch(row.words[-1])) and _has_value(self.words(), last)
+        row.put(len(row.words) - dangling, *words)
+
+    def save(self, *, emptied: bool = False) -> None:
+        """The lines written back; `emptied` - a line that lost its every word goes (from the end: the lines before
+        it keep their numbers)."""
+        for i in sorted(self.rows, reverse=True):
+            if emptied and self.rows[i].had and not self.rows[i].words:
+                del self.lines[i]
+            else:
+                self.lines[i] = self.rows[i].text()
 
 
 # --- what a llama-server build takes (42.1): its --help, read once per file ---
@@ -441,35 +515,33 @@ def match_build(text: str, build: dict[str, Any]) -> str:
         if kinds and not known:  # nothing of it the build knows: guessing off, its draft too
             names = {setting: (every, None) for setting, (every, _) in names.items()}
         names.update({setting: spelled(setting, build) for setting in MOE})  # 44.1: the experts' flags it has
-        for i in range(last - 1, first - 1, -1):
-            row = _Row(lines[i])
-            tokens = row.words  # changed through the row: the line's other bytes stay (ВО20)
-            at = 0
-            while at < len(tokens):
-                setting = next((s for s, (every, _) in names.items() if tokens[at] in every), None)
-                if setting is not None and names[setting][1] is not None:
-                    if tokens[at] not in build["known"] or tokens[at] in build["removed"]:  # a name it takes stays
-                        tokens[at] = names[setting][1]
-                    if setting == "spec_type" and _has_value(tokens, at):
-                        tokens[at + 1] = known
-                    at += 1
-                elif setting is not None or tokens[at] in build["removed"] or (
-                        _SPEC_FAMILY.match(tokens[at]) and tokens[at] not in build["known"]):  # fmt: skip
-                    alone = setting in SWITCHES or not _has_value(tokens, at)
-                    row.drop(at, 1 if alone else 2)
-                elif whole and tokens[at] in RENAMED and tokens[at] not in build["known"] and (
-                        RENAMED[tokens[at]][0] in build["known"]):  # fmt: skip
-                    tokens[at], value = RENAMED[tokens[at]]
-                    row.put(at + 1, value)
-                    at += 2
-                elif whole and _OPTION.fullmatch(tokens[at]) and tokens[at] not in build["known"]:
-                    row.drop(at, 2 if _has_value(tokens, at) else 1)
-                else:
-                    at += 1
-            if tokens:
-                lines[i] = row.text()
-            elif row.had:
-                del lines[i]
+        # the command's words through all its lines (ВО19: a value may stand on the line after its flag, a comment
+        # line is not the command's), each changed in its own place - the lines' other bytes stay (ВО20)
+        cmd = _Cmd(lines, first, last)
+        at = 0
+        while at < len(tokens := cmd.words()):
+            setting = next((s for s, (every, _) in names.items() if tokens[at] in every), None)
+            if setting is not None and names[setting][1] is not None:
+                if tokens[at] not in build["known"] or tokens[at] in build["removed"]:  # a name it takes stays
+                    cmd.set(at, names[setting][1])
+                if setting == "spec_type" and _has_value(tokens, at):
+                    cmd.set(at + 1, known)
+                at += 1
+            elif setting is not None or tokens[at] in build["removed"] or (
+                    _SPEC_FAMILY.match(tokens[at]) and tokens[at] not in build["known"]):  # fmt: skip
+                alone = setting in SWITCHES or not _has_value(tokens, at)
+                cmd.drop(at, 1 if alone else 2)
+            elif whole and tokens[at] in RENAMED and tokens[at] not in build["known"] and (
+                    RENAMED[tokens[at]][0] in build["known"]):  # fmt: skip
+                name, value = RENAMED[tokens[at]]
+                cmd.set(at, name)
+                cmd.put(at, value)
+                at += 2
+            elif whole and _OPTION.fullmatch(tokens[at]) and tokens[at] not in build["known"]:
+                cmd.drop(at, 2 if _has_value(tokens, at) else 1)
+            else:
+                at += 1
+        cmd.save(emptied=True)
     out = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
     if set(model_blocks(out)) != set(model_blocks(text)):
         raise ConfigError(tr("правка задела другие модели — не записано"))
@@ -671,62 +743,42 @@ def check_changes(changes: dict[str, Any], view: dict[str, Any], build: dict[str
 
 def _set_flag(lines: list[str], first: int, last: int, names: tuple[str, ...], value: str | None,
               write_as: str | None = None) -> None:  # fmt: skip
-    """Sets (or with None removes) a flag and its value in the cmd lines: its own words, every other byte of the line
-    as it was (ВО20); a new flag goes to the line with the other options (the one with -c / -ngl / -fa, else the one
-    before --host), after its last word. `write_as` - the name to write it under (the build's own, 42.1), also over
-    another name it had."""
-    for i in range(first, last):
-        row = _Row(lines[i])
-        at = _flag(row.words, names)
-        if at is None:
-            continue
-        if value is None:
-            row.drop(at, 2)
-        else:
-            row.words[at] = write_as or row.words[at]
-            if at + 1 < len(row.words):
-                row.words[at + 1] = value
-            else:
-                row.put(at + 1, value)
-        lines[i] = row.text()
-        return
+    """Sets (or with None removes) a flag and its value in the cmd lines (_Cmd: the command as llama-swap reads it):
+    its own words, every other byte of their lines as it was (ВО20). Given more than once, the last is set - the one
+    llama.cpp takes - and each is taken off, or the one before would come to count (ВО19). Its value is the word
+    after it, on the next line too - when that is not another flag (_has_value: the next line's `--host` is not the
+    value of a flag that ends this one). A new flag goes to the line with the other options (the one with -c / -ngl /
+    -fa, else the one before --host), after its last word. `write_as` - the name to write it under (the build's own,
+    42.1), also over another name it had."""
+    cmd = _Cmd(lines, first, last)
+    at = _flag(cmd.words(), names)
     if value is None:
-        return
-    _add(lines, _home(lines, first, last), write_as or names[0], value)
-
-
-def _add(lines: list[str], home: int, *words: str) -> None:
-    """New words after a line's last one."""
-    row = _Row(lines[home])
-    row.put(len(row.words), *words)
-    lines[home] = row.text()
-
-
-def _home(lines: list[str], first: int, last: int) -> int:
-    """The line a new flag goes to: the one with the other options (-c / -ngl / -fa), else the one before --host."""
-    home = next((i for i in range(first, last) if any(_flag(_TOKEN.findall(lines[i]), FLAGS[k]) is not None
-                                                      for k in ("context", "gpu_layers", "flash_attn", "fit"))),
-                None)  # fmt: skip
-    if home is None:
-        home = next((i - 1 for i in range(first + 1, last) if "--host" in lines[i]), last - 1)
-    return home
+        while at is not None:
+            cmd.drop(at, 2 if _has_value(cmd.words(), at) else 1)
+            at = _flag(cmd.words(), names)
+    elif at is None:
+        cmd.add(cmd.home(), write_as or names[0], value)
+    else:
+        if write_as:
+            cmd.set(at, write_as)
+        if _has_value(cmd.words(), at):
+            cmd.set(at + 1, value)
+        else:
+            cmd.put(at, value)
+    cmd.save()
 
 
 def _set_switch(lines: list[str], first: int, last: int, names: tuple[str, ...], on: bool) -> None:
     """A flag without a value (--cpu-moe, 44.1) written once, or taken off alone - each time it is there: the word
     after it is another flag's."""
-    found = False
-    for i in range(first, last):
-        row = _Row(lines[i])
-        if _flag(row.words, names) is None:
-            continue
-        found = True
-        if not on:
-            while (at := _flag(row.words, names)) is not None:
-                row.drop(at)
-            lines[i] = row.text()
-    if on and not found:
-        _add(lines, _home(lines, first, last), names[-1])
+    cmd = _Cmd(lines, first, last)
+    at = _flag(cmd.words(), names)
+    if on and at is None:
+        cmd.add(cmd.home(), names[-1])
+    while not on and at is not None:
+        cmd.drop(at)
+        at = _flag(cmd.words(), names)
+    cmd.save()
 
 
 def _set_spec(lines: list[str], first: int, last: int, changes: dict[str, Any], view: dict[str, Any],
@@ -740,10 +792,7 @@ def _set_spec(lines: list[str], first: int, last: int, changes: dict[str, Any], 
 
     def put(setting: str, value: str | None) -> None:
         every, name = spelled(setting, build)
-        while value is None and any(_flag(_TOKEN.findall(lines[i]), every) is not None for i in range(first, last)):
-            _set_flag(lines, first, last, every, None)  # each one, under any name
-        if value is not None:
-            _set_flag(lines, first, last, every, value, name)
+        _set_flag(lines, first, last, every, value, name)  # taken off: each one, under any name
 
     put("spec_type", None if kinds == "none" else kinds)
     if kinds == "none" or not (_uses_draft(kinds) or head):
@@ -1215,16 +1264,19 @@ def sd_block(model_id: str, *, name: str, description: str, server: str, files: 
 def with_flags(text: str, model_id: str, flags: list[str]) -> str:
     """The config with a picture model's command given the flags (name, value, name, value…) it has none of
     («Стабилизация», 2026-11-20: room on the card for a video model installed before): after the flags on the line
-    before `--listen-ip` - where `sd_block` writes them; a flag it has keeps its value; every other line as it was."""
+    before `--listen-ip` - where `sd_block` writes them; a flag it has keeps its value; every other line as it was.
+    The command as llama-swap reads it (_Cmd, ВО19): a flag named only in a comment line is not there, and the new
+    ones stand in a line of the command, before its `\\`."""
     lines = text.splitlines()
     start, end = model_blocks(text)[model_id]
-    first, last = _cmd_lines(lines, start, end)
-    have = set(_TOKEN.findall(" ".join(lines[first:last])))
-    missing = [f"{name} {value}" for name, value in zip(flags[::2], flags[1::2], strict=True) if name not in have]
+    cmd = _Cmd(lines, *_cmd_lines(lines, start, end))
+    have = set(cmd.words())
+    missing = [word for name, value in zip(flags[::2], flags[1::2], strict=True) if name not in have
+               for word in (name, value)]  # fmt: skip
     if not missing:
         return text
-    home = next((i - 1 for i in range(first + 1, last) if "--listen-ip" in _TOKEN.findall(lines[i])), last - 1)
-    lines[home] = " ".join([lines[home].rstrip(), *missing])
+    cmd.add(cmd.before("--listen-ip"), *missing)
+    cmd.save()
     out = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
     if set(model_blocks(out)) != set(model_blocks(text)):
         raise ConfigError(tr("правка задела другие модели — не записано"))
