@@ -5,6 +5,7 @@ wait for the judge; what a goal refuses; an active goal going on after a hub res
 
 import asyncio
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -1300,3 +1301,106 @@ def test_work_without_the_person_waits_between_its_requests_while_their_local_ch
     assert ended(hub, other)["status"] == "done" and len(worker.calls) == 2  # it went while the card waited
     hub.post(f"/v1/approvals/{asked['id']}", json={"allow": False})
     wait(lambda: idle(hub, conv))
+
+
+# --- one turn of a goal at a time (ВО9) ---
+
+
+def note_kinds(hub, conv):  # noqa: F811
+    """The kinds of the hub's notes the goal's turns began with, in order."""
+    stored = hub.get(f"/v1/conversations/{conv}").json()["messages"]
+    found = [re.search(r'<goal_loop type="(\w+)"', m["content"][0].get("text", "")) for m in stored
+             if m["role"] == "user" and m["content"][0].get("hub")]  # fmt: skip
+    return [kind[1] for kind in found if kind]
+
+
+def card_held(hub):  # noqa: F811
+    """Work without the person is on the card - a goal's turn on a local model waits behind it; the run's id."""
+    long = plug(hub, Ending("long", "local", {}, pause=60))
+    agent = profile(hub, name="Долгий", model_id="long/echo")
+    run_id = hub.post(f"/v1/agents/{agent['id']}/runs", json={"task": "Долгая работа"}).json()["id"]
+    wait(lambda: long.active == 1)
+    return run_id
+
+
+def one_turn_after_the_card(hub, conv, worker, run_id):  # noqa: F811
+    """The card is let go: the goal's turn that waited begins - one, with the contract; the check after it is that
+    turn's, and the next turn begins with the check's word."""
+    assert worker.prompts == []  # nothing began while the card was held
+    assert hub.post(f"/v1/runs/{run_id}/cancel").json() == {"cancelled": True}
+    done = settled(hub, conv, "achieved", "blocked", "budget", "paused")
+    assert note_kinds(hub, conv) == ["start", "continuation"]
+    assert [(c["route"], c["turn"]) for c in done["checks"]] == [("continue", 1), ("achieved", 2)]
+    assert (done["goal"]["status"], done["goal"]["turns_used"], len(worker.prompts)) == ("achieved", 2, 3)
+    assert "The user resumed the goal (app)." in hub_note(worker.prompts[0])
+    assert not hub.app.state.goals._later  # no turn is left waiting
+
+
+def test_pause_and_resume_while_the_turn_waits_for_the_card_leave_one_turn(hub, repo):  # noqa: F811
+    """ВО9: the goal's turn waited for the card, «Пауза» left it waiting and «Продолжить» queued a second one: when
+    the card came both began, one after the other - two «start» notes in a row with no check between them, the
+    second turn at work while the first one's check ran, that check kept under the wrong turn, the second turn's
+    guard and count taken by the first one's end. Now a goal has one waiting turn: «Пауза» takes it off, and a
+    turn asked for while another waits takes its place."""
+    started_up(hub)
+    worker = use(hub, Gated("agent", ["Пробую.", WRITE, "Записал done.txt."]))
+    _pid, conv = chat_with_project(hub, repo, worker)
+    url = f"/v1/conversations/{conv}/goal"
+    run_id = card_held(hub)
+    set_goal(hub, conv)
+    wait(lambda: len(hub.app.state.goals._later) == 1)  # its first turn waits for the card
+    assert hub.post(f"{url}/pause").status_code == 202
+    assert hub.post(f"{url}/resume").status_code == 202
+    time.sleep(0.5)
+    one_turn_after_the_card(hub, conv, worker, run_id)
+
+
+def test_resume_that_lands_inside_the_pause_keeps_its_waiting_turn(hub, repo, monkeypatch):  # noqa: F811
+    """ВО9, the two buttons at once: «Продолжить» is answered while «Пауза» is still telling of itself - the turn
+    «Продолжить» queued for the card is not the one «Пауза» came to take off, and stays; the goal's one turn begins
+    when the card comes."""
+    started_up(hub)
+    real, goals_ = hub.app.state.bus.publish, hub.app.state.goals
+
+    async def resumed_at_once(kind, payload, *args, **kwargs):
+        if kind == "goal.status" and payload["status"] == "paused":
+            await goals_.resume(payload["conversation_id"], None, by="app")
+        return await real(kind, payload, *args, **kwargs)
+
+    monkeypatch.setattr(hub.app.state.bus, "publish", resumed_at_once)
+    worker = use(hub, Gated("agent", ["Пробую.", WRITE, "Записал done.txt."]))
+    _pid, conv = chat_with_project(hub, repo, worker)
+    run_id = card_held(hub)
+    set_goal(hub, conv)
+    wait(lambda: len(goals_._later) == 1)
+    assert hub.post(f"/v1/conversations/{conv}/goal/pause").status_code == 202
+    assert goal(hub, conv)["goal"]["status"] == "active"  # resumed while the pause was told
+    time.sleep(0.5)
+    one_turn_after_the_card(hub, conv, worker, run_id)
+
+
+def test_resume_while_the_check_still_runs_begins_no_turn_beside_it(hub, repo):  # noqa: F811
+    """ВО9: «Пауза» and «Продолжить» pressed while the judge still read the last turn - «Продолжить» began the next
+    turn at once, beside the check: its note knew nothing of what the check would say, and the check's own way on
+    met a busy chat. Now no turn of the goal begins while the end of its last one is worked through: the one asked
+    for begins when that is over, if the check itself has begun none."""
+    started_up(hub)
+    referee = use(hub, Cloudy("judge", [verdict("INCOMPLETE", ["в README нет строки о запуске"], "Допиши README"),
+                                        verdict("ACHIEVED")]))  # fmt: skip
+    worker = use(hub, Gated("agent", ["Пробую.", "Дописал README."]))
+    pid, conv = chat_with_project(hub, repo, worker)
+    assert hub.patch(f"/v1/projects/{pid}", json={"cloud_ok": True}).status_code == 200  # the judge is a cloud model
+    url = f"/v1/conversations/{conv}/goal"
+    referee.gate.clear()
+    set_goal(hub, conv, judge_model_id="judge/m",
+             criteria=[{"command": "exit 0"}, {"rule": "В README сказано, как запускать"}])  # fmt: skip
+    wait(referee.waiting.is_set)  # the first turn is over, its check is with the judge
+    assert hub.post(f"{url}/pause").status_code == 202
+    assert hub.post(f"{url}/resume").json()["goal"]["status"] == "active"
+    time.sleep(1.0)
+    assert len(worker.prompts) == 1 and goal(hub, conv)["checking"]  # no turn beside the check
+    referee.gate.set()
+    done = settled(hub, conv, "achieved", "blocked", "budget", "paused")
+    assert [(c["route"], c["turn"]) for c in done["checks"]] == [("continue", 1), ("achieved", 2)]
+    assert note_kinds(hub, conv) == ["start", "continuation"] and len(worker.prompts) == 2
+    assert "THE JUDGE SAYS: Допиши README" in hub_note(worker.prompts[1])

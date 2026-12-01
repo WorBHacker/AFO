@@ -58,7 +58,7 @@ import logging
 import re
 import sqlite3
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -948,11 +948,17 @@ def _found_of(check: dict[str, Any]) -> dict[str, Any]:
 
 @dataclasses.dataclass
 class _Check:
-    """A goal's check going on: what «Пауза», «Снять» and «Стоп» need of it (ВО5)."""
+    """The end of a chat's turn as the goal works through it (`turn_ended`): what the turn used, its check, the way
+    on. Kept while that goes on: what «Пауза», «Снять» and «Стоп» need of the check (ВО5), and the turn asked for
+    meanwhile - no turn of the goal begins beside it (ВО9)."""
 
+    runs: bool = False  # the check itself: from `goal.checking` to its `goal.check` - the window's «проверка»
     commands: bool = True  # its criteria's commands are still ahead or run now; after them - the hub's look, the judge
     terminal: str = ""  # the terminal its command runs in now
     stopped: bool = False  # the person's word ended its commands before they were through: it decides nothing
+    then: Callable[[], Awaitable[None]] | None = None  # a turn asked for meanwhile: begun when this is through
+    # whose work this is: the turn it begins itself is the way on, not a turn beside it
+    task: asyncio.Task | None = dataclasses.field(default_factory=asyncio.current_task)
 
 
 class _Watched:
@@ -990,9 +996,9 @@ class Goals:
         self._counted: set[str] = set()  # chats whose running turn is the goal's: it counts even if paused meanwhile
         self._began: dict[str, dict[str, str]] = {}  # a goal's turn running: its projects' trees at its start (21.1)
         self._laned: set[str] = set()  # chats whose goal's turn holds the card's queue (61.8) till the turn ends
-        self._later: set[asyncio.Task] = set()  # goals' turns waiting in that queue
+        self._later: dict[str, asyncio.Task] = {}  # goal -> its turn waiting in that queue: one at most (ВО9)
         self._folded: dict[str, tuple[str, int]] = {}  # chat -> (its goal, the message its request folds to: compact)
-        self._checking: dict[str, _Check] = {}  # chats whose goal's check runs now (`get`), and the check
+        self._checking: dict[str, _Check] = {}  # chats whose turn's end is worked through now (`turn_ended`)
 
     async def start(self) -> list[str]:
         """Goals the last hub left at work go on (D16): each active one gets its next turn."""
@@ -1017,7 +1023,7 @@ class Goals:
         found = await self._db.acall(read)
         # the check itself, not the turn it starts after it - the window's «проверка» stood through that turn
         # («Стабилизация» 2026-11-27, «окно "Цели" не обновляется в реальном времени»)
-        found["checking"] = conversation_id in self._checking
+        found["checking"] = (check := self._checking.get(conversation_id)) is not None and check.runs
         return found
 
     async def set(self, conversation_id: str, data: dict[str, Any], *, by: str) -> dict[str, Any]:
@@ -1137,14 +1143,17 @@ class Goals:
 
     async def pause(self, conversation_id: str, *, by: str) -> dict[str, Any]:
         """No next turn starts; a turn running now finishes (and counts). A check running now ends at once (ВО5): its
-        command is stopped, and what it found decides nothing."""
+        command is stopped, and what it found decides nothing. A turn that waits for the card waits no more (ВО9)."""
         goal = await self._open(conversation_id)
+        waiting = self._later.get(goal["id"])  # as the pause found it
         paused = None
         if goal["status"] == "active":
             paused = await self._status(goal, "paused", tr("на паузе ({by})", by=by), over=("active",))
         if paused is None:  # not at work - or no longer: a check has just stopped or closed it
             goal = await self._open(conversation_id)
             raise GoalConflict(f"the goal is {goal['status']}, not at work")
+        if waiting is not None and self._later.get(goal["id"]) is waiting:
+            self._unqueue(goal["id"])  # not a turn «Продолжить» has queued since: that one stays
         await self._stop_check(conversation_id)
         return paused
 
@@ -1173,26 +1182,39 @@ class Goals:
         goal = resumed
         if (offer := self._offers.pop(goal["id"], None)) is not None:
             offer.cancel()  # resumed as it is: the card to go back closes unanswered
-        if conversation_id not in self._chat.busy:  # else the turn that runs now hands over when it ends
-            await self._next(goal, head=f"The user resumed the goal ({by}).")
+        head = f"The user resumed the goal ({by})."
+        if (check := self._beside(conversation_id)) is not None:
+            # the end of its last turn is worked through now - a check «Пауза» stopped, the judge still reading
+            # (ВО9): no turn begins beside it. The next one begins when that is over, from what it found
+            check.then = lambda: self._resumed(goal["id"], head)
+        elif conversation_id not in self._chat.busy:  # else the turn that runs now hands over when it ends
+            await self._next(goal, head=head)
         return await self._db.acall(lambda conn: get_goal(conn, goal["id"]))
+
+    async def _resumed(self, goal_id: str, head: str) -> None:
+        """The turn «Продолжить» asked for while the last one's end was worked through (`resume`): begun now, if the
+        goal still works - `_turn` begins none when that end has begun one itself."""
+        goal = await self._db.acall(lambda conn: get_goal(conn, goal_id))
+        if goal["status"] == "active":
+            await self._next(goal, head=head)
 
     async def clear(self, conversation_id: str, *, by: str) -> dict[str, Any]:
         """The goal is given up: no next turn (a turn running now finishes; a check running now ends at once, its
-        command stopped - ВО5)."""
+        command stopped - ВО5; a turn that waits for the card waits no more - ВО9)."""
         goal = await self._open(conversation_id)
         cleared = await self._status(goal, "cleared", tr("снята ({by})", by=by), over=OPEN, ended=True)
         if cleared is None:  # a check closed it a moment ago
             raise GoalMissing("the chat has no goal")
         if (offer := self._offers.pop(goal["id"], None)) is not None:
             offer.cancel()
+        self._unqueue(goal["id"])
         await self._stop_check(conversation_id)
         return cleared
 
     async def stop(self, conversation_id: str) -> bool:
         """«Стоп» pressed while the goal's check runs - the chat has no answer to stop then (ВО5): the check's
         command is ended, and the goal waits as after a stopped turn. False: no check runs there now."""
-        if conversation_id not in self._checking:
+        if (check := self._checking.get(conversation_id)) is None or not check.runs:
             return False
         goal = await self._db.acall(lambda conn: goal_of(conn, conversation_id))
         if goal is not None:
@@ -1205,7 +1227,7 @@ class Goals:
         tree, as a terminal the person stops - and no next one starts. Past its commands (the hub's look, the judge)
         there is nothing to end: it finishes, and the goal's status says whether its word counts."""
         check = self._checking.get(conversation_id)
-        if check is None or not check.commands:
+        if check is None or not check.runs or not check.commands:
             return
         check.stopped = True
         if check.terminal and self._chat.terminals is not None:
@@ -1268,12 +1290,20 @@ class Goals:
         self._free_lane(conversation_id)  # its turn's place in the card's queue: the next one's (61.8)
         lock = self._locks.setdefault(conversation_id, asyncio.Lock())
         async with lock:
+            # from here - nothing was awaited since the lock was free - till this is through, no turn of the chat's
+            # goal begins beside it (ВО9), only the one it begins itself: one asked for meanwhile is left in
+            # `check.then` (`_left`, `resume`)
+            check = self._checking[conversation_id] = _Check()
             try:
-                await self._turn_ended(conversation_id, outcome)
+                await self._turn_ended(conversation_id, outcome, check)
             finally:
                 self._checking.pop(conversation_id, None)
+                # «Продолжить», a new goal, a turn whose place on the card came meanwhile: begun now, whatever
+                # became of this turn's end - nobody else will begin it (the hub stopping: after the restart)
+                if check.then is not None and not self._chat.stopping:
+                    await check.then()
 
-    async def _turn_ended(self, conversation_id: str, outcome: Outcome) -> None:
+    async def _turn_ended(self, conversation_id: str, outcome: Outcome, check: _Check) -> None:
         """`turn_ended`, under the chat's lock: what the turn used is said at once (`goal.counted`), the check
         runs between `goal.checking` and its `goal.check`."""
         goal = await self._db.acall(lambda conn: goal_of(conn, conversation_id))
@@ -1317,7 +1347,11 @@ class Goals:
         if lost := await self._no_copy(conversation_id):  # the copy is gone meanwhile: no check in the project itself
             await self._checked(goal, "blocked", None, {}, lost)
             return
-        check = self._checking[conversation_id] = _Check()
+        # from here «Пауза», «Снять» and «Стоп» stop the check (`_stop_check`); one of them that came a moment
+        # before - since the turn was counted - is seen by the look right after: no command runs for it (ВО5)
+        check.runs = True
+        if not await self._at_work(goal["id"]):
+            return
         await self._bus.publish("goal.checking", {"conversation_id": conversation_id, "goal_id": goal["id"]},
                                 persist=False)  # fmt: skip
         changed = await self._changed(conversation_id, began or {})  # before the checks' commands run
@@ -1855,7 +1889,9 @@ class Goals:
             return checks(conn, goal["id"], 1)[0] if cur.lastrowid else None
 
         check = await self._db.acall(write)
-        self._checking.pop(goal["conversation_id"], None)  # checked: the window reads it so from here on
+        going = self._checking.get(goal["conversation_id"])
+        if going is not None and going.task is asyncio.current_task():
+            going.runs = False  # checked: the window reads it so from here on
         await self._bus.publish("goal.check", {"conversation_id": goal["conversation_id"], "goal_id": goal["id"],
                                                "check": check})  # fmt: skip
 
@@ -1885,43 +1921,79 @@ class Goals:
         """Starts the goal's next turn - the strong model's when it is a `hard` one and the contract names one
         (11.7); one that cannot start stops the goal for the human (why - in its detail). A turn on a local model
         takes the card's queue of work without the person (61.8): free - at once; else it waits there apart, and
-        whoever asked goes on. `read`: the rows of the user's words the note holds (`_words`)."""
+        whoever asked goes on - the goal's one waiting turn (ВО9): asked for again, the newer takes its place.
+        `read`: the rows of the user's words the note holds (`_words`)."""
         conversation_id = goal["conversation_id"]
-        if conversation_id in self._chat.busy:  # the user is chatting: their turn hands over when it ends
-            return
         if not await self._at_work(goal["id"]):  # paused or cleared a moment ago (ВО5): the caller's copy is older
             return
+        if conversation_id in self._chat.busy:  # the user is chatting: their turn hands over when it ends
+            return
+        if self._left(goal, note, hard, read):
+            return
         model_id = worker(goal, hard)[0]
+        laned = False
         if await self._db.acall(lambda conn: on_card(store.get_model(conn, model_id))):
             lane = self._chat.card.lane
             if lane.locked():
                 log.info("goal %s waits for the card: other work without the person is on it", goal["id"])
                 await self._bus.publish("goal.waiting", {"conversation_id": conversation_id, "goal_id": goal["id"],
                                                          "why": "card"}, persist=False)  # fmt: skip
-                waiting = asyncio.create_task(self._turn_later(goal["id"], note, hard, read or []))
-                self._later.add(waiting)
-                waiting.add_done_callback(self._later.discard)
+                self._unqueue(goal["id"])
+                waiting = self._later[goal["id"]] = asyncio.create_task(
+                    self._turn_later(goal["id"], note, hard, read or []))  # fmt: skip
+                waiting.add_done_callback(lambda done: self._later.pop(goal["id"], None)
+                                          if self._later.get(goal["id"]) is done else None)  # fmt: skip
                 waiting.add_done_callback(log_task_exception)
                 return
             await lane.acquire()  # free: taken at once - no await in between
             self._laned.add(conversation_id)
-        await self._begin_turn(goal, note, hard, read or [])
+            laned = True
+        await self._begin_turn(goal, note, hard, read or [], laned)
 
     async def _turn_later(self, goal_id: str, note: str, hard: str, read: list[int]) -> None:
-        """A goal's turn whose place in the card's queue has come (61.8): it starts if the goal still works and the
-        user is not chatting there now."""
+        """A goal's turn whose place in the card's queue has come (61.8): it starts if the goal still works, the
+        user is not chatting there now, and the end of the chat's last turn is not being worked through."""
         lane = self._chat.card.lane
         await lane.acquire()
+        if self._later.get(goal_id) is asyncio.current_task():
+            # it waits no more, and is not taken off as a waiting one: «Пауза» from here on is seen by the turn's
+            # own last look at the goal (`_begin_turn`)
+            del self._later[goal_id]
         try:
             goal = await self._db.acall(lambda conn: get_goal(conn, goal_id))
         except BaseException:
             lane.release()
             raise
-        if goal is None or goal["status"] != "active" or goal["conversation_id"] in self._chat.busy:
+        conversation_id = goal["conversation_id"]
+        if goal["status"] != "active" or conversation_id in self._chat.busy or self._left(goal, note, hard, read):
             lane.release()
             return
-        self._laned.add(goal["conversation_id"])
-        await self._begin_turn(goal, note, hard, read)
+        self._laned.add(conversation_id)
+        await self._begin_turn(goal, note, hard, read, True)
+
+    def _unqueue(self, goal_id: str) -> None:
+        """The goal's turn that waits for the card, if there is one, waits no more (ВО9): «Пауза», «Снять» - or a
+        turn asked for in its place. The person's words its note held stay unread, for the next note (ВО11)."""
+        if (waiting := self._later.pop(goal_id, None)) is not None:
+            waiting.cancel()
+
+    def _beside(self, conversation_id: str) -> _Check | None:
+        """The end of the chat's last turn, when another task works through it now (`turn_ended`: what the turn
+        used, its check, the way on) - None when nobody does, or this very task. No turn of the goal begins beside
+        it (ВО9): the turn's marks - its count, its guard, its trees - are the chat's, one turn's at a time, and the
+        check would be kept under the wrong turn."""
+        check = self._checking.get(conversation_id)
+        return None if check is None or check.task is asyncio.current_task() else check
+
+    def _left(self, goal: dict[str, Any], note: str, hard: str, read: list[int] | None) -> bool:
+        """Whether the turn is left for later: the end of the chat's last turn is worked through now (`_beside`).
+        It begins when that is over (`turn_ended`) - if the goal still works then and that end has begun no turn
+        itself: `_turn` looks again. Asked for twice meanwhile, the last one stays."""
+        check = self._beside(goal["conversation_id"])
+        if check is None:
+            return False
+        check.then = lambda: self._turn(goal, note, hard=hard, read=read)
+        return True
 
     def _free_lane(self, conversation_id: str) -> None:
         if conversation_id in self._laned:
@@ -1935,37 +2007,46 @@ class Goals:
                                                              (goal_id,)).fetchone())  # fmt: skip
         return row is not None and row[0] == "active"
 
-    async def _begin_turn(self, goal: dict[str, Any], note: str, hard: str, read: list[int]) -> None:
+    async def _begin_turn(self, goal: dict[str, Any], note: str, hard: str, read: list[int], laned: bool) -> None:
         """The turn itself (`_turn`): it ends in `turn_ended`, which lets the card's queue go on; one that does not
-        start lets it go here. Once it has begun, the user's words its note holds (`read`) are read (ВО11)."""
+        start lets it go here - `laned`: this turn took the queue (another turn of the chat may hold it: not this
+        one's to let go). Once it has begun, the user's words its note holds (`read`) are read (ВО11)."""
         conversation_id = goal["conversation_id"]
         model_id, why = worker(goal, hard)
+        text = note
         if why == "plan":
             end = note.rfind("</goal_loop>")
-            note = f"{note[:end]}{PLAN_LINE}\n{note[end:]}"
+            text = f"{note[:end]}{PLAN_LINE}\n{note[end:]}"
         mark = {"model_id": model_id, "why": why} if goal.get("strong_model_id") else None  # seen in the feed (D11)
+        marked = False  # the chat's marks of a goal's running turn are this turn's
         try:
             if lost := await self._no_copy(conversation_id):  # no turn in the project itself (ВО6): for the human
-                self._free_lane(conversation_id)
+                if laned:
+                    self._free_lane(conversation_id)
                 await self._status(goal, "blocked", lost, over=("active",))
                 return
             if not goal["turns_used"]:  # a project with no starting point yet: its copy was made only now
                 await self._baselines(goal)
             began = await self._trees(conversation_id)  # what the turn changes: from here
-            # paused or cleared while it got ready (ВО5): the turn does not begin. The last look - nothing is awaited
-            # between it and the chat's taking the turn (`go_on`)
-            if not await self._at_work(goal["id"]):
-                self._free_lane(conversation_id)
+            # The last look - nothing is awaited between it and the chat's taking the turn (`go_on`). The turn does
+            # not begin when the goal was paused or cleared while it got ready (ВО5), nor when the chat has a turn
+            # now or its last one's end is being worked through (ВО9): the marks below are the chat's - a second
+            # turn would take them from the first, and its failing to start would take them away
+            if (not await self._at_work(goal["id"]) or conversation_id in self._chat.busy
+                    or self._left(goal, note, hard, read)):  # fmt: skip
+                if laned:
+                    self._free_lane(conversation_id)
                 return
             self._began[conversation_id] = began
             self._counted.add(conversation_id)
             # what the chat asks at each tool call of this turn (11.4): the constraints, whether it investigates
             self._chat.guards[conversation_id] = guard.TurnGuard(guard.rules(goal["constraints"]),
                                                                  bool(goal["investigating"]))  # fmt: skip
-            await self._chat.go_on(conversation_id, model_id, note, effort=goal["effort"],
+            marked = True
+            await self._chat.go_on(conversation_id, model_id, text, effort=goal["effort"],
                                    limits=Limits(max_steps=TURN_STEPS), mark=mark)  # fmt: skip
-            if read:  # the note is the worker's now. Only rows still unread: one of two notes made of the same words
-                # (the goal resumed while its turn waited for the card) has marked them already
+            if read:  # the note is the worker's now. Only rows still unread: a note made of the same words before
+                # this one (the turn that waited for the card when this one was asked for) may have marked them
                 now = utc_now()
                 await self._db.acall(lambda conn: conn.executemany(
                     "UPDATE goal_steering SET taken_at = ? WHERE id = ? AND taken_at IS NULL",
@@ -1974,13 +2055,16 @@ class Goals:
                                                   "turn": goal["turns_used"] + 1, "model_id": model_id},
                                     persist=False)  # fmt: skip  # the window: which turn is at work now
         except GatewayError as exc:
-            self._free_lane(conversation_id)
-            self._counted.discard(conversation_id)
-            self._chat.guards.pop(conversation_id, None)
-            self._began.pop(conversation_id, None)
+            if laned:
+                self._free_lane(conversation_id)
+            if marked:
+                self._counted.discard(conversation_id)
+                self._chat.guards.pop(conversation_id, None)
+                self._began.pop(conversation_id, None)
             if conversation_id in self._chat.busy or self._chat.stopping:  # the hub stops: at work after the restart
                 return
             await self._status(goal, "blocked", tr("следующий ход не начался: {error}", error=exc), over=("active",))
         except BaseException:
-            self._free_lane(conversation_id)
+            if laned:
+                self._free_lane(conversation_id)
             raise
