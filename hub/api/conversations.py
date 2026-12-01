@@ -296,5 +296,8 @@ async def continue_answer(
 async def cancel_run(
     conversation_id: str, request: Request, client: Annotated[Client, Depends(require_client)]
 ) -> dict:
+    """«Стоп»: the chat's answer at work is stopped - or, when none is and the chat's goal is being checked, that
+    check (ВО5: the criterion's command worked on, and «Стоп» answered that there was nothing to stop)."""
     await own_conversation(request, client, conversation_id)
-    return {"cancelled": request.app.state.chat.cancel(conversation_id)}
+    state = request.app.state
+    return {"cancelled": state.chat.cancel(conversation_id) or await state.goals.stop(conversation_id)}

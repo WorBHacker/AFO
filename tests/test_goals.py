@@ -779,6 +779,24 @@ def test_pause_and_stop_pressed_while_the_check_runs_hold(hub, repo):  # noqa: F
     assert [(c["route"], c["turn"]) for c in stopped["checks"]] == [("paused", 1), ("paused", 2)]
 
 
+def test_the_chats_stop_button_reaches_a_check_at_work(hub, repo):  # noqa: F811
+    """ВО5, the route's half: «Стоп» is the chat's `POST …/cancel`, and it asked only the chat's answers - while the
+    goal's check ran there was none, it answered `cancelled: false`, and the criterion's command worked on to its
+    end. The route asks the goal too (`Goals.stop`): the command is ended, the goal waits as after a stopped turn."""
+    started_up(hub)
+    worker = use(hub, Gated("agent", ["Работаю.", "Ещё работаю."]))
+    pid, conv = chat_with_project(hub, repo, worker)
+    set_goal(hub, conv, criteria=[holding(repo)])
+    tree = check_at_work(hub, pid, repo)
+    stopped = hub.post(f"/v1/conversations/{conv}/cancel")
+    assert stopped.status_code == 200 and stopped.json() == {"cancelled": True}, stopped.text
+    held = checked(hub, conv)  # the code before: when the command had worked its 30 s, and a turn after it
+    assert (held["goal"]["status"], held["goal"]["detail"]) == ("paused", "остановлено: проверка прервана")
+    assert (held["goal"]["turns_used"], len(worker.prompts)) == (1, 1)
+    ended_not_waited_for(tree, repo)
+    assert hub.post(f"/v1/conversations/{conv}/cancel").json() == {"cancelled": False}  # nothing is at work now
+
+
 def test_clear_pressed_while_the_check_runs_holds_and_a_new_goal_may_be_set(hub, repo):  # noqa: F811
     """ВО5: a goal cleared while its check ran went on when the criterion's command ended - a turn of a goal that is
     no more, counted to whichever goal the chat had by then; a check that stopped it wrote its status over «cleared»
