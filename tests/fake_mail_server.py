@@ -16,11 +16,13 @@ USER, PASSWORD = "anna@example.com", "app-password-1"
 
 
 class Box:
-    """The letters (uid, raw, seen) and what was sent."""
+    """The letters (uid, raw, seen) and what was sent; `validity` is the folder's UIDVALIDITY - a test changes it
+    when «the server numbered the folder anew»."""
 
     def __init__(self) -> None:
         self.letters: list[dict[str, Any]] = []
         self.sent: list[dict[str, Any]] = []
+        self.validity = 1
 
     def add(self, raw: bytes, seen: bool = False) -> int:
         uid = len(self.letters) + 1
@@ -64,9 +66,8 @@ class _Imap(socketserver.StreamRequestHandler):
                     self.say(f"{tag} NO no such mailbox\r\n")
                     continue
                 selected = True
-                self.say(
-                    f"* {len(self.box.letters)} EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n{tag} OK [READ-ONLY] done\r\n"
-                )
+                self.say(f"* {len(self.box.letters)} EXISTS\r\n* OK [UIDVALIDITY {self.box.validity}] ok\r\n"
+                         f"{tag} OK [READ-ONLY] done\r\n")  # fmt: skip
             elif command == "UID" and selected:
                 self.uid(tag, args)
             elif command == "LOGOUT":

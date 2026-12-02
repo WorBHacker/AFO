@@ -248,11 +248,24 @@ class Mailbox:
             raise MailError(f"the mailbox refused the login: {exc}") from exc
         return box
 
+    @property
+    def name(self) -> str:
+        """Which mailbox this is - its login and server, never the password: the mark of the letters seen is of it."""
+        s = self.settings
+        return f"{s['login']}@{s['imap_host']}:{s['imap_port']}".casefold()
+
     @staticmethod
-    def _select(box: imaplib.IMAP4, folder: str) -> None:
+    def _select(box: imaplib.IMAP4, folder: str) -> int:
+        """The folder, opened for reading; its UIDVALIDITY - the numbering its letters' uids are of (0 when the
+        server did not say)."""
         status, data = box.select(_quoted(folder), readonly=True)
         if status != "OK":
             raise MailError(f"no folder «{folder}»: {data[0].decode(errors='replace') if data else ''}")
+        _code, told = box.response("UIDVALIDITY")
+        try:
+            return int(told[-1]) if told and told[-1] else 0
+        except ValueError:
+            return 0
 
     def letters(self, folder: str = "INBOX", *, unread: bool = False, words: str = "",
                 limit: int = 20) -> list[dict[str, Any]]:  # fmt: skip
@@ -320,6 +333,28 @@ class Mailbox:
         finally:
             _close(box)
         return sorted(found, key=lambda f: f["uid"])
+
+    def news(self, uid: int | None, validity: int = 0,
+             folder: str = "INBOX") -> tuple[int, int, list[dict[str, Any]]]:  # fmt: skip
+        """What came after the letter `uid` of the folder's numbering `validity`: the numbering now, the newest
+        letter's uid, the letters (oldest first). With no `uid` - the first look - or when the server has numbered
+        the folder anew (RFC 3501, 2.3.1.1: the uids of before mean nothing now, ВО62), only where the mail is
+        now: what is there is not news."""
+        box = self._imap()
+        try:
+            now = self._select(box, folder)
+            first = uid is None or bool(validity and now and validity != now)
+            status, data = box.uid("SEARCH", "ALL" if first else f"UID {uid + 1}:*")
+            if status != "OK":
+                raise MailError(f"«{folder}» did not list its letters")
+            uids = [int(u) for u in (data[0] or b"").split()]
+            if first:
+                return now, max(uids, default=0), []
+            uids = [u for u in uids if u > uid]
+            found = self._headers(box, uids[-LIST_MAX:])
+        finally:
+            _close(box)
+        return now, max(uids, default=uid), sorted(found, key=lambda f: f["uid"])
 
     def send(self, to: list[str], subject: str, text: str, reply: dict[str, Any] | None = None) -> str:
         s = self.settings

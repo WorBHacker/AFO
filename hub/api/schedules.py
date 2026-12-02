@@ -45,6 +45,13 @@ def _refused(exc: Exception) -> HTTPException:
     return HTTPException(status_code=422, detail=str(exc))
 
 
+def _mail_soon(request: Request, found: dict[str, Any]) -> None:
+    """A mail schedule set up or turned on: its first look into the mail is the next tick's, not two minutes on -
+    a letter is news for it only after that look (ВО62)."""
+    if found["enabled"] and found["trigger"]["kind"] == "mail":
+        request.app.state.scheduler.look_at_mail()
+
+
 async def _checked_goal(request: Request, goal: dict[str, Any] | None) -> None:
     """The goal as an autonomous run would take it - refused now, not at three in the morning."""
     if goal is None:
@@ -70,6 +77,7 @@ async def add_schedule(body: Schedule, request: Request, client: Annotated[Clien
         found = await request.app.state.db.acall(lambda conn: sc.add_schedule(conn, body.model_dump(), datetime.now()))
     except sc.ScheduleError as exc:
         raise _refused(exc) from exc
+    _mail_soon(request, found)
     await request.app.state.bus.publish("schedule.added", {"schedule": found})
     return found
 
@@ -86,6 +94,7 @@ async def change_schedule(sid: str, body: ScheduleChange, request: Request,
         raise _refused(exc) from exc
     if found is None:
         raise HTTPException(status_code=404, detail="no such schedule")
+    _mail_soon(request, found)
     await request.app.state.bus.publish("schedule.changed", {"schedule": found})
     return found
 

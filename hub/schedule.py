@@ -43,7 +43,7 @@ GOAL_FIELDS = ("goal", "done_when", "model_id", "profile_id", "autonomy", "proje
                "max_minutes", "budget_usd", "max_replans", "planner_model_id", "screen_cloud")  # fmt: skip
 TICK_S = 20.0
 MAIL_EVERY_S = 120.0  # how often INBOX is looked into while a mail schedule is on
-MAIL_SEEN = "mail.seen_uid"  # settings: the newest letter already looked at
+MAIL_SEEN = "mail.seen_uid"  # settings: the newest letter already looked at - its uid, of which mailbox and numbering
 FILE_SETTLE_S = 3.0  # a file still being written: wait until it stays the same
 
 
@@ -193,11 +193,41 @@ def change_schedule(conn: sqlite3.Connection, sid: str, data: dict[str, Any], no
          int(checked["computer"]), int(checked["enabled"]), after.isoformat(timespec="minutes") if after else None,
          sid),
     )  # fmt: skip
+    forget_mail_unwatched(conn)  # the last mail schedule turned off, or made one of another kind
     return get_schedule(conn, sid)
 
 
 def delete_schedule(conn: sqlite3.Connection, sid: str) -> bool:
-    return conn.execute("DELETE FROM schedules WHERE id = ?", (sid,)).rowcount > 0
+    found = conn.execute("DELETE FROM schedules WHERE id = ?", (sid,)).rowcount > 0
+    forget_mail_unwatched(conn)
+    return found
+
+
+def mail_watched(conn: sqlite3.Connection) -> bool:
+    return any(s["enabled"] and s["trigger"]["kind"] == "mail" for s in schedules(conn))
+
+
+def mail_seen(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    """The mark of the mail looked at: the newest letter's `uid`, the `validity` (UIDVALIDITY) its number is of and
+    the mailbox (`box`: login and server). A mark of the versions before is a number alone - of a mailbox and a
+    numbering not known ("" and 0: taken for the ones there now)."""
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (MAIL_SEEN,)).fetchone()
+    try:
+        value = json.loads(row["value"]) if row else None
+        if isinstance(value, dict):
+            return {"uid": int(value["uid"]), "validity": int(value.get("validity") or 0),
+                    "box": str(value.get("box") or "")}  # fmt: skip
+        return {"uid": int(value), "validity": 0, "box": ""} if isinstance(value, int | float) else None
+    except KeyError, TypeError, ValueError:
+        return None
+
+
+def forget_mail_unwatched(conn: sqlite3.Connection) -> None:
+    """With no mail schedule on, nobody waits for letters and the mark of the last one seen goes (ВО62): it stayed
+    where the last schedule had left it, and one made or turned on later started at once on all that had come
+    meanwhile. With no mark its first look only notes where the mail is now."""
+    if not mail_watched(conn):
+        conn.execute("DELETE FROM settings WHERE key = ?", (MAIL_SEEN,))
 
 
 # ---------------------------------------------------------------- the hub's part
@@ -221,6 +251,7 @@ class Scheduler:
         self._seen: dict[str, float] = {}  # a file's path -> when it was last taken (a save fires several events)
         self._mail = mail  # the mailbox's tools (9.4b): new letters for the mail triggers
         self._mail_at = -1e9
+        self._mail_idle = False  # the mark of the letters seen was dropped: no mail schedule is on (ВО62)
         self._looking = asyncio.Lock()  # one look at the schedules at a time: the clock's, an event's, «сейчас» (ВО60)
 
     def start(self, *, clock: bool = True) -> None:
@@ -274,9 +305,14 @@ class Scheduler:
         await asyncio.to_thread(self._sync_watches, [s for s in found if s["enabled"]
                                                      and s["trigger"]["kind"] == "file"])  # fmt: skip
         mail_due = asyncio.get_running_loop().time() - self._mail_at >= MAIL_EVERY_S
-        if mail_due and any(s["enabled"] and s["trigger"]["kind"] == "mail" for s in found):
-            await self.check_mail()  # new letters: kept as events, started below
-            found = await self._db.acall(schedules)
+        if any(s["enabled"] and s["trigger"]["kind"] == "mail" for s in found):
+            if mail_due:
+                await self.check_mail()  # new letters: kept as events, started below
+                found = await self._db.acall(schedules)
+        elif not self._mail_idle:  # once: a mark the versions before left, or one written beside a removal
+            await self._db.acall(forget_mail_unwatched)
+            self._mail_idle = True
+            self._mail_at = -1e9  # the next mail schedule is looked for at once
         quiet = await self.quiet_now()
         started = []
         for s in found:
@@ -359,27 +395,38 @@ class Scheduler:
         await self.keep(kind, text, match)
         await self.tick()
 
+    def look_at_mail(self) -> None:
+        """The next tick looks into the mail, not waiting out MAIL_EVERY_S: a mail schedule was just set up, and
+        what comes before its first look is not news for it."""
+        self._mail_at = -1e9
+
     async def check_mail(self) -> int:
         """New letters in INBOX since the last look, kept for the mail triggers; how many there were. The first
-        look only notes where the mail is now: what was there before is not news."""
+        look only notes where the mail is now: what was there before is not news. A first look it is with no mark
+        (no mail schedule was on, ВО62), with a mark of another mailbox, and when the server has numbered the
+        folder anew (UIDVALIDITY) - there the numbers remembered say nothing: smaller ones made every letter old."""
         self._mail_at = asyncio.get_running_loop().time()
+        self._mail_idle = False
         if self._mail is None:
             return 0
         try:
             box = await self._mail.mailbox()
-            seen = await self._db.acall(lambda conn: conn.execute("SELECT value FROM settings WHERE key = ?",
-                                                                  (MAIL_SEEN,)).fetchone())  # fmt: skip
-            if seen is None:
-                newest, letters = await asyncio.to_thread(box.newest), []
-            else:
-                letters = await asyncio.to_thread(box.since, int(json.loads(seen["value"])))
-                newest = max([f["uid"] for f in letters], default=int(json.loads(seen["value"])))
+            seen = await self._db.acall(mail_seen)
+            if seen is not None and seen["box"] not in ("", box.name):
+                seen = None
+            validity, newest, letters = await asyncio.to_thread(box.news, seen["uid"] if seen else None,
+                                                                seen["validity"] if seen else 0)  # fmt: skip
         except Exception as exc:  # no mailbox, the server away: the next look tries again
             log.info("mail not looked into: %s", exc)
             return 0
-        await self._db.acall(lambda conn: conn.execute(
-            "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            (MAIL_SEEN, json.dumps(newest))))  # fmt: skip
+        mark = json.dumps({"uid": newest, "validity": validity, "box": box.name})
+
+        def note(conn: sqlite3.Connection) -> None:
+            if mail_watched(conn):  # the last mail schedule removed while the server answered: no mark is put back
+                conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET "
+                             "value = excluded.value", (MAIL_SEEN, mark))  # fmt: skip
+
+        await self._db.acall(note)
         for f in letters:
             heard = f"{f['from']} {f['subject']}".casefold()
             await self.keep("mail", f"новое письмо от {f['from']}: «{f['subject']}» (uid {f['uid']})",  # i18n: keep

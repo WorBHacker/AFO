@@ -152,3 +152,62 @@ def test_a_new_letter_starts_a_schedule(hub, servers):  # noqa: F811
     run = wait(lambda: hub.app.state.db.call(lambda c: c.execute(query, (schedule["id"],)).fetchone()))
     assert "новое письмо от Бухгалтерия <buh@example.org>: «Новый счёт»" in run["goal"] and "Привет" not in run["goal"]
     ended(hub, run["conversation_id"])
+
+
+def test_letters_that_came_while_nobody_waited_start_nothing(hub, servers):  # noqa: F811
+    """ВО62 (the audit of internal errors, step 9.4): the mark «the newest letter seen» moved only while a mail
+    schedule was on and outlived it - a schedule made (or turned on) later started at once on the letters that had
+    come meanwhile; and after the mailbox was changed for one whose letters have smaller numbers, nothing was news
+    for good. Now the mark goes with the last mail schedule, and it says which mailbox and which numbering of its
+    folder (UIDVALIDITY) it is of: another mailbox or numbering is a first look - where the mail is now."""
+    headers = unlocked(hub)
+    hub.put("/v1/mail", json={**servers.account(), "password": PASSWORD}, headers=headers)
+    use(hub, Scripted("agent", [[("finish", {"summary": "Разобрано.", "goal_met": True})]] * 4))
+    hub.put("/v1/agent/quiet", json={"enabled": False})
+    scheduler = hub.app.state.scheduler
+    body = {"title": "Почта", "goal": {"goal": "Разобрать письмо", "model_id": "agent/m", "autonomy": "free"},
+            "trigger": {"kind": "mail", "words": ""}}  # fmt: skip
+    query = "SELECT conversation_id, goal FROM agent_runs WHERE schedule_id = ? ORDER BY rowid"
+
+    def runs(sid: str) -> list[dict]:
+        return hub.app.state.db.call(lambda c: [dict(r) for r in c.execute(query, (sid,)).fetchall()])
+
+    def came(subject: str, box=servers.box) -> None:
+        box.add(letter("Иван <ivan@example.org>", subject, "…"))
+
+    first = hub.post("/v1/schedules", json=body).json()["id"]
+    assert hub.portal.call(scheduler.check_mail) == 0
+    assert hub.delete(f"/v1/schedules/{first}").status_code == 200
+    for subject in ("Пока никто не ждал 1", "Пока никто не ждал 2", "Пока никто не ждал 3"):
+        came(subject)
+    sid = hub.post("/v1/schedules", json=body).json()["id"]
+    assert hub.portal.call(scheduler.check_mail) == 0  # a new schedule's first look: what is there is old
+    came("Новый счёт")
+    assert hub.portal.call(scheduler.check_mail) == 1
+    hub.portal.call(scheduler.tick)
+    run = wait(lambda: runs(sid))[0]
+    assert "«Новый счёт»" in run["goal"] and "Пока никто не ждал" not in run["goal"]
+    ended(hub, run["conversation_id"])
+
+    assert hub.put(f"/v1/schedules/{sid}", json={"enabled": False}).status_code == 200
+    came("Пока выключено")
+    assert hub.put(f"/v1/schedules/{sid}", json={"enabled": True}).status_code == 200
+    assert hub.portal.call(scheduler.check_mail) == 0  # turned on again: the same
+
+    servers.box.validity, servers.box.letters = 2, servers.box.letters[:1]  # the server numbered the folder anew
+    assert hub.portal.call(scheduler.check_mail) == 0
+    came("После новой нумерации")  # its number is smaller than the one remembered
+    assert hub.portal.call(scheduler.check_mail) == 1
+
+    with MailServers() as other:  # another mailbox: its numbers say nothing about the first one's
+        for subject in ("В другом ящике 1", "В другом ящике 2", "В другом ящике 3"):
+            came(subject, other.box)
+        assert hub.put("/v1/mail", json={**other.account(), "password": PASSWORD}, headers=headers).status_code == 200
+        assert hub.portal.call(scheduler.check_mail) == 0
+        came("Новое в другом ящике", other.box)
+        assert hub.portal.call(scheduler.check_mail) == 1
+    hub.portal.call(scheduler.tick)
+    told = wait(lambda: runs(sid)[1:])[0]
+    assert "«После новой нумерации»" in told["goal"] and "«Новое в другом ящике»" in told["goal"]
+    assert "Пока выключено" not in told["goal"] and "В другом ящике 3" not in told["goal"]
+    ended(hub, told["conversation_id"])
