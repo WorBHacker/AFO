@@ -115,6 +115,15 @@ class Connections(QObject):
     def error(self) -> str:
         return self._error
 
+    @Property(str, notify=changed)
+    def storageWarning(self) -> str:
+        """The hub could not open Windows' store of secrets: what it is given lives until its restart (ВО48)."""
+        storage = self._data.get("storage") or {}
+        if storage.get("kept", True):
+            return ""
+        return tr("Хранилище паролей Windows недоступно: ключи и пароли работают только до перезапуска AFO, потом "
+                  "их придётся ввести снова. Причина: {detail}", detail=storage.get("detail") or "?")  # fmt: skip
+
     @Property(bool, notify=changed)
     def busy(self) -> bool:
         return self._busy
@@ -268,10 +277,16 @@ class Connections(QObject):
 
         def saved(result: dict[str, Any]) -> None:
             errors = (result.get("catalog") or {}).get("errors")
+            kept = result.get("kept", True)  # False: Windows' store did not open, the hub holds it in memory (ВО48)
             text = with_hint(tr("Сохранено, но список моделей не получен: {errors}", errors=errors)) if errors \
-                else tr("Сохранено")  # fmt: skip
-            self._notes[name] = {"ok": not errors, "text": text}
-            self.app.flash(tr("«{title}» сохранено в хабе", title=self._title(name)))
+                else tr("Сохранено") if kept \
+                else tr("Работает только до перезапуска AFO: хранилище паролей Windows недоступно")  # fmt: skip
+            self._notes[name] = {"ok": kept and not errors, "text": text}
+            if kept:
+                self.app.flash(tr("«{title}» сохранено в хабе", title=self._title(name)))
+            else:
+                self.app.flash(tr("«{title}» работает только до перезапуска AFO: хранилище паролей Windows недоступно",
+                                  title=self._title(name)), error=True)  # fmt: skip
             self.load()
             self.app.load_models()
 

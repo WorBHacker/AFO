@@ -13,6 +13,7 @@ from common.paths import DataPaths
 from common.plain_errors import explain
 from hub import autostart, diagnostics
 from hub import llama_config as lc
+from hub.secrets import Masking, MemorySecretStore
 from tests.test_tools import hub  # noqa: F401 - the hub fixture
 
 
@@ -74,8 +75,15 @@ models:
     monkeypatch.setattr(diagnostics.search, "ripgrep", lambda: None)
     state = types.SimpleNamespace(settings=types.SimpleNamespace(paths=DataPaths(tmp_path / "data").ensure(),
                                                                  llama_swap_url="http://127.0.0.1:8080"),
-                                  ripgrep=types.SimpleNamespace(error="нет связи с GitHub (ConnectError)"))  # fmt: skip
+                                  ripgrep=types.SimpleNamespace(error="нет связи с GitHub (ConnectError)"),
+                                  secrets=Masking(MemorySecretStore()))  # fmt: skip
     lines = {line["id"]: line for line in asyncio.run(diagnostics.check(state))}
+    assert "secrets" not in lines  # the store keeps: nothing to say (ВО48)
+    state.secrets = Masking(MemorySecretStore(lost="no usable keyring backend"))  # Windows' store did not open
+    kept = next(line for line in asyncio.run(diagnostics.check(state)) if line["id"] == "secrets")
+    assert kept["ok"] is False and kept["text"] == "хранилище паролей Windows недоступно: no usable keyring backend"
+    assert "до перезапуска AFO" in kept["advice"]
+    state.secrets = Masking(MemorySecretStore())
     assert lines["ripgrep"]["ok"] is None and "обходом файлов" in lines["ripgrep"]["text"]
     assert lines["ripgrep"]["advice"].endswith("когда будет связь (сейчас: нет связи с GitHub (ConnectError)).")
     assert lines["hub"]["ok"] and lines["llama-swap"]["ok"] is False and "Запуск" in lines["llama-swap"]["advice"]

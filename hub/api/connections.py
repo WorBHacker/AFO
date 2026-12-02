@@ -18,6 +18,7 @@ from common.i18n import tr
 
 from .. import connections as conns
 from ..auth import APP_CLIENT, Client
+from ..secrets import unkept
 from ..telegram import LINK_TTL_S, linked_chat, new_link_code, unlink
 from .deps import require_client
 
@@ -83,8 +84,9 @@ async def list_connections(request: Request, client: Annotated[Client, Depends(r
     found, chat = await state.db.acall(
         lambda conn: (conns.rows(state.secrets, conn, unlocked=unlocked), linked_chat(conn))
     )
+    lost = unkept(state.secrets)  # Windows' store did not open: keys live until the hub's restart only (ВО48)
     return {"password": state.lock.has_password, "unlocked": unlocked, "connections": found,
-            "telegram": {"linked": chat is not None}}  # fmt: skip
+            "telegram": {"linked": chat is not None}, "storage": {"kept": not lost, "detail": lost}}  # fmt: skip
 
 
 @router.post("/password")
@@ -152,7 +154,10 @@ async def set_connection(name: str, body: Value, request: Request, client: Annot
         await state.db.acall(lambda conn: conns.set_address(conn, name, value))
     else:
         state.secrets.set(name, value)
-    return await _changed(request, connection, is_set=True)
+    result = await _changed(request, connection, is_set=True)
+    if connection.kind != "address" and unkept(state.secrets):
+        result["kept"] = False  # it works, and is gone with the hub: the window says so and not «сохранено» (ВО48)
+    return result
 
 
 @router.delete("/{name}")

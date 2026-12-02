@@ -358,3 +358,60 @@ def test_choosing_a_providers_models(hub):
     assert saved["chosen"] == ["deepseek/deepseek-v4-pro", "qwen/qwen3.8-coder"] and "catalog" in saved
     assert row(hub, conns.OPENROUTER_API_KEY)["chosen"] == 2
     assert hub.get(f"/v1/connections/{ANTHROPIC_API_KEY}/models").status_code == 404  # its models are not chosen
+
+
+# --- the audit of internal errors, part 10 (step 10.3): the hub says when keys will not be kept ---
+
+
+def test_the_hub_says_when_keys_will_not_be_kept(isolated_data_dir, monkeypatch):
+    """ВО48: when Windows' store of secrets does not open, the hub kept keys in its memory and said so only in its
+    log - the window wrote «сохранено в хабе», and after a restart every key was gone with no word why. Now the state
+    of «Подключения» says the store is not there and why, a saved key's answer says it is not kept, and «Проверить
+    систему» has a line of its own. A real hub whose keyring has no store to open."""
+    import subprocess
+    import sys
+
+    from app.hub_client import connect
+    from common.paths import PROJECT_ROOT
+    from hub.secrets import STORE_ENV
+    from hub.settings import LLAMA_SWAP_URL_ENV, PORT_ENV
+    from tests.test_entry_points import free_port
+
+    monkeypatch.delenv(STORE_ENV)  # the hub's own choice of a store...
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")  # ...and none to open
+    # this hub must never reach the real Credential Manager: the same python in the same environment says first
+    # which store a hub would take here
+    chosen = subprocess.run(
+        [sys.executable, "-c", "from hub.secrets import default_secret_store as s; print(type(s()).__name__)"],
+        cwd=PROJECT_ROOT, capture_output=True, text=True, check=True,
+    ).stdout.strip()  # fmt: skip
+    assert chosen == "MemorySecretStore"
+    monkeypatch.setenv(PORT_ENV, str(free_port()))
+    monkeypatch.setenv(LLAMA_SWAP_URL_ENV, "http://127.0.0.1:9")
+    client = connect(data_paths().ensure(), timeout=60)
+    try:
+        storage = client.connections()["storage"]  # before any key is given
+        assert storage["kept"] is False and "keyring" in storage["detail"]
+        client.set_connections_password(PASSWORD)
+        ticket = client.unlock_connections(PASSWORD)
+        saved = client.set_connection(conns.TAVILY_API_KEY, "tvly-" + "a" * 24, ticket)
+        assert saved["set"] is True and saved["kept"] is False
+        address = client.set_connection(conns.SEARXNG_URL, "http://127.0.0.1:8888", ticket)
+        assert "kept" not in address  # an address is a setting: the database keeps it
+        line = next(one for one in client.support_check()["lines"] if one["id"] == "secrets")
+        assert line["ok"] is False and "до перезапуска" in line["advice"] and "keyring" in line["text"]
+    finally:
+        client.shutdown()
+        client.close()
+
+
+def test_a_store_that_keeps_says_nothing(hub):
+    """The other side of ВО48: a store that was asked for (the tests' one in memory, Windows' own) is no trouble -
+    no warning in the state, no word in a saved key's answer."""
+    assert hub.get("/v1/connections").json()["storage"] == {"kept": True, "detail": ""}
+    key = {"value": "tvly-" + "a" * 24}
+    saved = hub.put(f"/v1/connections/{conns.TAVILY_API_KEY}", json=key, headers=unlocked(hub))
+    assert saved.status_code == 200 and "kept" not in saved.json()
+    from hub.secrets import Masking, unkept
+
+    assert unkept(Masking(MemorySecretStore())) == "" and unkept(MemorySecretStore(lost="нет")) == "нет"

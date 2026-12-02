@@ -305,6 +305,7 @@ class FakeClient:
     token = "t"
     base_url = "http://127.0.0.1:8765"
     events_url = "ws://127.0.0.1:1/v1/events"
+    unkept = ""  # why the hub's store of secrets keeps nothing past a restart (ВО48); "" - it keeps
 
     def __init__(self):
         self.sent = []
@@ -1394,7 +1395,7 @@ class FakeClient:
              "site": "https://t.me/BotFather", "hint": "123456789:AA…", "set": False, "tail": ""},
         ]  # fmt: skip
         return {"password": self.password is not None, "unlocked": unlocked, "connections": rows,
-                "telegram": {"linked": False}}  # fmt: skip
+                "telegram": {"linked": False}, "storage": {"kept": not self.unkept, "detail": self.unkept}}  # fmt: skip
 
     def set_connections_password(self, password, old=""):
         if self.password is not None and old != self.password:
@@ -1460,7 +1461,7 @@ class FakeClient:
         self._open(ticket)
         self.secret_calls.append(("set", name, value))
         self.key = self.key or name == "anthropic_api_key"
-        return {"name": name, "set": True, "catalog": {"synced": 2}}
+        return {"name": name, "set": True, "catalog": {"synced": 2}} | ({"kept": False} if self.unkept else {})
 
     def delete_connection(self, name, ticket):
         self._open(ticket)
@@ -13681,6 +13682,49 @@ def test_strata_models_in_the_catalog_and_their_settings_in_the_models_sheet(qap
         wait_until(lambda: not app.bg.busy and not setup.launchBusy)
         assert app.client.model_calls[-1] == ("strata", "flash", {"context": 131072, "kv": "q4_0"})
         assert "«Установки»" in setup.launchStatus and not setup.strataDirty
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+# --- the audit of internal errors, part 10 (step 10.3): the sheet says when keys will not be kept ---
+
+
+def test_the_sheet_says_when_keys_will_not_be_kept(qapp):
+    """ВО48: the hub could not open Windows' store of secrets and keeps keys in its memory - the window wrote
+    «сохранено в хабе» all the same, and after a restart the keys were gone. Now the sheet of connections says so
+    at its top, and a saved key's own line says it works until the restart only."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.unkept = "no usable keyring backend"
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        conns = app.connections
+        sheet = quick.window.findChild(QObject, "connectionsSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and conns.state == "new")
+        conns.createPassword("секрет-1", "секрет-1")
+        wait_until(lambda: conns.state == "open")
+        conns.save("anthropic_api_key", "sk-ant-test")
+        wait_until(lambda: conns.items[0]["note"] != "" and not conns.busy)
+        assert "до перезапуска" in conns.items[0]["note"] and conns.items[0]["noteOk"] is False
+        assert "до перезапуска" in app.flashText and app.flashError
+        warning = quick.window.findChild(QObject, "storageWarning")
+        assert "до перезапуска" in conns.storageWarning and "no usable keyring backend" in conns.storageWarning
+        assert warning.property("visible") and warning.property("text") == conns.storageWarning
+
+        client.unkept = ""  # a hub whose store opened: nothing to say
+        conns.save("anthropic_api_key", "sk-ant-again")
+        wait_until(lambda: conns.items[0]["note"] == "Сохранено" and conns.storageWarning == "")
+        assert not warning.property("visible") and "сохранено в хабе" in app.flashText and not app.flashError
+        for _ in range(10):
+            QApplication.processEvents()
         assert quick.warnings == []
     finally:
         quick.close()

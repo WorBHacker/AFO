@@ -31,6 +31,7 @@ from common.i18n import decimal, tr
 from . import autostart, engines, hf, llama_config, search, secret_filter, store
 from .gateway.base import PRICES_FRESH_DAYS
 from .gateway.registry import PRICE_PAGES
+from .secrets import unkept
 from .setup import page_file
 from .system_status import memory_sample
 
@@ -154,6 +155,12 @@ async def check(state: Any) -> list[dict[str, Any]]:
     lines.append(_line("hub", tr("Хаб"), True, tr("AFO {version} работает, данные в {folder}", version=__version__,
                                                   folder=paths.root)))  # fmt: skip
     lines.append(crashes_line(paths.logs, datetime.now()))
+    lost = unkept(state.secrets)
+    if lost:  # ВО48: said in the hub's log only, the keys were gone after a restart with no word why
+        advice = tr("Ключи и пароли работают только до перезапуска AFO — потом их придётся ввести снова. Проверьте, "
+                    "что служба Windows «Диспетчер учётных данных» работает, и перезапустите AFO.")  # fmt: skip
+        lines.append(_line("secrets", tr("Хранилище ключей"), False,
+                           tr("хранилище паролей Windows недоступно: {detail}", detail=lost), advice))  # fmt: skip
 
     taken = await asyncio.to_thread(autostart.port_taken, url)
     lines.append(llama_swap_line(url, taken is None and await autostart.answers(url), taken))

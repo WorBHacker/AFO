@@ -114,10 +114,13 @@ class KeyringSecretStore:
 
 
 class MemorySecretStore:
-    """In-process secrets, for tests and for a run that must not touch the OS store."""
+    """In-process secrets, for tests and for a run that must not touch the OS store. `lost` - why it stands where
+    the OS store was wanted: what it is given is gone with the hub, and the hub says so (ВО48); "" when memory was
+    asked for."""
 
-    def __init__(self, initial: dict[str, str] | None = None):
+    def __init__(self, initial: dict[str, str] | None = None, *, lost: str = ""):
         self._data = dict(initial or {})
+        self.lost = lost
 
     def get(self, name: str) -> str | None:
         return self._data.get(name)
@@ -176,8 +179,15 @@ def masked(value: str) -> None:
         mask_exactly("".join(value.split()), MASK_FROM)
 
 
+def unkept(store: SecretStore) -> str:
+    """Why what this store is given will not outlive the hub; "" - it will. The hub's own store is a `Masking`
+    around the one that keeps."""
+    return str(getattr(getattr(store, "store", store), "lost", ""))
+
+
 def default_secret_store() -> SecretStore:
-    """The OS store when keyring has a usable backend, else an in-memory store with a warning."""
+    """The OS store when keyring has a usable backend, else an in-memory store with a warning - in the log, and in
+    all the hub tells of its secrets (`unkept`)."""
     if os.environ.get(STORE_ENV, "").lower() == "memory":
         return MemorySecretStore()
     try:
@@ -189,4 +199,4 @@ def default_secret_store() -> SecretStore:
         return KeyringSecretStore()
     except Exception as exc:
         log.warning("no OS secret store (%s); keys will live in memory for this run only", exc)
-        return MemorySecretStore()
+        return MemorySecretStore(lost=str(exc) or type(exc).__name__)

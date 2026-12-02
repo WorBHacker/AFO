@@ -100,6 +100,17 @@ Sheet {
     }
 
     Text {
+        objectName: "storageWarning"
+        visible: Services.storageWarning !== ""
+        width: parent.width
+        wrapMode: Text.Wrap
+        text: Services.storageWarning
+        color: Theme.p.error
+        font.family: Theme.uiFont
+        font.pixelSize: 13
+    }
+
+    Text {
         objectName: "connectionsError"
         visible: Services.error !== ""
         width: parent.width
