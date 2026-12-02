@@ -52,6 +52,7 @@ from common.paths import DataPaths
 
 from . import projects, store
 from .auth import create_client, find_client, rotate_token
+from .changes import write_atomic
 from .db import Database
 from .events import EventBus
 from .gateway import GatewayError, Model, ProviderError
@@ -79,6 +80,7 @@ LIMITS_KEY = "claude_code.limits"  # the subscription's limits as last told, per
 LIMIT_RETRY_S = 600  # a reached limit with no reset said: tried again after this
 EARLIER_CHARS = 6_000  # of the chat so far, given in words with the first message of a Claude Code session
 STDERR_LINES = 30
+TOKEN_READS = (0.1, 0.2, None)  # a token file read empty is read again after these waits, then a new token is made
 STDERR_WAIT_S = 2.0  # after the CLI ended: its last words are read to their end (they say why it ended)
 # the CLI's words when `--resume` names a session it no longer has (2.1.334, read in its own file): it clears old
 # sessions away after about thirty days
@@ -521,26 +523,42 @@ class ClaudeCodeRunner:
         self._hub_url = hub_url
         self._find = find
         self.turns: dict[str, Turn] = {}  # conversation_id -> its turn now running
+        self._token_lock = threading.Lock()  # turns starting at once ask for the token one at a time (ВО57)
         self._versions: dict[tuple[str, ...], tuple[int, ...] | None] = {}  # each CLI's version, asked once
 
     # --- the hub's MCP for Claude Code ---
 
     def token(self) -> str:
-        """The hub's own client for the Claude Code it starts: a cloud client (D32), its token kept in data/tokens."""
+        """The hub's own client for the Claude Code it starts: a cloud client (D32), its token kept in data/tokens.
+
+        A new token ends the old one, and the old one is in the MCP config of every turn now running (ВО57): so one
+        caller at a time; the file is written only when its token is not the client's, and whole - no one reads
+        half of it; and a file read empty (another program has it for a moment) is read again before a new token
+        is made."""
         token_file = self._paths.tokens / f"{HUB_CLIENT}.token"
+        with self._token_lock:
+            stored = ""
+            for wait in TOKEN_READS:
+                try:
+                    stored = token_file.read_text(encoding="utf-8").strip()
+                except FileNotFoundError:
+                    break
+                except OSError as exc:  # held by another program
+                    log.warning("the hub's Claude Code token could not be read: %s", exc)
+                if stored or wait is None:
+                    break
+                time.sleep(wait)
 
-        def ensure(conn: sqlite3.Connection) -> str:
-            if token_file.is_file():
-                stored = token_file.read_text(encoding="utf-8").strip()
+            def ensure(conn: sqlite3.Connection) -> tuple[str, bool]:
                 if stored and find_client(conn, stored):
-                    return stored
-            exists = conn.execute("SELECT 1 FROM clients WHERE name = ?", (HUB_CLIENT,)).fetchone()
-            return rotate_token(conn, HUB_CLIENT) if exists else create_client(conn, HUB_CLIENT, cloud=True)
+                    return stored, False
+                exists = conn.execute("SELECT 1 FROM clients WHERE name = ?", (HUB_CLIENT,)).fetchone()
+                return (rotate_token(conn, HUB_CLIENT) if exists else create_client(conn, HUB_CLIENT, cloud=True)), True
 
-        token = self._db.call(ensure)
-        self._paths.tokens.mkdir(parents=True, exist_ok=True)
-        token_file.write_text(token, encoding="utf-8")
-        return token
+            token, new = self._db.call(ensure)
+            if new:
+                write_atomic(token_file, token.encode("utf-8"))
+            return token
 
     def mcp_config(self, name: str, conversation_id: str | None = None) -> Path:
         """An --mcp-config file: the hub's MCP over HTTP, with the token (and the chat, for its approvals)."""

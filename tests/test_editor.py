@@ -50,6 +50,29 @@ def test_what_vs_code_reports(hub, repo):  # noqa: F811
     assert [e["payload"]["command"] for e in feed] == ["pytest -q"]
 
 
+def test_an_invalid_request_is_answered_without_what_was_sent_and_half_a_smiley_is_no_crash(hub):  # noqa: F811
+    """ВО56: FastAPI's answer to a request that does not fit repeats what was sent (`input`) - a secret typed into a
+    wrong field came back and went into the client's log; and with half a smiley in it (the extension cut a
+    command's output by UTF-16 units) the answer itself could not be written: 500 with a stack, the report lost.
+    Now the answer says where and what is wrong, never the value; half a smiley is refused in words, 422."""
+    secret = "sk-THE-SECRET-0123456789"
+    wrong = hub.post("/v1/editor/command", json={"command": 5, "cwd": secret, "exit_code": secret})
+    assert wrong.status_code == 422 and secret not in wrong.text
+    said = wrong.json()["detail"]
+    assert {tuple(e["loc"]) for e in said} == {("body", "command"), ("body", "exit_code")}
+    assert all(set(e) == {"type", "loc", "msg"} for e in said)
+
+    def raw(body: bytes):
+        return hub.post("/v1/editor/command", content=body, headers={"Content-Type": "application/json"})
+
+    half = raw(b'{"cwd": "C:\\\\p", "command": "ls", "exit_code": 0, "output": "ok \\ud83d"}')
+    assert half.status_code == 422 and half.json()["detail"][0]["loc"] == ["body", "output"]
+    both = raw(b'{"cwd": "C:\\\\p", "command": 7, "exit_code": 0, "output": "ok \\ud83d"}')  # two things wrong
+    assert both.status_code == 422 and len(both.json()["detail"]) == 2
+    whole = raw(b'{"cwd": "C:\\\\p", "command": "ls", "exit_code": 0, "output": "ok \\ud83d\\ude00"}')
+    assert whole.status_code == 200 and whole.json()["output"] == "ok \U0001f600"  # both halves: a smiley
+
+
 def test_the_live_state_tells_the_model(repo):
     project = make_project(repo)
     event = {"ts": datetime.now(UTC).isoformat(), "type": "editor.command",

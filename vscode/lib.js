@@ -1,5 +1,5 @@
 'use strict';
-// What the extension sends, without VS Code: pure helpers, tested with `node --test test/`.
+// What the extension sends, without VS Code: pure helpers, tested with `npm test` (node --test test/lib.test.js).
 
 const DEFAULT_HUB = 'http://127.0.0.1:8765';
 const TOKEN_KEY = 'localchat.hubToken'; // in VS Code's secret storage, never in settings
@@ -16,10 +16,31 @@ function isLocalHub(url) {
   }
 }
 
-/** The output so far plus a new piece, cut to its last `max` characters. */
+/**
+ * A text cut by `slice` without half a character at its ends. JavaScript counts UTF-16 units - a smiley is two - and
+ * a cut between them leaves a half the hub refuses as JSON: the report of a long output was lost.
+ */
+function whole(text) {
+  let start = 0;
+  let end = text.length;
+  if (end > start && (text.charCodeAt(start) & 0xfc00) === 0xdc00) {
+    start += 1; // the second half of a character whose first was cut off
+  }
+  if (end > start && (text.charCodeAt(end - 1) & 0xfc00) === 0xd800) {
+    end -= 1; // the first half of one whose second was
+  }
+  return start === 0 && end === text.length ? text : text.slice(start, end);
+}
+
+/** A text the hub takes: half a character the terminal itself printed, anywhere in it, becomes U+FFFD. */
+function sound(text) {
+  return whole(text).replace(/\p{Cs}/gu, '\uFFFD');
+}
+
+/** The output so far plus a new piece, cut to its last `max` characters - whole ones. */
 function keepTail(buffer, chunk, max = MAX_OUTPUT) {
   const joined = buffer + chunk;
-  return joined.length > max ? joined.slice(joined.length - max) : joined;
+  return joined.length > max ? whole(joined.slice(joined.length - max)) : joined;
 }
 
 /** {path, line} of the open file; null for anything that is not a file on disk (output panes, untitled). */
@@ -37,11 +58,11 @@ function commandPayload({ terminal, cwd, commandLine, exitCode, output, startedA
     return null;
   }
   return {
-    terminal: String(terminal || '').slice(0, 200),
-    cwd: String(cwd || ''),
-    command: command.slice(0, 20000),
+    terminal: sound(String(terminal || '').slice(0, 200)),
+    cwd: sound(String(cwd || '')),
+    command: sound(command.slice(0, 20000)),
     exit_code: Number.isInteger(exitCode) ? exitCode : null,
-    output: String(output || '').slice(-200000),
+    output: sound(String(output || '').slice(-200000)),
     duration_s: startedAt && endedAt && endedAt >= startedAt ? (endedAt - startedAt) / 1000 : null,
   };
 }
@@ -67,5 +88,5 @@ function debounce(fn, ms) {
 }
 
 module.exports = {
-  DEFAULT_HUB, TOKEN_KEY, MAX_OUTPUT, isLocalHub, keepTail, focusPayload, commandPayload, pickCwd, debounce,
+  DEFAULT_HUB, TOKEN_KEY, MAX_OUTPUT, isLocalHub, whole, keepTail, focusPayload, commandPayload, pickCwd, debounce,
 };

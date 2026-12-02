@@ -12,7 +12,9 @@ from dataclasses import replace
 from typing import Any
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from starlette.routing import Route
 
 from common import __version__
@@ -132,6 +134,22 @@ log = logging.getLogger("hub")
 # part that stops as it should is cut short by STOP_S.
 STOP_S = 30.0  # how long one part may take to stop
 LEFT_S = 5.0  # and how long it is told to stop again after that, before it is left behind
+
+
+def _whole(text: str) -> str:
+    """A text that can be written as UTF-8: half a smiley (a lone surrogate, from JSON's \\ud83d) becomes «?»."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+async def invalid_request(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    """The answer to a request that does not fit its route: where and what is wrong - never the value sent (the audit
+    of internal errors, ВО56). FastAPI's own answer repeats it (`input`): a secret typed into a wrong field came back
+    and went into the client's log; and half a smiley in it could not be written at all - 500 with a stack instead
+    of 422, the request's sender told nothing."""
+    said = [{"type": str(error.get("type", "")),
+             "loc": [part if isinstance(part, int) else _whole(str(part)) for part in error.get("loc", ())],
+             "msg": _whole(str(error.get("msg", "")))} for error in exc.errors()]  # fmt: skip
+    return JSONResponse({"detail": said}, status_code=422)
 
 
 async def _stopped(name: str, stopping: Awaitable[Any]) -> None:
@@ -425,6 +443,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app.add_middleware(
         LocalOnlyMiddleware, allowed_hostnames=settings.allowed_hostnames, allowed_origins=settings.allowed_origins
     )
+    app.add_exception_handler(RequestValidationError, invalid_request)
     # set by `python -m hub` once the server object exists; POST /v1/shutdown calls it - after release_waiting
     app.state.request_shutdown = None
     app.state.release_waiting = lambda: release_waiting(app)

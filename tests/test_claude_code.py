@@ -6,6 +6,7 @@ import socket
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -14,9 +15,11 @@ import uvicorn
 
 from common.paths import data_paths
 from hub import approvals, guard, projects, store
+from hub.auth import find_client
 from hub.chat import _to_prompt
 from hub.claude_code import (
     CONVERSATION_HEADER,
+    HUB_CLIENT,
     PERMISSION_TOOL,
     ClaudeCodeProvider,
     Translator,
@@ -519,6 +522,44 @@ def test_what_other_models_said_meanwhile_reaches_claude_code(hub):
     hub.wait_idle(cid)
     fourth = runs(hub)[3]["text"]
     assert "the host is local" in fourth and "4242" not in fourth and fourth.endswith("\n\nfour")
+
+
+def test_turns_at_once_get_one_token_and_an_empty_read_changes_none(hub):
+    """ВО57: each turn asked for the hub's own client token and wrote its file anew, not whole; a turn that read
+    the file while another wrote it saw it empty and made a new token - the one in the MCP config of the turns
+    already running stopped working (401). Now one asks at a time, the file is written only when its token is not
+    the client's, whole; a file read empty is read again before a new token is made."""
+    runner = hub.app.state.claude_code
+    token_file = data_paths().tokens / f"{HUB_CLIENT}.token"
+    token_file.unlink(missing_ok=True)
+    start = threading.Barrier(20)
+
+    def ask() -> str:
+        start.wait(10)
+        return runner.token()
+
+    with ThreadPoolExecutor(20) as pool:
+        tokens = [asked.result(30) for asked in [pool.submit(ask) for _ in range(20)]]
+    assert len(set(tokens)) == 1  # twenty turns at once: one token
+    token = tokens[0]
+    assert hub.app.state.db.call(lambda c: find_client(c, token)).name == HUB_CLIENT
+    assert token_file.read_text(encoding="utf-8") == token
+    written = token_file.stat().st_mtime_ns
+    time.sleep(0.05)
+    assert runner.token() == token and token_file.stat().st_mtime_ns == written  # it holds the token: not written
+
+    token_file.write_text("", encoding="utf-8")  # read empty - another program has it for a moment
+    back = threading.Timer(0.15, lambda: token_file.write_text(token, encoding="utf-8"))
+    back.start()
+    try:
+        assert runner.token() == token  # read again: the running turns' token stays
+    finally:
+        back.join()
+    token_file.write_text("", encoding="utf-8")  # empty for good: a new one, written
+    new = runner.token()
+    assert new != token and token_file.read_text(encoding="utf-8") == new
+    assert hub.app.state.db.call(lambda c: find_client(c, new)).name == HUB_CLIENT
+    assert not [f for f in token_file.parent.iterdir() if f.name.endswith(".localchat")]  # nothing left beside it
 
 
 def test_a_limit_and_an_error_end_the_turn(hub):
