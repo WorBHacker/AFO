@@ -218,12 +218,53 @@ def test_two_events_at_once_start_one_run(hub, tmp_path, monkeypatch):  # noqa: 
     hub.portal.call(scheduler.tick)  # the folder is watched from now on (the hub's clock does it, off in tests)
     (inbox / "счёт.pdf").write_bytes(b"%PDF-1")
     (inbox / "акт.pdf").write_bytes(b"%PDF-2")
-    wait(lambda: any("счёт.pdf" in r["goal"] for r in runs_of(hub, sid))
-         and any("акт.pdf" in r["goal"] for r in runs_of(hub, sid)))  # fmt: skip
+
+    def both_told() -> bool:
+        hub.portal.call(scheduler.tick)  # the hub's clock, off in tests: a file kept while a run went starts after it
+        goals = [r["goal"] for r in runs_of(hub, sid)]
+        return all(any(name in goal for goal in goals) for name in ("счёт.pdf", "акт.pdf"))
+
+    wait(both_told)
     time.sleep(1.0)  # a second start of the same files would be there by now
     goals = [r["goal"] for r in runs_of(hub, sid)[1:]]
     assert [sum(name in goal for goal in goals) for name in ("счёт.pdf", "акт.pdf")] == [1, 1], goals
     for run in runs_of(hub, sid):
+        ended(hub, run["conversation_id"])
+
+
+def test_two_schedules_on_one_folder_do_not_stop_each_other(hub, tmp_path, monkeypatch):  # noqa: F811
+    """ВО61: watchdog keeps one watch for a folder, whoever asked - taking one schedule's watch off (turned off,
+    changed, removed) took it off for the other schedule of that folder too, which stayed «ждёт события» and started
+    nothing till the hub's restart. Now the folder has one watch for all its schedules, taken off with the last."""
+    monkeypatch.setattr(sc, "FILE_SETTLE_S", 0.2)
+    use(hub, Scripted("agent", [[("finish", {"summary": "Разобрано.", "goal_met": True})]] * 6))
+    hub.put("/v1/agent/quiet", json={"enabled": False})
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+
+    def made(title: str, pattern: str) -> str:
+        body = {"title": title, "goal": {**GOAL, "goal": title},
+                "trigger": {"kind": "file", "folder": str(inbox), "pattern": pattern}}  # fmt: skip
+        return hub.post("/v1/schedules", json=body).json()["id"]
+
+    scheduler = hub.app.state.scheduler
+    pdf, txt = made("Счета", "*.pdf"), made("Заметки", "*.txt")
+    hub.portal.call(scheduler.tick)  # both watched (the hub's clock does it, off in tests)
+    assert hub.put(f"/v1/schedules/{pdf}", json={"enabled": False}).status_code == 200
+    hub.portal.call(scheduler.tick)  # the one turned off is watched no more - the other still is
+    (inbox / "план.txt").write_text("завтра", encoding="utf-8")
+    (inbox / "счёт.pdf").write_bytes(b"%PDF-1")
+    started = wait(lambda: runs_of(hub, txt))
+    assert "план.txt" in started[0]["goal"] and runs_of(hub, pdf) == []
+    ended(hub, started[0]["conversation_id"])
+    assert hub.delete(f"/v1/schedules/{txt}").status_code == 200
+    hub.portal.call(scheduler.tick)
+    assert scheduler._watches == {}  # the last schedule of the folder gone: its watch too
+    assert hub.put(f"/v1/schedules/{pdf}", json={"enabled": True}).status_code == 200
+    hub.portal.call(scheduler.tick)
+    (inbox / "акт.pdf").write_bytes(b"%PDF-2")  # watched again
+    assert "акт.pdf" in wait(lambda: runs_of(hub, pdf))[0]["goal"]
+    for run in runs_of(hub, pdf):
         ended(hub, run["conversation_id"])
 
 

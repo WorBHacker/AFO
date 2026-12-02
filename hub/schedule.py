@@ -217,7 +217,7 @@ class Scheduler:
         self._follow: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._observer: Any = None
-        self._watches: dict[str, Any] = {}  # schedule id -> its folder's watch
+        self._watches: dict[str, Any] = {}  # a folder -> its one watch and the watch's handler (ВО61)
         self._seen: dict[str, float] = {}  # a file's path -> when it was last taken (a save fires several events)
         self._mail = mail  # the mailbox's tools (9.4b): new letters for the mail triggers
         self._mail_at = -1e9
@@ -412,15 +412,22 @@ class Scheduler:
                                  lambda t, text=text: t["contains"].casefold() in text.casefold())  # fmt: skip
 
     def _sync_watches(self, wanted: list[dict[str, Any]]) -> None:
-        """Watches the folders of the file triggers (in a thread: watchdog's calls block)."""
+        """Watches the folders of the file triggers (in a thread: watchdog's calls block).
+
+        One watch a folder, whatever the number of its schedules (ВО61): watchdog itself keeps one watch for a
+        folder and gives the same one to whoever asks again, so a watch of each schedule's own was one watch under
+        several names - taking it off for a schedule turned off, changed or removed took it off for the folder's
+        other schedules, which waited for files till the hub's restart. The folder's handler knows the patterns of
+        all its schedules and lets a file through that fits any; which schedules it is for, `_new_file` tells. The
+        watch goes with the folder's last schedule (or with the folder itself: put again when it is back)."""
         from watchdog.events import FileSystemEventHandler
         from watchdog.observers import Observer
 
         scheduler = self
 
         class Handler(FileSystemEventHandler):
-            def __init__(self, trigger: dict[str, Any]):
-                self.trigger = trigger
+            def __init__(self, patterns: tuple[str, ...]):
+                self.patterns = patterns  # of every schedule of the folder; set anew whole at each look
 
             def on_created(self, event) -> None:
                 self._seen(event)
@@ -430,33 +437,39 @@ class Scheduler:
 
             def _seen(self, event, path: str = "") -> None:
                 path = path or event.src_path
-                if event.is_directory or not fnmatch.fnmatch(Path(path).name.casefold(),
-                                                             self.trigger["pattern"].casefold()):  # fmt: skip
+                name = Path(path).name.casefold()
+                if event.is_directory or not any(fnmatch.fnmatch(name, p) for p in self.patterns):
                     return
                 loop = scheduler._loop
                 if loop is not None and not loop.is_closed():
                     asyncio.run_coroutine_threadsafe(scheduler._new_file(path), loop)
 
-        ids = {s["id"]: s for s in wanted}
-        for sid in list(self._watches):
-            if sid not in ids or self._watches[sid][0] != ids[sid]["trigger"]:
-                _trigger, handle = self._watches.pop(sid)
+        folders: dict[str, tuple[str, set[str]]] = {}  # the folder, as the triggers name it -> its patterns
+        for s in wanted:
+            folder = s["trigger"]["folder"]
+            if Path(folder).is_dir():
+                folders.setdefault(folder.casefold(), (folder, set()))[1].add(s["trigger"]["pattern"].casefold())
+        for key in list(self._watches):
+            if key not in folders:
+                handle, _handler = self._watches.pop(key)
                 if self._observer is not None:
                     with contextlib.suppress(KeyError, OSError):
                         self._observer.unschedule(handle)
-        for sid, s in ids.items():
-            if sid in self._watches or not Path(s["trigger"]["folder"]).is_dir():
+        for key, (folder, patterns) in folders.items():
+            if key in self._watches:
+                self._watches[key][1].patterns = tuple(sorted(patterns))
                 continue
             if self._observer is None:
                 self._observer = Observer()
                 self._observer.daemon = True
                 self._observer.start()
+            handler = Handler(tuple(sorted(patterns)))
             try:
-                handle = self._observer.schedule(Handler(s["trigger"]), s["trigger"]["folder"], recursive=False)
+                handle = self._observer.schedule(handler, folder, recursive=False)
             except OSError as exc:
-                log.warning("schedule %s: cannot watch %s (%s)", sid, s["trigger"]["folder"], exc)
+                log.warning("schedules: cannot watch %s (%s)", folder, exc)
                 continue
-            self._watches[sid] = (s["trigger"], handle)
+            self._watches[key] = (handle, handler)
 
     async def _new_file(self, path: str) -> None:
         loop_time = asyncio.get_running_loop().time()
