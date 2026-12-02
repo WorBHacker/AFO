@@ -976,3 +976,90 @@ def test_the_model_edits_the_selection_and_explains_it(app):  # noqa: F811
     assert ("create", "p1") in client.log
     rewriter.askInChat(key, 0, 0)  # the input holds it, for the person's question
     assert app.draftFor("").startswith("Про код из `src/total.py`, строка 1:\n```python\n#def total")
+
+
+# --- a character Qt counts twice (the audit of internal errors, ВО49) ---
+
+
+def test_a_smiley_in_the_file_shifts_nothing(app):  # noqa: F811
+    """ВО49: Qt counts a text in UTF-16 units - a smiley is two - and Python in characters; the editor took Qt's
+    positions as Python's indices, so every smiley before the cursor shifted what it cut by one. Ctrl+I under a line
+    with a smiley: the model gets the whole line and the code around it, and that line is replaced. The same with the
+    smiley in the line itself. The list of names: the name before the cursor, replaced where it begins. F12 at a name
+    after a smiley. Enter keeps the indent of what is before the cursor, Tab's selection ends where the line does, the
+    bottom line counts characters. Grey text: asked with the text up to the cursor, and a smiley typed that it begins
+    with keeps the rest. «Объяснить» quotes the line."""
+    client, view, projects = app.client, app.editor, app.projects
+    tabs = Tabs(view)
+    rewriter, grey, completer = view.rewriter, view.ghost, view.completer
+    projects.openProject("p1")
+    source = '# 😀 smile\ndef go():\n    s = "😀"; go()\n    return s\n'
+    client.files["src/smile.py"] = source
+    key = "p1:src/smile.py"
+    view.open("p1", "src/smile.py")
+    wait_until(lambda: view.active == key and not view.busy)
+    document = tabs[key]
+
+    def line(number: int):
+        return document.findBlockByNumber(number - 1)
+
+    def end_of(number: int) -> int:
+        return line(number).position() + line(number).length() - 1
+
+    rewriter.begin(key, line(2).position() + 2, line(2).position() + 2)  # Ctrl+I in the line under the smiley's
+    assert (rewriter.start, rewriter.end) == (line(2).position(), end_of(2))
+    client.edit_answer = "def go(): # 😀"
+    rewriter.ask("пометь")
+    wait_until(lambda: rewriter.ready)
+    asked = client.edits[-1]
+    assert asked["selected"] == "def go():" and asked["before"] == "# 😀 smile\n"
+    assert asked["after"] == '\n    s = "😀"; go()\n    return s\n'
+    assert rewriter.accept() == end_of(2)  # the cursor after what was put in: Qt's position
+    assert document.toPlainText() == source.replace("def go():", "def go(): # 😀")
+    document.undo()
+    assert document.toPlainText() == source
+
+    rewriter.begin(key, line(3).position(), line(3).position() + 1)  # the smiley is in the line itself
+    assert (rewriter.start, rewriter.end) == (line(3).position(), end_of(3))
+    rewriter.ask("ещё")
+    wait_until(lambda: rewriter.ready)
+    assert client.edits[-1]["selected"] == '    s = "😀"; go()' and client.edits[-1]["after"] == "\n    return s\n"
+    rewriter.close()
+
+    after_name = line(3).position() + len('    s = "😀"; go') + 1  # the smiley: one unit more
+    completer.update(key, after_name, True)  # Ctrl+Space right after `go`
+    assert completer.start == after_name - 2  # the name begins two back, not «no name here»
+    completer.close()
+    completer.read_tabs()
+    wait_until(lambda: key in completer._read)
+    placed = []
+    view.placed.connect(lambda where, at: placed.append((where, at)))
+    completer.define(key, after_name)  # F12 right after the name: its definition, line 2
+    wait_until(lambda: placed)
+    assert placed[-1] == (key, line(2).position())
+
+    view.locate(key, end_of(1))
+    assert view.position == "Строка 1, столбец 10"  # nine characters before the cursor, not ten units
+    assert editor.newline(document, after_name, after_name, "    ") == after_name + 5  # Enter before the bracket:
+    assert line(3).text() == '    s = "😀"; go' and line(4).text() == "    ()"  # it is not before the cursor
+    document.undo()
+    assert editor.tab(document, line(3).position(), end_of(3), "    ", False) == (line(3).position(), end_of(3))
+    document.undo()
+    assert document.toPlainText() == source
+
+    client.complete_pieces = ("😀 ok",)
+    at = end_of(2)
+    view.locate(key, at)
+    grey.typed(key, at, "")
+    wait_until(lambda: grey.text == "😀 ok" and not app.bg.busy)
+    asked = client.completions[-1]
+    assert asked["before"] == "# 😀 smile\ndef go():" and asked["after"] == '\n    s = "😀"; go()\n    return s\n'
+    assert grey.position == at
+    typed(document, "😀", at)
+    grey.typed(key, at + 2, "😀")  # what the grey text begins with: the rest stays, two units on
+    assert grey.text == " ok" and grey.position == at + 2
+    grey.dismiss()
+
+    rewriter.explain(key, line(3).position() + 1, line(3).position() + 1)
+    wait_until(lambda: client.sent)
+    assert client.sent[-1][1].endswith('`src/smile.py`, строка 3:\n```python\n    s = "😀"; go()\n```')

@@ -29,6 +29,8 @@ from PySide6.QtGui import QTextCursor
 from common.i18n import tr
 from hub.symbols import language_of, parse
 
+from .units import from_utf16, length
+
 if TYPE_CHECKING:
     from .controller import Controller
     from .editor import Buffer, EditorView
@@ -206,12 +208,12 @@ class Completer(QObject):
             self.close()
             return
         block = b.document.findBlock(position)
-        typed = name_before(block.text()[: position - block.position()])
+        typed = name_before(block.text()[: from_utf16(block.text(), position - block.position())])
         if not asked and len(typed) < 2:
             self.close()
             return
         self._key, self._typed, self._position = key, typed, position
-        self._start = position - len(typed)
+        self._start = position - length(typed)  # Qt's positions: a wide letter of the name counts two (ВО49)
         self._items = ranked(typed, self._names(b, typed))
         self._index = 0
         self.changed.emit()
@@ -339,7 +341,7 @@ class Completer(QObject):
         if b is None or b.document is None:
             return
         block = b.document.findBlock(position)
-        _column, name = name_at(block.text(), position - block.position())
+        _column, name = name_at(block.text(), from_utf16(block.text(), position - block.position()))
         if not name:
             return
         own = [{"path": b.path, "line": s.line, "kind": s.kind, "signature": s.signature}

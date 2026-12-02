@@ -44,6 +44,7 @@ from .ghost import Ghost
 from .highlighter import Highlighter
 from .models import RowModel
 from .rewrite import Rewriter
+from .units import from_utf16
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -113,7 +114,8 @@ def newline(document: QTextDocument, start: int, end: int, unit: str) -> int:
     cursor.setPosition(start)
     cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
     cursor.beginEditBlock()
-    cursor.insertText("\n" + next_indent(block.text()[: start - block.position()], unit))
+    before = block.text()[: from_utf16(block.text(), start - block.position())]  # Qt's position: ВО49
+    cursor.insertText("\n" + next_indent(before, unit))
     cursor.endEditBlock()
     return cursor.position()
 
@@ -126,7 +128,8 @@ def tab(document: QTextDocument, start: int, end: int, unit: str, outdent: bool)
     cursor.beginEditBlock()
     try:
         if start == end and not outdent:
-            column = start - document.findBlock(start).position()
+            block = document.findBlock(start)
+            column = from_utf16(block.text(), start - block.position())  # characters, not Qt's units (ВО49)
             cursor.setPosition(start)
             cursor.insertText(unit if unit == "\t" else " " * (len(unit) - column % len(unit)))
             return cursor.position(), cursor.position()
@@ -146,14 +149,15 @@ def tab(document: QTextDocument, start: int, end: int, unit: str, outdent: bool)
             if block == last:
                 break
             block = block.next()
-        return first.position(), last.position() + len(last.text())
+        return first.position(), last.position() + last.length() - 1
     finally:
         cursor.endEditBlock()
 
 
 def where(document: QTextDocument, position: int) -> str:
     block = document.findBlock(position)
-    return tr("Строка {line}, столбец {column}", line=block.blockNumber() + 1, column=position - block.position() + 1)
+    column = from_utf16(block.text(), position - block.position())  # characters: a smiley is one (ВО49)
+    return tr("Строка {line}, столбец {column}", line=block.blockNumber() + 1, column=column + 1)
 
 
 def status(data: dict[str, Any], unit: str) -> str:

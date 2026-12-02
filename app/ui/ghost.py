@@ -22,6 +22,8 @@ from PySide6.QtGui import QTextCursor
 
 from common.i18n import tr
 
+from .units import from_utf16, length
+
 if TYPE_CHECKING:
     from .controller import Controller
     from .editor import EditorView
@@ -107,7 +109,7 @@ class Ghost(QObject):
     def typed(self, key: str, position: int, char: str) -> None:
         """A key put `char` in before `position` ("" - something else changed the text): grey text that begins with
         it stays, the rest of it; anything else puts it away. Grey text is asked again once typing pauses."""
-        if char and self._text.startswith(char) and key == self._key and position == self._position + len(char):
+        if char and self._text.startswith(char) and key == self._key and position == self._position + length(char):
             self._request += 1  # the one on its way would not fit any more
             self._text, self._position = self._text[len(char) :], position
             self.changed.emit()
@@ -135,12 +137,13 @@ class Ghost(QObject):
         b = self.editor.buffer(self._key)
         if b is None or b.document is None or self.editor.completer.open or not self.on(b.project_id):
             return
-        position = b.cursor
+        position = b.cursor  # Qt's: a smiley counts two (ВО49) - the text is cut by Python's index
         block = b.document.findBlock(position)
-        if not LINE_END.fullmatch(block.text()[position - block.position() :]):
+        if not LINE_END.fullmatch(block.text()[from_utf16(block.text(), position - block.position()) :]):
             return  # in the middle of a line: no grey text over what is there
         text = b.text()
-        before, after = text[:position][-BEFORE:], text[position:][:AFTER]
+        at = from_utf16(text, position)
+        before, after = text[:at][-BEFORE:], text[at:][:AFTER]
         self._request += 1
         number, load = self._request, self._load
         self._load = False

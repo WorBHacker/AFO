@@ -9,21 +9,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .units import from_utf16, to_utf16  # noqa: F401 - QML's positions against Python's: the window's one pair
+
 MAX_CHOICES = 8
 MIN_NAME = 3  # shorter project names are too common as words to suggest
 TRAILING = ".,;:!?)»\"'"
 OPENING = "([«\"'"  # an @ right after these still starts a mention
-
-
-def from_utf16(text: str, position: int) -> int:
-    """A QML text position as Python's index. QML counts UTF-16 units (an emoji is two), Python characters; and QML
-    may report the old cursor of a text just cleared - the index never passes the end."""
-    return len(text.encode("utf-16-le")[: max(position, 0) * 2].decode("utf-16-le", "ignore"))
-
-
-def to_utf16(text: str, index: int) -> int:
-    """Python's index in the text as a QML position."""
-    return len(text[:index].encode("utf-16-le")) // 2
 
 
 def at_word(text: str, cursor: int) -> tuple[int, str] | None:

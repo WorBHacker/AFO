@@ -26,6 +26,7 @@ from PySide6.QtGui import QTextCursor, QTextDocument
 from common.i18n import tr
 
 from ..presenter import plural
+from .units import Units, length
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -33,7 +34,6 @@ if TYPE_CHECKING:
 LIMIT = 10_000  # matches counted and marked; past this «10 000+» (Replace all replaces every one)
 REFIND_MS = 300  # after the last key in the text, the whole text is searched again
 ON_SCREEN = 2_000  # matches marked on screen at most
-WIDE = re.compile("[\U00010000-\U0010ffff]")  # a character Qt counts twice (UTF-16)
 DOLLAR = re.compile(r"\$(\$|&|\d+)")  # $1, $& - as VS Code writes groups in a replacement
 
 Span = tuple[int, int]
@@ -44,20 +44,6 @@ def pattern(query: str, case: bool, regex: bool) -> re.Pattern[str]:
     re.error for one that does not compile."""
     flags = re.MULTILINE | (0 if case else re.IGNORECASE)
     return re.compile(query if regex else re.escape(query), flags)
-
-
-class Units:
-    """Python's characters against Qt's UTF-16 units: one each, but two for a character past U+FFFF (an emoji)."""
-
-    def __init__(self, text: str):
-        self._wide = [m.start() for m in WIDE.finditer(text)]
-        self._wide_units = [index + n for n, index in enumerate(self._wide)]
-
-    def units(self, index: int) -> int:
-        return index + bisect_left(self._wide, index)
-
-    def index(self, unit: int) -> int:
-        return unit - bisect_left(self._wide_units, unit)
 
 
 def find_all(text: str, found: re.Pattern[str], limit: int = LIMIT) -> tuple[list[Span], bool]:
@@ -347,7 +333,7 @@ class Finder(QObject):
         cursor.setPosition(start)
         cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
         cursor.insertText(new)
-        return self.seek(start + len(new.encode("utf-16-le")) // 2)
+        return self.seek(start + length(new))
 
     @Slot(str, result=int)
     def replaceAll(self, template: str) -> int:

@@ -21,6 +21,7 @@ from common.i18n import tr
 from hub.symbols import language_of
 
 from ..hub_client import HubError
+from .units import Units
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -32,10 +33,19 @@ FENCES = {"python": "python", "javascript": "javascript", "typescript": "typescr
 
 
 def lines_of(b: Buffer, start: int, end: int) -> tuple[int, int, int, int]:
-    """The whole lines a selection touches: their first and last numbers (from 1) and their span in the text."""
+    """The whole lines a selection touches: their first and last numbers (from 1) and their span in the document -
+    Qt's positions, as the selection's (`cut` takes the text between them)."""
     first = b.document.findBlock(start)
     last = b.document.findBlock(end - 1 if end > start else end)
-    return first.blockNumber() + 1, last.blockNumber() + 1, first.position(), last.position() + len(last.text())
+    return first.blockNumber() + 1, last.blockNumber() + 1, first.position(), last.position() + last.length() - 1
+
+
+def cut(text: str, start: int, end: int) -> tuple[str, str, str]:
+    """The text before Qt's position `start`, from it to `end`, and after: Qt counts a smiley twice, Python once
+    (ВО49) - a slice by Qt's positions lost a letter for every smiley above."""
+    units = Units(text)
+    low, high = units.index(start), units.index(end)
+    return text[:low], text[low:high], text[high:]
 
 
 def diff_rows(before: str, after: str) -> list[dict[str, str]]:
@@ -102,7 +112,7 @@ class Rewriter(QObject):
         if b is None or b.document is None:
             return
         _first, _last, self._start, self._end = lines_of(b, start, end)
-        self._key, self._original = key, b.text()[self._start : self._end]
+        self._key, self._original = key, cut(b.text(), self._start, self._end)[1]
         self._replacement, self._rows, self._busy, self._error = None, [], False, ""
         self._request += 1
         self.changed.emit()
@@ -112,8 +122,8 @@ class Rewriter(QObject):
         b = self.editor.buffer(self._key)
         if b is None or not instruction.strip() or self._busy:
             return
-        text = b.text()
-        before, after = text[: self._start][-AROUND:], text[self._end :][:AROUND]
+        before, _lines, after = cut(b.text(), self._start, self._end)
+        before, after = before[-AROUND:], after[:AROUND]
         self._request += 1
         number, original = self._request, self._original
 
@@ -144,7 +154,7 @@ class Rewriter(QObject):
         b = self.editor.buffer(self._key)
         if self._replacement is None or b is None or b.document is None:
             return self._end
-        if b.text()[self._start : self._end] != self._original:
+        if cut(b.text(), self._start, self._end)[1] != self._original:
             self._error = tr("Текст под правкой изменился — закройте и попросите снова")
             self.changed.emit()
             return self._end
@@ -176,7 +186,7 @@ class Rewriter(QObject):
         )
         where = f"`{b.path}`, {lines}"
         fence = FENCES.get(language_of(b.path) or "", "")
-        return f"{where}:\n```{fence}\n{b.text()[low:high]}\n```"
+        return f"{where}:\n```{fence}\n{cut(b.text(), low, high)[1]}\n```"
 
     @Slot(str, int, int)
     def explain(self, key: str, start: int, end: int) -> None:
