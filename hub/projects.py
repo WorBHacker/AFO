@@ -393,8 +393,12 @@ def git_status(root: Path) -> dict[str, Any]:
 
 def git_log(root: Path, limit: int = 20) -> list[dict[str, str]]:
     """Recent commits: sha, author, when (ISO 8601 - absolute, so the same history always reads the same), subject.
-    Nothing outside a repository or before the first commit: git's exit code says so."""
-    result = git(root, "log", f"-n{limit}", "--pretty=format:%h%x1f%an%x1f%aI%x1f%s")
+    Nothing outside a repository or before the first commit: git's exit code says so. Nothing on a computer without
+    git, or when git does not answer, either (ВО38) - as `is_repo` says «not a repository» there."""
+    try:
+        result = git(root, "log", f"-n{limit}", "--pretty=format:%h%x1f%an%x1f%aI%x1f%s")
+    except OSError, subprocess.TimeoutExpired:
+        return []
     if result.returncode != 0:  # not a repository, or no commits yet
         return []
     commits = []

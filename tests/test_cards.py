@@ -1,6 +1,9 @@
 """Project cards (stage 3, D24): what a draft is made from, versions, outdated paths, the API, the card as L1."""
 
 import asyncio
+import os
+import shutil
+from pathlib import Path
 
 import pytest
 from conftest import run_git
@@ -306,6 +309,60 @@ def test_what_in_a_dependency_file_is_worth_a_look_at_the_card(repo):
     loud = cards.changes_since(p, then)
     assert loud["dependencies"] == sorted(files) and loud["significant"]
     assert cards.facts("package.json", b"{not json") == "{not json"  # unreadable: its text, so any change counts
+
+
+def test_a_card_without_git_and_with_a_dependency_file_of_another_shape(hub, repo, monkeypatch):
+    """ВО38: a card could not be drafted, confirmed or read (a) on a computer with no git in PATH - `_head_sha` and
+    `git_log` let the FileNotFoundError out, while the rest of the hub takes «no git» as «not a repository»
+    (`is_repo`) - and (b) with a dependency file that parses and is of another shape (`package.json` = `[]`): the
+    AttributeError went out of `facts`, which caught a file that does not parse alone - after a confirmation every
+    GET of the card was a 500."""
+    writer = CardWriter()
+    hub.app.state.gateway.register(writer)
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    with_git = os.environ["PATH"]
+    names = [f"git{e}" for e in (".exe", ".cmd", ".bat", ".com", "")]
+    kept = [d for d in with_git.split(os.pathsep) if d and not any((Path(d) / n).exists() for n in names)]
+    monkeypatch.setenv("PATH", os.pathsep.join(kept))
+    assert shutil.which("git") is None  # a computer without git, for the processes this one starts
+    assert hub.post(f"/v1/projects/{pid}/card/draft", json={"model_id": "fake/echo"}).status_code == 202
+    state = wait(hub, lambda: (s := hub.get(f"/v1/projects/{pid}/card").json())["draft"] and not s["drafting"] and s)
+    assert state["draft"]["text"] == CARD and "Последние коммиты" not in writer.seen[0][1]["content"]
+    confirmed = hub.put(f"/v1/projects/{pid}/card", json={"text": CARD})
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["changes"] == {"commits": None, "new_folders": [], "gone_folders": [], "dependencies": [],
+                                           "significant": False}  # fmt: skip
+    (repo / "extra").mkdir()
+    (repo / "extra" / "a.txt").write_text("a", encoding="utf-8")
+    assert hub.get(f"/v1/projects/{pid}/card").json()["changes"]["new_folders"] == ["extra"]  # folders still count
+
+    monkeypatch.setenv("PATH", with_git)
+    for text in ("[]", "null", '{"dependencies": [{}]}', '{"dependencies": 5}'):  # JSON, and not a package's
+        (repo / "package.json").write_text(text, encoding="utf-8")
+        confirmed = hub.put(f"/v1/projects/{pid}/card", json={"text": CARD + "\n- " + text})
+        assert confirmed.status_code == 200, (text, confirmed.text)
+        assert hub.get(f"/v1/projects/{pid}/card").json()["changes"]["dependencies"] == [], text
+    (repo / "package.json").write_text("[1]", encoding="utf-8")  # compared as its text: any change counts
+    assert hub.get(f"/v1/projects/{pid}/card").json()["changes"]["dependencies"] == ["package.json"]
+    assert hub.post(f"/v1/projects/{pid}/card/draft", json={"model_id": "fake/echo", "update": True}).status_code == 202
+    wait(hub, lambda: (s := hub.get(f"/v1/projects/{pid}/card").json())["draft"] and not s["drafting"])
+    assert "## package.json (сейчас)\n[1]" in writer.seen[-1][1]["content"]  # the model reads the file as it is
+    odd = {
+        "package.json": ['"x"', "7", '{"scripts": 1, "dependencies": "react"}', "[" * 100_000],
+        "composer.json": ["[]", '{"require": 3}', '{"require": [[]]}'],
+        "pyproject.toml": ["project = 1", "[project]\ndependencies = 3", "[project]\ndependencies = [1]",
+                           "[tool]\npoetry = 'x'", "[project]\noptional-dependencies = ['a']",
+                           "[project]\nscripts = 'run'", "tool = 1"],
+        "Cargo.toml": ["workspace = 'x'", "dependencies = 4", "workspace = [1]"],
+    }  # fmt: skip
+    p = project(repo.resolve())
+    for name, texts in odd.items():
+        for text in texts:
+            (repo / name).write_text(text, encoding="utf-8")
+            assert set(cards.snapshot(p)["facts"]) >= {name}, (name, text[:40])  # said of it, whatever it holds
+        (repo / name).unlink()
+    assert cards.facts("package.json", b"[]") == "[]"  # as a file that does not parse: its text
 
 
 def test_a_draft_whose_model_went_silent_is_given_up(hub, repo, stalled, monkeypatch):  # noqa: F811

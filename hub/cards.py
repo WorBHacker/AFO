@@ -28,6 +28,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -239,7 +240,9 @@ def _pyproject(data: dict[str, Any]) -> dict[str, Any]:
 def facts(name: str, data: bytes) -> Any:
     """What a card may say about a dependency or build file: which packages (not their versions - a version bump
     is not worth a look at the card), which commands and entry points; for the rest (a Dockerfile, a compose file,
-    a Makefile), its lines without blanks and comments. The file's text when it does not parse."""
+    a Makefile), its lines without blanks and comments. The file's text when it does not parse - and when it parses
+    and is of another shape than such a file has (ВО38: a `package.json` that is a list, `dependencies` that is a
+    number): the card is made from the file's text all the same, and any change of it counts."""
     text = data.decode("utf-8", "replace")
     try:
         match name:
@@ -264,8 +267,8 @@ def facts(name: str, data: bytes) -> Any:
                 return sorted(set(re.findall(r"^\s*(?:require\s+)?([\w.\-]+\.[\w.\-/]+)\s+v\d", text, re.M)))
             case "Gemfile":
                 return sorted(set(re.findall(r"^\s*gem\s+[\"']([^\"']+)", text, re.M)))
-    except ValueError:  # JSONDecodeError and TOMLDecodeError are both
-        return text
+    except ValueError, AttributeError, TypeError, RecursionError:  # JSONDecodeError and TOMLDecodeError are a
+        return text  # ValueError; another shape - the other two; brackets nested without end - the last
     lines = (line.strip() for line in text.splitlines())
     return [line for line in lines if line and not line.startswith(("#", "//"))]
 
@@ -274,9 +277,18 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:16]
 
 
+def _git(root: Path, *args: str) -> str | None:
+    """What git says, or None: it refused, there is no git on this computer, or it did not answer (ВО38: a card is
+    made, confirmed and read without git too - the rest of the hub takes that as «not a repository», `is_repo`)."""
+    try:
+        result = projects.git(root, *args)
+    except OSError, subprocess.TimeoutExpired:
+        return None
+    return result.stdout.decode("utf-8", "replace").strip() if result.returncode == 0 else None
+
+
 def _head_sha(root: Path) -> str | None:
-    result = projects.git(root, "rev-parse", "HEAD")
-    return result.stdout.decode().strip() if result.returncode == 0 else None
+    return _git(root, "rev-parse", "HEAD")
 
 
 def snapshot(project: Project) -> dict[str, Any]:
@@ -311,8 +323,8 @@ def changes_since(project: Project, baseline: dict[str, Any] | None) -> dict[str
         if baseline["head"] == now["head"]:
             commits = 0
         else:
-            result = projects.git(project.root, "rev-list", "--count", f"{baseline['head']}..HEAD")
-            commits = int(result.stdout.decode().strip()) if result.returncode == 0 else None  # rewritten history
+            count = _git(project.root, "rev-list", "--count", f"{baseline['head']}..HEAD")
+            commits = int(count) if count and count.isdecimal() else None  # None: rewritten history
     before, after = set(baseline.get("folders", [])), set(now["folders"])
     kind = "facts" if "facts" in baseline else "deps"  # a baseline kept before 2026-10-28: bytes
     old_deps, new_deps = baseline.get(kind, {}), now[kind]
@@ -350,9 +362,8 @@ def update_prompt(project: Project, card: str, baseline: dict[str, Any] | None,
         said_all = "; ".join(said) or "заметных изменений нет"  # i18n: keep
         parts.append("## Что изменилось с подтверждения\n" + said_all)  # i18n: keep
         if baseline and baseline.get("head") and changes["commits"]:
-            log = projects.git(root, "log", "--format=%h %s", "-n", "40", f"{baseline['head']}..HEAD")
-            if log.returncode == 0:
-                commits = log.stdout.decode("utf-8", "replace").strip()
+            commits = _git(root, "log", "--format=%h %s", "-n", "40", f"{baseline['head']}..HEAD")
+            if commits is not None:
                 parts.append("## Коммиты с подтверждения\n" + commits)  # i18n: keep
         tree = _tree(root, max_depth=2)
         if tree:
