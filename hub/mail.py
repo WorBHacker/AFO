@@ -192,12 +192,24 @@ def html_text(markup: str) -> str:
     return re.sub(r"\n\s*\n\s*\n+", "\n\n", re.sub(r"[ \t]+", " ", text)).strip()
 
 
+def _content(part: Any) -> str:
+    """A text part as text. A charset Python does not know, or bytes that are not of the charset named (ВО59), are
+    read with the characters that cannot be told replaced - a letter is data to show, not a reason to stop."""
+    try:
+        content = part.get_content()
+        return content if isinstance(content, str) else bytes(content).decode("utf-8", "replace")
+    except (LookupError, UnicodeError, ValueError, TypeError) as exc:
+        log.info("a letter's text read with replacements: %s", exc)
+        raw = part.get_payload(decode=True)
+        return raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw or "")
+
+
 def letter_text(raw: bytes) -> dict[str, Any]:
     message = email.message_from_bytes(raw, policy=email.policy.default)
     body = message.get_body(preferencelist=("plain", "html"))
     text = ""
     if body is not None:
-        content = body.get_content()
+        content = _content(body)
         text = html_text(content) if body.get_content_type() == "text/html" else content
     attachments = [part.get_filename() or part.get_content_type() for part in message.iter_attachments()]
     return {"from": str(message.get("From", "")), "to": str(message.get("To", "")),

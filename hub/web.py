@@ -62,15 +62,27 @@ SKIP_TAGS = {"script", "style", "noscript", "svg", "template", "iframe", "head"}
 
 
 def site(url: str) -> str:
-    return (urlsplit(url).hostname or "").lower()
+    try:
+        return (urlsplit(url).hostname or "").lower()
+    except ValueError:  # an address that is none: no site
+        return ""
 
 
 def check_url(url: Any) -> str:
+    """The address as the tool takes it. One that cannot be an address - a bracket not closed, a port that is no
+    number, a part of the name longer than a name's part may be (ВО63) - is refused in words here, before anyone
+    is asked and before the request is built: each was an error of another kind further on, and ended the task."""
     if not isinstance(url, str) or not url.strip():
         raise ToolError("`url` must be a page's address")
     url = url.strip()
-    parts = urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
+    try:
+        parts = urlsplit(url)
+        host, _port = parts.hostname, parts.port
+        (host or "").encode("idna")
+        httpx.URL(url)
+    except (ValueError, httpx.InvalidURL) as exc:
+        raise ToolError(f"{url[:200]} is not an address: {exc}") from exc
+    if parts.scheme not in ("http", "https") or not host:
         raise ToolError("only http and https addresses can be read")
     return url
 
@@ -97,8 +109,8 @@ def addresses(host: str) -> list[str]:
         raise ToolError(refused)
     try:
         infos = socket.getaddrinfo(host, None)
-    except OSError as exc:
-        raise ToolError(f"{host} could not be found ({exc.strerror or exc})") from exc
+    except (OSError, UnicodeError) as exc:  # UnicodeError: a name the resolver cannot even write
+        raise ToolError(f"{host} could not be found ({getattr(exc, 'strerror', None) or exc})") from exc
     found = list(dict.fromkeys(str(info[4][0]) for info in infos))
     if not found or any(_local(address) for address in found):
         raise ToolError(refused)

@@ -1138,66 +1138,70 @@ class ChatService:
             outside = self.mcp is not None and mcp_client.split_name(call["name"]) is not None
             reading = call["name"] in READING or (outside and self.mcp.tool_class(call["name"]) == "read")
             acting = not reading and not own
-            if acting and self.autonomy is not None and await self.autonomy.needs_plan(conversation_id):
-                output, error = autonomous.PLAN_FIRST, True  # an autonomous run acts only after its plan (D40)
-            elif call["name"] == autonomous.ASK_USER["name"] and conversation_id in self.proving:
-                output, error = PROVING_ASKED, False  # nobody answers on the proving ground (D45)
-            elif (refused := await self._guarded(conversation_id, call, acting, ctx)) is not None:
-                output, error = refused, True  # a goal's turn: its constraints, an investigation (11.4)
-            elif call["name"] in changes.WRITE_TOOL_NAMES:
-                output, error = await self._write_file(conversation_id, call, ctx, cancel)
-            elif call["name"] == commands.RUN_COMMAND["name"]:
-                output, error = await self._run_command(conversation_id, call, ctx, cancel)
-            elif call["name"] == web.WEB_FETCH["name"]:
-                output, error = await self._web_fetch(conversation_id, call, ctx, cancel)
-            elif call["name"] == websearch.WEB_SEARCH["name"]:
-                output, error = await self._web_search(conversation_id, call, ctx, cancel)
-            elif call["name"] in (visual.GENERATE_IMAGE["name"], visual.GENERATE_VIDEO["name"]):  # here (29.6, 29.8б)
-                output, error, picture = await self._draw(conversation_id, call, cancel)
-            elif call["name"] in agent_tools.TOOL_NAMES and self.toolbox is not None:  # beyond projects (9.4)
+            try:
+                if acting and self.autonomy is not None and await self.autonomy.needs_plan(conversation_id):
+                    output, error = autonomous.PLAN_FIRST, True  # an autonomous run acts only after its plan (D40)
+                elif call["name"] == autonomous.ASK_USER["name"] and conversation_id in self.proving:
+                    output, error = PROVING_ASKED, False  # nobody answers on the proving ground (D45)
+                elif (refused := await self._guarded(conversation_id, call, acting, ctx)) is not None:
+                    output, error = refused, True  # a goal's turn: its constraints, an investigation (11.4)
+                elif call["name"] in changes.WRITE_TOOL_NAMES:
+                    output, error = await self._write_file(conversation_id, call, ctx, cancel)
+                elif call["name"] == commands.RUN_COMMAND["name"]:
+                    output, error = await self._run_command(conversation_id, call, ctx, cancel)
+                elif call["name"] == web.WEB_FETCH["name"]:
+                    output, error = await self._web_fetch(conversation_id, call, ctx, cancel)
+                elif call["name"] == websearch.WEB_SEARCH["name"]:
+                    output, error = await self._web_search(conversation_id, call, ctx, cancel)
+                elif call["name"] in (visual.GENERATE_IMAGE["name"], visual.GENERATE_VIDEO["name"]):  # 29.6, 29.8б
+                    output, error, picture = await self._draw(conversation_id, call, cancel)
+                elif call["name"] in agent_tools.TOOL_NAMES and self.toolbox is not None:  # beyond projects (9.4)
 
-                async def ask(tool, data, cover, call=call):
-                    allowed, said = await self._ask_user(conversation_id, tool, data, None, cancel, cover=cover)
-                    return None if allowed else said
+                    async def ask(tool, data, cover, call=call):
+                        allowed, said = await self._ask_user(conversation_id, tool, data, None, cancel, cover=cover)
+                        return None if allowed else said
 
-                output, error = await self.toolbox.handle(conversation_id, call, cancel, ask, cloud=cloud)
-            elif call["name"] in computer.TOOL_NAMES and self.computer is not None:  # the desktop (9.6, D41)
+                    output, error = await self.toolbox.handle(conversation_id, call, cancel, ask, cloud=cloud)
+                elif call["name"] in computer.TOOL_NAMES and self.computer is not None:  # the desktop (9.6, D41)
 
-                async def ask(tool, shown, cover, call=call):
-                    if tool == computer.ALLOW_PROGRAM:  # a program not allowed yet: the hub asks (33.2, D56)
-                        return await self._allow_program(conversation_id, shown["program"], cancel)
-                    if tool == "screen_act" and await self._on_its_own(conversation_id):
-                        return None  # «Авто», «Полный»: in a program without a card; sending is still asked in «Авто»
-                    allowed, said = await self._ask_user(conversation_id, tool, shown, None, cancel, cover=cover)
-                    return None if allowed else said
+                    async def ask(tool, shown, cover, call=call):
+                        if tool == computer.ALLOW_PROGRAM:  # a program not allowed yet: the hub asks (33.2, D56)
+                            return await self._allow_program(conversation_id, shown["program"], cancel)
+                        if tool == "screen_act" and await self._on_its_own(conversation_id):
+                            return None  # «Авто», «Полный»: in a program without a card; «Авто» still asks sending
+                        allowed, said = await self._ask_user(conversation_id, tool, shown, None, cancel, cover=cover)
+                        return None if allowed else said
 
-                output, error = await self.computer.handle(conversation_id, call, cancel, ask, cloud=cloud)
-            elif call["name"] in mail.TOOL_NAMES and self.mail is not None:  # the mailbox (9.4b, Q21)
+                    output, error = await self.computer.handle(conversation_id, call, cancel, ask, cloud=cloud)
+                elif call["name"] in mail.TOOL_NAMES and self.mail is not None:  # the mailbox (9.4b, Q21)
 
-                async def ask(tool, shown, cover, call=call):
-                    allowed, said = await self._ask_user(conversation_id, tool, shown, None, cancel, cover=cover)
-                    return None if allowed else said
+                    async def ask(tool, shown, cover, call=call):
+                        allowed, said = await self._ask_user(conversation_id, tool, shown, None, cancel, cover=cover)
+                        return None if allowed else said
 
-                output, error = await self.mail.handle(conversation_id, call, cancel, ask, cloud=cloud)
-            elif outside:  # an outside MCP server's (9.5, D42)
-                output, error = await self._mcp_tool(conversation_id, call, ctx, cancel)
-            elif own and self.autonomy is not None:  # an autonomous run's plan, steps and memory (D40)
-                output, error = await self.autonomy.handle(conversation_id, call, cancel, cloud=cloud)
-            elif call["name"] == snapshot.NAME:  # a page's picture, for the model that sees pictures (61.7)
-                output, error, picture = await self._page_snapshot(conversation_id, call, ctx, cloud)
-            elif call["name"] == pagecheck.NAME:  # what is wrong with the page in words, its picture for one that sees
-                output, error, picture = await self._page_check(conversation_id, call, ctx, cloud, sees)
-            elif call["name"] in COORDINATING:  # a coordinator's (D20; a batch - D50; its changes - 61.1)
-                if self.agents is None:
-                    output, error = "agents are not available here", True
+                    output, error = await self.mail.handle(conversation_id, call, cancel, ask, cloud=cloud)
+                elif outside:  # an outside MCP server's (9.5, D42)
+                    output, error = await self._mcp_tool(conversation_id, call, ctx, cancel)
+                elif own and self.autonomy is not None:  # an autonomous run's plan, steps and memory (D40)
+                    output, error = await self.autonomy.handle(conversation_id, call, cancel, cloud=cloud)
+                elif call["name"] == snapshot.NAME:  # a page's picture, for the model that sees pictures (61.7)
+                    output, error, picture = await self._page_snapshot(conversation_id, call, ctx, cloud)
+                elif call["name"] == pagecheck.NAME:  # what is wrong with the page, in words; its picture - if it sees
+                    output, error, picture = await self._page_check(conversation_id, call, ctx, cloud, sees)
+                elif call["name"] in COORDINATING:  # a coordinator's (D20; a batch - D50; its changes - 61.1)
+                    if self.agents is None:
+                        output, error = "agents are not available here", True
+                    else:
+                        args = call["input"] if isinstance(call["input"], dict) else {}
+                        give = {"delegate_task": self.agents.delegate, "delegate_tasks": self.agents.delegate_many,
+                                TASK_DIFF["name"]: self.agents.task_diff}[call["name"]]  # fmt: skip
+                        with aside():  # its tasks' turns do not wait for this one (portion 6)
+                            output, error = await give(conversation_id, args, cancel)
                 else:
-                    args = call["input"] if isinstance(call["input"], dict) else {}
-                    give = {"delegate_task": self.agents.delegate, "delegate_tasks": self.agents.delegate_many,
-                            TASK_DIFF["name"]: self.agents.task_diff}[call["name"]]  # fmt: skip
-                    with aside():  # its tasks' turns do not wait for this one (portion 6)
-                        output, error = await give(conversation_id, args, cancel)
-            else:
-                output, error = await run_tool(call["name"], call["input"], ctx)
+                    output, error = await run_tool(call["name"], call["input"], ctx)
+            except Exception as exc:  # none of the tools foresaw it: the model hears of it, the turn goes on
+                log.exception("tool %s failed in %s", call["name"], conversation_id)
+                output, error, picture = _not_worked(exc), True, {}
             results.append(tool_result_block(call["id"], call["name"], output, error) | picture)
             if counted and self.autonomy is not None:
                 await self.autonomy.acted(conversation_id, call["name"])
@@ -2190,6 +2194,14 @@ def _share(model: dict, system: str, tools: list[dict] | None, window: int | Non
         return (head + fit.estimate(prompt)) * scale / room if room > 0 else 1.0
 
     return share
+
+
+def _not_worked(exc: Exception) -> str:
+    """What a call is answered when its tool failed in a way no tool foresaw (the audit of internal errors, step
+    9.1): such an error used to end the whole turn «internal error» - a task of hours, for one letter or address.
+    The model hears that the tool failed and that it may go another way; the stack is in the hub's log."""
+    said = f"the tool did not work: {type(exc).__name__}: {exc}"[:400]
+    return f"{said} - an error inside AFO, not your call's fault: go another way, or tell the user what was not done"
 
 
 def _not_json(sent: Any) -> str:

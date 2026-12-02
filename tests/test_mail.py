@@ -87,6 +87,42 @@ def test_mail_through_an_autonomous_run(hub, servers):  # noqa: F811
     assert [m["seen"] for m in servers.box.letters] == [False, True]
 
 
+ODD = (b"From: Shop <shop@example.org>\r\nTo: anna@example.com\r\nSubject: Order\r\n"
+       b"Date: Tue, 27 Oct 2026 10:00:00 +0300\r\nMessage-ID: <odd@example.org>\r\n"
+       b'Content-Type: text/plain; charset="x-nothing"\r\nContent-Transfer-Encoding: 8bit\r\n\r\n'
+       b"Your order \xff\xfe is on its way\r\n")  # fmt: skip
+
+
+def test_a_letter_of_an_unknown_charset_and_a_wrong_address_do_not_end_the_task(hub, servers):  # noqa: F811
+    """ВО59, ВО63 and the common guard (the audit of internal errors, step 9.1): a letter whose charset Python does
+    not know was a LookupError, an address like `http://[::1` a ValueError - neither is an error the tools expected,
+    so the whole task ended «internal error», and every run of a schedule «новое письмо» with it. Now the letter is
+    read with the unknown characters replaced, a wrong address is said to be wrong, and an error no tool foresaw
+    (here: http_request's own reading of the address) is the tool's result - the model goes on, the stack is in
+    the log."""
+    found = ml.letter_text(ODD)
+    assert found["text"].startswith("Your order ") and found["text"].endswith(" is on its way")
+    headers = unlocked(hub)
+    hub.put("/v1/mail", json={**servers.account(), "password": PASSWORD}, headers=headers)
+    uid = servers.box.add(ODD)
+    agent = use(hub, Scripted("agent", [
+        [PLAN],
+        [("mail_read", {"uid": uid})],
+        [("web_fetch", {"url": "http://[::1"})],
+        [("web_fetch", {"url": "http://example.org:port/"})],
+        [("web_fetch", {"url": "http://" + "я" * 64 + ".example/"})],
+        [("http_request", {"url": "http://[::1"})],
+        [("finish", {"summary": "Письмо прочитано.", "goal_met": True})],
+    ]))  # fmt: skip
+    run = ended(hub, start(hub))
+    assert run["status"] == "done", run
+    said = results(agent)
+    assert "Subject: Order" in said[1] and "Your order " in said[1] and " is on its way" in said[1]
+    assert all("is not an address" in line for line in said[2:5]), said[2:5]
+    assert said[5].startswith("the tool did not work: ValueError") and "not your call's fault" in said[5]
+    assert hub.get("/v1/approvals").json()["approvals"] == []  # a wrong address is asked about nowhere
+
+
 def test_a_cloud_model_reads_no_mail(hub, servers):  # noqa: F811
     headers = unlocked(hub)
     hub.put("/v1/mail", json={**servers.account(), "password": PASSWORD}, headers=headers)
