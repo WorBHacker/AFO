@@ -195,6 +195,7 @@ class FakeHub(BaseHTTPRequestHandler):
     picture_auth: ClassVar[list] = []  # the Authorization header of each picture file's request
     github_auth: ClassVar[list] = []  # and of each engine archive's (GitHub's: never Hugging Face's token)
     licence = "mit"  # the Tiny model's (62: one that forbids commercial use)
+    seen: ClassVar[list] = []  # the path of every request (ВО27: none after the hub's stop)
     lock = threading.Lock()
 
     def log_message(self, *args):
@@ -211,6 +212,7 @@ class FakeHub(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlparse(self.path)
         path = unquote(url.path)
+        FakeHub.seen.append(path)
         repo = "test/Tiny-GGUF"
         if old := next((o for o in RENAMED if path.startswith((f"/api/models/{o}/", f"/{o}/"))
                         or path == f"/api/models/{o}"), None):  # fmt: skip
@@ -354,7 +356,7 @@ def fake_hub(monkeypatch):
     FakeHub.spans, FakeHub.no_ranges, FakeHub.active, FakeHub.peak, FakeHub.overlong = [], False, 0, 0, 0
     FakeHub.slow_once, FakeHub.break_once, FakeHub.first_byte_s = {}, {}, 0.0
     FakeHub.picture_auth, FakeHub.github_auth, FakeHub.searches, FakeHub.github_slow = [], [], [], None
-    FakeHub.licence = "mit"
+    FakeHub.licence, FakeHub.seen = "mit", []
     server = QuietServer(("127.0.0.1", 0), FakeHub)
     FakeHub.port = server.server_port
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1415,6 +1417,32 @@ def test_an_install_paused_resumed_and_cancelled(hub):
 
 
 TINY = {"repo": "test/Tiny-GGUF", "quant": "Q4_K_M", "projector": False, "drive": "T"}
+
+
+def test_the_hubs_stop_begins_no_next_download(hub):
+    """ВО27: the hub stops with one install downloading and one waiting behind it. The stop told the one going to
+    pause - and the worker, done with it, took the next from the queue with a new «stop» of its own nobody had set:
+    its download began as the hub was leaving, the stop waited its 10 s out, and the thread went on writing the file
+    under a row that said «загружается» (and held hub.lock: the next hub - «already running»). Now the stop is said
+    first, and the worker takes nothing after it: the one going is paused, the next stays in the queue, and Hugging
+    Face is asked nothing more."""
+    FakeHub.slow = 0.05
+    first = hub.post("/v1/install", json={"repo": "test/Tiny-GGUF", "quant": "BF16", "drive": "T"}).json()["job"]
+    second = hub.post("/v1/install", json=TINY).json()["job"]
+    wait_for(hub, first["id"], "downloading")
+    time.sleep(0.3)
+    began = time.monotonic()
+    hub.portal.call(hub.app.state.installer.stop)
+    took = time.monotonic() - began
+    asked = len(FakeHub.seen)
+    time.sleep(1.5)  # the next download would have begun by now: it is 0.6 s long
+    states = {j["id"]: j["status"] for j in hub.get("/v1/install/jobs").json()["jobs"]}
+    assert states == {first["id"]: "paused", second["id"]: "queued"}, "the stop began the next install"
+    assert FakeHub.seen[asked:] == [], "Hugging Face asked after the stop"
+    assert took < 3.0, f"the stop took {took:.1f} s"
+    late = hub.post("/v1/install", json={"repo": "test/Tiny-GGUF", "quant": "Q8_0", "drive": "T"}).json()["job"]
+    time.sleep(0.5)  # one that came in after the stop (its request read the file's header) waits for the next start
+    assert wait_for(hub, late["id"], "queued", "downloading", "done")["status"] == "queued"
 
 
 def _listed(hub, model_id):

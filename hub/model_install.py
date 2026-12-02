@@ -693,6 +693,7 @@ class Installer:
         # the fix after 0.1.16: job -> where the picture engine's archives end, while they come from GitHub - its speed
         # is not Hugging Face's, the time said is theirs
         self._engine_end: dict[str, int] = {}
+        self._stopping = False  # the hub is leaving (ВО27): the worker takes no next install
 
     async def start(self) -> int:
         """Installs a stopped hub left going wait for «Продолжить» (their parts stay on disk); a model from the drives
@@ -812,6 +813,10 @@ class Installer:
         return rows
 
     async def stop(self) -> None:
+        # said first (ВО27): the worker, done with the install this stop pauses, took the next one from the queue with
+        # a «stop» of its own nobody had set - its download began as the hub was leaving, in a thread that is not
+        # cancelled; one left in the queue is the next start's (`start`: «Продолжить»)
+        self._stopping = True
         if self._naming is not None:
             self._naming.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -2245,6 +2250,8 @@ class Installer:
     # --- the worker ---
 
     def _kick(self) -> None:
+        if self._stopping:  # ВО27: an install that comes in as the hub leaves stays in the queue
+            return
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._work())
 
@@ -2257,7 +2264,7 @@ class Installer:
                 return _row(found) if found else None
 
             found = await self._db.acall(oldest)
-            if found is None:
+            if found is None or self._stopping:  # ВО27: looked at after the read - `stop` may have come during it
                 return
             if found["id"] in self._leaving:  # ВО25: read as queued while its cancel takes it off the queue - not
                 await asyncio.sleep(LEAVING_WAIT_S)  # begun; looked at again, it is off
