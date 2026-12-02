@@ -193,8 +193,8 @@ def runs_of(hub, sid):  # noqa: F811
 def test_two_events_at_once_start_one_run(hub, tmp_path, monkeypatch):  # noqa: F811
     """ВО60: every event looked at the schedules itself, and so did the clock - with no lock: two events at once
     each read «its last run does not go» before the other had written its run, and the schedule started twice, both
-    runs told both events. Now one look at a time: the first starts the run with both, the second finds nothing
-    left. With real files in a watched folder: no file is told to two runs."""
+    runs told both events. Now one look at a time: the two events start one run, and each is told once - in that
+    run, or (kept while it was being started) in the next. With real files in a watched folder: the same."""
     monkeypatch.setattr(sc, "FILE_SETTLE_S", 0.2)
     use(hub, Scripted("agent", [[("finish", {"summary": "Разобрано.", "goal_met": True})]] * 6))
     hub.put("/v1/agent/quiet", json={"enabled": False})
@@ -212,10 +212,15 @@ def test_two_events_at_once_start_one_run(hub, tmp_path, monkeypatch):  # noqa: 
 
     hub.portal.call(both)
     started = runs_of(hub, sid)
-    assert len(started) == 1 and "один.pdf" in started[0]["goal"] and "два.pdf" in started[0]["goal"]
+    assert len(started) == 1  # not a run for each event
     ended(hub, started[0]["conversation_id"])
-
-    hub.portal.call(scheduler.tick)  # the folder is watched from now on (the hub's clock does it, off in tests)
+    # the hub's clock (off in tests): an event kept while the first run was being started goes now; and the folder
+    # is watched from now on
+    hub.portal.call(scheduler.tick)
+    for run in runs_of(hub, sid)[1:]:
+        ended(hub, run["conversation_id"])
+    goals = [r["goal"] for r in runs_of(hub, sid)]
+    assert [sum(name in goal for goal in goals) for name in ("один.pdf", "два.pdf")] == [1, 1], goals
     (inbox / "счёт.pdf").write_bytes(b"%PDF-1")
     (inbox / "акт.pdf").write_bytes(b"%PDF-2")
 
@@ -226,7 +231,7 @@ def test_two_events_at_once_start_one_run(hub, tmp_path, monkeypatch):  # noqa: 
 
     wait(both_told)
     time.sleep(1.0)  # a second start of the same files would be there by now
-    goals = [r["goal"] for r in runs_of(hub, sid)[1:]]
+    goals = [r["goal"] for r in runs_of(hub, sid)]
     assert [sum(name in goal for goal in goals) for name in ("счёт.pdf", "акт.pdf")] == [1, 1], goals
     for run in runs_of(hub, sid):
         ended(hub, run["conversation_id"])
