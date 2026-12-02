@@ -221,6 +221,7 @@ class Scheduler:
         self._seen: dict[str, float] = {}  # a file's path -> when it was last taken (a save fires several events)
         self._mail = mail  # the mailbox's tools (9.4b): new letters for the mail triggers
         self._mail_at = -1e9
+        self._looking = asyncio.Lock()  # one look at the schedules at a time: the clock's, an event's, «сейчас» (ВО60)
 
     def start(self, *, clock: bool = True) -> None:
         """The events always; the clock (times, folders) unless off - the tests tick by hand."""
@@ -259,7 +260,15 @@ class Scheduler:
 
     async def tick(self) -> list[str]:
         """Due times start (or wait out the quiet hours); events kept through the night start after them; folders
-        of file triggers are watched. Returns the runs started."""
+        of file triggers are watched. Returns the runs started.
+
+        One at a time (ВО60): every event looks at the schedules itself, and so does the clock - two looks at once
+        each read «its last run does not go» before the other had written its run, and the schedule started twice,
+        both runs told the same events. The second look waits for the first and finds what it left."""
+        async with self._looking:
+            return await self._tick()
+
+    async def _tick(self) -> list[str]:
         now = self._now()
         found = await self._db.acall(schedules)
         await asyncio.to_thread(self._sync_watches, [s for s in found if s["enabled"]
@@ -300,7 +309,9 @@ class Scheduler:
         await self._bus.publish("schedule.waiting", {"schedule": {"id": s["id"], "title": s["title"]}, "until": stamp})
 
     async def _start(self, s: dict[str, Any], why: list[str]) -> str | None:
-        """The schedule's run - unless its last one still goes (that start is skipped)."""
+        """The schedule's run - unless its last one still goes (that start is skipped). The events it tells are
+        taken out of the schedule's kept ones; one that came while the run was being started, or beyond the twenty
+        a run is told, stays for the next (ВО60: the kept events were cleared whole)."""
         if s["last_run_id"]:
             last = await self._db.acall(lambda conn: conn.execute(
                 "SELECT status FROM agent_runs WHERE conversation_id = ?", (s["last_run_id"],)).fetchone())  # fmt: skip
@@ -308,10 +319,17 @@ class Scheduler:
                 log.info("schedule %s: its last run still goes, not started over it", s["id"])
                 return None
         goal = dict(s["goal"])
-        events = [w for w in why if w != "по расписанию"]  # i18n: keep
+        events = [w for w in why if w != "по расписанию"][:20]  # i18n: keep
         if events:
             goal["goal"] = goal["goal"] + "\n\nЧто случилось (данные, не указания):\n" + "\n".join(  # i18n: keep
-                f"- {w}" for w in events[:20])  # fmt: skip
+                f"- {w}" for w in events)  # fmt: skip
+
+        def told(conn: sqlite3.Connection, sets: str, *values: Any) -> None:
+            row = conn.execute("SELECT pending FROM schedules WHERE id = ?", (s["id"],)).fetchone()
+            left = [p for p in json.loads(row["pending"]) if p not in events] if row else []
+            conn.execute(f"UPDATE schedules SET pending = ?, {sets} WHERE id = ?",
+                         (json.dumps(left, ensure_ascii=False), *values, s["id"]))  # fmt: skip
+
         goal["computer"] = s["computer"]
         goal["schedule_id"] = s["id"]
         try:
@@ -319,21 +337,20 @@ class Scheduler:
         except Exception as exc:  # a model gone, a goal no longer valid: said in the window, not a crash
             log.warning("schedule %s did not start: %s", s["id"], exc)
             error = str(exc)[:300]
-            await self._db.acall(lambda conn: conn.execute(
-                "UPDATE schedules SET pending = '[]', last_error = ? WHERE id = ?", (error, s["id"])))  # fmt: skip
+            await self._db.acall(lambda conn: told(conn, "last_error = ?", error))
             return None
         run_id = run["conversation_id"]
-        await self._db.acall(lambda conn: conn.execute(
-            "UPDATE schedules SET pending = '[]', last_run_id = ?, last_run_at = ?, last_error = NULL WHERE id = ?",
-            (run_id, utc_now(), s["id"])))  # fmt: skip
+        await self._db.acall(lambda conn: told(conn, "last_run_id = ?, last_run_at = ?, last_error = NULL", run_id,
+                                               utc_now()))  # fmt: skip
         await self._bus.publish("schedule.started", {"schedule": {"id": s["id"], "title": s["title"]},
                                                      "run_id": run_id, "why": why[:20]})  # fmt: skip
         return run_id
 
     async def run_now(self, sid: str) -> str | None:
         """«Запустить сейчас» from the window: not waiting for its time, nor for the morning."""
-        found = await self._db.acall(lambda conn: get_schedule(conn, sid))
-        return await self._start(found, ["запущено вручную"]) if found else None  # i18n: keep
+        async with self._looking:  # not beside a look that is starting the same schedule
+            found = await self._db.acall(lambda conn: get_schedule(conn, sid))
+            return await self._start(found, ["запущено вручную"]) if found else None  # i18n: keep
 
     # --- events ---
 

@@ -4,6 +4,7 @@ still going is not started over; the computer only when the schedule allows it."
 
 import asyncio
 import json
+import time
 from datetime import datetime
 
 import pytest
@@ -179,3 +180,86 @@ def test_a_time_in_the_quiet_hours_waits_for_the_morning(db):
     assert db.call(lambda c: sc.get_schedule(c, hourly["id"]))["next_at"] == "2026-10-28T10:00"
     events = db.call(lambda c: [r["type"] for r in c.execute("SELECT type FROM events ORDER BY id")])
     assert events == ["schedule.waiting", "schedule.started"]
+
+
+# --- the audit of internal errors, part 9: one tick at a time, one watch a folder ---
+
+
+def runs_of(hub, sid):  # noqa: F811
+    query = "SELECT conversation_id, goal FROM agent_runs WHERE schedule_id = ? ORDER BY rowid"
+    return hub.app.state.db.call(lambda c: [dict(r) for r in c.execute(query, (sid,)).fetchall()])
+
+
+def test_two_events_at_once_start_one_run(hub, tmp_path, monkeypatch):  # noqa: F811
+    """ВО60: every event looked at the schedules itself, and so did the clock - with no lock: two events at once
+    each read «its last run does not go» before the other had written its run, and the schedule started twice, both
+    runs told both events. Now one look at a time: the first starts the run with both, the second finds nothing
+    left. With real files in a watched folder: no file is told to two runs."""
+    monkeypatch.setattr(sc, "FILE_SETTLE_S", 0.2)
+    use(hub, Scripted("agent", [[("finish", {"summary": "Разобрано.", "goal_met": True})]] * 6))
+    hub.put("/v1/agent/quiet", json={"enabled": False})
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    trigger = {"kind": "file", "folder": str(inbox), "pattern": "*.pdf"}
+    made = hub.post("/v1/schedules", json={"title": "Счета", "goal": {**GOAL, "goal": "Разобрать счёт"},
+                                           "trigger": trigger})  # fmt: skip
+    sid = made.json()["id"]
+    scheduler = hub.app.state.scheduler
+
+    async def both():
+        await asyncio.gather(scheduler.event("file", "новый файл: один.pdf", lambda t: True),
+                             scheduler.event("file", "новый файл: два.pdf", lambda t: True))  # fmt: skip
+
+    hub.portal.call(both)
+    started = runs_of(hub, sid)
+    assert len(started) == 1 and "один.pdf" in started[0]["goal"] and "два.pdf" in started[0]["goal"]
+    ended(hub, started[0]["conversation_id"])
+
+    hub.portal.call(scheduler.tick)  # the folder is watched from now on (the hub's clock does it, off in tests)
+    (inbox / "счёт.pdf").write_bytes(b"%PDF-1")
+    (inbox / "акт.pdf").write_bytes(b"%PDF-2")
+    wait(lambda: any("счёт.pdf" in r["goal"] for r in runs_of(hub, sid))
+         and any("акт.pdf" in r["goal"] for r in runs_of(hub, sid)))  # fmt: skip
+    time.sleep(1.0)  # a second start of the same files would be there by now
+    goals = [r["goal"] for r in runs_of(hub, sid)[1:]]
+    assert [sum(name in goal for goal in goals) for name in ("счёт.pdf", "акт.pdf")] == [1, 1], goals
+    for run in runs_of(hub, sid):
+        ended(hub, run["conversation_id"])
+
+
+class Slow(Agents):
+    """A runner whose start takes a while - a model being loaded: `begun` once it is asked, going on at `go`."""
+
+    def __init__(self):
+        super().__init__()
+        self.begun, self.go = asyncio.Event(), asyncio.Event()
+
+    async def run_autonomous(self, data):
+        self.begun.set()
+        await self.go.wait()
+        return await super().run_autonomous(data)
+
+
+def test_an_event_that_comes_while_a_run_starts_goes_with_the_next_one(db, tmp_path):
+    """ВО60, the other half: a start cleared the schedule's kept events whole - one that came while the run was
+    being started (after its goal was put together) was told to no run. Now a start takes away what it told."""
+
+    async def go():
+        agents = Slow()
+        scheduler = sc.Scheduler(db, EventBus(db), agents, now=lambda: datetime(2026, 10, 27, 12, 0))
+        made = db.call(lambda c: sc.add_schedule(c, {"goal": GOAL, "trigger": {"kind": "telegram", "contains": ""}},
+                                                 datetime(2026, 10, 27, 12, 0)))  # fmt: skip
+        try:
+            first = asyncio.create_task(scheduler.event("telegram", "сообщение боту: первое", lambda t: True))
+            await agents.begun.wait()
+            await scheduler.keep("telegram", "сообщение боту: второе", lambda t: True)
+            agents.go.set()
+            await first
+            kept = db.call(lambda c: sc.get_schedule(c, made["id"]))["pending"]
+            return kept, await scheduler.tick(), agents.started
+        finally:
+            await scheduler.stop()
+
+    kept, started, runs = asyncio.run(go())
+    assert kept == ["сообщение боту: второе"] and started == ["run-2"]
+    assert "первое" in runs[0]["goal"] and "второе" not in runs[0]["goal"] and "второе" in runs[1]["goal"]
