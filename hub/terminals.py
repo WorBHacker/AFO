@@ -12,6 +12,12 @@ LOG_KEEP_DAYS and within LOGS_MAX_TOTAL_BYTES in all, the oldest logs of ended t
 Starting, typing into and stopping terminals is the app's alone: a terminal runs anything (rights come with D17-D19).
 When the hub stops, its terminals and what runs in them end with it; a terminal that was running when the hub died
 is marked 'lost'.
+
+Each terminal is a Windows job (ВО39; the user's word 2026-12-02: «Завершать»): everything started in it is the
+job's - a program a command started apart from itself too (`Start-Process`), which is nobody's child and which a walk
+down the children (`stop_tree`) does not find. Stopping the terminal ends the job. A command that ends by itself
+leaves what it started going - a server a model starts so - and the job is kept (`_left`) till the terminal is
+removed, its project goes, or the hub stops; the hub dying closes the jobs' handles, and Windows ends what is in them.
 """
 
 from __future__ import annotations
@@ -32,10 +38,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TextIO
 
+import psutil
 import winpty
 
 from common.i18n import N_, tr
 
+from . import winjob
 from .db import Database, utc_now
 from .processes import stop_tree
 
@@ -100,6 +108,36 @@ class _Live:
     stopping: bool = False
     pending: list[str] = field(default_factory=list)  # read, not yet published (on the event loop)
     pending_offset: int = 0
+    job: winjob.Job | None = None  # everything started in it (ВО39); None - it could not be made
+
+
+def _job_of(pid: int) -> winjob.Job | None:
+    """A job with the terminal's program in it, and what the program has started in the instant before - the console
+    starts it running, not held. None, with a line in the log: the terminal runs without one, as before (blocking)."""
+    try:
+        job = winjob.Job(None)
+    except OSError as exc:
+        log.warning("no job for the terminal's program %s: %s", pid, exc)
+        return None
+    try:
+        job.add_pid(pid)
+    except OSError as exc:  # a command that has ended already: nothing of it is left to hold
+        log.info("the terminal's program %s is in no job: %s", pid, exc)
+        job.close()
+        return None
+    with contextlib.suppress(psutil.Error):
+        for child in psutil.Process(pid).children(recursive=True):
+            with contextlib.suppress(OSError):
+                job.add_pid(child.pid)
+    return job
+
+
+def _end(live: _Live, wait_s: float) -> None:
+    """The terminal's program, its children and then all else started in it (blocking)."""
+    job = live.job  # the terminal's end, on the loop, may take it away meanwhile: a closed job's kill does nothing
+    stop_tree(live.pid, wait_s)
+    if job is not None:
+        job.kill()
 
 
 def _row(row: sqlite3.Row) -> dict[str, Any]:
@@ -115,6 +153,7 @@ class TerminalManager:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._tasks: set[asyncio.Task] = set()
         self._prune_task: asyncio.Task | None = None
+        self._left: dict[str, winjob.Job] = {}  # ended terminals whose programs started apart still run (ВО39)
         self._starting = asyncio.Lock()  # a terminal starting: stop() waits till it is one of the live ones
         self._closed = False  # stopped: no terminal starts any more (the hub stops, 2026-11-11)
 
@@ -145,7 +184,7 @@ class TerminalManager:
                 await self._prune_task
         for live in list(self._live.values()):
             live.stopping = True
-            await asyncio.to_thread(stop_tree, live.pid, 2.0)
+            await asyncio.to_thread(_end, live, 2.0)
         for live in list(self._live.values()):
             if live.thread is not None:
                 await asyncio.to_thread(live.thread.join, 5)
@@ -155,6 +194,8 @@ class TerminalManager:
         for task in list(self._tasks):
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+        for terminal_id in list(self._left):  # what ended terminals left going (ВО39): closing the job ends it
+            self._left.pop(terminal_id).close()
 
     # --- reading ---
 
@@ -243,6 +284,7 @@ class TerminalManager:
                 raise TerminalError(f"the terminal did not start: {exc}") from exc
             if not spawned:
                 raise TerminalError("the terminal did not start")
+            job = await asyncio.to_thread(_job_of, pty.pid)  # at once: before its shell starts anything of its own
             shown = f"{subprocess.list2cmdline([program])} {line}".rstrip()
             self._folder.mkdir(parents=True, exist_ok=True)
             live = _Live(
@@ -251,6 +293,7 @@ class TerminalManager:
                 pty=pty,
                 pid=pty.pid,
                 log=self.log_path(terminal_id).open("a", encoding="utf-8", newline=""),
+                job=job,
             )
             await self._db.acall(
                 lambda conn: conn.execute(
@@ -291,16 +334,23 @@ class TerminalManager:
         )
 
     async def kill(self, terminal_id: str) -> None:
-        """Ends the terminal's program and everything started from it."""
+        """Ends the terminal's program and everything started from it - what it started apart from itself too."""
         live = self._running(terminal_id)
         live.stopping = True
-        await asyncio.to_thread(stop_tree, live.pid, 2.0)
+        await asyncio.to_thread(_end, live, 2.0)
+
+    def _let_go(self, terminal_id: str) -> None:
+        """What an ended terminal left going ends (ВО39): its job is closed."""
+        job = self._left.pop(terminal_id, None)
+        if job is not None:
+            job.close()
 
     async def remove(self, terminal_id: str) -> None:
-        """Forgets an ended terminal and deletes its log."""
+        """Forgets an ended terminal and deletes its log; what it started apart and left going ends."""
         if terminal_id in self._live:
             raise TerminalError("the terminal is still running; stop it first")
         await self.get(terminal_id)
+        self._let_go(terminal_id)
         with contextlib.suppress(FileNotFoundError):
             self.log_path(terminal_id).unlink()
         await self._db.acall(lambda conn: conn.execute("DELETE FROM terminals WHERE id = ?", (terminal_id,)))
@@ -419,6 +469,15 @@ class TerminalManager:
         live = self._live.pop(terminal_id, None)  # first, so a second call (the reader and stop()) does nothing
         if live is None:
             return
+        if live.job is not None:  # ВО39: its program ended - what it started apart may go on, and is still held
+            for known, job in list(self._left.items()):
+                if not job.active():  # an older terminal's has ended by itself since
+                    self._left.pop(known).close()
+            if live.job.active() and not live.stopping and not self._closed:
+                self._left[terminal_id] = live.job
+            else:
+                live.job.close()
+            live.job = None
         await self._publish_pending(live)  # the last output goes before the end
         with live.lock:
             if live.log is not None:

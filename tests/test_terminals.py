@@ -141,6 +141,80 @@ def running(pid):
     return psutil.pid_exists(pid) and psutil.Process(pid).is_running()
 
 
+APART = """import os, sys, time
+with open(sys.argv[1], "w") as said:
+    said.write(str(os.getpid()))
+time.sleep(120)
+"""
+
+
+def apart(tmp_path, name):
+    """A PowerShell line that starts a program apart from the terminal - with a window of its own, hidden: not a
+    child the console holds - and the file its pid lands in."""
+    script, said = tmp_path / "apart.py", tmp_path / f"{name}.pid"
+    script.write_text(APART, encoding="utf-8")
+    return f"Start-Process -WindowStyle Hidden -FilePath '{sys.executable}' -ArgumentList '{script}','{said}'", said
+
+
+async def pid_in(said, timeout=30.0):
+    await until(lambda: said.exists() and said.read_text().strip().isdigit(), timeout)
+    return int(said.read_text())
+
+
+async def gone(pid, timeout=10.0):
+    deadline = asyncio.get_running_loop().time() + timeout
+    while running(pid) and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.05)
+    return not running(pid)
+
+
+def test_a_program_started_apart_ends_with_its_terminal(db, tmp_path):
+    """ВО39 (the user's word 2026-12-02, question 4: «Завершать»): a command that starts a program apart from itself
+    (`Start-Process`) - the terminal ended «код 0», and the program outlived the terminal's stop, its removal and the
+    hub: `stop_tree` walks the children, and that one is nobody's child. A terminal is a Windows job now: what was
+    started in it goes while its command has ended (a server a model starts so), and ends when the terminal is
+    stopped or removed, and with the hub."""
+
+    async def scenario():
+        bus = Bus()
+        terminals = TerminalManager(bus, db, data_paths().terminals)
+        await terminals.start(prune=False)
+        pids = []
+        try:
+            command, said = apart(tmp_path, "one")  # the command ends, what it started goes on
+            one = await terminals.create(cwd=tmp_path, by="model", command=command, shell="powershell")
+            await until(lambda: [e for e in bus.of("terminal.exited") if e["terminal_id"] == one["id"]], 30.0)
+            pids.append(await pid_in(said))
+            await asyncio.sleep(0.5)
+            assert running(pids[0]), "a program started apart ended with its command"
+            await terminals.remove(one["id"])
+            assert await gone(pids[0]), "a program started apart outlived its terminal's removal"
+
+            command, said = apart(tmp_path, "two")  # typed into a shell that is then stopped
+            two = (await terminals.create(cwd=tmp_path, by="app", shell="powershell"))["id"]
+            await terminals.write(two, command + "\r\n")
+            pids.append(await pid_in(said))
+            await terminals.kill(two)
+            assert await gone(pids[1]), "a program started apart outlived its terminal's stop"
+
+            command, said = apart(tmp_path, "three")  # and the hub stops: one ended, one going
+            three = await terminals.create(cwd=tmp_path, by="model", command=command, shell="powershell")
+            await until(lambda: [e for e in bus.of("terminal.exited") if e["terminal_id"] == three["id"]], 30.0)
+            pids.append(await pid_in(said))
+            command, said = apart(tmp_path, "four")
+            four = (await terminals.create(cwd=tmp_path, by="app", shell="powershell"))["id"]
+            await terminals.write(four, command + "\r\n")
+            pids.append(await pid_in(said))
+            await terminals.stop()
+            assert [await gone(pid) for pid in pids[2:]] == [True, True], "a program started apart outlived the hub"
+        finally:
+            for pid in pids:
+                stop_tree(pid, 1.0)
+            await terminals.stop()
+
+    asyncio.run(scenario())
+
+
 def test_no_terminal_outlives_the_hub_stopping(db, tmp_path):
     """The hub stops while a model's command starts its terminal, or asks for one after (2026-11-11). stop() ended
     the terminals it knew: one starting meanwhile became live after it, one asked for later started as ever - and
