@@ -1584,6 +1584,52 @@ def test_a_paused_download_goes_on_where_its_part_already_took_the_room(hub, mon
     assert (Path(job["folder"]) / "Tiny-Q6_K.gguf").stat().st_size == big
 
 
+def test_room_is_counted_on_the_disk_each_file_really_goes_to(hub, monkeypatch, tmp_path):
+    """ВО32: the room was asked of the drive letter in the folder's name, and for all of an install's files at once.
+    A models' folder that is a link to another disk was judged by the disk the link lies on; the picture engine's
+    archives, which go to the engines' folder, were counted against the model's disk. Now each file is counted on the
+    disk its place really lies on, each disk for its own files. One computer has one disk for the tests: what a disk
+    has free is the stand-in's answer (`_usage`), where a folder really lies - the real disk's, through a real link."""
+    other = tmp_path / "other-disk"  # another disk, by the stand-in
+    (other / "models").mkdir(parents=True)
+    link = tmp_path / "models-link"
+    _winapi.CreateJunction(str(other / "models"), str(link))
+    room = {"models": 10**12, "engines": 10**12, "other": 10**12}  # bytes free above the margin AFO keeps
+    numbers = {"models": 1, "engines": 2, "other": 3}
+
+    def usage(place: Path) -> tuple[int, int]:
+        name = ("other" if place.is_relative_to(other.resolve())
+                else "engines" if place.is_relative_to(engines_home().resolve()) else "models")  # fmt: skip
+        return numbers[name], int(mi.DISK_MARGIN_GIB * mi.GIB) + room[name]
+
+    monkeypatch.setattr(mi, "_usage", usage, raising=False)
+    tiny = {"repo": "test/Tiny-GGUF", "quant": "Q4_K_M", "projector": False, "folder": str(link)}  # 180 000 bytes
+    room["other"] = 100_000
+    refused = hub.post("/v1/install", json=tiny)
+    assert refused.status_code == 507, "a folder that is a link was judged by the disk the link lies on"
+    assert "не хватает места" in refused.json()["detail"] and hub.get("/v1/install/jobs").json()["jobs"] == []
+    room["other"] = 200_000
+    job = hub.post("/v1/install", json=tiny).json()["job"]
+    assert wait_for(hub, job["id"], "done", "failed")["status"] == "done"
+    assert (other / "models" / "test" / "Tiny-GGUF" / "Tiny-Q4_K_M.gguf").is_file()
+
+    # a picture model and, with it, the engine's archives: each on its own disk
+    monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{FakeHub.port}")
+    catalog = json.loads(mi.CATALOG.read_text(encoding="utf-8"))
+    catalog["pictures"] = [DRAW]
+    mi.CATALOG.write_text(json.dumps(catalog), encoding="utf-8")
+    monkeypatch.setattr(hub.app.state.installer, "machine", lambda: MACHINE)
+    engines_home().mkdir(parents=True, exist_ok=True)  # as where llama-swap is: the engines' folder is there
+    room["engines"] = 10  # no room where the archives go
+    refused = hub.post("/v1/install/pictures", json={"id": "draw"})
+    assert refused.status_code == 507, "the engine's archives were not counted on the engines' disk"
+    assert str(Path(engines_home().anchor)) in refused.json()["detail"]
+    room.update(engines=10**12, models=160_000 + 100)  # the model's disk: room for the model's files, not a byte more
+    job = hub.post("/v1/install/pictures", json={"id": "draw"}).json()["job"]
+    done = wait_for(hub, job["id"], "done", "failed")
+    assert done["status"] == "done", done["error"]  # the archives are not the model's disk's to hold
+
+
 def test_a_model_installed_while_the_engine_comes_waits_for_it(hub):
     """39.3 (2026-11-12): the scanner fetches the engine by itself (39.1) and the wizard offers a model at once -
     «Установить» said «нет конфига llama-swap» (409) while llama-swap was still on its way. Now the model downloads

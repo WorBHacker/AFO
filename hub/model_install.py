@@ -1828,7 +1828,7 @@ class Installer:
             await asyncio.to_thread(_share, files, named, root / "pictures" / SHARED)
             _check_names(folder, everything)  # ВО28: before anything is queued or written
             try:
-                await asyncio.to_thread(_check_room, folder, sum(f["size"] for f in files if not f["done"]))
+                await asyncio.to_thread(_check_rooms, folder, everything)  # ВО32: the engine's archives on their disk
             except OSError as exc:
                 raise InstallError(tr("папка {folder} недоступна: {error}", folder=folder, error=exc.strerror or exc),
                                    422) from exc  # fmt: skip
@@ -2065,7 +2065,7 @@ class Installer:
             await asyncio.to_thread(_share, extra, named, _pictures_root(folder) / SHARED)
             _check_names(folder, [*found["files"], *extra])  # ВО28: as an install's own
             try:
-                await asyncio.to_thread(_check_room, folder, sum(f["size"] for f in extra if not f["done"]))
+                await asyncio.to_thread(_check_rooms, folder, extra)  # ВО32: each where it will lie (`at`)
             except OSError as exc:
                 raise InstallError(tr("папка {folder} недоступна: {error}", folder=folder, error=exc.strerror or exc),
                                    422) from exc  # fmt: skip
@@ -2471,7 +2471,7 @@ class Installer:
         job_id, files = found["id"], found["files"]
         folder = Path(found["folder"])
         await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
-        await asyncio.to_thread(lambda: _check_room(folder, _left(folder, files)))
+        await asyncio.to_thread(_check_rooms, folder, files)
         await self._set(job_id, status="downloading", error="")
         done = sum(f["size"] for f in files if f["done"])
         try:
@@ -3164,30 +3164,63 @@ def _share(files: list[dict[str, Any]], named: list[dict[str, Any]], shared: Pat
         f["done"] = there.is_file() and there.stat().st_size == f["size"]  # one still coming: the queue's next
 
 
-def _left(folder: Path, files: list[dict[str, Any]]) -> int:
-    """The bytes an install's download still takes on the disk (stage 48's review, finding 7): a file not come yet, less
+def _left(dest: Path, f: dict[str, Any]) -> int:
+    """The bytes a file's download still takes on the disk (stage 48's review, finding 7): one not come yet, less
     what its `.part` holds there - a big one's is as long as the file from its first piece (hf._pieces)."""
-    left = 0
-    for f in files:
-        if f["done"]:
-            continue
-        dest = _dest(folder, f)
-        part = dest.with_name(dest.name + ".part")
-        held = f["size"] if _whole(dest, f["size"]) else part.stat().st_size if part.is_file() else 0
-        left += max(f["size"] - held, 0)
-    return left
+    part = dest.with_name(dest.name + ".part")
+    held = f["size"] if _whole(dest, f["size"]) else part.stat().st_size if part.is_file() else 0
+    return max(f["size"] - held, 0)
 
 
 def _whole(path: Path, size: int) -> bool:
     return path.is_file() and path.stat().st_size == size
 
 
-def _check_room(folder: Path, size: int) -> None:
-    anchor = Path(folder.anchor or folder)
-    free = shutil.disk_usage(anchor).free
+def _real_place(path: Path) -> Path:
+    """The nearest folder there is on the way to `path`, where it really lies (ВО32): a folder that is a link to
+    another disk is that disk's - the letter in its name is not. Nothing of the path there (no such drive): its
+    drive, for the OSError its look gives. Blocking: in a thread."""
+    for each in (path, *path.parents):
+        try:
+            if each.is_dir():
+                return each.resolve()
+        except OSError:
+            continue
+    return Path(path.anchor or path)
+
+
+def _usage(place: Path) -> tuple[int, int]:
+    """Of the disk a folder lies on: what tells it from another disk, and its free bytes."""
+    return place.stat().st_dev, shutil.disk_usage(place).free
+
+
+def _refuse_without_room(place: Path, free: int, size: int) -> None:
     if free < size + DISK_MARGIN_GIB * GIB:
         raise InstallError(tr("на диске {disk} не хватает места: нужно {need:.1f} ГБ, свободно {free:.1f} ГБ",
-                              disk=anchor, need=size / GIB + DISK_MARGIN_GIB, free=free / GIB), 507)  # fmt: skip
+                              disk=Path(place.anchor or place), need=size / GIB + DISK_MARGIN_GIB, free=free / GIB),
+                           507)  # fmt: skip
+
+
+def _check_room(folder: Path, size: int) -> None:
+    """Room for `size` bytes in a folder - on the disk it really lies on (ВО32: it was the drive in its name)."""
+    place = _real_place(folder)
+    _refuse_without_room(place, _usage(place)[1], size)
+
+
+def _check_rooms(folder: Path, files: list[dict[str, Any]]) -> None:
+    """Room for what an install's files still take (_left), each on the disk its place really lies on (ВО32): the
+    picture engine's archives go to the engines' folder, a family's shared part lies where another install keeps it -
+    all were counted against the model's disk. Blocking: in a thread."""
+    disks: dict[int, list[Any]] = {}  # the disk -> [a folder of it, its free bytes, the bytes to come]
+    for f in files:
+        if f["done"]:
+            continue
+        dest = _dest(folder, f)
+        place = _real_place(dest.parent)
+        disk, free = _usage(place)
+        disks.setdefault(disk, [place, free, 0])[2] += _left(dest, f)
+    for place, free, size in disks.values():
+        _refuse_without_room(place, free, size)
 
 
 def _delete_files(found: dict[str, Any], kept: set[str] | frozenset[str] = frozenset()) -> None:
