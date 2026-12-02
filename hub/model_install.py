@@ -1112,17 +1112,21 @@ class Installer:
     async def tuned(self, model_id: str, result: dict[str, Any]) -> None:
         """A model's tuning ended (42.5): it waits for its draft no more. A draft no model's command uses and none
         waits for gave nothing - it is deleted; a draft's file gone from the disk is taken off each command."""
+        self._waits_no_more(model_id)
+        await self.prune_drafts()
+
+    def _waits_no_more(self, model_id: str) -> None:
         for record in self._drafts.values():
             if model_id in record.get("waiting", []):
                 record["waiting"].remove(model_id)
-        await self.prune_drafts()
 
     async def prune_drafts(self) -> None:
         """Each downloaded draft no model's command uses, none waits for and none it helped is in the config -
         deleted (a file in use stays for the next time); a draft's file gone - off the commands (unhook_lost_drafts).
         Helped (portion 2, step 4: the user's word at 0.1.15 3б - a draft goes only measured to its end without a
         gain): each model whose command used it, remembered - «Снять ускорение» takes it off the command, not off the
-        disk; the model removed, it goes."""
+        disk; the model removed, it goes. A model that waits is one of the config's too (ВО30: one removed before its
+        tuning waited for ever, and its draft stayed on the disk with no button)."""
         try:
             text = await asyncio.to_thread(config_text)
         except InstallError:
@@ -1137,7 +1141,8 @@ class Installer:
                 users.setdefault(Path(view["spec"]["draft"]), set()).add(view["id"])
         for file, record in list(self._drafts.items()):
             record["helped"] = sorted(m for m in {*record.get("helped", []), *users.get(Path(file), ())} if m in models)
-            if record.get("waiting") or record["helped"]:
+            record["waiting"] = sorted(m for m in record.get("waiting", []) if m in models)
+            if record["waiting"] or record["helped"]:
                 continue
             try:
                 await asyncio.to_thread(_delete_draft, Path(file))
@@ -2004,11 +2009,14 @@ class Installer:
 
     async def pause(self, job_id: str) -> dict[str, Any]:
         found = await self._get(job_id)
-        if found["status"] == "queued":
-            await self._set(job_id, status="paused", error="")
-        elif found["status"] == "downloading" and job_id in self._cancel:
+        # in the worker's hands (`_cancel` has it) it is told, and the worker writes «paused» when it hears: one
+        # «в очереди» there waits for the engine (39.3), and that wait wrote «queued» over a «paused» written past it
+        # (ВО31) - the engine in, a paused model was installed
+        if found["status"] in ("queued", "downloading") and job_id in self._cancel:
             self._wanted[job_id] = "paused"
             self._cancel[job_id].set()
+        elif found["status"] == "queued":
+            await self._set(job_id, status="paused", error="")
         else:
             raise InstallError(tr("приостановить можно только загрузку"))
         return await self._get(job_id)
@@ -2231,6 +2239,9 @@ class Installer:
         await self._throw_away(found)
         await self._set(found["id"], status="removed", error="")
         await self._sync()
+        for each in ids:  # ВО30: its drafts wait for it no more, and one nobody else needs goes with it
+            self._waits_no_more(each)
+        await self._quietly(self.prune_drafts())
         return await self._get(found["id"])
 
     async def _unload(self, model_id: str) -> None:

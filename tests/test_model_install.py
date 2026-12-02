@@ -1612,6 +1612,39 @@ def test_a_model_installed_while_the_engine_comes_waits_for_it(hub):
     assert done["model_id"] in lc.model_blocks(hub.config.read_text(encoding="utf-8"))
 
 
+def test_a_pause_holds_while_the_model_waits_for_the_engine(hub, monkeypatch):
+    """ВО31: a model downloaded before the engine waits for it «в очереди», and «Пауза» there held for two seconds -
+    `pause` wrote «paused» and the wait, which looks every ENGINE_WAIT_S, wrote «queued» over it; the engine in, the
+    model the person had paused went into the config and was tried. Now the pause reaches the wait itself: the model
+    stays paused, with the engine in too, until «Продолжить»."""
+    monkeypatch.setattr(mi, "ENGINE_WAIT_S", 0.2)
+    text = hub.config.read_text(encoding="utf-8")
+    hub.config.unlink()  # no llama-swap here yet
+    setup_ = hub.app.state.setup
+    setup_.job = {"status": "downloading", "auto": True, "build": "cuda-13", "done": 0, "total": 0}  # on its way
+    job = hub.post("/v1/install", json={"repo": "test/Tiny-GGUF", "quant": "Q4_K_M"}).json()["job"]
+    deadline = time.monotonic() + 20
+    while "ждёт программу для локальных моделей" not in (found := wait_for(hub, job["id"], "queued"))["error"]:
+        assert time.monotonic() < deadline, found
+        time.sleep(0.05)
+
+    assert hub.post(f"/v1/install/jobs/{job['id']}/pause").status_code == 200
+    wait_for(hub, job["id"], "paused")
+    time.sleep(1.0)  # five looks of the wait
+    assert wait_for(hub, job["id"], "paused", "queued")["status"] == "paused", "the wait wrote «в очереди» over it"
+    hub.config.write_text(text, encoding="utf-8")  # the engine is in
+    setup_.job = {"status": "done", "auto": True}
+    time.sleep(1.0)
+    still = wait_for(hub, job["id"], "paused", "queued", "configuring", "trialwait", "trial", "done", "failed")
+    assert still["status"] == "paused", "a paused model was installed"
+    assert job["model_id"] not in lc.model_blocks(hub.config.read_text(encoding="utf-8"))
+
+    assert hub.post(f"/v1/install/jobs/{job['id']}/resume").status_code == 200
+    done = wait_for(hub, job["id"], "done", "failed")
+    assert done["status"] == "done", done["error"]
+    assert done["model_id"] in lc.model_blocks(hub.config.read_text(encoding="utf-8"))
+
+
 def test_a_model_is_judged_by_this_computer_not_by_what_is_busy_now(hub):
     """38.1 (2026-11-12, a screenshot from the user's laptop): an RTX 3060 of 6 GB and 16 GB of RAM, Ollama holding a
     14B model. Ollama is not llama-swap, so the hub counted its memory as taken and judged every model «не поместится»,
@@ -3030,6 +3063,48 @@ def test_a_draft_model_comes_by_itself_and_goes_when_it_gives_nothing(hub, tmp_p
     assert sped_up("tinyone") == ("tinyone", False) and not draft.exists()
     assert not FakeHub.spans and not FakeHub.ranges  # nothing asked of Hugging Face
     assert hub.post("/v1/install/speedup/nope").status_code == 404
+
+
+def test_a_draft_goes_with_the_model_it_waited_for(hub, tmp_path, monkeypatch):
+    """ВО30: a draft model downloaded for a model waits for that model's tuning to measure it - and the model removed
+    before, it waited for ever: hundreds of megabytes to some gigabytes in `models\\drafts`, and no button. Removing a
+    model takes it off each draft's list, and a draft nobody waits for and no command uses goes at once; so does one
+    whose model left the config by hand, at the next look."""
+    catalog = json.loads(mi.CATALOG.read_text(encoding="utf-8"))
+    catalog["drafts"] = [{"id": "small", "repo": "test/Small-GGUF", "file": "Small-Q8_0.gguf", "name": "Small",
+                          "architectures": ["tiny"]}]  # fmt: skip
+    mi.CATALOG.write_text(json.dumps(catalog), encoding="utf-8")
+    model = tmp_path / "own" / "Mine-Q8_0.gguf"
+    model.parent.mkdir()
+    model.write_bytes(tiny_gguf(400_000, tokens=WORDS))
+    installer = hub.app.state.installer
+    asked = []
+    monkeypatch.setattr(installer, "on_speed_up", lambda model_id, automatic: asked.append((model_id, automatic)))
+    draft = mi.models_root(installer.drives()[0]) / "drafts" / "Small-Q8_0.gguf"
+
+    def added() -> str:
+        job = hub.post("/v1/install/local", json={"path": str(model)}).json()["job"]
+        assert wait_for(hub, job["id"], "added", "failed")["status"] == "added"
+        asked.clear()
+        assert hub.post(f"/v1/install/speedup/{job['model_id']}").status_code == 200
+        deadline = time.monotonic() + 20
+        while not asked:  # its tuning asked: the draft is on the disk and waits to be measured
+            assert time.monotonic() < deadline, installer.drafting
+            time.sleep(0.05)
+        assert draft.is_file() and hub.portal.call(installer.draft_paths, job["model_id"], model) == [draft]
+        return job["model_id"]
+
+    model_id = added()
+    assert hub.delete(f"/v1/install/models/{model_id}").json()["job"]["status"] == "removed"
+    assert not draft.exists(), "the draft of a model that is gone stays on the disk"
+    assert installer._drafts == {} and hub.app.state.db.call(lambda conn: mi._setting(conn, mi.DRAFTS_SETTING)) == {}
+    assert model.is_file()  # the person's own file stays, as before
+
+    model_id = added()  # and a model taken out of config.yaml by hand
+    text = hub.config.read_text(encoding="utf-8")
+    hub.config.write_text(lc.remove_model(text, model_id), encoding="utf-8")
+    hub.portal.call(installer.prune_drafts)
+    assert not draft.exists() and installer._drafts == {}
 
 
 def test_a_second_speed_up_starts_no_second_download(hub, tmp_path, monkeypatch):
