@@ -547,6 +547,9 @@ class HubClient:
         return self._call("POST", f"/v1/conversations/{conversation_id}/goal/resume",
                           {"limits": limits} if limits else None)["goal"]  # fmt: skip
 
+    def accept_goal_tests(self, conversation_id: str) -> dict:
+        return self._call("POST", f"/v1/conversations/{conversation_id}/goal/accept_tests")["goal"]
+
     def clear_goal(self, conversation_id: str) -> dict:
         return self._call("DELETE", f"/v1/conversations/{conversation_id}/goal")["goal"]
 

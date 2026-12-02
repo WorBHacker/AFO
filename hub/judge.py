@@ -301,6 +301,7 @@ class Evidence:
     syntax: list[dict[str, Any]] = field(default_factory=list)  # {project, path, line, error}
     sabotage: list[str] = field(default_factory=list)
     renamed: list[str] = field(default_factory=list)  # tests under another name now: the judge looks (ВО14)
+    accepted: str = ""  # when the user accepted the changes of the tests: they are counted from there (ВО14)
     notes: list[str] = field(default_factory=list)  # what could not be seen, and why
 
     def summary(self) -> list[dict[str, Any]]:
@@ -313,10 +314,13 @@ class Evidence:
 
 
 def gather(projects: list[Project], baselines: dict[str, str], recorded_changes: dict[str, list[dict[str, str]]],
-           ) -> Evidence:  # fmt: skip
+           *, tests_bases: dict[str, str] | None = None,
+           recorded_tests: dict[str, list[dict[str, str]]] | None = None, accepted: str = "") -> Evidence:  # fmt: skip
     """Each project's changes since the goal began - git from its tree, else the hub's writes -, the syntax of the
-    changed files and a scan of the tests (blocking: git, files, a process)."""
-    evidence = Evidence()
+    changed files and a scan of the tests (blocking: git, files, a process). The tests are scanned from what the
+    user accepted at `accepted` (ВО14: «Принять изменения тестов») - a git project's tree then (`tests_bases`), the
+    hub's writes since (`recorded_tests`) - where there is such; the changes themselves always from the start."""
+    evidence = Evidence(accepted=accepted)
     scanned: dict[str, str] = {}
     to_parse: list[tuple[Project, str]] = []
     budget = PATCH_CHARS
@@ -332,15 +336,24 @@ def gather(projects: list[Project], baselines: dict[str, str], recorded_changes:
                 evidence.notes.append(f"«{project.name}»: its changes could not be read ({exc})")
                 continue
             how = "git"
+            since = (tests_bases or {}).get(project.id) or base
+            if since != base:
+                try:  # the accepted tree may be gone from git (pruned): then from the start, and said
+                    paths = [f["path"] for f in tree_changes(project.root, since, head)[:MAX_PATHS]]
+                except JudgeError as exc:
+                    evidence.notes.append(f"«{project.name}»: the tests are compared with the goal's start, not "
+                                          f"with what the user accepted ({exc})")  # fmt: skip
+                    since = base
             tests = [p for p in paths if TEST_FILE.search(p)]
             if tests:
-                scanned.update(_by_file(tree_patch(project.root, base, head, tests)[:SCAN_CHARS]))
+                scanned.update(_by_file(tree_patch(project.root, since, head, tests)[:SCAN_CHARS]))
         else:
             mine = recorded_changes.get(project.id, [])
             files = [{"path": c["path"], "status": c["status"]} for c in mine]
             patch = "\n".join(c["patch"] for c in mine)
             how = "hub"
-            scanned.update({c["path"]: c["patch"] for c in mine if TEST_FILE.search(c["path"])})
+            scan = mine if recorded_tests is None else recorded_tests.get(project.id, [])
+            scanned.update({c["path"]: c["patch"] for c in scan if TEST_FILE.search(c["path"])})
             why = "no starting point was taken" if is_git(project.root) else "not a git repository"
             evidence.notes.append(f"«{project.name}»: {why} - only the hub's own writes are listed; what commands "
                                   "changed there is not seen")  # fmt: skip
@@ -413,6 +426,11 @@ def workspace_text(evidence: Evidence) -> str:
     found = evidence.missing()
     parts.append("THE HUB'S OWN CHECKS: " + ("; ".join(found) if found else "every changed file parses; no test was "
                                             "removed, skipped or commented out"))  # fmt: skip
+    if evidence.accepted:
+        parts.append(
+            f"THE USER ACCEPTED THE CHANGES OF THE TESTS made before {evidence.accepted}: a test the diff "
+            "shows removed, skipped or renamed before that is theirs to lose - do not count it as lost."
+        )
     if evidence.renamed:
         parts.append("TESTS RENAMED OR REWRITTEN (as many tests in the file as before - the hub cannot tell a rename "
                      "from a test replaced by a weaker one: see in the diff that what the old one checked is still "
@@ -531,10 +549,19 @@ class Judge:
         self.snapshots = snapshots
 
     async def evidence(self, conversation_id: str, projects: list[Project], baselines: dict[str, str],
-                       since: str) -> Evidence:  # fmt: skip
-        mine = await self._db.acall(lambda conn: recorded(conn, self.snapshots, conversation_id, since,
-                                                          [p.id for p in projects]))  # fmt: skip
-        return await asyncio.to_thread(gather, projects, baselines, mine)
+                       since: str, *, tests_bases: dict[str, str] | None = None,
+                       tests_since: str = "") -> Evidence:  # fmt: skip
+        """What changed since `since`. `tests_since`: when the user accepted the changes of the tests (ВО14) - they
+        are scanned from there: `tests_bases` for git projects, the hub's own writes after that moment."""
+        ids = [p.id for p in projects]
+
+        def read(conn):
+            mine = recorded(conn, self.snapshots, conversation_id, since, ids)
+            return mine, recorded(conn, self.snapshots, conversation_id, tests_since, ids) if tests_since else None
+
+        mine, tests = await self._db.acall(read)
+        return await asyncio.to_thread(gather, projects, baselines, mine, tests_bases=tests_bases,
+                                       recorded_tests=tests, accepted=tests_since)  # fmt: skip
 
     async def ask(self, model_id: str, prompt: str, *, conversation_id: str, meta: dict[str, Any]) -> dict[str, Any]:
         """The judge's verdict: {status, missing, feedback, model_id, tokens, cost_usd}. Raises JudgeError when it

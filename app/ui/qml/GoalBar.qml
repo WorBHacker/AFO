@@ -141,6 +141,30 @@ Rectangle {
                 font.family: Theme.uiFont
                 font.pixelSize: 12
             }
+            // ВО14: the last check lost tests and the goal stands over it - the user may accept the change
+            Column {
+                objectName: "goalTestsLost"
+                visible: Goal.testsLost.length > 0
+                width: parent.width
+                spacing: 4
+                Text {
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    text: qsTr("Проверка считает тесты потерянными: %1").arg(Goal.testsLost.join("; "))
+                    color: Theme.p.text_soft
+                    font.family: Theme.uiFont
+                    font.pixelSize: 12
+                }
+                PlainButton {
+                    objectName: "goalAcceptTests"
+                    iconName: "check"
+                    text: qsTr("Принять изменения тестов")
+                    onClicked: Goal.acceptTests()
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 600
+                    ToolTip.text: qsTr("Если тесты убраны по делу: считать их от нынешних файлов и продолжить цель")
+                }
+            }
             Column {
                 objectName: "goalDetailsBody"
                 visible: Goal.expanded

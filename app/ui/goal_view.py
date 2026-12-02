@@ -34,7 +34,8 @@ DEFAULT_LIMITS = {"turns": "25", "tokens": "500", "minutes": "60"}  # tokens in 
 ROUTES = {"continue": N_("дальше"), "last_turn": N_("последний ход"), "achieved": N_("достигнута"),
           "blocked": N_("ждёт вас"), "budget": N_("предел"), "paused": N_("пауза"),
           "investigated": N_("причину искали — дальше правка"),
-          "rolled_back": N_("файлы возвращены к точке сохранения")}  # fmt: skip
+          "rolled_back": N_("файлы возвращены к точке сохранения"),
+          "tests_accepted": N_("изменения тестов приняты")}  # fmt: skip
 
 
 def thousands(n: int | float) -> str:
@@ -69,6 +70,14 @@ def check_text(check: dict[str, Any] | None) -> str:
     if check["route"] == "investigate":  # 11.4: the loop guard - the next turn looks for the cause
         said += " · " + tr("следующий ход — поиск причины, без записи")
     return said
+
+
+def tests_lost(goal: dict[str, Any] | None, check: dict[str, Any] | None) -> list[str]:
+    """The tests the goal's last check found lost, while the goal stands over it (ВО14): what «Принять изменения
+    тестов» accepts - as the hub reads it (`hub/goals.py` `tests_lost`)."""
+    if not goal or goal.get("status") not in ("blocked", "paused") or not check or check.get("verdict") != "REGRESSED":
+        return []
+    return next((list(r.get("lost") or []) for r in check.get("results") or [] if r.get("kind") == "tests"), [])
 
 
 def criteria_rows(goal: dict[str, Any]) -> list[dict[str, Any]]:
@@ -297,6 +306,26 @@ class GoalView(QObject):
     def missing(self) -> list:
         last = self._checks[-1] if self._checks else {}
         return [] if last.get("verdict") == "ACHIEVED" else list(last.get("missing") or [])
+
+    @Property(list, notify=changed)
+    def testsLost(self) -> list:
+        """ВО14: the tests the last check found lost at a goal that stands - the bar offers to accept the change."""
+        return tests_lost(self._goal, self._checks[-1] if self._checks else None)
+
+    @Slot()
+    def acceptTests(self) -> None:
+        lost = self.testsLost
+        if not lost:
+            return
+
+        def decide(yes: bool) -> None:
+            if yes:
+                self._act(self.app.client.accept_goal_tests, tr("Изменения тестов приняты — цель снова в работе"))
+
+        self.app._ask(tr("Принять изменения тестов?"),
+                      tr("AFO перестанет считать потерянным: {lost}. Дальше тесты считаются от того, как файлы стоят "
+                         "сейчас, и цель продолжит работу.", lost="; ".join(lost)[:600]),
+                      tr("Принять"), decide)  # fmt: skip
 
     @Property(str, notify=changed)
     def judgeWord(self) -> str:

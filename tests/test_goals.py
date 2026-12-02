@@ -13,11 +13,12 @@ import time
 
 import psutil
 
-from hub import chat, fit, goals, sandbox
+from hub import chat, fit, goals, judge, sandbox
 from hub.auth import create_client
 from hub.claude_code import ClaudeCodeProvider
 from hub.gateway import ProviderError
 from hub.gateway.base import Model, StreamEvent
+from hub.projects import Project
 from hub.store import MessageRow
 from tests.test_agents import ByTask, ended, plug, profile, run_of
 from tests.test_autonomous import Scripted, use
@@ -995,6 +996,79 @@ def test_lost_tests_are_regressed_without_the_judge_and_twice_stop_the_goal(hub,
     assert blocked["goal"]["detail"].startswith("второй раз подряд потеряно то, что работало")
     note = hub_note(worker.prompts[2])
     assert "CHECK OF YOUR LAST TURN: REGRESSED" in note and "Put them back" in note
+
+
+def test_the_user_accepts_a_change_of_the_tests_and_the_goal_goes_on(hub, repo):  # noqa: F811
+    """ВО14 (the user's word 2026-12-02, question 6: «Добавить кнопку»): a test taken out for a reason stopped the
+    goal for good - the tests were compared with the goal's start at every check, and the person had nothing to
+    accept the change with. «Принять изменения тестов»: the tests are counted from where the files stand now; the
+    judge's diff still runs from the goal's start, and the judge is told what the user accepted."""
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_app.py").write_text("def test_one():\n    assert False\n\n\ndef test_two():\n    pass\n",
+                                                encoding="utf-8", newline="\n")  # fmt: skip
+    referee = use(hub, Scripted("judge", [verdict("ACHIEVED")]))
+    gone = [
+        ("read_file", {"project": "proj", "path": "tests/test_app.py"}),
+        ("write_file", {"project": "proj", "path": "tests/test_app.py", "content": "def test_two():\n    pass\n"}),
+    ]
+    worker = use(hub, Gated("agent", [gone, "Убрал устаревший тест.", "Ничего не менял.", "Готово."]))
+    _pid, conv = chat_with_project(hub, repo, worker)
+    url = f"/v1/conversations/{conv}/goal"
+    set_goal(hub, conv, judge_model_id="judge/m", criteria=[{"command": "exit 0"}])
+    assert hub.post(url + "/accept_tests").status_code == 409  # nothing lost yet (or the goal is at work)
+    blocked = settled(hub, conv, "blocked")
+    lost = next(r for r in blocked["checks"][-1]["results"] if r["kind"] == "tests")["lost"]
+    assert lost == ["tests/test_app.py: test(s) removed - test_one"]
+    cline = hub.app.state.db.call(lambda c: create_client(c, "cline"))
+    assert hub.post(url + "/accept_tests", headers={"Authorization": f"Bearer {cline}"}).status_code == 403
+
+    accepted = hub.post(url + "/accept_tests")
+    assert accepted.status_code == 202, accepted.text
+    assert accepted.json()["goal"]["status"] == "active"
+    done = settled(hub, conv, "achieved")
+    said = [(c["route"], c["verdict"]) for c in done["checks"]]
+    assert said == [("continue", "REGRESSED"), ("blocked", "REGRESSED"), ("tests_accepted", None),
+                    ("achieved", "ACHIEVED")]  # fmt: skip
+    assert done["checks"][2]["detail"] == "изменения тестов приняты (app)"
+    assert not [r for r in done["checks"][-1]["results"] if r["kind"] == "tests"]  # nothing lost since
+    note = hub_note(worker.prompts[3])
+    assert "The user accepted the changes of the tests" in note and "REGRESSED" not in note
+    asked = referee.prompts[0][1]["content"]  # the judge sees the test go, and that the user accepted it
+    assert "-def test_one():" in asked and "THE USER ACCEPTED THE CHANGES OF THE TESTS" in asked
+    assert "no test was removed" in asked
+    assert hub.post(url + "/accept_tests").status_code == 404  # no open goal any more
+    events = hub.app.state.db.call(lambda c: [r[0] for r in c.execute(
+        "SELECT payload FROM events WHERE type = 'goal.tests_accepted'")])  # fmt: skip
+    assert len(events) == 1 and '"by": "app"' in events[0] and "test_one" in events[0]
+
+
+def test_a_test_lost_after_the_accepted_ones_is_lost(repo):
+    """What the user accepted is where the tests are counted from - not leave to lose more: a test taken out after
+    it is lost as before (real git trees; a project without git - the hub's own writes since the acceptance)."""
+    tests = repo / "tests"
+    tests.mkdir()
+    (tests / "test_app.py").write_text("def test_one():\n    pass\n\n\ndef test_two():\n    pass\n", encoding="utf-8")
+    project = Project(id="p", name="proj", path=str(repo), description="", cloud_ok=True, created_at="",
+                      updated_at="")  # fmt: skip
+    start = judge.snapshot(repo)
+    (tests / "test_app.py").write_text("def test_two():\n    pass\n", encoding="utf-8")
+    accepted = judge.snapshot(repo)
+    assert judge.gather([project], {"p": start}, {}).sabotage == ["tests/test_app.py: test(s) removed - test_one"]
+    seen = judge.gather([project], {"p": start}, {}, tests_bases={"p": accepted}, accepted="2026-12-02T10:00:00Z")
+    assert seen.sabotage == [] and "-def test_one():" in seen.projects[0]["patch"]  # the judge's diff: from the start
+    assert "THE USER ACCEPTED THE CHANGES OF THE TESTS made before 2026-12-02T10:00:00Z" in judge.workspace_text(seen)
+    (tests / "test_app.py").write_text("# nothing\n", encoding="utf-8")
+    later = judge.gather([project], {"p": start}, {}, tests_bases={"p": accepted}, accepted="2026-12-02T10:00:00Z")
+    assert later.sabotage == ["tests/test_app.py: test(s) removed - test_two"]
+    plain = Project(id="q", name="plain", path=str(repo.parent / "plain"), description="", cloud_ok=True,
+                    created_at="", updated_at="")  # fmt: skip
+    (repo.parent / "plain").mkdir()
+    mine = {"q": [{"path": "tests/test_x.py", "status": "changed", "patch": "-def test_a():\n-def test_b():\n"}]}
+    since = {"q": [{"path": "tests/test_x.py", "status": "changed", "patch": "-def test_b():\n"}]}
+    assert judge.gather([plain], {}, mine).sabotage == ["tests/test_x.py: test(s) removed - test_a, test_b"]
+    assert judge.gather([plain], {}, mine, recorded_tests=since).sabotage == [
+        "tests/test_x.py: test(s) removed - test_b"
+    ]
 
 
 def test_a_file_that_does_not_parse_goes_back_before_the_judge(hub, repo):  # noqa: F811

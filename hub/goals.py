@@ -98,6 +98,10 @@ NOT_RUN = "was not run: the check was stopped"  # and those after it
 TITLE_CHARS = 48
 NO_JUDGE = "none"  # `judge_model_id` that says: no judge, not even the role's (the proving ground's exams, D45)
 REGRESSED_AGAIN = N_("второй раз подряд потеряно то, что работало (тесты или ограничения)")
+ACCEPTED_HEAD = (
+    "The user accepted the changes of the tests made so far ({by}): what was removed, skipped or renamed "
+    "until now is not counted as lost any more. Go on with the goal; do not remove, skip or weaken tests."
+)
 ASK_PERSON = N_(": решите, как быть, и продолжите или снимите цель")  # left out of an exam's table (D45)
 HARD = ("plan", "investigate", "fix", "another_way")  # the turns a goal's strong model takes (11.7)
 PLAN_LINE = ("THIS TURN IS THE STRONG MODEL'S (the contract's choice): lay out the plan and do its hardest part. A "
@@ -374,6 +378,14 @@ def checks(conn: sqlite3.Connection, goal_id: str, limit: int = 20) -> list[dict
                         (goal_id, limit)).fetchall()  # fmt: skip
     return [{**dict(r), "results": json.loads(r["results"]), "missing": json.loads(r["missing"])}
             for r in reversed(rows)]  # fmt: skip
+
+
+def tests_lost(goal: dict[str, Any], check: dict[str, Any] | None) -> list[str]:
+    """The tests the goal's last check found lost, while the goal stands over it for the human (ВО14): what
+    «Принять изменения тестов» accepts. Nothing - nothing to accept."""
+    if goal["status"] not in ("blocked", "paused") or not check or check["verdict"] != "REGRESSED":
+        return []
+    return next((r.get("lost") or [] for r in check["results"] if r.get("kind") == "tests"), [])
 
 
 def steering(conn: sqlite3.Connection, goal_id: str, *, pending: bool = True) -> list[dict[str, Any]]:
@@ -1165,8 +1177,35 @@ class Goals:
         await self._stop_check(conversation_id)
         return paused
 
-    async def resume(self, conversation_id: str, limits: dict[str, Any] | None, *, by: str) -> dict[str, Any]:
-        """Back to work - a parked goal with limits it has not used up yet; the next turn starts."""
+    async def accept_tests(self, conversation_id: str, *, by: str) -> dict[str, Any]:
+        """«Принять изменения тестов» (ВО14; the user's word 2026-12-02): the tests the last check found lost are
+        the user's to lose. From here on the tests are counted from where the files stand now - each git project's
+        tree, the hub's own writes from this moment - and the goal goes back to work; the judge's diff still runs
+        from the goal's start, and the judge is told. Only at a goal that stands, its last check with tests lost."""
+        goal = await self._open(conversation_id)
+        last = await self._db.acall(lambda conn: checks(conn, goal["id"], 1))
+        lost = tests_lost(goal, last[0] if last else None)
+        if not lost:
+            raise GoalConflict("no change of the tests waits to be accepted")
+        trees = await self._trees(conversation_id)
+        now = utc_now()
+
+        def write(conn):
+            conn.executemany("UPDATE goal_baselines SET tests_tree = ? WHERE goal_id = ? AND project_id = ?",
+                             [(tree, goal["id"], project_id) for project_id, tree in trees.items()])  # fmt: skip
+            conn.execute("UPDATE goals SET tests_accepted_at = ? WHERE id = ?", (now, goal["id"]))
+
+        await self._db.acall(write)
+        await self._record(goal, "tests_accepted", None, {"results": [], "extra": []},
+                           tr("изменения тестов приняты ({by})", by=by))  # fmt: skip
+        await self._bus.publish("goal.tests_accepted", {"conversation_id": conversation_id, "goal_id": goal["id"],
+                                                        "by": by, "lost": lost})  # fmt: skip
+        return await self.resume(conversation_id, None, by=by, head=ACCEPTED_HEAD.format(by=by))
+
+    async def resume(self, conversation_id: str, limits: dict[str, Any] | None, *, by: str,
+                     head: str = "") -> dict[str, Any]:  # fmt: skip
+        """Back to work - a parked goal with limits it has not used up yet; the next turn starts. `head`: what the
+        worker's note begins with, when it is not «Продолжить» alone (`accept_tests`)."""
         goal = await self._open(conversation_id)
         if goal["status"] == "active":
             raise GoalConflict("the goal is at work already")
@@ -1190,7 +1229,7 @@ class Goals:
         goal = resumed
         if (offer := self._offers.pop(goal["id"], None)) is not None:
             offer.cancel()  # resumed as it is: the card to go back closes unanswered
-        head = f"The user resumed the goal ({by})."
+        head = head or f"The user resumed the goal ({by})."
         if (check := self._beside(conversation_id)) is not None:
             # the end of its last turn is worked through now - a check «Пауза» stopped, the judge still reading
             # (ВО9): no turn begins beside it. The next one begins when that is over, from what it found
@@ -1706,16 +1745,25 @@ class Goals:
         start, when the caller keeps them (a coordinator's task, 16.3) - else the goal's own, from the database."""
         conversation_id = goal["conversation_id"]
         projects = await self._chat.tool_projects(conversation_id)
+        tests_bases, accepted = None, ""
         if bases is None:
-            bases = await self._db.acall(lambda conn: {r[0]: r[1] for r in conn.execute(
-                "SELECT project_id, tree FROM goal_baselines WHERE goal_id = ?", (goal["id"],))})  # fmt: skip
+            rows = await self._db.acall(
+                lambda conn: conn.execute(
+                    "SELECT project_id, tree, tests_tree FROM goal_baselines WHERE goal_id = ?", (goal["id"],)
+                ).fetchall()
+            )
+            bases = {r[0]: r[1] for r in rows}
+            accepted = goal.get("tests_accepted_at") or ""  # ВО14: the tests are counted from what the user accepted
+            if accepted:
+                tests_bases = {r[0]: r[2] for r in rows if r[2]}
         try:
-            evidence = await self._judge.evidence(conversation_id, projects, bases, goal["created_at"])
+            evidence = await self._judge.evidence(conversation_id, projects, bases, goal["created_at"],
+                                                  tests_bases=tests_bases, tests_since=accepted)  # fmt: skip
         except Exception as exc:  # what changed is unknown: the commands still count
             log.exception("goal %s: the changes could not be read", goal["id"])
             evidence = judge.Evidence(notes=[f"the changes could not be read: {exc}"])
         found: dict[str, Any] = {"results": results, "extra": evidence.missing(), "feedback": "",
-                                 "evidence": evidence.summary()}  # fmt: skip
+                                 "evidence": evidence.summary(), "tests_lost": evidence.sabotage}  # fmt: skip
         commands_met = all(r["met"] for r in results if r["kind"] == "command")
         semantic = [r for r in results if r["kind"] == "semantic"]
         if evidence.sabotage:  # a green build bought by losing tests (the plan's rule 2): no judge needed
@@ -1886,6 +1934,8 @@ class Goals:
             results.append({"kind": "turn", "files": found["turn_files"]})
         if found.get("stage"):
             results.append(found["stage"])
+        if found.get("tests_lost"):  # what «Принять изменения тестов» would accept (ВО14)
+            results.append({"kind": "tests", "lost": found["tests_lost"]})
 
         def write(conn):
             cur = conn.execute(

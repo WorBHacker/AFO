@@ -126,6 +126,14 @@ async def resume_goal(conversation_id: str, request: Request, client: Annotated[
     return {"goal": await _call(request.app.state.goals.resume(conversation_id, limits, by=client.name))}
 
 
+@router.post("/conversations/{conversation_id}/goal/accept_tests", status_code=202)
+async def accept_tests(conversation_id: str, request: Request, client: Annotated[Client, Depends(require_client)]):
+    """«Принять изменения тестов» (ВО14): the tests the last check found lost are accepted - counted from now on from
+    where the files stand - and the goal goes back to work. 409: no such change waits."""
+    _app_only(client)
+    return {"goal": await _call(request.app.state.goals.accept_tests(conversation_id, by=client.name))}
+
+
 @router.delete("/conversations/{conversation_id}/goal")
 async def clear_goal(conversation_id: str, request: Request, client: Annotated[Client, Depends(require_client)]):
     """The goal is given up; the turn running now finishes, no next one starts."""

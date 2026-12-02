@@ -122,3 +122,56 @@ def test_models_go_into_localchats_own_model_folder(tmp_path, monkeypatch):
     assert paths.models_home() == tmp_path / "home" / "model"
     monkeypatch.setenv(paths.MODELS_ENV, str(tmp_path / "mine"))
     assert paths.models_home() == tmp_path / "mine"
+
+
+def test_a_goals_checks_stay_as_they_were_after_the_migration_for_accepted_tests(tmp_path, monkeypatch):
+    """Migration 069 on a database from before it (Правило 3): it rebuilds `goal_checks` for the new route - the
+    checks a goal has stay as they were, in their order, with their numbers and fingerprints, and the next one gets
+    the next number; the route «tests_accepted» is taken, an unknown one refused as before; what the goal accepted is
+    empty - its tests are counted from its start."""
+    from hub import goals
+
+    every = available_migrations()
+    monkeypatch.setattr(migrate_module, "available_migrations", lambda: [m for m in every if m[0] < 69])
+    database = Database(tmp_path / "hub.db")
+    try:
+        database.call(migrate)
+        assert "tests_tree" not in {r["name"] for r in database.call(
+            lambda c: c.execute("PRAGMA table_info(goal_baselines)").fetchall())}  # fmt: skip
+        limits = {"max_turns": 5, "max_tokens": 1000, "max_minutes": 5, "soft_ratio": 0.9}
+        contract = {"objective": "Тесты проходят", "constraints": [], "criteria": [], "model_id": "m/1",
+                    "effort": "medium", **limits}  # fmt: skip
+
+        def before(conn):
+            conn.execute("INSERT INTO conversations (id, kind) VALUES ('c1', 'chat')")
+            goal_id = goals.create_goal(conn, "c1", contract, by="app")
+            conn.execute("INSERT INTO goal_baselines (goal_id, project_id, tree) VALUES (?, 'p1', 'abc')", (goal_id,))
+            for turn, route, verdict, mark in ((1, "continue", "REGRESSED", "f1"), (2, "blocked", "REGRESSED", "f2")):
+                conn.execute("INSERT INTO goal_checks (goal_id, turn, route, verdict, results, missing, detail,"
+                             " fingerprint, failing) VALUES (?, ?, ?, ?, '[{\"kind\": \"found\"}]', '[\"x\"]', 'why',"
+                             " ?, 2)", (goal_id, turn, route, verdict, mark))  # fmt: skip
+            conn.execute("DELETE FROM goal_checks WHERE turn = 1")  # the numbers go on from the last one given
+            return goal_id, [tuple(r) for r in conn.execute("SELECT * FROM goal_checks ORDER BY id")]
+
+        goal_id, kept = database.call(before)
+        monkeypatch.setattr(migrate_module, "available_migrations", lambda: every)
+        assert 69 in database.call(migrate)
+
+        def after(conn):
+            rows = [tuple(r) for r in conn.execute("SELECT * FROM goal_checks ORDER BY id")]
+            new = conn.execute("INSERT INTO goal_checks (goal_id, turn, route) VALUES (?, 2, 'tests_accepted')",
+                               (goal_id,)).lastrowid  # fmt: skip
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute("INSERT INTO goal_checks (goal_id, turn, route) VALUES (?, 2, 'made_up')", (goal_id,))
+            goal = goals.get_goal(conn, goal_id)
+            base = tuple(conn.execute("SELECT tree, tests_tree FROM goal_baselines WHERE goal_id = ?",
+                                      (goal_id,)).fetchone())  # fmt: skip
+            indexed = [r["name"] for r in conn.execute("PRAGMA index_list(goal_checks)")]
+            return rows, new, goal, base, indexed
+
+        rows, new, goal, base, indexed = database.call(after)
+        assert rows == kept and len(kept) == 1 and new == kept[0][0] + 1
+        assert goal["tests_accepted_at"] is None and base == ("abc", None) and "goal_checks_goal" in indexed
+        assert database.call(lambda conn: goals.checks(conn, goal_id))[-1]["route"] == "tests_accepted"
+    finally:
+        database.close()

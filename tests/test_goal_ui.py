@@ -69,6 +69,12 @@ class GoalClient(FakeClient):
         self.goal_calls.append(("resume", cid, limits))
         return self._status("active")
 
+    def accept_goal_tests(self, cid):
+        self.goal_calls.append(("accept_tests", cid))
+        self.goal_data["checks"].append({**CHECK, "id": 9, "route": "tests_accepted", "verdict": None, "missing": [],
+                                         "results": []})  # fmt: skip
+        return self._status("active")
+
     def clear_goal(self, cid):
         self.goal_calls.append(("clear", cid))
         return self._status("cleared")
@@ -107,6 +113,13 @@ def test_what_the_goal_says_in_words():
                                             "причины, без записи")  # fmt: skip
     assert goal_view.check_text({**CHECK, "route": "investigated", "verdict": None, "missing": []}) == (
         "проверка после хода 3: причину искали — дальше правка")  # fmt: skip
+    lost = {**CHECK, "verdict": "REGRESSED", "results": [{"kind": "tests", "lost": ["a: test(s) removed - t"]}]}
+    assert goal_view.tests_lost({**GOAL, "status": "blocked"}, lost) == ["a: test(s) removed - t"]
+    assert goal_view.tests_lost({**GOAL, "status": "paused"}, lost) == ["a: test(s) removed - t"]
+    for goal, check in ((GOAL, lost), (None, lost), ({**GOAL, "status": "blocked"}, None),
+                        ({**GOAL, "status": "blocked"}, CHECK), ({**GOAL, "status": "budget"}, lost),
+                        ({**GOAL, "status": "blocked"}, {**lost, "results": []})):  # fmt: skip
+        assert goal_view.tests_lost(goal, check) == []  # at work, no check, another verdict, a limit, nothing named
     assert goal_view.check_text({**CHECK, "route": "rolled_back", "verdict": None, "missing": []}) == (
         "проверка после хода 3: файлы возвращены к точке сохранения")  # fmt: skip
     assert goal_view.criteria_rows(GOAL) == [
@@ -333,6 +346,28 @@ def test_the_goal_in_the_window(qapp):  # noqa: F811
         view.resume()
         wait_until(lambda: not app.bg.busy)
         assert client.goal_calls[-1] == ("resume", "c1", {"max_turns": 37, "max_tokens": 601_000, "max_minutes": 60})
+
+        # ВО14: the last check lost tests and the goal stands - «Принять изменения тестов», asked first
+        lost = ["tests/test_app.py: test(s) removed - test_one"]
+        accept = quick.window.findChild(QObject, "goalTestsLost")
+        assert view.testsLost == [] and not accept.property("visible")
+        client.goal_data["goal"]["status"] = "blocked"
+        client.goal_data["checks"] = [{**CHECK, "route": "blocked", "verdict": "REGRESSED", "missing": lost,
+                                       "results": [{"kind": "tests", "lost": lost}]}]  # fmt: skip
+        view.load()
+        wait_until(lambda: not app.bg.busy and view.testsLost == lost)
+        assert accept.property("visible") and quick.window.findChild(QObject, "goalAcceptTests").property("visible")
+        view.acceptTests()
+        assert app.question["title"] == "Принять изменения тестов?" and "test_one" in app.question["text"]
+        app.answer(False)
+        assert client.goal_calls[-1][0] == "resume"  # nothing was sent
+        view.acceptTests()
+        app.answer(True)
+        wait_until(lambda: not app.bg.busy and view.status == "active")
+        assert client.goal_calls[-1] == ("accept_tests", "c1") and app.flashText.startswith("Изменения тестов приняты")
+        assert view.testsLost == [] and not accept.property("visible")
+        assert view.lastCheck == "проверка после хода 3: изменения тестов приняты"
+        client.goal_data["checks"] = []
 
         other = {"conversation_id": "c9", "status": "achieved", "detail": "цель достигнута",
                  "goal": {"objective": "Другая"}}  # fmt: skip
