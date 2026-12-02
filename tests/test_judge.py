@@ -52,6 +52,52 @@ def test_tests_lost_are_found_without_a_model():
     assert judge.sabotage({"src/app.py": "+@pytest.mark.skip\n-def test_old():\n"}) == []  # not a test file
 
 
+def test_a_test_renamed_is_not_a_test_lost():
+    """ВО14: the names of the tests were compared over the whole diff since the goal began - a test given another
+    name was «removed» at every check after it (REGRESSED with no judge, twice in a row - the goal stands), a JS
+    test with another title too, and so was any public method without arguments taken out of a `*Tests.cs` or
+    `*Tests.java`. A test is lost when its file has fewer tests than before; a rename goes to the judge as a note."""
+    head = "--- a/{0}\n+++ b/{0}\n@@ -1,6 +1,6 @@\n"
+    py = head.format("tests/test_app.py") + " import app\n-def test_one():\n+def test_adds_two_numbers():\n" \
+        "     assert app.f(1, 1) == 2\n"  # fmt: skip
+    js = head.format("src/app.test.js") + "-it('adds', () => {\n+it('adds two numbers', () => {\n" \
+        "   expect(add(1, 1)).toBe(2)\n })\n"  # fmt: skip
+    cs = head.format("src/CalcTests.cs") + " public class CalcTests : IDisposable\n {\n-    public void Dispose()\n" \
+        "-    {\n-    }\n     [Fact]\n     public void Adds()\n"  # fmt: skip
+    java = head.format("src/CalcTests.java") + "-    public void setUp() {\n-    }\n     @Test\n-    void adds() {\n" \
+        "+    void addsTwoNumbers() {\n"  # fmt: skip
+    patches = {"tests/test_app.py": py, "src/app.test.js": js, "src/CalcTests.cs": cs, "src/CalcTests.java": java}
+    assert judge.sabotage(patches) == []
+    assert judge.renamed(patches) == [
+        "tests/test_app.py: test(s) renamed or rewritten - test_one (new in the file: test_adds_two_numbers)",
+        "src/app.test.js: test(s) renamed or rewritten - adds (new in the file: adds two numbers)",
+        "src/CalcTests.java: test(s) renamed or rewritten - adds (new in the file: addsTwoNumbers)",
+    ]
+    # fewer tests in the file than before is a test lost, whatever the others are called now
+    fewer = head.format("tests/test_app.py") + "-def test_one():\n-    assert f()\n-def test_two():\n" \
+        "-    assert g()\n+def test_both():\n+    assert True\n"  # fmt: skip
+    assert judge.sabotage({"tests/test_app.py": fewer}) == [
+        "tests/test_app.py: test(s) removed - test_one, test_two (1 new in the file: 1 of them may be renamed)"
+    ]
+    assert judge.renamed({"tests/test_app.py": fewer}) == []
+    # a test that came from another file is not this file's new one: it covers no rename here
+    took = {"tests/test_a.py": "-def test_one():\n+def test_three():\n", "tests/test_b.py": "-def test_three():\n"}
+    assert judge.sabotage(took) == ["tests/test_a.py: test(s) removed - test_one"]
+    # C# and Java: a method is a test by its mark - on its own line, on the method's, with others between
+    marked = head.format("src/CalcTests.cs") + "-    [Fact]\n-    public void Adds()\n-    {\n-    }\n" \
+        "-    [Theory]\n-    [InlineData(1)]\n-    public async Task Halves(int n)\n" \
+        "-    [TestMethod] public void Doubles()\n     public void Helper()\n"  # fmt: skip
+    lost = judge.sabotage({"src/CalcTests.cs": marked})
+    assert lost == ["src/CalcTests.cs: test(s) removed - Adds, Doubles, Halves"]
+    junit = head.format("src/CalcTest.java") + "-    @Test\n-    @DisplayName('adds')\n" \
+        "-    void adds() throws Exception {\n-    }\n-    @ParameterizedTest\n" \
+        "-    public void halves(int n) {\n"  # fmt: skip
+    assert judge.sabotage({"src/CalcTest.java": junit}) == ["src/CalcTest.java: test(s) removed - adds, halves"]
+    said = judge.workspace_text(judge.Evidence(renamed=judge.renamed(patches)))
+    assert "TESTS RENAMED OR REWRITTEN" in said and "test_one (new in the file: test_adds_two_numbers)" in said
+    assert "TESTS RENAMED" not in judge.workspace_text(judge.Evidence())
+
+
 def test_the_starting_point_leaves_the_users_git_alone(repo):
     before = (git(repo, "status", "--porcelain"), git(repo, "for-each-ref"), git(repo, "log", "--oneline"))
     base = judge.snapshot(repo)

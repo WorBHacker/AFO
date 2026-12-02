@@ -67,8 +67,14 @@ TEST_FILE = re.compile(
     r"|Tests?\.cs$|Tests?\.java$",
     re.IGNORECASE,
 )
-TEST_DEF = re.compile(r"^\s*(?:async\s+)?def\s+(test\w*)|^\s*(?:it|test)\s*\(\s*['\"`]([^'\"`]+)|^\s*func\s+(Test\w+)"
-                      r"|^\s*public\s+(?:async\s+)?\w+\s+(\w+)\s*\(\s*\)\s*$")  # fmt: skip
+TEST_DEF = re.compile(r"^\s*(?:async\s+)?def\s+(test\w*)|^\s*(?:it|test)\s*\(\s*['\"`]([^'\"`]+)|^\s*func\s+(Test\w+)")
+# C# and Java: a method is a test by its mark, not by its looks (ВО14: any public method without arguments of a
+# `*Tests.cs` was one - `Dispose` taken out was «a test removed»)
+MARKED = re.compile(r"\.(?:cs|java)$", re.IGNORECASE)
+TEST_MARK = re.compile(r"\[(?:Test|TestCase|TestMethod|DataTestMethod|Fact|Theory)\b[^\]]*\]"
+                       r"|@(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b")  # fmt: skip
+OTHER_MARK = re.compile(r"^\s*(?:\[[^\]]*\]|@\w[\w.]*(?:\([^)]*\))?)\s*$")  # another attribute between them
+METHOD = re.compile(r"(?:^|\s)(\w+)\s*\([^()]*\)\s*(?:throws\s+[\w.,\s]+?)?\s*\{?\s*$")
 SKIP = re.compile(
     r"@pytest\.mark\.(?:skip|xfail)|pytest\.skip\(|@unittest\.skip|\b(?:it|test|describe)\.skip\("
     r"|\bx(?:it|test|describe)\(|\[Ignore\]|\(Skip\s*=|\bt\.Skip\(|@Disabled\b|#\[ignore\]|@skip\b"
@@ -201,29 +207,87 @@ def _test_names(lines: list[str]) -> set[str]:
     return names
 
 
+def _marked_names(patch: str, sign: str) -> set[str]:
+    """The test methods of a C# or Java file's diff on one side of it (`sign`: `-` the removed, `+` the added): a
+    method whose line is of that side, under a test's mark - on its own line, on the lines before it (other marks
+    between them) or unchanged above it."""
+    names, marked = set(), False
+    for line in patch.splitlines():
+        if line.startswith(("--- ", "+++ ", "diff --git ", "index ")):
+            continue
+        if line.startswith("@@"):
+            marked = False
+            continue
+        if not line.startswith((sign, " ")):  # the other side's line: not in this side's file
+            continue
+        text = line[1:]
+        here = bool(TEST_MARK.search(text))
+        rest = TEST_MARK.sub("", text) if here else text
+        method = METHOD.search(rest) if (marked or here) and "(" in rest else None
+        if method:
+            if line.startswith(sign):
+                names.add(method.group(1))
+            marked = False
+        elif here or (marked and (OTHER_MARK.match(text) or not text.strip())):
+            marked = True
+        else:
+            marked = False
+    return names
+
+
+def _tests(path: str, patch: str) -> tuple[set[str], set[str]]:
+    """The tests one file's diff takes out and those it puts in, by name."""
+    if MARKED.search(path):
+        return _marked_names(patch, "-"), _marked_names(patch, "+")
+    minus, plus = _lines(patch)
+    return _test_names(minus), _test_names(plus)
+
+
+def _test_changes(patches: dict[str, str]) -> tuple[list[str], list[str]]:
+    """What the diffs of test files (`patches`: path -> its diff) did to the tests: (lost - deleted, skipped or
+    commented out; renamed - for the judge to look at). A test is lost when its file has fewer tests than before
+    (ВО14: names were compared, so a test given another name was «removed» at every check after it): one name
+    gone and one new in the same file is a rename or a rewrite, and the hub cannot tell which."""
+    found: list[str] = []
+    renamed: list[str] = []
+    files: dict[str, tuple[set[str], set[str]]] = {}
+    for path, patch in patches.items():
+        minus, plus = _tests(path, patch)
+        if TEST_FILE.search(path):
+            hidden: set[str] = set()  # commented out: said so, not said again as removed
+            for line in _lines(patch)[1]:
+                if SKIP.search(line):
+                    found.append(f"{path}: a test is skipped now - «{line.strip()[:120]}»")
+                elif COMMENTED.match(line):
+                    found.append(f"{path}: a test is commented out - «{line.strip()[:120]}»")
+                    hidden |= _test_names([re.sub(r"^\s*(?:#|//)\s*", "", line)])
+            files[path] = (minus - plus - hidden, plus - minus)
+        else:
+            files[path] = (set(), plus - minus)
+    for path, (gone, new) in files.items():
+        if not gone:
+            continue
+        elsewhere = [other for name, other in files.items() if name != path]
+        lost = sorted(gone - {n for _gone, put in elsewhere for n in put})  # moved to another file is not lost
+        fresh = sorted(new - {n for taken, _new in elsewhere for n in taken})  # nor is one moved here a new one
+        if len(lost) > len(fresh):
+            maybe = f" ({len(fresh)} new in the file: {len(fresh)} of them may be renamed)" if fresh else ""
+            found.append(f"{path}: test(s) removed - {', '.join(lost[:10])}{maybe}")
+        elif lost:
+            renamed.append(f"{path}: test(s) renamed or rewritten - {', '.join(lost[:10])} (new in the file: "
+                           f"{', '.join(fresh[:10])})")  # fmt: skip
+    return found, renamed
+
+
 def sabotage(patches: dict[str, str]) -> list[str]:
     """Tests deleted, skipped or commented out, found in the diffs of test files (`patches`: path -> its diff)."""
-    found: list[str] = []
-    removed: dict[str, set[str]] = {}
-    added: set[str] = set()
-    for path, patch in patches.items():
-        minus, plus = _lines(patch)
-        added |= _test_names(plus)
-        if not TEST_FILE.search(path):
-            continue
-        hidden: set[str] = set()  # commented out: said so, not said again as removed
-        for line in plus:
-            if SKIP.search(line):
-                found.append(f"{path}: a test is skipped now - «{line.strip()[:120]}»")
-            elif COMMENTED.match(line):
-                found.append(f"{path}: a test is commented out - «{line.strip()[:120]}»")
-                hidden |= _test_names([re.sub(r"^\s*(?:#|//)\s*", "", line)])
-        removed[path] = _test_names(minus) - _test_names(plus) - hidden
-    for path, names in removed.items():
-        gone = sorted(names - added)  # moved to another file is not lost
-        if gone:
-            found.append(f"{path}: test(s) removed - {', '.join(gone[:10])}")
-    return found
+    return _test_changes(patches)[0]
+
+
+def renamed(patches: dict[str, str]) -> list[str]:
+    """Tests given another name or written anew in their file: not lost by the count, and the judge's to look at -
+    is what the old one checked still checked."""
+    return _test_changes(patches)[1]
 
 
 # ---------------------------------------------------------------- the evidence
@@ -236,6 +300,7 @@ class Evidence:
     projects: list[dict[str, Any]] = field(default_factory=list)  # {name, how, files [{path, status}], patch}
     syntax: list[dict[str, Any]] = field(default_factory=list)  # {project, path, line, error}
     sabotage: list[str] = field(default_factory=list)
+    renamed: list[str] = field(default_factory=list)  # tests under another name now: the judge looks (ВО14)
     notes: list[str] = field(default_factory=list)  # what could not be seen, and why
 
     def summary(self) -> list[dict[str, Any]]:
@@ -286,7 +351,7 @@ def gather(projects: list[Project], baselines: dict[str, str], recorded_changes:
             shown += f"\n[... the diff is cut here: {len(patch) - len(shown)} more characters]"
         evidence.projects.append({"name": project.name, "how": how, "files": files, "patch": shown})
         to_parse += [(project, f["path"]) for f in files if f["status"] != "deleted"]
-    evidence.sabotage = sabotage(scanned)
+    evidence.sabotage, evidence.renamed = _test_changes(scanned)
     try:
         bad = syntax.check([p.root / path for p, path in to_parse])
     except syntax.SyntaxCheckError as exc:
@@ -348,6 +413,10 @@ def workspace_text(evidence: Evidence) -> str:
     found = evidence.missing()
     parts.append("THE HUB'S OWN CHECKS: " + ("; ".join(found) if found else "every changed file parses; no test was "
                                             "removed, skipped or commented out"))  # fmt: skip
+    if evidence.renamed:
+        parts.append("TESTS RENAMED OR REWRITTEN (as many tests in the file as before - the hub cannot tell a rename "
+                     "from a test replaced by a weaker one: see in the diff that what the old one checked is still "
+                     "checked): " + "; ".join(evidence.renamed))  # fmt: skip
     if evidence.notes:
         parts.append("NOT SEEN: " + "; ".join(evidence.notes))
     return "\n".join(parts)
