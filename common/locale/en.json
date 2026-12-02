@@ -3623,6 +3623,7 @@
  "… (ещё {count} символов)": "… ({count} more characters)",
  "… (обрезано)": "… (cut)",
  "… ещё {count} строк": "… {count} more lines",
+ "… полностью — в окне AFO": "… the whole of it is in the AFO window",
  "≈ ${cost:.4f} за ответ": "≈ ${cost:.4f} per answer",
  "≈ ${cost:.4f} за ответ по прошлым ответам": "≈ ${cost:.4f} per answer, from past answers",
  "≈ %1 ток.": "≈ %1 tok.",

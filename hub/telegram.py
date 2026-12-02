@@ -11,6 +11,11 @@ command or diff; for any other, a short notice without code ("an agent waits for
 in the app. The message is updated when the request is answered anywhere (or expires). Finished agent runs are
 reported too. Long polling (getUpdates); network trouble is waited out - the log names its kind, and the same trouble
 in a row is one line with its count (23.1).
+
+Telegram takes a message of 4096 characters at most (counted in UTF-16 units, once its marks are read) and refuses a
+longer one whole. What we show is cut to that by characters, «полностью — в окне AFO» said; a message refused as too
+long all the same goes again short, with its buttons (ВО64): a request that did not reach the phone is an agent
+waiting for an answer nobody was asked.
 """
 
 from __future__ import annotations
@@ -46,6 +51,8 @@ POLL_S = 25  # getUpdates long poll
 IDLE_S = 30.0  # without a token: look again this often
 BACKOFF_S = (2, 5, 15, 60)
 PREVIEW_LINES = 30
+LIMIT = 4096  # Telegram's: a message's text, in UTF-16 units, once its marks are read
+SPARE = 16  # of the limit, left unused: line ends and the like, which we may count not as Telegram does
 DECIDED = {"allowed": N_("✅ Разрешено"), "denied": N_("⛔ Отклонено"), "expired": N_("⌛ Не дождался ответа")}
 GOAL_WORDS = {"achieved": N_("🎯 Цель достигнута"), "blocked": N_("✋ Цель ждёт вас (решение — в окне AFO)"),
               "budget": N_("⏳ Цель дошла до предела (продолжить можно в окне)")}  # fmt: skip
@@ -97,8 +104,36 @@ def unlink(conn: sqlite3.Connection) -> None:
 # --- what goes to the phone ---
 
 
-def request_text(approval: dict[str, Any], project: dict[str, Any] | None) -> str:
-    """The message for a request (HTML): with the command or diff for a cloud-allowed project, a notice otherwise."""
+def units(text: str) -> int:
+    """A text's length as Telegram counts it: in UTF-16 units - a smiley is two."""
+    return len(text) + sum(ord(ch) > 0xFFFF for ch in text)
+
+
+def fitted(text: str, room: int) -> str:
+    """`text` whole when it takes `room` units or fewer; else its beginning that does - by whole characters - with
+    «… полностью — в окне AFO» in the same room."""
+    if units(text) <= room:
+        return text
+    more = "\n" + tr("… полностью — в окне AFO")
+    left, kept = room - units(more), []
+    for ch in text:
+        left -= 2 if ord(ch) > 0xFFFF else 1
+        if left < 0:
+            break
+        kept.append(ch)
+    return "".join(kept).rstrip() + more
+
+
+def too_long(exc: BaseException) -> bool:
+    """Telegram's refusal of a message longer than it takes («Bad Request: message is too long»)."""
+    said = str(exc).casefold()
+    return "too long" in said or "too_long" in said
+
+
+def request_text(approval: dict[str, Any], project: dict[str, Any] | None, *, short: bool = False) -> str:
+    """The message for a request (HTML): with the command or diff for a cloud-allowed project, a notice otherwise -
+    and when asked for the `short` one. What is shown is cut to the lines a phone shows well, and by characters to
+    what Telegram takes (ВО64: 30 lines of any length were a message it refused)."""
     who = "Claude Code" if approval.get("client") == "hub-claude-code" else tr("Агент")
     what = {"command": tr("команда"), "write": tr("правка файла"), "network": tr("запрос в сеть")}.get(
         approval["kind"], tr("действие"))  # fmt: skip
@@ -109,12 +144,12 @@ def request_text(approval: dict[str, Any], project: dict[str, Any] | None) -> st
         head += "\n" + tr("⚠️ Разрушительное действие — ответить можно только в приложении.")
     if approval.get("unsaved"):  # D47
         head += "\n" + tr("⚠️ Файл открыт в редакторе AFO с несохранёнными правками.")
-    if not project or not project.get("cloud_ok"):  # D21: a local-only project's code does not go to the cloud
+    if short or not project or not project.get("cloud_ok"):  # D21: a local-only project's code stays out of the cloud
         return head + "\n" + tr("Подробности — в приложении AFO.")
     preview = approval.get("preview") or {}
     lines = str(preview.get("text") or "").splitlines()
     more = "\n" + tr("… ещё {count} строк", count=len(lines) - PREVIEW_LINES) if len(lines) > PREVIEW_LINES else ""
-    shown = "\n".join(lines[:PREVIEW_LINES]) + more
+    shown = fitted("\n".join(lines[:PREVIEW_LINES]) + more, LIMIT - units(head) - SPARE)
     return f"{head}\n<pre>{html.escape(shown)}</pre>" if shown else head
 
 
@@ -288,14 +323,26 @@ class TelegramBot:
             await self._send(kind, payload)
         return False
 
+    async def _say(self, chat: int, text: str, short: str, **extra: Any) -> Any:
+        """sendMessage (HTML). A message Telegram refuses as too long - it counts what is seen, and we may count
+        otherwise - goes again as `short`, with the same buttons (ВО64)."""
+        try:
+            return await self._call("sendMessage", chat_id=chat, text=text, parse_mode="HTML", **extra)
+        except httpx.HTTPError as exc:
+            if not too_long(exc) or short == text:
+                raise
+            log.warning("telegram: a message of %s characters was too long for it, sent short", len(text))
+            return await self._call("sendMessage", chat_id=chat, text=short, parse_mode="HTML", **extra)
+
     async def _send(self, kind: str, payload: dict[str, Any]) -> None:
         chat = await self._db.acall(linked_chat)
         if chat is None or not self._store.get(TOKEN):
             return
+        details = tr("Подробности — в приложении AFO.")
         if kind in ("run.question", "run.notice"):  # the autonomous agent asks, or says (9.4): answered in the window
             head = tr("Агент спрашивает (ответ — в окне AFO)") if kind == "run.question" else tr("Агент сообщает")
-            body = html.escape(str(payload.get("question") or payload.get("text") or ""))
-            await self._call("sendMessage", chat_id=chat, text=f"<b>{head}</b>\n{body}", parse_mode="HTML")
+            said = fitted(str(payload.get("question") or payload.get("text") or ""), LIMIT - units(head) - SPARE)
+            await self._say(chat, f"<b>{head}</b>\n{html.escape(said)}", f"<b>{head}</b>\n{details}")
             return
         if kind == "goal.status":  # a chat's goal met, or waiting for the human (D44): what to do is in the window
             status = payload.get("status") or ""
@@ -304,9 +351,10 @@ class TelegramBot:
                 head = tr(GOAL_LIMIT)
             if head and not payload.get("proving"):  # a run of the proving ground (D45): not the person's goal
                 goal = payload.get("goal") or {}
-                text = (f"<b>{head}</b>\n{html.escape(str(goal.get('objective') or ''))}\n"
-                        f"<i>{html.escape(str(payload.get('detail') or ''))}</i>")  # fmt: skip
-                await self._call("sendMessage", chat_id=chat, text=text, parse_mode="HTML")
+                room = (LIMIT - units(head) - SPARE) // 2  # the goal's words and what became of it: a half each
+                text = (f"<b>{head}</b>\n{html.escape(fitted(str(goal.get('objective') or ''), room))}\n"
+                        f"<i>{html.escape(fitted(str(payload.get('detail') or ''), room))}</i>")  # fmt: skip
+                await self._say(chat, text, f"<b>{head}</b>\n{details}")
             return
         if kind == "run.finished":
             run = payload.get("run") or {}
@@ -319,17 +367,17 @@ class TelegramBot:
         if kind == "approval.requested" and approval.get("status") == "pending":
             project = await self._db.acall(lambda conn: _project(conn, approval.get("project_id")))
             extra = {"reply_markup": buttons(approval)} if buttons(approval) else {}
-            text = request_text(approval, project)
-            sent = await self._call("sendMessage", chat_id=chat, text=text, parse_mode="HTML", **extra)
+            sent = await self._say(chat, request_text(approval, project),
+                                   request_text(approval, project, short=True), **extra)  # fmt: skip
             self._messages[approval["id"]] = sent["message_id"]
         elif kind == "approval.decided" and approval.get("id") in self._messages:
             message_id = self._messages.pop(approval["id"])
             by = tr(" (с телефона)") if approval.get("decided_by") == "telegram" else tr(" (в приложении)")
             status = approval.get("status", "")
             said = (tr(DECIDED[status]) if status in DECIDED else status) + by
+            short = said
             if approval.get("comment") and approval.get("status") == "denied":
-                said += f": {html.escape(approval['comment'])}"
+                said += f": {html.escape(fitted(str(approval['comment']), LIMIT - units(said) - SPARE))}"
             await self._call("editMessageReplyMarkup", chat_id=chat, message_id=message_id,
                              reply_markup={"inline_keyboard": []})  # fmt: skip
-            await self._call("sendMessage", chat_id=chat, text=said, parse_mode="HTML",
-                             reply_parameters={"message_id": message_id})  # fmt: skip
+            await self._say(chat, said, short, reply_parameters={"message_id": message_id})

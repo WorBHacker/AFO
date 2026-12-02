@@ -2,7 +2,9 @@
 which project, answering from it, and the message following the answer - against a stand-in Bot API."""
 
 import asyncio
+import html
 import json
+import re
 
 import httpx
 import pytest
@@ -16,18 +18,31 @@ from hub.secrets import MemorySecretStore
 CHAT = 4242
 
 
+def seen_length(text: str) -> int:
+    """A message's length as Telegram counts it: what is seen once the HTML marks are read, in UTF-16 units."""
+    seen = html.unescape(re.sub(r"</?(?:b|i|pre)>", "", text))
+    return len(seen.encode("utf-16-le")) // 2
+
+
 class BotAPI:
-    """Records the calls; getUpdates hands out what the test queued."""
+    """Records the calls; getUpdates hands out what the test queued. A message longer than Telegram takes (4096,
+    counted as it counts) is refused in its words and kept apart, in `refused`."""
 
     def __init__(self):
         self.calls: list[tuple[str, dict]] = []
+        self.refused: list[dict] = []
         self.updates: list[dict] = []
         self.next_id = 100
+        self.limit = 4096
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         method = request.url.path.rsplit("/", 1)[-1]
         assert request.url.path.startswith("/botTOKEN/")
         body = json.loads(request.content or b"{}")
+        if method == "sendMessage" and seen_length(body["text"]) > self.limit:
+            self.refused.append(body)
+            return httpx.Response(400, json={"ok": False, "error_code": 400,
+                                             "description": "Bad Request: message is too long"})  # fmt: skip
         self.calls.append((method, body))
         if method == "getUpdates":
             result, self.updates = self.updates, []
@@ -261,3 +276,50 @@ def test_the_users_words_and_the_quiet_hours(bot):
     assert said.payload == {"text": "Пришли сводку"}
     texts = [m["text"] for m in api.sent()]
     assert texts == ["<b>Агент сообщает</b>\nСводка готова"]
+
+
+def test_a_long_request_reaches_the_phone(bot):
+    """ВО64 (the audit of internal errors, step 9.5): a request was cut to 30 lines of any length - 40 lines of 270
+    characters made a message of 8000, Telegram refused it («message is too long»), the bot only logged that, and
+    the agent waited for an answer nobody had been asked till the request expired. Now what is shown is cut by
+    characters to what Telegram takes, with «полностью — в окне AFO»; and a message it still refuses is sent again
+    short, its buttons kept."""
+    tg, api, db, queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+    command = "\n".join(f"echo {n} {'я' * 262}" for n in range(40))
+    smileys = "echo " + "😀" * 5000  # two UTF-16 units each: counted as Telegram counts
+
+    async def asked(text: str) -> dict:
+        sub = tg._bus.subscribe(("approval.requested",))
+        ask = asyncio.create_task(queue.ask("run_command", {"command": text}, conversation_id="c1", project_id="p1"))
+        event = await sub.queue.get()
+        await tg._send(event.type, event.payload)
+        approval = event.payload["approval"]
+        assert approval["id"] in tg._messages  # the message that asks is known: its answer will be shown under it
+        await queue.decide(approval["id"], allow=False, by="app")
+        await ask
+        return api.sent()[-1]
+
+    async def scenario():
+        first = await asked(command)
+        second = await asked(smileys)
+        api.limit = 300  # a service that counts not as we do: the short text goes
+        third = await asked(command)
+        api.limit = 4096
+        await tg._send("run.notice", {"run_id": "r1", "text": "Сводка: " + "<ё>" * 3000})
+        await tg._send("run.question", {"run_id": "r1", "question": "😀" * 4000})
+        return first, second, third
+
+    first, second, third = asyncio.run(scenario())
+    assert "<pre>echo 0 яяя" in first["text"] and "полностью — в окне AFO" in first["text"]
+    assert 3500 < seen_length(first["text"]) <= 4096
+    assert first["reply_markup"]["inline_keyboard"][0][0]["text"] == "Разрешить"
+    assert "<pre>echo 😀" in second["text"] and 3500 < seen_length(second["text"]) <= 4096
+    assert "полностью — в окне AFO" in second["text"]
+    assert third["text"].endswith("Подробности — в приложении AFO.") and "echo" not in third["text"]
+    assert "в «shared»" in third["text"] and third["reply_markup"]["inline_keyboard"][0][1]["text"] == "Отклонить"
+    assert len(api.refused) == 1 and "<pre>echo 0 яяя" in api.refused[0]["text"]  # refused once, then short
+    notice, question = api.sent()[-2:]
+    assert notice["text"].startswith("<b>Агент сообщает</b>\nСводка: &lt;ё&gt;") and seen_length(notice["text"]) <= 4096
+    assert "полностью — в окне AFO" in notice["text"] and "полностью — в окне AFO" in question["text"]
+    assert 3500 < seen_length(question["text"]) <= 4096
