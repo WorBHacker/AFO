@@ -57,6 +57,7 @@ import json
 import logging
 import re
 import sqlite3
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
@@ -68,7 +69,7 @@ from common.logging_setup import log_task_exception
 
 from . import approvals, checkpoints, commands, fit, guard, judge, sandbox, store
 from .autonomous import NOTE
-from .chat import ChatService, Limits, Outcome
+from .chat import ChatService, Limits, Outcome, spent_tokens
 from .claude_code import PROVIDER as CLAUDE_CODE
 from .db import Database, utc_now
 from .events import EventBus
@@ -85,6 +86,7 @@ DEFAULTS = {"max_turns": 25, "max_tokens": 500_000, "max_minutes": 60, "soft_rat
 BOUNDS = {"max_turns": (1, 500), "max_tokens": (1_000, 50_000_000), "max_minutes": (1, 24 * 60)}
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 TURN_STEPS = 30  # tool steps within one turn of a goal (a chat's own answer has as many, 31.3)
+MINUTES_LOOK_S = 5.0  # how often at most the watch on a turn looks at the goal's minutes (`_minutes`, ВО13)
 MAX_CRITERIA = 10
 MAX_CONSTRAINTS = 20
 MAX_MILESTONES = 8
@@ -1187,7 +1189,17 @@ class Goals:
         lost = tests_lost(goal, last[0] if last else None)
         if not lost:
             raise GoalConflict("no change of the tests waits to be accepted")
-        trees = await self._trees(conversation_id)
+        trees = {}
+        for project in await self._chat.tool_projects(conversation_id):
+            if not judge.is_git(project.root):
+                continue
+            try:
+                trees[project.id] = await asyncio.to_thread(judge.snapshot, project.root)
+            except judge.JudgeError as exc:
+                log.warning("goal %s: the tests of %s stay counted from the start: %s", goal["id"], project.name, exc)
+                continue
+            # kept as a checkpoint (11.6): its ref keeps the tree in git - a tree nothing points at is pruned in time
+            await self._keep(goal, project, "tests-accepted", trees[project.id])
         now = utc_now()
 
         def write(conn):
@@ -1368,6 +1380,11 @@ class Goals:
                                 persist=False)  # fmt: skip
         if goal["status"] != "active":
             return
+        if outcome.status == "cancelled" and outcome.limit:  # the goal's own minutes or tokens stopped it (ВО13;
+            # the user's word 2026-12-02: «Останавливать»): at its limit - no check of a turn cut in the middle
+            await self._checked(goal, "budget", None, {},
+                                tr("предел: {limit} — ход остановлен", limit=_limit_words(goal)))  # fmt: skip
+            return
         if outcome.status == "cancelled":
             await self._checked(goal, "paused", None, {}, tr("остановлено: ход прерван"))
             return
@@ -1402,6 +1419,7 @@ class Goals:
         await self._bus.publish("goal.checking", {"conversation_id": conversation_id, "goal_id": goal["id"]},
                                 persist=False)  # fmt: skip
         changed = await self._changed(conversation_id, began or {})  # before the checks' commands run
+        checking = time.monotonic()
         results = await self.run_checks(goal)
         check.commands = False
         if check.stopped:  # its commands were ended (ВО5): nothing to look at, nothing for the judge, no stage done
@@ -1411,6 +1429,9 @@ class Goals:
         found["turn_files"] = changed
         if not check.stopped and (stage := await self._stage(goal, found)) is not None:  # «STAGE DONE» (11.5)
             found["stage"] = stage
+        took = round(time.monotonic() - checking, 3)  # the check's own time is the goal's too (ВО13): its commands
+        await self._db.acall(lambda conn: conn.execute(  # - up to ten, five minutes each - and its judge
+            "UPDATE goals SET seconds_used = seconds_used + ? WHERE id = ?", (took, goal["id"])))  # fmt: skip
         goal = await self._db.acall(lambda conn: get_goal(conn, goal["id"]))  # the judge's use counted
         if check.stopped or goal["status"] != "active":
             # «Пауза», «Снять» or «Стоп» came while it ran (ВО5): what the check found is kept - as a check that
@@ -1801,6 +1822,13 @@ class Goals:
                 said = await self._judge.ask(judge_id, judge.goal_prompt(goal, results, evidence, words),
                                              conversation_id=conversation_id, meta={"goal_id": goal["id"]})  # fmt: skip
         except judge.JudgeError as exc:
+            if exc.tokens or exc.cost_usd:  # an answer that was not in the form asked was paid for too (ВО13)
+                paid = (exc.tokens, exc.cost_usd, goal["id"])
+                await self._db.acall(
+                    lambda conn: conn.execute(
+                        "UPDATE goals SET tokens_used = tokens_used + ?, cost_usd = cost_usd + ? WHERE id = ?", paid
+                    )
+                )
             return {**found, "verdict": None, "blocked": tr("проверяющая модель не ответила: {error}", error=exc)}
         await self._db.acall(lambda conn: conn.execute(
             "UPDATE goals SET tokens_used = tokens_used + ?, cost_usd = cost_usd + ? WHERE id = ?",
@@ -1827,9 +1855,7 @@ class Goals:
         absence)."""
         totals = outcome.totals
         usage = totals.usage if totals is not None else {}  # input_tokens is the whole prompt, the cache inside it
-        tokens = max(int(usage.get("input_tokens") or 0) - int(usage.get("cached_input_tokens") or 0), 0) + int(
-            usage.get("output_tokens") or 0
-        )
+        tokens = spent_tokens(usage)
         until = datetime.now(UTC)
         since = until - timedelta(seconds=outcome.seconds)
 
@@ -2065,6 +2091,27 @@ class Goals:
                                                              (goal_id,)).fetchone())  # fmt: skip
         return row is not None and row[0] == "active"
 
+    async def _minutes(self, goal: dict[str, Any]) -> None:
+        """The watch on a goal's turn (ВО13; the user's word 2026-12-02: «Останавливать»): when the goal's minutes
+        run out while the turn goes on, the turn is stopped as by «Стоп» - the goal then stands at its limit
+        (`_turn_ended`). The minutes are the model's work, as `_count` counts them: what the turn waited for the
+        human's answer to a card is not in them (19.7). It looks again every few seconds at most - a card may have
+        waited meanwhile - and ends with the turn: the chat cancels it then (`ChatService.watch`)."""
+        conversation_id = goal["conversation_id"]
+        left = goal["max_seconds"] - goal["seconds_used"]
+        began = datetime.now(UTC)
+        while conversation_id in self._chat.busy and not self._chat.stopping:
+            now = datetime.now(UTC)
+            asked = await self._db.acall(lambda conn: conn.execute(
+                "SELECT created_at, decided_at FROM approvals WHERE conversation_id = ? AND created_at >= ?",
+                (conversation_id, _iso(began))).fetchall())  # fmt: skip
+            worked = (now - began).total_seconds() - waiting([tuple(r) for r in asked], began, now)
+            if worked >= left:
+                if self._chat.stop_at_limit(conversation_id, "time"):
+                    log.info("goal %s: its minutes ran out in the middle of its turn: the turn is stopped", goal["id"])
+                return
+            await asyncio.sleep(min(left - worked, MINUTES_LOOK_S))
+
     async def _begin_turn(self, goal: dict[str, Any], note: str, hard: str, read: list[int], laned: bool) -> None:
         """The turn itself (`_turn`): it ends in `turn_ended`, which lets the card's queue go on; one that does not
         start lets it go here - `laned`: this turn took the queue (another turn of the chat may hold it: not this
@@ -2101,8 +2148,14 @@ class Goals:
             self._chat.guards[conversation_id] = guard.TurnGuard(guard.rules(goal["constraints"]),
                                                                  bool(goal["investigating"]))  # fmt: skip
             marked = True
+            # the turn has what the goal has left (ВО13): its tokens - looked at between two steps, by the chat;
+            # its minutes - by the watch below, which stops the turn where it is
+            left = max(goal["max_tokens"] - goal["tokens_used"], 1)
             await self._chat.go_on(conversation_id, model_id, text, effort=goal["effort"],
-                                   limits=Limits(max_steps=TURN_STEPS), mark=mark)  # fmt: skip
+                                   limits=Limits(max_steps=TURN_STEPS, max_tokens=left), mark=mark)  # fmt: skip
+            watch = asyncio.create_task(self._minutes(goal))
+            watch.add_done_callback(log_task_exception)
+            self._chat.watch(conversation_id, watch)  # it ends with the turn, whatever ends it
             if read:  # the note is the worker's now. Only rows still unread: a note made of the same words before
                 # this one (the turn that waited for the card when this one was asked for) may have marked them
                 now = utc_now()

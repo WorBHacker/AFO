@@ -3221,6 +3221,7 @@
  "предел ${usd:g}": "limit ${usd:g}",
  "предел размера: от {low:g} до {high:g} ГБ": "size limit: from {low:g} to {high:g} GB",
  "предел: {limit}": "limit: {limit}",
+ "предел: {limit} — ход остановлен": "limit: {limit} — the turn was stopped",
  "предоставляет": "provides",
  "предупредить с {soft}": "warn from {soft}",
  "предупреждение ${usd:g}": "warning ${usd:g}",

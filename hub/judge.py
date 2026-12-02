@@ -83,7 +83,11 @@ COMMENTED = re.compile(r"^\s*(?:#|//)\s*(?:async\s+)?(?:def\s+test\w*|(?:it|test
 
 
 class JudgeError(Exception):
-    """The judge could not say: no model, a model that failed, a budget, an answer not in the form asked."""
+    """The judge could not say: no model, a model that failed, a budget, an answer not in the form asked. What the
+    question had used by then is the asker's to count (ВО13): `tokens`, `cost_usd`."""
+
+    tokens = 0
+    cost_usd = 0.0
 
 
 # ---------------------------------------------------------------- what changed
@@ -608,6 +612,13 @@ class Judge:
             if over:
                 raise JudgeError(budgets.held_back(over, f"a question to «{model['name']}»"))
         tokens, cost = 0, 0.0
+
+        def failed(why: str) -> JudgeError:
+            """No answer - with what the question has used so far (ВО13: an answer other than asked was paid for)."""
+            error = JudgeError(why)
+            error.tokens, error.cost_usd = tokens, cost
+            return error
+
         for _attempt in range(TRIES):
             text, end = [], None
             try:
@@ -622,11 +633,11 @@ class Judge:
                         elif event.kind == "end":
                             end = event
             except GatewayError as exc:
-                raise JudgeError(str(exc)) from exc
+                raise failed(str(exc)) from exc
             except TimeoutError:
-                raise JudgeError(f"the model «{model['name']}» did not answer in {timeout_s:g} s") from None
+                raise failed(f"the model «{model['name']}» did not answer in {timeout_s:g} s") from None
             if cancel.is_set():
-                raise JudgeError("stopped")
+                raise failed("stopped")
             usage = (end.usage if end else None) or {}
             spent = cost_usd(usage, model["prices"])
             tokens += max(int(usage.get("input_tokens") or 0) - int(usage.get("cached_input_tokens") or 0), 0)
@@ -641,7 +652,7 @@ class Judge:
             for kind, budget in await self._db.acall(write):
                 await self._bus.publish(f"budget.{kind}", {"model_id": model_id, "budget": budget})
             if end is not None and end.refusal:
-                raise JudgeError(f"the model declined: {end.refusal}")
+                raise failed(f"the model declined: {end.refusal}")
             answer = "".join(text)
             found = read(answer)
             if found is not None:
@@ -649,4 +660,4 @@ class Judge:
             messages += [{"role": "assistant", "content": answer},
                          {"role": "user", "content": f"That is not the JSON asked for. Answer with the JSON object "
                           f"only: {form}"}]  # fmt: skip
-        raise JudgeError("the model did not answer in the form asked (JSON)")
+        raise failed("the model did not answer in the form asked (JSON)")

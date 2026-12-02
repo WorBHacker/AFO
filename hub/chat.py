@@ -194,6 +194,8 @@ class ChatService:
         self._bus = bus
         self._gateway = gateway
         self._runs: dict[str, asyncio.Event] = {}  # conversation_id -> cancel flag of its active run
+        self._at_limit: dict[str, str] = {}  # runs stopped at a limit of their own, not by the user: which (ВО13)
+        self._watches: dict[str, asyncio.Task] = {}  # a run's watch (a goal's minutes, ВО13): it ends with the run
         self._tasks: set[asyncio.Task] = set()  # the answers going on: the hub waits for them when it stops
         self._answers: dict[str, asyncio.Task] = {}  # conversation_id -> its answer's task: deleting waits for it
         self.end_wait_s = STOP_WAIT_S  # how long (`ended`)
@@ -440,6 +442,27 @@ class ChatService:
         cancel.set()
         return True
 
+    def watch(self, conversation_id: str, task: asyncio.Task) -> None:
+        """A task that watches the chat's run - a goal's minutes (ВО13) - ends with the run: it is cancelled when
+        the run is over, whatever ended it (the hub's stop too). No run there now - cancelled at once."""
+        if (old := self._watches.pop(conversation_id, None)) is not None:
+            old.cancel()
+        if conversation_id not in self._runs:
+            task.cancel()
+            return
+        self._watches[conversation_id] = task
+
+    def stop_at_limit(self, conversation_id: str, why: str) -> bool:
+        """The chat's run is stopped as by «Стоп», and its outcome says it was a limit of its own (`Outcome.limit`:
+        `why`) - a goal's minutes or tokens ran out in the middle of its turn (ВО13). False: nothing runs there, or
+        it is stopped already."""
+        cancel = self._runs.get(conversation_id)
+        if cancel is None or cancel.is_set():
+            return False
+        self._at_limit[conversation_id] = why
+        cancel.set()
+        return True
+
     async def stop(self, wait_s: float = STOP_WAIT_S) -> None:
         """The hub stops: first of all, while what the answers use still works. Nothing new starts; those going on
         are stopped as by «Стоп» and waited for - one that does not end within `wait_s` is cut off. `stopping` tells
@@ -589,6 +612,9 @@ class ChatService:
             await self._bus.publish("chat.error", {"conversation_id": conversation_id, "detail": "internal error",
                                                    "model_id": model["id"]})  # fmt: skip
         finally:
+            if (watch := self._watches.pop(conversation_id, None)) is not None:
+                watch.cancel()
+            outcome.limit = self._at_limit.pop(conversation_id, "")
             outcome.seconds = time.monotonic() - began
             await self._after_turn(conversation_id)
             self._runs.pop(conversation_id, None)
@@ -657,6 +683,9 @@ class ChatService:
             await self._bus.publish("chat.error", {"conversation_id": conversation_id, "detail": "internal error",
                                                    "model_id": model["id"]})  # fmt: skip
         finally:
+            if (watch := self._watches.pop(conversation_id, None)) is not None:
+                watch.cancel()
+            outcome.limit = self._at_limit.pop(conversation_id, "")
             outcome.seconds = time.monotonic() - began
             await self._after_turn(conversation_id)
             self._runs.pop(conversation_id, None)
@@ -867,6 +896,8 @@ class ChatService:
                                                               "model_id": model["id"], "name": model["name"],
                                                               "from": "", "from_name": "", "reason": "",
                                                               "planned": True})  # fmt: skip
+            if limits.max_tokens is not None and spent_tokens(run.usage) >= limits.max_tokens:
+                self.stop_at_limit(conversation_id, "tokens")  # its tools are answered: no next step (ВО13)
             if cancel.is_set():
                 await self._bus.publish("chat.done", run.done(conversation_id, message_id, completion, cancelled=True))
                 outcome.status = "cancelled"
@@ -1879,6 +1910,14 @@ class Limits:
     deadline: float | None = None
     budget_usd: float | None = None
     autonomous: bool = False  # an autonomous agent's run: nudged on to its report, pausable (D40)
+    max_tokens: int | None = None  # a goal's turn: the tokens its goal has left - stopped between two steps (ВО13)
+
+
+def spent_tokens(usage: dict[str, int]) -> int:
+    """The tokens a run used as a goal counts them: the prompt without what was read from the cache, and the
+    answer."""
+    prompt = max(int(usage.get("input_tokens") or 0) - int(usage.get("cached_input_tokens") or 0), 0)
+    return prompt + int(usage.get("output_tokens") or 0)
 
 
 @dataclass
@@ -1891,6 +1930,7 @@ class Outcome:
     seconds: float = 0.0  # how long the run took
     limited: bool = False  # it ended at its step limit (an error for a chat, a turn's end for a goal)
     subscription: float | None = None  # Claude Code's subscription limit was reached: when it resets (0 - unsaid)
+    limit: str = ""  # stopped at a limit of its own, not by the user (`stop_at_limit`): «time» or «tokens» (ВО13)
 
 
 class RunTotals:

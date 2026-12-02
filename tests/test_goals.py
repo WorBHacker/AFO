@@ -998,6 +998,90 @@ def test_lost_tests_are_regressed_without_the_judge_and_twice_stop_the_goal(hub,
     assert "CHECK OF YOUR LAST TURN: REGRESSED" in note and "Put them back" in note
 
 
+def at_its_limit_but(hub, conv, **left):  # noqa: F811
+    """The paused goal of the chat has this much of a limit left: `seconds`, `tokens`."""
+
+    def write(conn):
+        if "seconds" in left:
+            conn.execute("UPDATE goals SET seconds_used = max_seconds - ? WHERE conversation_id = ?",
+                         (left["seconds"], conv))  # fmt: skip
+        if "tokens" in left:
+            conn.execute("UPDATE goals SET tokens_used = max_tokens - ? WHERE conversation_id = ?",
+                         (left["tokens"], conv))  # fmt: skip
+
+    hub.app.state.db.call(write)
+
+
+def test_a_goals_minutes_stop_its_turn_in_the_middle(hub, repo):  # noqa: F811
+    """ВО13 (the user's word 2026-12-02, question 5: «Останавливать»): the goal's limits were looked at between its
+    turns alone - a turn had thirty steps and no other end, so one long turn went far past the minutes the user gave.
+    The turn is stopped when the goal's minutes run out, as by «Стоп», and the goal stands at its limit."""
+    worker = use(hub, Gated("agent", ["Смотрю.", "Долго думаю."]))
+    _pid, conv = chat_with_project(hub, repo, worker)
+    url = f"/v1/conversations/{conv}/goal"
+    worker.gate.clear()
+    set_goal(hub, conv, criteria=[{"command": "exit 1"}], limits={"max_minutes": 1})
+    wait(worker.waiting.is_set)
+    assert hub.post(url + "/pause").status_code == 202
+    worker.gate.set()
+    settled(hub, conv, "paused")
+    at_its_limit_but(hub, conv, seconds=1.5)
+    worker.gate.clear()  # the next turn's answer does not come: a long turn
+    assert hub.post(url + "/resume").status_code == 202
+    wait(worker.waiting.is_set)
+    began = time.monotonic()
+    parked = wait(lambda: (g := goal(hub, conv))["goal"]["status"] == "budget" and idle(hub, conv) and g, timeout=20)
+    assert time.monotonic() - began < 15, "the turn went on past the goal's minutes"
+    assert parked["goal"]["detail"] == "предел: минут 1 из 1 — ход остановлен"
+    assert parked["goal"]["seconds_used"] >= 60 and parked["goal"]["turns_used"] == 2  # the stopped turn counts
+    assert (parked["checks"][-1]["route"], parked["checks"][-1]["verdict"]) == ("budget", None)
+    assert not worker.waiting.is_set() and len(worker.prompts) == 2  # it was stopped; nothing was asked after
+    # with more minutes it goes on, as any goal at its limit
+    worker.gate.set()
+    assert hub.post(url + "/resume", json={"limits": {"max_minutes": 5}}).status_code == 202
+    wait(lambda: len(worker.prompts) >= 3)
+    hub.delete(url)
+    settled(hub, conv, "cleared")
+
+
+def test_a_goals_tokens_stop_its_turn_between_two_steps(hub, repo):  # noqa: F811
+    """ВО13: the same of the tokens - a turn that has used what the goal had left makes no next step: the tools it
+    asked for are answered, and the model is not asked again."""
+    look = [("read_file", {"project": "proj", "path": "README.md"})]
+    worker = use(hub, Gated("agent", ["Смотрю.", look, look, look, "Прочитал."]))
+    _pid, conv = chat_with_project(hub, repo, worker)
+    url = f"/v1/conversations/{conv}/goal"
+    worker.gate.clear()
+    set_goal(hub, conv, criteria=[{"command": "exit 1"}])
+    wait(worker.waiting.is_set)
+    assert hub.post(url + "/pause").status_code == 202
+    worker.gate.set()
+    settled(hub, conv, "paused")
+    at_its_limit_but(hub, conv, tokens=10)  # each call of the stand-in model is 7 tokens: two of them are over
+    assert hub.post(url + "/resume").status_code == 202
+    parked = settled(hub, conv, "budget")
+    assert len(worker.prompts) == 3, "the turn went on past the goal's tokens"  # the first turn's call and two more
+    why = parked["goal"]["detail"]
+    assert why.startswith("предел: токенов") and why.endswith("— ход остановлен")
+    assert parked["goal"]["tokens_used"] == parked["goal"]["max_tokens"] + 4
+    stored = hub.get(f"/v1/conversations/{conv}").json()["messages"]
+    assert stored[-1]["role"] == "tool"  # what it asked for was answered: the chat can go on from here
+
+
+def test_a_checks_time_and_a_judge_that_did_not_answer_count_too(hub, repo):  # noqa: F811
+    """ВО13: the time of a goal's checks (up to ten commands of five minutes each, and the judge) was nobody's, and
+    the tokens of a judge that answered other than asked were not added - only those of an answer that was read."""
+    referee = use(hub, Scripted("judge", ["не JSON", "опять не JSON"]))
+    worker = use(hub, Gated("agent", [WRITE, "Записал."]))
+    _pid, conv = chat_with_project(hub, repo, worker)
+    slow = "Start-Sleep -Milliseconds 2500; " + DONE
+    set_goal(hub, conv, judge_model_id="judge/m", criteria=[{"command": slow}, {"rule": "README говорит о done.txt"}])
+    blocked = settled(hub, conv, "blocked")
+    assert "проверяющая модель не ответила" in blocked["goal"]["detail"] and len(referee.prompts) == 2
+    assert blocked["goal"]["tokens_used"] == 2 * 7 + 2 * 7  # the worker's two calls, and the judge's two
+    assert blocked["goal"]["seconds_used"] >= 2.5, "the check's time was not counted"
+
+
 def test_the_user_accepts_a_change_of_the_tests_and_the_goal_goes_on(hub, repo):  # noqa: F811
     """ВО14 (the user's word 2026-12-02, question 6: «Добавить кнопку»): a test taken out for a reason stopped the
     goal for good - the tests were compared with the goal's start at every check, and the person had nothing to
@@ -1040,6 +1124,9 @@ def test_the_user_accepts_a_change_of_the_tests_and_the_goal_goes_on(hub, repo):
     events = hub.app.state.db.call(lambda c: [r[0] for r in c.execute(
         "SELECT payload FROM events WHERE type = 'goal.tests_accepted'")])  # fmt: skip
     assert len(events) == 1 and '"by": "app"' in events[0] and "test_one" in events[0]
+    refs = subprocess.run(["git", "-C", str(repo), "for-each-ref", "--format=%(refname)", "refs/localchat/goals"],
+                          capture_output=True, text=True, check=True).stdout  # fmt: skip
+    assert "/tests-accepted" in refs  # the accepted tree is kept in git: nothing prunes what the tests are counted from
 
 
 def test_a_test_lost_after_the_accepted_ones_is_lost(repo):
