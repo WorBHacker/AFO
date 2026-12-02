@@ -18,8 +18,10 @@ from starlette.testclient import TestClient
 from common.paths import data_paths
 from hub import budgets
 from hub.auth import APP_CLIENT, create_client
+from hub.gateway import gemini_provider
 from hub.gateway.base import STOP_GRACE_S, Model, StreamEvent
 from hub.gateway.openai_compat import OpenAICompatProvider
+from hub.openai_proxy import to_hub_messages
 from hub.server import create_app
 from hub.settings import HubSettings
 from tests.test_claude_code import LiveHub
@@ -139,8 +141,15 @@ def test_tool_calls_both_ways(hub):
     asked = provider.asked[0]
     assert asked["tools"] == [{"name": "get_weather", "description": "Погода", "parameters": WEATHER}]
     assert asked["messages"][1]["tool_calls"] == [{"id": "t0", "name": "get_weather", "input": {"city": "Самарканд"}}]
-    tool_turn = {"role": "tool", "tool_call_id": "t0", "name": "", "content": "+20", "is_error": False}
+    # the function's name: OpenAI's tool message has only the call's id - found among the calls before it (ВО50)
+    tool_turn = {"role": "tool", "tool_call_id": "t0", "name": "get_weather", "content": "+20", "is_error": False}
     assert asked["messages"][2] == tool_turn
+    _system, turns = gemini_provider.to_wire(asked["messages"], "gemini")  # Gemini refuses an answer with no name
+    assert turns[-1]["parts"] == [{"functionResponse": {"name": "get_weather", "response": {"output": "+20"},
+                                                        "id": "t0"}}]  # fmt: skip
+    assert to_hub_messages([history[2]])[0]["name"] == ""  # a result whose call was not sent: no name, no error
+    named = to_hub_messages([{"role": "tool", "tool_call_id": "t9", "name": "own", "content": "1"}])
+    assert named[0]["name"] == "own"  # a client that names it itself is believed
 
 
 def test_errors_in_openais_shape(hub):

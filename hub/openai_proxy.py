@@ -42,10 +42,14 @@ def _text(content: Any) -> str:
 
 
 def to_hub_messages(messages: Any) -> list[dict[str, Any]]:
-    """OpenAI messages -> the gateway's prompt shape (system, user, assistant with tool_calls, tool results)."""
+    """OpenAI messages -> the gateway's prompt shape (system, user, assistant with tool_calls, tool results).
+
+    A tool's result carries only its call's id in OpenAI's shape; the function's name is found among the calls sent
+    before it (ВО50) - a provider that answers a call by name (Gemini's functionResponse) refuses one without."""
     if not isinstance(messages, list) or not messages:
         raise ProxyError(400, "invalid_request_error", "`messages` must be a non-empty list")
     out: list[dict[str, Any]] = []
+    called: dict[str, str] = {}  # a call's id -> its function's name
     for m in messages:
         role = m.get("role") if isinstance(m, dict) else None
         if role in ("system", "developer"):
@@ -62,12 +66,15 @@ def to_hub_messages(messages: Any) -> list[dict[str, Any]]:
                 except ValueError:
                     arguments = {}
                 calls.append({"id": call.get("id", ""), "name": function.get("name", ""), "input": arguments})
+                called[str(calls[-1]["id"])] = str(calls[-1]["name"] or "")
             if calls:
                 entry["tool_calls"] = calls
             out.append(entry)
         elif role == "tool":
-            out.append({"role": "tool", "tool_call_id": m.get("tool_call_id", ""), "name": m.get("name", ""),
-                        "content": _text(m.get("content")), "is_error": False})  # fmt: skip
+            call_id = m.get("tool_call_id", "")
+            name = m.get("name") or called.get(str(call_id), "")
+            out.append({"role": "tool", "tool_call_id": call_id, "name": name, "content": _text(m.get("content")),
+                        "is_error": False})  # fmt: skip
         else:
             raise ProxyError(400, "invalid_request_error", f"unknown message role {role!r}")
     return out
