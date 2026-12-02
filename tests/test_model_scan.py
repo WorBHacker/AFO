@@ -5,6 +5,7 @@ such a model takes its config entry away and never its file."""
 
 import json
 import os
+import struct
 import sys
 import threading
 import time
@@ -12,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from common import gguf
 from hub import llama_config as lc
 from hub import model_install as mi
 from hub import model_scan
@@ -65,6 +67,91 @@ def test_a_link_to_another_folder_is_not_followed(tmp_path):
     put(root / "models" / "One-Q4_K_M.gguf", tiny_gguf(120_000))
     _winapi.CreateJunction(str(root / "models"), str(root / "link"))  # the same folder once more, by a link
     assert [m["name"] for m in model_scan.scan([root], min_bytes=50_000)] == ["One-Q4_K_M"]
+
+
+def _text(text: str) -> bytes:
+    data = text.encode()
+    return struct.pack("<Q", len(data)) + data
+
+
+def _key(name: str, kind: int, value: bytes) -> bytes:
+    return _text(name) + struct.pack("<I", kind) + value
+
+
+def _number(name: str, value: int) -> bytes:
+    return _key(name, 4, struct.pack("<I", value))
+
+
+def _gguf(keys: list[bytes], tensors: tuple[bytes, ...] = (), size: int = 120_000) -> bytes:
+    out = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(keys)) + b"".join(keys) + b"".join(tensors)
+    return out + b"\0" * (size - len(out))
+
+
+def _tensor(name: str, kind: int, *dims: int) -> bytes:
+    return _text(name) + struct.pack(f"<I{len(dims)}QIQ", len(dims), *dims, kind, 0)
+
+
+# a model's own keys, as tiny_gguf writes them - and headers that are GGUF by their first bytes and odd after (ВО29),
+# each with what Python said of it before: not GGUFError, so nobody caught it
+KEYS = [_key("general.architecture", 8, _text("tiny")), _number("tiny.block_count", 8),
+        _number("tiny.context_length", 16384), _number("tiny.embedding_length", 256),
+        _number("tiny.attention.head_count", 4)]  # fmt: skip
+ODD = {
+    # an array of an array of an array…, 5000 deep: RecursionError
+    "deep": _gguf([_key("general.tags", 9, struct.pack("<IQ", 9, 1) * 5000 + struct.pack("<IQ", 4, 0)), *KEYS]),
+    # the layers said in words: ValueError of int("eight")
+    "words": _gguf([KEYS[0], _key("tiny.block_count", 8, _text("eight")), *KEYS[2:]]),
+    # a size that is no number: ValueError of int(nan)
+    "nan": _gguf([*KEYS, _key("tiny.attention.key_length", 6, struct.pack("<f", float("nan")))]),
+    # numbers nobody needs, 2**62 of them: skipped by a seek past anything a file can be - OverflowError
+    "far": _gguf([_key("tokenizer.ggml.scores", 9, struct.pack("<IQ", 10, 1 << 62)), *KEYS]),
+    # experts in block ten million: a list of ten million layers, and «a model»
+    "tall": _gguf([*KEYS, _number("tiny.expert_count", 4)], (_tensor("blk.10000000.ffn_up_exps.weight", 0, 4, 4),)),
+    # a tensor of 2**512 values: OverflowError, «int too large to convert to float»
+    "vast": _gguf([*KEYS, _number("tiny.expert_count", 4)],
+                  (_tensor("blk.0.ffn_up_exps.weight", 0, *[(1 << 64) - 1] * 8),)),
+}  # fmt: skip
+# experts, and a tensor of a type ggml has added since with nothing in it: ZeroDivisionError - it weighs nothing
+EMPTY = _gguf([*KEYS, _number("tiny.expert_count", 4)], (_tensor("blk.0.ffn_up_exps.weight", 99, 0, 256),))
+
+
+def said_of(path: Path) -> str:
+    try:
+        gguf.model_info(path)
+    except Exception as exc:
+        return type(exc).__name__
+    return "a model"
+
+
+def test_a_file_with_an_odd_header_is_not_a_model_and_the_search_goes_on(tmp_path):
+    """ВО29: one file whose header is GGUF by its first bytes and odd after them broke the whole search on the drives:
+    the reader said RecursionError, ValueError, OverflowError or ZeroDivisionError, and everybody catches GGUFError.
+    Any oddity of a header is GGUFError: the file is not a model, the one beside it is found."""
+    root = tmp_path / "D"
+    put(root / "models" / "Good-Q4_K_M.gguf", tiny_gguf(120_000))
+    empty = put(root / "models" / "Empty-Q4_K_M.gguf", EMPTY)
+    for name, data in ODD.items():
+        put(root / "models" / f"{name}-Q4_K_M.gguf", data)
+    assert {name: said_of(root / "models" / f"{name}-Q4_K_M.gguf") for name in ODD} == dict.fromkeys(ODD, "GGUFError")
+    assert (said_of(root / "models" / "Good-Q4_K_M.gguf"), said_of(empty)) == ("a model", "a model")
+    assert gguf.model_info(empty)["expert_bytes"] == [0]
+    assert [m["name"] for m in model_scan.scan([root], min_bytes=50_000)] == ["Empty-Q4_K_M", "Good-Q4_K_M"]
+
+
+def test_an_array_longer_than_its_file_is_refused_before_it_is_read(tmp_path):
+    """ВО29: an array that says it has 2**40 numbers was read number by number to the end of the file - 24 MB took
+    17 s and 194 MB of memory, in the search of every drive. The count is held against what is left of the file
+    before anything of it is read; and numbers by the million that do fit are no layer's sizes - nobody needs them:
+    passed over at once, as the vocabulary's are, the model is a model."""
+    longer = put(tmp_path / "longer.gguf", _gguf([_key("general.tags", 9, struct.pack("<IQ", 0, 1 << 40)), *KEYS],
+                                                 size=16 << 20))  # fmt: skip
+    numbers = struct.pack("<IQ", 0, 12_000_000) + bytes(12_000_000)
+    fits = put(tmp_path / "fits.gguf", _gguf([_key("general.tags", 9, numbers), *KEYS], size=16 << 20))
+    began = time.monotonic()
+    assert (said_of(longer), said_of(fits)) == ("GGUFError", "a model")
+    head = gguf.read_header(fits)
+    assert head["general.tags"] is None and head["tiny.block_count"] == 8
+    assert (took := time.monotonic() - began) < 2.0, f"the files were read value by value: {took:.1f} s"
 
 
 def test_ollamas_models_by_their_manifests(tmp_path):
@@ -137,6 +224,30 @@ def test_found_models_are_listed_and_added_where_they_lie(hub, tmp_path, monkeyp
     hub.app.state.scanner.models = []
     hub.app.state.scanner.load(hub.app.state.db.call(model_scan.saved))
     assert [m["name"] for m in hub.get("/v1/install/found").json()["models"]] == ["Mine-Q8_0"]
+
+
+def test_the_hubs_search_passes_an_odd_file_by_and_adding_it_is_refused_in_words(hub, tmp_path,  # noqa: F811
+                                                                                  monkeypatch):  # fmt: skip
+    """ВО29 through the hub: «Найти модели на компьютере» ended «failed» with Python's raw words and an empty list,
+    and «Добавить файл…» of such a file was a 500. The search finds the model beside them; the file is «не модель
+    GGUF», 422."""
+    drive = tmp_path / "E"
+    put(drive / "LLM" / "Good-Q8_0.gguf", tiny_gguf(340_000))
+    odd = [put(drive / "LLM" / f"{name}-Q8_0.gguf", data) for name, data in ODD.items()]
+    monkeypatch.setattr(model_scan, "default_roots", lambda: [drive])
+    monkeypatch.setattr(model_scan, "MIN_BYTES", 50_000)
+    monkeypatch.setattr(model_scan, "ollama_home", lambda: None)
+    hub.post("/v1/install/found/scan")
+    deadline = time.monotonic() + 30
+    while (shown := hub.get("/v1/install/found").json())["job"]["status"] == "scanning":
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    assert (shown["job"]["status"], shown["job"]["error"]) == ("done", "")
+    assert [m["name"] for m in shown["models"]] == ["Good-Q8_0"]
+    for path in odd:
+        refused = hub.post("/v1/install/local", json={"path": str(path)})
+        assert refused.status_code == 422 and "не модель GGUF" in refused.json()["detail"], (path.name, refused.text)
+    assert hub.get("/v1/install/jobs").json()["jobs"] == []
 
 
 def test_an_ollama_model_is_named_by_ollama_not_by_its_file(hub, tmp_path):  # noqa: F811

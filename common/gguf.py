@@ -6,12 +6,18 @@ error, not a crash.
 The format: "GGUF", a version, the tensor and key counts, then the keys - each a string, a value type and a value
 (numbers, strings, arrays of either) - then the table of tensors: each a name, its dimensions, ggml's type and where
 its data is. https://github.com/ggml-org/ggml/blob/master/docs/gguf.md
+
+Whatever a header says that a model's cannot (ВО29) is GGUFError, the one error its readers catch: an array longer than
+the file or nested without end, a size that is a word or no number, a tensor larger than any file - before, each was
+an error of Python's own (RecursionError, ValueError, OverflowError, ZeroDivisionError), and one such file ended the
+search of every drive.
 """
 
 from __future__ import annotations
 
 import functools
 import math
+import os
 import re
 import struct
 from pathlib import Path
@@ -23,6 +29,12 @@ MAX_KEYS = 100_000
 MAX_STRING = 1 << 24
 MAX_TENSORS = 1_000_000
 MAX_DIMS = 8
+MAX_ITEMS = 1 << 22  # of an array read item by item (strings: a vocabulary has some hundred thousand)
+MAX_KEPT = 1 << 16  # numbers of an array that are kept (a layer's each); a longer one nobody needs is skipped at once
+MAX_DEPTH = 4  # arrays of arrays: the format lets them be, no model's header has one
+MAX_VALUES = 1 << 60  # of one tensor: more than any file holds
+MAX_LAYERS = 100_000  # the highest block a tensor's name may say
+NO_END = 1 << 62  # what is left of a stream nobody knows the end of: more than any file has
 # ggml's tensor types: values in a block, bytes of a block (ggml.c's type_traits) - what a tensor of each weighs
 TYPE_SIZES = {0: (1, 4), 1: (1, 2), 2: (32, 18), 3: (32, 20), 6: (32, 22), 7: (32, 24), 8: (32, 34), 9: (32, 36),
               10: (256, 84), 11: (256, 110), 12: (256, 144), 13: (256, 176), 14: (256, 210), 15: (256, 292),
@@ -59,7 +71,16 @@ def _string(f: BinaryIO) -> str:
     return _read(f, length).decode("utf-8", "replace")
 
 
-def _value(f: BinaryIO, kind: int, keep: bool) -> Any:
+def _left(f: BinaryIO) -> int:
+    """The bytes of the file after this place - NO_END of a stream (a download's first bytes: hub/hf.py's reads
+    forward only and refuses by itself what is past its limit)."""
+    try:
+        return os.fstat(f.fileno()).st_size - f.tell()
+    except AttributeError, OSError, ValueError:
+        return NO_END
+
+
+def _value(f: BinaryIO, kind: int, keep: bool, depth: int = 0) -> Any:
     if kind in SCALARS:
         fmt = SCALARS[kind]
         return struct.unpack(fmt, _read(f, struct.calcsize(fmt)))[0]
@@ -73,10 +94,19 @@ def _value(f: BinaryIO, kind: int, keep: bool) -> Any:
         return None
     if kind == 9:
         (item, count) = struct.unpack("<IQ", _read(f, 12))
-        if item in SCALARS and not keep:  # a long array of numbers nobody needs: skipped at once
-            f.seek(struct.calcsize(SCALARS[item]) * count, 1)
+        if item not in SCALARS and item not in (8, 9):
+            raise GGUFError(f"unknown value type {item}")
+        least = struct.calcsize(SCALARS[item]) if item in SCALARS else 8 if item == 8 else 12  # bytes of one item
+        if least * count > _left(f):  # before anything of it is read: it was read item by item to the file's end
+            raise GGUFError("an array in the header is longer than the file")
+        if item in SCALARS and (not keep or count > MAX_KEPT):  # a long array of numbers nobody needs: skipped at once
+            f.seek(least * count, 1)
             return None
-        values = [_value(f, item, keep) for _ in range(count)]
+        if count > MAX_ITEMS:
+            raise GGUFError("an array in the header is too long to be one")
+        if item == 9 and depth >= MAX_DEPTH:
+            raise GGUFError("arrays in the header are nested too deep")
+        values = [_value(f, item, keep, depth + 1) for _ in range(count)]
         return values if keep else None
     raise GGUFError(f"unknown value type {kind}")
 
@@ -118,12 +148,21 @@ def read_header(source: Path | BinaryIO, wanted: tuple[str, ...] = (), *, until_
 def header_info(head: dict[str, Any]) -> dict[str, Any]:
     """What a memory estimate needs, from a header's keys (read_header)."""
     arch = head.get("general.architecture") or ""
+    if not isinstance(arch, str):
+        raise GGUFError("the header's architecture is not a name")
+
+    def whole(value: Any) -> bool:  # a number a size can be: not a word, not NaN, not below zero
+        return isinstance(value, int | float) and math.isfinite(value) and value >= 0
 
     def number(name: str) -> int:
         value = head.get(f"{arch}.{name}")
         if isinstance(value, list):  # per layer (some architectures): the largest
-            value = max((v for v in value if isinstance(v, int | float)), default=0)
-        return int(value or 0)
+            value = max((v for v in value if whole(v)), default=0)
+        if value is None:
+            return 0
+        if not whole(value):
+            raise GGUFError(f"the header's {arch}.{name} is not a size: {value!r:.40}")
+        return int(value)
 
     layers, heads = number("block_count"), number("attention.head_count")
     kv_heads = number("attention.head_count_kv") or heads
@@ -132,7 +171,7 @@ def header_info(head: dict[str, Any]) -> dict[str, Any]:
     interval = number("full_attention_interval")  # hybrid models: only every n-th layer keeps a KV cache
     return {
         "architecture": arch,
-        "name": head.get("general.name") or "",
+        "name": name if isinstance(name := head.get("general.name"), str) else "",
         "layers": layers,
         "kv_layers": layers // interval if interval > 1 else layers,
         "context_trained": number("context_length"),
@@ -190,6 +229,8 @@ def _tensors(f: BinaryIO, count: int) -> list[tuple[str, int, int | None, int]]:
         if dims > MAX_DIMS:
             raise GGUFError(f"the tensor {name} has too many dimensions")
         values = math.prod(struct.unpack(f"<{dims}Q", _read(f, 8 * dims)))
+        if values > MAX_VALUES:
+            raise GGUFError(f"the tensor {name:.80} is larger than a file can be")
         kind, _offset = struct.unpack("<IQ", _read(f, 12))
         block = TYPE_SIZES.get(kind)
         out.append((name, values, values * block[1] // block[0] if block else None, kind))
@@ -233,9 +274,12 @@ def _weights(files: list[Path]) -> tuple[list[int], int, set[int]]:
         unknown = sum(values for _, values, size, _ in table if size is None)
         whole += header
         for name, values, size, _ in table:
-            weight = rest * values / unknown if size is None else size
+            # `unknown`: tensors of an unknown type with nothing in them share nothing
+            weight = (rest * values / unknown if unknown else 0.0) if size is None else size
             whole += weight
             if block := BLOCK.match(name):
+                if len(block.group(1)) > 9 or int(block.group(1)) > MAX_LAYERS:  # a list of that many layers
+                    raise GGUFError(f"the tensor {name:.80} names a block no model has")
                 blocks.add(int(block.group(1)))
             if match := EXPERTS.match(name):
                 layers[int(match.group(1))] = layers.get(int(match.group(1)), 0.0) + weight
