@@ -282,7 +282,7 @@ async def act(request: Request, job_id: str, action: str, client: Annotated[Clie
             return {"job": (await installer.try_added(client, job_id))[0]}
         if action == "sound":  # «Добавить звук» (52.4): a video model's audio VAE, fetched and written into its block
             return {"job": await installer.add_sound(job_id, client)}
-    except mi.InstallError as exc:
+    except (hf.HubError, mi.InstallError, llama_config.ConfigError) as exc:  # ВО33: «sound» asks Hugging Face
         raise _refusal(exc) from exc
     raise HTTPException(status_code=404, detail="pause, resume, cancel, trial or sound")
 

@@ -196,6 +196,7 @@ class FakeHub(BaseHTTPRequestHandler):
     github_auth: ClassVar[list] = []  # and of each engine archive's (GitHub's: never Hugging Face's token)
     licence = "mit"  # the Tiny model's (62: one that forbids commercial use)
     seen: ClassVar[list] = []  # the path of every request (ВО27: none after the hub's stop)
+    page = github_page = False  # (ВО33) a network's sign-in page, 200, in place of Hugging Face's answer and GitHub's
     lock = threading.Lock()
 
     def log_message(self, *args):
@@ -214,6 +215,14 @@ class FakeHub(BaseHTTPRequestHandler):
         path = unquote(url.path)
         FakeHub.seen.append(path)
         repo = "test/Tiny-GGUF"
+        if (self.page and path.startswith("/api/")) or (self.github_page and path.startswith("/repos/")):
+            data = b"<html><body>Sign in to this network to go on</body></html>"
+            self.send_response(200)
+            self.send_header("content-type", "text/html")
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if old := next((o for o in RENAMED if path.startswith((f"/api/models/{o}/", f"/{o}/"))
                         or path == f"/api/models/{o}"), None):  # fmt: skip
             self.send_response(307)  # as Hugging Face sends it: the same path under the new name, on its own host
@@ -356,7 +365,7 @@ def fake_hub(monkeypatch):
     FakeHub.spans, FakeHub.no_ranges, FakeHub.active, FakeHub.peak, FakeHub.overlong = [], False, 0, 0, 0
     FakeHub.slow_once, FakeHub.break_once, FakeHub.first_byte_s = {}, {}, 0.0
     FakeHub.picture_auth, FakeHub.github_auth, FakeHub.searches, FakeHub.github_slow = [], [], [], None
-    FakeHub.licence, FakeHub.seen = "mit", []
+    FakeHub.licence, FakeHub.seen, FakeHub.page, FakeHub.github_page = "mit", [], False, False
     server = QuietServer(("127.0.0.1", 0), FakeHub)
     FakeHub.port = server.server_port
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1095,6 +1104,48 @@ def test_a_video_model_installed_and_tried_with_a_short_video(hub, monkeypatch):
     assert hub.get("/v1/install/pictures").json()["models"][1]["verdict"] == "no"
     refused = hub.post("/v1/install/pictures", json={"id": "clip"})
     assert refused.status_code == 409 and "облак" in refused.json()["detail"]
+
+
+def test_a_page_in_place_of_an_answer_is_said_in_words(hub, monkeypatch):
+    """ВО33: a network that wants a sign-in first answers every address with its own page, 200 - Hugging Face's
+    «answer» was then no JSON, the hub's reader said ValueError, and the catalog, the search and a repository's page
+    were a 500; GitHub's, for the picture engine, the same. And «Добавить звук» caught only an install's own refusal:
+    Hugging Face not answering there was a 500 too. Each is said in words: 502."""
+    monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{FakeHub.port}")
+    catalog = json.loads(mi.CATALOG.read_text(encoding="utf-8"))
+    catalog["pictures"] = [CLIP]
+    mi.CATALOG.write_text(json.dumps(catalog), encoding="utf-8")
+    monkeypatch.setattr(hub.app.state.installer, "machine", lambda: {**MACHINE, "tiles": False})
+    words = "похоже на страницу входа сети"
+
+    FakeHub.page = True
+    listed = hub.get("/v1/install/catalog")
+    assert listed.status_code == 200 and words in listed.json()["models"][0]["error"]
+    for path in ("/v1/install/search?q=tiny", "/v1/install/repo/test/Tiny-GGUF", "/v1/install/pictures/repo/test/Clip"):
+        refused = hub.get(path)
+        assert refused.status_code == 502 and "Hugging Face" in refused.json()["detail"], (path, refused.text)
+        assert words in refused.json()["detail"], (path, refused.text)
+    refused = hub.post("/v1/install", json={"repo": "test/Tiny-GGUF", "quant": "Q4_K_M"})
+    assert refused.status_code == 502 and words in refused.json()["detail"]
+    FakeHub.page = False
+
+    FakeHub.github_page = True  # the picture engine's release
+    refused = hub.post("/v1/install/pictures", json={"id": "clip"})
+    assert refused.status_code == 502 and "GitHub" in refused.json()["detail"] and words in refused.json()["detail"]
+    FakeHub.github_page = False
+    assert hub.get("/v1/install/jobs").json()["jobs"] == []
+
+    job = hub.post("/v1/install/pictures", json={"id": "clip"}).json()["job"]  # a video model, its family without sound
+    assert wait_for(hub, job["id"], "done", "failed")["status"] == "done"
+    sound = {"role": "audio-vae", "repo": "test/Sound-Vae", "path": "vae/clip_audio_vae.safetensors"}
+    catalog["pictures"] = [{**CLIP, "files": [*CLIP["files"], sound]}]
+    mi.CATALOG.write_text(json.dumps(catalog), encoding="utf-8")
+    FakeHub.page = True  # «Добавить звук» asks Hugging Face for the file's size and sum
+    refused = hub.post(f"/v1/install/jobs/{job['id']}/sound")
+    assert refused.status_code == 502 and words in refused.json()["detail"], refused.text
+    assert wait_for(hub, job["id"], "done", "queued", "failed")["status"] == "done"  # as it was
+    FakeHub.page = False
+    assert hub.post(f"/v1/install/jobs/{job['id']}/sound").status_code == 200
 
 
 def test_a_video_models_engine_keeps_room_on_the_card_for_its_own_work(hub, monkeypatch):

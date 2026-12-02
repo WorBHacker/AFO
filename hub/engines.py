@@ -84,7 +84,10 @@ async def github(http: httpx.AsyncClient, repo: str, path: str = "releases?per_p
             raise EngineError(tr("GitHub ответил {status} — слишком много запросов, попробуйте через час",
                                  status=response.status_code))  # fmt: skip
         raise EngineError(tr("GitHub ответил {status}", status=response.status_code))
-    return response.json()
+    try:
+        return response.json()
+    except ValueError as exc:  # ВО33: a 200 that is a network's sign-in page, not GitHub's answer
+        raise EngineError(tr("GitHub ответил не тем — похоже на страницу входа сети")) from exc
 
 
 def _asset(asset: dict[str, Any]) -> dict[str, Any]:

@@ -155,9 +155,12 @@ def _refused(response: httpx.Response, what: str) -> HubError:
     return HubError(tr("{what}: Hugging Face ответил {status}", what=what, status=response.status_code))
 
 
-async def _get(http: httpx.AsyncClient, path: str, what: str, token: str | None, **params: Any) -> Any:
-    """One API answer. A renamed repository is answered with a 307 to its new name (47.9: Comfy-Org/flux2-klein-4B,
-    2026-11) - followed; httpx keeps the token only while the host is Hugging Face's own."""
+async def _get(http: httpx.AsyncClient, path: str, what: str, token: str | None, shape: type = dict,
+               **params: Any) -> Any:  # fmt: skip
+    """One API answer, of the `shape` asked for. A renamed repository is answered with a 307 to its new name (47.9:
+    Comfy-Org/flux2-klein-4B, 2026-11) - followed; httpx keeps the token only while the host is Hugging Face's own.
+    A 200 that is no JSON, or JSON of another shape (ВО33: a network that wants a sign-in first answers every address
+    with its own page) is HubError in words - it was a ValueError nobody caught, a 500."""
     try:
         response = await http.get(f"{base_url()}{path}", params=params or None, headers=headers(token),
                                   follow_redirects=True)  # fmt: skip
@@ -167,7 +170,13 @@ async def _get(http: httpx.AsyncClient, path: str, what: str, token: str | None,
         ) from exc
     if response.status_code != 200:
         raise _refused(response, what)
-    return response.json()
+    try:
+        found = response.json()
+    except ValueError:
+        found = None
+    if not isinstance(found, shape):
+        raise HubError(tr("{what}: Hugging Face ответил не тем — похоже на страницу входа сети", what=what))
+    return found
 
 
 async def whoami(token: str | None) -> str:
@@ -323,7 +332,7 @@ async def search(http: httpx.AsyncClient, query: str = "", *, limit: int = 30, t
     if fewest or most:
         params["num_parameters"] = f"min:{fewest}" + (f",max:{most}" if most else "")
     spoken = [language] if language in LANGUAGES else []
-    answers = await asyncio.gather(*(_get(http, "/api/models", tr("Поиск"), token,
+    answers = await asyncio.gather(*(_get(http, "/api/models", tr("Поиск"), token, list,
                                           **params, filter=["gguf", *([kind] if kind else []), *spoken])
                                      for kind in kinds or [""]))  # fmt: skip
     found: dict[str, dict[str, Any]] = {}
@@ -490,7 +499,7 @@ async def _tree(http: httpx.AsyncClient, repo: str, token: str | None,
                 revision: str = "main") -> tuple[list[dict[str, Any]], bool]:  # fmt: skip
     """A repository's files at a commit - path, size, sha256 (sha256_of) - and whether Hugging Face hid their sums:
     asked without a token it lets in."""
-    tree = await _get(http, f"/api/models/{repo}/tree/{revision}", repo, token, recursive="true")
+    tree = await _get(http, f"/api/models/{repo}/tree/{revision}", repo, token, list, recursive="true")
     files, hidden = [], False
     for f in tree:
         if not (isinstance(f, dict) and f.get("type") == "file" and isinstance(f.get("path"), str)):
