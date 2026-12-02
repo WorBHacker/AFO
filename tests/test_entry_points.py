@@ -229,3 +229,58 @@ def test_a_caught_windows_exception_is_not_a_crash_and_a_crash_is_found_at_the_n
     found = crashes.found(log, since)
     assert [what for _when, what in found] == ["Fatal Python error: Segmentation fault"]
     assert since < found[0][0] <= datetime.now()
+
+
+FIRST_WINDOW = """
+import ctypes, sys
+from PySide6.QtWidgets import QApplication
+from app.__main__ import watch_for_crashes
+from app.single import first
+from common.logging_setup import setup_logging
+from common.paths import data_paths
+
+paths = data_paths().ensure()
+app = QApplication(sys.argv[:1])
+single = first(paths.root)  # the one window: the lock and the ear, as `python -m app` has them
+watch_for_crashes(setup_logging("app", console=False))
+try:  # what Windows does now and then inside Qt: an exception it raises and catches itself - faulthandler writes it
+    ctypes.windll.kernel32.RaiseException(0x800706BE, 0, 0, None)
+except OSError:
+    pass
+print("ready", flush=True)
+sys.exit(app.exec())
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="an exception Windows itself raises and catches")
+def test_a_second_start_does_not_write_the_living_window_down_as_crashed(env, isolated_data_dir):
+    """ВО4 (the audit of internal errors, step 10.1): the window looked into app-crash.log before it knew it was the
+    only one - a second start (a shortcut, Windows' login) found the living window's record of a caught exception,
+    with no end of its session after it, and wrote «crashed»: «Проверить систему» showed a crash that never was. Now
+    only the one window reads and writes the file; a second start, and the `--smoke` check, leave it alone."""
+    offscreen = {**env, "QT_QPA_PLATFORM": "offscreen"}
+    log = isolated_data_dir / "logs" / "app-crash.log"
+    since = datetime.now() - timedelta(hours=1)
+    first = subprocess.Popen([sys.executable, "-c", FIRST_WINDOW], cwd=PROJECT_ROOT, env=offscreen,
+                             stdout=subprocess.PIPE, text=True)  # fmt: skip
+    try:
+        assert first.stdout.readline().strip() == "ready"
+        before = log.read_text(encoding="utf-8")
+        assert "Windows fatal exception: code 0x800706be" in before and before.count("started") == 1
+        second = run(offscreen, "app", timeout=90)
+        assert second.returncode == 0, second.stderr  # it asked the first to show its window, and left
+        smoke = run(offscreen, "app", "--smoke", timeout=90)
+        assert smoke.returncode == 0, smoke.stderr
+        assert first.poll() is None
+        assert log.read_text(encoding="utf-8") == before  # neither of them touched the living window's file
+        assert crashes.found(log, since) == []
+    finally:
+        stop_tree(first)
+    # the window killed: its record has no end - the next start of the one window writes it down, as before
+    third = subprocess.Popen([sys.executable, "-c", FIRST_WINDOW], cwd=PROJECT_ROOT, env=offscreen,
+                             stdout=subprocess.PIPE, text=True)  # fmt: skip
+    try:
+        assert third.stdout.readline().strip() == "ready"
+    finally:
+        stop_tree(third)
+    assert [what for _when, what in crashes.found(log, since)] == ["Windows fatal exception: code 0x800706be"]

@@ -70,14 +70,21 @@ class Single(QObject):
         self.lock.release()
 
 
-def first(root: Path) -> Single | None:
-    """This AFO's Single when it is the first; None - another runs already."""
+def hold(root: Path) -> InstanceLock | None:
+    """The one window's lock, taken - this AFO is the first; None - another runs already. A file's lock and no more:
+    it needs no Qt, so who is the first is known before anything of the window is built or read (ВО4)."""
     lock = InstanceLock(root / "app.lock")
     try:
         lock.acquire()
     except AlreadyRunning:
         return None
-    return Single(root, lock)
+    return lock
+
+
+def first(root: Path) -> Single | None:
+    """This AFO's Single when it is the first; None - another runs already."""
+    lock = hold(root)
+    return Single(root, lock) if lock is not None else None
 
 
 def ask_running(root: Path, word: str) -> bool:
