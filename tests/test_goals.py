@@ -1057,6 +1057,30 @@ def test_a_model_drafts_the_contract_from_the_wish(hub, repo):  # noqa: F811
     assert metas.count("goal_draft") == 3
 
 
+def test_a_draft_with_a_field_of_another_kind_is_read_without_an_error():
+    """ВО14, the small one: the draft's model answers JSON of its own making - `"criteria": 5` was a TypeError (a 500
+    on /goal/draft), `"constraints"` as one line became a constraint a letter. What does not fit is left out and
+    said, as the rest of the draft is read."""
+    from hub import goals
+
+    def draft(**fields):
+        return goals.read_draft(json.dumps({"objective": "Тесты проходят", **fields}, ensure_ascii=False), ["proj"])
+
+    for odd in (5, "pytest -q", {"command": "pytest -q"}, True):
+        found = draft(criteria=odd)
+        assert found["criteria"] == [] and found["objective"] == "Тесты проходят", odd
+        assert found["notes"] == ["критерии в ответе модели не списком — добавьте их сами"], odd
+    assert draft(criteria=None)["notes"] == [] and draft()["notes"] == []  # none named: nothing to say
+    assert draft(constraints="не трогать .github")["constraints"] == ["не трогать .github"]  # one line - one of them
+    for odd in (7, {"a": "b"}, True):
+        assert draft(constraints=odd)["constraints"] == [], odd
+    whole = draft(criteria=[{"command": "pytest -q"}, 3, "x", {"rule": 5}], constraints=["a", 2, "", None],
+                  milestones="one", limits=[1])  # fmt: skip
+    assert whole["criteria"] == [{"kind": "command", "command": "pytest -q", "project": "proj",
+                                  "expected_exit_code": 0}, {"kind": "semantic", "rule": "5"}]  # fmt: skip
+    assert whole["constraints"] == ["a", "2"] and whole["limits"] == {} and "milestones" not in whole
+
+
 def test_a_project_without_git_shows_the_hubs_own_writes(hub, tmp_path):  # noqa: F811
     folder = tmp_path / "plain"
     folder.mkdir()

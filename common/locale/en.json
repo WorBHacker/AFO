@@ -2836,6 +2836,7 @@
  "копия {name} повреждена: {verdict}": "copy {name} is damaged: {verdict}",
  "копия {name} пустая: базы AFO в ней нет": "the copy {name} is empty: AFO's database is not in it",
  "копия «Песочницы» не создана: {why}": "the Sandbox copy was not made: {why}",
+ "критерии в ответе модели не списком — добавьте их сами": "the criteria in the model's answer are not a list — add them yourself",
  "круг {n} из 3": "round {n} of 3",
  "крупнее здесь не выходит": "a bigger one does not come out here",
  "кэш {tokens}": "cache {tokens}",

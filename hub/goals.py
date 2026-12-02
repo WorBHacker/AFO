@@ -614,7 +614,9 @@ def draft_context(projects: list, *, cloud: bool) -> str:
 
 
 def read_draft(text: str, project_names: list[str]) -> dict[str, Any] | None:
-    """The draft's JSON made fit for the contract form: what does not fit is left out (and said in `notes`)."""
+    """The draft's JSON made fit for the contract form: what does not fit is left out (and said in `notes`) - a
+    field of another kind than the form has too (ВО14, the small one: `"criteria": 5` was a TypeError, a 500 on
+    /goal/draft; `"constraints"` as one line - a constraint a letter)."""
     start, end = text.find("{"), text.rfind("}")
     try:
         data = json.loads(text[start : end + 1]) if 0 <= start < end else None
@@ -624,7 +626,11 @@ def read_draft(text: str, project_names: list[str]) -> dict[str, Any] | None:
         return None
     notes: list[str] = []
     criteria = []
-    for item in data.get("criteria") or []:
+    listed = data.get("criteria")
+    if listed is not None and not isinstance(listed, list):
+        notes.append(tr("критерии в ответе модели не списком — добавьте их сами"))
+        listed = []
+    for item in listed or []:
         if not isinstance(item, dict):
             continue
         command = " ".join(str(item.get("command") or "").split())
@@ -651,7 +657,9 @@ def read_draft(text: str, project_names: list[str]) -> dict[str, Any] | None:
         value = limits.get(key)
         if isinstance(value, int) and not isinstance(value, bool):
             out_limits[key] = max(low, min(value, high))
-    constraints = [" ".join(str(c).split())[:500] for c in data.get("constraints") or [] if str(c).strip()]
+    said = data.get("constraints")
+    said = [said] if isinstance(said, str) else said if isinstance(said, list) else []  # one line is one of them
+    constraints = [" ".join(str(c).split())[:500] for c in said if c is not None and str(c).strip()]
     raw = data.get("milestones") if isinstance(data.get("milestones"), list) else []
     stages = [" ".join(str(m).split())[:MILESTONE_CHARS] for m in raw if str(m).strip()][:MAX_MILESTONES]
     return {"objective": " ".join(str(data["objective"]).split())[:4000], "criteria": criteria[:MAX_CRITERIA],

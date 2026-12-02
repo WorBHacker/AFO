@@ -31,6 +31,11 @@ def test_the_judges_answer_is_read_from_its_json():
     assert fenced == {"status": "INCOMPLETE", "missing": ["нет теста"], "feedback": "Допиши тест"}
     assert judge.parse('{"status": "MAYBE"}') is None and judge.parse("всё хорошо") is None
     assert judge.parse('{"status": "REGRESSED", "missing_items": "удалён тест"}')["missing"] == ["удалён тест"]
+    # ВО14, the small one: «met», and in the same breath what is not there yet - the list is what it stands by
+    torn = judge.parse('{"status": "achieved", "missing_items": ["тесты не написаны"], "feedback_for_worker": "ок"}')
+    assert torn == {"status": "INCOMPLETE", "missing": ["тесты не написаны"], "feedback": "ок"}
+    assert judge.parse('{"status": "ACHIEVED", "missing_items": ["", "  "]}')["status"] == "ACHIEVED"  # nothing named
+    assert judge.parse('{"status": "ACHIEVED", "missing_items": "нет README"}')["status"] == "INCOMPLETE"
 
 
 def test_tests_lost_are_found_without_a_model():

@@ -316,7 +316,9 @@ def _by_file(patch: str) -> dict[str, str]:
 
 
 def parse(text: str) -> dict[str, Any] | None:
-    """The judge's JSON - also inside a code fence or with words around it; None when there is none."""
+    """The judge's JSON - also inside a code fence or with words around it; None when there is none. «Met» said with
+    a list of what is missing is «not yet» (ВО14, the small one): the list is what the judge stands by, and the
+    worker reads it."""
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end <= start:
         return None
@@ -330,6 +332,8 @@ def parse(text: str) -> dict[str, Any] | None:
     missing = data.get("missing_items") or []
     missing = [" ".join(str(m).split())[:500] for m in missing if str(m).strip()][:20] if isinstance(missing, list) \
         else [str(missing)[:500]]  # fmt: skip
+    if status == "ACHIEVED" and missing:
+        status = "INCOMPLETE"
     return {"status": status, "missing": missing, "feedback": " ".join(str(data.get("feedback_for_worker") or "")
                                                                        .split())[:2000]}  # fmt: skip
 
