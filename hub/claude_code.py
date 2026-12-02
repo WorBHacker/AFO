@@ -449,7 +449,7 @@ def earlier_text(history: list[store.MessageRow]) -> str:
     person's messages, other models' answers and Claude Code's own of a session before (ВО54, ВО55)."""
     lines = []
     for message in history:
-        text = "".join(b.get("text", "") for b in message.content if b.get("type") == "text").strip()
+        text = _visible(message)
         if message.role in ("user", "assistant") and text:
             who = "User" if message.role == "user" else "You (Claude Code)" if _own(message) else "Assistant"
             lines.append(f"{who}: {text}")
@@ -457,11 +457,27 @@ def earlier_text(history: list[store.MessageRow]) -> str:
     return joined[-EARLIER_CHARS:] if joined else ""
 
 
+def _visible(message: store.MessageRow) -> str:
+    return "".join(b.get("text", "") for b in message.content if b.get("type") == "text").strip()
+
+
+def since_own(history: list[store.MessageRow]) -> list[store.MessageRow]:
+    """What was said in the chat after Claude Code's last answer, when another model answered there (ВО55): its
+    session holds its own turns only. The person alone wrote there (a turn of its own that was stopped) - nothing:
+    its session heard them."""
+    last = max((n for n, message in enumerate(history) if _own(message)), default=-1)
+    after = history[last + 1 :]
+    others = any(m.role == "assistant" and not _own(m) and _visible(m) for m in after)
+    return after if others else []
+
+
 def with_earlier(text: str, history: list[store.MessageRow], resumed: bool) -> str:
     """The person's message as Claude Code gets it. A new session knows nothing of the chat: what was said in it
-    goes first, in words."""
-    earlier = "" if resumed else earlier_text(history)
-    return f"<earlier_in_this_chat>\n{earlier}\n</earlier_in_this_chat>\n\n{text}" if earlier else text
+    goes first, in words. One that goes on knows its own turns: what the person and other models said since its
+    last answer goes first (ВО55, the user's word of 2026-12-02)."""
+    tag = "said_in_this_chat_since_your_last_answer" if resumed else "earlier_in_this_chat"
+    earlier = earlier_text(since_own(history) if resumed else history)
+    return f"<{tag}>\n{earlier}\n</{tag}>\n\n{text}" if earlier else text
 
 
 def session_gone(result: dict[str, Any] | None, errors: Any) -> bool:

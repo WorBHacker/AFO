@@ -28,6 +28,7 @@ from hub.claude_code import (
     find_cli,
     private_rules,
     read_limit,
+    since_own,
     usage_of,
     user_line,
 )
@@ -218,6 +219,11 @@ def test_other_models_get_claude_codes_turns_as_text_only():
     assert [(p["role"], p["content"]) for p in prompt] == expected
     assert not any("tool_calls" in p or "provider_raw" in p for p in prompt)
     assert earlier_text(history[:1] + history[4:]) == "User: поправь\n\nUser: а теперь ты"
+    other = message(6, "assistant", [{"type": "text", "text": "Порт 4242."}], "llama-swap/coder")
+    asked = message(7, "user", [{"type": "text", "text": "а хост?"}])
+    assert since_own(history) == []  # the person alone wrote after its answer: its session will hear them itself
+    assert since_own([*history, other, asked]) == [history[4], other, asked]  # another model answered there
+    assert since_own([history[0], other]) == [history[0], other]  # it has not answered in this chat yet
 
 
 # --- whole turns, through a real hub ---
@@ -478,6 +484,41 @@ def test_a_session_claude_code_no_longer_has_is_begun_anew(hub, monkeypatch):
     assert "--resume" not in moved["argv"] and moved["cwd"] != str(hub.repo)
     assert moved["text"].startswith("<earlier_in_this_chat>\nUser: one\n\nYou (Claude Code): Ответ на: one\n\n")
     assert "You (Claude Code): Ответ на: three\n</earlier_in_this_chat>\n\nfour" in moved["text"]
+
+
+def test_what_other_models_said_meanwhile_reaches_claude_code(hub):
+    """ВО55, by the user's word of 2026-12-02 (question 7): a chat may be answered by Claude Code and by another
+    model in turn. Claude Code's session holds its own turns only, so it did not know what the other model was asked
+    and said after its last answer - the other way round worked. Now a message that goes on with its session
+    carries what was said in the chat since its last answer, when another model answered there; nothing was - the
+    message alone, as before; and what it was given once is not given again."""
+    cid = chat_with_project(hub)
+    send(hub, cid, "one")
+    hub.wait_idle(cid)
+
+    def other(asked: str, answered: str) -> None:
+        def write(conn):
+            store.add_message(conn, cid, "user", [{"type": "text", "text": asked}])
+            store.add_message(conn, cid, "assistant", [{"type": "text", "text": answered}],
+                              model_id="llama-swap/coder")  # fmt: skip
+
+        hub.app.state.db.call(write)
+
+    other("какой порт?", "the port is 4242")
+    send(hub, cid, "two")
+    hub.wait_idle(cid)
+    second = runs(hub)[1]
+    assert "--resume" in second["argv"]
+    tag = "said_in_this_chat_since_your_last_answer"
+    assert second["text"] == f"<{tag}>\nUser: какой порт?\n\nAssistant: the port is 4242\n</{tag}>\n\ntwo"
+    send(hub, cid, "three")  # no one else spoke: the message alone
+    hub.wait_idle(cid)
+    assert runs(hub)[2]["text"] == "three"
+    other("а хост?", "the host is local")
+    send(hub, cid, "four")
+    hub.wait_idle(cid)
+    fourth = runs(hub)[3]["text"]
+    assert "the host is local" in fourth and "4242" not in fourth and fourth.endswith("\n\nfour")
 
 
 def test_a_limit_and_an_error_end_the_turn(hub):
