@@ -141,7 +141,10 @@ async def _complete(request: Request, client: Client, body: dict[str, Any]) -> J
     extra: dict[str, Any] = {"tools": tools} if tools else {}
     if params:
         extra["params"] = params
-    include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
+    options = body.get("stream_options") or {}
+    if not isinstance(options, dict):
+        raise ProxyError(400, "invalid_request_error", "`stream_options` must be an object")
+    include_usage = bool(options.get("include_usage"))
 
     async def record(usage: dict[str, Any], end: StreamEvent | None, cut: bool) -> None:
         cost = cost_usd(usage, model["prices"])
@@ -226,14 +229,17 @@ async def _complete(request: Request, client: Client, body: dict[str, Any]) -> J
                 yield chunks.error_line(str(answer.failed))
                 return
             end = answer.end
-            calls = list(end.tool_calls or []) if end else []
+            if end is None:  # the provider ended without its end: half an answer is not closed as a whole one -
+                yield chunks.error_line("the model ended without an answer")  # the same request, not streamed: 502
+                return
+            calls = list(end.tool_calls or [])
             if calls:
                 yield chunks.line({"tool_calls": openai_calls(calls)})
-            if end is not None and end.refusal:
+            if end.refusal:
                 yield chunks.line({"content": end.refusal}, "content_filter")
             else:
-                yield chunks.line({}, finish_reason(end.stop_reason if end else None, calls, False))
-            if include_usage and end is not None:
+                yield chunks.line({}, finish_reason(end.stop_reason, calls, False))
+            if include_usage:
                 yield chunks.usage_line(openai_usage(end.usage or {}))
             yield b"data: [DONE]\n\n"
         finally:

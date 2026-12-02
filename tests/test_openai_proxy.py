@@ -171,6 +171,42 @@ def test_errors_in_openais_shape(hub):
     assert hub.get("/v1/openai/models", headers={"Authorization": "Bearer wrong"}).status_code == 401
 
 
+def test_tools_of_another_shape_are_refused_in_openais_shape_and_a_stream_with_no_end_is_an_error(hub):
+    """The audit of internal errors, part 8, step 8.6: `tools`, `tool_calls` or `stream_options` that are not what
+    OpenAI's shape says (a name where a description goes, a line where a list goes) were an AttributeError - 500
+    with nothing a client could read; now 400 as any other request that does not fit. And a streamed answer whose
+    provider ended without its end was closed as an ordinary «stop» and [DONE] - half an answer taken for a whole
+    one, while the same request without a stream answered 502; now its stream ends with the error."""
+    provider = use(hub, Scripted(ANSWER))
+    call = {"id": "t0", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+    odd = [
+        {"tools": ["get_weather"]},
+        {"tools": "get_weather"},
+        {"tools": {"name": "get_weather"}},
+        {"tools": [{"type": "function", "function": "get_weather"}]},
+        {"messages": [*USER, {"role": "assistant", "tool_calls": ["t0"]}]},
+        {"messages": [*USER, {"role": "assistant", "tool_calls": "t0"}]},
+        {"messages": [*USER, {"role": "assistant", "tool_calls": [{**call, "function": "f"}]}]},
+        {"stream_options": "include_usage"},
+    ]
+    for part in odd:
+        refused = hub.post("/v1/openai/chat/completions", json={"model": "fake/echo", "messages": USER, **part})
+        assert refused.status_code == 400, part
+        assert refused.json()["error"]["type"] == "invalid_request_error", part
+    assert provider.asked == []  # none of them reached the model
+    fits = {"messages": [*USER, {"role": "assistant", "tool_calls": [call]}], "stream_options": None, "tools": []}
+    assert hub.post("/v1/openai/chat/completions", json={"model": "fake/echo", **fits}).status_code == 200
+
+    use(hub, Scripted([StreamEvent("content", "При")]))  # the provider's answer broke off: no end came
+    body = {"model": "fake/echo", "stream": True, "messages": USER}
+    with hub.stream("POST", "/v1/openai/chat/completions", json=body) as response:
+        lines = [line.removeprefix("data: ") for line in response.iter_lines() if line.startswith("data: ")]
+    said = [json.loads(line) for line in lines if line != "[DONE]"]
+    assert "[DONE]" not in lines and said[-1]["error"]["type"] == "upstream_error"
+    assert [c["choices"][0]["finish_reason"] for c in said[:-1]] == [None, None]  # the role, the piece: no «stop»
+    assert hub.post("/v1/openai/chat/completions", json={**body, "stream": False}).status_code == 502  # as before
+
+
 # --- a client that leaves, and what a request leaves in the spending: a real socket on both sides of the hub
 
 

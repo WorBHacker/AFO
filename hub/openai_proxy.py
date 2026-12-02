@@ -59,12 +59,19 @@ def to_hub_messages(messages: Any) -> list[dict[str, Any]]:
         elif role == "assistant":
             entry: dict[str, Any] = {"role": "assistant", "content": _text(m.get("content"))}
             calls = []
-            for call in m.get("tool_calls") or []:
-                function = call.get("function") or {}
+            asked = m.get("tool_calls") or []
+            if not isinstance(asked, list):
+                raise ProxyError(400, "invalid_request_error", "`tool_calls` must be a list")
+            for call in asked:
+                function = (call.get("function") or {}) if isinstance(call, dict) else None
+                if not isinstance(function, dict):  # a name where the call's description goes: said, not a 500
+                    raise ProxyError(400, "invalid_request_error", "a tool call must be an object with a `function`")
+                arguments = function.get("arguments") or "{}"
                 try:
-                    arguments = json.loads(function.get("arguments") or "{}")
+                    arguments = json.loads(arguments) if isinstance(arguments, str) else arguments
                 except ValueError:
                     arguments = {}
+                arguments = arguments if isinstance(arguments, dict) else {}
                 calls.append({"id": call.get("id", ""), "name": function.get("name", ""), "input": arguments})
                 called[str(calls[-1]["id"])] = str(calls[-1]["name"] or "")
             if calls:
@@ -83,10 +90,12 @@ def to_hub_messages(messages: Any) -> list[dict[str, Any]]:
 def to_hub_tools(tools: Any) -> list[dict[str, Any]] | None:
     if not tools:
         return None
+    if not isinstance(tools, list):
+        raise ProxyError(400, "invalid_request_error", "`tools` must be a list")
     out = []
     for tool in tools:
-        function = (tool or {}).get("function") or {}
-        if tool.get("type") != "function" or not function.get("name"):
+        function = tool.get("function") if isinstance(tool, dict) else None
+        if not isinstance(function, dict) or tool.get("type") != "function" or not function.get("name"):
             raise ProxyError(400, "invalid_request_error", "only function tools are supported")
         out.append({"name": function["name"], "description": function.get("description", ""),
                     "parameters": function.get("parameters") or {"type": "object", "properties": {}}})  # fmt: skip
