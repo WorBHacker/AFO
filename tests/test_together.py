@@ -3054,3 +3054,46 @@ def test_a_config_that_begins_with_the_utf8_mark_is_read_and_keeps_it(installs, 
     back = hub.post("/v1/llama/restore", json={"backup": old.name})
     assert back.status_code == 200 and back.json()["models"][0]["context"] == 4096
     assert marks(config) == 1 and lc.read(config) == text.replace("32768", "4096")  # the file's mark stays, one
+
+
+# --- the audit of internal errors, part 10 (step 10.2): another copy's hub is not this copy's ---
+
+
+def test_a_second_copy_of_afo_finds_its_own_hub_not_the_first_ones(isolated_data_dir, tmp_path, monkeypatch):
+    """ВО47: a second copy of AFO (another data folder: a portable one, a checkout) with no hub of its own asked the
+    hub's port, and any AFO hub that answered there was taken for its own - the first copy's. Its own hub was never
+    started, its own app token did not fit the other's: «нет токена приложения», or 401 on every request. Now a hub
+    says in /v1/health which data folder it serves (a mark, not the path), and only the hub of one's own folder is
+    the hub; another's is a taken port - one's own starts on the next free one (43.9). Two real hubs."""
+    from app.hub_client import connect
+    from common.paths import DataPaths
+    from hub import locate
+
+    port = ep.free_port()
+    monkeypatch.setenv(PORT_ENV, str(port))
+    monkeypatch.setenv(LLAMA_SWAP_URL_ENV, "http://127.0.0.1:9")
+    others = tmp_path / "the-first-copy" / "data"
+    first = subprocess.Popen([sys.executable, "-m", "hub"], cwd=PROJECT_ROOT,
+                             env={**os.environ, "LOCALCHAT_DATA_DIR": str(others)})  # fmt: skip
+    mine = data_paths().ensure()
+    client = None
+    try:
+        health = ep.wait_healthy(port, timeout=60)
+        client = connect(mine, timeout=60)  # starts this copy's own hub
+        assert client.base_url != f"http://127.0.0.1:{port}"
+        info = client._call("GET", "/v1/info")
+        assert Path(info["data_dir"]) == mine.root and info["client"]["name"] == "app"
+        assert first.poll() is None  # the first copy's hub goes on
+        assert health["data"] == DataPaths(others).mark != mine.mark
+        assert str(others) not in json.dumps(health)  # the open answer names no folder
+        assert locate.probe(f"http://127.0.0.1:{port}") == "ok"  # an AFO hub - whose, the caller did not ask
+        assert locate.probe(f"http://127.0.0.1:{port}", mine) == "foreign"
+        assert locate.probe(client.base_url, mine) == "ok"
+    finally:
+        if client is not None:
+            client.shutdown()
+            client.close()
+        ep.stop_tree(first)
+        if mine.hub_info.exists():  # a hub left by a failed check
+            pid = json.loads(mine.hub_info.read_text(encoding="utf-8"))["pid"]
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, check=False)

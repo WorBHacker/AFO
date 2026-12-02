@@ -29,6 +29,9 @@ async def health(request: Request) -> dict:
         "status": "ok",
         "service": "localchat-hub",
         "version": __version__,
+        # whose hub this is - a mark of its data folder, not the path (this answer is open): a second copy of AFO
+        # took the first one's hub for its own (ВО47)
+        "data": request.app.state.settings.paths.mark,
         "uptime_s": round(time.monotonic() - request.app.state.started_monotonic, 1),
         # the llama-swap it goes through, when on this computer: another copy's «Выход» leaves it alone then
         "llama_swap_port": autostart.local_port(request.app.state.settings.llama_swap_url),

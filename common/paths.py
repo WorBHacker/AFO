@@ -8,6 +8,7 @@ LocalChat, that already holds data (10.4b).
 
 from __future__ import annotations
 
+import hashlib
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +24,12 @@ OLD_NAME = "LocalChat"  # its name before 10.4b
 @dataclass(frozen=True)
 class DataPaths:
     root: Path
+
+    @property
+    def mark(self) -> str:
+        """Which data folder this is, for where its path may not be said: the hub's open /v1/health gives it, and a
+        window or an adapter knows the hub of its own folder by it (ВО47) - another copy's hub is not theirs."""
+        return hashlib.sha256(str(self.root.resolve()).lower().encode("utf-8")).hexdigest()[:16]
 
     @property
     def db(self) -> Path:

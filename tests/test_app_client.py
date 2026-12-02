@@ -160,3 +160,38 @@ def test_connect_starts_a_hub_that_outlives_the_client(monkeypatch):
             pid = json.loads(paths.hub_info.read_text(encoding="utf-8"))["pid"]
             if os.name == "nt":
                 subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, check=False)
+
+
+class Older(http.server.BaseHTTPRequestHandler):
+    """A hub from before the marks (ВО47): AFO's, but it does not say whose data folder it serves."""
+
+    def do_GET(self):
+        body = b'{"status": "ok", "service": "localchat-hub", "version": "0.1.18"}'
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_a_hub_from_before_the_marks_is_ones_own_when_ones_hub_json_names_it(isolated_data_dir, monkeypatch):
+    """The hub outlives the window (D2): a window of the new code may meet a hub of the old one, which says no mark
+    of its data folder. It is this folder's hub when the folder's own hub.json names its address - written by the
+    hub itself; with no such word it is another copy's, as the audit found (ВО47)."""
+    server = http.server.HTTPServer(("127.0.0.1", 0), Older)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    monkeypatch.setenv(PORT_ENV, str(server.server_address[1]))
+    paths = data_paths().ensure()
+    try:
+        assert probe(base) == "ok" and probe(base, paths) == "foreign"  # on the port, with no word of this folder
+        with pytest.raises(HubError, match="не запущен"):
+            connect(paths, start=False)
+        said = {"pid": os.getpid(), "host": "127.0.0.1", "port": server.server_address[1]}
+        paths.hub_info.write_text(json.dumps(said), encoding="utf-8")
+        assert probe(base, paths) == "ok" and hub_address(paths) == base
+    finally:
+        server.shutdown()
+        server.server_close()

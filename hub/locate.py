@@ -48,25 +48,42 @@ def wanted_port() -> int:
 def hub_address(paths: DataPaths) -> str:
     """Where the hub listens: hub.json of a running hub, else the configured port. A hub.json whose process is gone
     (a hub that ended without tidying, 43.8) says nothing: its port may be another program's now."""
+    return _written(paths) or f"http://127.0.0.1:{wanted_port()}"
+
+
+def _written(paths: DataPaths) -> str | None:
+    """The address in this data folder's hub.json, while the hub that wrote it lives."""
     try:
         info = json.loads(paths.hub_info.read_text(encoding="utf-8"))
         if "pid" in info and not psutil.pid_exists(int(info["pid"])):
             raise ValueError("the hub that wrote hub.json is gone")
         return f"http://{info['host']}:{info['port']}"
-    except OSError, ValueError, KeyError:
-        return f"http://127.0.0.1:{wanted_port()}"
+    except OSError, ValueError, KeyError, TypeError:
+        return None
 
 
-def probe(base_url: str) -> str:
-    """'ok' - an AFO hub answers; 'absent' - nothing listens; 'foreign' - some other program does."""
+def probe(base_url: str, paths: DataPaths | None = None) -> str:
+    """'ok' - an AFO hub answers; 'absent' - nothing listens; 'foreign' - some other program does. With `paths`,
+    only the hub of that data folder is 'ok', another copy's is 'foreign' (ВО47: a second copy with no hub of its
+    own found the first one's on the port and took it for its own - its token did not fit). A hub from before the
+    marks says none - it outlives the window, so a newer window may meet one: it is this folder's when the folder's
+    own hub.json names its address."""
     try:
         response = httpx.get(f"{base_url}/v1/health", timeout=1.0)
     except httpx.HTTPError:
         return "absent"
     try:
-        return "ok" if response.json().get("service") == SERVICE else "foreign"
+        health = response.json()
     except ValueError:
         return "foreign"
+    if not isinstance(health, dict) or health.get("service") != SERVICE:
+        return "foreign"
+    if paths is None:
+        return "ok"
+    said = health.get("data")
+    if said is None:
+        return "ok" if _written(paths) == base_url else "foreign"
+    return "ok" if said == paths.mark else "foreign"
 
 
 def start_hub() -> None:
@@ -157,9 +174,10 @@ def _wmi_process(client: Any, command: list[str]) -> bool:
 
 def running_hub(paths: DataPaths, *, start: bool = True, timeout: float = START_TIMEOUT_S) -> str:
     """The base URL of the running hub; starts one first when none answers and `start` is set. Another program on the
-    hub's port is not the hub: the one started listens on a free port after it and says where in hub.json (43.9)."""
+    hub's port is not the hub - nor is another copy's hub (ВО47): the one started listens on a free port after it and
+    says where in hub.json (43.9)."""
     base = hub_address(paths)
-    if probe(base) == "ok":
+    if probe(base, paths) == "ok":
         return base
     if not start:
         raise HubUnavailable(tr("хаб не запущен"))
@@ -167,7 +185,7 @@ def running_hub(paths: DataPaths, *, start: bool = True, timeout: float = START_
     deadline = time.monotonic() + timeout
     while True:
         base = hub_address(paths)
-        if probe(base) == "ok":
+        if probe(base, paths) == "ok":
             return base
         if time.monotonic() > deadline:
             raise HubUnavailable(tr("хаб не запустился за {seconds:.0f} с, подробности в {log}", seconds=timeout,
