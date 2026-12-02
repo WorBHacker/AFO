@@ -271,6 +271,11 @@ class ProcessMonitor:
                         await self._bus.publish(kind, payload, project_id=payload["project_id"])
             return found
 
+    @property
+    def own_pid(self) -> int:
+        """Which process the hub is."""
+        return self._scanner.own_pid
+
     def project_of(self, pid: int) -> tuple[str, dict[str, Any]] | None:
         for project_id, processes in (self.latest or {}).items():
             for process in processes:
@@ -326,6 +331,17 @@ def stop_tree(pid: int, wait_s: float = STOP_WAIT_S) -> list[int]:
             process.kill()
     psutil.wait_procs(alive, timeout=wait_s)
     return [p.pid for p in tree]
+
+
+def runs_under(pid: int, top: int) -> bool:
+    """Is `top` the process `pid`, or one it runs under - the one that started it, and so on up (ВО41: stopping a
+    process ends its children first, so stopping what the hub runs under - AFO's window - ends the hub). A parent
+    that has gone, with its number given to another program, is not one: psutil compares when each began."""
+    try:
+        process = psutil.Process(pid)
+        return pid == top or any(parent.pid == top for parent in process.parents())
+    except psutil.Error:
+        return False
 
 
 def is_alive(pid: int) -> bool:

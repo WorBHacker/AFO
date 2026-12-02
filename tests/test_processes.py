@@ -17,6 +17,7 @@ from hub.processes import (
     ProcessMonitor,
     ProcessScanner,
     as_tree,
+    is_alive,
     listener,
     owner,
     port_changes,
@@ -129,6 +130,34 @@ def test_stopping_a_project_process(repo, server):
             lambda c: c.execute("SELECT payload FROM events WHERE type = 'process.stopped'").fetchall()
         )
         assert len(logged) == 1 and '"by": "app"' in logged[0]["payload"]
+
+
+def test_the_process_the_hub_runs_under_is_not_stopped(repo, server):
+    """ВО41: «Остановить процесс» refused the hub's own pid alone, and stopping ends a process's children first - so
+    a process the hub runs under (AFO's window starts the hub; with AFO's folder added as a project the window is in
+    the list) took the hub with it. The hub here is the server's child: the server is what it runs under."""
+    app = create_app(
+        HubSettings(paths=data_paths(), llama_swap_url="http://127.0.0.1:9", status_interval_s=0, process_interval_s=0)
+    )
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        client.headers["Authorization"] = "Bearer " + (data_paths().tokens / "app.token").read_text(encoding="utf-8")
+        pid = client.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+        rows = client.get("/v1/processes").json()["projects"][pid]
+        child = next(p["pid"] for p in rows if p["ppid"] == server.pid)
+        scanner = app.state.processes._scanner
+        scanner.own_pid = child  # as `ProcessScanner(own_pid=...)`: which process the hub is
+        try:
+            refused = client.post(f"/v1/processes/{server.pid}/stop")
+            assert is_alive(child), "stopping the process the hub runs under ended the hub"
+            assert refused.status_code == 409 and "AFO" in refused.json()["detail"], refused.text
+            assert is_alive(server.pid)
+            assert client.post(f"/v1/processes/{child}/stop").status_code == 409 and is_alive(child)  # the hub itself
+            ends = "SELECT 1 FROM events WHERE type = 'process.stopped'"
+            assert app.state.db.call(lambda c: c.execute(ends).fetchall()) == []
+        finally:
+            scanner.own_pid = os.getpid()
+        stopped = client.post(f"/v1/processes/{server.pid}/stop").json()  # a process like any other again
+        assert stopped["stopped"] and child in stopped["pids"]
 
 
 def test_ports_that_open_and_close_go_into_the_log():
