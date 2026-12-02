@@ -1931,7 +1931,9 @@ class Installer:
         except (GGUFError, OSError) as exc:
             raise InstallError(tr("{path} — не модель GGUF: {error}", path=path, error=exc), 422) from exc
         rows = await self._db.acall(jobs)
-        same = next((r for r in rows if r["status"] not in ("cancelled", "removed", "failed")
+        # `r["files"]`: an install that names no files of its own (Strata's - it fetches them itself) is none of the
+        # disk's (ВО26: its row made every «Добавить» an IndexError)
+        same = next((r for r in rows if r["status"] not in ("cancelled", "removed", "failed") and r["files"]
                      and Path(r["folder"]) / PurePosixPath(r["files"][0]["path"]).name == path), None)  # fmt: skip
         if same is not None and not (await self.mark_lost([same]))[0]["lost"]:
             raise InstallError(tr("эта модель уже добавлена — «{name}»", name=same["name"]))

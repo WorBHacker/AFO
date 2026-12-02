@@ -22,7 +22,7 @@ from common import hardware
 from hub import engines, resources, strata
 from hub import llama_config as lc
 from tests.test_llama_config import CONFIG, FakeLlamaSwap
-from tests.test_model_install import fake_hub, hub, wait_for  # noqa: F401 - the installer's hub fixture
+from tests.test_model_install import fake_hub, hub, tiny_gguf, wait_for  # noqa: F401 - the installer's hub fixture
 
 ENGINE = "strata-engine-0.1.64-windows-x86_64-cuda-cuda13.tar.gz"
 ENGINE_BYTES = b"engine " * 1000
@@ -439,6 +439,27 @@ def test_a_strata_model_installed_tried_and_removed(github, hub, persons_strata,
     a_computer(monkeypatch, tmp_path, vendor="amd")
     refused = hub.post("/v1/install/strata", json={"id": CODER})
     assert refused.status_code == 409 and "NVIDIA" in refused.json()["detail"]
+
+
+def test_a_model_from_the_disk_is_added_beside_a_strata_install(github, hub, small_models, monkeypatch,  # noqa: F811
+                                                                tmp_path):  # fmt: skip
+    """ВО26: a Strata install names no files of its own (Strata fetches them itself), and «Добавить» of a model from
+    the disk looked at the first file of every install to see whether this one is there already - with one Strata
+    model in the list, every «Добавить» was a 500. Such an install is no file of the disk's: passed by."""
+    a_computer(monkeypatch, tmp_path)
+    put_in()
+    job = hub.post("/v1/install/strata", json={"id": CODER}).json()["job"]
+    done = wait_for(hub, job["id"], "done", "failed", timeout=60.0)
+    assert done["status"] == "done" and done["files"] == [], done["error"]
+    model = tmp_path / "E" / "LLM" / "Mine-Q8_0.gguf"
+    model.parent.mkdir(parents=True)
+    model.write_bytes(tiny_gguf(340_000))
+    answer = hub.post("/v1/install/local", json={"path": str(model)})
+    assert answer.status_code == 200, answer.text
+    added = wait_for(hub, answer.json()["job"]["id"], "added", "failed")
+    assert added["status"] == "added", added["error"]
+    again = hub.post("/v1/install/local", json={"path": str(model)})
+    assert again.status_code == 409 and "уже добавлена" in again.json()["detail"]  # and its own row is still seen
 
 
 def test_a_strata_install_paused_resumed_cancelled_and_failing_in_words(github, hub, small_models,  # noqa: F811
