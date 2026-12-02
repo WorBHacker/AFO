@@ -499,6 +499,9 @@ class ProvingGround:
         await self._bus.publish("proving.run", {"run": run})
 
     async def _remove_run(self, run: dict[str, Any]) -> None:
+        if run["project_id"] and self._chat.terminals is not None:  # ВО37: before its project and its copy go
+            await self._chat.terminals.end_project(run["project_id"])
+
         def forget(conn):
             if run["conversation_id"]:
                 store.delete_conversation(conn, run["conversation_id"])

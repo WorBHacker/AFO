@@ -332,6 +332,47 @@ def test_terminals_api_and_the_end_with_the_hub(repo):
         assert client.get(f"/v1/terminals/{tid}").status_code == 404
 
 
+def test_a_project_removed_takes_its_terminals_with_it(repo, tmp_path):
+    """ВО37 (the user's word 2026-12-02, question 3: «Закрывать»): a project taken out of AFO left its terminals
+    running with no project (`ON DELETE SET NULL`) - a server went on holding its port, and the window, which shows
+    terminals by project, had no tab to stop it with; the folder added again is another project. Removing a project
+    ends its terminals - what runs in them, and what its ended ones left going - and no other project's."""
+    other = tmp_path / "other"
+    other.mkdir()
+    app = hub_app()
+    left = []
+    try:
+        with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+            client.headers["Authorization"] = "Bearer " + (data_paths().tokens / "app.token").read_text(
+                encoding="utf-8")  # fmt: skip
+            pid = client.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+            beside = client.post("/v1/projects", json={"path": str(other)}).json()["id"]
+            shell = client.post("/v1/terminals", json={"project_id": pid, "shell": "cmd"}).json()
+            kept = client.post("/v1/terminals", json={"project_id": beside, "shell": "cmd"}).json()
+            command, said = apart(tmp_path, "left")  # a command that has ended and left a program going
+            ended = client.post("/v1/terminals", json={"project_id": pid, "command": command,
+                                                       "shell": "powershell"}).json()  # fmt: skip
+            for _ in range(600):
+                if client.get(f"/v1/terminals/{ended['id']}").json()["status"] == "exited" and said.exists():
+                    break
+                client.portal.call(asyncio.sleep, 0.05)
+            left.append(int(said.read_text()))
+            assert running(shell["pid"]) and running(left[0])
+
+            assert client.delete(f"/v1/projects/{pid}").status_code == 204
+            assert not running(shell["pid"]), "the removed project's terminal goes on"
+            assert client.portal.call(gone, left[0]), "what the removed project's ended terminal left goes on"
+            row = client.get(f"/v1/terminals/{shell['id']}").json()
+            assert (row["status"], row["project_id"]) == ("exited", None)
+            assert running(kept["pid"]) and client.get(f"/v1/terminals/{kept['id']}").json()["status"] == "running"
+            events = app.state.db.call(lambda c: [(r["type"], r["project_id"]) for r in c.execute(
+                "SELECT type, project_id FROM events WHERE type = 'terminal.exited'").fetchall()])  # fmt: skip
+            assert ("terminal.exited", pid) in events  # said while the project was still there
+    finally:
+        for each in left:
+            stop_tree(each, 1.0)
+
+
 def test_logs_are_kept_within_limits(db, tmp_path):
     now = datetime(2026, 10, 27, tzinfo=UTC)
 

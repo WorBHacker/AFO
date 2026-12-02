@@ -1861,6 +1861,7 @@
  "Путь скопирован": "Path copied",
  "Работает «%1» с правами этого чата. Проверяющая модель только читает: сверяет сделанное с договором и словам работающей не верит.": "“%1” works with this chat's permissions. The judge only reads: it compares what was done with the contract and does not take the worker's word for it.",
  "Работает сам: план не утверждается, в программах действует без вопросов, о новой программе спросит один раз. Спрашивает только о рискованном — отправка сообщений, запись в проекты, команды, сеть.": "Works on its own: the plan needs no approval, in programs it acts without asking, and about a new program it asks once. It asks only about risky things — sending messages, writing to projects, commands, the network.",
+ "Работающие терминалы проекта ({count}) закроются вместе с тем, что в них запущено.": "The project's running terminals ({count}) will close, with everything started in them.",
  "Развернуть": "Maximize",
  "Разговор длиннее контекста этой модели: хаб сожмёт в запросе старые результаты инструментов и длинные старые сообщения, а если не хватит — модель откажет. Выберите модель с большим контекстом или увеличьте его (щелчок).": "The conversation is longer than this model's context: the hub will shorten old tool results and long old messages in the request, and if that is not enough, the model will refuse. Choose a model with a larger context or increase it (click).",
  "Разговор не помещается в модель": "The conversation does not fit in the model",

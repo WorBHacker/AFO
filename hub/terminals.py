@@ -18,6 +18,9 @@ job's - a program a command started apart from itself too (`Start-Process`), whi
 down the children (`stop_tree`) does not find. Stopping the terminal ends the job. A command that ends by itself
 leaves what it started going - a server a model starts so - and the job is kept (`_left`) till the terminal is
 removed, its project goes, or the hub stops; the hub dying closes the jobs' handles, and Windows ends what is in them.
+
+A project taken out of AFO takes its terminals with it (ВО37; the user's word 2026-12-02: «Закрывать»): the window
+shows terminals by project, and one without a project had no tab to stop it with.
 """
 
 from __future__ import annotations
@@ -153,7 +156,8 @@ class TerminalManager:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._tasks: set[asyncio.Task] = set()
         self._prune_task: asyncio.Task | None = None
-        self._left: dict[str, winjob.Job] = {}  # ended terminals whose programs started apart still run (ВО39)
+        # ended terminals whose programs started apart still run (ВО39): the terminal -> (its project, its job)
+        self._left: dict[str, tuple[str | None, winjob.Job]] = {}
         self._starting = asyncio.Lock()  # a terminal starting: stop() waits till it is one of the live ones
         self._closed = False  # stopped: no terminal starts any more (the hub stops, 2026-11-11)
 
@@ -195,7 +199,7 @@ class TerminalManager:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         for terminal_id in list(self._left):  # what ended terminals left going (ВО39): closing the job ends it
-            self._left.pop(terminal_id).close()
+            self._let_go(terminal_id)
 
     # --- reading ---
 
@@ -341,9 +345,30 @@ class TerminalManager:
 
     def _let_go(self, terminal_id: str) -> None:
         """What an ended terminal left going ends (ВО39): its job is closed."""
-        job = self._left.pop(terminal_id, None)
+        _project, job = self._left.pop(terminal_id, (None, None))
         if job is not None:
             job.close()
+
+    async def end_project(self, project_id: str) -> int:
+        """A project is leaving AFO (ВО37): its terminals end, with everything started in them, and what its ended
+        ones left going; said and written down as any terminal's end. How many were running. Called before the
+        project's row goes - the ends are the project's events - and once more after it: one that started between."""
+        mine = [live for live in self._live.values() if live.project_id == project_id]
+        for live in mine:
+            live.stopping = True
+            await asyncio.to_thread(_end, live, 2.0)
+        for live in mine:
+            if live.thread is not None:
+                await asyncio.to_thread(live.thread.join, 5)
+        await asyncio.sleep(0)  # let the readers' last callbacks run
+        for live in mine:
+            await self._ended(live.id, None)
+        for terminal_id, (project, _job) in list(self._left.items()):
+            if project == project_id:
+                self._let_go(terminal_id)
+        if mine:
+            log.info("project %s is leaving: %d terminal(s) of it ended", project_id, len(mine))
+        return len(mine)
 
     async def remove(self, terminal_id: str) -> None:
         """Forgets an ended terminal and deletes its log; what it started apart and left going ends."""
@@ -470,11 +495,11 @@ class TerminalManager:
         if live is None:
             return
         if live.job is not None:  # ВО39: its program ended - what it started apart may go on, and is still held
-            for known, job in list(self._left.items()):
+            for known, (_project, job) in list(self._left.items()):
                 if not job.active():  # an older terminal's has ended by itself since
-                    self._left.pop(known).close()
+                    self._let_go(known)
             if live.job.active() and not live.stopping and not self._closed:
-                self._left[terminal_id] = live.job
+                self._left[terminal_id] = (live.project_id, live.job)
             else:
                 live.job.close()
             live.job = None

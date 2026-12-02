@@ -307,12 +307,15 @@ class Projects(QObject):
             if yes:
                 self.app._call(lambda: self.app.client.remove_project(pid), lambda _r: self._forget(pid))
 
-        self.app._ask(
-            tr("Убрать проект «{name}» из списка?", name=project["name"]),
-            tr("Папка и файлы останутся на месте."),
-            tr("Убрать"),
-            decide,
-        )
+        def ask(terminals: list) -> None:  # ВО37: its terminals end with it - said before the answer, with how many
+            going = sum(1 for t in terminals if t.get("status") == "running")
+            words = tr("Папка и файлы останутся на месте.")
+            if going:
+                words += " " + tr("Работающие терминалы проекта ({count}) закроются вместе с тем, что в них запущено.",
+                                  count=going)  # fmt: skip
+            self.app._ask(tr("Убрать проект «{name}» из списка?", name=project["name"]), words, tr("Убрать"), decide)
+
+        self.app._call(lambda: self.app.client.terminals(pid), ask, lambda _e: ask([]))
 
     def _forget(self, project_id: str) -> None:
         self.items = [p for p in self.items if p["id"] != project_id]

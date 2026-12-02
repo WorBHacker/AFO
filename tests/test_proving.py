@@ -12,6 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import psutil
 import pytest
 
 from hub import proving
@@ -157,6 +158,27 @@ def test_a_try_on_a_fresh_copy(hub):  # noqa: F811
     assert chat["title"] == "Полигон: Почини FizzBuzz · Agent" and chat["context"]["mode"] == "trusted"
     assert hub.delete(f"/v1/proving/runs/{run['id']}").status_code == 204
     assert not folder.exists() and hub.get("/v1/proving/runs").json()["runs"] == []
+
+
+def test_a_try_deleted_takes_its_terminals_with_it(hub):  # noqa: F811
+    """ВО37: a try's project went with the try, and a terminal of it went on - in the try's own copy, which then could
+    not be deleted. Its terminals end first."""
+    use(hub, Gated("agent", [write(FIZZ_PROJECT, "fizzbuzz.py", FIZZ), "Починил."]))
+    run = hub.post("/v1/proving/try", json={"task_id": "fizzbuzz", "model_id": "agent/m"}).json()["run"]
+    done = ran(hub, run["id"], "passed", "failed")
+    folder = Path(done["folder"])
+    project = hub.app.state.db.call(lambda c: c.execute("SELECT project_id FROM proving_runs WHERE id = ?",
+                                                        (run["id"],)).fetchone()[0])  # fmt: skip
+
+    async def start():
+        return await hub.app.state.terminals.create(cwd=folder, by="model", project_id=project, shell="cmd")
+
+    terminal = hub.portal.call(start)
+    assert psutil.pid_exists(terminal["pid"])
+    assert hub.delete(f"/v1/proving/runs/{run['id']}").status_code == 204
+    assert not psutil.pid_exists(terminal["pid"]) or not psutil.Process(terminal["pid"]).is_running()
+    assert hub.get(f"/v1/terminals/{terminal['id']}").json()["status"] == "exited"
+    assert not folder.exists()
 
 
 def test_the_exam_table_and_a_hidden_check_that_catches_gaming(hub):  # noqa: F811

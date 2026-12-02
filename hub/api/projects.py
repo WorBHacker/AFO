@@ -101,11 +101,14 @@ async def change_project(
 
 @router.delete("/projects/{project_id}", status_code=204)
 async def remove_project(project_id: str, request: Request, client: Annotated[Client, Depends(require_client)]) -> None:
-    """Forgets the project; its folder is not touched."""
+    """Forgets the project; its folder is not touched. Its terminals end with it (ВО37): the window shows them by
+    project, and one left running had no tab to stop it with."""
     _app_only(client)
     name = (await _project(request, project_id)).name  # the log keeps it: the row is about to go
+    await request.app.state.terminals.end_project(project_id)
     if not await request.app.state.db.acall(lambda conn: projects.remove_project(conn, project_id)):
         raise HTTPException(status_code=404, detail="no such project")
+    await request.app.state.terminals.end_project(project_id)  # one started while the first ones were ending
     request.app.state.watcher.unwatch(project_id)
     request.app.state.symbols.forget(project_id)
     request.app.state.processes.soon()

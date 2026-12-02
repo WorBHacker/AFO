@@ -3711,10 +3711,25 @@ def test_adding_and_removing_projects(app):
     wait_until(lambda: app.flashError)
     assert "already a project" in app.flashText
     projects.askRemoveProject("p2")
-    assert "new" in app.question["title"]
+    wait_until(lambda: app.question)
+    assert "new" in app.question["title"] and "терминал" not in app.question["text"]  # it has none
     app.answer(True)
     wait_until(lambda: projects.currentId == "")
     assert [p["id"] for p in projects.projectList] == ["p1"] and projects.tree.rows == []
+    # ВО37: a project's terminals end with it - the question says how many are running, before the answer
+    app.client.term_list.append({**TERMINAL, "id": "t2", "status": "exited", "exit_code": 0})
+    app.client.term_list.append({**TERMINAL, "id": "t3"})
+    projects.askRemoveProject("p1")
+    wait_until(lambda: app.question)
+    assert "Работающие терминалы проекта (2) закроются" in app.question["text"]
+    app.answer(False)
+    asked, app.client.terminals = app.client.terminals, lambda _pid: (_ for _ in ()).throw(HubError("no hub"))
+    projects.askRemoveProject("p1")  # the hub does not say: the question is asked all the same
+    wait_until(lambda: app.question)
+    assert "LocalChat" in app.question["title"] and "терминал" not in app.question["text"]
+    app.answer(False)
+    app.client.terminals = asked
+    assert [p["id"] for p in projects.projectList] == ["p1"]
     projects.openProject("p1")
     wait_until(lambda: projects.tree.rows)
     send(app, "project.removed", {"id": "p1"})  # removed elsewhere
