@@ -67,10 +67,18 @@ def find_shell(name: str = "") -> tuple[str, str]:
 
 
 def shell_args(kind: str, command: str | None) -> list[str]:
-    """Arguments for an interactive shell, or for running one command and ending with its exit code."""
-    if kind == "cmd":
-        return ["/d", "/c", command] if command else ["/d"]
+    """PowerShell's arguments for an interactive shell, or for running one command and ending with its exit code."""
     return ["-NoLogo", "-Command", command] if command else ["-NoLogo"]
+
+
+def shell_line(kind: str, command: str | None) -> str:
+    """The shell's command line after its own name. PowerShell reads it as any program does (`\\"` is a quote). cmd
+    does not (ВО42: `echo "a b"` printed `\\"a b\\"`, a program by a quoted path with a space did not start): it
+    gets `/s /c "…"` - with /s cmd takes off that first quote and the last one, and what is between is the command as
+    it was written."""
+    if kind == "cmd":
+        return f'/d /s /c "{command}"' if command else "/d"
+    return subprocess.list2cmdline(shell_args(kind, command))
 
 
 @dataclass(eq=False)
@@ -219,10 +227,10 @@ class TerminalManager:
             raise TerminalError(f"no such folder: {cwd}")
         cols, rows = max(20, min(cols, 500)), max(5, min(rows, 200))
         if argv:
-            kind, program, args = "program", argv[0], argv[1:]
+            kind, program, line = "program", argv[0], subprocess.list2cmdline(argv[1:])
         else:
             kind, program = find_shell(shell)
-            args = shell_args(kind, command)
+            line = shell_line(kind, command)
         async with self._starting:  # from here till it is live, stop() waits: it ends this one with the rest
             if self._closed:
                 raise TerminalError("the hub is stopping: no terminal starts now")
@@ -230,14 +238,12 @@ class TerminalManager:
             pty = winpty.PTY(cols, rows)
             block = "".join(f"{k}={v}\0" for k, v in {**os.environ, **env}.items()) if env else None
             try:
-                spawned = await asyncio.to_thread(
-                    pty.spawn, program, cmdline=" " + subprocess.list2cmdline(args), cwd=str(cwd), env=block
-                )
+                spawned = await asyncio.to_thread(pty.spawn, program, cmdline=" " + line, cwd=str(cwd), env=block)
             except winpty.WinptyError as exc:
                 raise TerminalError(f"the terminal did not start: {exc}") from exc
             if not spawned:
                 raise TerminalError("the terminal did not start")
-            shown = subprocess.list2cmdline([program, *args])
+            shown = f"{subprocess.list2cmdline([program])} {line}".rstrip()
             self._folder.mkdir(parents=True, exist_ok=True)
             live = _Live(
                 id=terminal_id,

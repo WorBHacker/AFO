@@ -15,7 +15,7 @@ from hub.db import Database, migrate
 from hub.processes import stop_tree
 from hub.server import create_app
 from hub.settings import HubSettings
-from hub.terminals import TerminalError, TerminalManager, find_shell, prune_logs, shell_args
+from hub.terminals import TerminalError, TerminalManager, find_shell, prune_logs, shell_args, shell_line
 
 
 class Bus:
@@ -51,9 +51,10 @@ def test_shells():
     assert find_shell("cmd")[1].lower().endswith("cmd.exe")
     with pytest.raises(TerminalError):
         find_shell("no-such-shell")
-    assert shell_args("cmd", "dir") == ["/d", "/c", "dir"]
     assert shell_args("powershell", None) == ["-NoLogo"]
     assert shell_args("pwsh", "Get-Date") == ["-NoLogo", "-Command", "Get-Date"]
+    assert shell_line("pwsh", 'echo "a b"') == '-NoLogo -Command "echo \\"a b\\""'  # as any program reads it
+    assert (shell_line("cmd", "dir"), shell_line("cmd", None)) == ('/d /s /c "dir"', "/d")  # cmd reads its own way
 
 
 def test_a_command_terminal(db, tmp_path):
@@ -74,6 +75,36 @@ def test_a_command_terminal(db, tmp_path):
         assert "привет" in terminals.log_path(tid).read_text(encoding="utf-8")
         assert "привет" in (await terminals.output(tid))["data"]  # from the log now
         await terminals.stop()
+
+    asyncio.run(scenario())
+
+
+def test_cmd_gets_a_commands_quotes_as_they_were_written(db, tmp_path):
+    """ВО42: a command for cmd was quoted as for any program (`subprocess.list2cmdline`: `\\"` for a quote), and cmd
+    does not read that - `echo "a b"` printed `\\"a b\\"`, and a program named by a path with a space in quotes did
+    not start. cmd's own way: `/s /c "…"`, the text between as it was written."""
+    script = tmp_path / "my dir" / "hi.cmd"
+    script.parent.mkdir()
+    script.write_text("@echo ran-%~1-%~2\n", encoding="utf-8")
+
+    async def scenario():
+        bus = Bus()
+        terminals = TerminalManager(bus, db, data_paths().terminals)
+        await terminals.start(prune=False)
+        try:
+            said = {}
+            for name, command in (("echo", 'echo "a b"'), ("path", f'"{script}" "x y" z'),
+                                  ("both", f'"{script}" 1 2 & echo "c d"')):  # fmt: skip
+                tid = (await terminals.create(cwd=tmp_path, by="app", command=command, shell="cmd"))["id"]
+                await until(lambda tid=tid: [e for e in bus.of("terminal.exited") if e["terminal_id"] == tid])
+                said[name] = bus.output(tid)
+            assert '"a b"' in said["echo"] and "\\" not in said["echo"], said["echo"]
+            assert "ran-x y-z" in said["path"], said["path"]
+            assert "ran-1-2" in said["both"] and '"c d"' in said["both"], said["both"]
+            row = (await terminals.list())[0]
+            assert row["command"].endswith(f'/d /s /c ""{script}" 1 2 & echo "c d""')  # as cmd was given it
+        finally:
+            await terminals.stop()
 
     asyncio.run(scenario())
 
