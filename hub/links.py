@@ -49,7 +49,12 @@ DEPENDENCY_FILES = (
     "composer.json", "pom.xml", "build.gradle", "build.gradle.kts",
 )  # fmt: skip
 COMPOSE_FILES = ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml")
-PATHLIKE = re.compile(r"""(?:file:)?((?:[A-Za-z]:[\\/]|\.\.?[\\/]|/)[^\s"'`,;)\]}]+)""")
+# a path a file names: from a drive, from `.` or `..`, or from the root - at a word's start, not in the middle of one
+# (ВО40: the `/gin-gonic/gin` of a package's name, the `/data` after `~` or `${HOME}` were «paths from the root»)
+PATHLIKE = re.compile(r"""(?<![\w/\\~})%.])(?:file:)?((?:[A-Za-z]:[\\/]|\.\.?[\\/]|/)[^\s"'`,;)\]}]+)""")
+SLASH_COMMENTS = ("go.mod", "build.gradle", "build.gradle.kts")  # files where `//` begins a comment
+SLASH_COMMENT = re.compile(r"(?:^|\s)//.*")  # at a line's start or after a space: not the `//` of an address
+JSON_COMMENT = re.compile(r"""^\s*"//"\s*:""")  # JSON has no comments: by custom, the key "//" is one
 PORT_QUERY = r"(localhost|127\.0\.0\.1|0\.0\.0\.0):{port}\b"
 MAX_PORT_HITS = 50
 DOC_SUFFIXES = (".md", ".rst", ".txt", ".adoc")
@@ -104,14 +109,26 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
+def _paths(name: str, line: str) -> list[str]:
+    """The paths a line of the file `name` names. A comment names none (ВО40: `// indirect` in go.mod, a commented
+    line of build.gradle, the key "//" of package.json - their `//` was «a path», and with its slashes taken off
+    the hub's own working folder), and neither does what begins with two slashes: a network folder is not a
+    project's, and asking where it lies goes to the network - the `//host/…` of every `https://host/…` did."""
+    if name in SLASH_COMMENTS:
+        line = SLASH_COMMENT.sub("", line)
+    elif name.endswith(".json") and JSON_COMMENT.match(line):
+        return []
+    return [raw for raw in PATHLIKE.findall(line) if raw[:2].strip("/\\")]
+
+
 def path_evidence(a: Project, b: Project) -> list[tuple[str, str]]:
     """(kind, evidence line) for each file of A that points at B's folder."""
     found = []
     for name in (*DEPENDENCY_FILES, *COMPOSE_FILES, ".gitmodules"):
         text = _read(a.root, name)
         for number, line in enumerate(text.splitlines(), 1):
-            for raw in PATHLIKE.findall(line):
-                target = Path(raw.rstrip("/\\")) if Path(raw).is_absolute() else a.root / raw
+            for raw in _paths(name, line):
+                target = Path(raw) if Path(raw).is_absolute() else a.root / raw
                 if _inside(target, b.root):
                     kind = "deploys_with" if name in COMPOSE_FILES else "uses"
                     said = tr("{a}/{file}:{number} указывает на папку {b}: {text}", a=a.name, file=name,

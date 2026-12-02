@@ -1,6 +1,7 @@
 """Links between projects (stage 3, D25): evidence, proposals and the user's choices, the map, a chat's context."""
 
 import asyncio
+import time
 
 import pytest
 from starlette.testclient import TestClient
@@ -56,6 +57,57 @@ def test_evidence(pair, tmp_path):
     assert links.package_name(back) == "back-api"
     inner = tmp_path / "front" / "src"
     assert links.scan([front, project(inner, "i")], {}) == []  # a folder inside another is one tree
+
+
+def test_a_comment_and_a_network_address_are_no_path(pair, tmp_path, monkeypatch):
+    """ВО40: looking for a path in a dependency file, the hub took `//` for one - the comment of go.mod (`// indirect`)
+    and of build.gradle, the key `"//"` of package.json: «absolute», and with its slashes taken off the hub's own
+    working folder, so the project that folder lies in was «pointed at» by every such file; and the `//host/…` of an
+    address (`https://host/…`) for a network folder, which was then asked of the network - two seconds a line here."""
+    _front, back = pair
+    odd = tmp_path / "odd"
+    odd.mkdir()
+    files = {
+        "go.mod": "module example.com/odd\n\nrequire (\n\tgithub.com/gin-gonic/gin v1.9.1 // indirect\n)\n",
+        "package.json": '{\n "//": "what this is",\n "name": "odd",\n'
+        ' "homepage": "https://afo-no-such-host-1.invalid/odd/page"\n}\n',
+        "build.gradle": "// the build of odd\ndependencies {\n    // implementation files('../back/lib.jar')\n}\n",
+        "pyproject.toml": '[project]\nname = "odd"\n[project.urls]\n'
+        'Homepage = "https://afo-no-such-host-2.invalid/odd"\nDocs = "//afo-no-such-host-3.invalid/share/docs"\n',
+    }
+    for name, text in files.items():
+        (odd / name).write_text(text, encoding="utf-8")
+    monkeypatch.chdir(back.root)  # the hub's working folder lies in a project
+    began = time.monotonic()
+    assert links.path_evidence(project(odd, "o"), back) == []
+    assert time.monotonic() - began < 1.5, "a network address in a dependency file was asked of the network"
+
+    there = str(back.root).replace("\\", "/")
+    for name, line, paths in (
+        ("go.mod", "\tgithub.com/gin-gonic/gin v1.9.1 // indirect", []),  # no `/gin-gonic/gin` of a package's name
+        ("go.mod", "replace example.com/back => ../back // the local one", ["../back"]),
+        ("build.gradle", "    // implementation files('../back/lib.jar')", []),  # commented out: no dependency
+        ("build.gradle.kts", 'implementation(files("../back/lib.jar")) // the jar', ["../back/lib.jar"]),
+        ("package.json", ' "//": "../back is next door",', []),  # JSON's way of a comment
+        ("package.json", ' "back": "file:../back",', ["../back"]),
+        ("package.json", ' "back": "link:../back",', ["../back"]),
+        ("package.json", ' "repository": "https://github.com/user/back",', []),  # an address, and no //github.com/…
+        ("pyproject.toml", 'Docs = "//server/share/back"', []),  # a network folder is not looked into
+        ("pyproject.toml", f'back = {{ path = "{there}" }}', [there]),
+        ("pyproject.toml", 'back = { path = "D:\\\\Work\\\\back" }', ["D:\\\\Work\\\\back"]),  # as TOML writes it
+        ("requirements.txt", "-e ../back", ["../back"]),
+        ("requirements.txt", "back @ file:../back ; python_version >= '3.12'", ["../back"]),
+        ("docker-compose.yml", "    build: ./services/../../back", ["./services/../../back"]),
+        ("setup.cfg", "url = https://example.invalid/a/../back", []),
+    ):
+        assert links._paths(name, line) == paths, (name, line)
+    # what points at the other project is still found, a line with an address on it too
+    (odd / "package.json").write_text('{"dependencies": {"back": "file:../back"}, "//": "x"}\n', encoding="utf-8")
+    (odd / "go.mod").write_text("replace example.com/back => ../back // see https://example.invalid/b\n",
+                                encoding="utf-8")  # fmt: skip
+    found = links.path_evidence(project(odd, "o"), back)
+    assert [kind for kind, _said in found] == ["uses", "uses"]
+    assert "odd/package.json:1 указывает на папку back" in found[0][1] and "odd/go.mod:1" in found[1][1]
 
 
 def test_proposals_and_choices(pair):
