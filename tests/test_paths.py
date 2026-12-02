@@ -1,5 +1,10 @@
+import os
+import subprocess
+
+import pytest
+
 from common import paths as paths_module
-from common.paths import DATA_DIR_ENV, app_home, data_paths
+from common.paths import DATA_DIR_ENV, MODELS_ENV, app_home, data_paths
 
 
 def test_env_override_is_used(isolated_data_dir):
@@ -24,3 +29,30 @@ def test_ensure_creates_every_folder(isolated_data_dir):
     assert paths.db == isolated_data_dir / "hub.db"
     assert not paths.db.exists()  # the database is created by the hub, not by ensure()
     assert paths.hub_info.parent == paths.hub_lock.parent == isolated_data_dir
+
+
+# --- the audit of internal errors, part 10 (step 10.4): a folder one may not write to is asked by writing ---
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows' rights on a folder")
+def test_a_program_folder_one_may_not_write_to_gives_afos_own_folder(tmp_path, monkeypatch):
+    """`models_home` asked `os.access(folder, W_OK)` whether AFO's program folder takes files - and on Windows that is
+    «yes» of every folder (it reads the read-only mark, which a folder has not; the rights are not looked at), so
+    AFO's own folder never stood in for one under Program Files. Now a file is made there to know. A real folder
+    whose rights refuse this user a new file."""
+    monkeypatch.delenv(MODELS_ENV)
+    free, program = tmp_path / "free" / "AFO", tmp_path / "Program Files" / "AFO"
+    free.mkdir(parents=True)
+    program.mkdir(parents=True)
+    monkeypatch.setattr(paths_module, "PROJECT_ROOT", free)
+    assert paths_module.models_home() == free / "model" and list(free.iterdir()) == []  # asking leaves nothing behind
+    who = subprocess.run(["whoami"], capture_output=True, text=True, check=True).stdout.strip()
+    subprocess.run(["icacls", str(program), "/deny", f"{who}:(WD,AD)"], capture_output=True, check=True)
+    try:
+        assert os.access(program, os.W_OK)  # what was asked before
+        with pytest.raises(PermissionError):
+            (program / "a.gguf").write_bytes(b"")
+        monkeypatch.setattr(paths_module, "PROJECT_ROOT", program)
+        assert paths_module.models_home() == app_home() / "model"
+    finally:
+        subprocess.run(["icacls", str(program), "/remove:d", who], capture_output=True, check=True)

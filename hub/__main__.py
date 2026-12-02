@@ -277,11 +277,34 @@ def save_token(paths: DataPaths, name: str, token: str) -> Path:
     return target
 
 
+BRIDGE_LOGS = 32  # bridges at once with a log each; more than that share the last one
+
+
+def bridge_log(logs: Path) -> tuple[str, InstanceLock | None]:
+    """The log of this `python -m hub mcp` and the lock that keeps it this bridge's: hub-mcp, and hub-mcp-2,
+    hub-mcp-3… for the bridges beside it. Every client program starts a bridge of its own, and all wrote one
+    hub-mcp.log: at 5 MB a log is changed for a new one by renaming it, and Windows renames no file another process
+    holds open - the log of several bridges could not be changed. The lock is a file's, as the hub's own (D28): the
+    system drops it with the process, and the name is the next bridge's - the files do not multiply."""
+    name = "hub-mcp"
+    for number in range(1, BRIDGE_LOGS + 1):
+        name = "hub-mcp" if number == 1 else f"hub-mcp-{number}"
+        lock = InstanceLock(logs / f"{name}.lock")
+        try:
+            lock.acquire()
+        except AlreadyRunning, OSError:
+            continue
+        return name, lock
+    return name, None
+
+
 def mcp_command(settings: HubSettings, args: argparse.Namespace) -> int:
     from .mcp_stdio import main as adapter
 
-    setup_logging("hub-mcp", console=False, redact=clean)  # stdout is the protocol's; nothing else may go there
-    return adapter(settings.paths.ensure(), args.client)
+    paths = settings.paths.ensure()
+    name, _held = bridge_log(paths.logs)  # held as long as the log is open: until the process ends
+    setup_logging(name, console=False, redact=clean, paths=paths)  # stdout is the protocol's; nothing else goes there
+    return adapter(paths, args.client)
 
 
 def telegram_command(settings: HubSettings, args: argparse.Namespace) -> int:

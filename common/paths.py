@@ -8,8 +8,10 @@ LocalChat, that already holds data (10.4b).
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -118,7 +120,19 @@ def models_home() -> Path:
     override = os.environ.get(MODELS_ENV)
     if override:
         return Path(override)
-    return (PROJECT_ROOT if os.access(PROJECT_ROOT, os.W_OK) else app_home()) / "model"
+    return (PROJECT_ROOT if writable(PROJECT_ROOT) else app_home()) / "model"
+
+
+@functools.cache
+def writable(folder: Path) -> bool:
+    """Whether a file can be made in `folder` - asked by making one, which is gone as it is closed. `os.access(…,
+    W_OK)` says «yes» of every folder on Windows: it reads the read-only mark, which a folder has not, and does not
+    look at the rights (seen: C:\\Program Files and System32 - True). Asked once in a process for a folder."""
+    try:
+        with tempfile.TemporaryFile(dir=folder):
+            return True
+    except OSError:
+        return False
 
 
 def data_paths() -> DataPaths:

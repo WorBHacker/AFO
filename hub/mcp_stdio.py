@@ -7,7 +7,8 @@ version the hub agreed on. Requests run side by side: a slow tool does not hold 
 
 The token comes from data/tokens/<NAME>.token (`python -m hub token create NAME --save`) or from $LOCALCHAT_TOKEN,
 so a client's config holds no secret. When no hub answers, the adapter starts one, as the app does (D2).
-stdout carries only protocol messages; the adapter logs to data/logs/hub-mcp.log.
+stdout carries only protocol messages; the adapter logs to data/logs/hub-mcp.log - a bridge that runs beside
+another one to hub-mcp-2.log, hub-mcp-3.log… (`hub.__main__.bridge_log`).
 """
 
 from __future__ import annotations

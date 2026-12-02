@@ -285,3 +285,56 @@ def test_a_stdio_client_works_through_the_adapter_which_starts_the_hub(env, isol
             time.sleep(0.2)
     revoked = hub_cli(env, "token", "revoke", "stdio-test")
     assert revoked.returncode == 0 and not token_file.exists()
+
+
+# --- the audit of internal errors, part 10 (step 10.4): each bridge writes a log of its own ---
+
+
+def test_each_bridge_writes_a_log_of_its_own(env, isolated_data_dir):
+    """Every client program starts its own `python -m hub mcp`, and all of them wrote one hub-mcp.log: at 5 MB the
+    file is changed for a new one by renaming it, and Windows renames no file another process holds open - the log
+    of several bridges could not be changed. Now a bridge takes the first free name - hub-mcp, hub-mcp-2… - and
+    holds it while it lives; the name of one that ended is the next one's. Real bridges, the hub they start."""
+    saved = hub_cli(env, "token", "create", "stdio-test", "--save", "--local")
+    assert saved.returncode == 0, saved.stderr
+    logs = isolated_data_dir / "logs"
+    base = f"http://127.0.0.1:{env[PORT_ENV]}"
+
+    def bridge():
+        return subprocess.Popen([sys.executable, "-m", "hub", "mcp", "--client", "stdio-test"], cwd=PROJECT_ROOT,
+                                env={**os.environ, **env}, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)  # fmt: skip
+
+    def started():
+        """How many bridges said they forward, by the log they said it in."""
+        return {log.name: log.read_text(encoding="utf-8", errors="replace").count("forwarding stdio to")
+                for log in sorted(logs.glob("hub-mcp*.log"))}  # fmt: skip
+
+    def wait_started(count):
+        deadline = time.monotonic() + 90
+        while sum(started().values()) < count and time.monotonic() < deadline:
+            time.sleep(0.2)
+        return started()
+
+    def closed(process):
+        process.stdin.close()
+        process.wait(timeout=30)
+
+    running = [bridge()]
+    try:
+        assert wait_started(1) == {"hub-mcp.log": 1}  # the first one starts the hub too
+        running.append(bridge())
+        assert wait_started(2) == {"hub-mcp.log": 1, "hub-mcp-2.log": 1}
+        closed(running[0])
+        running.append(bridge())  # the first one's name is free again: the names are not spent
+        assert wait_started(3) == {"hub-mcp.log": 2, "hub-mcp-2.log": 1}
+        closed(running[1])
+        closed(running[2])
+    finally:
+        for process in running:
+            if process.poll() is None:
+                process.kill()
+        hub_cli(env, "stop")
+        deadline = time.monotonic() + 30
+        while probe(base) != "absent" and time.monotonic() < deadline:
+            time.sleep(0.2)
