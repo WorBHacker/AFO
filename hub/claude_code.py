@@ -77,8 +77,12 @@ FORWARD_SUBAGENT_TEXT = (2, 1, 211)  # the CLI that knows --forward-subagent-tex
 VERSION_TIMEOUT_S = 15
 LIMITS_KEY = "claude_code.limits"  # the subscription's limits as last told, per window (20.3)
 LIMIT_RETRY_S = 600  # a reached limit with no reset said: tried again after this
-EARLIER_CHARS = 6_000  # of the chat before Claude Code joined it, given with its first message
+EARLIER_CHARS = 6_000  # of the chat so far, given in words with the first message of a Claude Code session
 STDERR_LINES = 30
+STDERR_WAIT_S = 2.0  # after the CLI ended: its last words are read to their end (they say why it ended)
+# the CLI's words when `--resume` names a session it no longer has (2.1.334, read in its own file): it clears old
+# sessions away after about thirty days
+NO_SESSION = "No conversation found with session ID"
 STOP_WAIT_S = 3.0
 AFTER_RESULT_S = 10.0  # Claude Code may finish background work after its answer; then the hub stops it
 WAIT_MS = 24 * 3600 * 1000  # an MCP call may wait this long: the user answers a permission request when they can
@@ -436,15 +440,39 @@ def error_text(result: dict[str, Any]) -> str:
     return text or str(result.get("subtype") or "error")
 
 
+def _own(message: store.MessageRow) -> bool:
+    return (message.model_id or "").startswith(f"{PROVIDER}/")
+
+
 def earlier_text(history: list[store.MessageRow]) -> str:
-    """The chat before Claude Code joined it (other models' turns): its visible text, the latest part."""
+    """The chat in words, for a Claude Code session that has not seen it: its visible text, the latest part - the
+    person's messages, other models' answers and Claude Code's own of a session before (ВО54, ВО55)."""
     lines = []
     for message in history:
         text = "".join(b.get("text", "") for b in message.content if b.get("type") == "text").strip()
         if message.role in ("user", "assistant") and text:
-            lines.append(f"{'User' if message.role == 'user' else 'Assistant'}: {text}")
+            who = "User" if message.role == "user" else "You (Claude Code)" if _own(message) else "Assistant"
+            lines.append(f"{who}: {text}")
     joined = "\n\n".join(lines)
     return joined[-EARLIER_CHARS:] if joined else ""
+
+
+def with_earlier(text: str, history: list[store.MessageRow], resumed: bool) -> str:
+    """The person's message as Claude Code gets it. A new session knows nothing of the chat: what was said in it
+    goes first, in words."""
+    earlier = "" if resumed else earlier_text(history)
+    return f"<earlier_in_this_chat>\n{earlier}\n</earlier_in_this_chat>\n\n{text}" if earlier else text
+
+
+def session_gone(result: dict[str, Any] | None, errors: Any) -> bool:
+    """Whether the CLI refused to go on with a session because it no longer has it - said on stderr, or as the
+    turn's error."""
+    said = error_text(result) if result and result.get("is_error") else "\n".join(errors)
+    return NO_SESSION.casefold() in said.casefold()
+
+
+class SessionGone(Exception):
+    """`--resume` named a session Claude Code no longer has: nothing of the turn was done."""
 
 
 # --- running it ---
@@ -582,19 +610,29 @@ class ClaudeCodeRunner:
         None)}."""
         project = projects[0] if projects else None
         folder = project.root if project else self.chat_folder(conversation_id)
-        session, earlier = await self._db.acall(lambda conn: _session_and_history(conn, conversation_id))
+        session, history = await self._db.acall(lambda conn: _session_and_history(conn, conversation_id))
         resume = session.get("id") if session.get("cwd") == str(folder) else None  # a session lives in its folder
-        if not resume and earlier:
-            text = f"<earlier_in_this_chat>\n{earlier}\n</earlier_in_this_chat>\n\n{text}"
         effort = effort_for(effort, session.get("model"))
         config = await asyncio.to_thread(self.mcp_config, conversation_id, conversation_id)
-        argv = await asyncio.to_thread(self.command, model["model_ref"], config, resume=resume,
-                                       extra_dirs=[p.root for p in projects[1:]], project=project is not None,
-                                       max_turns=max_turns, effort=effort, root=folder)  # fmt: skip
         turn = Turn(conversation_id, project, folder, effort=effort is not None)
+
+        async def attempt(session_id: str | None) -> dict[str, Any]:
+            argv = await asyncio.to_thread(self.command, model["model_ref"], config, resume=session_id,
+                                           extra_dirs=[p.root for p in projects[1:]], project=project is not None,
+                                           max_turns=max_turns, effort=effort, root=folder)  # fmt: skip
+            said = with_earlier(text, history, bool(session_id))
+            return await self._turn(turn, argv, model, said, cancel, client_id, resumed=bool(session_id))
+
         self.turns[conversation_id] = turn
         try:
-            return await self._turn(turn, argv, model, text, cancel, client_id)
+            try:
+                return await attempt(resume)
+            except SessionGone:
+                # ВО54: the chat kept the id for good, and every message after ended in the same refusal. Once: a
+                # new session, told the chat so far in words - a refusal of that one is an error like any other
+                log.warning("claude code no longer has session %s of chat %s: a new one", resume, conversation_id)
+                await self._db.acall(lambda conn: _forget_session(conn, conversation_id))
+                return await attempt(None)
         finally:
             self.turns.pop(conversation_id, None)
             with contextlib.suppress(OSError):
@@ -610,7 +648,7 @@ class ClaudeCodeRunner:
         """The chat's folder, made or not (31.7: the window shows what is in it)."""
         return self._paths.root / "claude-code" / "chats" / conversation_id
 
-    async def _turn(self, turn, argv, model, text, cancel, client_id) -> dict[str, Any]:
+    async def _turn(self, turn, argv, model, text, cancel, client_id, *, resumed: bool = False) -> dict[str, Any]:
         loop = asyncio.get_running_loop()
         lines: asyncio.Queue[bytes | None] = asyncio.Queue()
         errors: collections.deque[str] = collections.deque(maxlen=STDERR_LINES)
@@ -621,8 +659,8 @@ class ClaudeCodeRunner:
         turn.process = process
         log.info("claude code turn for %s: pid %s in %s", turn.conversation_id, process.pid, turn.root)
         _pipe_thread(process.stdout, lambda line: loop.call_soon_threadsafe(lines.put_nowait, line))
-        _pipe_thread(process.stderr, lambda line: errors.append(line.decode("utf-8", "replace").rstrip()) if line
-                     else None)  # fmt: skip
+        said = _pipe_thread(process.stderr, lambda line: errors.append(line.decode("utf-8", "replace").rstrip())
+                            if line else None)  # fmt: skip
         await asyncio.to_thread(_send, process, user_line(text))
 
         translator = Translator()
@@ -658,6 +696,9 @@ class ClaudeCodeRunner:
         finally:
             stopper.cancel()
             await asyncio.to_thread(_wind_down, process)
+            await asyncio.to_thread(said.join, STDERR_WAIT_S)  # its last words: why it ended (a child may hold them)
+        if resumed and last_id is None and not cancel.is_set() and session_gone(result, errors):
+            raise SessionGone
         ended = await self._finish(turn.conversation_id, model, result, last_id, cancel.is_set(), errors, client_id,
                                    process.returncode)  # fmt: skip
         return {**ended, "rejected": turn.rejected}
@@ -772,7 +813,7 @@ def _send(process: subprocess.Popen, line: bytes) -> None:
         pass
 
 
-def _pipe_thread(pipe, deliver: Callable[[bytes | None], Any]) -> None:
+def _pipe_thread(pipe, deliver: Callable[[bytes | None], Any]) -> threading.Thread:
     def pump() -> None:
         try:
             for line in iter(pipe.readline, b""):
@@ -781,7 +822,9 @@ def _pipe_thread(pipe, deliver: Callable[[bytes | None], Any]) -> None:
         finally:
             deliver(None)
 
-    threading.Thread(target=pump, name="claude-code-pipe", daemon=True).start()
+    thread = threading.Thread(target=pump, name="claude-code-pipe", daemon=True)
+    thread.start()
+    return thread
 
 
 def current_limits(known: dict[str, dict[str, Any]], now: float | None = None) -> list[dict[str, Any]]:
@@ -801,11 +844,14 @@ def _save_limits(conn: sqlite3.Connection, known: dict[str, dict[str, Any]]) -> 
                  " value = excluded.value", (LIMITS_KEY, json.dumps(known)))  # fmt: skip
 
 
-def _session_and_history(conn: sqlite3.Connection, conversation_id: str) -> tuple[dict, str]:
+def _session_and_history(conn: sqlite3.Connection, conversation_id: str) -> tuple[dict, list[store.MessageRow]]:
     row = conn.execute("SELECT agent_session FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
     session = json.loads(row["agent_session"]) if row and row["agent_session"] else {}
-    history = store.get_messages(conn, conversation_id)[:-1]  # without the message being sent now
-    return session, earlier_text([m for m in history if not (m.model_id or "").startswith(f"{PROVIDER}/")])
+    return session, store.get_messages(conn, conversation_id)[:-1]  # without the message being sent now
+
+
+def _forget_session(conn: sqlite3.Connection, conversation_id: str) -> None:
+    conn.execute("UPDATE conversations SET agent_session = NULL WHERE id = ?", (conversation_id,))
 
 
 def _save_session(conn: sqlite3.Connection, conversation_id: str, init: dict[str, Any], cwd: Path) -> None:

@@ -8,7 +8,8 @@ as the rest of the message says; "agent" - a subagent reads a file (its texts wi
 `--version` says $FAKE_CLAUDE_VERSION (2.1.300 by default); with $FAKE_CLAUDE_WRITE ({path: content}) it writes
 those files (Write, asked through the same tool) whatever the message;
 "limit" - hits a subscription limit; "nearly" - is told a limit is near, and answers; "hang" - waits until stopped;
-anything else - one answer.
+anything else - one answer. With $FAKE_CLAUDE_GONE it has none of the sessions it is asked to go on with (--resume):
+it says so as the real CLI does (2.1.334: the words on stderr, code 1, no answer).
 It writes what it was started with (arguments, environment, input, folder) to $FAKE_CLAUDE_LOG, a line per run.
 """
 
@@ -66,6 +67,9 @@ def main() -> int:
                                               "CLAUDE_CODE_EFFORT_LEVEL")}  # fmt: skip
         with open(log, "a", encoding="utf-8") as f:
             f.write(json.dumps({"argv": argv, "env": env, "text": text, "cwd": os.getcwd()}, ensure_ascii=False) + "\n")
+    if os.environ.get("FAKE_CLAUDE_GONE") and "--resume" in argv:  # a session it cleared away (after ~30 days)
+        sys.stderr.write(f"No conversation found with session ID: {option(argv, '--resume')}\n")
+        return 1
     session = option(argv, "--resume") or str(uuid.uuid4())
     emit({"type": "system", "subtype": "init", "session_id": session, "cwd": os.getcwd(), "model": "claude-test",
           "mcp_servers": [{"name": "localchat", "status": "connected"}], "tools": ["Edit", "Read"]})  # fmt: skip

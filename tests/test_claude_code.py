@@ -435,6 +435,51 @@ def test_earlier_turns_of_other_models_go_with_the_first_message(hub):
     assert run["text"].endswith("\n\nhello")
 
 
+def session_of(hub, cid):
+    row = hub.app.state.db.call(lambda c: c.execute("SELECT agent_session FROM conversations WHERE id = ?",
+                                                    (cid,)).fetchone())  # fmt: skip
+    return json.loads(row["agent_session"] or "{}")
+
+
+def test_a_session_claude_code_no_longer_has_is_begun_anew(hub, monkeypatch):
+    """ВО54: Claude Code clears its old sessions away; `--resume` of one it no longer has is refused («No
+    conversation found with session ID»), and the chat kept that id - every message after it ended in the same
+    error. Now the refusal is told from other failures: the session is forgotten and the turn asked once more in a
+    new one, with the chat so far in words - Claude Code's own answers too, the new session knows none of them. No
+    error in the chat; the new session is the chat's from then on. The same words go with the first message after
+    the chat's folder changed (a session lives in its folder)."""
+    cid = chat_with_project(hub)
+    send(hub, cid, "one")
+    hub.wait_idle(cid)
+    old = session_of(hub, cid)["id"]
+    monkeypatch.setenv("FAKE_CLAUDE_GONE", "1")
+    send(hub, cid, "two")
+    chat = hub.wait_idle(cid)
+    assert chat["messages"][-1]["role"] == "assistant", chat["messages"][-1]
+    answer = chat["messages"][-1]["content"][0]["text"]  # the stand-in says the end of what it was sent
+    assert answer.startswith("Ответ на:") and answer.endswith("two")
+    _first, refused, again = runs(hub)
+    assert refused["argv"][refused["argv"].index("--resume") + 1] == old and "--resume" not in again["argv"]
+    assert again["text"] == ("<earlier_in_this_chat>\nUser: one\n\nYou (Claude Code): Ответ на: one\n"
+                             "</earlier_in_this_chat>\n\ntwo")  # fmt: skip
+    assert "chat.error" not in hub.feed("chat.*")
+    new = session_of(hub, cid)["id"]
+    assert new and new != old
+    monkeypatch.delenv("FAKE_CLAUDE_GONE")
+    send(hub, cid, "three")
+    hub.wait_idle(cid)
+    third = runs(hub)[3]
+    assert third["argv"][third["argv"].index("--resume") + 1] == new and third["text"] == "three"
+
+    hub.http.put(f"/v1/conversations/{cid}/projects", json={"project_ids": []})  # the chat's own folder now
+    send(hub, cid, "four")
+    hub.wait_idle(cid)
+    moved = runs(hub)[4]
+    assert "--resume" not in moved["argv"] and moved["cwd"] != str(hub.repo)
+    assert moved["text"].startswith("<earlier_in_this_chat>\nUser: one\n\nYou (Claude Code): Ответ на: one\n\n")
+    assert "You (Claude Code): Ответ на: three\n</earlier_in_this_chat>\n\nfour" in moved["text"]
+
+
 def test_a_limit_and_an_error_end_the_turn(hub):
     cid = chat_with_project(hub)
     send(hub, cid, "limit")
