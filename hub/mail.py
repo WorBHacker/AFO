@@ -12,6 +12,7 @@ minutes while such a schedule is on.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import email
 import email.policy
@@ -406,8 +407,31 @@ class Mailbox:
         return tr("почта работает: входящие читаются, отправка доступна") + ("" if count else tr(" (входящих нет)"))
 
 
+def _utf7(folder: str) -> str:
+    """A folder's name as IMAP writes it - «modified UTF-7» (RFC 3501, 5.1.3): printable ASCII as it is, «&» as
+    «&-», anything else as UTF-16 in base64 (a comma for the slash, no padding) between «&» and «-». «Входящие»
+    sent as it is was a UnicodeEncodeError in imaplib: no folder of a Russian mailbox could be read."""
+    out: list[str] = []
+    other: list[str] = []
+
+    def coded() -> None:
+        if other:
+            code = base64.b64encode("".join(other).encode("utf-16-be", "surrogatepass")).decode("ascii")
+            out.append("&" + code.rstrip("=").replace("/", ",") + "-")
+            other.clear()
+
+    for ch in folder:
+        if " " <= ch <= "~":
+            coded()
+            out.append("&-" if ch == "&" else ch)
+        else:
+            other.append(ch)
+    coded()
+    return "".join(out)
+
+
 def _quoted(folder: str) -> str:
-    return '"' + folder.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return '"' + _utf7(folder).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def _close(box: imaplib.IMAP4) -> None:

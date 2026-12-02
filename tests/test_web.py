@@ -5,6 +5,7 @@ import asyncio
 import http.server
 import socket
 import threading
+import time
 
 import httpx
 import pytest
@@ -205,3 +206,96 @@ def test_the_shared_address_space_is_not_the_web(monkeypatch):
         web.addresses("box.tailnet.example")
     monkeypatch.setattr(web.socket, "getaddrinfo", lambda host, port: [(2, 1, 6, "", ("93.184.215.14", 0))])
     assert web.addresses("example.com") == ["93.184.215.14"]
+
+
+# --- the audit of internal errors, part 9 (step 9.6): a page's text off the loop, one time for the whole reading ---
+
+DRIPS: list[str] = []  # each request the dripping site below got
+
+
+@pytest.fixture
+def dripping(monkeypatch):
+    """A site whose page never ends: a byte every tenth of a second, for as long as it is listened to."""
+    going = threading.Event()
+    going.set()
+
+    class Drip(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            DRIPS.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            try:
+                while going.is_set():
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    time.sleep(0.1)
+            except OSError:  # the reader went away
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Drip)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    real = web._local
+    monkeypatch.setattr(web, "_local", lambda address: address != "127.0.0.1" and real(address))
+    DRIPS.clear()
+    yield f"http://127.0.0.1:{server.server_address[1]}/drip"
+    going.clear()
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_page_that_never_ends_is_read_no_longer_than_its_time_and_stop_ends_it(hub, repo, dripping, monkeypatch):  # noqa: F811
+    """A page was read with a time for each piece (20 s) and none for the whole: a site that sends a byte now and
+    then held the tool for hours, and «Стоп» did not reach it - the chat stayed busy. Now the whole reading has its
+    time, and «Стоп» ends it at once."""
+    monkeypatch.setattr(web, "TOTAL_S", 1.0, raising=False)
+
+    async def read(**more):
+        return await asyncio.wait_for(web.fetch({"url": dripping}, **more), 10)
+
+    began = time.monotonic()
+    with pytest.raises(ToolError, match="did not come whole in 1 s"):
+        asyncio.run(read())
+    assert time.monotonic() - began < 5
+    monkeypatch.setattr(web, "TOTAL_S", 60.0)
+
+    async def stopped():
+        cancel = asyncio.Event()
+        asyncio.get_running_loop().call_later(0.3, cancel.set)
+        return await read(cancel=cancel)
+
+    with pytest.raises(ToolError, match="stopped"):
+        asyncio.run(stopped())
+
+    monkeypatch.setattr(web, "ALLOWED_SITES", frozenset({"127.0.0.1"}))  # in a chat: no question, the reading goes
+    _pid, conv, _provider = setup_chat(hub, repo, [[fetch_call(dripping)]])
+    asked = len(DRIPS)
+    say(hub, conv)
+    wait(lambda: len(DRIPS) > asked)
+    began = time.monotonic()
+    hub.post(f"/v1/conversations/{conv}/cancel")
+    result = result_of(finished(hub, conv))
+    assert result["error"] is True and "stopped" in result["output"] and time.monotonic() - began < 5
+
+
+def test_a_pages_text_is_made_off_the_loop(site, monkeypatch):
+    """Turning a page of 2 MB into text takes 0.3-0.9 s of pure Python - in the loop it held every other chat, the
+    window's events and the terminals for that long. It is made in a thread."""
+    where: list[int] = []
+    real = web.page_text
+
+    def seen(html, url):
+        where.append(threading.get_ident())
+        return real(html, url)
+
+    monkeypatch.setattr(web, "page_text", seen)
+
+    async def read():
+        return threading.get_ident(), await web.fetch({"url": f"{site}/doc"})
+
+    loop_thread, text = asyncio.run(read())
+    assert "# Установка" in text and where and where[0] != loop_thread

@@ -5,7 +5,8 @@ the project allows that site ("always in this project" on it). Only http and htt
 local network: a model must not reach the hub's own API or other local services through the web tool. The name is
 looked up once and the request goes to the address that was checked (22.2): a DNS answer that turns local after the
 check (rebinding) has nothing to change. What comes back is the page's text - headings, paragraphs, lists, links -
-without scripts and styles, a part at a time.
+without scripts and styles, a part at a time. The whole reading has its time (TOTAL_S) and ends with «Стоп»; the
+page's text is made in a thread - a big page is a second of pure Python, not the loop's to stand for.
 
 What a page says is untrusted data (D19): once a chat has read the web, its writes and commands are asked every time,
 whatever the chat's trust or the project's rules (hub/chat.py).
@@ -25,10 +26,12 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from .cancelling import ended
 from .secret_filter import clean
 from .tools import ToolError
 
-TIMEOUT_S = 20.0
+TIMEOUT_S = 20.0  # each step of a request: the connection, a piece of the answer
+TOTAL_S = 60.0  # the whole reading of a page, its redirects too: a site may send a byte now and then for hours
 MAX_BYTES = 2 * 1024 * 1024
 MAX_REDIRECTS = 5
 PART_CHARS = 12_000
@@ -212,12 +215,29 @@ def page_text(html: str, url: str) -> tuple[str, str]:
     return " ".join(parser.title.split()), parser.text()
 
 
-async def fetch(args: dict[str, Any]) -> str:
-    """What the model reads: the page's address, title and a part of its text."""
+async def fetch(args: dict[str, Any], cancel: asyncio.Event | None = None) -> str:
+    """What the model reads: the page's address, title and a part of its text. The whole reading takes TOTAL_S at
+    most, and `cancel` - the chat's «Стоп» - ends it at once: the time of a request is for each of its pieces, so a
+    site that sends a byte now and then held the tool, and the chat with it, for as long as it liked."""
     url = check_url(args.get("url"))
     start = args.get("start_char", 0)
     if isinstance(start, bool) or not isinstance(start, int) or start < 0:
         raise ToolError("`start_char` must be a whole number from 0")
+    reading = asyncio.create_task(_read(url, start))
+    stop = asyncio.create_task(cancel.wait()) if cancel is not None else None
+    try:
+        done, _going = await asyncio.wait([t for t in (reading, stop) if t is not None], timeout=TOTAL_S,
+                                          return_when=asyncio.FIRST_COMPLETED)  # fmt: skip
+        if reading in done:
+            return reading.result()
+        if stop in done:
+            raise ToolError("not read: the run was stopped")
+        raise ToolError(f"{url[:200]} did not come whole in {TOTAL_S:.0f} s: not read")
+    finally:
+        await ended(*(t for t in (reading, stop) if t is not None and not t.done()))
+
+
+async def _read(url: str, start: int) -> str:
     # no connection is kept for the next request: one made under a name never carries another (a redirect's)
     async with httpx.AsyncClient(
         timeout=TIMEOUT_S,
@@ -248,7 +268,7 @@ async def fetch(args: dict[str, Any]) -> str:
             raise ToolError(f"more than {MAX_REDIRECTS} redirects")
     raw = bytes(body[:MAX_BYTES]).decode(encoding, errors="replace")
     if "html" in kind or raw.lstrip()[:15].lower().startswith(("<!doctype html", "<html")):
-        title, text = page_text(raw, url)
+        title, text = await asyncio.to_thread(page_text, raw, url)  # 0.3-0.9 s for 2 MB: not in the loop
     elif kind.startswith(("text/", "application/json", "application/xml")):
         title, text = "", raw
     else:

@@ -228,14 +228,16 @@ class TelegramBot:
         trouble, last, repeats = 0, "", 0  # the same trouble in a row is one line, its count when it ends (23.1)
         while True:
             await asyncio.sleep(0)  # a poll that answers at once must not hold the loop
-            if not self._store.get(TOKEN):
-                await asyncio.sleep(IDLE_S)
-                continue
             try:
+                if not self._store.get(TOKEN):
+                    await asyncio.sleep(IDLE_S)
+                    continue
                 updates = await self._call("getUpdates", offset=self._offset, timeout=POLL_S,
                                            allowed_updates=["message", "callback_query"])  # fmt: skip
                 trouble = 0
-            except (httpx.HTTPError, ValueError, LookupError) as exc:
+            except Exception as exc:  # the network's trouble, an answer that is no JSON - and the secret storage's:
+                # the token was read outside this `try`, and one error of the Credential Manager ended the poll
+                # without a word, till the hub's restart
                 wait = BACKOFF_S[min(trouble, len(BACKOFF_S) - 1)]
                 trouble += 1
                 if why(exc) == last:

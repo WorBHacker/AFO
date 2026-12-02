@@ -304,3 +304,48 @@ def test_an_event_that_comes_while_a_run_starts_goes_with_the_next_one(db, tmp_p
     kept, started, runs = asyncio.run(go())
     assert kept == ["сообщение боту: второе"] and started == ["run-2"]
     assert "первое" in runs[0]["goal"] and "второе" not in runs[0]["goal"] and "второе" in runs[1]["goal"]
+
+
+def test_a_schedule_changed_while_it_waits_for_the_morning_still_starts(db):
+    """The audit of internal errors, step 9.6: a time that fell into the quiet hours waits for their end - and any
+    change of the schedule meanwhile (turned off and on, renamed) counted its next time anew, a day on, while the
+    window went on saying «ждёт утра»: that start was lost. Now a change that leaves the trigger as it is leaves
+    the waiting start too; another time set, or a morning the schedule was off through, ends the wait."""
+    clock = {"now": datetime(2026, 10, 27, 22, 0)}
+    agents = Agents()
+    scheduler = sc.Scheduler(db, EventBus(db), agents, now=lambda: clock["now"])
+    at_three = {"kind": "time", "every": "day", "at": "03:00"}
+    sid = db.call(lambda c: sc.add_schedule(c, {"goal": GOAL, "trigger": at_three}, clock["now"]))["id"]
+
+    def now(*at: int) -> datetime:
+        clock["now"] = datetime(2026, 10, *at)
+        return clock["now"]
+
+    def changed(change: dict, *at: int) -> dict:
+        return db.call(lambda c: sc.change_schedule(c, sid, change, datetime(2026, 10, *at)))
+
+    async def go():
+        now(28, 3, 0, 30)
+        assert await scheduler.tick() == []  # the quiet hours: it waits for eight
+        for change in ({"enabled": False}, {"enabled": True}, {"title": "Сводка"}):
+            kept = changed(change, 28, 5, 0)
+        now(28, 8, 0, 30)
+        first = await scheduler.tick()
+        now(29, 3, 0, 30)
+        assert await scheduler.tick() == []  # the next night: waits again
+        moved = changed({"trigger": {**at_three, "at": "06:00"}}, 29, 4, 0)  # another time: the wait is over
+        now(30, 6, 0, 30)
+        assert await scheduler.tick() == []  # and the night after it waits once more
+        changed({"enabled": False}, 30, 7, 0)
+        late = changed({"enabled": True}, 30, 12, 0)  # off through the morning: on at noon is no start at noon
+        now(30, 12, 0, 30)
+        return kept, first, moved, late, await scheduler.tick()
+
+    try:
+        kept, first, moved, late, at_noon = asyncio.run(go())
+    finally:
+        asyncio.run(scheduler.stop())
+    assert (kept["next_at"], kept["waiting_until"], kept["title"]) == ("2026-10-28T03:00", "2026-10-28T08:00", "Сводка")
+    assert first == ["run-1"]
+    assert (moved["next_at"], moved["waiting_until"]) == ("2026-10-29T06:00", None)
+    assert (late["next_at"], late["waiting_until"]) == ("2026-10-31T06:00", None) and at_noon == []

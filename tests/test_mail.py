@@ -211,3 +211,18 @@ def test_letters_that_came_while_nobody_waited_start_nothing(hub, servers):  # n
     assert "«После новой нумерации»" in told["goal"] and "«Новое в другом ящике»" in told["goal"]
     assert "Пока выключено" not in told["goal"] and "В другом ящике 3" not in told["goal"]
     ended(hub, told["conversation_id"])
+
+
+def test_a_folder_named_not_in_latin_letters_is_read(servers):
+    """The audit of internal errors, step 9.6: IMAP writes a folder's name in its own «modified UTF-7» (RFC 3501,
+    5.1.3) - «Входящие» went to the server as it is, which imaplib cannot even send: a UnicodeEncodeError, for
+    `mail_list` and `mail_read` of every folder a Russian mailbox names itself."""
+    servers.box.folders = {"Входящие", "Отчёты & счета"}
+    box = ml.Mailbox(ml.check_account(servers.account()), PASSWORD)
+    assert [f["uid"] for f in box.letters("Входящие")] == [2, 1]
+    assert ml._quoted("Входящие") == '"&BBIERQQ+BDQETwRJBDgENQ-"' and ml._quoted("R&D") == '"R&-D"'
+    assert ml._quoted("INBOX") == '"INBOX"' and ml._quoted("Работа/2026 😀") == '"&BCAEMAQxBD4EQgQw-/2026 &2D3eAA-"'
+    assert box.read(1, "Отчёты & счета")["subject"] == "Счёт за октябрь"
+    assert servers.box.selected[-2:] == ["Входящие", "Отчёты & счета"]
+    with pytest.raises(ml.MailError, match="no folder «Нет такой»"):
+        box.letters("Нет такой")

@@ -187,11 +187,18 @@ def change_schedule(conn: sqlite3.Connection, sid: str, data: dict[str, Any], no
         return None
     checked = check_schedule({**found, **{k: v for k, v in data.items() if v is not None}})
     after = next_time(checked["trigger"], now)
+    next_at, until = after.isoformat(timespec="minutes") if after else None, None
+    # a start that waits for the quiet hours' end stays as it is when the trigger does: counted anew, its time was a
+    # day on, the window still saying «ждёт утра», and that start was lost. Another time set, or a morning already
+    # there (the schedule was off through it), ends the wait
+    waits = found["waiting_until"] and checked["trigger"] == found["trigger"]
+    if waits and datetime.fromisoformat(found["waiting_until"]) > now:
+        next_at, until = found["next_at"], found["waiting_until"]
     conn.execute(
-        "UPDATE schedules SET title = ?, goal = ?, starts_on = ?, computer = ?, enabled = ?, next_at = ? WHERE id = ?",
+        "UPDATE schedules SET title = ?, goal = ?, starts_on = ?, computer = ?, enabled = ?, next_at = ?,"
+        " waiting_until = ? WHERE id = ?",
         (checked["title"], json.dumps(checked["goal"], ensure_ascii=False), json.dumps(checked["trigger"]),
-         int(checked["computer"]), int(checked["enabled"]), after.isoformat(timespec="minutes") if after else None,
-         sid),
+         int(checked["computer"]), int(checked["enabled"]), next_at, until, sid),
     )  # fmt: skip
     forget_mail_unwatched(conn)  # the last mail schedule turned off, or made one of another kind
     return get_schedule(conn, sid)

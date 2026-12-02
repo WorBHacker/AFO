@@ -323,3 +323,39 @@ def test_a_long_request_reaches_the_phone(bot):
     assert notice["text"].startswith("<b>Агент сообщает</b>\nСводка: &lt;ё&gt;") and seen_length(notice["text"]) <= 4096
     assert "полностью — в окне AFO" in notice["text"] and "полностью — в окне AFO" in question["text"]
     assert 3500 < seen_length(question["text"]) <= 4096
+
+
+def test_the_poll_outlives_the_secret_storages_trouble(bot, monkeypatch, caplog):
+    """The poll read the bot's token outside its `try` (the audit of internal errors, step 9.6): one error of the
+    Credential Manager ended the task without a word - no button pressed on the phone was heard till the hub's
+    restart. Now it is waited out as the network's trouble is, and named in the log."""
+    from keyring.errors import KeyringError
+
+    tg, api, db, _queue = bot
+    monkeypatch.setattr(telegram, "BACKOFF_S", (0,))
+    code = db.call(telegram.new_link_code)
+    api.updates = [message(CHAT, f"/link {code}", update_id=7)]
+    real, trouble = tg._store.get, [KeyringError("the Credential Manager did not answer")] * 2
+
+    def get(name):
+        if trouble:
+            raise trouble.pop(0)
+        return real(name)
+
+    tg._store.get = get
+
+    async def scenario():
+        tg.start()
+        for _ in range(100):
+            if db.call(telegram.linked_chat) == CHAT:
+                break
+            await asyncio.sleep(0.02)
+        await tg.stop()
+
+    with caplog.at_level("WARNING", logger="hub.telegram"):
+        asyncio.run(scenario())
+    assert db.call(telegram.linked_chat) == CHAT
+    assert [r.getMessage() for r in caplog.records if r.name == "hub.telegram"] == [
+        "telegram: KeyringError: the Credential Manager did not answer; again in 0 s",
+        "telegram: KeyringError: the Credential Manager did not answer - 1 more times in a row",
+    ]

@@ -23,11 +23,24 @@ class Box:
         self.letters: list[dict[str, Any]] = []
         self.sent: list[dict[str, Any]] = []
         self.validity = 1
+        self.folders: set[str] = set()  # the folders there are beside INBOX (each shows the same letters)
+        self.selected: list[str] = []  # the folders opened, by their names as people read them
 
     def add(self, raw: bytes, seen: bool = False) -> int:
         uid = len(self.letters) + 1
         self.letters.append({"uid": uid, "raw": raw, "seen": seen})
         return uid
+
+
+def _folder(name: str) -> str:
+    """A folder's name out of IMAP's modified UTF-7 (RFC 3501, 5.1.3): «&-» is &, «&...-» is UTF-16 in base64
+    with a comma for the slash."""
+
+    def part(found: re.Match) -> str:
+        code = found[1]
+        return base64.b64decode(code.replace(",", "/") + "=" * (-len(code) % 4)).decode("utf-16-be") if code else "&"
+
+    return re.sub(r"&([^-]*)-", part, name)
 
 
 def _uids(spec: str, top: int) -> list[int]:
@@ -62,10 +75,12 @@ class _Imap(socketserver.StreamRequestHandler):
                 ok = user == USER and password == PASSWORD
                 self.say(f"{tag} OK logged in\r\n" if ok else f"{tag} NO [AUTHENTICATIONFAILED] wrong password\r\n")
             elif command in ("SELECT", "EXAMINE"):
-                if args.strip('"').upper() != "INBOX":
+                name = _folder(args.strip('"'))
+                if name.upper() != "INBOX" and name not in self.box.folders:
                     self.say(f"{tag} NO no such mailbox\r\n")
                     continue
                 selected = True
+                self.box.selected.append(name)
                 self.say(f"* {len(self.box.letters)} EXISTS\r\n* OK [UIDVALIDITY {self.box.validity}] ok\r\n"
                          f"{tag} OK [READ-ONLY] done\r\n")  # fmt: skip
             elif command == "UID" and selected:

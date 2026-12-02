@@ -1437,7 +1437,7 @@ class ChatService:
             if not allowed:
                 return why, True
         try:
-            return await web.fetch(args), False
+            return await web.fetch(args, cancel), False
         except ToolError as exc:
             return str(exc), True
 
