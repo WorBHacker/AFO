@@ -179,6 +179,20 @@ CUT_CALL = ("[AFO hub] Your last answer was cut off - it ran out of room (the mo
             "call, a long file in parts (write_file with its first part, then edit_file to add the rest), and think "
             "briefly before the call.")  # fmt: skip
 MAX_CUTS = 2
+# (portion 10, step 2: Б3) a local model's one answer in a chat with a project - a quarter of its window, within these
+# bounds, unless the person set their own `max_tokens`: on the live check 2026-11-30 gemma4-12b ran on after a tool's
+# result to the end of its window - 13 780 tokens, 4.5 min, nothing to show. A long call cut by it is said to the model
+# as any cut call (CUT_CALL: in parts); a chat without a project and the cloud ones are not capped
+STEP_TOKENS = (2048, 8192)
+STEP_WINDOW = 16384  # the window taken when the model's is not known
+
+
+def step_tokens(window: int | None) -> int:
+    """How long a local model's one answer may be in a chat with a project (Б3)."""
+    low, high = STEP_TOKENS
+    return max(low, min(high, (window or STEP_WINDOW) // 4))
+
+
 # «Продолжить» under an answer the server broke off (portion 9, step 6; Э2; gateway/base GOES_ON): a cloud API takes
 # the conversation's last assistant turn as a finished one - the model is asked in words instead
 GO_ON_NOTE = ("[AFO hub] Your last answer above broke off midway: the server stopped before it ended. Continue it from "
@@ -726,6 +740,8 @@ class ChatService:
             system, params, version = await self._db.acall(
                 lambda conn: _answer_setup(conn, conversation_id, model_id, accepts)
             )
+            if not cloud and visible and "max_tokens" in accepts and "max_tokens" not in params:  # Б3: a loop ends
+                params["max_tokens"] = step_tokens((model.get("capabilities") or {}).get("context"))  # in a minute
             return provider, model_ref, cloud, ctx, system, params, version
 
         provider, model_ref, cloud, ctx, system, params, version = await setup(model)
