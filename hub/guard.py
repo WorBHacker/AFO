@@ -6,9 +6,12 @@ or closed a stage (an investigation's own turn does not count: it changes nothin
     the same failure  - a check's fingerprint (its failures without their noise: times, durations, temporary paths,
                         addresses) twice in a row: the next turn investigates; three times in a row: the human;
     a pendulum        - a↔b over four checks: the next turn investigates; again after that: the human;
-    thrashing         - one file changed in THRASH_TURNS turns while what fails got no fewer: the same. What a turn
-                        changed is read from the projects' trees at its start and its end (21.1) - the hub's writes,
-                        Claude Code's and the commands' alike.
+    thrashing         - one file changed in THRASH_TURNS turns while what fails got no fewer: the next turn
+                        investigates - once a file, and never the human (ВО7, the user's word: with one criterion,
+                        the tests, what fails stands at 1 until the goal is reached, so usual work on one file looked
+                        like a dead end, and in «Песочница» the files went back by themselves). What a turn changed is
+                        read from the projects' trees at its start and its end (21.1) - the hub's writes, Claude
+                        Code's and the commands' alike.
 An investigation is the plan's idea 3: for one turn writing and commands are refused; the worker reads, follows the
 calls and says the root cause and the fix it will make. Its check runs nothing - nothing could change.
 
@@ -113,21 +116,52 @@ def turn_files(check: dict[str, Any]) -> list[str]:
 
 def thrashing(history: list[dict[str, Any]], now: int, files: list[str]) -> tuple[str, int]:
     """The file changed in the most turns since what fails last got fewer, and in how many - the third signal's
-    count. `files`: what this turn changed; the earlier turns' are kept with their checks."""
+    count. `files`: what this turn changed; the earlier turns' are kept with their checks. A file the signal already
+    asked an investigation for is not counted again (`looked_into`, ВО7); of two files changed in as many turns the
+    first by name."""
     at = _progress(history, now)
     if at is None:
         return "", 0
-    counts = collections.Counter(set(files))
+    counts = collections.Counter(sorted(set(files)))
     for check in history[at + 1 :]:
-        counts.update(set(turn_files(check)))
+        counts.update(sorted(set(turn_files(check))))
+    for path in looked_into(history):
+        counts.pop(path, None)
     return counts.most_common(1)[0] if counts else ("", 0)
+
+
+def looked_into(history: list[dict[str, Any]]) -> set[str]:
+    """The files the third signal already asked an investigation for in these checks: once a file (ВО7). Read from
+    the checks themselves - a check that sent the goal to investigate with no failure repeating was the file's, and
+    which file, its own turn and the ones before it say."""
+    seen: set[str] = set()
+    for place, check in enumerate(history):
+        if check["route"] != "investigate":
+            continue
+        before = history[:place]
+        if _repeating(before, check["fingerprint"]) is None:
+            path, turns = thrashing(before, check["failing"], turn_files(check))
+            if turns >= THRASH_TURNS:
+                seen.add(path)
+    return seen
 
 
 def signal(history: list[dict[str, Any]], fp: str | None, now: int, edits: int = 0,
            edited: str = "") -> tuple[str, str] | None:  # fmt: skip
     """After a check: ("investigate" | "blocked", why) when the goal goes round in circles, else None. `history`: the
     checks since the goal last stopped, the oldest first; `fp`, `now`: this check's fingerprint and failures; `edits`:
-    the most turns that changed one file (`edited`) since what fails last got fewer (thrashing())."""
+    the most turns that changed one file (`edited`) since what fails last got fewer (thrashing()). Only a failure
+    that repeats stops the goal; a file changed turn after turn asks for its cause (ВО7)."""
+    found = _repeating(history, fp)
+    if found is not None:
+        return found
+    if edits >= THRASH_TURNS and now > 0 and _progress(history, now) is not None:
+        return "investigate", tr("файл {path} менялся в {n} ходах, а ошибок не меньше", path=edited or "?", n=edits)
+    return None
+
+
+def _repeating(history: list[dict[str, Any]], fp: str | None) -> tuple[str, str] | None:
+    """The first two signals: the same failure, a pendulum."""
     places = _worker(history)
     fps = [history[i]["fingerprint"] for i in places] + [fp]
     starts = [*places, len(history)]
@@ -144,9 +178,6 @@ def signal(history: list[dict[str, Any]], fp: str | None, now: int, edits: int =
         if a and b and a != b and (a, b) == (c, d):
             return ("blocked" if looked_after(starts[-SWING]) else "investigate"), tr(
                 "ошибки ходят по кругу: одна сменяет другую и возвращается")  # fmt: skip
-    if edits >= THRASH_TURNS and now > 0 and (at := _progress(history, now)) is not None:
-        said = tr("файл {path} менялся в {n} ходах, а ошибок не меньше", path=edited or "?", n=edits)
-        return ("blocked" if looked_after(at) else "investigate"), said
     return None
 
 

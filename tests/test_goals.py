@@ -1607,3 +1607,30 @@ def test_resume_while_the_check_still_runs_begins_no_turn_beside_it(hub, repo): 
     assert [(c["route"], c["turn"]) for c in done["checks"]] == [("continue", 1), ("achieved", 2)]
     assert note_kinds(hub, conv) == ["start", "continuation"] and len(worker.prompts) == 2
     assert "THE JUDGE SAYS: Допиши README" in hub_note(worker.prompts[1])
+
+
+# --- the audit of internal errors, part 1 (step 1.5): a file written turn after turn is not a dead end ---
+
+
+def test_a_file_written_turn_after_turn_is_looked_into_once_and_the_work_stays(hub, repo):  # noqa: F811
+    """ВО7 (the user's word, question 2): one criterion whose output differs each time, and a worker that adds to
+    work.txt every turn - usual work on a goal. The third turn was an investigation, and the check after the next
+    turn stopped the goal: in «Песочница» the files went back to the goal's start by themselves and work.txt was
+    gone. Now the file is looked into once, the goal goes on, and the work stays where it is."""
+
+    def adds(n):
+        text = "".join(f"строка {i}\n" for i in range(1, n + 1))
+        return [("write_file", {"project": "proj", "path": "work.txt", "content": text})]
+
+    script = [adds(1), "Записал.", adds(2), "Записал.", adds(3), "Записал.", "Причина: работа ещё не закончена.",
+              adds(4), "Записал.", adds(5), "Записал.", WRITE, "Готово."]  # fmt: skip
+    worker = use(hub, Gated("agent", script))
+    pid, conv = chat_with_project(hub, repo, worker, mode="sandbox")
+    differs = "if (Test-Path done.txt) { exit 0 } else { Get-Content work.txt; exit 1 }"
+    set_goal(hub, conv, criteria=[{"command": differs}])
+    done = settled(hub, conv, "achieved", "blocked")
+    routes = [c["route"] for c in done["checks"]]
+    assert routes == ["continue", "continue", "investigate", "investigated", "continue", "continue", "achieved"], routes
+    assert "work.txt" in done["checks"][2]["detail"]
+    copy = hub.app.state.chat.sandboxes / conv / pid
+    assert (copy / "work.txt").read_text(encoding="utf-8").count("строка") == 5 and (copy / "done.txt").exists()

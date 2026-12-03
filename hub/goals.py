@@ -24,7 +24,8 @@ accepted stage's, as often as it takes - never an older one: the stage stays don
 it is the goal's start, once.
 Going round in circles (11.4, hub/guard.py): the same failure twice, a pendulum, one file changed turn after turn -
 by whoever wrote it, the projects' trees at a turn's start and end say (21.1) -
-the next turn investigates (writing and commands refused, the root cause asked for); after that, the human. The
+the next turn investigates (writing and commands refused, the root cause asked for); after that, the human - for a
+failure that repeats: a file changed turn after turn is looked into once and the goal goes on (ВО7). The
 contract's constraints in the forms the hub can check are refused at the call; three tries in a turn - the human.
 Two models (11.7, the user's plan, idea 5) only when the contract names a strong one: it takes the first turn (the
 plan), an investigation and the fix after it, and the turn after going back to a checkpoint; the other turns are

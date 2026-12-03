@@ -48,7 +48,8 @@ def test_the_three_signals():
     assert guard.signal([check("a")], "b", 1, turns)[0] == "investigate"  # one file changed turn after turn
     assert guard.signal([check("a")], "b", 1, turns - 1) is None
     assert guard.signal([check("a")], "b", 0, turns) is None  # nothing fails: no thrashing
-    assert guard.signal([check(None, "investigated")], "b", 1, turns)[0] == "blocked"  # and again after the look
+    # after the look too it only asks for the cause: which file was looked into is thrashing()'s to say (ВО7)
+    assert guard.signal([check(None, "investigated")], "b", 1, turns)[0] == "investigate"
     assert guard.signal([check(None)], None, 0, 9) is None
 
 
@@ -146,3 +147,41 @@ def _short(path):
         return None
     name = Path(buffer.value).name
     return name if name.casefold() != path.name.casefold() else None
+
+
+# --- the audit of internal errors, part 1 (step 1.5): one file changed turn after turn asks for the cause, once ---
+
+
+def test_one_file_changed_turn_after_turn_asks_for_the_cause_once_and_never_stops_the_goal():
+    """ВО7 (the user's word, question 2: «только разбор причины, без остановки и отката»): with one criterion - the
+    tests - what fails stands at 1 until the goal is reached, so the third turn that wrote the same file was an
+    investigation, and the next check that was not the last one stopped the goal - in «Песочница» the files went back
+    by themselves and the work was gone. Now the third signal only asks for the cause, once a file; stopping the goal
+    and going back stay with the failures that repeat."""
+
+    def turned(fp, *files, route="continue"):
+        return {**check(fp, route), "results": [{"kind": "turn", "files": list(files)}]}
+
+    history = [turned("a", "work.txt"), turned("b", "work.txt")]
+    assert guard.thrashing(history, 1, ["work.txt"]) == ("work.txt", 3)
+    assert guard.signal(history, "c", 1, 3, "work.txt")[0] == "investigate"
+    history += [turned("c", "work.txt", route="investigate"), check(None, "investigated")]
+    edited, edits = guard.thrashing(history, 1, ["work.txt"])  # the fix after the look writes the file again
+    assert guard.signal(history, "d", 1, edits, edited) is None  # before: «blocked» - the human, or the files back
+    assert guard.looked_into(history) == {"work.txt"} and (edited, edits) == ("", 0)
+    history.append(turned("d", "work.txt", "other.py"))
+    history.append(turned("e", "work.txt", "other.py"))
+    edited, edits = guard.thrashing(history, 1, ["work.txt", "other.py"])
+    assert (edited, edits) == ("other.py", 3)  # another file is asked about too - once as well
+    assert guard.signal(history, "f", 1, edits, edited)[0] == "investigate"
+    history += [turned("f", "work.txt", "other.py", route="investigate"), check(None, "investigated")]
+    assert guard.looked_into(history) == {"work.txt", "other.py"}
+    assert guard.thrashing(history, 1, ["work.txt", "other.py"]) == ("", 0)
+    # the failures that repeat stop the goal as before, a file looked into or not
+    history += [turned("g", "work.txt")]
+    assert guard.signal(history, "g", 1, 0)[0] == "investigate"
+    history += [turned("g", "work.txt", route="investigate"), check(None, "investigated")]
+    assert guard.signal(history, "g", 1, 0)[0] == "blocked"
+    # an investigation the same failure asked for is not the file's: the file may still be asked about
+    same = [turned("a", "x.py"), turned("a", "x.py", route="investigate"), check(None, "investigated")]
+    assert guard.looked_into(same) == set() and guard.thrashing(same, 1, ["x.py"]) == ("x.py", 3)
