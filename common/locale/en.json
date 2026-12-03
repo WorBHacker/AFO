@@ -3064,6 +3064,7 @@
  "низкая": "low",
  "ничего не было задано": "nothing was set",
  "ничего не найдено": "nothing found",
+ "ничего не написано до предела длины — модель, похоже, зациклилась; попробуйте ещё раз или другую модель": "nothing written before the length limit - the model seems to have looped; try again or another model",
  "новая": "new",
  "новая задача": "new task",
  "новая модель задела другие — не записано": "the new model touched others — not saved",

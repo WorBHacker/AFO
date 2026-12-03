@@ -2100,6 +2100,30 @@ def test_a_streamed_answer(app):
     assert app.sessionText == "Сессия: 42 ток. · $0"
 
 
+def test_an_answer_that_wrote_nothing_up_to_its_limit_says_the_model_looped(app):
+    """«Стабилизация» portion 10, step 3 (the live check 2026-11-30; DirectorIssues, problem 57, Б3): gemma4-12b
+    wrote 13 780 tokens after a tool's result and showed none of them - the window had an empty answer with «обрезано
+    по лимиту» under it. Now an answer with no word and no call, stopped at its limit, says the model seems to have
+    looped - live and when the chat is opened again; one with text cut at its limit says what it said before."""
+    opened(app)
+    on = app.on_event
+    on(event("chat.run_started", model_id="llama-swap/coder"))
+    empty = {"id": 3, "role": "assistant", "model_id": "llama-swap/coder", "content": [{"type": "text", "text": ""}]}
+    on(event("chat.message", message=empty))
+    usage = {"input_tokens": 2604, "output_tokens": 13780}
+    on(event("chat.done", message_id=3, usage=usage, stats={}, cost_usd=0.0, cancelled=False, stop_reason="length"))
+    footer = app.messages.rows[app.messages.find("m3")]["footer"]
+    assert "зациклилась" in footer and "обрезано по лимиту" not in footer, footer  # the old code: «обрезано по лимиту»
+    kept = {**empty, "usage": {**usage, "stop_reason": "length"}}
+    assert "зациклилась" in rows.assistant_row(kept, {})["footer"]  # opened again
+    said = {**kept, "content": [{"type": "text", "text": "Половина ответа"}]}
+    assert rows.assistant_row(said, {})["footer"].endswith("обрезано по лимиту")
+    called = {**kept, "content": [{"type": "tool_call", "id": "c1", "name": "write_file", "input": {}}]}
+    assert "зациклилась" not in rows.assistant_row(called, {})["footer"]
+    stopped = {**kept, "usage": {**kept["usage"], "cancelled": True}}
+    assert "зациклилась" not in rows.assistant_row(stopped, {})["footer"]
+
+
 def test_an_answer_the_hub_lost_does_not_keep_the_chat_busy(app):
     """The hub restarted (or stopped) mid-answer: no chat.done or chat.error ever comes. The chat was "answering"
     forever, sending stopped instead of sending, until the window restarted."""
