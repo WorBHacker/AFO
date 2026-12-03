@@ -677,6 +677,35 @@ def test_the_tools_probe_asks_a_local_model_for_a_short_answer(served):
         probed.close()
 
 
+def test_the_same_failing_call_twice_in_a_row_ends_the_turn_in_words(hub, repo):  # noqa: F811
+    """«Стабилизация» portion 10, step 4 (the live check 2026-11-30; DirectorIssues, problem 57, Б3): gemma4-12b wrote
+    a long file four times over with its path lost - the same error from write_file each time - for 8 minutes, and
+    the turn ended with nothing. Now the same call (its long text aside) failing the same way in two steps running ends
+    the turn: the window hears what and why; a different error, a call that asks something else (test_agents'
+    test_a_batch_is_checked_before_anything_starts: two wrong batches, one word), or a call that works go on."""
+    from tests.test_tools import WS_HOST
+
+    def lost(n):  # its path lost, its text other each time - as gemma4-12b's long writes came
+        return {"project": "proj", "content": "# Часы\n" * (40 + n)}
+
+    writes = [[{"id": f"w{n}", "name": "write_file", "input": lost(n)}] for n in range(5)]
+    provider = register(hub, ToolProvider(writes))
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    conv = hub.post("/v1/conversations", json={}).json()["id"]
+    hub.put(f"/v1/conversations/{conv}/projects", json={"project_ids": [pid]})
+    assert hub.put(f"/v1/conversations/{conv}/context", json={"mode": "trusted"}).status_code == 200
+    with hub.websocket_connect("/v1/events", headers={**dict(hub.headers), **WS_HOST}) as ws:
+        ws.receive_json()
+        hub.post(f"/v1/conversations/{conv}/messages", json={"content": "Запиши часы", "model_id": "fake/echo"})
+        events = []
+        while not events or events[-1]["type"] not in ("chat.done", "chat.error"):
+            events.append(ws.receive_json())
+    assert events[-1]["type"] == "chat.error", events[-1]  # the old code: five failed writes, then «Готово»
+    said = events[-1]["payload"]["detail"]
+    assert "второй раз подряд" in said and "write_file" in said and "`path` must be" in said, said
+    assert len(provider.calls) == 2  # asked twice, not again
+
+
 def test_a_local_models_answer_in_a_chat_with_a_project_has_a_limit(served, tmp_path):
     """«Стабилизация» portion 10, step 2 (the live check 2026-11-30; DirectorIssues, problem 57, Б3): gemma4-12b ran on
     after a tool's result to the end of its window - 13 780 tokens, 4.5 minutes, an empty answer. Now a local model's

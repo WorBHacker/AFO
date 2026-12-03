@@ -193,6 +193,30 @@ def step_tokens(window: int | None) -> int:
     return max(low, min(high, (window or STEP_WINDOW) // 4))
 
 
+LONG_ARGUMENT = 200  # a string argument longer than this is a text the model writes, not what the call is (Б3)
+
+
+def _short(value: Any) -> Any:
+    if isinstance(value, str):
+        return value if len(value) <= LONG_ARGUMENT else "…"
+    if isinstance(value, dict):
+        return {k: _short(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_short(v) for v in value]
+    return value
+
+
+def failures(calls: list[dict[str, Any]], results: list[dict[str, Any]]) -> frozenset[tuple[str, str, str]]:
+    """(portion 10, step 4: Б3) A step's failed calls as (tool, its arguments but long texts, error) - not those the
+    person's «Стоп» left unrun. The same in two tool steps running ends the turn: on the live check 2026-11-30
+    gemma4-12b wrote a long file four times over without its path - its text other each time, the same error - for 8
+    minutes. A call that changed what it asks (another batch, another path) is a new try, not the same one."""
+    return frozenset((r["name"], json.dumps(_short(c.get("input")), ensure_ascii=False, sort_keys=True, default=str),
+                      str(r.get("output") or ""))
+                     for c, r in zip(calls, results, strict=False)
+                     if r.get("error") and r.get("output") != NOT_RUN)  # fmt: skip
+
+
 # «Продолжить» under an answer the server broke off (portion 9, step 6; Э2; gateway/base GOES_ON): a cloud API takes
 # the conversation's last assistant turn as a finished one - the model is asked in words instead
 GO_ON_NOTE = ("[AFO hub] Your last answer above broke off midway: the server stopped before it ended. Continue it from "
@@ -753,6 +777,7 @@ class ChatService:
         tools = None
         scale, squeezed = 1.0, 0  # how far the length guess falls short for this model; requests sent shorter again
         cuts = 0  # its answers cut off in a tool call, said to it (CUT_CALL)
+        last_failed: frozenset[tuple[str, str, str]] = frozenset()  # its last tool step's failed calls (Б3, `failures`)
         last_words = 2 if limits.autonomous and self.autonomy is not None else 0  # turns to mark a step and report
         message_id, completion = None, None  # its last step stored, its last model call: none before the first
         for step in range(limits.max_steps + 2 + last_words):
@@ -897,9 +922,18 @@ class ChatService:
                                                           "limited": True})  # fmt: skip
                     return
                 continue
-            await self._answer_tools(conversation_id, completion.tool_calls, ctx, cancel, cloud=cloud,
-                                     counted=limits.autonomous,
-                                     sees=(model.get("capabilities") or {}).get("vision") is True)  # fmt: skip
+            sees = (model.get("capabilities") or {}).get("vision") is True
+            answered = await self._answer_tools(conversation_id, completion.tool_calls, ctx, cancel, cloud=cloud,
+                                                counted=limits.autonomous, sees=sees)  # fmt: skip
+            failed = failures(completion.tool_calls, answered)  # Б3: the same call failing the same way again: stuck
+            if failed and failed & last_failed and not cancel.is_set() and not limits.autonomous:
+                name, _asked, said = sorted(failed & last_failed)[0]
+                log.info("conversation %s: %s got the same error from %s twice in a row: the turn ends",
+                         conversation_id, model["id"], name)  # fmt: skip
+                raise GatewayError(tr("Модель второй раз подряд получила ту же ошибку от {tool}: «{error}». Ход "
+                                      "остановлен — попробуйте другую модель или скажите ей, что изменить.",
+                                      tool=name, error=said[:200]))  # fmt: skip
+            last_failed = failed
             switch = self.autonomy.take_switch(conversation_id) if self.autonomy is not None else None
             if switch:  # the planner made the plan: the run's own model carries it out
                 found = await self._db.acall(lambda conn, m=switch: store.get_model(conn, m))
@@ -1122,10 +1156,11 @@ class ChatService:
         let: frozenset[str] = frozenset(),
         counted: bool = False,
         sees: bool = False,
-    ) -> None:
+    ) -> list[dict[str, Any]]:
         """Runs the calls (or answers them with `refuse` - but those in `let` -, or as not run once the user
-        stopped) and stores the results as one message. `counted`: an autonomous run's - each call is counted
-        (its plan standing still, D40); `sees`: the model takes pictures (page_check draws the page then)."""
+        stopped), stores the results as one message and gives them back. `counted`: an autonomous run's - each call
+        is counted (its plan standing still, D40); `sees`: the model takes pictures (page_check draws the page
+        then)."""
         results = []
         had_projects = bool(ctx.projects)
         for call in calls:
@@ -1225,6 +1260,7 @@ class ChatService:
         await self._bus.publish("chat.message", {"conversation_id": conversation_id, "message": message.to_json()})
         if ctx.projects and not had_projects:  # the user picked a project: its context, before the next step (D22)
             await self._store_context(conversation_id)
+        return results
 
     async def _pick_project(
         self, conversation_id: str, call: dict, ctx: ToolContext, cloud: bool, cancel
