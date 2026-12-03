@@ -9,6 +9,10 @@ Each file has a tick (17.1, D51), on by default: a file unticked stays in the sa
 «Применить выбранные (N из M)». After applying, what is left comes back ticked. A changed text file shows its hunks
 (17.4), each with a tick too: the file's tick says all, a part or none; a click on a part takes all of it again, and a
 hunk of a file that was off takes only itself.
+
+What git does not see (the audit of internal errors, ВО34): the files of the copy that .gitignore hides are rows of
+their own under the diff, their ticks off - one goes onto the project only when ticked. An apply that would take the
+copy away with such files still in it asks first; the answer says how many stayed or went.
 """
 
 from __future__ import annotations
@@ -44,6 +48,11 @@ def applied_text(result: dict[str, Any]) -> str:
         text = tr("Применено к проекту: {count} файлов", count=len(result.get("applied", [])))
     if result.get("kept"):
         text += " " + tr("Остальные файлы ({count}) ждут в песочнице.", count=len(result["kept"]))
+    if result.get("hidden_lost"):  # ВО34: what git does not see and nobody ticked
+        text += " " + tr("Скрытые от git файлы ({count}) не перенесены и удалены вместе с копией.",
+                         count=result["hidden_lost"])  # fmt: skip
+    if result.get("hidden_left"):
+        text += " " + tr("Скрытые от git файлы ({count}) остались в песочнице.", count=result["hidden_left"])
     return text
 
 
@@ -79,19 +88,35 @@ def file_row(f: dict[str, Any], key: str, skipped: frozenset | set, skipped_hunk
             "ticked": state != "none", "state": state, "choosable": choosable, "hunks": rows}  # fmt: skip
 
 
+def hidden_row(h: dict[str, Any], key: str, taken: frozenset | set) -> dict[str, Any]:
+    """A file of the copy that git does not see (ВО34), its tick off until the user sets it."""
+    if h.get("folder"):
+        label = tr("{path} — папка, скрыта от git", path=h["path"])
+        label += tr(", такая есть и в проекте: одноимённые файлы заменятся") if h.get("replaces") else ""
+    else:
+        label = tr("{path} — скрыт от git", path=h["path"])
+        label += tr(", заменит файл проекта") if h.get("replaces") else ""
+    return {"path": h["path"], "label": label, "key": key, "ticked": key in taken}
+
+
 def sandbox_rows(projects: list[dict[str, Any]], task: str = "", skipped: frozenset | set = frozenset(),
-                 skipped_hunks: dict | None = None) -> list[dict]:  # fmt: skip
+                 skipped_hunks: dict | None = None, taken: frozenset | set = frozenset()) -> list[dict]:  # fmt: skip
     rows = []
     for p in projects:
-        if not (p.get("files") or p.get("error")):
+        # what git does not see is shown for the chat's own copy; a coordinator's tasks' copies show their diff
+        hidden = [] if task else [hidden_row(h, file_key(task, p["project_id"], h["path"]), taken)
+                                  for h in p.get("hidden") or []]  # fmt: skip
+        if not (p.get("files") or p.get("error") or hidden):
             continue
         files = [file_row(f, file_key(task, p["project_id"], f["path"]), skipped, skipped_hunks or {})
                  for f in p.get("files", [])]  # fmt: skip
         ticked = sum(f["ticked"] for f in files)
+        took = sum(h["ticked"] for h in hidden)
         partial = any(f["state"] == "part" for f in files)
+        apply = (tr("Применить выбранные ({ticked} из {total})", ticked=ticked + took, total=len(files) + len(hidden))
+                 if took else apply_text(ticked, len(files), tr("Применить"), partial))  # fmt: skip
         rows.append({"id": p["project_id"], "name": p["name"], "error": p.get("error", ""), "files": files,
-                     "ticked": ticked, "partial": partial,
-                     "applyText": apply_text(ticked, len(files), tr("Применить"), partial),
+                     "hidden": hidden, "ticked": ticked + took, "partial": partial, "applyText": apply,
                      "hunked": bool(files) and all("hunks" in f for f in p["files"]),  # the hub sends hunks (17.4)
                      "lines": preview_lines({"kind": "diff", "text": p.get("diff", "")}),
                      "more": more_text(p)})  # fmt: skip
@@ -139,6 +164,8 @@ class SandboxView(QObject):
         self._tasks: list[dict[str, Any]] = []  # a coordinator's tasks' sandboxes (16.2)
         self._skipped: set[str] = set()  # the files unticked (17.1): file_key
         self._skipped_hunks: dict[str, set[int]] = {}  # a file's hunks unticked (17.4), by file_key
+        self._taken: set[str] = set()  # the files git does not see that are ticked (ВО34): file_key
+        self._goal = False  # the chat's goal is open: its copy stays after «Применить» (19.2)
         self._busy = False
 
     def _own(self) -> bool:
@@ -152,9 +179,14 @@ class SandboxView(QObject):
     def count(self) -> int:
         return sum(len(p.get("files", [])) for p in self._projects)
 
+    @Property(int, notify=changed)
+    def hiddenCount(self) -> int:
+        """The files of the chat's own copy that git does not see (ВО34)."""
+        return sum(len(p.get("hidden") or []) for p in self._projects)
+
     @Property(list, notify=changed)
     def projects(self) -> list:
-        return sandbox_rows(self._projects, "", self._skipped, self._skipped_hunks)
+        return sandbox_rows(self._projects, "", self._skipped, self._skipped_hunks, self._taken)
 
     @Property(int, notify=changed)
     def taskCount(self) -> int:
@@ -175,8 +207,11 @@ class SandboxView(QObject):
 
     @Slot(str)
     def tick(self, key: str) -> None:
-        """A file's tick (17.1): off - on; a part of it (17.4) - all of it; all - off."""
-        if key in self._skipped:
+        """A file's tick (17.1): off - on; a part of it (17.4) - all of it; all - off. One git does not see
+        (ВО34): on - off."""
+        if key in self._hidden_keys():
+            self._taken.symmetric_difference_update({key})
+        elif key in self._skipped:
             self._skipped.discard(key)
             self._skipped_hunks.pop(key, None)
         elif self._skipped_hunks.pop(key, None) is None:
@@ -200,6 +235,9 @@ class SandboxView(QObject):
     def _keys(self) -> set[str]:
         return {f["key"] for f in self._files()}
 
+    def _hidden_keys(self) -> set[str]:
+        return {h["key"] for row in self.projects for h in row["hidden"]}
+
     @Property(bool, notify=changed)
     def busy(self) -> bool:
         return self._busy
@@ -211,11 +249,15 @@ class SandboxView(QObject):
             return tr("Подзадачи: изменено {n} {files} в {k} {copies} — посмотрите и примените или отбросьте", n=n,
                       files=plural(n, "файл", "файла", "файлов"), k=k,
                       copies=plural(k, "песочнице", "песочницах", "песочницах"))  # fmt: skip
-        n = self.count
+        n, unseen = self.count, self.hiddenCount
+        if not n and unseen:
+            return tr("Песочница: в копии есть скрытые от git файлы ({count}) — посмотрите, нужны ли они в проекте",
+                      count=unseen)  # fmt: skip
         if not n:
             return tr("Песочница: модель пишет в отдельную копию проекта — здесь появятся её правки")
-        return tr("Песочница: изменено {n} {files} — посмотрите и примените или отбросьте", n=n,
+        said = tr("Песочница: изменено {n} {files} — посмотрите и примените или отбросьте", n=n,
                   files=plural(n, "файл", "файла", "файлов"))  # fmt: skip
+        return said + (" " + tr("Есть и скрытые от git: {count}.", count=unseen) if unseen else "")
 
     @Slot()
     def load(self) -> None:
@@ -231,10 +273,13 @@ class SandboxView(QObject):
                 if cid != self._conversation:
                     self._skipped.clear()
                     self._skipped_hunks.clear()
+                    self._taken.clear()
                 self._conversation = cid
                 self._projects = data.get("projects", []) if self._own() else []
                 self._tasks = data.get("tasks", [])
+                self._goal = bool(data.get("goal"))
                 keys = self._keys()  # a file gone from the sandbox takes its ticks with it
+                self._taken &= self._hidden_keys()
                 self._skipped &= keys
                 self._skipped_hunks = {k: v for k, v in self._skipped_hunks.items() if k in keys}
                 self.changed.emit()
@@ -265,13 +310,26 @@ class SandboxView(QObject):
         row = next((r for r in self.projects if r["id"] == project_id), None)
         if row is None or not row["ticked"]:
             return
-        files = None if row["ticked"] == len(row["files"]) else [f["path"] for f in row["files"] if f["ticked"]]
+        took = [h["path"] for h in row["hidden"] if h["ticked"]]  # what git does not see goes only named (ВО34)
+        everything = all(f["ticked"] for f in row["files"])
+        files = None if everything and not took else [f["path"] for f in row["files"] if f["ticked"]] + took
         hunks = parts([row]) or None
 
-        def untick() -> None:  # what is left comes back ticked
+        def untick() -> None:  # what is left comes back ticked - and what git does not see, unticked
             self._forget(row["files"])
+            self._taken -= {h["key"] for h in row["hidden"]}
 
-        self._act(lambda cid: self.app.client.apply_sandbox(cid, project_id, files, hunks), applied_text, untick)
+        def go() -> None:
+            self._act(lambda cid: self.app.client.apply_sandbox(cid, project_id, files, hunks), applied_text, untick)
+
+        left = len(row["hidden"]) - len(took)
+        if left and everything and not hunks and not self._goal:  # nothing stays in the copy: it goes, they with it
+            self.app._ask(tr("Применить без скрытых от git файлов?"),
+                          tr("В копии останутся файлы, скрытые от git ({count}): в проект они не попадут и удалятся "
+                             "вместе с копией. Чтобы взять их, отметьте их галочкой.", count=left),
+                          tr("Применить без них"), lambda yes: go() if yes else None)  # fmt: skip
+        else:
+            go()
 
     def _forget(self, files: list[dict[str, Any]]) -> None:
         for f in files:

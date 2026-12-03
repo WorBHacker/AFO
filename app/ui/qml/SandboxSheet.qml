@@ -124,6 +124,7 @@ Sheet {
             }
         }
         Rectangle {
+            visible: entry.modelData.files.length > 0
             width: parent.width
             height: Math.min(diff.implicitHeight + 16, 420)
             radius: 6
@@ -220,13 +221,33 @@ Sheet {
             font.family: Theme.uiFont
             font.pixelSize: 12
         }
+        // what git does not see in the copy (ВО34): in no diff, so it goes onto the project only with its tick
+        Text {
+            visible: entry.modelData.hidden.length > 0
+            width: parent.width
+            wrapMode: Text.Wrap
+            text: qsTr("Скрыты от git (.gitignore) — в проект попадут только с галочкой:")
+            color: Theme.p.muted
+            font.family: Theme.uiFont
+            font.pixelSize: 12
+        }
+        Repeater {
+            model: entry.modelData.hidden
+            delegate: Tick {
+                required property var modelData
+                objectName: "sandboxHidden_" + modelData.path
+                mark: modelData.ticked ? "all" : "none"
+                label: modelData.label
+                onClicked: Sandbox.tick(modelData.key)
+            }
+        }
     }
 
     Text {
         width: parent.width
         wrapMode: Text.Wrap
         text: Sandbox.taskCount ? qsTr("Подзадачи координатора писали каждая в свою копию проекта (git worktree, своя ветка). «Применить всё» переносит их правки в проекты в том порядке, в каком шли подзадачи; до этого проекты не меняются.")
-            : Sandbox.count ? qsTr("Модель писала в отдельную копию проекта (git worktree, своя ветка). Проект не менялся, пока вы не нажмёте «Применить».")
+            : Sandbox.count + Sandbox.hiddenCount ? qsTr("Модель писала в отдельную копию проекта (git worktree, своя ветка). Проект не менялся, пока вы не нажмёте «Применить».")
             : qsTr("Правок пока нет.")
         color: Theme.p.muted
         font.family: Theme.uiFont

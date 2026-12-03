@@ -23,6 +23,13 @@ sandbox's diff from then on is only what is still to go, and a file applied and 
 change. Of a changed text file, the user may take only some hunks (17.4): they are the hunks of the hub's own writes
 (hub/changes.py), worked out in git's form of the text; the part is merged as a whole file would be, and the base
 moves to it - the rest of the file waits in the sandbox.
+
+What git does not see (the audit of internal errors, ВО34; the user's word: shown, and taken by a tick): a file the
+copy holds and .gitignore hides - an .env the model wrote, what a build left - is in no diff, so it went nowhere and
+was removed with the copy, and nobody was told. The copy's changes name such files apart (`hidden`); one the user
+ticks is written onto the project as it is (nothing to merge: git keeps no version of it), with the others or
+without them; an apply that leaves some behind says how many stayed in the copy or went with it. Packages and caches
+(`projects.CACHES`) are not shown: skipping them is meant.
 """
 
 from __future__ import annotations
@@ -30,6 +37,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import dataclasses
+import filecmp
 import functools
 import os
 import re
@@ -367,11 +375,74 @@ def base_tree(folder: Path, conversation_id: str, project: Project) -> str | Non
     return _git(path, "rev-parse", base_of(path, conversation_id) + "^{tree}").strip()
 
 
+HIDDEN_MAX = 200  # the files of one folder git ignores are named one by one; a bigger folder is one row
+HIDDEN_WALK = 2000  # the files of such a folder compared with the project's, to know it has them all already
+
+
+def _inside(folder: Path, limit: int | None = None) -> list[str] | None:
+    """The files under `folder` (from it, with `/`), packages and caches aside, links not followed; None when there
+    are more than `limit`."""
+    found = []
+    for at, folders, names in os.walk(folder):
+        folders[:] = sorted(d for d in folders if d not in projects.CACHES)
+        for name in sorted(names):
+            if not os.path.islink(os.path.join(at, name)):
+                found.append((Path(at) / name).relative_to(folder).as_posix())
+            if limit is not None and len(found) > limit:
+                return None
+    return found
+
+
+def _same(mine: Path, theirs: Path) -> bool:
+    try:
+        return (theirs.is_file() and mine.stat().st_size == theirs.stat().st_size
+                and filecmp.cmp(mine, theirs, shallow=False))  # fmt: skip
+    except OSError:
+        return False
+
+
+def hidden(path: Path, root: Path) -> list[dict[str, Any]]:
+    """What the copy at `path` holds that git does not see (.gitignore, the repository's and the user's own
+    excludes) and the project at `root` has not as it is (ВО34): each file a row - `replaces` when the project has
+    another one there -, a folder of more than HIDDEN_MAX files one row (`folder`). Git names an ignored folder
+    without going into it, so a copy's own packages cost nothing here; they and the caches are not rows."""
+    listed = _git(path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+    rows: list[dict[str, Any]] = []
+    for name in sorted(n for n in listed.split("\0") if n):
+        here = path / name.rstrip("/")
+        if any(part in projects.CACHES for part in name.rstrip("/").split("/")) or os.path.islink(here) \
+                or os.path.isjunction(here):  # fmt: skip
+            continue
+        if not name.endswith("/"):
+            names = [name]
+        elif (inside := _inside(here, HIDDEN_MAX)) is not None:
+            names = [name + one for one in inside]
+        else:
+            compared = _inside(here, HIDDEN_WALK)
+            if compared is None or not all(_same(here / one, root / name / one) for one in compared):
+                rows.append({"path": name, "status": "hidden", "hunks": [], "folder": True,
+                             "replaces": (root / name).is_dir()})  # fmt: skip
+            continue
+        rows += [{"path": one, "status": "hidden", "hunks": [], "replaces": (root / one).is_file()}
+                 for one in names if not _same(path / one, root / one)]  # fmt: skip
+    return rows
+
+
+def ignored(root: Path, name: str) -> bool:
+    """Whether git ignores this path of the copy at `root` - what the write tool tells the model (ВО34)."""
+    try:
+        return projects.git(root, "check-ignore", "-q", "--", name, timeout=GIT_TIMEOUT).returncode == 0
+    except OSError, subprocess.SubprocessError:
+        return False
+
+
 def changes(folder: Path, conversation_id: str, project: Project) -> dict[str, Any]:
-    """What the model changed there: the files and the diff (new files too), against the commit it began from."""
+    """What the model changed there: the files and the diff (new files too), against the commit it began from - and,
+    apart, the files git does not see (`hidden`)."""
     path = place(folder, conversation_id, project)
     if not (path / ".git").exists():
-        return {"project_id": project.id, "name": project.name, "files": [], "diff": "", "exists": False}
+        return {"project_id": project.id, "name": project.name, "files": [], "hidden": [], "diff": "",
+                "exists": False}  # fmt: skip
     _git(path, "add", "-A")  # new files count too; the index is the sandbox's own
     base = base_of(path, conversation_id)
     names = _git(path, "diff", "--cached", "--name-status", "--no-renames", "-z", base).split("\0")
@@ -381,7 +452,8 @@ def changes(folder: Path, conversation_id: str, project: Project) -> dict[str, A
         f["hunks"] = edits.hunks(planned) if planned is not None else []  # 17.4: none for a binary file
     diff = _git(path, "diff", "--cached", "--no-renames", base)
     return {"project_id": project.id, "name": project.name, "branch": branch_name(conversation_id),
-            "files": files, "diff": diff[:DIFF_MAX], "diff_chars": len(diff), "exists": True}  # fmt: skip
+            "files": files, "hidden": hidden(path, project.root), "diff": diff[:DIFF_MAX], "diff_chars": len(diff),
+            "exists": True}  # fmt: skip
 
 
 def _versions(path: Path, base: str, files: list[dict[str, Any]]) -> list[edits.Planned | None]:
@@ -469,14 +541,27 @@ def apply(folder: Path, conversation_id: str, project: Project, only: list[str] 
     nothing left, the sandbox goes - unless `keep` (the chat's goal is still open, 19.2): the goal works on there, with
     what the user took, so the base moves past all of it. All of the files or none (ВО36): one that cannot be read
     or replaced - read-only, open in another program - is a SandboxError in the user's words before anything is
-    written, and a write that fails in the middle puts back what was written."""
+    written, and a write that fails in the middle puts back what was written. What git does not see (ВО34) goes
+    only when `only` names it - as it is, over the project's own file of that name; the rows left behind are counted
+    in the answer: `hidden_left` in a copy that stays, `hidden_lost` with a copy that goes."""
     found = changes(folder, conversation_id, project)
-    files = found["files"] if only is None else chosen(found["files"], only)
+    unseen = {h["path"]: h for h in found["hidden"]}
+    taking = [unseen[name] for name in dict.fromkeys(only or []) if name in unseen]
+    if only is None:
+        files = found["files"]
+    else:
+        seen = [name for name in only if name not in unseen]
+        files = chosen(found["files"], seen) if seen or not taking else []
     picked = parts(files, hunks or {})
-    if not found["exists"] or not files:
+
+    def said(result: dict[str, Any], stays: bool) -> dict[str, Any]:
+        left = len(unseen) - len(taking)
+        return result | ({("hidden_left" if stays else "hidden_lost"): left} if left else {})
+
+    if not found["exists"] or not (files or taking):
         if not keep:
             discard(folder, conversation_id, project)
-        return {"applied": [], "conflicts": [], "kept": []}
+        return said({"applied": [], "conflicts": [], "kept": []}, keep)
     path = place(folder, conversation_id, project)
     base = base_of(path, conversation_id)
     partial = [f for f in files if f["path"] in picked]
@@ -490,16 +575,25 @@ def apply(folder: Path, conversation_id: str, project: Project, only: list[str] 
         except OSError as exc:  # the project's file, open in a program that shares it with nobody
             raise SandboxError(_unwritten(f["path"], exc)) from exc
         planned.append((f["path"], *merged))
+    for row in taking:  # what git does not see: the copy's file as it is
+        inside = _inside(path / row["path"]) if row.get("folder") else None
+        for name in [row["path"]] if inside is None else [row["path"] + one for one in inside]:
+            try:
+                planned.append((name, (path / name).read_bytes(), True))
+            except OSError as exc:
+                raise SandboxError(_unwritten(name, exc)) from exc
     # and every file looked at before the first write (ВО36): one that cannot be replaced stops it all too
     looked = [(name, _looked_at(project.root, name, data), data) for name, data, _clean in planned]
     _write_all([(name, *found_there, data) for name, found_there, data in looked if found_there is not None])
     kept = [f["path"] for f in found["files"] if f not in files or f["path"] in taken]
     if kept or keep:
-        _advance(project, path, conversation_id, base, [f["path"] for f in files], taken)
+        if files:
+            _advance(project, path, conversation_id, base, [f["path"] for f in files], taken)
     else:
         discard(folder, conversation_id, project)
-    return {"applied": [name for name, _data, _clean in planned],
-            "conflicts": [name for name, _data, clean in planned if not clean], "kept": kept}  # fmt: skip
+    return said({"applied": [name for name, _data, _clean in planned],
+                 "conflicts": [name for name, _data, clean in planned if not clean], "kept": kept},
+                bool(kept or keep))  # fmt: skip
 
 
 # «Применить» is all or nothing (the audit of internal errors, ВО36): the files were written one after another, and

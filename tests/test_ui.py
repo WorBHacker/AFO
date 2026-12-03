@@ -13728,3 +13728,85 @@ def test_the_sheet_says_when_keys_will_not_be_kept(qapp):
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+# --- the audit of internal errors, part 1 (step 1.2): the sandbox sheet shows what git does not see ---
+
+
+def test_the_sandbox_shows_what_git_does_not_see(qapp):
+    """ВО34 (the user's word, question 1): the files of the copy that .gitignore hides are rows of their own in the
+    sheet, with ticks that are off; a ticked one goes with the apply; an apply that would take the copy away with
+    such files in it asks first; and the answer says how many stayed or went."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+    from app.ui.sandbox_view import applied_text
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        opened(app)
+        view = app.sandbox_view
+        env = {"path": ".env", "status": "hidden", "hunks": [], "replaces": True}
+        dist = {"path": "dist/", "status": "hidden", "hunks": [], "folder": True, "replaces": False}
+        only_hidden = {"project_id": "p1", "name": "LocalChat", "exists": True, "diff": "", "files": [],
+                       "hidden": [env]}  # fmt: skip
+        client.sandboxed = [only_hidden]
+        app.setChatMode("sandbox")
+        wait_until(lambda: not app.bg.busy and view.active)
+        wait_until(lambda: len(view.projects) == 1)  # a copy with nothing but such a file is shown too
+        bar = quick.window.findChild(QObject, "sandboxReview")
+        assert view.count == 0 and view.hiddenCount == 1 and bar.property("visible")
+        assert "скрытые от git" in view.summary
+        client.sandboxed = [only_hidden | {"files": [{"path": "docs.md", "status": "added", "hunks": []}],
+                                           "hidden": [env, dist]}]  # fmt: skip
+        app.on_event({"type": "sandbox.changed", "payload": {"conversation_id": "c1", "project_id": "p1"}})
+        wait_until(lambda: not app.bg.busy and view.count == 1 and view.hiddenCount == 2)
+        row = view.projects[0]
+        assert [h["label"] for h in row["hidden"]] == [".env — скрыт от git, заменит файл проекта",
+                                                       "dist/ — папка, скрыта от git"]  # fmt: skip
+        assert [h["ticked"] for h in row["hidden"]] == [False, False] and row["applyText"] == "Применить"
+        sheet = quick.window.findChild(QObject, "sandboxSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened"))
+        body = sheet.property("contentItem")
+        wait_until(lambda: item_named(body, "sandboxHidden_dist/") is not None)
+        assert item_named(body, "sandboxHidden_.env").property("mark") == "none"
+
+        view.apply("p1")  # the copy would go, and the two files with it: asked first
+        assert app.question["title"] == "Применить без скрытых от git файлов?" and "(2)" in app.question["text"]
+        app.answer(False)
+        assert client.sandbox_calls == []
+        item_named(body, "sandboxHidden_.env").clicked.emit()
+        row = view.projects[0]
+        assert [h["ticked"] for h in row["hidden"]] == [True, False]
+        assert row["applyText"] == "Применить выбранные (2 из 3)"
+        view.apply("p1")  # one is still left behind
+        assert "(1)" in app.question["text"]
+        app.answer(True)
+        wait_until(lambda: not app.bg.busy and client.sandbox_calls)
+        assert client.sandbox_calls == [("apply", "c1", "p1", ["docs.md", ".env"])]
+
+        # a chat whose goal is open keeps its copy: nothing would be lost, nothing is asked
+        client.sandbox_calls.clear()
+        kept = only_hidden | {"files": [{"path": "docs.md", "status": "added", "hunks": []}]}
+        client.sandbox = lambda cid: {"projects": [kept], "tasks": [], "goal": True}
+        app.on_event({"type": "sandbox.changed", "payload": {"conversation_id": "c1", "project_id": "p1"}})
+        wait_until(lambda: not app.bg.busy and view.count == 1 and view.hiddenCount == 1)
+        assert not view.projects[0]["hidden"][0]["ticked"]  # what was ticked before does not stay ticked
+        view.apply("p1")
+        wait_until(lambda: not app.bg.busy and client.sandbox_calls)
+        assert client.sandbox_calls == [("apply", "c1", "p1", None)]
+        said = applied_text({"applied": ["docs.md"], "conflicts": [], "kept": [], "hidden_lost": 2})
+        assert said == ("Применено к проекту: 1 файлов Скрытые от git файлы (2) не перенесены и удалены вместе с "
+                        "копией.")  # fmt: skip
+        assert applied_text({"applied": [], "conflicts": [], "kept": ["a"], "hidden_left": 1}).endswith(
+            "Скрытые от git файлы (1) остались в песочнице.")  # fmt: skip
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()

@@ -29,7 +29,7 @@ Rectangle {
         PlainButton {
             id: review
             objectName: "sandboxReview"
-            visible: Sandbox.count > 0 || Sandbox.taskCount > 0
+            visible: Sandbox.count > 0 || Sandbox.taskCount > 0 || Sandbox.hiddenCount > 0
             text: qsTr("Посмотреть правки")
             anchors.verticalCenter: parent.verticalCenter
             onClicked: bar.reviewRequested()

@@ -705,3 +705,88 @@ def test_a_refused_apply_is_said_in_words_at_once_and_after_the_turn(hub, repo):
     assert [(f["project_id"], f["detail"]) for f in failed] == [(pid, TROUBLES["read-only"])]
     assert [(repo / name).read_text(encoding="utf-8") for name in THREE] == ["old\n"] * 3
     assert hub.post(url).json()["applied"] == [*THREE]  # the file is free: it goes
+
+
+# --- the audit of internal errors, part 1 (step 1.2): files git does not see are shown and go by a tick ---
+
+
+def test_files_git_does_not_see_go_to_the_project_by_a_tick(repo, tmp_path, monkeypatch):
+    """ВО34 (the user's word, question 1: «показывать и переносить по галочке»): what .gitignore hides - an .env the
+    model wrote, what a build left in build/ - was in no list of the copy's changes, went nowhere on «Применить», and
+    was removed with the copy; neither the model nor the window was told. Now the copy's changes name such files
+    apart (`hidden`), a ticked one goes onto the project as the others do, and an apply that leaves them behind says
+    how many stayed or went with the copy. Packages and caches are not such files: skipping them is meant."""
+    folder, project = tmp_path / "worktrees", project_of(repo)
+    write(repo, ".gitignore", "secret.txt\nbuild/\n.env\ndist/\nnode_modules/\n__pycache__/\n")
+    run_git(repo, "add", ".gitignore")
+    run_git(repo, "commit", "-q", "-m", "more is hidden")
+
+    def copy(chat, files):
+        inside = sb.ensure(folder, chat, project).root
+        for name, text in files.items():
+            (inside / name).parent.mkdir(parents=True, exist_ok=True)
+            write(inside, name, text)
+        return inside
+
+    def hidden(chat):
+        return [(h["path"], h["replaces"]) for h in sb.changes(folder, chat, project)["hidden"]]
+
+    inside = copy("conv-h1", {"docs.md": "# Доки\n", ".env": "KEY=1\n", "build/result.txt": "built\n",
+                              "node_modules/pkg/index.js": "x\n", "src/__pycache__/app.pyc": "x\n"})  # fmt: skip
+    done = sb.apply(folder, "conv-h1", project, only=["docs.md", ".env", "build/result.txt"])
+    assert done == {"applied": ["docs.md", ".env", "build/result.txt"], "conflicts": [], "kept": []}
+    assert (repo / ".env").read_text(encoding="utf-8") == "KEY=1\n"
+    assert (repo / "build" / "result.txt").read_text(encoding="utf-8") == "built\n"
+    assert (repo / "build" / "out.bin").read_bytes() == b"\0\1\2"  # the project's own hidden files stay
+    assert not (repo / "node_modules").exists() and not (repo / "src" / "__pycache__").exists()
+    assert not inside.exists()
+
+    # without its tick a hidden file stays behind - and the answer says how many went with the copy
+    copy("conv-h2", {"more.md": "# Ещё\n", ".env": "KEY=2\n", "build/result.txt": "built\n", "build/new.txt": "n\n"})
+    assert named(sb.changes(folder, "conv-h2", project)) == [{"path": "more.md", "status": "added"}]
+    assert hidden("conv-h2") == [(".env", True), ("build/new.txt", False)]  # one the project has as it is: not shown
+    done = sb.apply(folder, "conv-h2", project)
+    assert done == {"applied": ["more.md"], "conflicts": [], "kept": [], "hidden_lost": 2}
+    assert (repo / ".env").read_text(encoding="utf-8") == "KEY=1\n" and not (repo / "build" / "new.txt").exists()
+
+    # a folder of many files is one row; what stays in a copy that stays is said too
+    monkeypatch.setattr(sb, "HIDDEN_MAX", 3)
+    many = {f"dist/f{n}.js": f"{n}\n" for n in range(4)}
+    inside = copy("conv-h3", {"a.md": "a\n", "b.md": "b\n", **many, "dist/__pycache__/x.pyc": "x\n"})
+    found = sb.changes(folder, "conv-h3", project)
+    assert [(h["path"], h.get("folder", False), h["replaces"]) for h in found["hidden"]] == [("dist/", True, False)]
+    done = sb.apply(folder, "conv-h3", project, only=["a.md"])
+    assert done == {"applied": ["a.md"], "conflicts": [], "kept": ["b.md"], "hidden_left": 1}
+    done = sb.apply(folder, "conv-h3", project, only=["dist/"])
+    assert done == {"applied": sorted(many), "conflicts": [], "kept": ["b.md"]}
+    assert sorted(p.name for p in (repo / "dist").iterdir()) == [f"f{n}.js" for n in range(4)]  # and no cache
+    assert inside.exists() and sb.changes(folder, "conv-h3", project)["hidden"] == []  # the project has them all
+    with pytest.raises(sb.SandboxError, match="not in the sandbox: nope"):
+        sb.apply(folder, "conv-h3", project, only=["nope.txt"])
+
+
+def test_a_sandbox_chat_says_what_git_does_not_see(hub, repo):  # noqa: F811
+    """ВО34 through the hub: the write tool tells the model that git ignores the file it wrote - it is in no diff and
+    reaches the project only by the user's tick; the window's list names it apart, and «Применить» with its tick
+    takes it."""
+    write(repo, ".gitignore", "secret.txt\nbuild/\n*.local\n")
+    run_git(repo, "add", "-A")
+    run_git(repo, "commit", "-q", "-m", "the user's own work, committed")
+    local = {"id": "w1", "name": "write_file",
+             "input": {"project": "proj", "path": "settings.local", "content": "port = 1\n"}}  # fmt: skip
+    doc = {"id": "w2", "name": "write_file", "input": {"project": "proj", "path": "docs.md", "content": "# Д\n"}}
+    pid, conv, _provider = setup_chat(hub, repo, [[local, doc]], mode="sandbox")
+    say(hub, conv)
+    results = {c["id"]: c for m in finished(hub, conv) if m["role"] == "tool" for c in m["content"]}
+    assert "git ignores this file" in results["w1"]["output"] and "only if the user ticks it" in results["w1"]["output"]
+    assert "git ignores" not in results["w2"]["output"] and "in the sandbox" in results["w2"]["output"]
+    shown = hub.get(f"/v1/conversations/{conv}/sandbox").json()
+    assert shown["goal"] is False and named(shown["projects"][0]) == [{"path": "docs.md", "status": "added"}]
+    assert [(h["path"], h["status"], h["replaces"]) for h in shown["projects"][0]["hidden"]] == [
+        ("settings.local", "hidden", False)]  # fmt: skip
+    url = f"/v1/conversations/{conv}/sandbox/{pid}/apply"
+    assert hub.post(url, json={"files": ["settings.local"]}).json() == {
+        "applied": ["settings.local"], "conflicts": [], "kept": ["docs.md"]}  # fmt: skip
+    assert (repo / "settings.local").read_text(encoding="utf-8") == "port = 1\n" and not (repo / "docs.md").exists()
+    assert hub.get(f"/v1/conversations/{conv}/sandbox").json()["projects"][0]["hidden"] == []
+    assert hub.post(url).json() == {"applied": ["docs.md"], "conflicts": [], "kept": []}

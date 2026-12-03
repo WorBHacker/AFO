@@ -38,12 +38,16 @@ async def sandbox_changes(conversation_id: str, request: Request,
             try:
                 found.append(await asyncio.to_thread(sb.changes, folder, conversation_id, project))
             except sb.SandboxError as exc:
-                found.append({"project_id": project.id, "name": project.name, "files": [], "diff": "",
+                found.append({"project_id": project.id, "name": project.name, "files": [], "hidden": [], "diff": "",
                               "exists": False, "error": str(exc)})  # fmt: skip
+    # `goal`: the chat's goal is open - its copy stays after «Применить» (19.2), and so does what git does not see
+    # in it (ВО34): the window warns of losing that only when the copy would go
+    goal = await request.app.state.db.acall(lambda conn: goal_of(conn, conversation_id)) is not None
     try:
-        return {"projects": found, "tasks": await request.app.state.agents.task_changes(conversation_id)}
+        tasks = await request.app.state.agents.task_changes(conversation_id)
     except sb.SandboxError as exc:
-        return {"projects": found, "tasks": [], "tasks_error": str(exc)}
+        return {"projects": found, "goal": goal, "tasks": [], "tasks_error": str(exc)}
+    return {"projects": found, "goal": goal, "tasks": tasks}
 
 
 async def _one(request: Request, conversation_id: str, project_id: str):
@@ -54,7 +58,8 @@ async def _one(request: Request, conversation_id: str, project_id: str):
 
 
 class Files(BaseModel):
-    files: list[str] | None = None  # the files ticked (17.1); none: every file
+    # the files ticked (17.1); none: every file git sees - one it does not see (`hidden`, ВО34) goes only named here
+    files: list[str] | None = None
     hunks: dict[str, list[int]] | None = None  # of a file, only these hunks (17.4) - their index in its `hunks`
 
 

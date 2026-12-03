@@ -1387,6 +1387,10 @@ class ChatService:
             return f"could not write {planned.path}: {exc.strerror or exc}", True
         await self._bus.publish("sandbox.changed", {"conversation_id": conversation_id, "project_id": project.id,
                                                     "path": str(planned.path)}, project_id=project.id)  # fmt: skip
+        if await asyncio.to_thread(sandbox.ignored, project.root, planned.path):  # ВО34: it is in no diff
+            return (f"{changes.summary(planned)} - in the sandbox; git ignores this file (.gitignore), so it is in no "
+                    "diff: it reaches the project only if the user ticks it in the list of the sandbox's changes, "
+                    "and is gone with the sandbox otherwise"), False  # fmt: skip
         return (f"{changes.summary(planned)} - in the sandbox: the user sees the diff and applies it to the project "
                 "or throws it away"), False  # fmt: skip
 
