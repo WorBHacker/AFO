@@ -17,6 +17,11 @@ from .gateway import GatewayError
 SETTING = "models.tool_probe"  # {model_id: {"result", "at"}} in the hub's settings table
 RESULTS = ("native", "text", "none")  # a real call; a call written in its text (the hub reads it, 61.6); none
 PROBE_S = 300.0  # a local model may load for minutes (as «Проверить»)
+# (portion 10, step 1: А3) a local model's answer to the probe at most this long: whether it called the tool shows at
+# once - a model that does not stop (llama3.1-8b-text: it goes on with the text) wrote to the end of its window, 132 s
+# on the live check; a thinking model's short reasoning on «low» fits in it. A cloud one is not capped: its provider
+# may want room for its thinking budget
+PROBE_TOKENS = 1024
 TOOL: dict[str, Any] = {
     "name": "get_time",
     "description": "The current date and time on the user's computer. Call it to know the time; nothing else does.",
@@ -38,15 +43,16 @@ def keep(conn: sqlite3.Connection, model_id: str, result: str) -> dict[str, str]
     return found[model_id]
 
 
-async def probe(gateway: Any, model_id: str) -> str:
+async def probe(gateway: Any, model_id: str, *, local: bool = False) -> str:
     """One request with TOOL: "native" - it called it; "text" - it wrote the call in its answer (61.6: the hub's
-    llama-swap provider reads such a call, its id `text_call_…`); "none" - it answered without. Raises GatewayError
-    (and TimeoutError) when the model does not answer."""
+    llama-swap provider reads such a call, its id `text_call_…`); "none" - it answered without, or a `local` model
+    reached PROBE_TOKENS without a call. Raises GatewayError (and TimeoutError) when the model does not answer."""
     provider, ref = gateway.resolve(model_id)
+    capped = {"params": {"max_tokens": PROBE_TOKENS}} if local and "max_tokens" in gateway.accepts(model_id) else {}
     end = None
     async with asyncio.timeout(PROBE_S):
         async for event in provider.stream_chat(ref, [{"role": "user", "content": ASK}], "low", asyncio.Event(),
-                                                tools=[TOOL]):  # fmt: skip
+                                                tools=[TOOL], **capped):  # fmt: skip
             if event.kind == "end":
                 end = event
     if end is None:

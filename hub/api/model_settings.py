@@ -150,7 +150,7 @@ async def probe_tools(request: Request, body: Check, client: Annotated[Client, D
         raise HTTPException(status_code=402, detail="a budget for this model is used up")
     counted = _Counted(state.gateway)
     try:
-        result = await tool_probe.probe(counted, model["id"])
+        result = await tool_probe.probe(counted, model["id"], local=model["locality"] != "cloud")
     except (GatewayError, TimeoutError) as exc:
         raise HTTPException(status_code=502, detail=str(exc) or tr("модель не ответила за 5 минут")) from exc
     end = counted.end
@@ -175,6 +175,9 @@ class _Counted:
     def resolve(self, model_id: str) -> tuple[Any, str]:
         self._provider, ref = self._gateway.resolve(model_id)
         return self, ref
+
+    def accepts(self, model_id: str) -> frozenset[str]:
+        return self._gateway.accepts(model_id)  # (portion 10, step 1) whether the probe may cap the answer
 
     async def stream_chat(self, *args: Any, **kwargs: Any) -> AsyncIterator[StreamEvent]:
         async with contextlib.aclosing(self._provider.stream_chat(*args, **kwargs)) as events:
