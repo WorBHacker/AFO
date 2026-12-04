@@ -117,10 +117,8 @@ class ProcessScanner:
             self._known.clear()
             return {}
         listening: dict[int, set[int]] = {}
-        with contextlib.suppress(psutil.Error, OSError):
-            for conn in psutil.net_connections(kind="tcp"):
-                if conn.status == psutil.CONN_LISTEN and conn.pid and conn.laddr:
-                    listening.setdefault(conn.pid, set()).add(conn.laddr.port)
+        for pid, _address, port in listening_sockets():
+            listening.setdefault(pid, set()).add(port)
         alive: set[tuple[int, float]] = set()
         found: dict[str, list[dict[str, Any]]] = {}
         for process in psutil.process_iter(["pid", "ppid", "create_time"]):
@@ -165,6 +163,29 @@ class ProcessScanner:
         for key in [k for k in self._known if k not in alive]:
             del self._known[key]
         return {pid: as_tree(without_launchers(found[pid])) for pid in sorted(found)}
+
+
+def listening_sockets() -> list[tuple[int, str, int]]:
+    """(pid, address, port) of each TCP socket listening on this computer, of the processes that can be read. The
+    system's list where it gives one; a Mac gives it to root alone - psutil's AccessDenied, and the ports were none,
+    silently (the macOS plan, M1.3б) - and there each process is asked for its own sockets: all of them in ~10 ms,
+    root's are not read, as on Windows what cannot be read is not said."""
+    try:
+        return [(conn.pid, conn.laddr.ip, conn.laddr.port) for conn in psutil.net_connections(kind="tcp")
+                if conn.status == psutil.CONN_LISTEN and conn.pid and conn.laddr]  # fmt: skip
+    except psutil.AccessDenied:
+        pass
+    except psutil.Error, OSError:
+        return []
+    found = []
+    for process in psutil.process_iter():
+        try:
+            sockets = process.net_connections(kind="tcp")
+        except psutil.Error, OSError:
+            continue
+        found += [(process.pid, conn.laddr.ip, conn.laddr.port) for conn in sockets
+                  if conn.status == psutil.CONN_LISTEN and conn.laddr]  # fmt: skip
+    return found
 
 
 def _ports(found: dict[str, list[dict[str, Any]]]) -> dict[tuple[str, int], dict[str, Any]]:
@@ -354,12 +375,11 @@ def is_alive(pid: int) -> bool:
 def listener(port: int) -> dict[str, Any] | None:
     """Who listens on this TCP port of this computer: {pid, name, exe} ('' for what cannot be read); None when nobody
     does, or it cannot be seen (23.4: llama-swap's port held by another program)."""
-    with contextlib.suppress(psutil.Error, OSError):
-        for conn in psutil.net_connections(kind="tcp"):
-            if conn.status == psutil.CONN_LISTEN and conn.laddr and conn.laddr.port == port and conn.pid:
-                found = {"pid": conn.pid, "name": "", "exe": ""}
-                for key in ("name", "exe"):
-                    with contextlib.suppress(psutil.Error, OSError):
-                        found[key] = getattr(psutil.Process(conn.pid), key)()
-                return found
+    for pid, _address, held in listening_sockets():
+        if held == port:
+            found = {"pid": pid, "name": "", "exe": ""}
+            for key in ("name", "exe"):
+                with contextlib.suppress(psutil.Error, OSError):
+                    found[key] = getattr(psutil.Process(pid), key)()
+            return found
     return None

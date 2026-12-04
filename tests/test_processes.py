@@ -101,7 +101,8 @@ def test_a_server_in_a_project_is_found_with_its_port(repo, server):
     row = by_pid[server.pid]
     assert server.port in row["ports"] and row["hub"] and row["cwd"] == ""
     assert row["args"].startswith("-c ") and "socket" in row["args"]
-    assert server.process.pid not in by_pid  # the launcher is folded into its interpreter
+    if server.process.pid != server.pid:  # Windows: the venv's python.exe is a launcher (a Mac's is a link)
+        assert server.process.pid not in by_pid  # the launcher is folded into its interpreter
     assert any(p["depth"] > row["depth"] for p in found)  # the child, under it
     assert all(p["memory_mb"] > 0 for p in found)
     assert scanner.scan([]) == {}

@@ -256,15 +256,12 @@ def _listening_pythons() -> list[int]:
     """The ports Python programs other than this hub listen on here, loopback or every address: where another AFO
     hub may be (the installed copy and the development folder each run one - the audit of complaint 16, point 3)."""
     me, ports = os.getpid(), set()
-    with contextlib.suppress(psutil.Error, OSError):
-        for conn in psutil.net_connections(kind="tcp"):
-            if conn.status != psutil.CONN_LISTEN or not conn.laddr or not conn.pid or conn.pid == me:
-                continue
-            if conn.laddr.ip not in ("127.0.0.1", "0.0.0.0", "::1", "::"):
-                continue
-            with contextlib.suppress(psutil.Error, OSError):
-                if psutil.Process(conn.pid).name().lower().startswith("python"):
-                    ports.add(conn.laddr.port)
+    for pid, address, port in processes.listening_sockets():
+        if pid == me or address not in ("127.0.0.1", "0.0.0.0", "::1", "::"):
+            continue
+        with contextlib.suppress(psutil.Error, OSError):
+            if psutil.Process(pid).name().lower().startswith("python"):
+                ports.add(port)
     return sorted(ports)
 
 

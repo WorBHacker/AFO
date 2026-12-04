@@ -28,6 +28,7 @@ jobs:
             tests: >-
               tests/test_installer.py tests/test_terminals.py tests/test_commands.py tests/test_claude_code.py
               tests/test_client_rights.py tests/test_entry_points.py tests/test_mcp_stdio.py tests/test_autostart.py
+              tests/test_processes.py
               tests/test_ui.py::test_key_sequences tests/test_ui.py::test_a_macs_keys_in_the_terminal
               tests/test_ui.py::test_the_terminals_keys_in_the_window tests/test_ui.py::test_terminal_panel
           - os: macos-26  # Apple Silicon; macos-14 is retired (GitHub, 2026-11)
@@ -37,6 +38,10 @@ jobs:
               tests/test_installer.py::test_the_mac_has_its_own_lock_at_the_same_versions
               tests/test_entry_points.py tests/test_mcp_stdio.py
               tests/test_autostart.py::test_llama_swap_starts_in_a_session_of_its_own
+              tests/test_autostart.py::test_llama_swap_moves_off_a_port_another_program_holds
+              tests/test_processes.py::test_who_listens_on_a_port
+              tests/test_processes.py::test_a_server_in_a_project_is_found_with_its_port
+              tests/test_processes.py::test_stopping_a_project_process
               tests/test_terminals.py
               tests/test_ui.py::test_key_sequences tests/test_ui.py::test_a_macs_keys_in_the_terminal
               tests/test_ui.py::test_the_terminals_keys_in_the_window tests/test_ui.py::test_terminal_panel
