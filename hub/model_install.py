@@ -667,6 +667,11 @@ class Installer:
         # beside it by `_seeing`); put off as by a senior
         self._played: Played | None = None
         self._seeing: asyncio.Task | None = None
+        # «Запустить сейчас» («Стабилизация», portion 11): the trials it may start - waiting for a game, a program
+        # drawing, another's model or the quiet (`forcible`, in their rows) -, and those it started: they wait for none
+        # of these and their answers are taken, to the trial's end (`_forced`)
+        self.forcible: set[str] = set()
+        self._forced: set[str] = set()
         # a picture install choosing its files and a deletion counting who else names a file (47.3): one at a time
         self._files = asyncio.Lock()
         # the engine on its way (39.3: the scanner, the wizard): an install waits for it, not a 409; set by the server
@@ -1639,7 +1644,8 @@ class Installer:
     async def _publish(self, job_id: str) -> None:
         found = await self._db.acall(lambda conn: job(conn, job_id))
         if found is not None:
-            await self._bus.publish("install.changed", {"job": (await self.mark_lost([found]))[0]})
+            row = (await self.mark_lost([found]))[0]
+            await self._bus.publish("install.changed", {"job": {**row, "forcible": job_id in self.forcible}})
 
     async def _set(self, job_id: str, **fields: Any) -> None:
         await self._db.acall(lambda conn: _update(conn, job_id, **fields))
@@ -2025,6 +2031,19 @@ class Installer:
             raise InstallError(tr("приостановить можно только загрузку"))
         return await self._get(job_id)
 
+    async def now(self, job_id: str) -> dict[str, Any]:
+        """«Запустить сейчас» (portion 11; the user's word «нужно добавить принудительный запуск»): a trial waiting for
+        a game, a program drawing, another's model or the quiet goes at once, and its answer is taken - 48.9б4 is not
+        for it - to its end, after a senior's stop too. The person's card, a chat and the Studio still go first."""
+        await self._get(job_id)
+        if job_id not in self.forcible:
+            raise InstallError(tr("запустить сейчас можно только пробный запуск, который ждёт игру, другую программу "
+                                  "или тишину на видеокарте"))  # fmt: skip
+        self._forced.add(job_id)
+        self.forcible.discard(job_id)
+        await self._publish(job_id)
+        return {**await self._get(job_id), "forcible": False}
+
     async def resume(self, job_id: str, client: Any) -> dict[str, Any]:
         """«Продолжить», «Повторить» - and «Вернуть в llama-swap» (34.4): a model whose block is gone from the config
         goes through the config and the trial again; its files are there."""
@@ -2296,6 +2315,7 @@ class Installer:
         job_id = found["id"]
         cancel = self._cancel[job_id] = threading.Event()
         self._wanted.pop(job_id, None)
+        deferred = False  # put off by a senior: «Запустить сейчас» holds for the trial when it goes on (portion 11)
         try:
             engine = found["plan"].get("engine")
             if found["status"] == "trialwait":  # «Пробный запуск» of a model added (34.5), a trial a senior stopped
@@ -2341,6 +2361,7 @@ class Installer:
                 await self._set(job_id, status=wanted, error="")
         except _Deferred as exc:  # 48.9в: the card is a senior's; 48.9б4: a game was on it - the trial waits for it
             # still, nothing failed
+            deferred = True
             log.info("install %s: its trial put off (%s); tried again once the card is still", job_id,
                      str(exc) or "a senior on the card")  # fmt: skip
             self._quiet.add(job_id)
@@ -2352,6 +2373,9 @@ class Installer:
             if self._seeing is not None:  # started in `_card`
                 self._seeing.cancel()
             self._played = self._seeing = None
+            self.forcible.discard(job_id)
+            if not deferred:
+                self._forced.discard(job_id)
             self.card.give(TRIAL)  # taken in `_card`: the trial has ended, or never began
             self._cancel.pop(job_id, None)
             self.speed.pop(job_id, None)
@@ -2381,11 +2405,15 @@ class Installer:
         goes through that gate. Meanwhile «ждёт пробного запуска». A senior stops the trial (48.9в, `_stop_trial`);
         stopped, it is background work (`background`): it waits for the card still for QUIET_S (48.9б2) - not as soon
         as the chat ends, or the models go to and fro on each message. A game on the card (48.9б5): nothing is loaded
-        beside it - the trial, by the person's button too, waits for the card still, and says why."""
+        beside it - the trial, by the person's button too, waits for the card still, and says why. «Запустить сейчас»
+        (portion 11, `now`) - none of these is waited for, and the answer is taken beside them."""
         quiet = Quiet(self.card) if background else None
         while True:
-            other = self.card.other()  # a game, another program's model (after 45.5)
-            if quiet is None and other:  # 48.9б5: its answer would not be taken (48.9б4) - not loaded
+            forced = job_id in self._forced  # the person's «Запустить сейчас» (portion 11)
+            other = None if forced else self.card.other()  # a game, another program's model (after 45.5)
+            if forced:
+                quiet = None
+            elif quiet is None and other:  # 48.9б5: its answer would not be taken (48.9б4) - not loaded
                 quiet = Quiet(self.card)
             if (quiet.look() if quiet is not None else not self.card.asked) and self.card.try_take(
                     TRIAL, chats=chats, stop=self._stop_trial):  # fmt: skip
@@ -2394,16 +2422,30 @@ class Installer:
                 raise hf.Cancelled()
             # waiting for the person's card (48.9д), a game to end (48.9б5), another's model to go - and why, by name
             why = tr(GIVEN_WORDS) if self.card.given else card_words(other)
+            # «Запустить сейчас» is offered while it waits for those or for the quiet - not for the person's card, a
+            # chat or the Studio: they go first still
+            can = not forced and not self.card.given and (bool(other) or quiet is not None)
+            offered = job_id in self.forcible
+            if can:
+                self.forcible.add(job_id)
+            else:
+                self.forcible.discard(job_id)
             found = await self._get(job_id)
             if found["status"] != "trialwait" or found["error"] != why:
                 await self._set(job_id, status="trialwait", error=why)
+            elif can != offered:
+                await self._publish(job_id)
             if why:
                 self._card_said[job_id] = why
             await asyncio.sleep(CARD_WAIT_S)
         self._deferring = False  # before any `await`: a stop said from now on is this trial's
         self._quiet.discard(job_id)
-        self._played = Played(self.card)  # 48.9б4: a game on the card from now on - no verdict; looked at beside it
-        self._seeing = asyncio.create_task(self._played.watch(CARD_WAIT_S))
+        self.forcible.discard(job_id)
+        # 48.9б4: a game on the card from now on - no verdict; looked at beside it. Not for one the person started
+        # by «Запустить сейчас»: its answer is taken
+        self._played = None if job_id in self._forced else Played(self.card)
+        if self._played is not None:
+            self._seeing = asyncio.create_task(self._played.watch(CARD_WAIT_S))
         if (await self._get(job_id))["error"] in (tr(GIVEN_WORDS), self._card_said.pop(job_id, None)):  # the card is
             await self._set(job_id, error="")  # the trial's: no longer waiting
 
