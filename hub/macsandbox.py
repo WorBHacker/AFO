@@ -16,7 +16,6 @@ is not run outside it.
 
 from __future__ import annotations
 
-import fcntl
 import os
 import shutil
 import sys
@@ -54,6 +53,8 @@ def available() -> bool:
 
 def on_disk(path: Path) -> str:
     """The path as the disk keeps it: every link followed, each name in the case and form it was made with."""
+    import fcntl  # not Windows': hub/agent_tools.py imports this module there too
+
     fd = os.open(path, os.O_RDONLY)
     try:
         return fcntl.fcntl(fd, F_GETPATH, b"\0" * PATH_MAX).split(b"\0", 1)[0].decode()
