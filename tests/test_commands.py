@@ -2,7 +2,9 @@
 ones every time, run in a real hub terminal and waited for."""
 
 import os
+import subprocess
 import time
+from pathlib import Path
 
 from hub.approvals import grant_key, network
 from hub.commands import asks, tree_work, working
@@ -143,6 +145,31 @@ def test_a_command_waiting_for_an_answer_is_stopped_early(hub, repo, monkeypatch
     say(hub, quiet)
     output = result_of(finished(hub, quiet))["output"]
     assert "exit code 0" in output and "готово" in output
+
+
+def test_the_model_hears_the_shell_its_commands_run_in(tmp_path):
+    """The macOS plan, M1.6: a model told «PowerShell» on a Mac wrote `Test-Path` and `-Confirm:$false`, which zsh
+    does not know. The tool, its short text and the goal's draft name the shell a terminal of the hub runs - the
+    person's login shell on a Mac - and the check a goal is given as an example is one that shell runs: no file - 1,
+    the file - 0."""
+    from hub import commands, compact, goals, shellwords
+
+    if os.name == "nt":
+        shell, run = "PowerShell", ["powershell", "-NoProfile", "-NonInteractive", "-Command"]
+    else:
+        from hub.pty_mac import login_shell
+
+        shell, run = Path(login_shell()).name, [login_shell(), "-c"]
+    texts = (commands.RUN_COMMAND["description"], commands.RUN_COMMAND["parameters"]["properties"]["command"][
+        "description"], compact.SHORT["run_command"], goals.DRAFT_SYSTEM)  # fmt: skip
+    for text in texts:
+        assert shell in text
+        if os.name != "nt":
+            assert [w for w in ("PowerShell", "Test-Path", "-Confirm:$false") if w in text] == []
+    assert shellwords.FILE_CHECK in goals.DRAFT_SYSTEM
+    assert subprocess.run([*run, shellwords.FILE_CHECK], cwd=tmp_path, timeout=60).returncode == 1
+    (tmp_path / "done.txt").write_text("", encoding="utf-8")
+    assert subprocess.run([*run, shellwords.FILE_CHECK], cwd=tmp_path, timeout=60).returncode == 0
 
 
 def test_work_is_told_from_waiting():

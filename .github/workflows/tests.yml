@@ -31,7 +31,12 @@ jobs:
               tests/test_processes.py tests/test_agent_tools.py tests/test_paths.py tests/test_db.py
               tests/test_tools.py tests/test_approvals.py tests/test_symbols.py tests/test_export.py tests/test_links.py
               tests/test_projects.py tests/test_guard.py tests/test_shellpath.py tests/test_i18n.py
-              tests/test_code_editor.py
+              tests/test_code_editor.py tests/test_checks.py
+              tests/test_proving.py::test_every_tasks_checks_run_in_the_terminals_shell
+              tests/test_proving.py::test_the_tasks_and_their_contracts
+              tests/test_proving.py::test_every_task_is_hard_to_fake
+              tests/test_ui.py::test_the_menu_bars_icon_is_the_logos_strokes
+              tests/test_ui.py::test_a_models_file_shown_in_explorer
               tests/test_ui.py::test_key_sequences tests/test_ui.py::test_a_macs_keys_in_the_terminal
               tests/test_ui.py::test_the_terminals_keys_in_the_window tests/test_ui.py::test_terminal_panel
           - os: macos-26  # Apple Silicon; macos-14 is retired (GitHub, 2026-11)
@@ -45,11 +50,18 @@ jobs:
               tests/test_processes.py::test_a_server_in_a_project_is_found_with_its_port
               tests/test_processes.py::test_stopping_a_project_process
               tests/test_processes.py::test_which_project_owns_a_process
+              tests/test_processes.py::test_a_terminals_own_helper_is_not_the_projects_process
+              tests/test_commands.py::test_the_model_hears_the_shell_its_commands_run_in tests/test_checks.py
+              tests/test_proving.py::test_every_tasks_checks_run_in_the_terminals_shell
+              tests/test_proving.py::test_the_tasks_and_their_contracts
+              tests/test_proving.py::test_every_task_is_hard_to_fake
               tests/test_terminals.py tests/test_agent_tools.py tests/test_tools.py tests/test_approvals.py
               tests/test_symbols.py tests/test_export.py tests/test_links.py tests/test_projects.py tests/test_guard.py
               --deselect tests/test_projects.py::test_a_models_search_and_diff_leave_the_hub_free
               tests/test_claude_code.py::test_the_data_folder_closed_but_the_way_to_a_copy_inside_it
               tests/test_claude_code.py::test_claude_code_is_found_in_a_macs_places
+              tests/test_ui.py::test_the_menu_bars_icon_is_the_logos_strokes
+              tests/test_ui.py::test_a_models_file_shown_in_explorer
               tests/test_ui.py::test_key_sequences tests/test_ui.py::test_a_macs_keys_in_the_terminal
               tests/test_ui.py::test_the_terminals_keys_in_the_window tests/test_ui.py::test_terminal_panel
     runs-on: ${{ matrix.os }}

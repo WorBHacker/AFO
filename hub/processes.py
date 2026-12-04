@@ -39,6 +39,7 @@ DEFAULT_INTERVAL_S = 3.0
 STOP_WAIT_S = 3.0
 CMDLINE_MAX = 500
 HUB_HELPERS = {"git.exe", "git", "conhost.exe", "openconsole.exe"}  # what the hub runs for itself (consoles too)
+TERMINAL_HELPER = ("-I", "-S", "-c")  # a Mac's terminal leader (hub/pty_mac.py STAY): the hub's Python with its code
 
 
 @dataclass(frozen=True)
@@ -87,6 +88,17 @@ class _Known:
     cmdline: str
     args: str  # the command line without the program
     started_at: str
+    leader: bool = False  # the hub's helper leading a Mac terminal's session (M1.6): not the project's process
+
+
+def _leader(argv: list[str]) -> bool:
+    """The hub's helper that leads a Mac terminal's session and waits for its command (M1.3в) - shown, it stood in
+    «Процессы» as `python3.14 -I -S -c …` beside the command (M1.6)."""
+    if os.name == "nt" or len(argv) < 5 or tuple(argv[1:4]) != TERMINAL_HELPER:
+        return False
+    from .pty_mac import STAY
+
+    return argv[4] == STAY
 
 
 def _command(argv: list[str]) -> str:
@@ -121,6 +133,7 @@ class ProcessScanner:
             cmdline=_command(argv),
             args=_command(argv[1:]),
             started_at=datetime.fromtimestamp(started, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            leader=_leader(argv),
         )
 
     def scan(self, projects: list[Any]) -> dict[str, list[dict[str, Any]]]:
@@ -146,7 +159,7 @@ class ProcessScanner:
             known = self._known[key]
             if known is None:
                 continue
-            if info["ppid"] == self.own_pid and known.name.lower() in HUB_HELPERS:
+            if info["ppid"] == self.own_pid and (known.name.lower() in HUB_HELPERS or known.leader):
                 continue
             place = owner(roots, known.cwd, known.exe)
             if place is None:

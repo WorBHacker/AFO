@@ -20,7 +20,8 @@ Sheet {
         spacing: 6
         OnOff {
             objectName: "autostartLogin"
-            text: qsTr("Запускать AFO при входе в Windows — сразу в трей")
+            text: Qt.platform.os === "osx" ? qsTr("Запускать AFO при входе в macOS — сразу в строку меню")
+                                             : qsTr("Запускать AFO при входе в Windows — сразу в трей")
             checked: !!App.autostart.login
             onToggled: App.setAutostart("login", checked)
         }
@@ -103,6 +104,7 @@ Sheet {
             title: what === "llama_swap_config" ? qsTr("Конфиг llama-swap") : qsTr("Программа или скрипт запуска llama-swap")
             fileMode: FileDialog.OpenFile
             nameFilters: what === "llama_swap_config" ? [qsTr("Конфиг llama-swap (*.yaml *.yml)")]
+                                                       : Qt.platform.os === "osx" ? [qsTr("llama-swap или скрипт (llama-swap *.sh *.command)")]
                                                        : [qsTr("llama-swap или скрипт (*.exe *.cmd *.bat)")]
             onAccepted: App.chooseLlamaSwap(what, selectedFile.toString())
         }

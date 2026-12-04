@@ -8,6 +8,7 @@ field with why. The first time, the sheet asks the user to make up the password.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
 TELEGRAM = "telegram_bot_token"
 SHOWN_CHOICES = 80  # models listed at once in the chooser; the search narrows the rest
 KEY_FILE_MAX = 64 * 1024  # a service account's key file is ~2.4K
+MAC = sys.platform == "darwin"  # the system's store is the Keychain (the macOS plan, M1.6)
 
 
 def connection_rows(data: dict[str, Any], notes: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
@@ -117,10 +119,14 @@ class Connections(QObject):
 
     @Property(str, notify=changed)
     def storageWarning(self) -> str:
-        """The hub could not open Windows' store of secrets: what it is given lives until its restart (ВО48)."""
+        """The hub could not open the system's store of secrets (Windows', a Mac's Keychain): what it is given lives
+        until its restart (ВО48)."""
         storage = self._data.get("storage") or {}
         if storage.get("kept", True):
             return ""
+        if MAC:
+            return tr("Связка ключей недоступна: ключи и пароли работают только до перезапуска AFO, потом их придётся "
+                      "ввести снова. Причина: {detail}", detail=storage.get("detail") or "?")  # fmt: skip
         return tr("Хранилище паролей Windows недоступно: ключи и пароли работают только до перезапуска AFO, потом "
                   "их придётся ввести снова. Причина: {detail}", detail=storage.get("detail") or "?")  # fmt: skip
 
@@ -277,13 +283,17 @@ class Connections(QObject):
 
         def saved(result: dict[str, Any]) -> None:
             errors = (result.get("catalog") or {}).get("errors")
-            kept = result.get("kept", True)  # False: Windows' store did not open, the hub holds it in memory (ВО48)
+            kept = result.get("kept", True)  # False: the system's store did not open, the hub holds it in memory (ВО48)
             text = with_hint(tr("Сохранено, но список моделей не получен: {errors}", errors=errors)) if errors \
                 else tr("Сохранено") if kept \
+                else tr("Работает только до перезапуска AFO: Связка ключей недоступна") if MAC \
                 else tr("Работает только до перезапуска AFO: хранилище паролей Windows недоступно")  # fmt: skip
             self._notes[name] = {"ok": kept and not errors, "text": text}
             if kept:
                 self.app.flash(tr("«{title}» сохранено в хабе", title=self._title(name)))
+            elif MAC:
+                self.app.flash(tr("«{title}» работает только до перезапуска AFO: Связка ключей недоступна",
+                                  title=self._title(name)), error=True)  # fmt: skip
             else:
                 self.app.flash(tr("«{title}» работает только до перезапуска AFO: хранилище паролей Windows недоступно",
                                   title=self._title(name)), error=True)  # fmt: skip
@@ -316,9 +326,10 @@ class Connections(QObject):
                 self._run(lambda: self.app.client.delete_connection(name, ticket), lambda _r: self.load())
 
         title = self._title(name)
-        self.app._ask(tr("Удалить подключение «{title}»?", title=title),
-                      tr("Ключ удалится из диспетчера учётных данных Windows; то, что от него зависит, перестанет "
-                         "работать."), tr("Удалить"), decide)  # fmt: skip
+        where = tr("Ключ удалится из Связки ключей; то, что от него зависит, перестанет работать.") if MAC else \
+            tr("Ключ удалится из диспетчера учётных данных Windows; то, что от него зависит, перестанет "
+               "работать.")  # fmt: skip
+        self.app._ask(tr("Удалить подключение «{title}»?", title=title), where, tr("Удалить"), decide)
 
     @Slot(str)
     def check(self, name: str) -> None:

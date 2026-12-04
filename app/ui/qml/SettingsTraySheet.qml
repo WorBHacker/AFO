@@ -37,7 +37,8 @@ Sheet {
         }
         OnOff {
             objectName: "trayLogin"
-            text: qsTr("Запускать AFO при входе в Windows — сразу в трей")
+            text: Qt.platform.os === "osx" ? qsTr("Запускать AFO при входе в macOS — сразу в строку меню")
+                                             : qsTr("Запускать AFO при входе в Windows — сразу в трей")
             checked: !!App.autostart.login
             onToggled: App.setAutostart("login", checked)
         }

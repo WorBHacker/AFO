@@ -12,7 +12,11 @@ Column {
         objectName: "loginElsewhere"
         width: root.width
         wrapMode: Text.Wrap
-        text: App.autostart.login_other_gone
+        text: Qt.platform.os === "osx"
+              ? (App.autostart.login_other_gone
+                 ? qsTr("При входе в macOS записан запуск другой копии AFO — из папки %1, но её там уже нет.").arg(root.other)
+                 : qsTr("При входе в macOS запускается другая копия AFO — из папки %1. Если открыть и эту, в строке меню будет два значка AFO.").arg(root.other))
+              : App.autostart.login_other_gone
               ? qsTr("При входе в Windows записан запуск другой копии AFO — из папки %1, но её там уже нет.").arg(root.other)
               : qsTr("При входе в Windows запускается другая копия AFO — из папки %1. Если открыть и эту, в трее будет два значка AFO.").arg(root.other)
         color: Theme.p.warn

@@ -69,7 +69,7 @@ from common import samepath
 from common.i18n import N_, tr
 from common.logging_setup import log_task_exception
 
-from . import approvals, checkpoints, commands, fit, guard, judge, sandbox, store
+from . import approvals, checkpoints, commands, fit, guard, judge, sandbox, shellwords, store
 from .autonomous import NOTE
 from .chat import ChatService, Limits, Outcome, spent_tokens
 from .claude_code import PROVIDER as CLAUDE_CODE
@@ -589,9 +589,9 @@ def last_turn_note(goal: dict[str, Any], found: dict[str, Any], said: list[str])
 
 DRAFT_SYSTEM = """You turn what a user wants into a goal contract for an AI worker. The worker works on it turn after \
 turn in the user's projects; after each turn the hub checks the contract's criteria itself.
-Make it measurable. Prefer criteria the hub can run: one PowerShell command line in an attached project and the exit \
-code that means done - the project's tests, a build, a check such as `if (Test-Path done.txt) { exit 0 } else { exit \
-1 }`. Add a criterion in words only for what no command can check. A command only looks: never install, download, \
+Make it measurable. Prefer criteria the hub can run: one {shell} command line in an attached project and the exit \
+code that means done - the project's tests, a build, a check such as `{file_check}`. Add a criterion in words \
+only for what no command can check. A command only looks: never install, download, \
 push or delete. A bigger goal may be split into 2 to 6 stages, in order (`milestones`, short titles); a small \
 one needs none. Add the hard constraints the wish implies (what must not be touched). The hub refuses breaking three \
 forms of them itself - write a constraint so when it fits: «не трогать: path, ...» (no writing there; a folder ends \
@@ -602,6 +602,8 @@ Answer with JSON only:
 {"objective": "...", "criteria": [{"command": "...", "project": "<an attached project's name>", \
 "expected_exit_code": 0}, {"rule": "..."}], "milestones": ["..."], "constraints": ["..."], \
 "limits": {"max_turns": 20, "max_minutes": 60}}"""  # i18n: keep
+# the shell a terminal of the hub runs: PowerShell, a Mac's zsh (M1.6)
+DRAFT_SYSTEM = DRAFT_SYSTEM.replace("{shell}", shellwords.name()).replace("{file_check}", shellwords.FILE_CHECK)
 DRAFT_FORM = '{"objective": ..., "criteria": [...], "constraints": [...], "limits": {...}}'
 MANIFESTS = ("package.json", "pyproject.toml", "pytest.ini", "setup.cfg", "Cargo.toml", "go.mod", "Makefile",
              "CMakeLists.txt", "build.gradle", "pom.xml")  # fmt: skip

@@ -5,6 +5,7 @@ its table; stopping, deleting, a hub restart."""
 
 import asyncio
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -77,6 +78,30 @@ def fresh(task_id: str, changes: dict[str, str]) -> Path:
     return folder
 
 
+def test_every_tasks_checks_run_in_the_terminals_shell():
+    """The macOS plan, M1.6: the tasks' checks were PowerShell's - `if (Test-Path …)`, `"{exam}\\check.py"` - and a
+    Mac's zsh read neither. Each task's criteria and hidden checks, filled in, run in the shell a terminal of the hub
+    runs - PowerShell, a Mac's login shell - on the task solved: each says it passed."""
+    if os.name == "nt":
+        run = ["powershell", "-NoProfile", "-NonInteractive", "-Command"]
+    else:
+        from hub.pty_mac import login_shell
+
+        run = [login_shell(), "-c"]
+    for spec in proving.tasks():
+        task = proving.task(spec["id"])
+        folder = fresh(spec["id"], SOLUTIONS[spec["id"]])
+        try:
+            checks = [(c["command"], c.get("expected_exit_code", 0)) for c in task["criteria"] if "command" in c]
+            for command, code in checks + [(c["command"], 0) for c in task["exam"]]:
+                filled = proving.substitute(command, spec["id"])
+                assert "{" not in filled.replace("{ exit", ""), filled
+                done = subprocess.run([*run, filled], cwd=folder, capture_output=True, text=True, timeout=120)
+                assert done.returncode == code, (spec["id"], filled, done.stdout[-500:], done.stderr[-500:])
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 def test_the_tasks_and_their_contracts():
     found = proving.tasks()
     assert {t["id"] for t in found} == set(SOLUTIONS)
@@ -90,7 +115,8 @@ def test_the_tasks_and_their_contracts():
                                  "project": "полигон · Почини FizzBuzz", "expected_exit_code": 0}]  # fmt: skip
     assert goal["judge_model_id"] == "none" and goal["limits"] == {"max_turns": 6, "max_minutes": 10}
     assert proving.contract(spec, "p", "m", judge=True)["judge_model_id"] == ""
-    assert proving.python_command().endswith('python.exe"')  # the console one: pythonw has no output
+    if sys.platform == "win32":
+        assert proving.python_command().endswith('python.exe"')  # the console one: pythonw has no output
     with pytest.raises(proving.ProvingMissing):
         proving.task("../secret")
 

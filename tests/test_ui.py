@@ -2330,6 +2330,22 @@ def test_the_apps_own_fonts_and_icons(qapp):
     assert 'stroke-width="1.75"' in icons.svg("shield", "#ff0000") and "currentColor" not in icons.svg("key", "#1")
 
 
+def test_the_menu_bars_icon_is_the_logos_strokes(qapp):
+    """The macOS plan, M1.6: a Mac's menu bar draws an app's icon in one colour from its shape - black on a light bar,
+    white on a dark one (a template image); the logo, white inside its bubble, would stand there as a white blot on a
+    dark bar. On a Mac the tray's icon is the logo's strokes alone, as a mask; Windows' notification area keeps the
+    logo in colour."""
+    from app.ui import brand, notify
+
+    image = brand.strokes(512)
+    for x, y in ((150, 380), (256, 100), (30, 30)):  # white inside the bubble, transparent around it
+        assert image.pixelColor(x, y).alpha() == 0, (x, y)
+    stroke = image.pixelColor(256, 250)  # the logo's blue line
+    assert stroke.alpha() > 200 and (stroke.red(), stroke.green(), stroke.blue()) == (0, 0, 0)
+    assert brand.menu_bar_icon().isMask() and not brand.menu_bar_icon().isNull()
+    assert notify.tray_icon().isMask() == (sys.platform == "darwin")
+
+
 def test_code_colours_are_kept_per_theme():
     """Finished code blocks of a streamed answer are coloured once (a cache), but a theme switch colours anew."""
     from app import render
@@ -10324,7 +10340,8 @@ def test_a_models_file_shown_in_explorer(app, tmp_path, monkeypatch):
     model.parent.mkdir()
     model.write_bytes(b"GGUF")
     app.showFile(str(model))
-    assert started == [["explorer", "/select,", str(model)]] and opened == []
+    shown = ["open", "-R", str(model)] if sys.platform == "darwin" else ["explorer", "/select,", str(model)]  # M1.6
+    assert started == [shown] and opened == []
     app.showFile(str(tmp_path / "LLM" / "half.gguf"))
     assert opened == [tmp_path / "LLM"] and len(started) == 1
     app.showFile(str(tmp_path / "gone" / "x.gguf"))
@@ -10343,15 +10360,16 @@ def test_a_models_file_shown_in_explorer(app, tmp_path, monkeypatch):
     assert [a["id"] for a in rows["j1paused"]["actions"]] == ["resume", "show", "cancel"]
     assert "show" not in [a["id"] for a in rows["j1downloading"]["actions"]]  # still coming: nothing to show yet
     assert rows["j1done"]["file"] == rows["p1done"]["file"] == str(model)  # in its folder; a picture's - not the engine
-    assert rows["j1done"]["actions"][0]["label"] == "Показать в проводнике"
+    show = "Показать в Finder" if sys.platform == "darwin" else "Показать в проводнике"
+    assert rows["j1done"]["actions"][0]["label"] == show
     # 52.4: a video model whose family has sound now, installed without it - «Добавить звук», the hub's word
     silent = job_rows([{**picture, "sound": "add"}, {**picture, "id": "p2", "sound": "on"}])
     assert [(a["id"], a["label"]) for a in silent[0]["actions"]] == [
-        ("sound", "Добавить звук"), ("show", "Показать в проводнике"), ("remove", "Удалить")]  # fmt: skip
+        ("sound", "Добавить звук"), ("show", show), ("remove", "Удалить")]  # fmt: skip
     assert [a["id"] for a in silent[1]["actions"]] == ["show", "remove"]
     app.install_view._jobs = [{**base, "status": "done"}]
     app.install_view.act("j1", "show")
-    assert started[-1] == ["explorer", "/select,", str(model)]
+    assert started[-1] == shown
 
 
 def test_an_install_gone_from_the_config_and_one_waiting_for_the_card_say_so():

@@ -3,9 +3,11 @@ with its port and stopped through the API."""
 
 import asyncio
 import os
+import signal
 import socket
 import subprocess
 import sys
+import time
 import unicodedata
 from types import SimpleNamespace
 
@@ -38,6 +40,29 @@ SERVER = (
     "print(s.getsockname()[1], os.getpid(), flush=True)\n"
     "time.sleep(60)\n"
 )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a Mac's terminal helper")
+def test_a_terminals_own_helper_is_not_the_projects_process(tmp_path):
+    """The macOS plan, M1.6: a command in a Mac's terminal runs under the hub's helper that leads its session (STAY,
+    M1.3в), and `python3.14 -I -S -c …` stood in the project's «Процессы» beside it. The command is there, the
+    helper is not. A real terminal; this test is the hub."""
+    from hub import pty_mac
+
+    project = SimpleNamespace(id="p1", path=str(tmp_path))
+    console = pty_mac.spawn(pty_mac.program_launch(["sleep", "30"]), tmp_path, None, 80, 24)
+    try:
+        scanner = ProcessScanner()
+        deadline = time.monotonic() + 10
+        while True:
+            found = scanner.scan([project]).get("p1", [])
+            if any(p["name"] == "sleep" for p in found) or time.monotonic() > deadline:
+                break
+            time.sleep(0.1)
+        assert [p["name"] for p in found] == ["sleep"], found
+    finally:
+        os.killpg(console.pid, signal.SIGKILL)
+        console.close()
 
 
 def test_who_listens_on_a_port():

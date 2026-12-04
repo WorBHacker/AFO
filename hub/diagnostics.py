@@ -156,7 +156,12 @@ async def check(state: Any) -> list[dict[str, Any]]:
                                                   folder=paths.root)))  # fmt: skip
     lines.append(crashes_line(paths.logs, datetime.now()))
     lost = unkept(state.secrets)
-    if lost:  # ВО48: said in the hub's log only, the keys were gone after a restart with no word why
+    if lost and sys.platform == "darwin":  # the Keychain (the macOS plan, M1.6)
+        advice = tr("Ключи и пароли работают только до перезапуска AFO — потом их придётся ввести снова. Откройте "
+                    "«Связку ключей», проверьте, что связка «вход» открыта, и перезапустите AFO.")  # fmt: skip
+        lines.append(_line("secrets", tr("Хранилище ключей"), False,
+                           tr("Связка ключей недоступна: {detail}", detail=lost), advice))  # fmt: skip
+    elif lost:  # ВО48: said in the hub's log only, the keys were gone after a restart with no word why
         advice = tr("Ключи и пароли работают только до перезапуска AFO — потом их придётся ввести снова. Проверьте, "
                     "что служба Windows «Диспетчер учётных данных» работает, и перезапустите AFO.")  # fmt: skip
         lines.append(_line("secrets", tr("Хранилище ключей"), False,
