@@ -1,9 +1,10 @@
 """Where AFO keeps its data (D29) and what it installs (stage 10.3, D37).
 
-AFO's own folder is `%LOCALAPPDATA%/AFO` (LOCALCHAT_HOME overrides it): its data (database, logs, snapshots...), the
-engines the first-run wizard brings (llama.cpp, llama-swap), tools (ripgrep). A checkout that kept its data in
-`<project>/data` before (the first computer it was built on) keeps it there; so does a folder under the old name,
-LocalChat, that already holds data (10.4b).
+AFO's own folder is `%LOCALAPPDATA%/AFO` - on a Mac `~/Library/Application Support/AFO` (the macOS plan, M1.4) -,
+LOCALCHAT_HOME overrides it: its data (database, logs, snapshots...), the engines the first-run wizard brings
+(llama.cpp, llama-swap), tools (ripgrep), on a Mac the models too. A checkout that kept its data in `<project>/data`
+before (the first computer it was built on) keeps it there; so does a folder under the old name, LocalChat, that
+already holds data (10.4b).
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import os
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -95,13 +97,16 @@ class DataPaths:
 
 
 def app_home() -> Path:
-    """AFO's own folder: $LOCALCHAT_HOME, else %LOCALAPPDATA%/AFO (~/.local/share/AFO elsewhere). A folder under the
-    old name that already holds data stays the one: llama-swap's config and the database point into it."""
+    """AFO's own folder: $LOCALCHAT_HOME, else %LOCALAPPDATA%/AFO (a Mac's ~/Library/Application Support/AFO,
+    ~/.local/share/AFO elsewhere). A folder under the old name that already holds data stays the one: llama-swap's
+    config and the database point into it."""
     override = os.environ.get(HOME_ENV)
     if override:
         return Path(override)
     if os.name == "nt":
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
     else:
         base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
     old = base / OLD_NAME
@@ -116,11 +121,14 @@ def engines_home() -> Path:
 def models_home() -> Path:
     """Where the installer puts models unless told otherwise (10.1; 2026-10-28, the user's word): the `model` folder
     in AFO's own folder - the program's root; $LOCALCHAT_MODELS_DIR overrides it (tests); a program folder one
-    may not write to (an install under Program Files) gives AFO's app folder instead."""
+    may not write to (an install under Program Files) gives AFO's app folder instead. A Mac's are always in AFO's app
+    folder (M1.4): a program in /Applications is replaced whole when it updates, and a file written inside a signed
+    program breaks its signature."""
     override = os.environ.get(MODELS_ENV)
     if override:
         return Path(override)
-    return (PROJECT_ROOT if writable(PROJECT_ROOT) else app_home()) / "model"
+    inside = sys.platform != "darwin" and writable(PROJECT_ROOT)
+    return (PROJECT_ROOT if inside else app_home()) / "model"
 
 
 @functools.cache

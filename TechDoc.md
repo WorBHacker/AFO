@@ -8591,6 +8591,25 @@ Mac ничего не запускалось, номера строк — на `
     без учёта регистра на Mac везде, где решает защита (тест: `DATA/hub.db` — отказ); `hardlinks` — по `(st_dev,
     st_ino)`; шаблоны опасных команд Mac; песочница скриптов агента — `sandbox-exec` с профилем: без сети, только своя
     папка и Python.
+
+    Разведка (2026-12-05): на Windows `WindowsPath` сравнивает пути без учёта регистра — `is_relative_to` защиты
+    (папка данных хаба, папки агента, проекты) отказывает `DATA/hub.db`; `PosixPath` на Mac сравнивает с учётом, а
+    APFS по умолчанию не различает ни регистр, ни NFC/NFD: `DATA/hub.db` через проект — файл базы хаба. О томе говорит
+    `pathconf(…, _PC_CASE_SENSITIVE)` (0 — не различает; в `os.pathconf_names` Python его нет, номер 11), путь, как
+    его хранит диск, — `fcntl(F_GETPATH)`. Мест сравнения путей — около 40 (`is_relative_to`, `normcase`).
+    `disks.drives()` на Mac пуст: модели на другом диске — M2.
+    Шаги (решение Claude 2026-12-05, пользователь спал, — ждёт его слова, как «Да, делим» у M1.3):
+    - M1.4а Папки: своя папка AFO на Mac — `~/Library/Application Support/AFO` (`app_home`; была `~/.local/share/AFO`,
+      а `XDG_DATA_HOME` — слово Linux); модели на Mac — всегда в ней (`models_home`), не в папке программы, даже
+      открытой для записи: программа в /Applications при обновлении заменяется целиком (M4.2), файл внутри подписанной
+      программы ломает подпись. Тест — на Mac; `test_models_go_into_localchats_own_model_folder` ждёт на Mac папку
+      AFO. В пути пробел («Application Support»): команды llama-swap берут пути в кавычках (`engines.single_quoted`) —
+      проверить на Mac в M2.3.
+    - M1.4б Сравнение путей в защите: один ключ пути, как его сравнивает диск (Windows — `normcase`; Mac — NFC и, на
+      томе без регистра, `casefold`), во всех местах, где решает защита; `hardlinks` — по `(st_dev, st_ino)`.
+    - M1.4в Опасные команды Mac в `hub/approvals.py`: sudo, `diskutil erase…`, `launchctl`, `osascript`, `security`,
+      `defaults delete`, `csrutil`, `tmutil delete`, `rm -rf ~`…
+    - M1.4г Песочница скриптов агента — `sandbox-exec` с профилем: без сети, запись — только своя папка.
   - M1.5 Запуск: автозапуск — LaunchAgent (`RunAtLoad`, `AbandonProcessGroup`); llama-swap без `cmd /c`; PATH оболочки
     входа для node, git, claude, code; язык — из настроек Mac; Claude Code и VS Code — в местах Mac.
   - M1.6 Окно: значок в строке меню, `open -R`, слова «Связка ключей» вместо «Диспетчер учётных данных»; проверки

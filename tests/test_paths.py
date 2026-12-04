@@ -1,10 +1,11 @@
 import os
 import subprocess
+import sys
 
 import pytest
 
 from common import paths as paths_module
-from common.paths import DATA_DIR_ENV, MODELS_ENV, app_home, data_paths
+from common.paths import DATA_DIR_ENV, HOME_ENV, MODELS_ENV, app_home, data_paths
 
 
 def test_env_override_is_used(isolated_data_dir):
@@ -56,3 +57,29 @@ def test_a_program_folder_one_may_not_write_to_gives_afos_own_folder(tmp_path, m
         assert paths_module.models_home() == app_home() / "model"
     finally:
         subprocess.run(["icacls", str(program), "/remove:d", who], capture_output=True, check=True)
+
+
+# --- the macOS plan, M1.4а: a Mac's folders ---
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's folders")
+def test_a_macs_own_folder_is_in_its_library_and_the_models_are_not_in_the_program(tmp_path, monkeypatch):
+    """AFO's own folder on a Mac is where a Mac keeps a program's data - ~/Library/Application Support/AFO (it was
+    ~/.local/share/AFO, Linux's place, and XDG_DATA_HOME is Linux's word); the models go there and never into the
+    program's folder, writable or not: a program in /Applications is replaced whole when it updates (M4.2), and a file
+    written inside a signed program breaks its signature."""
+    monkeypatch.delenv(HOME_ENV)
+    monkeypatch.delenv(MODELS_ENV)
+    monkeypatch.delenv(DATA_DIR_ENV)
+    monkeypatch.setenv("HOME", str(tmp_path / "me"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    program = tmp_path / "AFO.app" / "Contents" / "Resources"
+    program.mkdir(parents=True)
+    monkeypatch.setattr(paths_module, "PROJECT_ROOT", program)
+    assert paths_module.writable(program)  # a program one may write into
+    home = tmp_path / "me" / "Library" / "Application Support" / "AFO"
+    assert app_home() == home
+    assert paths_module.models_home() == home / "model"
+    assert paths_module.engines_home() == home / "engines"
+    assert data_paths().root == home / "data"
+    assert list(program.iterdir()) == []

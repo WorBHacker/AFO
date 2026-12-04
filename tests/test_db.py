@@ -120,7 +120,8 @@ def test_models_go_into_localchats_own_model_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "PROJECT_ROOT", tmp_path / "checkout")
     (tmp_path / "checkout").mkdir()
     monkeypatch.setenv(paths.HOME_ENV, str(tmp_path / "home"))
-    assert paths.models_home() == tmp_path / "checkout" / "model"
+    mac = sys.platform == "darwin"  # a Mac's models are never in the program (tests/test_paths.py, M1.4)
+    assert paths.models_home() == tmp_path / ("home" if mac else "checkout") / "model"
     monkeypatch.setattr(paths, "PROJECT_ROOT", tmp_path / "gone")
     assert paths.models_home() == tmp_path / "home" / "model"
     monkeypatch.setenv(paths.MODELS_ENV, str(tmp_path / "mine"))
