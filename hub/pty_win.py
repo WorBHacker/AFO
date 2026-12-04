@@ -2,9 +2,9 @@
 pywinpty), the shells Windows has and how each reads its command line.
 
 hub/terminals.py runs every terminal through this layer and knows nothing of the console under it: `shell_launch` or
-`program_launch` says what to run, `spawn` starts it in a new console, and the `Console` it gives back is read, written
-and resized; a failure of the console is a `ConsoleError`. The layer is taken on Windows alone - pywinpty has no build
-for another system; a Mac's own console is M1.2.
+`program_launch` says what to run, `spawn` starts it in a new console, and the `Console` it gives back is read, written,
+resized and closed; a failure of the console is a `ConsoleError`. The layer is taken on Windows alone - pywinpty has no
+build for another system; a Mac's own console is hub/pty_mac.py.
 """
 
 from __future__ import annotations
@@ -107,6 +107,9 @@ class Console:
             return self._pty.get_exitstatus()
         except winpty.WinptyError as exc:
             raise ConsoleError(str(exc)) from exc
+
+    def close(self) -> None:
+        """Nothing to let go of here: pywinpty closes the console with the object."""
 
 
 def spawn(launch: Launch, cwd: Path, env: dict[str, str] | None, cols: int, rows: int) -> Console:

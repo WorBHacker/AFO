@@ -1,9 +1,14 @@
-"""Terminals in the hub (stage 2): ConPTY consoles with live output and logs, the API and its rights, the end of
-terminals with the hub, and keeping logs within their limits (D30)."""
+"""Terminals in the hub (stage 2): consoles of the system's own - ConPTY on Windows, a pseudo-terminal on a Mac (the
+macOS plan, M1.2) - with live output and logs, the API and its rights, the end of terminals with the hub, and keeping
+logs within their limits (D30)."""
 
 import asyncio
+import os
+import shlex
+import shutil
 import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import psutil
 import pytest
@@ -47,6 +52,17 @@ def db():
     database.close()
 
 
+WINDOWS, MAC = sys.platform == "win32", sys.platform == "darwin"
+windows_only = pytest.mark.skipif(not WINDOWS, reason="cmd, PowerShell and Windows' jobs")
+mac_only = pytest.mark.skipif(not MAC, reason="a Mac's own pseudo-terminal (the macOS plan, M1.2)")
+SHELL = "cmd" if WINDOWS else ""  # on a Mac the person's login shell
+
+
+def exits(bus, terminal_id):
+    return [e for e in bus.of("terminal.exited") if e["terminal_id"] == terminal_id]
+
+
+@windows_only
 def test_shells():
     from hub.pty_win import ConsoleError, find_shell, program_launch, shell_args, shell_launch, shell_line
 
@@ -66,9 +82,10 @@ def test_a_command_terminal(db, tmp_path):
         bus = Bus()
         terminals = TerminalManager(bus, db, data_paths().terminals)
         await terminals.start(prune=False)
-        info = await terminals.create(cwd=tmp_path, by="app", command="echo привет & exit 3", shell="cmd")
+        command = "echo привет & exit 3" if WINDOWS else "echo привет; exit 3"
+        info = await terminals.create(cwd=tmp_path, by="app", command=command, shell=SHELL)
         tid = info["id"]
-        assert info["status"] == "running" and info["title"] == "echo привет & exit 3"
+        assert info["status"] == "running" and info["title"] == command
         await until(lambda: bus.of("terminal.exited"))
         (ended,) = bus.of("terminal.exited")
         assert ended["exit_code"] == 3 and ended["stopped"] is False
@@ -83,6 +100,7 @@ def test_a_command_terminal(db, tmp_path):
     asyncio.run(scenario())
 
 
+@windows_only
 def test_cmd_gets_a_commands_quotes_as_they_were_written(db, tmp_path):
     """ВО42: a command for cmd was quoted as for any program (`subprocess.list2cmdline`: `\\"` for a quote), and cmd
     does not read that - `echo "a b"` printed `\\"a b\\"`, and a program named by a path with a space in quotes did
@@ -118,7 +136,7 @@ def test_an_interactive_terminal(db, tmp_path):
         bus = Bus()
         terminals = TerminalManager(bus, db, data_paths().terminals)
         await terminals.start(prune=False)
-        tid = (await terminals.create(cwd=tmp_path, by="app", shell="cmd", cols=100, rows=30))["id"]
+        tid = (await terminals.create(cwd=tmp_path, by="app", shell=SHELL, cols=100, rows=30))["id"]
         await terminals.write(tid, "echo marker-42\r\n")
         await until(lambda: bus.output(tid).count("marker-42") >= 2)  # the command typed, and what it printed
         tail = await terminals.output(tid)
@@ -172,6 +190,7 @@ async def gone(pid, timeout=10.0):
     return not running(pid)
 
 
+@windows_only  # a Mac's: the process group, M1.3
 def test_a_program_started_apart_ends_with_its_terminal(db, tmp_path):
     """ВО39 (the user's word 2026-12-02, question 4: «Завершать»): a command that starts a program apart from itself
     (`Start-Process`) - the terminal ended «код 0», and the program outlived the terminal's stop, its removal and the
@@ -224,19 +243,19 @@ def test_no_terminal_outlives_the_hub_stopping(db, tmp_path):
     the terminals it knew: one starting meanwhile became live after it, one asked for later started as ever - and
     their programs outlived the hub, with nobody to end them. Now the one starting ends with the rest, and none
     starts once the hub stops."""
-    long = "ping -n 30 127.0.0.1 > nul"
+    long = "ping -n 30 127.0.0.1 > nul" if WINDOWS else "sleep 30"
 
     async def scenario():
         terminals = TerminalManager(Bus(), db, data_paths().terminals)
         await terminals.start(prune=False)
-        starting = asyncio.create_task(terminals.create(cwd=tmp_path, by="model", command=long, shell="cmd"))
+        starting = asyncio.create_task(terminals.create(cwd=tmp_path, by="model", command=long, shell=SHELL))
         await asyncio.sleep(0)  # it has begun: its program is being started
         await terminals.stop()
         started = await starting  # it became live before the stop took hold
         assert (await terminals.get(started["id"]))["status"] == "exited"  # and ended with the rest
         assert not running(started["pid"])
         with pytest.raises(TerminalError, match="the hub is stopping"):
-            await terminals.create(cwd=tmp_path, by="model", command=long, shell="cmd")
+            await terminals.create(cwd=tmp_path, by="model", command=long, shell=SHELL)
         assert len(await terminals.list()) == 1
 
     try:
@@ -261,8 +280,9 @@ def test_a_flood_of_output_wakes_the_hub_rarely(db, tmp_path, monkeypatch):
         bus = Bus()
         terminals = TerminalManager(bus, db, data_paths().terminals)
         await terminals.start(prune=False)
-        command = f"& '{sys.executable}' chatty.py"
-        tid = (await terminals.create(cwd=tmp_path, by="app", command=command, shell="powershell"))["id"]
+        command = f"& '{sys.executable}' chatty.py" if WINDOWS else f"{shlex.quote(sys.executable)} chatty.py"
+        shell = "powershell" if WINDOWS else ""
+        tid = (await terminals.create(cwd=tmp_path, by="app", command=command, shell=shell))["id"]
         await until(lambda: bus.of("terminal.exited"), timeout=60)
         assert f"строка {lines - 1}" in bus.output(tid)
         assert f"строка {lines - 1}" in terminals.log_path(tid).read_text(encoding="utf-8")
@@ -290,7 +310,7 @@ def test_terminals_api_and_the_end_with_the_hub(repo):
         assert client.post("/v1/terminals", json={"project_id": pid, "path": "../x"}).status_code == 400
         assert client.post("/v1/terminals", json={"project_id": "nope"}).status_code == 404
 
-        started = client.post("/v1/terminals", json={"project_id": pid, "path": "src", "shell": "cmd"})
+        started = client.post("/v1/terminals", json={"project_id": pid, "path": "src", "shell": SHELL})
         assert started.status_code == 201
         terminal = started.json()
         assert terminal["cwd"].endswith("src") and terminal["created_by"] == "app"
@@ -336,6 +356,7 @@ def test_terminals_api_and_the_end_with_the_hub(repo):
         assert client.get(f"/v1/terminals/{tid}").status_code == 404
 
 
+@windows_only  # what an ended terminal left going (Start-Process); a Mac's: M1.3
 def test_a_project_removed_takes_its_terminals_with_it(repo, tmp_path):
     """ВО37 (the user's word 2026-12-02, question 3: «Закрывать»): a project taken out of AFO left its terminals
     running with no project (`ON DELETE SET NULL`) - a server went on holding its port, and the window, which shows
@@ -375,6 +396,88 @@ def test_a_project_removed_takes_its_terminals_with_it(repo, tmp_path):
     finally:
         for each in left:
             stop_tree(each, 1.0)
+
+
+@mac_only
+def test_mac_shells():
+    """The person's login shell, as their account names it, given a command as one argument (`-c`) - no quoting of
+    its own - or run interactive; a program is run directly, its row saying it as a shell would read it."""
+    import pwd
+
+    from hub.pty_mac import ConsoleError, find_shell, program_launch, shell_launch
+
+    kind, path = find_shell()
+    assert path == pwd.getpwuid(os.getuid()).pw_shell and kind == Path(path).name
+    sh = shutil.which("sh")
+    assert shell_launch("sh", "echo 'a b'").argv == (sh, "-l", "-c", "echo 'a b'")
+    assert shell_launch("sh", None).argv == (sh, "-l", "-i")
+    assert program_launch(["/bin/echo", "a b"]).shown == "/bin/echo 'a b'"
+    with pytest.raises(ConsoleError):
+        find_shell("no-such-shell")
+    with pytest.raises(ConsoleError):
+        program_launch(["no-such-program-of-afo"])
+
+
+@mac_only
+def test_a_mac_terminal_is_a_real_pty(db, tmp_path):
+    """Rule 3's real console, on a Mac (M1.2): a program run directly in a pseudo-terminal of the system; the login
+    shell given a command, with the terminal type the window's emulator speaks; a letter split between two reads
+    arrives whole; Ctrl+C reaches the program in front - the terminal is its controlling one - and its end is 128 + the
+    signal's number, as a shell says it."""
+
+    async def scenario():
+        bus = Bus()
+        terminals = TerminalManager(bus, db, data_paths().terminals)
+        await terminals.start(prune=False)
+        try:
+            tid = (await terminals.create(cwd=tmp_path, by="app", argv=["/bin/echo", "test"]))["id"]
+            await until(lambda: exits(bus, tid))
+            assert "test" in bus.output(tid) and exits(bus, tid)[0]["exit_code"] == 0
+            split = "echo $TERM; printf '\\320'; sleep 0.3; printf '\\277\\n'; exit 5"  # «п» in two pieces
+            tid = (await terminals.create(cwd=tmp_path, by="app", command=split))["id"]
+            await until(lambda: exits(bus, tid))
+            said = bus.output(tid)
+            assert "xterm-256color" in said and "п" in said and "\ufffd" not in said, said
+            assert exits(bus, tid)[0]["exit_code"] == 5
+            tid = (await terminals.create(cwd=tmp_path, by="app", command="echo $((6*7))x; sleep 30"))["id"]
+            await until(lambda: "42x" in bus.output(tid))
+            await asyncio.sleep(0.3)
+            await terminals.write(tid, "\x03")
+            await until(lambda: exits(bus, tid))
+            assert exits(bus, tid)[0]["exit_code"] == 130 and exits(bus, tid)[0]["stopped"] is False
+        finally:
+            await terminals.stop()
+
+    asyncio.run(scenario())
+
+
+@mac_only
+def test_a_mac_shell_has_job_control_and_the_terminals_size(db, tmp_path):
+    """The login shell run interactive: Ctrl+C ends what runs in front and the shell goes on; the size the window
+    gives is the one its programs see; `exit` ends the terminal with the shell's code."""
+
+    async def scenario():
+        bus = Bus()
+        terminals = TerminalManager(bus, db, data_paths().terminals)
+        await terminals.start(prune=False)
+        try:
+            tid = (await terminals.create(cwd=tmp_path, by="app", cols=100, rows=30))["id"]
+            await terminals.write(tid, "echo $((6*7))x; sleep 30\r")
+            await until(lambda: "42x" in bus.output(tid))
+            await asyncio.sleep(0.3)
+            await terminals.write(tid, "\x03")
+            await terminals.write(tid, "echo after-$?\r")
+            await until(lambda: "after-130" in bus.output(tid))
+            await terminals.resize(tid, 90, 25)
+            await terminals.write(tid, "stty size\r")
+            await until(lambda: "25 90" in bus.output(tid))
+            await terminals.write(tid, "exit 4\r")
+            await until(lambda: exits(bus, tid))
+            assert exits(bus, tid)[0]["exit_code"] == 4 and exits(bus, tid)[0]["stopped"] is False
+        finally:
+            await terminals.stop()
+
+    asyncio.run(scenario())
 
 
 def test_logs_are_kept_within_limits(db, tmp_path):

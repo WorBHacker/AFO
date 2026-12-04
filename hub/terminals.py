@@ -1,6 +1,7 @@
-"""Terminals the hub runs (stage 2, D4, D28, D30): a shell or a command in a console of the system's own - on Windows
-a pseudo-console, ConPTY (hub/pty_win.py: the shells and their command lines too) -, its output live to clients and
-into a log file. A Mac's own console is M1.2 of the macOS plan: till then a terminal there is refused in words.
+"""Terminals the hub runs (stage 2, D4, D28, D30): a shell or a command in a console of the system's own - a
+pseudo-console, ConPTY, on Windows (hub/pty_win.py), a pseudo-terminal on a Mac (hub/pty_mac.py, the macOS plan M1.2);
+each layer knows its system's shells and how they are given a command -, its output live to clients and into a log
+file. On another system a terminal is refused in words.
 
 A terminal belongs to the hub, not to a window: closing the app leaves it running, and any window can show it again
 (recent output comes from memory, older from the log). Each terminal has a reader thread that polls the console;
@@ -51,7 +52,9 @@ from .processes import stop_tree
 
 if sys.platform == "win32":
     from . import pty_win as consoles
-else:  # pywinpty has no build for a Mac: its own console comes in M1.2 (the macOS plan)
+elif sys.platform == "darwin":
+    from . import pty_mac as consoles
+else:
     consoles = None
 
 log = logging.getLogger("hub.terminals")
@@ -77,7 +80,7 @@ class _Live:
 
     id: str
     project_id: str | None
-    console: Any  # the layer's Console (hub/pty_win.py)
+    console: Any  # the layer's Console (hub/pty_win.py, hub/pty_mac.py)
     pid: int
     log: TextIO | None
     log_bytes: int = 0
@@ -251,7 +254,7 @@ class TerminalManager:
             raise TerminalError(f"no such folder: {cwd}")
         cols, rows = max(20, min(cols, 500)), max(5, min(rows, 200))
         if consoles is None:
-            raise TerminalError("terminals on macOS come with the next step of the macOS plan (M1.2)")
+            raise TerminalError(f"no terminals on this system ({sys.platform}): AFO has them on Windows and macOS")
         try:
             launch = consoles.program_launch(argv) if argv else consoles.shell_launch(shell, command)
         except consoles.ConsoleError as exc:
@@ -485,6 +488,7 @@ class TerminalManager:
                 with contextlib.suppress(OSError):
                     live.log.close()
                 live.log = None
+        await asyncio.to_thread(live.console.close)  # its reader is done: what it was given back is let go of
         await self._db.acall(
             lambda conn: conn.execute(
                 "UPDATE terminals SET status = 'exited', exit_code = ?, ended_at = ?, log_bytes = ? WHERE id = ?",
