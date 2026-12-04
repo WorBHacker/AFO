@@ -7,8 +7,9 @@ a sandbox, HTTP requests to allowed addresses with the user's keys, and a word t
         through the secret filter. Writing asks, with the diff (D17).
     run_python - a script in the run's own folder (data/sandbox/<run>), a time limit and a memory limit for it and
         every process it starts (a Windows job: the limit stops them all, D46), in a Windows AppContainer (D46, step
-        13.14; hub/appcontainer.py): the standard library of a copy of the hub's Python, its own folder only, no
-        network unless allowed and never this computer's addresses. Still always asked, with its code.
+        13.14; hub/appcontainer.py) - on a Mac in its session and sandbox (M1.3г, M1.4г; hub/macsandbox.py): the
+        standard library of the hub's Python, its own folder only, no network unless allowed and never this
+        computer's addresses. Still always asked, with its code.
     http_request - GET or POST to an address: asked each time (D19) unless its host is on the allowed list (settings
         «agent.domains», a few documentation sites at first); `key` names one of the user's own API keys from
         Connections - the hub adds it to the request, the model never sees it, and only for that key's own host.
@@ -34,7 +35,7 @@ import psutil
 from common import samepath
 from common.paths import app_home
 
-from . import appcontainer, changes, projects, winjob
+from . import appcontainer, changes, macsandbox, projects, winjob
 from .db import utc_now
 from .secret_filter import clean, is_secret_file
 
@@ -76,7 +77,7 @@ TOOLS: list[dict[str, Any]] = [
      "parameters": {"type": "object", "properties": {"path": PATH, "content": {"type": "string"}},
                     "required": ["path", "content"]}},
     {"name": "run_python", "description": "Run a Python script in your own sandbox folder (its working directory; "
-     "files you make there stay for this task). It runs in a Windows container: the standard library only, no files "
+     "files you make there stay for this task). It runs in the system's sandbox: the standard library only, no files "
      "outside that folder (read others with folder_read and put what you need into the script), no network unless "
      "the task allows it, and never this computer's own addresses; a time limit and 2 GB of memory for it and what "
      "it starts. The user approves each script, seeing its code. Print what you need: the output comes back (its "
@@ -260,10 +261,11 @@ def sandbox_dir(root: Path, run_id: str) -> Path:
 
 
 def run_python(folder: Path, code: str, timeout_s: int, *, network: bool) -> tuple[str, bool]:
-    """The script in its folder, in the scripts' AppContainer (hub/appcontainer.py, D46, step 13.14): the standard
-    library, its own folder only, no network unless the task allows it - Windows keeps it closed - and no environment
-    secrets. Where the container cannot be made, the hub's Python with the socket guard alone, and the output says
-    so. Its output's last lines, and whether it failed."""
+    """The script in its folder, in the scripts' AppContainer (hub/appcontainer.py, D46, step 13.14) - on a Mac in its
+    sandbox (hub/macsandbox.py, M1.4г): the standard library, its own folder only, no network unless the task allows
+    it - the system keeps it closed - and no environment secrets. Where the container or the sandbox cannot be made,
+    the hub's Python with the socket guard alone, and the output says so. Its output's last lines, and whether it
+    failed."""
     script = folder / "_script.py"
     env = {
         k: v
@@ -273,17 +275,27 @@ def run_python(folder: Path, code: str, timeout_s: int, *, network: bool) -> tup
     }
     env["PYTHONIOENCODING"] = "utf-8"
     note = ""
-    try:
-        python: Path | None = appcontainer.runtime(app_home())
-        appcontainer.grant(folder, "M")
-    except appcontainer.ContainerError as exc:
-        log.warning("run_python outside its container: %s", exc)
-        python, note = None, f"\n[not in its container ({exc}): the network is closed by a guard only]"
+    python: Path | None = None
+    argv = ["-I", "-X", "utf8", str(script)]
+    command = [sys.executable, *argv]
+    if sys.platform == "darwin":  # a Mac's sandbox (hub/macsandbox.py, M1.4г): the script by its name, from its folder
+        try:
+            command = macsandbox.command(folder, [*argv[:-1], script.name], network=network)
+            env["HOME"] = env["TMPDIR"] = macsandbox.on_disk(folder)
+        except macsandbox.SandboxError as exc:
+            log.warning("run_python outside its sandbox: %s", exc)
+            note = f"\n[not in its sandbox ({exc}): the network is closed by a guard only]"
+    else:
+        try:
+            python = appcontainer.runtime(app_home())
+            appcontainer.grant(folder, "M")
+        except appcontainer.ContainerError as exc:
+            log.warning("run_python outside its container: %s", exc)
+            note = f"\n[not in its container ({exc}): the network is closed by a guard only]"
     script.write_text(("" if network else NO_NETWORK) + code, encoding="utf-8")  # the guard says why, in words
     try:
         # the time limit stops what it started too, and its memory is bounded (a Windows job)
         with winjob.Job(SCRIPT_MEMORY) as job, tempfile.TemporaryFile() as output:
-            argv = ["-I", "-X", "utf8", str(script)]
             if python is not None:
                 try:
                     code_ = appcontainer.run([str(python), *argv], folder, env, network=network, job=job,
@@ -293,7 +305,7 @@ def run_python(folder: Path, code: str, timeout_s: int, *, network: bool) -> tup
                     return f"not run: {exc}", True
             else:
                 # a session of its own elsewhere than Windows: a Mac's job is the session (M1.3г)
-                process = subprocess.Popen([sys.executable, *argv], cwd=folder, env=env, stdin=subprocess.DEVNULL,
+                process = subprocess.Popen(command, cwd=folder, env=env, stdin=subprocess.DEVNULL,
                                            stdout=output, stderr=subprocess.STDOUT,
                                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                            start_new_session=os.name != "nt")  # fmt: skip

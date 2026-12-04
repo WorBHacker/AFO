@@ -179,6 +179,53 @@ def test_a_script_is_walled_in_by_windows(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform not in ("win32", "darwin"), reason="a Windows job, a Mac's session")
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's sandbox")
+def test_a_script_is_walled_in_by_a_mac(tmp_path):
+    """The macOS plan, M1.4г: on a Mac a script ran with the socket guard alone - `_socket` got round it, a script read
+    and wrote whatever the user can and started any program. In its sandbox (`sandbox-exec`) the Mac closes the
+    network - this computer's own addresses (the hub) even when the task allows the network - every folder but the
+    script's own, and every program but its Python; the script's own work - files, a database, a child Python - goes
+    on as before."""
+    import socket
+
+    secret = tmp_path / "secret.txt"
+    secret.write_text("тайна", "utf-8")
+    listener = socket.create_server(("127.0.0.1", 0))  # the hub's own address: a connection would wait in its queue
+    listener.setblocking(False)
+    port = listener.getsockname()[1]
+    folder = at.sandbox_dir(tmp_path / "sandbox", "walled")
+    outside = tmp_path / "out.txt"
+    probe = (f"import _socket, os, sqlite3, subprocess, sys\ns = _socket.socket()\ns.settimeout(5)\n"
+             f"try:\n    s.connect(('127.0.0.1', {port}))\n    print('reached the hub')\n"
+             f"except OSError as exc:\n    print('closed', type(exc).__name__)\n"
+             f"try:\n    print(open(r'{secret}', encoding='utf-8').read())\nexcept OSError as exc:\n"
+             f"    print('not read', type(exc).__name__)\n"
+             f"try:\n    print(os.listdir(r'{tmp_path}'))\nexcept OSError as exc:\n"
+             f"    print('not listed', type(exc).__name__)\n"
+             f"try:\n    open(r'{outside}', 'w').write('x')\nexcept OSError as exc:\n"
+             f"    print('not written', type(exc).__name__)\n"
+             "try:\n    print(subprocess.run(['/bin/echo', 'echo ran'], capture_output=True, text=True).stdout)\n"
+             "except OSError as exc:\n    print('echo not run', type(exc).__name__)\n"
+             "child = subprocess.run([sys.executable, '-c', 'print(6 * 7)'], capture_output=True, text=True)\n"
+             "print(child.stdout.strip())\n"
+             "print('db', sqlite3.connect('own.db').execute('select 1').fetchone()[0])\n"
+             "open('own.txt', 'w').write('моё')\nprint('own', open('own.txt', encoding='utf-8').read())\n"
+             "import importlib.util\nprint('numpy' if importlib.util.find_spec('numpy') else 'stdlib only')\n"
+             "print('in', sys.prefix)")  # fmt: skip
+    for network in (False, True):
+        out, failed = at.run_python(folder, probe, 60, network=network)
+        assert not failed, out
+        assert "closed" in out and "reached the hub" not in out, out
+        assert "not read PermissionError" in out and "тайна" not in out, out
+        assert "not listed PermissionError" in out and "not written PermissionError" in out, out
+        assert not outside.exists() and "echo not run PermissionError" in out and "echo ran" not in out, out
+        assert "\n42\n" in out and "db 1" in out and "own моё" in out and "stdlib only" in out, out
+        assert f"in {os.path.realpath(sys.base_prefix)}" in out and "not in its" not in out, out
+    with pytest.raises(BlockingIOError):  # nobody came
+        listener.accept()
+    listener.close()
+
+
 def test_the_time_limit_stops_what_a_script_started_and_memory_is_bounded(tmp_path, monkeypatch):
     """The audit (D46): a script's own child lived on after the time limit; now the Windows job stops it too - on a
     Mac the script's session (M1.3г). A script and its children together get no more memory than the limit: Windows
