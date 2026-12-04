@@ -377,6 +377,9 @@ def busy_3d(luids: set[str], wait_s: float = 1.0) -> dict[int, float]:
 
 BUSY_3D = 15.0  # % of the card's drawing over a second: a game, or another program drawing 3D, now
 CHECK_S = 30.0
+# a program drawing at BUSY_3D this many looks in a row is remembered as a game - a minute or more at CHECK_S, not one
+# second's measure («Стабилизация», portion 11: Telegram, remembered so, held an install's trial whenever it was open)
+GAME_LOOKS = 3
 ON_SETTING, CHOICES_SETTING, GAMES_SETTING = "gpu.on", "gpu.choices", "gpu.games"
 # AFO's engines of its tools folder by their files' names, wherever they lie (a stand's, another copy's): they need the
 # card and are never a game («Стабилизация», portion 11: «Улучшить ролик»'s sd-cli went to the integrated graphics,
@@ -654,6 +657,7 @@ class Watcher:
         self.state: dict[str, Any] = {"available": False, "on": True, "integrated": "", "card": "", "programs": [],
                                       "freed_mib": 0.0}  # fmt: skip
         self.looked = 0.0  # when the state's programs were looked at: time.monotonic just before the look
+        self._drawing: dict[str, int] = {}  # a program drawing at BUSY_3D -> looks in a row (portion 11)
 
     def start(self) -> None:
         if self._interval > 0 and os.name == "nt":
@@ -707,10 +711,13 @@ class Watcher:
                 log.info("AFO's own program back on the graphics card: %s", exe)
             moved_now = []
             rows: dict[str, dict[str, Any]] = {}
+            drawn: dict[str, int] = {}
             for program in seen:
                 low = program["exe"].lower()
                 why = why_kept(program, facts)
-                if why == "game" and program.get("busy_3d", 0.0) >= BUSY_3D and low not in games:
+                if program.get("busy_3d", 0.0) >= BUSY_3D:
+                    drawn[low] = self._drawing.get(low, 0) + 1
+                if why == "game" and drawn.get(low, 0) >= GAME_LOOKS and low not in games:
                     games.add(low)  # remembered: a game in its menu is still a game
                     remembered = sorted(games)
                     await self._db.acall(lambda conn, g=remembered: _put(conn, GAMES_SETTING, g))
@@ -725,6 +732,7 @@ class Watcher:
                 rows[low] = {"exe": program["exe"], "name": program["name"], "mib": round(program["mib"], 1),
                              "where": where, "why": why or "", "playing": playing(program, facts),
                              "afo_mib": round(afo, 1), "other_mib": round(program["mib"] - afo, 1)}  # fmt: skip
+            self._drawing = drawn  # one that did not draw at this look begins its count again
             moved = await self._db.acall(load_moved)
             freed = 0.0
             for exe, record in moved.items():

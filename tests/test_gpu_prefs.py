@@ -299,6 +299,42 @@ def test_afo_s_own_programs_are_never_a_game_and_never_moved(key, hub):  # noqa:
     assert gpu_prefs.Registry().read(r"C:\Apps\Telegram.exe") == "GpuPreference=1;"
 
 
+def test_a_game_is_remembered_only_after_drawing_three_looks_in_a_row(key, hub):  # noqa: F811
+    """«Стабилизация», portion 11, step 2 (the user's complaint of 2026-12-04): a program drawing 3D at BUSY_3D at one
+    look - a second's measure - was remembered as a game for good, and a game remembered keeps background work
+    waiting while it is on the card at all: Telegram, open all day, held an install's trial («ждёт: на видеокарте
+    игра»). A program is remembered only when it draws so GAME_LOOKS looks in a row; at one look it is drawing now -
+    for that look only."""
+    one = {"two": False, "power_saving": {"luid": "n", "name": "RTX"},
+           "high_performance": {"luid": "n", "name": "RTX", "vendor": "nvidia"}}  # fmt: skip
+    card = [{"luid": "n", "vendor": "nvidia", "dedicated_mib": 16303, "software": False}]
+    seen: list = []
+    watcher = gpu_prefs.Watcher(hub.app.state.db, hub.app.state.bus, gpu_prefs.Prefs(hub.app.state.db),
+                                interval_s=0, look=lambda luids: list(seen), facts=lambda: dict(FACTS),
+                                choice=lambda: one, adapters=lambda: card, own=lambda: set())  # fmt: skip
+    telegram = r"C:\Users\u\AppData\Roaming\Telegram Desktop\Telegram.exe"
+    quest = r"E:\Dev\Quest\quest.exe"  # a game no folder and no list says is one
+
+    def look(**drawing: float) -> dict:
+        seen[:] = [program(telegram, "Telegram.exe", 300.0, drawing.get("telegram", 0.0)),
+                   program(quest, "quest.exe", 2000.0, drawing.get("quest", 0.0))]  # fmt: skip
+        state = hub.portal.call(watcher.check)
+        return {p["name"]: p["playing"] for p in state["programs"]}
+
+    def remembered() -> list:
+        return hub.app.state.db.call(lambda conn: gpu_prefs._get(conn, gpu_prefs.GAMES_SETTING, []))
+
+    assert look(telegram=60.0) == {"Telegram.exe": True, "quest.exe": False}  # drawing now: for this look
+    assert look() == {"Telegram.exe": False, "quest.exe": False}, "one look of drawing made Telegram a game for good"
+    assert remembered() == []
+    look(telegram=60.0), look(telegram=60.0), look(), look(telegram=60.0)  # not in a row
+    assert remembered() == []
+    for _ in range(gpu_prefs.GAME_LOOKS):
+        assert look(quest=70.0)["quest.exe"]
+    assert remembered() == [quest.lower()]
+    assert look() == {"Telegram.exe": False, "quest.exe": True}  # in its menu: still a game
+
+
 def test_the_api(hub):  # noqa: F811
     """43.6: GET /v1/gpu - the state; PUT - the switch; PUT /v1/gpu/programs - the person's choice for a program;
     POST /v1/gpu/give-back - «Вернуть как было». The desktop app only."""
