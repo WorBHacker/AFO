@@ -166,8 +166,10 @@ def _hub_process(settings: HubSettings):
 
 def _ended(process, lock_path: Path) -> bool:
     """Has the hub asked to stop ended: its process gone, and hub.lock free for the next hub. The lock is tried only
-    once the process is gone, and let go at once - a hub starting meanwhile is not turned away by this look."""
-    if process is not None and process.is_running():
+    once the process is gone, and let go at once - a hub starting meanwhile is not turned away by this look. A hub
+    that has ended, and whose end the process that started it has not collected yet (a zombie: on a Mac, not on
+    Windows), is gone: psutil calls it running (the macOS plan, M1.3а)."""
+    if process is not None and _runs(process):
         return False
     lock = InstanceLock(lock_path)
     try:
@@ -176,6 +178,15 @@ def _ended(process, lock_path: Path) -> bool:
         return False
     lock.release()
     return True
+
+
+def _runs(process) -> bool:
+    import psutil
+
+    try:
+        return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+    except psutil.Error:
+        return False
 
 
 def stop(settings: HubSettings) -> int:

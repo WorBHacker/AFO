@@ -2,9 +2,12 @@
 and llama-swap started by the hub when it does not answer (here a fake starter and a mock llama-swap)."""
 
 import asyncio
+import os
+import signal
 import socket
 import sys
 import threading
+import time
 from dataclasses import replace
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -100,6 +103,24 @@ def test_llama_swap_is_started_only_when_it_is_down_and_wanted(tmp_path):
             self.starts.append(command)  # started, but never answers within the wait
 
     assert ensure(Stuck(), tmp_path=tmp_path) == "slow"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a session; on Windows a process group of its own")
+def test_llama_swap_starts_in_a_session_of_its_own(tmp_path):
+    """The macOS plan, M1.3а: llama-swap outlives the hub (D2) - on a Mac also when the hub's process group is ended
+    (Ctrl+C in the Terminal a hub was started from), as on Windows it is in a process group of its own."""
+    said = tmp_path / "said.txt"
+    code = f"import os, time\nopen({str(said)!r}, 'w').write(f'{{os.getsid(0)}} {{os.getpid()}}')\ntime.sleep(30)\n"
+    autostart.spawn([sys.executable, "-c", code], tmp_path, tmp_path / "logs" / "llama-swap.log")
+    for _ in range(200):
+        if said.exists() and len(said.read_text().split()) == 2:
+            break
+        time.sleep(0.05)
+    sid, pid = map(int, said.read_text().split())
+    try:
+        assert sid == pid != os.getsid(0)
+    finally:
+        os.kill(pid, signal.SIGKILL)
 
 
 def test_llama_swaps_port_held_by_another_program(tmp_path, monkeypatch):

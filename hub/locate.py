@@ -89,6 +89,9 @@ def probe(base_url: str, paths: DataPaths | None = None) -> str:
 def start_hub() -> None:
     """Starts `python -m hub` as its own process with no console window; it outlives whoever started it (D2).
 
+    On a Mac it is in a session of its own (the macOS plan, M1.3а): what ends the starter's process group - the MCP
+    client of the Python SDK, closing, ends its adapter's so; Ctrl+C in a Terminal - does not reach the hub.
+
     In a job that does not let processes leave it (the MCP client of the Python SDK holds the stdio adapter in one)
     the hub would end with the job (23.3). Such a job says no to leaving - or keeps the process silently: the venv's
     python.exe puts the interpreter in a job of its own that lets go, inside the one that does not. So the hub starts
@@ -109,7 +112,8 @@ def start_hub() -> None:
 
 def _popen(command: list[str], flags: int) -> subprocess.Popen:
     return subprocess.Popen(command, cwd=PROJECT_ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True)  # fmt: skip
+                            stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True,
+                            start_new_session=os.name != "nt")  # fmt: skip
 
 
 def _in_a_job(process: subprocess.Popen) -> bool:

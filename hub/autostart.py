@@ -532,14 +532,16 @@ async def answers(url: str, transport: httpx.AsyncBaseTransport | None = None) -
 
 
 def spawn(command: list[str], cwd: Path, log_file: Path) -> None:
-    """The command on its own, hidden: it outlives the hub (D2). Inside a job that forbids leaving, it ends with it."""
+    """The command on its own, hidden: it outlives the hub (D2). Inside a job that forbids leaving, it ends with it. A
+    process group of its own on Windows, a session of its own on a Mac (M1.3а): Ctrl+C to the hub is not its end."""
     log_file.parent.mkdir(parents=True, exist_ok=True)
     flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
     with open(log_file, "ab") as out:
         for extra in (BREAKAWAY, 0) if os.name == "nt" else (0,):
             try:
                 subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                 creationflags=flags | extra, close_fds=True)  # fmt: skip
+                                 creationflags=flags | extra, close_fds=True,
+                                 start_new_session=os.name != "nt")  # fmt: skip
                 return
             except PermissionError:
                 continue
