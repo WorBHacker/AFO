@@ -26,7 +26,7 @@ jobs:
           - os: windows-2025
             lock: requirements.lock
             tests: tests/test_installer.py tests/test_terminals.py tests/test_commands.py
-          - os: macos-14
+          - os: macos-26  # Apple Silicon; macos-14 is retired (GitHub, 2026-11)
             lock: requirements-macos.lock
             tests: >-
               tests/test_installer.py::test_the_programs_libraries_at_their_tested_versions
