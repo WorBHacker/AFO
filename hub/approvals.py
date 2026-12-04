@@ -24,7 +24,6 @@ import contextlib
 import difflib
 import json
 import ntpath
-import os
 import re
 import sqlite3
 import uuid
@@ -35,7 +34,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from common import invisible
+from common import invisible, samepath
 from common.i18n import N_, tr
 
 from . import changes, gpu_card, projects
@@ -264,7 +263,7 @@ def hub_data(tool: str, data: dict[str, Any], root: Path | None = None) -> bool:
     folder = projects.HUB_DATA
     inside = projects.private_part(root) if root is not None else ""
     own = ""
-    if folder is not None and root is not None and root.resolve().is_relative_to(folder.resolve()):
+    if folder is not None and root is not None and samepath.inside(root.resolve(), folder.resolve()):
         own = root.resolve().as_posix().casefold()
     for text in spellings(str(data.get("command", ""))):
         flat = text.replace("\\", "/")
@@ -320,6 +319,8 @@ def written(tool: str, data: dict[str, Any], root: Path | None) -> Path | None:
     name = _named(tool, data)
     if not name:
         return None
+    if tool in HUB_WRITES:  # the hub's own tools read `\` as a folder's, on a Mac too (projects.resolve_inside)
+        name = name.replace("\\", "/")
     path = Path(name.strip())
     if not path.is_absolute():
         if root is None:
@@ -356,7 +357,7 @@ def in_project(tool: str, data: dict[str, Any], root: Path | None) -> bool:
         if ntpath.isreserved(name) or path.drive.casefold() != root.drive.casefold():
             return False
         real, home = path.resolve(), root.resolve()
-        return real.is_relative_to(home) and not projects.private(home, real)
+        return samepath.inside(real, home) and not projects.private(home, real)
     except projects.ProjectError, OSError, ValueError:
         return False
 
@@ -385,9 +386,10 @@ class Unsaved:
 
 
 def _same(path: Path) -> str:
-    """One spelling for one file: resolved, in Windows' case ('' for a path that does not resolve)."""
+    """One spelling for one file: resolved, as its disk compares names - Windows' case, a Mac's case and NFC
+    (common/samepath.py; '' for a path that does not resolve)."""
     try:
-        return os.path.normcase(path.resolve())
+        return samepath.key(path.resolve())
     except OSError, ValueError:
         return ""
 

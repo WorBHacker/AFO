@@ -1,13 +1,14 @@
 """The approval queue (stage 4, D17, D18): asking and waiting, answers once and for the chat, destructive commands,
 previews, expiry, and the API."""
 
-import _winapi
 import asyncio
 import json
 import os
 import re
 import sys
 import time
+import unicodedata
+from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
@@ -20,6 +21,7 @@ from hub.approvals import (
     destructive,
     grant_key,
     hub_data,
+    in_project,
     network,
     opaque,
     preview,
@@ -406,6 +408,7 @@ def test_an_answer_that_comes_before_the_request_waits_is_not_lost(queue):
     assert decision.allow is True
 
 
+@pytest.mark.skipif(os.name != "nt", reason="a junction, drives, shares and names Windows reads its own way")
 def test_a_rule_of_the_project_answers_for_no_write_outside_it(queue, tmp_path):
     """The audit of internal errors (ВО46): «Всегда в проекте» on an edit keeps the rule `write`, and the rule
     answered for every later write in the project's chats, wherever the file - Claude Code's paths are full ones, so
@@ -418,6 +421,8 @@ def test_a_rule_of_the_project_answers_for_no_write_outside_it(queue, tmp_path):
     outside.mkdir()
     (root / "src" / "app.py").write_text("x = 1\n", encoding="utf-8", newline="\n")
     (outside / "x.txt").write_text("чужое\n", encoding="utf-8", newline="\n")
+    import _winapi
+
     _winapi.CreateJunction(str(outside), str(root / "link"))  # a folder of the project that leads out of it
     pid = db.call(lambda conn: projects.add_project(conn, str(root))).id
     db.call(lambda conn: conn.execute("INSERT INTO conversations (id, kind) VALUES ('c2', 'chat')"))
@@ -492,6 +497,39 @@ def test_a_rule_of_the_project_answers_for_no_write_outside_it(queue, tmp_path):
     assert [tuple(r)[1:] for r in rows][: len(inside)] == [("allowed", "auto", "hub")] * len(inside)
     assert tuple(rows[len(inside)]) == (json.dumps(out[0][1], ensure_ascii=False), "denied", None, "app")
     assert (outside / "x.txt").read_text(encoding="utf-8") == "чужое\n"
+
+
+def test_a_project_and_its_files_as_the_disk_compares_names(queue, tmp_path, monkeypatch):
+    """The macOS plan, M1.4б: a Mac's disk (APFS as it comes) takes a name in any case, and in NFC or NFD, for one, as
+    Windows' takes the case. A write lands in the project however its path is spelled - and the hub's data inside it
+    stays outside; a file with unsaved edits is held however its path is spelled; a command of a copy inside the hub's
+    data may name its own path, spelled as the copy's folder was given or not."""
+    approvals, _seen, _db = queue
+    root = tmp_path / "Мой proj"
+    data = root / "data"
+    (root / "src").mkdir(parents=True)
+    (data / "copies" / "c1").mkdir(parents=True)
+    (root / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    if not (tmp_path / "МОЙ PROJ").exists():
+        pytest.skip("a disk that tells a name's case apart (Linux)")
+    monkeypatch.setattr(projects, "HUB_DATA", data.resolve())
+    upper = str(tmp_path / "МОЙ PROJ")
+    spelled = [os.path.join(upper, "SRC", "app.py"), os.path.join(upper, "docs", "new.md")]
+    if sys.platform == "darwin":
+        spelled.append(unicodedata.normalize("NFD", str(root / "src" / "app.py")))
+    for path in spelled:
+        assert in_project("Write", {"file_path": path, "content": "x"}, root), path
+    for path in (os.path.join(upper, "DATA", "hub.db"), os.path.join(upper, "Data", "copies", "c2", "a.txt")):
+        assert not in_project("Write", {"file_path": path, "content": "x"}, root), path
+    target = root / "src" / "app.py"
+    approvals.unsaved.say([Path(os.path.join(upper, "SRC", "APP.py"))])
+    assert approvals.unsaved.holds("Edit", {"file_path": str(target)}, None)
+    assert approvals.unsaved.holds("edit_file", {"path": "src/app.py"}, root)
+    if sys.platform == "darwin":
+        assert approvals.unsaved.holds("Edit", {"file_path": unicodedata.normalize("NFD", str(target))}, None)
+    copy = Path(os.path.join(upper, "DATA", "copies", "c1"))  # the copy's folder given in another case
+    assert not hub_data("Bash", {"command": f'python "{data / "copies" / "c1"}/fizz.py"'}, copy)
+    assert hub_data("Bash", {"command": f'cat "{data / "copies" / "c1"}/../../hub.db"'}, copy)
 
 
 def test_a_write_outside_the_project_is_not_offered_the_projects_rule(queue, tmp_path):

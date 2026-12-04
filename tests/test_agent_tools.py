@@ -7,6 +7,8 @@ import json
 import os
 import sys
 import time
+import unicodedata
+from pathlib import Path
 
 import httpx
 import pytest
@@ -37,7 +39,10 @@ def test_only_the_folders_the_user_allowed(db, tmp_path):
     with pytest.raises(at.AgentToolError, match="not a folder"):
         at.check_folders([{"path": str(tmp_path / "nope")}])
     with pytest.raises(at.AgentToolError, match="whole drive"):
-        at.check_folders([{"path": "C:/"}])
+        at.check_folders([{"path": tmp_path.anchor}])  # C:\ on Windows, / elsewhere
+    if sys.platform == "darwin":  # a Mac's data disk, mounted in a folder, is a whole drive too
+        with pytest.raises(at.AgentToolError, match="whole drive"):
+            at.check_folders([{"path": "/System/Volumes/Data"}])
     db.call(lambda c: at.set_setting(c, at.FOLDERS, at.check_folders([{"path": str(reports), "write": True},
                                                                         {"path": str(inbox)}])))  # fmt: skip
     listing = db.call(lambda c: at.folder_list(c, str(reports)))
@@ -88,6 +93,32 @@ def test_not_the_hubs_data_nor_a_hard_link_of_a_secret(db, tmp_path, monkeypatch
             db.call(lambda c, p=path: at.allowed_path(c, str(p), write=True))
     (allowed / "план.md").write_text("# План", "utf-8")
     assert db.call(lambda c: at.folder_read(c, str(allowed / "план.md"))) == "# План"
+
+
+def test_an_allowed_folder_and_the_hubs_data_as_the_disk_compares_names(db, tmp_path, monkeypatch):
+    """The macOS plan, M1.4б: a Mac's disk (APFS as it comes) takes a name in any case, and in NFC or NFD, for one, as
+    Windows' takes the case: the hub's data in an allowed folder stays the hub's however its path is spelled, and an
+    allowed folder is the agent's however its path is spelled."""
+    allowed = tmp_path / "Мой архив"
+    data = allowed / "LocalChat" / "data"
+    (data / "tokens").mkdir(parents=True)
+    (data / "tokens" / "app.token").write_text("token-of-the-window-xyz", "utf-8")
+    (allowed / "план.md").write_text("# План", "utf-8")
+    if not (tmp_path / "МОЙ АРХИВ").exists():
+        pytest.skip("a disk that tells a name's case apart (Linux)")
+    monkeypatch.setattr(at.projects, "HUB_DATA", data.resolve())
+    db.call(lambda c: at.set_setting(c, at.FOLDERS, at.check_folders([{"path": str(allowed), "write": True}])))
+    hubs = [tmp_path / "МОЙ АРХИВ" / "localchat" / "DATA" / "hub.db", data.parent / "Data" / "Tokens" / "app.token"]
+    own = [tmp_path / "МОЙ АРХИВ" / "ПЛАН.md"]
+    if sys.platform == "darwin":
+        hubs.append(Path(unicodedata.normalize("NFD", str(data / "tokens" / "app.token"))))
+        own.append(Path(unicodedata.normalize("NFD", str(allowed / "план.md"))))
+    for path in hubs:
+        with pytest.raises(at.AgentToolError, match="hub's own data"):
+            db.call(lambda c, p=path: at.allowed_path(c, str(p), write=True))
+    for path in own:
+        assert db.call(lambda c, p=path: at.allowed_path(c, str(p), write=True)) == path.resolve()
+        assert db.call(lambda c, p=path: at.folder_read(c, str(p))) == "# План"
 
 
 def test_python_in_its_sandbox(tmp_path):

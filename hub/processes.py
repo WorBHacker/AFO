@@ -22,9 +22,12 @@ import os
 import subprocess
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import psutil
+
+from common import samepath
 
 from . import links
 from .db import utc_now
@@ -41,24 +44,35 @@ HUB_HELPERS = {"git.exe", "git", "conhost.exe", "openconsole.exe"}  # what the h
 @dataclass(frozen=True)
 class Root:
     project_id: str
-    path: str  # normalized (os.path.normcase), no trailing separator
+    path: str  # as its disk compares names (common/samepath.py: Windows' case, a Mac's case and NFC), normalized
+    fold: bool  # its disk takes names without case
+    depth: int  # how many names it has
 
 
 def roots_of(projects: list[Any]) -> list[Root]:
     """Project folders, deepest first, so the first match is the most specific project."""
-    found = [Root(p.id, os.path.normcase(os.path.normpath(p.path))) for p in projects]
-    return sorted(found, key=lambda r: len(r.path), reverse=True)
+    found = []
+    for p in projects:
+        path = os.path.normpath(p.path)
+        fold = samepath.folds(path)
+        found.append(Root(p.id, samepath.spelled(path, fold), fold, len(Path(path).parts)))
+    return sorted(found, key=lambda r: r.depth, reverse=True)
 
 
 def owner(roots: list[Root], *paths: str) -> tuple[str, str] | None:
-    """(project id, path relative to it) of the first of `paths` that lies inside a project."""
+    """(project id, path relative to it) of the first of `paths` that lies inside a project - as the project's disk
+    compares names: Windows' and a Mac's without case, a Mac's NFD as NFC (the macOS plan, M1.4б)."""
     for path in paths:
         if not path:
             continue
-        norm = os.path.normcase(os.path.normpath(path))
+        norm = os.path.normpath(path)
+        spelled: dict[bool, str] = {}
         for root in roots:
-            if norm == root.path or norm.startswith(root.path + os.sep):
-                return root.project_id, os.path.normpath(path)[len(root.path) + 1 :].replace("\\", "/")
+            if root.fold not in spelled:
+                spelled[root.fold] = samepath.spelled(norm, root.fold)
+            key = spelled[root.fold]
+            if key == root.path or key.startswith(root.path + os.sep):
+                return root.project_id, "/".join(Path(norm).parts[root.depth :])
     return None
 
 

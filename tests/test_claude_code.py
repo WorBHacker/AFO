@@ -2,6 +2,7 @@
 hub over HTTP - with a stand-in CLI (tests/fake_claude.py), never the user's Claude Code."""
 
 import json
+import os
 import socket
 import sys
 import threading
@@ -189,14 +190,19 @@ def test_the_data_folder_closed_but_the_way_to_a_copy_inside_it(tmp_path, monkey
         (data / folder).mkdir(parents=True)
     (data / "hub.db").write_bytes(b"")
     monkeypatch.setattr(projects, "HUB_DATA", data.resolve())
-    form = "//" + data.resolve().as_posix().replace(":", "", 1)
-    form = form[:2] + form[2].lower() + form[3:]
+    if os.name == "nt":  # Claude Code's POSIX form of D:\x: //d/x
+        form = "//" + data.resolve().as_posix().replace(":", "", 1)
+        form = form[:2] + form[2].lower() + form[3:]
+    else:  # an absolute path: //path
+        form = "/" + data.resolve().as_posix()
     assert private_rules(tmp_path / "elsewhere") == [f"Read({form}/**)", f"Edit({form}/**)"]
     assert private_rules() == private_rules(data)  # the folder itself is no copy
     rules = private_rules(data / "proving" / "r1")
     assert rules == [f"Read({form}/hub.db)", f"Edit({form}/hub.db)", f"Read({form}/logs/**)", f"Edit({form}/logs/**)",
                      f"Read({form}/tokens/**)", f"Edit({form}/tokens/**)", f"Read({form}/proving/r2/**)",
                      f"Edit({form}/proving/r2/**)"]  # fmt: skip
+    if (tmp_path / "DATA").exists():  # a disk without case (Windows', a Mac's: M1.4б) - the copy spelled otherwise
+        assert private_rules(tmp_path / "DATA" / "Proving" / "R1") == rules
     copy = data / "proving" / "r1"
     own = f'python "{copy}\\fizz.py"'
     assert not approvals.hub_data("Bash", {"command": own}, copy)

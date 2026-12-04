@@ -24,6 +24,8 @@ from importlib import import_module, resources
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from common import samepath
+
 from . import search
 from .meaning import FILE, VALUE_KINDS, MeaningIndex, a_test, about, notes
 from .projects import Project, linked_secret, private, private_part
@@ -338,7 +340,7 @@ class SymbolIndex:
             path = project.root / rel
             try:
                 real = path.resolve()
-                inside = real.is_relative_to(project.root.resolve()) and not private(project.root, real)
+                inside = samepath.inside(real, project.root.resolve()) and not private(project.root, real)
                 if not inside or path.stat().st_size > MAX_FILE_BYTES:
                     return None
                 return [s._asdict() for s in parse(path.read_bytes(), language_of(rel) or "")]

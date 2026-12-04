@@ -29,6 +29,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import psutil
+
+from common import samepath
 from common.paths import app_home
 
 from . import appcontainer, changes, projects, winjob
@@ -140,10 +143,25 @@ def check_folders(value: Any) -> list[dict[str, Any]]:
         if not path.is_absolute() or not path.is_dir():
             raise AgentToolError(f"«{path}» is not a folder on this computer")
         resolved = path.resolve()
-        if resolved == Path(resolved.anchor):
+        if _whole_drive(resolved):
             raise AgentToolError("a whole drive is too much: choose a folder")
         out.append({"path": str(resolved), "write": bool(item.get("write")), "cloud": bool(item.get("cloud"))})
     return out
+
+
+def _whole_drive(path: Path) -> bool:
+    """A drive's root - or, where disks are mounted in folders (a Mac's: /System/Volumes/Data, /Volumes/…; the macOS
+    plan, M1.4б), a folder a disk is mounted in. A Mac's stat gives its volumes one device number, so the system's
+    list of mounts is asked, not `os.path.ismount`."""
+    if path == Path(path.anchor):
+        return True
+    if os.name == "nt":
+        return False
+    try:
+        mounts = {samepath.key(found.mountpoint) for found in psutil.disk_partitions(all=True)}
+    except psutil.Error, OSError:
+        return False
+    return samepath.key(path) in mounts
 
 
 def check_domains(value: Any) -> list[str]:
@@ -177,18 +195,19 @@ def check_keys(value: Any) -> list[dict[str, Any]]:
 def allowed_path(conn: sqlite3.Connection, raw: str, *, write: bool = False, cloud: bool = False) -> Path:
     """The path, if it lies inside an allowed folder (for writing: one allowed for writing; for a cloud model's
     reading: one the user let the cloud see - by default none is, as a project is local-only, D10, D46). Never in the
-    hub's data folder, even inside an allowed one, and never a hard link of a secret file (D46, step 13.12)."""
+    hub's data folder, even inside an allowed one, and never a hard link of a secret file (D46, step 13.12). As the
+    disk compares names (common/samepath.py: on a Mac `DATA/hub.db` is the hub's database too)."""
     if not raw:
         raise AgentToolError("give a path")
     path = Path(raw).expanduser()
     if not path.is_absolute():
         raise AgentToolError("give a full path inside an allowed folder")
     resolved = path.resolve()
-    if projects.HUB_DATA is not None and resolved.is_relative_to(projects.HUB_DATA):
+    if projects.HUB_DATA is not None and samepath.inside(resolved, projects.HUB_DATA):
         raise AgentToolError("not done: the hub's own data (its database, tokens, logs) is not for agents")
     if projects.linked_secret(resolved):  # a hard link (D46, step 13.12)
         raise AgentToolError("not done: this file has another name that is a file of secrets or the hub's own data")
-    inside = [f for f in folders(conn) if resolved.is_relative_to(Path(f["path"]))]
+    inside = [f for f in folders(conn) if samepath.inside(resolved, f["path"])]
     for folder in inside:
         if (folder["write"] or not write) and (folder.get("cloud") or not cloud):
             return resolved

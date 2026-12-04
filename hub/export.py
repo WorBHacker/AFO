@@ -16,6 +16,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from common import samepath
+
 from .changes import keep
 from .projects import Project
 from .secret_filter import clean
@@ -79,7 +81,7 @@ def target_path(project: Project, target: str) -> Path:
     if target == "cline" and path.is_dir():
         path = path / CLINE_FILE
     resolved = path.resolve()
-    if not resolved.is_relative_to(project.root.resolve()):
+    if not samepath.inside(resolved, project.root.resolve()):
         raise ExportError(f"{TARGETS[target]} leads outside the project")
     return path
 

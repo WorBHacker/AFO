@@ -6,6 +6,7 @@ import os
 import socket
 import subprocess
 import sys
+import unicodedata
 from types import SimpleNamespace
 
 import pytest
@@ -51,12 +52,19 @@ def test_who_listens_on_a_port():
 
 
 def test_which_project_owns_a_process():
-    roots = roots_of([SimpleNamespace(id="outer", path="C:\\work"), SimpleNamespace(id="inner", path="C:\\work\\api")])
-    assert owner(roots, "C:\\work\\api\\src") == ("inner", "src")  # the deepest project wins
-    assert owner(roots, "C:\\WORK\\web") == ("outer", "web")  # Windows paths ignore case
-    assert owner(roots, "C:\\work") == ("outer", "")
-    assert owner(roots, "C:\\workshop\\x") is None  # a neighbour that starts the same way
-    assert owner(roots, "", "C:\\work\\.venv\\python.exe") == ("outer", ".venv/python.exe")  # by its program
+    """By the project's folder, the deepest first; a path in another case is the project's where the disk takes names
+    without case - Windows', a Mac's (APFS as it comes; the macOS plan, M1.4б) - and a Mac's takes NFD for NFC."""
+    work = "C:\\work" if os.name == "nt" else "/Мой work"
+    api, sep = os.path.join(work, "api"), os.sep
+    roots = roots_of([SimpleNamespace(id="outer", path=work), SimpleNamespace(id="inner", path=api)])
+    assert owner(roots, os.path.join(api, "src")) == ("inner", "src")  # the deepest project wins
+    if os.name == "nt" or sys.platform == "darwin":  # a disk without case (the root's: a Mac's / is APFS)
+        assert owner(roots, os.path.join(work.upper(), "Web", "x")) == ("outer", "Web/x")
+    if sys.platform == "darwin":
+        assert owner(roots, unicodedata.normalize("NFD", os.path.join(work, "web"))) == ("outer", "web")
+    assert owner(roots, work) == ("outer", "")
+    assert owner(roots, work + "shop" + sep + "x") is None  # a neighbour that starts the same way
+    assert owner(roots, "", os.path.join(work, ".venv", "python.exe")) == ("outer", ".venv/python.exe")  # its program
 
 
 def test_processes_as_a_tree():

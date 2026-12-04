@@ -47,6 +47,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from common import samepath
 from common.i18n import tr
 from common.paths import DataPaths
 
@@ -384,17 +385,21 @@ def private_rules(root: Path | None = None) -> list[str]:
     data = projects.HUB_DATA
     if data is None:
         return []
-    if root is None or not root.resolve().is_relative_to(data.resolve()) or root.resolve() == data.resolve():
+    way = samepath.below(root.resolve(), data.resolve()) if root is not None else None
+    if not way:  # outside the folder, or the folder itself (as its disk compares names: the macOS plan, M1.4б)
         return _denied(data, folder=True)
     rules, here = [], data.resolve()
-    for part in root.resolve().relative_to(data.resolve()).parts:
+    fold = samepath.folds(here)
+    for part in way:
         try:
-            beside = sorted(e for e in here.iterdir() if e.name.casefold() != part.casefold())
+            entries = sorted(here.iterdir())
         except OSError:
-            beside = []
-        for entry in beside:
-            rules += _denied(entry, folder=entry.is_dir())
-        here = here / part
+            entries = []
+        name = samepath.spelled(part, fold)
+        for entry in entries:
+            if samepath.spelled(entry.name, fold) != name:
+                rules += _denied(entry, folder=entry.is_dir())
+        here = next((e for e in entries if samepath.spelled(e.name, fold) == name), here / part)  # as the disk has it
     return rules
 
 

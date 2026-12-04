@@ -65,6 +65,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from common import samepath
 from common.i18n import N_, tr
 from common.logging_setup import log_task_exception
 
@@ -1124,7 +1125,7 @@ class Goals:
         are the hub's to put back unasked; the chat's mode alone does not say it: a project whose copy could not be
         made comes from the chat as it is (hub/chat.py `_sandboxed`), and its files are the person's."""
         folder = self._chat.sandboxes
-        return folder is not None and Path(root).is_relative_to(folder)
+        return folder is not None and samepath.inside(root, folder)
 
     async def _projects(self, conversation_id: str) -> tuple[list, dict[str, str]]:
         """The chat's projects as its tools see them, and - in «Песочница» - those of them whose copy could not be

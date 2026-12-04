@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from common import hardlinks
+from common import hardlinks, samepath
 
 from .db import utc_now
 from .secret_filter import is_secret_file
@@ -148,9 +148,9 @@ def remove_project(conn: sqlite3.Connection, project_id: str) -> bool:
 
 def resolve_inside(root: Path, rel: str) -> Path:
     """`rel` (a path relative to the project) as an absolute path, refused if it would leave the project or reach
-    into the hub's own data."""
+    into the hub's own data - as the disk compares names (common/samepath.py: `DATA/hub.db` on a Mac too)."""
     target = (root / rel.replace("\\", "/").lstrip("/")).resolve()
-    if not target.is_relative_to(root):
+    if not samepath.inside(target, root):
         raise ProjectError("the path leaves the project")
     if private(root, target):
         raise ProjectError("the hub's own data (its database, tokens, logs) is not read or written through a project")
@@ -183,23 +183,25 @@ def linked_secret(path: Path, nlink: int | None = None) -> bool:
     others = hardlinks.other_names(path, nlink)
     if others is None:
         return True
-    data = os.path.normcase(HUB_DATA) if HUB_DATA is not None else None
-    return any(is_secret_file(str(o)) or (data and Path(os.path.normcase(o)).is_relative_to(data)) for o in others)
+    data = HUB_DATA
+    return any(is_secret_file(str(o)) or (data is not None and samepath.inside(o, data)) for o in others)
 
 
 def private(root: Path, target: Path) -> bool:
     """`target` lies in the hub's data folder while the project does not (a checkout of LocalChat keeps it inside:
     tokens, the database, logs, snapshots - D46). A sandbox's or the proving ground's copy lives in that folder and
-    is a project of its own: inside it, everything is its."""
-    return HUB_DATA is not None and target.is_relative_to(HUB_DATA) and not root.resolve().is_relative_to(HUB_DATA)
+    is a project of its own: inside it, everything is its. As the disk compares names."""
+    if HUB_DATA is None:
+        return False
+    return samepath.inside(target, HUB_DATA) and not samepath.inside(root.resolve(), HUB_DATA)
 
 
 def private_part(root: Path) -> str:
     """The hub's data folder as a path inside this project ("data/"), when the project holds it; else ""."""
     if HUB_DATA is None:
         return ""
-    real = root.resolve()
-    return HUB_DATA.relative_to(real).as_posix() + "/" if real != HUB_DATA and HUB_DATA.is_relative_to(real) else ""
+    names = samepath.below(HUB_DATA, root.resolve())
+    return "/".join(names) + "/" if names else ""
 
 
 def _rel(root: Path, path: Path) -> str:
