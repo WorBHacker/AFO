@@ -3,6 +3,7 @@ the hub's own under refs/localchat/goals/ - no branch, no commit on the user's, 
 back to it: what is restored and what goes, then done; the refs of goals no longer kept go."""
 
 import subprocess
+import sys
 
 import pytest
 
@@ -10,6 +11,10 @@ from hub import checkpoints
 from hub import sandbox as sb
 from tests.conftest import run_git
 from tests.test_sandbox import project_of, write
+
+HELD = pytest.mark.skipif(
+    sys.platform != "win32", reason="Windows lets nobody write over a file another program holds; a Mac does"
+)
 
 
 def status(repo):
@@ -66,6 +71,7 @@ def test_going_back_in_a_sandbox_keeps_what_the_user_applied_since(repo, tmp_pat
     assert checkpoints.keeping_applied(repo, plain["commit"], "HEAD") == plain["tree"]
 
 
+@HELD
 def test_a_way_back_that_stopped_at_a_held_file_says_what_went_back_and_what_did_not(repo):
     """ВО10: another program holds two of the files (Windows lets nobody write over or remove such a file). The way
     back puts back what it can and says which files it could not - and they go back once they are let go."""

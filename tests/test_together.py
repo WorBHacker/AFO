@@ -62,7 +62,8 @@ from tests.test_tuning import setup, spec_server  # noqa: F401 - the tuning's fi
 from tests.test_ui import click, item_named, item_saying, qapp, wait_until  # noqa: F401 - the qapp fixture
 from tests.test_web import fetch_call, site  # noqa: F401 - the site fixture
 
-A_TXT = "if (Test-Path a.txt) { exit 0 } else { exit 1 }"
+A_TXT = tc.shell("if (Test-Path a.txt) { exit 0 } else { exit 1 }", "test -f a.txt")  # the terminal's shell (M1.7)
+GRAPHICS = pytest.mark.skipif(sys.platform != "win32", reason="Windows' «Графика» and registry; a Mac's - M2.1")
 
 
 def written(path, content):
@@ -958,7 +959,7 @@ def test_a_goal_checking_its_turn_while_the_hub_stops_is_not_blocked(served, rep
     cid = served.http.post("/v1/conversations", json={}).json()["id"]
     assert served.http.put(f"/v1/conversations/{cid}/projects", json={"project_ids": [pid]}).status_code == 200
     body = {"objective": "Дождаться проверки", "model_id": "agent/m",
-            "criteria": [{"command": "Start-Sleep -Seconds 5; exit 1"}]}  # fmt: skip
+            "criteria": [{"command": tc.shell("Start-Sleep -Seconds 5; exit 1", "sleep 5; exit 1")}]}  # fmt: skip
     assert served.http.put(f"/v1/conversations/{cid}/goal", json=body).status_code == 201
     wait(lambda: served.http.get(f"/v1/conversations/{cid}/goal").json()["checking"])  # its first turn is checked
     served.close()
@@ -1025,6 +1026,15 @@ def test_shutdown_lets_go_of_the_cards_and_questions_its_requests_wait_for(live,
     assert asked == "expired"
 
 
+def lives(pid: int) -> bool:
+    """The process runs: one that has ended and whose end the test has not collected yet (a zombie - a Mac's, not
+    Windows') does not (M1.7)."""
+    try:
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+
+
 def test_stop_waits_for_the_hubs_process_to_end_and_the_next_hub_starts(isolated_data_dir, tmp_path):
     """ВО43, the real processes: a client's approval_prompt waits for a person, `python -m hub stop` asks the hub to
     stop. It said «Хаб остановлен» as soon as /v1/health went silent, while the process lived on with the card - and
@@ -1047,7 +1057,7 @@ def test_stop_waits_for_the_hubs_process_to_end_and_the_next_hub_starts(isolated
         assert stopped.returncode == 0 and "Хаб остановлен" in stopped.stdout, stopped.stderr
         with closing(sqlite3.connect(database)) as conn:
             card = conn.execute("SELECT status FROM approvals").fetchone()[0]
-        assert not psutil.pid_exists(pid), (
+        assert not lives(pid), (
             f"«Хаб остановлен» was said {took:.1f} s after the stop was asked, and the hub's process still runs: "
             f"its card is {card}"
         )
@@ -1563,6 +1573,7 @@ EPIC = [_on_card(r"C:\Program Files (x86)\Epic Games\Epic Online Services\manage
                  35.2)]  # fmt: skip
 
 
+@GRAPHICS
 def test_a_launcher_does_not_break_the_quiet_a_known_game_paused_does(installs, monkeypatch):  # noqa: F811
     """48.9б3 (found before 48.9е): the quiet took any program 43.6 keeps on the card as a game for a game on the card -
     Epic's launcher, its helper and overlay are «game» by their folder («Epic Games») and drew nothing, and background
@@ -1634,6 +1645,7 @@ def test_a_launcher_does_not_break_the_quiet_a_known_game_paused_does(installs, 
     wait(lambda: measured == ["big"], timeout=10)
 
 
+@GRAPHICS
 def test_another_program_s_model_keeps_background_work_waiting_as_a_game_does(installs, monkeypatch):  # noqa: F811
     """Found at 45.5 (the stand; the user's word after it - «Ждать, как игру»): another program's model on the card -
     the person's own AFO on 8080 with gemma, 15,8 GB - was not seen by the card's queue: not a game, and its
@@ -1792,6 +1804,7 @@ def test_a_trial_waits_while_another_program_s_model_holds_the_card_and_names_it
     assert done["status"] == "done" and not done["error"], done["error"]
 
 
+@GRAPHICS
 def test_the_trial_s_own_model_is_not_read_as_another_s_that_has_just_left(installs, monkeypatch):  # noqa: F811
     """Found by the live check after 45.5 (the stand, the 7B): another program's model left the card, the card's use
     fell at once - the trial went; it loaded its own model and the use rose again while 43.6's last look (up to
@@ -2308,6 +2321,7 @@ def test_a_package_command_in_a_tasks_copy_leaves_the_projects_packages(hub, rep
     from hub import commands
     from hub import sandbox as sb
     from tests.conftest import run_git
+    from tests.folder_link import is_folder_link
     from tests.test_sandbox import project_of
 
     (repo / "package.json").write_text('{"name": "proj", "version": "1.0.0", "scripts": {"lint": "node -e 0"}}',
@@ -2323,19 +2337,19 @@ def test_a_package_command_in_a_tasks_copy_leaves_the_projects_packages(hub, rep
     project = project_of(repo, hub.post("/v1/projects", json={"path": str(repo)}).json()["id"])
     copy = sb.ensure(tmp_path / "worktrees", "conv-y", project)
     link = copy.root / "node_modules"
-    assert os.path.isjunction(link)
+    assert is_folder_link(link)
 
     def run(command: str) -> str:
         return hub.portal.call(partial(commands.run, hub.app.state.terminals, copy, {"command": command}, by="model"))
 
     said = run(f"{tool} run lint")  # changes no packages
-    assert os.path.isjunction(link) and "was a link" not in said
+    assert is_folder_link(link) and "was a link" not in said
     said = run(f"{tool} install --offline" + (" --non-interactive" if tool == "yarn" else ""))
     assert "the link was taken away first" in said, said
-    assert not os.path.isjunction(link)  # the old code: the link, and yarn writing through it
+    assert not is_folder_link(link)  # the old code: the link, and yarn writing through it
     assert sorted(os.listdir(repo / "node_modules")) == ["tiny"] and (package / "index.js").is_file()
     sb.link_packages(repo, copy.root)  # as the next turn's ensure does
-    assert not os.path.isjunction(link)  # its packages are its own now
+    assert not is_folder_link(link)  # its packages are its own now
     sb.discard(tmp_path / "worktrees", "conv-y", project)
     assert (package / "index.js").is_file()
 

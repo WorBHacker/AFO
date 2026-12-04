@@ -21,6 +21,10 @@ from hub import enhance, ffmpeg, hf, torch_engines
 from tests.test_enhance import FFMPEG, a_video_job, described, wait_job
 from tests.test_visual import hub  # noqa: F401 - the Studio's stand
 
+TORCH = pytest.mark.skipif(
+    sys.platform != "win32", reason="the engines on PyTorch in a Windows job; a Mac's (uv, wheels, MPS) - M3.3"
+)
+
 FAKE_UV = Path(__file__).with_name("fake_uv.py")
 FAKE_ENGINE = Path(__file__).with_name("fake_torch_engine.py")
 
@@ -178,6 +182,7 @@ def inside(path, folder):
     return Path(path).resolve().is_relative_to(Path(folder).resolve())
 
 
+@TORCH
 def test_an_engine_on_pytorch_is_put_in_by_uv_in_afos_folder_and_nothing_of_it_is_left_outside(stand, tmp_path):
     """56.2-56.3: «Скачать» of «Выделение предмета» - uv's archive (sha256), its own Python, an environment: PyTorch by
     its URL and sha256, the libraries by their pins, SAM 2.1's code built without its CUDA extension, the weights
@@ -287,6 +292,7 @@ def test_an_engine_on_pytorch_is_put_in_by_uv_in_afos_folder_and_nothing_of_it_i
     assert refused.status_code == 422 and "NVIDIA" in refused.json()["detail"]
 
 
+@TORCH
 def test_the_lips_engine_is_asked_first_and_put_in_with_its_own_pins_its_code_unpacked(stand, tmp_path):
     """57.1: «Губы под голос» (MuseTalk 1.5) - its weights are not for commercial use: without the person's word -
     409 and nothing fetched (62). With it: PyTorch put in with numpy before 2, setuptools before 70 and pip - its own

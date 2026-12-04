@@ -43,7 +43,7 @@ from typing import Any
 
 import httpx
 
-from common import disks, hardware, kept_json
+from common import disks, hardware, kept_json, samepath
 from common.gguf import REMOVED_TYPES, TYPE_COUNT, GGUFError, model_info, same_vocabulary, tokenizer_info
 from common.i18n import N_, decimal, tr
 from common.llama_memory import (
@@ -3109,9 +3109,9 @@ def _real_dest(folder: Path, f: dict[str, Any]) -> Path:
 
 def _check_names(folder: Path, files: list[dict[str, Any]]) -> None:
     """Before an install is queued (ВО28): each file's place is of a checked name (_dest refuses another), and no two
-    files are one file on this computer - their names alike but for capital letters (Windows tells none), or one's
-    name another's part on its way (hf.left_of: `x.part` beside `x`). The same file named twice is one. InstallError,
-    in words."""
+    files are one file on this computer - their names alike but for capital letters (Windows and a Mac tell none), or
+    one's name another's part on its way (hf.left_of: `x.part` beside `x`). The same file named twice is one.
+    InstallError, in words."""
     taken: dict[str, dict[str, Any]] = {}
     for f in files:
         dest = _dest(folder, f)
@@ -3123,7 +3123,9 @@ def _check_names(folder: Path, files: list[dict[str, Any]]) -> None:
 
 
 def _key(path: Path) -> str:
-    return os.path.normcase(os.path.normpath(str(path)))
+    """One spelling for one file, as the disk compares names: Windows' case, a Mac's case and NFC (common/samepath.py;
+    `os.path.normcase` keeps a Mac's case, and its disk takes `Part` and `part` for one name - the macOS plan, M1.7)."""
+    return samepath.key(os.path.normpath(str(path)))
 
 
 def _named(conn, but: str = "") -> list[dict[str, Any]]:

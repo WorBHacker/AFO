@@ -508,6 +508,10 @@ def free_port(host: str, ports: list[int]) -> int | None:
         if processes.listener(port) is not None:
             continue
         with socket.socket() as probe:
+            if os.name != "nt":  # bound as the server binds there (asyncio, uvicorn): the closed connections a stopped
+                # hub left on its port (TIME_WAIT) do not hold it - a Mac took its own port, freed a moment ago, for
+                # taken, and the hub moved its address at a restart (M1.7); on Windows the flag would take a held port
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 probe.bind((host, port))
             except OSError:

@@ -498,6 +498,10 @@ def a_program(opening, cwd):
         program.stdout.close()
 
 
+HELD = pytest.mark.skipif(sys.platform != "win32", reason="Windows holds a file another program has open; a Mac lets "
+                          "it be replaced and deleted")  # fmt: skip
+
+
 def a_program_holding(file):
     """A real program at work in the file's folder with the file open, as a server the model started in the copy
     holds its log: Windows lets nobody delete or move that file, nor the folder around it."""
@@ -523,6 +527,7 @@ def worktrees(repo):
                           text=True).stdout  # fmt: skip
 
 
+@HELD
 @pytest.mark.parametrize("ended_by", ["apply", "discard"])
 def test_a_copy_a_program_still_works_in_is_made_anew(repo, tmp_path, ended_by):
     """The audit of internal errors, ВО35 (step 1.3): a server the model started in the copy holds a file there, the
@@ -627,7 +632,7 @@ def trouble_with(file, trouble):
         try:
             yield
         finally:
-            file.chmod(stat.S_IWRITE)
+            file.chmod(stat.S_IREAD | stat.S_IWRITE)  # Windows: the read-only mark off; a Mac: readable again too
     else:
         with a_program_reading(file, shared=trouble == "open in a program that lets others read it"):
             yield
@@ -640,7 +645,7 @@ TROUBLES = {
 }
 
 
-@pytest.mark.parametrize("trouble", list(TROUBLES))
+@pytest.mark.parametrize("trouble", [t if t == "read-only" else pytest.param(t, marks=HELD) for t in TROUBLES])
 def test_applying_is_all_or_nothing(repo, tmp_path, trouble):
     """The audit of internal errors, ВО36 (step 1.11): «Применить» wrote the files one after another, and one that
     could not be written - read-only, or open in another program - stopped it in the middle with an error that is no

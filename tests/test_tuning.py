@@ -21,6 +21,7 @@ from common.llama_memory import estimate
 from hub import gpu_card, model_settings, tuning
 from hub import llama_config as lc
 from hub.gpu_card import TRIAL, GpuCard
+from tests.stand_in import REMARK, program_file, runs_python
 from tests.test_llama_config import CONFIG, gguf
 from tests.test_tools import hub  # noqa: F401 - the hub fixture
 
@@ -937,8 +938,7 @@ def spec_server(setup, tmp_path):
     (folder / "server.py").write_text(SERVER, encoding="utf-8")
     (folder / "help.txt").write_text(HELP, encoding="utf-8")
     speeds(folder, {"none": 40.0, "ngram-mod": 44.0, "draft-simple": 60.0}, fewer=50.0)
-    server = folder / "llama-server.cmd"
-    server.write_text(f'@"{sys.executable}" "%~dp0server.py" %*\n', encoding="utf-8")
+    server = runs_python(folder, "llama-server", "server.py")
     text = setup.read_text(encoding="utf-8").replace(
         f'"{(folder / "llama-server.exe").as_posix()}"', f'"{server.as_posix()}"')  # fmt: skip
     setup.write_text(text, encoding="utf-8")
@@ -970,10 +970,11 @@ def test_guessing_ahead_is_measured_by_llama_server_itself(hub, setup, spec_serv
     llama-swap), each answer's tokens a second from llama.cpp's own timings, at the model's own sampling; then the
     server is let go - its port free, no program left (a .cmd's child too)."""
     text = setup.read_text(encoding="utf-8")
-    build = lc.server_flags(spec_server / "llama-server.cmd")
+    build = lc.server_flags(program_file(spec_server, "llama-server"))
     port = tuning.free_port()
     argv = tuning.spec_command(text, "big", {"spec_type": "ngram-mod"}, build, port)
-    assert argv[0] == (spec_server / "llama-server.cmd").as_posix() and argv[argv.index("-m") + 1].endswith("big.gguf")
+    assert argv[0] == program_file(spec_server, "llama-server").as_posix()
+    assert argv[argv.index("-m") + 1].endswith("big.gguf")
     assert argv[argv.index("--port") + 1] == str(port) and argv[argv.index("--spec-type") + 1] == "ngram-mod"
     assert "-c" in argv and "--mmproj" in argv  # the model as it runs: its context, its vision projector
 
@@ -1085,8 +1086,9 @@ def test_guessing_ahead_that_does_not_start_is_passed_over_or_taken_back(hub, se
 
     knows = "-m,    --model FNAME                    model path to load\n"  # and no guessing ahead
     (spec_server / "help.txt").write_text(knows, encoding="utf-8")
-    server = spec_server / "llama-server.cmd"  # another build: its --help is read anew
-    server.write_text(server.read_text(encoding="utf-8") + "rem a build that knows no guessing\n", encoding="utf-8")
+    server = program_file(spec_server, "llama-server")  # another build: its --help is read anew
+    changed = f"{server.read_text(encoding='utf-8')}{REMARK} a build that knows no guessing\n"
+    server.write_text(changed, encoding="utf-8")
     old = asyncio.run(tuner(hub, measured={"q8_0": [(512, 900, 40)]}, draft=draft).tune("big"))
     assert old["spec"] == {"status": "unsupported",  # 12д: where the build that can is got - its folder has no number
                            "advice": "обновите сборку llama.cpp в мастере первого запуска"}  # fmt: skip

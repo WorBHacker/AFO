@@ -182,6 +182,14 @@ def test_a_limits_info_in_either_spelling():
     assert [s["window"] for s in current_limits(known, now=90.0 + 601)] == ["seven_day"]
 
 
+def rule_form(path):
+    """A path as Claude Code's rules name it: an absolute path //path; on Windows its POSIX form - D:\\x is //d/x."""
+    if os.name != "nt":
+        return "/" + path.as_posix()
+    form = "//" + path.as_posix().replace(":", "", 1)
+    return form[:2] + form[2].lower() + form[3:]
+
+
 def test_the_data_folder_closed_but_the_way_to_a_copy_inside_it(tmp_path, monkeypatch):
     """20.5: a project outside the hub's data folder - the whole folder closed; one inside it (a proving ground's
     copy) - every entry beside the way down to it closed, the way itself open; a command there may name its own
@@ -191,11 +199,7 @@ def test_the_data_folder_closed_but_the_way_to_a_copy_inside_it(tmp_path, monkey
         (data / folder).mkdir(parents=True)
     (data / "hub.db").write_bytes(b"")
     monkeypatch.setattr(projects, "HUB_DATA", data.resolve())
-    if os.name == "nt":  # Claude Code's POSIX form of D:\x: //d/x
-        form = "//" + data.resolve().as_posix().replace(":", "", 1)
-        form = form[:2] + form[2].lower() + form[3:]
-    else:  # an absolute path: //path
-        form = "/" + data.resolve().as_posix()
+    form = rule_form(data.resolve())
     assert private_rules(tmp_path / "elsewhere") == [f"Read({form}/**)", f"Edit({form}/**)"]
     assert private_rules() == private_rules(data)  # the folder itself is no copy
     rules = private_rules(data / "proving" / "r1")
@@ -378,8 +382,7 @@ def test_a_turn_asks_the_user_and_edits_when_allowed(hub):
     assert first["cwd"] == str(hub.repo) and "--resume" not in first["argv"]
     assert first["argv"][first["argv"].index("--permission-prompt-tool") + 1] == PERMISSION_TOOL
     # its own file tools stay out of the hub's data folder (D46, step 13.12): the last flag, the rules after it
-    data = "//" + data_paths().root.resolve().as_posix().replace(":", "", 1)
-    data = data[:2] + data[2].lower() + data[3:]
+    data = rule_form(data_paths().root.resolve())
     assert first["argv"][-3:] == ["--disallowedTools", f"Read({data}/**)", f"Edit({data}/**)"]
     assert first["env"]["ANTHROPIC_API_KEY"] is None  # the subscription, never an API key (D8)
     assert int(first["env"]["MCP_TOOL_TIMEOUT"]) > 60_000
@@ -653,8 +656,7 @@ def test_claude_code_sits_an_exam_in_its_copy(hub, monkeypatch):
     assert run["cost_usd"] == 0 and run["tokens"] > 0
     (argv,) = [r["argv"] for r in runs(hub)]
     rules = argv[argv.index("--disallowedTools") + 1 :]
-    data = "//" + data_paths().root.resolve().as_posix().replace(":", "", 1)
-    data = data[:2] + data[2].lower() + data[3:]
+    data = rule_form(data_paths().root.resolve())
     assert f"Read({data}/tokens/**)" in rules and f"Edit({data}/tokens/**)" in rules
     assert not any(r.startswith((f"Read({data}/**", f"Read({data}/proving/**")) for r in rules)  # the way is open
     assert not any(Path(run["folder"]).name in r for r in rules)  # and its own copy
@@ -793,7 +795,8 @@ def test_a_chat_with_no_project_its_rights_and_claude_codes_questions(hub):
 
 # --- a goal's worker (11.7, D44) ---
 
-X_IS_2 = "if ((Get-Content conf.py -Raw) -match 'x = 2') { exit 0 } else { exit 1 }"
+X_IS_2 = ("if ((Get-Content conf.py -Raw) -match 'x = 2') { exit 0 } else { exit 1 }" if os.name == "nt"
+          else "grep -q 'x = 2' conf.py")  # the terminal's shell: PowerShell, a Mac's zsh (M1.7)  # fmt: skip
 
 
 def goal_settled(hub, cid, *statuses, timeout=90):

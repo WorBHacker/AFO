@@ -2,7 +2,6 @@
 this computer's pages and a project's or a task's HTML files, nothing fetched from the internet; a coordinator that
 sees pictures gets the tool and the picture."""
 
-import _winapi
 import base64
 import ctypes
 import http.client
@@ -21,6 +20,7 @@ from PySide6.QtGui import QImage
 from hub import agents, pagecheck, projects, snapshot
 from hub import chat as chat_module
 from hub.gateway.base import Model
+from tests.folder_link import folder_link
 from tests.test_agents import ByTask, ended, outputs, plug, profile
 from tests.test_tools import hub  # noqa: F401 - the hub fixture
 
@@ -176,7 +176,7 @@ def test_the_server_of_a_pages_files_gives_the_projects_files_and_nothing_else(t
     (tmp_path / "elsewhere" / "far.html").write_bytes(b"<p>far</p>")
     monkeypatch.setattr(projects, "HUB_DATA", (root / "data").resolve())
     os.link(root / ".env", root / "site" / "notes.txt")  # another name of the secret file
-    _winapi.CreateJunction(str(tmp_path / "elsewhere"), str(root / "site" / "way-out"))
+    folder_link(tmp_path / "elsewhere", root / "site" / "way-out")
     before = listening()
     files = snapshot.Files(root)
     try:

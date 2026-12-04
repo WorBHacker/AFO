@@ -197,7 +197,8 @@ def test_a_try_deleted_takes_its_terminals_with_it(hub):  # noqa: F811
                                                         (run["id"],)).fetchone()[0])  # fmt: skip
 
     async def start():
-        return await hub.app.state.terminals.create(cwd=folder, by="model", project_id=project, shell="cmd")
+        shell = "cmd" if os.name == "nt" else ""  # a Mac: the login shell (M1.7)
+        return await hub.app.state.terminals.create(cwd=folder, by="model", project_id=project, shell=shell)
 
     terminal = hub.portal.call(start)
     assert psutil.pid_exists(terminal["pid"])

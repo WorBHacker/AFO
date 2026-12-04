@@ -8,6 +8,7 @@ The hub does the work (hub/model_install.py); this only shows it and asks. Words
 
 from __future__ import annotations
 
+import os
 import sys
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -394,7 +395,7 @@ def target_folder(system: dict[str, Any], chosen: str, own: str, repo: str) -> s
         base = (system.get("home") or {}).get("folder") or system.get("folder") or ""
     if not base:
         return ""
-    return base + ("\\" + repo.replace("/", "\\") if repo else "")
+    return base + (os.sep + repo.replace("/", os.sep) if repo else "")  # a Mac's `/` (M1.7: it was `\\` there too)
 
 
 def progress_text(job: dict[str, Any]) -> str:

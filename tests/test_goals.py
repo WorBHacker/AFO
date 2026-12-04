@@ -4,8 +4,11 @@ resume (a parked goal with higher limits) and clear; a stopped turn pauses, a fa
 wait for the judge; what a goal refuses; an active goal going on after a hub restart."""
 
 import asyncio
+import contextlib
 import json
+import os
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -25,9 +28,10 @@ from tests.test_autonomous import Scripted, use
 from tests.test_changes import wait
 from tests.test_chat import WS_HOST
 from tests.test_claude_code import FAKE
+from tests.test_commands import shell
 from tests.test_tools import hub  # noqa: F401 - the hub fixture
 
-DONE = "if (Test-Path done.txt) { exit 0 } else { exit 1 }"
+DONE = shell("if (Test-Path done.txt) { exit 0 } else { exit 1 }", "test -f done.txt")  # the terminal's shell (M1.7)
 WRITE = [("write_file", {"project": "proj", "path": "done.txt", "content": "ok\n"})]
 BOOM = "boom"  # a step of the script: the model fails
 
@@ -128,7 +132,7 @@ def test_a_goal_works_turn_after_turn_until_its_check_passes(hub, repo):  # noqa
     assert sum(1 for m in stored if m["role"] == "user" and m["content"][0].get("hub")) == 2  # the notes are kept
     checks = [t for t in hub.get("/v1/terminals", params={"project_id": pid}).json()["terminals"]
               if t["created_by"] == "goal"]  # fmt: skip
-    assert len(checks) == 2 and checks[0]["title"].startswith("Цель: if (Test-Path")
+    assert len(checks) == 2 and checks[0]["title"].startswith("Цель: " + DONE[:12])
 
 
 def test_the_last_turn_comes_at_the_soft_limit_and_then_the_goal_is_parked(hub, repo):  # noqa: F811
@@ -231,7 +235,7 @@ def test_a_file_written_again_and_again_in_one_turn_is_one_turn(hub, repo):  # n
     again = [("write_file", {"project": "proj", "path": "notes.txt", "content": f"версия {n}\n"}) for n in range(5)]
     worker = use(hub, Gated("agent", [read, again, "Переписал заметки.", WRITE, "Готово."]))
     _pid, conv = chat_with_project(hub, repo, worker)
-    set_goal(hub, conv, criteria=[{"command": "Get-Content notes.txt; " + DONE}])
+    set_goal(hub, conv, criteria=[{"command": shell("Get-Content notes.txt; ", "cat notes.txt; ") + DONE}])
     done = settled(hub, conv, "achieved", "blocked")
     assert [c["route"] for c in done["checks"]] == ["continue", "achieved"]
     assert {"kind": "turn", "files": ["notes.txt"]} in done["checks"][0]["results"]
@@ -366,7 +370,8 @@ def test_a_goals_old_turns_fold_before_its_window_fills(hub, repo):  # noqa: F81
         script += [writes + (WRITE if k == 5 else []), f"Записал part{k}.txt."]
     worker = use(hub, Windowed("agent", script, 16384))
     _pid, conv = chat_with_project(hub, repo, worker)
-    set_goal(hub, conv, criteria=[{"command": "(Get-ChildItem part*.txt).Name -join ','; " + DONE}])
+    listed = shell("(Get-ChildItem part*.txt).Name -join ','; ", "ls part*.txt | paste -sd, -; ")
+    set_goal(hub, conv, criteria=[{"command": listed + DONE}])
     done = settled(hub, conv, "achieved", "blocked")
     assert done["goal"]["status"] == "achieved" and done["goal"]["turns_used"] == 5
     last = next(p for p in worker.prompts if "Turn 5 of 25" in hub_note(p))  # the fifth turn's first request
@@ -470,11 +475,16 @@ def test_a_file_a_command_changes_turn_after_turn_is_thrashing_too(hub, repo):  
     file written by a command (or by Claude Code) counts as the hub's own writes do. Here each turn rewrites x.txt by
     a command, and the check fails each time a little differently: no same failure, no pendulum - and no fewer
     failures; after THRASH_TURNS turns the next one investigates."""
-    turns = [[("run_command", {"project": "proj", "command": f"Set-Content x.txt {n}"})] for n in (1, 2, 3)]
+    turns = [
+        [("run_command", {"project": "proj", "command": shell(f"Set-Content x.txt {n}", f"echo {n} > x.txt")})]
+        for n in (1, 2, 3)
+    ]
     script = [step for t in turns for step in (t, "Записал.")]
     worker = use(hub, Gated("agent", [*script, "Причина: x.txt не тот файл.", WRITE, "Готово."]))
     _pid, conv = chat_with_project(hub, repo, worker)
-    set_goal(hub, conv, criteria=[{"command": "if (Test-Path done.txt) { exit 0 } else { Get-Content x.txt; exit 1 }"}])
+    shown = shell("if (Test-Path done.txt) { exit 0 } else { Get-Content x.txt; exit 1 }",
+                  "test -f done.txt || { cat x.txt; exit 1; }")  # fmt: skip
+    set_goal(hub, conv, criteria=[{"command": shown}])
     done = settled(hub, conv, "achieved", "blocked")
     routes = [c["route"] for c in done["checks"]]
     assert routes == ["continue", "continue", "investigate", "investigated", "achieved"], routes
@@ -561,6 +571,21 @@ def test_a_sandbox_goal_without_its_copy_waits_and_never_goes_back_in_the_projec
     assert [f["path"] for f in changed["files"]] == ["done.txt"]  # from the copy's start, not the project's files
 
 
+@contextlib.contextmanager
+def not_removable(path):
+    """`path` cannot be removed meanwhile: open, as another program would hold it - Windows lets nobody remove a file
+    open so; a Mac does, so there its folder is closed for writing (M1.7)."""
+    if os.name == "nt":
+        with open(path, "rb"):
+            yield
+        return
+    path.parent.chmod(0o555)
+    try:
+        yield
+    finally:
+        path.parent.chmod(0o755)
+
+
 def test_a_way_back_that_did_not_get_through_is_said_so_and_the_checkpoint_stays(hub, repo):  # noqa: F811
     """ВО10: another program holds a file the way back is to remove. The goal called the way back done - «файлы
     возвращены» with no file named, the worker told so - and the checkpoint was spent. Now the check says the way
@@ -573,7 +598,7 @@ def test_a_way_back_that_did_not_get_through_is_said_so_and_the_checkpoint_stays
     set_goal(hub, conv)
     held = hub.app.state.chat.sandboxes / conv / pid / "junk.txt"
     wait(held.exists, timeout=60)
-    with open(held, "rb"):  # as another program would: Windows lets nobody remove a file open so
+    with not_removable(held):
         stopped = settled(hub, conv, "blocked")
         routes = [c["route"] for c in stopped["checks"]]
         assert "rolled_back" not in routes, [c["detail"] for c in stopped["checks"]]
@@ -662,7 +687,7 @@ def test_a_check_that_asks_is_stopped_and_says_so(hub, repo, monkeypatch):  # no
     monkeypatch.setattr(commands, "QUIET_S", 1.0)
     worker = use(hub, Gated("agent", ["Пробую.", "Сдаю дела."]))
     _pid, conv = chat_with_project(hub, repo, worker)
-    asking = "Read-Host 'Тесты прошли? [y/N]'"
+    asking = shell("Read-Host 'Тесты прошли? [y/N]'", "printf 'Тесты прошли? [y/N]: '; read answer")
     set_goal(hub, conv, criteria=[{"command": asking, "timeout_s": 60}], limits={"max_turns": 1})
     parked = settled(hub, conv, "budget")
     result = parked["checks"][-1]["results"][0]
@@ -714,7 +739,8 @@ def holding(repo, seconds=30):
     """A criterion whose command works for `seconds` in processes of its own under the terminal's shell, a file of
     the project held open meanwhile; left alone, it writes `ended.txt` and ends with 1."""
     (repo / "hold.py").write_text(HOLD, encoding="utf-8", newline="\n")
-    return {"command": f"& '{sys.executable}' hold.py {seconds}", "timeout_s": 120}
+    command = shell(f"& '{sys.executable}' hold.py {seconds}", f"{shlex.quote(sys.executable)} hold.py {seconds}")
+    return {"command": command, "timeout_s": 120}
 
 
 def check_at_work(hub, pid, repo):  # noqa: F811
@@ -1074,7 +1100,7 @@ def test_a_checks_time_and_a_judge_that_did_not_answer_count_too(hub, repo):  # 
     referee = use(hub, Scripted("judge", ["не JSON", "опять не JSON"]))
     worker = use(hub, Gated("agent", [WRITE, "Записал."]))
     _pid, conv = chat_with_project(hub, repo, worker)
-    slow = "Start-Sleep -Milliseconds 2500; " + DONE
+    slow = shell("Start-Sleep -Milliseconds 2500; ", "sleep 2.5; ") + DONE
     set_goal(hub, conv, judge_model_id="judge/m", criteria=[{"command": slow}, {"rule": "README говорит о done.txt"}])
     blocked = settled(hub, conv, "blocked")
     assert "проверяющая модель не ответила" in blocked["goal"]["detail"] and len(referee.prompts) == 2
@@ -1626,7 +1652,8 @@ def test_a_file_written_turn_after_turn_is_looked_into_once_and_the_work_stays(h
               adds(4), "Записал.", adds(5), "Записал.", WRITE, "Готово."]  # fmt: skip
     worker = use(hub, Gated("agent", script))
     pid, conv = chat_with_project(hub, repo, worker, mode="sandbox")
-    differs = "if (Test-Path done.txt) { exit 0 } else { Get-Content work.txt; exit 1 }"
+    differs = shell("if (Test-Path done.txt) { exit 0 } else { Get-Content work.txt; exit 1 }",
+                    "test -f done.txt || { cat work.txt; exit 1; }")  # fmt: skip
     set_goal(hub, conv, criteria=[{"command": differs}])
     done = settled(hub, conv, "achieved", "blocked")
     routes = [c["route"] for c in done["checks"]]

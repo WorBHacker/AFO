@@ -363,6 +363,9 @@ def test_the_graphics_card_for_models_in_the_window_and_the_tray(qapp):  # noqa:
         quick.close()
 
 
+LOGIN, TRAY = ("macOS", "строке меню") if sys.platform == "darwin" else ("Windows", "трее")  # the system's words, M1.6
+
+
 def test_the_login_switch_says_when_another_afo_copy_starts_at_login(qapp):  # noqa: F811
     """The user's word 2026-11-27, «создаёт в трей ещё одну afo»: Windows' login started another AFO copy (the
     development folder's), and the switch here said «on». Now it is off, a line under it in both places - «Трей и
@@ -388,9 +391,9 @@ def test_the_login_switch_says_when_another_afo_copy_starts_at_login(qapp):  # n
             assert not shown(quick, switch).property("checked")
             line = shown(quick, "loginElsewhere")
             assert line is not None, name  # on the old code there is no such line
-            assert line.property("text") == ("При входе в Windows запускается другая копия AFO — из папки "
-                                              "D:\\AI model\\LocalChat. Если открыть и эту, в трее будет два значка "
-                                              "AFO.")  # fmt: skip
+            assert line.property("text") == (f"При входе в {LOGIN} запускается другая копия AFO — из папки "
+                                              f"D:\\AI model\\LocalChat. Если открыть и эту, в {TRAY} будет два "
+                                              "значка AFO.")  # fmt: skip
             QMetaObject.invokeMethod(sheet, "close")
             wait_until(lambda s=sheet: not s.property("opened"))
 
@@ -398,7 +401,7 @@ def test_the_login_switch_says_when_another_afo_copy_starts_at_login(qapp):  # n
         app.openUi("settings-tray")
         wait_until(lambda: quick.window.findChild(QObject, "settingsTray").property("opened"))
         assert shown(quick, "loginElsewhere").property("text") == (
-            "При входе в Windows записан запуск другой копии AFO — из папки D:\\AI model\\LocalChat, "
+            f"При входе в {LOGIN} записан запуск другой копии AFO — из папки D:\\AI model\\LocalChat, "
             "но её там уже нет.")  # fmt: skip
         click(quick.window, shown(quick, "loginHere"))
         wait_until(lambda: client.started["login"] is True)  # «Запускать эту»: this copy at login

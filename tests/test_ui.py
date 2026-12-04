@@ -3549,6 +3549,16 @@ def test_program_rows_filters_and_questions():
                                                           "C:\\Git\\usr\\bin\\mintty.exe")]  # fmt: skip
 
 
+SHOWN = "Показать в Finder" if sys.platform == "darwin" else "Показать в проводнике"  # a file's button (M1.6)
+
+
+def picked(windows: str, mac: str) -> tuple[str, str]:
+    """A file dialog's answer - a file:// address - and the path the window takes from it, as the system writes one:
+    Windows' or a Mac's (the macOS plan, M1.7; `file:///D:/x` is `/D:/x` on a Mac)."""
+    path = windows if os.name == "nt" else mac
+    return QUrl.fromLocalFile(path).toString(), path
+
+
 def test_the_programs_window_part(app):
     progs, client = app.programs, app.client
     wait_until(lambda: progs.rows.rows)
@@ -3593,9 +3603,10 @@ def test_the_programs_window_part(app):
     assert progs.offer == 0 and opened_ui == ["programs"] and progs.view == "undecided"
     wait_until(lambda: ("dismiss",) in client.program_calls)
 
-    progs.addProgram("file:///C:/Tools/portable.exe")
+    url, path = picked("C:/Tools/portable.exe", "/Applications/Portable.app")
+    progs.addProgram(url)
     wait_until(lambda: any(r["name"] == "Portable" for r in progs.rows.rows))
-    assert ("add", "C:/Tools/portable.exe") in client.program_calls
+    assert ("add", path) in client.program_calls
     progs.removeProgram("pm")
     wait_until(lambda: all(r["id"] != "pm" for r in progs.rows.rows))
     progs.scan()
@@ -3745,11 +3756,12 @@ def test_projects_tree_files_and_git(app, clipboard_stand_in):
 
 def test_adding_and_removing_projects(app):
     projects = app.projects
-    projects.addProject("file:///D:/Work/new")
+    url, path = picked("D:/Work/new", "/Users/me/Work/new")
+    projects.addProject(url)
     wait_until(lambda: projects.currentId == "p2")
-    assert app.client.project_list[-1]["path"] == "D:/Work/new"
+    assert app.client.project_list[-1]["path"] == path
     assert [p["name"] for p in projects.projectList] == ["LocalChat", "new"]
-    projects.addProject("D:/Work/new")
+    projects.addProject(path)
     wait_until(lambda: app.flashError)
     assert "already a project" in app.flashText
     projects.askRemoveProject("p2")
@@ -7337,12 +7349,14 @@ def test_installing_a_local_model_from_the_window(qapp):
         assert [v["quality"] for v in view.variants] == ["качество почти как у оригинала", "как у оригинала"]
         assert view.variants[0]["bitsTip"] == "≈ 4,9 бита на вес — сколько осталось от каждого веса (в оригинале 16)"
         assert view.repo["projectorText"] == "Понимать картинки (+0,6 ГБ)" and "7,6 млрд" in view.repo["notes"]
-        assert view.target == "D:\\AI model\\LocalChat\\model\\ggml-org\\gemma-4-E4B-it-GGUF"
+        home = "D:\\AI model\\LocalChat\\model"  # the stand-in hub's; the repository's folders by the system's `os.sep`
+        assert view.target == home + os.sep + os.path.join("ggml-org", "gemma-4-E4B-it-GGUF")
         assert quick.window.findChild(QObject, "installBrowse").property("visible")
-        view.setFolder("file:///E:/Модели")  # «Обзор…» gives a file:// address
-        assert view.folder == "E:/Модели" and view.target.startswith("E:/Модели\\ggml-org")
+        url, own = picked("E:/Модели", "/Users/me/Модели")
+        view.setFolder(url)  # «Обзор…» gives a file:// address
+        assert view.folder == own and view.target.startswith(own + os.sep + "ggml-org")
         view.setDrive("home")
-        assert view.folder == "" and view.target.startswith("D:\\AI model\\LocalChat\\model")
+        assert view.folder == "" and view.target.startswith(home)
         view.setProjector(False)
         view.setDrive("F")
         view.install("Q4_0")
@@ -7374,9 +7388,10 @@ def test_choosing_where_llama_swap_is(qapp):
         wait_until(lambda: not app.bg.busy and app.autostart.get("llama_swap_config"))
         app.openUi("settings")
         wait_until(lambda: quick.window.findChild(QObject, "settingsSheet").property("opened"))
-        app.chooseLlamaSwap("llama_swap_config", "file:///E:/models/swap.yaml")
-        wait_until(lambda: not app.bg.busy and app.autostart["llama_swap_config"] == "E:/models/swap.yaml")
-        assert app.flashText == "Конфиг llama-swap: E:/models/swap.yaml"
+        url, path = picked("E:/models/swap.yaml", "/Users/me/models/swap.yaml")
+        app.chooseLlamaSwap("llama_swap_config", url)
+        wait_until(lambda: not app.bg.busy and app.autostart["llama_swap_config"] == path)
+        assert app.flashText == f"Конфиг llama-swap: {path}"
         app.chooseLlamaSwap("llama_swap_start", "")
         wait_until(lambda: not app.bg.busy and app.autostart.get("llama_swap_start") == "")
         app.chooseLlamaSwap("login", "x")  # only the two paths
@@ -9327,6 +9342,7 @@ def test_a_parts_download_is_in_the_status_bar_and_the_parts_here_are_in_install
         quick.close()
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_picture_and_a_video_are_deleted_from_the_studio_by_clicks(qapp):
     """2026-11-25 (the user's word): «Удалить» under the picture or video shown, ✕ on a thumbnail of «Последние» - asked
     first («Отмена» deletes nothing), then the job's files are gone from the disk and it from the lists. The video
@@ -10360,7 +10376,7 @@ def test_a_models_file_shown_in_explorer(app, tmp_path, monkeypatch):
     assert [a["id"] for a in rows["j1paused"]["actions"]] == ["resume", "show", "cancel"]
     assert "show" not in [a["id"] for a in rows["j1downloading"]["actions"]]  # still coming: nothing to show yet
     assert rows["j1done"]["file"] == rows["p1done"]["file"] == str(model)  # in its folder; a picture's - not the engine
-    show = "Показать в Finder" if sys.platform == "darwin" else "Показать в проводнике"
+    show = SHOWN
     assert rows["j1done"]["actions"][0]["label"] == show
     # 52.4: a video model whose family has sound now, installed without it - «Добавить звук», the hub's word
     silent = job_rows([{**picture, "sound": "add"}, {**picture, "id": "p2", "sound": "on"}])
@@ -10384,7 +10400,7 @@ def test_an_install_gone_from_the_config_and_one_waiting_for_the_card_say_so():
     lost = job_rows([base])[0]
     assert lost["statusWords"] == "нет в config.yaml" and "убрана из config.yaml" in lost["error"]
     assert [(a["id"], a["label"]) for a in lost["actions"]] == [
-        ("resume", "Вернуть в llama-swap"), ("show", "Показать в проводнике"), ("remove", "Удалить")]  # fmt: skip
+        ("resume", "Вернуть в llama-swap"), ("show", SHOWN), ("remove", "Удалить")]  # fmt: skip
     kept = job_rows([{**base, "lost": False}])[0]
     assert kept["statusWords"] == "установлена" and kept["error"] == ""
     waiting = {**base, "lost": False, "status": "trialwait", "own_files": 1, "total_bytes": 9, "done_bytes": 9}
@@ -10460,7 +10476,7 @@ def test_models_added_are_tried_by_the_button(app):
     row = job_rows([first])[0]
     assert row["statusWords"] == "добавлена, не проверена" and not row["live"]
     assert [(a["id"], a["label"]) for a in row["actions"]] == [
-        ("trial", "Пробный запуск"), ("show", "Показать в проводнике"), ("remove", "Удалить")]  # fmt: skip
+        ("trial", "Пробный запуск"), ("show", SHOWN), ("remove", "Удалить")]  # fmt: skip
     app.client.install_jobs_list = [second, first]  # the hub lists newest first
     view._load_jobs()
     wait_until(lambda: not app.bg.busy and view.untried == 2)
@@ -10527,7 +10543,7 @@ def test_a_long_llama_swap_id_stays_out_of_the_rows_text(qapp):
         assert [t.property("text") for t in shown] == ["7,5 ГБ · Q4_K_M · Ollama",
                                                        "· помещается в видеопамять — быстро"]  # fmt: skip
         # 34.3: «Показать в проводнике» between the text and the id; nothing runs under either
-        assert show.isVisible() and show.property("tip") == "Показать в проводнике"
+        assert show.isVisible() and show.property("tip") == SHOWN
         assert left(show) + show.width() <= left(said)
         assert all(left(t) + t.width() <= left(show) - 6 for t in shown)
         # 34.5: «Пробный запуск (N)» beside «Добавить файл…» for the models added and not tried
@@ -13000,6 +13016,7 @@ def test_a_scenes_card_says_what_sounds_in_it_and_the_listener_is_fetched_as_a_p
         quick.close()
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_video_is_improved_from_the_studio_and_a_film_by_clicks(qapp):
     """54.6: «Улучшить…» under a video of the Studio's and under a joined film - the sheet: the size, the motion, the
     parts they take (one fetched by a click - how far, then here; one that does not work here says why), «Улучшить»
@@ -13186,6 +13203,7 @@ def test_a_video_is_improved_from_the_studio_and_a_film_by_clicks(qapp):
         quick.close()
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_only_the_object_clicked_on_a_frame_is_kept_by_clicks(qapp):
     """56.5: «Улучшить…» → «Только предмет»: «Выделение предмета» fetched by a click - what it brings and what it
     takes on the disk said; the video's first frame asked of the hub and shown, its whole picture to be clicked on;
@@ -13418,6 +13436,7 @@ def test_only_the_object_clicked_on_a_frame_is_kept_by_clicks(qapp):
         quick.close()
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_video_is_filmed_anew_by_another_cameras_move_by_clicks(qapp):
     """59.4: «Улучшить…» → «Камера» - ten moves; one thing at a time with «Предмет» (a subject chosen takes the
     camera off, a move takes the subject off); its parts - «Камера», «Замена и дорисовка» and, for a video not of 81
@@ -13599,6 +13618,7 @@ def test_a_model_whose_licence_forbids_commercial_use_is_fetched_after_a_warning
         quick.close()
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_the_mouth_is_made_to_say_the_videos_sound_or_a_file_chosen_by_clicks(qapp, tmp_path):
     """57.3: «Улучшить…» → «Губы»: «Под звук ролика» - «Губы под голос» wanted; its «Скачать» asks first (62: its
     weights are not for commercial use) and fetches with the person's word; what it does and about how long said;

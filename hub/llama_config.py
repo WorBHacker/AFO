@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import glob
 import hashlib
 import itertools
 import os
@@ -1014,9 +1015,7 @@ def write(path: Path, text: str, *, now: datetime | None = None) -> Path:
     began with the mark (MARK) begins with it again (ВО23): `read` gave its text without it, and the program the
     person saves the file with reads it by that mark; a text that has the mark itself - a copy's, read as it is -
     gets no second one."""
-    stamp = (now or datetime.now()).strftime("%Y-%m-%d-%H%M%S")
-    backup = path.with_name(f"{path.name}.bak-{stamp}")
-    shutil.copy2(path, backup)
+    backup = _new_copy(path, (now or datetime.now()).strftime("%Y-%m-%d-%H%M%S"))
     with open(backup, "rb") as was:  # the copy just made: the file as this write found it
         marked = was.read(len(MARK)) == MARK
     data = text.encode("utf-8")
@@ -1026,6 +1025,31 @@ def write(path: Path, text: str, *, now: datetime | None = None) -> Path:
     for old in backups(path)[:-KEEP_BACKUPS]:
         old.unlink(missing_ok=True)
     return backup
+
+
+def _new_copy(path: Path, stamp: str) -> Path:
+    """A copy of the file beside it, named by the second: a second write in the same second (found at M1.7 - the
+    launch sheet's, then an install's) gets `-02`, `-03`... - its copy no longer goes over the one before (a failed
+    trial took back the wrong one). After the last number of that second, not in a gap the oldest copies left: the
+    order of the names, as `backups` sorts them, is the order of the writes. The name is taken by creating the file:
+    two writers never share it."""
+    first = f"{path.name}.bak-{stamp}"
+
+    def named(n: int) -> str:
+        return first + (f"-{n:02d}" if n > 1 else "")
+
+    taken = {copy.name for copy in path.parent.glob(glob.escape(first) + "*")}
+    after = max((n for n in range(1, 100) if named(n) in taken), default=0)
+    for n in range(after + 1, 100):
+        backup = path.with_name(named(n))
+        try:
+            with open(path, "rb") as was, open(backup, "xb") as copy:
+                shutil.copyfileobj(was, copy)
+        except FileExistsError:
+            continue
+        shutil.copystat(path, backup)
+        return backup
+    raise ConfigError(tr("слишком много копий config.yaml за одну секунду"))
 
 
 def restore(path: Path, backup: Path) -> None:

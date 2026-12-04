@@ -1,7 +1,8 @@
 """An outside MCP server for the tests of the hub's MCP client (stage 9.5): stdio, three tools with their hints
 (list_notes says its notes stay within the server: it brings in no one else's text, D19); the NOTES_OWNER from its
 environment (as a server's API key would come) is in what add_note answers. With NOTES_SLOW in its environment - a
-fourth tool, slow_note: the whole server busy with one call (the hub's watching of a session, ВО51)."""
+fourth tool, slow_note: the whole server busy with one call (the hub's watching of a session, ВО51); with
+NOTES_SILENCE - it falls silent when that file comes."""
 
 import os
 import time
@@ -40,6 +41,29 @@ if os.environ.get("NOTES_SLOW"):  # a fourth tool only for the test that asks fo
         """Keep the whole server busy for a while - it answers nobody meanwhile - then say so."""
         time.sleep(seconds)  # not asyncio's: the server's one loop stands still, as a one-thread server's does
         return "slow note kept"
+
+
+if os.environ.get("NOTES_SILENCE"):  # a file whose coming makes the server silent: it reads on, its answers go nowhere
+
+    def fall_silent(flag: str) -> None:
+        """A silent server without stopping it - a stopped child stops the hub's whole loop on a Mac (asyncio's
+        waitid, the macOS plan M1.7); the file goes with it: the server started again answers."""
+        while not os.path.exists(flag):
+            time.sleep(0.05)
+        os.remove(flag)
+        null = os.open(os.devnull, os.O_WRONLY)
+        for fd in range(1, 256):  # the copy of its stdout the SDK writes to (it points fd 1 at stderr meanwhile)
+            try:
+                same = (os.fstat(fd).st_dev, os.fstat(fd).st_ino) == WIRE
+            except OSError:
+                continue
+            if same:
+                os.dup2(null, fd)
+
+    import threading
+
+    WIRE = (os.fstat(1).st_dev, os.fstat(1).st_ino)  # the hub's pipe, before the SDK moves it
+    threading.Thread(target=fall_silent, args=(os.environ["NOTES_SILENCE"],), daemon=True).start()
 
 
 if __name__ == "__main__":

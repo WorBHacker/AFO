@@ -2,13 +2,18 @@
 each program's video memory, as Windows has them. The registry is the real one, in a key of the test's own."""
 
 import contextlib
+import sys
 import uuid
-import winreg
 
 import pytest
 
 from hub import gpu_prefs
 from tests.test_tools import hub  # noqa: F401 - the hub fixture
+
+if sys.platform == "win32":
+    import winreg
+
+pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows' «Графика» and registry; a Mac's - M2.1")
 
 
 @pytest.fixture

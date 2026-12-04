@@ -2,7 +2,10 @@
 
 import asyncio
 import os
+import sys
+import unicodedata
 
+import pytest
 from conftest import run_git
 from starlette.testclient import TestClient
 
@@ -13,11 +16,23 @@ from hub.server import create_app
 from hub.settings import HubSettings
 from hub.watch import Batch, ProjectWatcher, head_change, relative, sort_event
 
-ROOT = os.path.normcase("C:\\proj")
+DRIVE = "C:\\" if os.name == "nt" else "/"  # a project's paths as the system writes them (the macOS plan, M1.7)
+
+
+def at(*names):
+    return DRIVE + os.sep.join(names)
+
+
+ROOT = at("proj")
+
+
+def here(path):
+    """A Windows path of the cases below as this system writes it."""
+    return path.replace("C:\\", DRIVE).replace("\\", os.sep)
 
 
 def sort(kind, src, dest="", **kw):
-    batch = sort_event(ROOT, kind, src, dest, **kw)
+    batch = sort_event(ROOT, kind, here(src), here(dest) if dest else "", **kw)
     return sorted(batch.changed), sorted(batch.folders), batch.git
 
 
@@ -25,11 +40,26 @@ def sort(kind, src, dest="", **kw):
 
 
 def test_relative_paths():
-    assert relative(ROOT, "C:\\proj\\src\\a.py") == "src/a.py"
-    assert relative(ROOT, "C:\\PROJ\\src\\a.py") == "src/a.py"  # Windows paths ignore case
-    assert relative(ROOT, "C:\\proj") == ""
-    assert relative(ROOT, "C:\\project2\\a.py") is None  # a neighbour that starts the same way
-    assert relative(ROOT, "C:\\proj\\data\\hub.db", [os.path.normcase("C:\\proj\\data")]) is None
+    assert relative(ROOT, at("proj", "src", "a.py")) == "src/a.py"
+    assert relative(ROOT, at("PROJ", "src", "a.py")) == "src/a.py"  # Windows' and a Mac's disks ignore case
+    assert relative(ROOT, at("proj")) == ""
+    assert relative(ROOT, at("project2", "a.py")) is None  # a neighbour that starts the same way
+    assert relative(ROOT, at("proj", "data", "hub.db"), [at("proj", "data")]) is None
+    assert relative(ROOT, at("proj", "DATA", "hub.db"), [at("proj", "data")]) is None
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's disk: NFC and NFD for one name")
+def test_a_mac_takes_a_name_in_nfc_and_nfd_for_one():
+    """A project's folder written in NFC (as a person types it) whose files' paths come in NFD (a folder made so on an
+    older Mac's disk): the files are the project's, named as the event names them; a disk that tells case apart -
+    another folder (M1.7)."""
+    nfc, nfd = (unicodedata.normalize(form, "Отчёты/café") for form in ("NFC", "NFD"))
+    assert nfc != nfd
+    root = at(nfc)
+    assert relative(root, at(nfd, "Итог.md")) == "Итог.md"
+    assert relative(root, at(nfd)) == ""
+    assert relative(root, at("ОТЧЁТЫ", "café", "a.py"), fold=False) is None
+    assert relative(root, at(nfd, "a.py"), fold=False) == "a.py"
 
 
 def test_sorting_events():

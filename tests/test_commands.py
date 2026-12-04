@@ -11,6 +11,14 @@ from hub.commands import asks, tree_work, working
 from tests.test_changes import finished, new_chat, result_of, say, setup_chat, wait
 from tests.test_tools import hub  # noqa: F401 - the hub fixture
 
+WINDOWS = os.name == "nt"
+
+
+def shell(windows: str, mac: str) -> str:
+    """A command in the terminal's shell: PowerShell on Windows, the login shell on a Mac - zsh, in sh's words (the
+    macOS plan, M1.7)."""
+    return windows if WINDOWS else mac
+
 
 def run(command, **extra):
     return {"id": "r1", "name": "run_command", "input": {"project": "proj", "command": command, **extra}}
@@ -34,7 +42,7 @@ def test_network_commands_are_never_covered():
 
 
 def test_a_command_is_asked_run_in_a_terminal_and_whitelisted(hub, repo):  # noqa: F811
-    command = "Write-Output 'привет из модели'; exit 3"
+    command = shell("Write-Output 'привет из модели'; exit 3", "echo 'привет из модели'; exit 3")
     pid, conv, provider = setup_chat(hub, repo, [[run(command)]])
     say(hub, conv)
     asked = answer_next(hub, scope="project")
@@ -43,7 +51,7 @@ def test_a_command_is_asked_run_in_a_terminal_and_whitelisted(hub, repo):  # noq
     assert result["error"] is False
     assert result["output"].startswith(f"$ {command}\nexit code 3;") and "привет из модели" in result["output"]
     (terminal,) = [t for t in hub.get("/v1/terminals", params={"project_id": pid}).json()["terminals"]]
-    assert terminal["title"].startswith("Модель: Write-Output") and terminal["created_by"] == "model"
+    assert terminal["title"].startswith("Модель: " + command.split()[0]) and terminal["created_by"] == "model"
 
     provider.steps.append([run(command)])  # a command in another chat: the project's rule answers (all of them)
     other = new_chat(hub, pid)
@@ -121,7 +129,7 @@ def test_a_command_waiting_for_an_answer_is_stopped_early(hub, repo, monkeypatch
     from hub import commands
 
     monkeypatch.setattr(commands, "QUIET_S", 1.0)
-    question = "Read-Host 'Удалить всё? [y/N]'"
+    question = shell("Read-Host 'Удалить всё? [y/N]'", "printf 'Удалить всё? [y/N] '; read answer")
     pid, conv, provider = setup_chat(hub, repo, [[run(question, timeout_s=60)]], mode="trusted")
     started = time.monotonic()
     say(hub, conv)
@@ -134,13 +142,17 @@ def test_a_command_waiting_for_an_answer_is_stopped_early(hub, repo, monkeypatch
 
     # what a command sees: git and pip never ask, git shows no pager and opens no editor
     names = ("GIT_TERMINAL_PROMPT", "GCM_INTERACTIVE", "GIT_PAGER", "GIT_EDITOR", "PIP_NO_INPUT")
-    shown = 'Write-Output "' + "|".join(f"$env:{name}" for name in names) + '"'
+    shown = shell('Write-Output "' + "|".join(f"$env:{name}" for name in names) + '"',
+                  'echo "' + "|".join(f"${name}" for name in names) + '"')  # fmt: skip
     provider.steps.append([run(shown)])
     env = new_chat(hub, pid, "trusted")
     say(hub, env)
     assert "0|never|cat|true|1" in result_of(finished(hub, env))["output"]
 
-    provider.steps.append([run("Write-Output 'собираю'; Start-Sleep 3; Write-Output 'готово'")])  # quiet, no question
+    quietly = shell(
+        "Write-Output 'собираю'; Start-Sleep 3; Write-Output 'готово'", "echo 'собираю'; sleep 3; echo 'готово'"
+    )
+    provider.steps.append([run(quietly)])  # quiet, no question
     quiet = new_chat(hub, pid, "trusted")
     say(hub, quiet)
     output = result_of(finished(hub, quiet))["output"]
@@ -194,16 +206,19 @@ def test_a_command_at_work_is_left_alone_and_an_unknown_question_heard_early(hub
 
     monkeypatch.setattr(commands, "QUIET_S", 1.0)
     monkeypatch.setattr(commands, "SILENT_S", 3.0)
-    busy = (
+    busy = shell(
         "Write-Output 'password for tests:'; $end = (Get-Date).AddSeconds(4); while ((Get-Date) -lt $end) {}; "
-        "Write-Output 'готово'"
+        "Write-Output 'готово'",
+        "echo 'password for tests:'; end=$((SECONDS + 4)); while [ $SECONDS -lt $end ]; do :; done; echo 'готово'",
     )
     pid, conv, provider = setup_chat(hub, repo, [[run(busy, timeout_s=60)]], mode="trusted")
     say(hub, conv)
     output = result_of(finished(hub, conv))["output"]
     assert "exit code 0" in output and "готово" in output
 
-    provider.steps.append([run("Read-Host 'Номер заказа'", timeout_s=60)])
+    provider.steps.append(
+        [run(shell("Read-Host 'Номер заказа'", "printf 'Номер заказа: '; read answer"), timeout_s=60)]
+    )
     unknown = new_chat(hub, pid, "trusted")
     started = time.monotonic()
     say(hub, unknown)
@@ -223,7 +238,7 @@ def test_what_is_refused_and_a_command_that_goes_on(hub, repo):  # noqa: F811
     say(hub, multi)
     assert result_of(finished(hub, multi))["output"].startswith("one command line at a time")
 
-    provider.steps.append([run("Write-Output started; Start-Sleep 30", timeout_s=2)])
+    provider.steps.append([run(shell("Write-Output started; Start-Sleep 30", "echo started; sleep 30"), timeout_s=2)])
     server = new_chat(hub, pid)
     say(hub, server)
     answer_next(hub)

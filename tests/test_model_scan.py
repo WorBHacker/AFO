@@ -6,17 +6,15 @@ such a model takes its config entry away and never its file."""
 import json
 import os
 import struct
-import sys
 import threading
 import time
 from pathlib import Path
-
-import pytest
 
 from common import gguf
 from hub import llama_config as lc
 from hub import model_install as mi
 from hub import model_scan
+from tests.folder_link import folder_link
 from tests.test_llama_config import FakeLlamaSwap
 from tests.test_model_install import CONFIG, fake_hub, hub, tiny_gguf, wait_for  # noqa: F401 - the fixtures
 
@@ -59,13 +57,10 @@ def test_the_models_on_a_drive(tmp_path):
     assert model_scan.scan([root], min_bytes=50_000, cancel=stop) == []
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows'")
 def test_a_link_to_another_folder_is_not_followed(tmp_path):
-    import _winapi
-
     root = tmp_path / "D"
     put(root / "models" / "One-Q4_K_M.gguf", tiny_gguf(120_000))
-    _winapi.CreateJunction(str(root / "models"), str(root / "link"))  # the same folder once more, by a link
+    folder_link(root / "models", root / "link")  # the same folder once more, by a link
     assert [m["name"] for m in model_scan.scan([root], min_bytes=50_000)] == ["One-Q4_K_M"]
 
 

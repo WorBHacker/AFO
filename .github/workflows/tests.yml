@@ -1,8 +1,9 @@
 # AFO's tests on GitHub's machines (the macOS plan, M1.0; the user's word 2026-12-04: «Да, CI сначала»): each push of
-# the Mac working branch runs ruff and the tests of the modules the current step of M1 touches - on Windows with a real
-# ConPTY and requirements.lock, on a Mac with Apple Silicon and requirements-macos.lock, Python 3.14.7 on both. The
-# lists grow with the steps; the whole set here is M1.7. The whole pytest on the developer's Windows still closes a
-# stage.
+# the Mac working branch runs ruff and the whole set of tests (M1.7) - on Windows with a real ConPTY and
+# requirements.lock, on a Mac with Apple Silicon and requirements-macos.lock, Python 3.14.7 on both. Each system's set
+# goes in three parts at once (the whole was 28 minutes on the author's Mac, module by module - longer on GitHub's
+# machines than a job's 40). tests/test_computer.py drives the real windows of the machine: not here (M5.4). The
+# whole pytest on the developer's Windows still closes a stage.
 name: tests
 
 on:
@@ -19,51 +20,28 @@ concurrency:  # a newer push of the same branch: the older run is of no use
 
 jobs:
   test:
+    name: ${{ matrix.os }} - ${{ matrix.part }}
     strategy:
-      fail-fast: false  # one system failing does not hide what the other says
+      fail-fast: false  # one system or part failing does not hide what the others say
       matrix:
+        os: [windows-2025, macos-26]  # macos-26: Apple Silicon; macos-14 is retired (GitHub, 2026-11)
+        part: [window, goals, rest]
         include:
           - os: windows-2025
             lock: requirements.lock
-            tests: >-
-              tests/test_installer.py tests/test_terminals.py tests/test_commands.py tests/test_claude_code.py
-              tests/test_client_rights.py tests/test_entry_points.py tests/test_mcp_stdio.py tests/test_autostart.py
-              tests/test_processes.py tests/test_agent_tools.py tests/test_paths.py tests/test_db.py
-              tests/test_tools.py tests/test_approvals.py tests/test_symbols.py tests/test_export.py tests/test_links.py
-              tests/test_projects.py tests/test_guard.py tests/test_shellpath.py tests/test_i18n.py
-              tests/test_code_editor.py tests/test_checks.py
-              tests/test_proving.py::test_every_tasks_checks_run_in_the_terminals_shell
-              tests/test_proving.py::test_the_tasks_and_their_contracts
-              tests/test_proving.py::test_every_task_is_hard_to_fake
-              tests/test_ui.py::test_the_menu_bars_icon_is_the_logos_strokes
-              tests/test_ui.py::test_a_models_file_shown_in_explorer
-              tests/test_ui.py::test_key_sequences tests/test_ui.py::test_a_macs_keys_in_the_terminal
-              tests/test_ui.py::test_the_terminals_keys_in_the_window tests/test_ui.py::test_terminal_panel
-          - os: macos-26  # Apple Silicon; macos-14 is retired (GitHub, 2026-11)
+          - os: macos-26
             lock: requirements-macos.lock
+          - part: window  # the window's tests, the Studio, installs and tuning: about 10 minutes on a Mac
             tests: >-
-              tests/test_installer.py::test_the_programs_libraries_at_their_tested_versions
-              tests/test_installer.py::test_the_mac_has_its_own_lock_at_the_same_versions
-              tests/test_entry_points.py tests/test_mcp_stdio.py tests/test_paths.py tests/test_db.py
-              tests/test_autostart.py tests/test_shellpath.py tests/test_i18n.py tests/test_code_editor.py
-              tests/test_processes.py::test_who_listens_on_a_port
-              tests/test_processes.py::test_a_server_in_a_project_is_found_with_its_port
-              tests/test_processes.py::test_stopping_a_project_process
-              tests/test_processes.py::test_which_project_owns_a_process
-              tests/test_processes.py::test_a_terminals_own_helper_is_not_the_projects_process
-              tests/test_commands.py::test_the_model_hears_the_shell_its_commands_run_in tests/test_checks.py
-              tests/test_proving.py::test_every_tasks_checks_run_in_the_terminals_shell
-              tests/test_proving.py::test_the_tasks_and_their_contracts
-              tests/test_proving.py::test_every_task_is_hard_to_fake
-              tests/test_terminals.py tests/test_agent_tools.py tests/test_tools.py tests/test_approvals.py
-              tests/test_symbols.py tests/test_export.py tests/test_links.py tests/test_projects.py tests/test_guard.py
-              --deselect tests/test_projects.py::test_a_models_search_and_diff_leave_the_hub_free
-              tests/test_claude_code.py::test_the_data_folder_closed_but_the_way_to_a_copy_inside_it
-              tests/test_claude_code.py::test_claude_code_is_found_in_a_macs_places
-              tests/test_ui.py::test_the_menu_bars_icon_is_the_logos_strokes
-              tests/test_ui.py::test_a_models_file_shown_in_explorer
-              tests/test_ui.py::test_key_sequences tests/test_ui.py::test_a_macs_keys_in_the_terminal
-              tests/test_ui.py::test_the_terminals_keys_in_the_window tests/test_ui.py::test_terminal_panel
+              tests/test_ui.py tests/test_ui_bounds.py tests/test_visual.py tests/test_model_install.py
+              tests/test_tuning.py
+          - part: goals  # goals and the hub's parts together: about 8 minutes
+            tests: tests/test_goals.py tests/test_together.py
+          - part: rest  # every other module: about 10 minutes
+            tests: >-
+              tests --ignore=tests/test_computer.py --ignore=tests/test_ui.py --ignore=tests/test_ui_bounds.py
+              --ignore=tests/test_visual.py --ignore=tests/test_model_install.py --ignore=tests/test_tuning.py
+              --ignore=tests/test_goals.py --ignore=tests/test_together.py
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
@@ -77,8 +55,9 @@ jobs:
       - name: The libraries at their tested versions
         run: python -m pip install --disable-pip-version-check -r ${{ matrix.lock }} -e . --no-deps
       - name: ruff
+        if: matrix.part == 'rest'  # once a system
         run: |
           python -m ruff check hub tests app common
           python -m ruff format --check hub tests app common
-      - name: The step's tests
+      - name: The tests
         run: python -m pytest ${{ matrix.tests }}

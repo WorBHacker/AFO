@@ -77,6 +77,7 @@ def test_a_download_is_kept_only_with_its_sha256(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["python-embed.zip"]  # nothing of the wrong file is left
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows program's files (Qt's DLLs); a Mac's .app - M4")
 def test_the_program_takes_only_the_players_files_of_pyside6_addons(tmp_path):
     """48.12: the window plays a video with Qt Multimedia, which comes only in PySide6-Addons (100 MiB, 1200 files) -
     the program keeps the player's files of it (QML's module, the FFmpeg backend, FFmpeg's libraries), the rest goes,
@@ -120,6 +121,7 @@ def test_the_program_takes_only_the_players_files_of_pyside6_addons(tmp_path):
     build.FFMPEG_LICENSE.read_bytes().decode("ascii")  # plain text, as the other licences
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows program's files (Qt's DLLs); a Mac's .app - M4")
 def test_each_qt_module_the_programs_code_imports_is_in_the_program():
     """48.12.7: the window draws a video's frames itself (app/ui/video_surface.py - VideoOutput draws with the card's
     shaders, and the window's software scene graph drew nothing of it), and that takes Qt Multimedia's Python module,
