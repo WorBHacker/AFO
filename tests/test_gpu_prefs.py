@@ -262,6 +262,43 @@ def test_the_card_is_looked_at_with_one_adapter_and_says_whose_memory_is_whose(k
     assert hub.portal.call(watcher.check)["programs"] == []  # no card of its own memory: nothing to look at
 
 
+def test_afo_s_own_programs_are_never_a_game_and_never_moved(key, hub):  # noqa: F811
+    """«Стабилизация», portion 11, step 1 (the user's complaint of 2026-12-04, «у меня не было запушено игра…»): AFO's
+    folder of tools was not its own - its engines there (sd-cli of «Улучшить ролик», Real-ESRGAN, RIFE, audio.cpp),
+    drawing 3D, were games to it, and sd-cli resting went to the integrated graphics (the user's `gpu.moved`). Its tools
+    folder is its own, and its engines by their names - a stand's too - need the card and are never a game; one moved
+    before is given back at the next look."""
+    from common.paths import app_home
+
+    facts = gpu_prefs.machine_facts()
+    tools = str(app_home() / "tools").lower() + "\\"
+    assert tools in facts["own"] and tools in facts["afo"], facts
+    detail = str(app_home() / "tools" / "enhance" / "detail" / "sd-cli.exe")
+    full = {**FACTS, "own": facts["own"], "afo": facts["afo"]}
+    assert gpu_prefs.why_kept(program(detail, busy_3d=60.0), full) == "tool"
+    assert not gpu_prefs.playing(program(detail, busy_3d=60.0), full)
+    stand = [r"D:\AFO-stand48\stand\home\tools\audio.cpp\v0.9.5-cuda-13\audiocpp_cli.exe",
+             r"D:\AFO-stand48\improve\engines\realesrgan\realesrgan-ncnn-vulkan.exe",
+             r"D:\AFO-stand48\stand\home\tools\enhance\smooth\rife-ncnn-vulkan.exe",
+             r"D:\AFO-stand48\improve\engines\sdcpp\sd-cli.exe"]  # fmt: skip
+    for exe in stand:  # another home's engines - by their names
+        assert gpu_prefs.why_kept(program(exe, busy_3d=60.0), FACTS) == "tool", exe
+        assert not gpu_prefs.playing(program(exe, busy_3d=60.0), FACTS), exe
+
+    prefs = gpu_prefs.Prefs(hub.app.state.db)
+    assert hub.portal.call(prefs.move, stand[0])  # as 43.6 moved the stand's audio.cpp on the user's computer
+    assert hub.portal.call(prefs.move, r"C:\Apps\Telegram.exe")  # not AFO's: it stays moved
+    watcher = gpu_prefs.Watcher(hub.app.state.db, hub.app.state.bus, prefs, interval_s=0, look=lambda luids: [],
+                                facts=lambda: dict(FACTS),
+                                choice=lambda: {"two": True, "power_saving": {"name": "Intel"},
+                                                "high_performance": {"name": "RTX", "luid": "x", "vendor": 1}},
+                                adapters=lambda: [])  # fmt: skip
+    hub.portal.call(watcher.check)
+    assert gpu_prefs.Registry().read(stand[0]) is None  # back on the card
+    assert set(hub.app.state.db.call(gpu_prefs.load_moved)) == {r"C:\Apps\Telegram.exe"}
+    assert gpu_prefs.Registry().read(r"C:\Apps\Telegram.exe") == "GpuPreference=1;"
+
+
 def test_the_api(hub):  # noqa: F811
     """43.6: GET /v1/gpu - the state; PUT - the switch; PUT /v1/gpu/programs - the person's choice for a program;
     POST /v1/gpu/give-back - «Вернуть как было». The desktop app only."""

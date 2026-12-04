@@ -378,12 +378,16 @@ def busy_3d(luids: set[str], wait_s: float = 1.0) -> dict[int, float]:
 BUSY_3D = 15.0  # % of the card's drawing over a second: a game, or another program drawing 3D, now
 CHECK_S = 30.0
 ON_SETTING, CHOICES_SETTING, GAMES_SETTING = "gpu.on", "gpu.choices", "gpu.games"
+# AFO's engines of its tools folder by their files' names, wherever they lie (a stand's, another copy's): they need the
+# card and are never a game («Стабилизация», portion 11: «Улучшить ролик»'s sd-cli went to the integrated graphics,
+# Real-ESRGAN, RIFE, audio.cpp were remembered as games)
+TOOL_ENGINES = frozenset({"sd-cli.exe", "audiocpp_cli.exe", "realesrgan-ncnn-vulkan.exe", "rife-ncnn-vulkan.exe"})
 # programs that need the graphics card: NVENC, CUDA, 3D work; AFO's own engines
 NEEDS_CARD = frozenset({"obs64.exe", "obs32.exe", "blender.exe", "resolve.exe", "afterfx.exe",
                         "adobe premiere pro.exe", "unity.exe", "unrealeditor.exe", "ue4editor.exe", "houdini.exe",
                         "houdinifx.exe", "maya.exe", "3dsmax.exe", "llama-server.exe", "llama-swap.exe",
                         "llama-bench.exe", "sd-server.exe", "sd.exe", "strata.exe", "ollama.exe",
-                        "ollama app.exe", "lm studio.exe"})  # fmt: skip
+                        "ollama app.exe", "lm studio.exe"}) | TOOL_ENGINES  # fmt: skip
 NOT_GAMES = frozenset({"wallpaper32.exe", "wallpaper64.exe", "steamwebhelper.exe"})  # Steam's own software
 NEVER = frozenset({"code.exe", "code - insiders.exe", "claude.exe"})  # VS Code and Claude: the user's word, 2026-11-13
 # a folder on its path says «game» (the stores', «Games», a game's own build - «GameDevelop»), or Unreal's build
@@ -391,7 +395,7 @@ GAME_PATH = re.compile(r"(?i)\\[^\\]*game[^\\]*\\|\\binaries\\win64\\|-shipping\
 ENGINE_FILES = ("UnityPlayer.dll", "GameAssembly.dll")  # a Unity game beside its program
 # 48.9б3: what never counts as a game on the card for the quiet of AFO's background work - its own engines (their
 # drawing is AFO's work) and Windows' compositor
-OWN_ENGINES = frozenset({"llama-server.exe", "llama-bench.exe", "llama-swap.exe", "sd-server.exe", "sd.exe"})
+OWN_ENGINES = TOOL_ENGINES | {"llama-server.exe", "llama-bench.exe", "llama-swap.exe", "sd-server.exe", "sd.exe"}
 COMPOSITOR = "dwm.exe"
 CARD_MIB = 2048  # an adapter with this much memory of its own is a graphics card: looked at alone too (after 45.5)
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
@@ -442,6 +446,13 @@ def playing(program: dict[str, Any], facts: dict[str, Any]) -> bool:
     if name == COMPOSITOR or name in OWN_ENGINES or any(low.startswith(own) for own in facts.get("afo", [])):
         return False
     return program.get("busy_3d", 0.0) >= BUSY_3D or low in facts["games"]
+
+
+def ours(exe: str, facts: dict[str, Any]) -> bool:
+    """AFO's own program wherever it lies (portion 11): one of its engines by its file's name, or one in its own
+    folders - Python's, its engines', its tools'."""
+    low = exe.lower()
+    return low.rsplit("\\", 1)[-1] in OWN_ENGINES or any(low.startswith(own) for own in facts.get("own") or [])
 
 
 def shown_name(program: dict[str, Any]) -> str:
@@ -549,9 +560,10 @@ def machine_facts() -> dict[str, Any]:
     """What does not change between looks: the games Windows and the stores know, Windows' folder, AFO's own."""
     import sys
 
-    from common.paths import engines_home
+    from common.paths import app_home, engines_home
 
-    own = {os.path.dirname(sys.executable), str(engines_home())}
+    # its tools folder too (portion 11): ffmpeg, the engines of «Улучшить ролик» and of sound
+    own = {os.path.dirname(sys.executable), str(engines_home()), str(app_home() / "tools")}
     # AFO's own programs, for the quiet (48.9б3): a venv's python runs as its base interpreter - that folder too
     afo = own | {os.path.dirname(getattr(sys, "_base_executable", "") or sys.executable)}
     return {"games": windows_games(), "game_folders": store_folders(),
@@ -689,6 +701,10 @@ class Watcher:
             values = {k.lower(): v for k, v in (await asyncio.to_thread(self.prefs.store.all)).items()}
             facts = {**facts, "choices": choices, "values": values, "moved": {m.lower() for m in moved},
                      "games": facts["games"] | games}  # fmt: skip
+            for exe in [e for e in moved if ours(e, facts)]:  # moved before AFO knew it as its own (portion 11)
+                await self.prefs.give_back_one(exe)
+                facts["moved"].discard(exe.lower())
+                log.info("AFO's own program back on the graphics card: %s", exe)
             moved_now = []
             rows: dict[str, dict[str, Any]] = {}
             for program in seen:
