@@ -9,7 +9,10 @@ it, and the `Console` it gives back is read, written, resized and closed; a fail
   ask: a small helper of the hub's own Python asks and then becomes the program (`TAKE`, ~20 ms).
 - The shell is a login shell (`-l`): it reads the person's profile, so a terminal has their PATH (Homebrew's) even
   when AFO was started from the Finder. A command goes to it as one argument (`-c`): nothing of AFO's quoting.
-- Output comes as bytes: a letter split between two reads is joined (an incremental UTF-8 decoder).
+- Output comes as bytes: a letter split between two reads is joined (an incremental UTF-8 decoder). A pty hands it
+  over a little at a time, and the next read comes before the program has written more: a read waits GATHER_WAIT_S for
+  what follows, so a flood of output wakes the hub rarely (D46, step 13.7: 487 wakes for 20 000 lines on GitHub's Mac
+  without it).
 - The pty's descriptor is the console's: a write or a resize in flight when the terminal ends holds off its closing, so
   a number closed and given to another file never gets this terminal's input.
 - The program's end and its exit code are collected here alone (os.waitpid); an end by a signal is 128 + its number, as
@@ -39,6 +42,8 @@ from pathlib import Path
 
 TAKE = "import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); os.execv(sys.argv[1], sys.argv[1:])"
 TERM = "xterm-256color"  # what the window's emulator answers to, as Terminal.app and VS Code say it
+GATHER_WAIT_S = 0.005  # output read: what follows within this goes with it
+READ_MAX = 64 * 1024
 WRITE_WAIT_S = 5.0  # input the program takes none of for so long: refused, not waited for
 CLOSE_WAIT_S = 10.0  # longer than a write may wait
 
@@ -127,22 +132,30 @@ class Console:
                     self._idle.notify_all()
 
     def read(self) -> str:
-        """What the program printed since the last read, "" for nothing yet: it does not wait."""
+        """What the program printed since the last read, "" for nothing yet: it does not wait for output to come, only
+        GATHER_WAIT_S for more once some has."""
         with self._using() as fd:
             if self._eof:
                 return ""
-            try:
-                data = os.read(fd, 65536)
-            except BlockingIOError:
-                return ""
-            except OSError as exc:
-                if exc.errno != errno.EIO:  # EIO: the other side is closed (Linux says so; a Mac gives b"")
-                    raise ConsoleError(str(exc)) from exc
-                data = b""
-            if not data:
-                self._eof = True
-                return self._decoder.decode(b"", final=True)
-            return self._decoder.decode(data)
+            chunks: list[bytes] = []
+            size = 0
+            while size < READ_MAX:
+                try:
+                    data = os.read(fd, READ_MAX - size)
+                except BlockingIOError:
+                    if chunks and select.select([fd], [], [], GATHER_WAIT_S)[0]:
+                        continue
+                    break
+                except OSError as exc:
+                    if exc.errno != errno.EIO:  # EIO: the other side is closed (Linux says so; a Mac gives b"")
+                        raise ConsoleError(str(exc)) from exc
+                    data = b""
+                if not data:
+                    self._eof = True
+                    break
+                chunks.append(data)
+                size += len(data)
+            return self._decoder.decode(b"".join(chunks), final=self._eof)
 
     def write(self, data: str) -> None:
         """All of `data`, as fast as the program takes it; refused after WRITE_WAIT_S with none of it taken."""
