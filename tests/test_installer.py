@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
 
 from hub import appcontainer, autostart
 from installer import build
@@ -30,6 +31,26 @@ def test_the_programs_libraries_at_their_tested_versions():
     assert all("==" in p and not p.startswith(("#", "-")) for p in pinned)
     assert names <= {name(p) for p in pinned}  # pip takes exactly the versions the tests ran with
     assert build.PYTHON.rsplit(".", 1)[0] == f"{sys.version_info.major}.{sys.version_info.minor}"  # the wheels' Python
+
+
+WINDOWS_ONLY = {"pywinpty", "comtypes", "pywin32", "pywin32-ctypes", "colorama"}  # no macOS builds, or Windows' alone
+
+
+def locked(lock: Path) -> dict[str, str]:
+    return {name(pin): pin.split("==", 1)[1] for pin in build.pins(lock)}
+
+
+def test_the_mac_has_its_own_lock_at_the_same_versions():
+    """macOS's libraries are pinned by requirements-macos.lock, frozen on a Mac (M1.1, the user's word 2026-12-04:
+    «Да, два замка»): every library of the program a Mac takes - pyproject.toml marks off Windows' own - is in it, none
+    of Windows' own is, and a library both systems use is at one version: one moved on one side alone fails here."""
+    windows, mac = locked(ROOT / "requirements.lock"), locked(ROOT / "requirements-macos.lock")
+    asked = [Requirement(r) for r in build.requirements()]
+    on_mac = {name(r.name) for r in asked if r.marker is None or r.marker.evaluate({"sys_platform": "darwin"})}
+    assert {"pywinpty", "comtypes"} <= {name(r.name) for r in asked} - on_mac
+    assert on_mac <= mac.keys()
+    assert not mac.keys() & WINDOWS_ONLY
+    assert {lib: (windows[lib], mac[lib]) for lib in windows.keys() & mac.keys() if windows[lib] != mac[lib]} == {}
 
 
 def test_the_embedded_python_finds_the_code_from_anywhere():

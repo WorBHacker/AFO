@@ -12,6 +12,8 @@
 - `.gitattributes` — как git хранит файлы: переводы строк, двоичные типы
 - `.gitignore` — что не попадает в git
 - `.github/workflows/release.yml` — сборка установщика на GitHub по тегу vX.Y.Z и черновик выпуска
+- `.github/workflows/tests.yml` — ruff и тесты текущего шага плана Mac на GitHub (`windows-2025`, `macos-14`) при
+  каждой отправке рабочей ветки Mac
 - `AFO.cmd` — запуск окна двойным щелчком, без консоли
 - `CLAUDE.md` — инструкции Claude Code: работать по TechDoc.md, протокол взаимодействия
 - `LICENSE` — лицензия GNU GPL 3
@@ -20,7 +22,8 @@
 - `README.en.md` — та же страница по-английски
 - `TechDoc.md` — этот файл, единственный рабочий документ: карта, план, суть, правила
 - `pyproject.toml` — пакет, зависимости, настройки ruff и pytest
-- `requirements.lock` — точные проверенные версии зависимостей
+- `requirements.lock` — точные проверенные версии зависимостей (Windows)
+- `requirements-macos.lock` — то же для macOS: снят на Mac, общие библиотеки — тех же версий (`tests/test_installer.py`)
 
 ### common/ — общий код хаба и окна
 
@@ -8481,10 +8484,30 @@ Mac ничего не запускалось, номера строк — на `
 - На Mac нет правил Windows-части Правила 3 (ConPTY, `cmd.exe`): их место занимает настоящий pty (M1.2). Хаб, запущенный
   вручную, — и на Mac только с изоляцией, как в `isolated_data_dir`.
 - M1 начат по слову пользователя 2026-12-04.
+- Решения обсуждения 2026-12-04 (до кода M1):
+  - Python на Mac — ровно 3.14.7, как `installer/build.py` на Windows: «можешь сделать тем путём который тебе удобнее»;
+    поставлен через uv (`uv python install 3.14.7`, сам не обновляется), `.venv` в копии репозитория на нём; `python3`
+    Homebrew (3.15) не тронут. Такой Python переносим — кандидат для `AFO.app` в M4.
+  - Замков два — «Да, два замка»: `requirements-macos.lock` снимается `pip freeze` на Mac, тест сверяет версии общих
+    библиотек с `requirements.lock`.
+  - Терминалы — два шага, «Да, делим»: M1.1 выносит winpty в слой консоли, M1.2 — сторона Mac.
+  - CI — до кода M1.1, «Да, CI сначала»: M1.1 переписывает Windows-часть терминалов, а ConPTY на Mac не запустить —
+    без CI первая её проверка была бы только в конце M1.
+- Что видно на Mac до правок (2026-12-04, Python 3.14.7, библиотеки замка): из 118 файлов тестов не собираются 87 — 82
+  из-за `import winpty` (через `hub.server`), 5 сами импортируют `_winapi` или `winreg` (`test_guard`,
+  `test_model_install`, `test_snapshot`, `test_approvals`, `test_gpu_prefs`); из ~370 собранных тестов не проходят
+  9: 6 — тот же `winpty`, 2 — сборка установщика Windows (`test_installer`: DLL Qt), 1 — `test_checks` (`cargo test`
+  не найден). `import app.ui.main` проходит.
 
 - M1. Основа: хаб и окно запускаются на Mac; чаты, проекты, облачные модели, терминалы.
-  - M1.1 Пакеты: пометки платформы в `pyproject.toml`, замок для Mac рядом с `requirements.lock`; `winpty` — только в
-    ветке Windows. Тест: на Mac `import hub.server` без pywinpty.
+  - M1.0 CI и пакеты: `.github/workflows/tests.yml` — ruff и тесты модулей текущего шага на `windows-2025` (настоящий
+    ConPTY) и `macos-14` при каждой отправке рабочей ветки, списки тестов растут с шагами; пометки платформы в
+    `pyproject.toml` (pywinpty, comtypes — только Windows), `requirements-macos.lock`. Тест: замок Mac — без библиотек
+    Windows, с каждой библиотекой программы для Mac, общие — тех же версий.
+  - M1.1 Слой консоли: winpty — из `hub/terminals.py` в `hub/pty_win.py` вместе с выбором оболочки Windows и её
+    кавычками; `TerminalManager` работает только через слой (запустить, читать, писать, размер, жив ли, код выхода,
+    одна ошибка), таблица `terminals` и события прежние; на Mac до M1.2 терминал отказывает словами. Тест: подпроцесс
+    `import hub.server` без winpty.
   - M1.2 Терминалы на pty Mac (`os.openpty`, размер окна, оболочка входа zsh, кавычки `shlex`), Ctrl и Cmd в окне
     терминала. Тест — настоящий pty (`/bin/echo test`), как ConPTY в Правиле 3.
   - M1.3 Процессы: группа процесса вместо Job object (`start_new_session`, `os.killpg`, предел памяти — замером psutil);
@@ -8498,8 +8521,8 @@ Mac ничего не запускалось, номера строк — на `
     входа для node, git, claude, code; язык — из настроек Mac; Claude Code и VS Code — в местах Mac.
   - M1.6 Окно: значок в строке меню, `open -R`, слова «Связка ключей» вместо «Диспетчер учётных данных»; проверки
     проекта и подсказки модели — синтаксис оболочки Mac.
-  - M1.7 Тесты: Windows-тесты помечены, остальные идут на Mac; CI — GitHub Actions `macos-14` (arm64) и `windows-2025`:
-    ruff и pytest (для открытого репозитория бесплатно; отправка — вопрос 3).
+  - M1.7 Тесты: Windows-тесты помечены, остальные идут на Mac; в CI (M1.0) вместо списков шага — весь набор на
+    `macos-14` (arm64) и `windows-2025` (для открытого репозитория бесплатно).
 - M2. Локальные модели на Mac.
   - M2.1 Железо: чип и память (`sysctl`), предел Metal (`recommendedMaxWorkingSetSize`), загрузка GPU (IOKit), память
     — psutil; `build_for` — «metal».

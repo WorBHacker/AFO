@@ -1,0 +1,51 @@
+# AFO's tests on GitHub's machines (the macOS plan, M1.0; the user's word 2026-12-04: «Да, CI сначала»): each push of
+# the Mac working branch runs ruff and the tests of the modules the current step of M1 touches - on Windows with a real
+# ConPTY and requirements.lock, on a Mac with Apple Silicon and requirements-macos.lock, Python 3.14.7 on both. The
+# lists grow with the steps; the whole set here is M1.7. The whole pytest on the developer's Windows still closes a
+# stage.
+name: tests
+
+on:
+  push:
+    branches: ["claude/mac-version-286b50"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:  # a newer push of the same branch: the older run is of no use
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false  # one system failing does not hide what the other says
+      matrix:
+        include:
+          - os: windows-2025
+            lock: requirements.lock
+            tests: tests/test_installer.py tests/test_terminals.py tests/test_commands.py
+          - os: macos-14
+            lock: requirements-macos.lock
+            tests: >-
+              tests/test_installer.py::test_the_programs_libraries_at_their_tested_versions
+              tests/test_installer.py::test_the_mac_has_its_own_lock_at_the_same_versions
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      QT_QPA_PLATFORM: offscreen  # the window's tests draw without a screen
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14.7"
+      - name: The libraries at their tested versions
+        run: python -m pip install --disable-pip-version-check -r ${{ matrix.lock }} -e . --no-deps
+      - name: ruff
+        run: |
+          python -m ruff check hub tests app
+          python -m ruff format --check hub tests app
+      - name: The step's tests
+        run: python -m pytest ${{ matrix.tests }}
