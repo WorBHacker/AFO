@@ -8626,8 +8626,18 @@ Mac ничего не запускалось, номера строк — на `
       собирается на Mac (`_winapi` — только в тесте с точкой соединения Windows, он — только Windows). Найдено им:
       путь инструмента хаба с `\` (`src\APP.py`) хаб пишет в `src/APP.py`, а проверка несохранённых правок читала его
       на Mac одним именем — запись проходила мимо карточки; теперь читает, как хаб (`approvals.written`).
-    - M1.4в Опасные команды Mac в `hub/approvals.py`: sudo, `diskutil erase…`, `launchctl`, `osascript`, `security`,
-      `defaults delete`, `csrutil`, `tmutil delete`, `rm -rf ~`…
+    - M1.4в Опасные команды Mac в `hub/approvals.py` (спрашиваются всегда, и в доверенном чате, правило их не
+      покрывает): `sudo`/`doas`; `diskutil` стирающий, делящий и удаляющий тома; `dd … of=/dev/`; `launchctl`, что
+      грузит, выгружает, включает и выключает службы; `osascript` целиком (AppleScript ведёт любую программу, и запрос
+      прав root тоже); `security` с паролями, удалением, выгрузкой и доверием и `defaults write/delete/import/rename`
+      — только там, где начинается команда (слова в сообщении git — слова); `csrutil`, `spctl`, `fdesetup` меняющие;
+      `nvram` с записью; `tmutil delete…`, `thinlocalsnapshots`, `disable`; `dscl` и `sysadminctl`, меняющие
+      пользователей; `pmset -a/-b/-c/-u`, `systemsetup -set…`; снятие карантина (`xattr -c`, `-d
+      com.apple.quarantine`); `find … -delete` и `-exec rm`; `reboot`, `halt`. Читающие (`launchctl list`, `defaults
+      read`, `diskutil list`, `csrutil status`, `tmutil listbackups`, `dscl -read`, `pmset -g`…) не спрашиваются.
+      Сеть: `brew install/upgrade/update/…`, `softwareupdate`, `port install`, `gem install`, `mas install`. Текст,
+      отданный оболочке (`| sh`, `bash -c`) вместе с раскодированием (`base64 -D`), — «не прочесть до запуска», как
+      `iex`. Списки — текстовые: действуют на обеих системах. Тест — на обеих.
     - M1.4г Песочница скриптов агента — `sandbox-exec` с профилем: без сети, запись — только своя папка.
   - M1.5 Запуск: автозапуск — LaunchAgent (`RunAtLoad`, `AbandonProcessGroup`); llama-swap без `cmd /c`; PATH оболочки
     входа для node, git, claude, code; язык — из настроек Mac; Claude Code и VS Code — в местах Mac.

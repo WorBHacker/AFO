@@ -84,6 +84,23 @@ DESTRUCTIVE = re.compile(
     rf"|\breg(?:\.exe)?\s+delete\b|\bRemove-ItemProperty\b|\bRemove-Item\b(?={REST}\bHK(?:LM|CU|CR|U|CC):)"
     rf"|\b(?:vssadmin|wbadmin)\b(?={REST}\bdelete\b)|\bbcdedit\b|\bcipher\b(?={REST}\s/w)"
     r"|\bdrop\s+(?:table|database)\b|\btruncate\s+table\b|\b(?:shutdown|Stop-Computer|Restart-Computer|mkfs)\b"
+    # a Mac's (the macOS plan, M1.4в): root's rights; disks; services and what starts at login; AppleScript, which
+    # drives any program; the keychain's passwords and trust; settings; the system's protection, Time Machine, users;
+    # many files deleted by find; the computer itself. `security` and `defaults` - where a command begins
+    rf"|\b(?:sudo|doas)\b|\bdiskutil\b(?={REST}\b(?:erase\w*|zeroDisk|randomDisk|secureErase|partitionDisk|reformat"
+    r"|delete(?:Volume|Container|Partition|Snapshot)|splitPartition|mergePartitions|resize(?:Volume|Container)))\b"
+    rf"|\bdd\b(?={REST}\bof=/dev/)|\blaunchctl\b(?={REST}\b(?:load|unload|bootstrap|bootout|enable|disable|remove"
+    r"|kickstart|kill|submit|setenv|unsetenv|config|reboot)\b)|\bosascript\b"
+    r"|(?:^|[;&|({`]|\$\(|\b(?:sudo|exec|xargs)\s)\s*(?:security\s+(?:delete-|dump-|export\b|unlock-|set-|import\b"
+    r"|add-|remove-|authorizationdb\b|trust-settings-|find-(?:generic|internet)-password\b)"
+    r"|defaults\s+(?:-currentHost\s+|-host\s+\S+\s+)?(?:write|delete|remove|import|rename)\b)"
+    rf"|\bcsrutil\s+(?:disable|enable|clear|authenticated-root)\b|\bspctl\b(?={REST}\s--(?:master-|global-)?"
+    rf"(?:disable|enable|add|remove)\b)|\bfdesetup\s+(?:disable|enable|changerecovery|removerecovery|remove|add)\b"
+    rf"|\bnvram\s+(?:-[cd]|(?!-)[^\s;&|=]+=)|\btmutil\s+(?:delete\w*|thinlocalsnapshots|disable\w*|removedestination)\b"
+    rf"|\bdscl\b(?={REST}\s-(?:delete|create|passwd|append|merge|change)\b)|\bsysadminctl\b(?={REST}\s-(?:delete"
+    r"|addUser|resetPasswordFor|secureToken(?:On|Off)|guestAccount|autologin|screenLock|\w+GuestAccess))"
+    rf"|\bpmset\s+-[abcu]\b|\bsystemsetup\s+-set|\bxattr\b(?={REST}\s(?:-[a-z]*c|-[a-z]*d\s+com\.apple\.quarantine))"
+    rf"|\bfind\b(?={REST}\s-(?:delete\b|exec(?:dir)?\s+rm\b))|\b(?:reboot|halt)\b"
     # what the person cannot read before it runs: an encoded PowerShell command, a string run as code
     r"|\b(?:powershell|pwsh)(?:\.exe)?\b(?=[^\n]*\s-(?:e|ec|en\w*)\s+[A-Za-z0-9+/=]{8,})"
     r"|\b(?:iex|Invoke-Expression)\b",
@@ -97,7 +114,9 @@ NETWORK = re.compile(
     r"|\birm\b|\bNet\.(?:WebClient|Sockets)\b|\bDownload(?:String|File|Data)\b|\bStart-BitsTransfer\b|\bbitsadmin\b"
     rf"|\bcertutil\b(?={REST}-urlcache)|{GIT}(?:clone|pull|fetch|ls-remote|submodule\s+update)\b"
     r"|\bdocker\s+(?:pull|push)\b|\bwinget\b|\bchoco\b|\bscoop\b|\bcargo\s+(?:install|add)\b"
-    r"|\bgo\s+(?:get|install)\b|\bssh\b|\bscp\b",
+    r"|\bgo\s+(?:get|install)\b|\bssh\b|\bscp\b"
+    r"|\bbrew\s+(?:install|reinstall|upgrade|update|fetch|tap|bundle)\b|\bsoftwareupdate\b|\bport\s+(?:install|"
+    r"selfupdate|upgrade)\b|\bgem\s+install\b|\bmas\s+(?:install|upgrade)\b",  # a Mac's (M1.4в)
     re.IGNORECASE,
 )
 # what runs something the line does not name (D46, step 13.11): a string made into code, a new alias or function,
@@ -114,7 +133,8 @@ OPAQUE = re.compile(
 # decoded text run: a line that launches something and decodes something. Two plain searches in a line - as one more
 # branch of OPAQUE they looked to the line's end from every position of it, and a long command in one line held the
 # hub for seconds (the audit of internal errors, ВО45)
-LAUNCH = re.compile(r"\b(?:exec|eval|system|popen|subprocess|spawn\w*|execSync|child_process|Start-Process)\b",
+LAUNCH = re.compile(r"\b(?:exec|eval|system|popen|subprocess|spawn\w*|execSync|child_process|Start-Process)\b"
+                    r"|\|\s*(?:ba|z|da|k)?sh\b(?!\s+-n\b)|\b(?:ba|z|da|k)?sh\s+-c\b",  # a shell given the text (M1.4в)
                     re.IGNORECASE)  # fmt: skip
 DECODING = re.compile(r"b64decode|base64|fromhex|unhexlify|decompress|\batob\b|\bchr\s*\(|fromCharCode|\[char\]",
                       re.IGNORECASE)  # fmt: skip

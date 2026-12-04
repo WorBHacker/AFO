@@ -97,6 +97,56 @@ def test_destructive_commands_are_never_covered_for_the_chat():
     assert grant_key("Edit", {"file_path": "a.py"}) == "Edit"  # a write tool: the tool, whatever the file
 
 
+# a Mac's (the macOS plan, M1.4в): root's rights, disks, services, AppleScript, the keychain, settings, protection
+# of the system, backups, users - and deleting many files the POSIX way
+MAC_DESTRUCTIVE_COMMANDS = (
+    "sudo rm notes.txt", "sudo -u root ls", "echo 1 | sudo tee /etc/hosts", "doas ls",
+    "diskutil eraseDisk APFS X disk4", "diskutil eraseVolume APFS X disk4s1", "diskutil zeroDisk disk4",
+    "diskutil secureErase 0 disk4", "diskutil partitionDisk disk4 GPT APFS X 100%",
+    "diskutil apfs deleteVolume disk3s5", "diskutil apfs deleteContainer disk4", "diskutil reformat disk4s1",
+    "dd if=/dev/zero of=/dev/disk4 bs=1m", "dd if=x.img of=/dev/rdisk4",
+    "launchctl unload ~/Library/LaunchAgents/x.plist", "launchctl bootout gui/501/com.x", "launchctl load -w x.plist",
+    "launchctl bootstrap gui/501 x.plist", "launchctl disable system/com.x", "launchctl kickstart -k gui/501/com.x",
+    "launchctl remove com.x", "osascript -e 'tell app \"Finder\" to delete every item of home'", "osascript a.scpt",
+    "security find-generic-password -s x -w", "security find-internet-password -s x -g",
+    "security delete-keychain login.keychain", "security dump-keychain", "security export -k login.keychain -o x",
+    "security unlock-keychain", "security add-trusted-cert -d x.pem", "security authorizationdb write x allow",
+    "defaults delete com.apple.dock", "defaults write com.apple.finder AppleShowAllFiles YES",
+    "defaults -currentHost delete com.x", "cd x && defaults import com.x x.plist",
+    "csrutil disable", "spctl --master-disable", "spctl --global-disable", "fdesetup disable", "nvram boot-args=-v",
+    "nvram -d boot-args", "tmutil delete /Volumes/TM/x", "tmutil deletelocalsnapshots /", "tmutil disable",
+    "dscl . -delete /Users/x", "dscl . -passwd /Users/x", "sysadminctl -deleteUser x", "pmset -a sleep 0",
+    "systemsetup -setremotelogin on", "xattr -d com.apple.quarantine A.app", "xattr -cr A.app",
+    "find . -name '*.log' -delete", "find . -type f -exec rm {} +", "reboot", "halt",
+)  # fmt: skip
+# and a Mac's that only read or show
+MAC_SAFE_COMMANDS = (
+    "launchctl list", "launchctl print gui/501", "defaults read com.apple.dock", "diskutil list", "diskutil info disk3",
+    "security find-certificate -a", "git commit -m 'security: defaults delete fixed'", "echo defaults write",
+    "csrutil status", "spctl --status", "spctl --assess -v A.app", "fdesetup status", "nvram -p", "tmutil listbackups",
+    "dscl . -read /Users/x", "dscl . -list /Users", "pmset -g", "systemsetup -getremotelogin", "xattr -l A.app",
+    "dd if=a.bin of=b.bin", "find . -name '*.py'", "open -R notes.txt", "mdfind kMDItemFSName=x",
+)  # fmt: skip
+
+
+def test_a_macs_destructive_commands_are_never_covered_for_the_chat():
+    """The macOS plan, M1.4в: the first list knew PowerShell's and cmd's - a Mac's root rights, disks, services,
+    AppleScript (it drives any program, root's prompt too), the keychain's passwords, settings, the system's
+    protection, Time Machine and users passed as an ordinary command; so did deleting many files with `find`. Text
+    either way: these lists hold on every system. And what only reads or shows is not asked every time; `security` and
+    `defaults` count where a command begins - the words in a message are words."""
+    for command in MAC_DESTRUCTIVE_COMMANDS:
+        assert destructive("Bash", {"command": command}), command
+        assert grant_key("Bash", {"command": command}) is None
+    for command in MAC_SAFE_COMMANDS:
+        assert not destructive("Bash", {"command": command}), command
+    for command in ("echo Z2l0IHB1c2g= | base64 -D | sh", "base64 -d x.b64 | bash", 'sh -c "$(echo x | base64 -d)"'):
+        assert opaque("Bash", {"command": command}), command
+    for command in ("brew install ffmpeg", "brew upgrade", "softwareupdate -ia", "port install x", "gem install x"):
+        assert network("Bash", {"command": command}), command
+    assert not network("Bash", {"command": "brew list"}) and not opaque("Bash", {"command": "cat a.txt | sh -n"})
+
+
 # the same, written so that the first list does not see it (D46, step 13.11): PowerShell's and cmd's escapes, quotes,
 # a name or an argument kept in a variable, joined strings, Start-Process and .NET handing the command over
 SPELLED_COMMANDS = (
@@ -633,11 +683,12 @@ def test_decoded_text_run_is_found_by_two_plain_searches_as_it_was_by_one_patter
     texts = {text for commands in lists for command in commands for text in spellings(command)}
     assert len(texts) > 200
     differ = [text for text in sorted(texts) if decoded_run(text) != bool(DECODED_RUN_BEFORE.search(text))]
-    assert differ == []
+    assert differ == ["base64 -d x | sh"]  # the macOS plan, M1.4в: decoded text given to a shell is run, as by `iex`
     found = [command for command in DECODED_OR_NOT if decoded_run(command)]
     assert found == ["exec(atob('eA=='))", "eval(chr (120))", "EVAL(CHR(120))", "Start-Process x; [char]120",
                      "spawnSync(String.fromCharCode(120))", "zlib.decompress(x); subprocess.run(y)",
-                     "bytes.fromhex('78'); os.popen('x')", 'base64 -d x | sh; eval "$y"', "echo exec base64",
+                     "bytes.fromhex('78'); os.popen('x')", "base64 -d x | sh", 'base64 -d x | sh; eval "$y"',
+                     "echo exec base64",
                      "os.system('x')\nbase64.b64decode('y') and exec"]  # fmt: skip
     for command in found:
         assert opaque("run_command", {"command": command}) and destructive("run_command", {"command": command})
