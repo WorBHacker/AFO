@@ -4,6 +4,7 @@ The desktop app only."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Annotated
 
@@ -63,8 +64,9 @@ def _checked(path: str, kinds: tuple[str, ...], what: str) -> str:
     if not found.is_absolute() or not found.is_file():
         raise HTTPException(status_code=422, detail=tr("{what}: нет такого файла — {path}", what=what, path=path))
     if found.suffix.lower() not in kinds:
+        shown = [kind or autostart.SWAP_PROGRAM for kind in kinds]  # "" - a Mac's program, without an extension
         raise HTTPException(status_code=422, detail=tr("{what}: нужен файл {kinds}", what=what,
-                                                       kinds=tr(" или ").join(kinds)))  # fmt: skip
+                                                       kinds=tr(" или ").join(shown)))  # fmt: skip
     return str(found)
 
 
@@ -92,7 +94,8 @@ async def set_autostart(body: Change, request: Request, client: Annotated[Client
         await state.db.acall(lambda conn: autostart.set_choice(conn, llama_config.CONFIG_SETTING, chosen))
         await state.gateway.sync_catalog()  # the models of that config
     if body.llama_swap_start is not None:
-        chosen = _checked(body.llama_swap_start, (".exe", ".cmd", ".bat"), tr("Запуск llama-swap"))
+        program = ".exe" if os.name == "nt" else ""
+        chosen = _checked(body.llama_swap_start, (program, *autostart.SCRIPTS), tr("Запуск llama-swap"))
         await state.db.acall(lambda conn: autostart.set_choice(conn, autostart.START_SETTING, chosen))
     found = await _state(request)
     await state.bus.publish("autostart.changed", {"login": found["login"], "llama_swap": found["llama_swap"]})

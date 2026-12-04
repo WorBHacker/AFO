@@ -46,6 +46,7 @@ NO = "not done: the user said no - "  # how a «no» with a comment reaches a mo
 # --- finding the CLI ---
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="Windows' places; a Mac's are the test after it (M1.5)")
 def test_the_cli_is_found_where_its_installers_put_it(tmp_path):
     empty = {"USERPROFILE": str(tmp_path / "home"), "APPDATA": str(tmp_path / "roaming"), "PATH": ""}
     assert find_cli({**empty, "LOCALCHAT_CLAUDE": str(tmp_path / "missing.exe")}) is None
@@ -208,6 +209,38 @@ def test_the_data_folder_closed_but_the_way_to_a_copy_inside_it(tmp_path, monkey
     assert not approvals.hub_data("Bash", {"command": own}, copy)
     assert approvals.hub_data("Bash", {"command": f'type "{copy}\\..\\..\\tokens\\x"'}, copy)
     assert approvals.hub_data("Bash", {"command": own}, tmp_path / "elsewhere")  # from outside: the hub's data
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's places")
+def test_claude_code_is_found_in_a_macs_places(tmp_path):
+    """The macOS plan, M1.5: Claude Code where a Mac keeps it - on PATH (the login shell's: a program started from
+    Finder has the system's alone, M1.5), the native installer's ~/.local/bin/claude, the old ~/.claude/local, and the
+    Claude app's own copy, ~/Library/Application Support/Claude/claude-code/<version>/<build>/claude.app/…/claude, the
+    newest. Windows' places (claude.exe, npm's claude.cmd, %APPDATA%) were all it looked in."""
+    from hub.claude_code import find_cli
+
+    if any(Path(p).exists() for p in ("/opt/homebrew/bin/claude", "/usr/local/bin/claude")):
+        pytest.skip("a Claude Code of this Mac's own in Homebrew's place")
+    home = tmp_path / "me"
+    env = {"HOME": str(home), "PATH": str(tmp_path / "empty")}
+    assert find_cli(env) is None
+
+    def made(path: Path) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    bundled = home / "Library" / "Application Support" / "Claude" / "claude-code"
+    for version in ("2.1.9", "2.1.10"):
+        made(bundled / version / "b86f" / "claude.app" / "Contents" / "MacOS" / "claude")
+    assert find_cli(env) == [str(bundled / "2.1.10" / "b86f" / "claude.app" / "Contents" / "MacOS" / "claude")]
+    old = made(home / ".claude" / "local" / "claude")
+    assert find_cli(env) == [str(old)]
+    native = made(home / ".local" / "bin" / "claude")
+    assert find_cli(env) == [str(native)]
+    on_path = made(tmp_path / "bin" / "claude")
+    assert find_cli({**env, "PATH": str(tmp_path / "bin")}) == [str(on_path)]
 
 
 def message(seq, role, content, model_id=None):

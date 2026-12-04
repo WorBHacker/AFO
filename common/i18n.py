@@ -122,10 +122,13 @@ def installer_choice() -> str | None:
 
 
 def preferred_languages() -> list[str]:
-    """The person's display languages in their order, as Windows keeps them ('ru-RU', 'en-US')."""
+    """The person's display languages in their order, as Windows keeps them ('ru-RU', 'en-US') - a Mac in its
+    settings (AppleLanguages; the macOS plan, M1.5), LANG elsewhere: a Mac's program started from Finder or at login
+    has no LANG."""
+    if sys.platform == "darwin":
+        return _mac_languages() or _lang()
     if sys.platform != "win32":
-        found = os.environ.get("LC_ALL") or os.environ.get("LANG")
-        return [found] if found else []
+        return _lang()
     import ctypes
     from ctypes import wintypes
 
@@ -138,3 +141,38 @@ def preferred_languages() -> list[str]:
     if not kernel.GetUserPreferredUILanguages(names, ctypes.byref(count), buffer, ctypes.byref(size)):
         return []
     return [tag for tag in buffer[: size.value].split("\0") if tag]
+
+
+def _lang() -> list[str]:
+    found = os.environ.get("LC_ALL") or os.environ.get("LANG")
+    return [found] if found else []
+
+
+def _mac_languages() -> list[str]:
+    """CoreFoundation's preferred languages ('ru-UZ', 'en-UZ'); [] - not read."""
+    import ctypes
+    import ctypes.util
+
+    try:
+        cf = ctypes.CDLL(ctypes.util.find_library("CoreFoundation"))
+    except OSError:
+        return []
+    cf.CFLocaleCopyPreferredLanguages.restype = ctypes.c_void_p
+    cf.CFArrayGetCount.argtypes, cf.CFArrayGetCount.restype = [ctypes.c_void_p], ctypes.c_long
+    cf.CFArrayGetValueAtIndex.argtypes = [ctypes.c_void_p, ctypes.c_long]
+    cf.CFArrayGetValueAtIndex.restype = ctypes.c_void_p
+    cf.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+    cf.CFStringGetCString.restype = ctypes.c_bool
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    languages = cf.CFLocaleCopyPreferredLanguages()
+    if not languages:
+        return []
+    found = []
+    try:
+        for i in range(cf.CFArrayGetCount(languages)):
+            tag = ctypes.create_string_buffer(64)
+            if cf.CFStringGetCString(cf.CFArrayGetValueAtIndex(languages, i), tag, len(tag), 0x08000100):  # UTF-8
+                found.append(tag.value.decode())
+    finally:
+        cf.CFRelease(languages)
+    return found

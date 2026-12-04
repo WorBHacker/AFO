@@ -32,7 +32,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from common import __version__, crashes, i18n
+from common import __version__, crashes, i18n, shellpath
 from common.i18n import tr
 from common.logging_setup import setup_logging
 from common.paths import DataPaths
@@ -56,6 +56,7 @@ GRACE_S = 5
 
 def serve(settings: HubSettings) -> int:
     log = setup_logging("hub", redact=clean)
+    shellpath.adopt()  # a Mac: the login shell's PATH - git, node, claude (M1.5в); started by the window, it has it
     paths = settings.paths.ensure()
     lock = InstanceLock(paths.hub_lock)
     try:

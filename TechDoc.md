@@ -44,6 +44,7 @@
 - `common/paths.py` — где AFO держит данные и установленное
 - `common/picture_sizes.py` — ступени размера картинки, общие для хаба и окна
 - `common/samepath.py` — путь, как его сравнивает диск (регистр Windows и Mac, NFC/NFD Mac), — для защиты
+- `common/shellpath.py` — PATH оболочки входа Mac для окна и хаба, запущенных из Finder или при входе
 - `common/plain_errors.py` — ошибки простыми словами
 
 ### hub/ — хаб: основные модули
@@ -62,7 +63,7 @@
 - `hub/voices/` — образцы девяти голосов диктора (`<id>.wav`): по образцу модель читает реплику этим голосом
 - `hub/auth.py` — токены клиентов хаба
 - `hub/autonomous.py` — автономный агент и его режимы
-- `hub/autostart.py` — запуск хаба при входе в Windows; запуск llama-swap и его порт
+- `hub/autostart.py` — запуск AFO при входе в Windows (ключ Run) и в Mac (LaunchAgent); запуск llama-swap и его порт
 - `hub/backup.py` — копии базы средствами SQLite
 - `hub/budgets.py` — бюджеты платных моделей
 - `hub/cards.py` — карточки проектов
@@ -8661,6 +8662,42 @@ Mac ничего не запускалось, номера строк — на `
       чужой файл и запустил `echo`); тесты времени, памяти, автономного запуска — и в песочнице.
   - M1.5 Запуск: автозапуск — LaunchAgent (`RunAtLoad`, `AbandonProcessGroup`); llama-swap без `cmd /c`; PATH оболочки
     входа для node, git, claude, code; язык — из настроек Mac; Claude Code и VS Code — в местах Mac.
+    Шаги (решение Claude 2026-12-05, пользователь спал, — ждёт его слова):
+    - M1.5а Автозапуск на Mac — LaunchAgent пользователя `~/Library/LaunchAgents/local.afo.tray.plist`
+      (`LaunchAgentStore`, вместо значения в ключе Run): `ProgramArguments` — Python копии и `-m app --tray`,
+      `RunAtLoad`, `AbandonProcessGroup` (хаб и llama-swap, которых запустило окно, живут и после него, D2),
+      `ProcessType Interactive`, `WorkingDirectory` — папка копии. Файл пишется целиком (`.part` и `os.replace`), как
+      значение реестра; выключение — файл удаляется; `launchctl` не зовётся: агент действует со следующего входа, как
+      ключ Run. Старых имён у Mac нет. «Другая копия AFO» в автозапуске узнаётся и по `<копия>/.venv/bin/python3`,
+      пути сравниваются по диску (`samepath.key`). Тест — настоящий файл в папке теста (`LOCALCHAT_LAUNCH_AGENTS`),
+      проверенный `plutil -lint`.
+    - M1.5б llama-swap на Mac: сама программа — файл без расширения (`SWAP_PROGRAM`, `is_program`): ей говорятся
+      конфиг и адрес, и только её переносят с занятого порта (39.2); скрипт запуска — оболочки: `/bin/sh скрипт` (не
+      нужны ни бит x, ни строка `#!`), скрипт рядом с копией — `start-llama-swap.sh`. В «Настройки → Запуск» на Mac
+      выбирается llama-swap, `.sh` или `.command` (на Windows — `.exe`, `.cmd`, `.bat`). Фильтр файлов окна «*.exe
+      *.cmd *.bat» — M1.6; мастер первого запуска качает llama-swap для Windows — M2. Тест: настоящий скрипт без `#!`
+      и без бита x запускается.
+    - M1.5в PATH оболочки входа: окно, запущенное из Finder, Dock или LaunchAgent, получает PATH launchd
+      (`/usr/bin:/bin:/usr/sbin:/sbin`) — без Homebrew (git, node), node из nvm, `~/.local/bin` (claude): проверки
+      проекта, Claude Code и VS Code «не найдены», хотя Терминал их находит, а `/usr/bin/git` без инструментов
+      разработчика открывает окно системы с предложением их поставить. `common/shellpath.py`: в начале окна и хаба
+      (`adopt()`; хаб, запущенный окном, уже с ним — метка `LOCALCHAT_LOGIN_PATH=done`) оболочка входа человека
+      (`$SHELL`, иначе оболочка учётной записи) спрашивается как входная и интерактивная (`-l -i`: `.zprofile` с
+      `brew shellenv` читает входная, `.zshrc` с nvm — интерактивная) — печатает PATH (`printenv`: одинаково в zsh,
+      bash, fish) между двумя метками; её папки идут первыми, в её порядке, недостающие из прежнего PATH — за ними.
+      Ждётся не дольше 5 с; оболочка — в своём сеансе и останавливается со всем, что запустила, как только сказала
+      (фоновая программа rc-файла держит её вывод открытым — ответ берётся по второй метке, не по концу вывода).
+      Тесты — настоящий zsh с домом теста: читаются оба файла, напечатанное rc-файлом за PATH не берётся; зависший
+      rc-файл останавливается к сроку вместе со своей программой; фоновая программа ответа не держит; настоящий
+      Python с PATH launchd получает PATH оболочки, его дочерний процесс оболочку не спрашивает.
+    - M1.5г Язык Mac: `preferred_languages` — порядок языков из «Системные настройки → Язык и регион»
+      (`CFLocaleCopyPreferredLanguages` CoreFoundation через ctypes, 4 мс; здесь `ru-UZ, en-UZ`), иначе `LANG`. Тест
+      сравнивает с `defaults read -g AppleLanguages`.
+    - M1.5д Claude Code и VS Code в местах Mac: claude — PATH, `~/.local/bin/claude` (установщик Anthropic),
+      `~/.claude/local/claude`, `/opt/homebrew/bin`, `/usr/local/bin`, затем копия внутри приложения Claude
+      (`~/Library/Application Support/Claude/claude-code/<версия>/…/claude.app/Contents/MacOS/claude`, новейшая); VS
+      Code — `code` в PATH, затем `~/Applications` и `/Applications/Visual Studio Code.app/Contents/Resources/app/bin/
+      code`. Тесты — файлы в домашней папке теста.
   - M1.6 Окно: значок в строке меню, `open -R`, слова «Связка ключей» вместо «Диспетчер учётных данных»; проверки
     проекта и подсказки модели — синтаксис оболочки Mac.
   - M1.7 Тесты: Windows-тесты помечены, остальные идут на Mac; в CI (M1.0) вместо списков шага — весь набор на

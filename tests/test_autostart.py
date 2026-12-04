@@ -3,8 +3,10 @@ and llama-swap started by the hub when it does not answer (here a fake starter a
 
 import asyncio
 import os
+import plistlib
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -16,7 +18,7 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from common.paths import data_paths
+from common.paths import PROJECT_ROOT, data_paths
 from hub import autostart
 from hub.auth import create_client
 from hub.server import create_app
@@ -25,6 +27,9 @@ from tests.test_setup import OwnSwap
 from tests.test_tools import BASE, hub  # noqa: F401 - the hub fixture
 
 PORT_TAKEN = autostart.port_taken
+SWAP = "llama-swap.exe" if os.name == "nt" else "llama-swap"  # the wizard's llama-swap
+SCRIPT_RUN = ["cmd", "/c"] if os.name == "nt" else ["/bin/sh"]  # what runs a start script
+SCRIPTS_SAID = ".exe" if os.name == "nt" else "llama-swap или .sh или .command"  # what a refused start is told
 
 
 @pytest.fixture(autouse=True)
@@ -42,6 +47,31 @@ def test_the_login_value():
     assert "pythonw.exe" in store.value.lower() or "python" in store.value.lower()
     autostart.set_login(store, False)
     assert store.value is None and isinstance(autostart.default_run_store(), autostart.MemoryRunStore)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's LaunchAgent")
+def test_a_macs_login_is_a_launch_agent(tmp_path, monkeypatch):
+    """The macOS plan, M1.5а: AFO at a Mac's login is the user's LaunchAgent (~/Library/LaunchAgents/<label>.plist):
+    launchd runs it at login (RunAtLoad) and leaves what it started - the hub, llama-swap - when it ends
+    (AbandonProcessGroup); the window's switch reads it, writes it and takes it away. On a Mac the switch stood «on» in
+    memory only. Here in a folder of the test's own - the user's LaunchAgents are never touched; macOS's plutil checks
+    the file."""
+    monkeypatch.delenv(autostart.RUN_STORE_ENV)
+    monkeypatch.setenv(autostart.LAUNCH_AGENTS_ENV, str(tmp_path / "LaunchAgents"))
+    store = autostart.default_run_store()
+    assert isinstance(store, autostart.LaunchAgentStore) and store.get() is None and not autostart.login_enabled(store)
+    autostart.set_login(store, True)
+    plist = tmp_path / "LaunchAgents" / f"{autostart.LAUNCH_LABEL}.plist"
+    assert subprocess.run(["plutil", "-lint", str(plist)], capture_output=True).returncode == 0
+    job = plistlib.loads(plist.read_bytes())
+    assert job["Label"] == autostart.LAUNCH_LABEL and job["RunAtLoad"] is True and job["AbandonProcessGroup"] is True
+    assert job["ProgramArguments"] == [sys.executable, "-m", "app", "--tray"]
+    assert job["WorkingDirectory"] == str(PROJECT_ROOT)
+    assert store.get() == autostart.login_command() and autostart.login_enabled(store)
+    assert autostart.default_run_store("AFO hub").get() is None  # an old name: no agent of its own on a Mac
+    autostart.set_login(store, False)
+    assert not plist.exists() and store.get() is None
+    autostart.set_login(store, False)  # nothing left to take away
 
 
 def test_the_login_value_under_an_old_name_moves():
@@ -94,7 +124,7 @@ def test_llama_swap_is_started_only_when_it_is_down_and_wanted(tmp_path):
     script.write_text("@echo off\n", encoding="utf-8")
     assert ensure(down, wanted=False, tmp_path=tmp_path) == "off" and down.starts == []
     assert ensure(down, tmp_path=tmp_path) == "started"
-    assert down.starts == [(["cmd", "/c", str(script)], tmp_path / "logs" / "out.log")]
+    assert down.starts == [([*SCRIPT_RUN, str(script)], tmp_path / "logs" / "out.log")]
     remote = FakeLlamaSwap()
     assert ensure(remote, url="http://192.168.0.5:8080", tmp_path=tmp_path) == "remote" and remote.starts == []
 
@@ -161,8 +191,9 @@ def test_a_login_value_of_another_afo_copy_is_not_this_ones(hub, tmp_path):  # n
     copy's folder is told, and whether it is still there; «on» here makes it this one."""
     store = hub.app.state.run_store
     copy = tmp_path / "LocalChat"
-    (copy / ".venv" / "Scripts").mkdir(parents=True)
-    store.set(f'"{copy / ".venv" / "Scripts" / "pythonw.exe"}" -m app --tray')
+    scripts, windowless = ("Scripts", "pythonw.exe") if os.name == "nt" else ("bin", "python3")  # a Mac's venv: bin
+    (copy / ".venv" / scripts).mkdir(parents=True)
+    store.set(f'"{copy / ".venv" / scripts / windowless}" -m app --tray')
     found = hub.get("/v1/autostart").json()
     assert found["login"] is False  # on the old code: True - the switch «on» for the other copy
     assert found["login_other"] == str(copy) and found["login_other_gone"] is False
@@ -173,7 +204,7 @@ def test_a_login_value_of_another_afo_copy_is_not_this_ones(hub, tmp_path):  # n
     changed = hub.put("/v1/autostart", json={"login": True}).json()  # «Запускать эту»
     assert changed["login"] is True and changed["login_other"] == "" and changed["login_other_gone"] is False
     assert store.get() == changed["login_command"]
-    ours = Path(sys.executable).with_name("pythonw.exe")
+    ours = Path(sys.executable).with_name(windowless)  # the path in any case: Windows' disk, a Mac's (M1.5а)
     for value in (f'"{sys.executable}" -m app --tray', f'"{str(ours).upper()}" -m app --tray'):
         store.set(value)
         found = hub.get("/v1/autostart").json()
@@ -197,7 +228,7 @@ def test_where_llama_swap_and_its_config_are_found(tmp_path, monkeypatch):
     monkeypatch.setattr(autostart, "configured_start", None)
     home = tmp_path / "localchat-home" / "engines" / "llama-swap"
     assert lc.config_path() == home / "config.yaml" and lc.config_source() == "default"
-    assert autostart.llama_swap_script() == home / "llama-swap.exe"
+    assert autostart.llama_swap_script() == home / SWAP
     (tmp_path / "old").mkdir()
     (tmp_path / "old" / "config.yaml").write_text("models:\n", encoding="utf-8")
     (tmp_path / "old" / "start-llama-swap.cmd").write_text("@echo off\n", encoding="utf-8")
@@ -208,11 +239,23 @@ def test_where_llama_swap_and_its_config_are_found(tmp_path, monkeypatch):
     monkeypatch.setenv(lc.CONFIG_ENV, str(tmp_path / "env.yaml"))
     assert lc.config_path() == tmp_path / "env.yaml" and lc.config_source() == "env"
 
-    exe = autostart.start_command(home / "llama-swap.exe", "http://127.0.0.1:8099")
-    assert exe == [str(home / "llama-swap.exe"), "--config", str(tmp_path / "env.yaml"), "--listen", "127.0.0.1:8099",
+    exe = autostart.start_command(home / SWAP, "http://127.0.0.1:8099")
+    assert exe == [str(home / SWAP), "--config", str(tmp_path / "env.yaml"), "--listen", "127.0.0.1:8099",
                    "--watch-config"]  # fmt: skip
     script = autostart.start_command(tmp_path / "go.cmd", "http://127.0.0.1:8080")
-    assert script == ["cmd", "/c", str(tmp_path / "go.cmd")]
+    assert script == [*SCRIPT_RUN, str(tmp_path / "go.cmd")]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a Mac's llama-swap")
+def test_a_macs_llama_swap_starts_without_cmd(tmp_path):
+    """The macOS plan, M1.5: on a Mac llama-swap is a program without .exe - the wizard's was looked for as
+    llama-swap.exe - and a start script is the shell's: `cmd /c` was all a script got. A real script runs."""
+    assert autostart.SWAP_PROGRAM == "llama-swap" and autostart.DEFAULT_LLAMA_SWAP_START.name == "start-llama-swap.sh"
+    script = tmp_path / "go.sh"
+    script.write_text("echo started > started.txt\n", encoding="utf-8")  # no shebang, no x bit: sh reads it
+    command = autostart.start_command(script, "http://127.0.0.1:8080")
+    assert command == ["/bin/sh", str(script)]
+    assert subprocess.run(command, cwd=tmp_path, timeout=30).returncode == 0 and (tmp_path / "started.txt").exists()
 
 
 def test_the_window_chooses_the_paths(hub, tmp_path, monkeypatch):  # noqa: F811
@@ -225,7 +268,7 @@ def test_the_window_chooses_the_paths(hub, tmp_path, monkeypatch):  # noqa: F811
     config = tmp_path / "my-swap" / "config.yaml"
     config.parent.mkdir()
     config.write_text('models:\n  "a":\n    cmd: |\n      llama-server -m a.gguf\n', encoding="utf-8")
-    start = tmp_path / "my-swap" / "llama-swap.exe"
+    start = tmp_path / "my-swap" / SWAP
     start.write_bytes(b"MZ")
     chosen = hub.put("/v1/autostart", json={"llama_swap_config": str(config), "llama_swap_start": str(start)}).json()
     assert (chosen["llama_swap_config"], chosen["llama_swap_config_source"], chosen["llama_swap_config_found"]) == (
@@ -236,7 +279,7 @@ def test_the_window_chooses_the_paths(hub, tmp_path, monkeypatch):  # noqa: F811
     hub.app.state.db.call(autostart.load_choices)
     assert lc.config_path() == config and autostart.llama_swap_script() == start
     for body, said in (({"llama_swap_config": str(tmp_path / "none.yaml")}, "нет такого файла"),
-                       ({"llama_swap_config": str(start)}, ".yaml"), ({"llama_swap_start": str(config)}, ".exe"),
+                       ({"llama_swap_config": str(start)}, ".yaml"), ({"llama_swap_start": str(config)}, SCRIPTS_SAID),
                        ({"llama_swap_config": "relative.yaml"}, "нет такого файла")):  # fmt: skip
         refused = hub.put("/v1/autostart", json=body)
         assert refused.status_code == 422 and said in refused.json()["detail"]
@@ -261,7 +304,7 @@ def test_the_running_llama_swap_is_found_and_kept(hub, tmp_path, monkeypatch):  
     monkeypatch.setattr(autostart, "DEFAULT_LLAMA_SWAP_START", tmp_path / "none" / "start-llama-swap.cmd")
     swap = tmp_path / "AI" / "llama-swap"
     swap.mkdir(parents=True)
-    exe = swap / "llama-swap.exe"
+    exe = swap / SWAP
     exe.write_bytes(b"MZ")
     (swap / "config.yaml").write_text('models:\n  "a":\n    cmd: |\n      llama-server -m a.gguf\n', encoding="utf-8")
 
@@ -302,7 +345,7 @@ def test_llama_swap_moves_off_a_port_another_program_holds(tmp_path, monkeypatch
     one, it is back on the default; a script listens where it says - it is not moved. Real sockets: the test's own
     process holds the port, a program that is not llama-swap."""
     monkeypatch.setattr(autostart, "port_taken", PORT_TAKEN)  # who really listens, not the file's stand-in
-    exe = tmp_path / "engines" / "llama-swap" / "llama-swap.exe"
+    exe = tmp_path / "engines" / "llama-swap" / SWAP
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"MZ")
     monkeypatch.setenv(autostart.LLAMA_SWAP_START_ENV, str(exe))

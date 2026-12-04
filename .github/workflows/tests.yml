@@ -30,7 +30,8 @@ jobs:
               tests/test_client_rights.py tests/test_entry_points.py tests/test_mcp_stdio.py tests/test_autostart.py
               tests/test_processes.py tests/test_agent_tools.py tests/test_paths.py tests/test_db.py
               tests/test_tools.py tests/test_approvals.py tests/test_symbols.py tests/test_export.py tests/test_links.py
-              tests/test_projects.py tests/test_guard.py
+              tests/test_projects.py tests/test_guard.py tests/test_shellpath.py tests/test_i18n.py
+              tests/test_code_editor.py
               tests/test_ui.py::test_key_sequences tests/test_ui.py::test_a_macs_keys_in_the_terminal
               tests/test_ui.py::test_the_terminals_keys_in_the_window tests/test_ui.py::test_terminal_panel
           - os: macos-26  # Apple Silicon; macos-14 is retired (GitHub, 2026-11)
@@ -39,8 +40,7 @@ jobs:
               tests/test_installer.py::test_the_programs_libraries_at_their_tested_versions
               tests/test_installer.py::test_the_mac_has_its_own_lock_at_the_same_versions
               tests/test_entry_points.py tests/test_mcp_stdio.py tests/test_paths.py tests/test_db.py
-              tests/test_autostart.py::test_llama_swap_starts_in_a_session_of_its_own
-              tests/test_autostart.py::test_llama_swap_moves_off_a_port_another_program_holds
+              tests/test_autostart.py tests/test_shellpath.py tests/test_i18n.py tests/test_code_editor.py
               tests/test_processes.py::test_who_listens_on_a_port
               tests/test_processes.py::test_a_server_in_a_project_is_found_with_its_port
               tests/test_processes.py::test_stopping_a_project_process
@@ -49,6 +49,7 @@ jobs:
               tests/test_symbols.py tests/test_export.py tests/test_links.py tests/test_projects.py tests/test_guard.py
               --deselect tests/test_projects.py::test_a_models_search_and_diff_leave_the_hub_free
               tests/test_claude_code.py::test_the_data_folder_closed_but_the_way_to_a_copy_inside_it
+              tests/test_claude_code.py::test_claude_code_is_found_in_a_macs_places
               tests/test_ui.py::test_key_sequences tests/test_ui.py::test_a_macs_keys_in_the_terminal
               tests/test_ui.py::test_the_terminals_keys_in_the_window tests/test_ui.py::test_terminal_panel
     runs-on: ${{ matrix.os }}
