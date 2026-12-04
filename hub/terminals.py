@@ -1,5 +1,6 @@
-"""Terminals the hub runs (stage 2, D4, D28, D30): a shell or a command in a Windows pseudo-console (ConPTY, through
-pywinpty), its output live to clients and into a log file.
+"""Terminals the hub runs (stage 2, D4, D28, D30): a shell or a command in a console of the system's own - on Windows
+a pseudo-console, ConPTY (hub/pty_win.py: the shells and their command lines too) -, its output live to clients and
+into a log file. A Mac's own console is M1.2 of the macOS plan: till then a terminal there is refused in words.
 
 A terminal belongs to the hub, not to a window: closing the app leaves it running, and any window can show it again
 (recent output comes from memory, older from the log). Each terminal has a reader thread that polls the console;
@@ -30,9 +31,8 @@ import collections
 import contextlib
 import logging
 import os
-import shutil
 import sqlite3
-import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -42,13 +42,17 @@ from pathlib import Path
 from typing import Any, TextIO
 
 import psutil
-import winpty
 
 from common.i18n import N_, tr
 
 from . import winjob
 from .db import Database, utc_now
 from .processes import stop_tree
+
+if sys.platform == "win32":
+    from . import pty_win as consoles
+else:  # pywinpty has no build for a Mac: its own console comes in M1.2 (the macOS plan)
+    consoles = None
 
 log = logging.getLogger("hub.terminals")
 
@@ -61,35 +65,10 @@ LOG_KEEP_DAYS = 90
 LOGS_MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
 PRUNE_EVERY_S = 6 * 3600
 LOG_CUT = N_("[AFO: журнал достиг предела, дальше вывод не сохраняется]")  # in yellow, on a line of its own
-SHELLS = ("pwsh", "powershell", "cmd")
 
 
 class TerminalError(Exception):
     """The message is fit to show."""
-
-
-def find_shell(name: str = "") -> tuple[str, str]:
-    """(kind, full path) of the shell: the one asked for, else PowerShell 7, Windows PowerShell, cmd."""
-    for kind in (name,) if name else SHELLS:
-        path = shutil.which(kind)
-        if path:
-            return kind, path
-    raise TerminalError(f"no shell found: {name or ', '.join(SHELLS)}")
-
-
-def shell_args(kind: str, command: str | None) -> list[str]:
-    """PowerShell's arguments for an interactive shell, or for running one command and ending with its exit code."""
-    return ["-NoLogo", "-Command", command] if command else ["-NoLogo"]
-
-
-def shell_line(kind: str, command: str | None) -> str:
-    """The shell's command line after its own name. PowerShell reads it as any program does (`\\"` is a quote). cmd
-    does not (ВО42: `echo "a b"` printed `\\"a b\\"`, a program by a quoted path with a space did not start): it
-    gets `/s /c "…"` - with /s cmd takes off that first quote and the last one, and what is between is the command as
-    it was written."""
-    if kind == "cmd":
-        return f'/d /s /c "{command}"' if command else "/d"
-    return subprocess.list2cmdline(shell_args(kind, command))
 
 
 @dataclass(eq=False)
@@ -98,7 +77,7 @@ class _Live:
 
     id: str
     project_id: str | None
-    pty: Any
+    console: Any  # the layer's Console (hub/pty_win.py)
     pid: int
     log: TextIO | None
     log_bytes: int = 0
@@ -271,31 +250,28 @@ class TerminalManager:
         if not cwd.is_dir():
             raise TerminalError(f"no such folder: {cwd}")
         cols, rows = max(20, min(cols, 500)), max(5, min(rows, 200))
-        if argv:
-            kind, program, line = "program", argv[0], subprocess.list2cmdline(argv[1:])
-        else:
-            kind, program = find_shell(shell)
-            line = shell_line(kind, command)
+        if consoles is None:
+            raise TerminalError("terminals on macOS come with the next step of the macOS plan (M1.2)")
+        try:
+            launch = consoles.program_launch(argv) if argv else consoles.shell_launch(shell, command)
+        except consoles.ConsoleError as exc:
+            raise TerminalError(str(exc)) from exc
         async with self._starting:  # from here till it is live, stop() waits: it ends this one with the rest
             if self._closed:
                 raise TerminalError("the hub is stopping: no terminal starts now")
             terminal_id = uuid.uuid4().hex[:12]
-            pty = winpty.PTY(cols, rows)
-            block = "".join(f"{k}={v}\0" for k, v in {**os.environ, **env}.items()) if env else None
             try:
-                spawned = await asyncio.to_thread(pty.spawn, program, cmdline=" " + line, cwd=str(cwd), env=block)
-            except winpty.WinptyError as exc:
-                raise TerminalError(f"the terminal did not start: {exc}") from exc
-            if not spawned:
-                raise TerminalError("the terminal did not start")
-            job = await asyncio.to_thread(_job_of, pty.pid)  # at once: before its shell starts anything of its own
-            shown = f"{subprocess.list2cmdline([program])} {line}".rstrip()
+                console = await asyncio.to_thread(consoles.spawn, launch, cwd, env, cols, rows)
+            except consoles.ConsoleError as exc:
+                raise TerminalError(str(exc)) from exc
+            job = await asyncio.to_thread(_job_of, console.pid)  # at once: before its shell starts anything of its own
+            shown, kind = launch.shown, launch.kind
             self._folder.mkdir(parents=True, exist_ok=True)
             live = _Live(
                 id=terminal_id,
                 project_id=project_id,
-                pty=pty,
-                pid=pty.pid,
+                console=console,
+                pid=console.pid,
                 log=self.log_path(terminal_id).open("a", encoding="utf-8", newline=""),
                 job=job,
             )
@@ -325,14 +301,14 @@ class TerminalManager:
     async def write(self, terminal_id: str, data: str) -> None:
         live = self._running(terminal_id)
         try:
-            await asyncio.to_thread(live.pty.write, data)
-        except winpty.WinptyError as exc:
+            await asyncio.to_thread(live.console.write, data)
+        except consoles.ConsoleError as exc:
             raise TerminalError(f"the terminal does not take input: {exc}") from exc
 
     async def resize(self, terminal_id: str, cols: int, rows: int) -> None:
         live = self._running(terminal_id)
         cols, rows = max(20, min(cols, 500)), max(5, min(rows, 200))
-        await asyncio.to_thread(live.pty.set_size, cols, rows)
+        await asyncio.to_thread(live.console.resize, cols, rows)
         await self._db.acall(
             lambda conn: conn.execute("UPDATE terminals SET cols = ?, rows = ? WHERE id = ?", (cols, rows, terminal_id))
         )
@@ -385,13 +361,13 @@ class TerminalManager:
     def _read_loop(self, live: _Live) -> None:
         """ConPTY hands output over a line or two at a time: pieces read back to back are recorded as one (up to
         GATHER_CHARS), so a flood of output flushes the log and wakes the event loop rarely (D46, step 13.7)."""
-        pty = live.pty
+        console = live.console
         gathered: list[str] = []
         size = 0
         while True:
             try:
-                data = pty.read(blocking=False)
-            except winpty.WinptyError:
+                data = console.read()
+            except consoles.ConsoleError:
                 break
             if data:
                 gathered.append(data)
@@ -402,9 +378,9 @@ class TerminalManager:
                 self._record(live, "".join(gathered))
                 gathered, size = [], 0
                 continue
-            if not pty.isalive():
-                with contextlib.suppress(winpty.WinptyError):
-                    rest = pty.read(blocking=False)
+            if not console.alive():
+                with contextlib.suppress(consoles.ConsoleError):
+                    rest = console.read()
                     if rest:
                         self._record(live, rest)
                 break
@@ -413,8 +389,8 @@ class TerminalManager:
             self._record(live, "".join(gathered))
         code = None
         for _ in range(50):  # the exit code may lag the end of the process a little
-            with contextlib.suppress(winpty.WinptyError):
-                code = pty.get_exitstatus()
+            with contextlib.suppress(consoles.ConsoleError):
+                code = console.exit_code()
             if code is not None:
                 break
             time.sleep(0.02)

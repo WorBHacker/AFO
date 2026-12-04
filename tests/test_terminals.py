@@ -15,7 +15,7 @@ from hub.db import Database, migrate
 from hub.processes import stop_tree
 from hub.server import create_app
 from hub.settings import HubSettings
-from hub.terminals import TerminalError, TerminalManager, find_shell, prune_logs, shell_args, shell_line
+from hub.terminals import TerminalError, TerminalManager, prune_logs
 
 
 class Bus:
@@ -48,9 +48,13 @@ def db():
 
 
 def test_shells():
+    from hub.pty_win import ConsoleError, find_shell, program_launch, shell_args, shell_launch, shell_line
+
     assert find_shell("cmd")[1].lower().endswith("cmd.exe")
-    with pytest.raises(TerminalError):
+    with pytest.raises(ConsoleError):
         find_shell("no-such-shell")
+    assert shell_launch("cmd", "dir").shown.lower().endswith('cmd.exe /d /s /c "dir"')
+    assert program_launch(["C:\\Program Files\\x.exe", "a b"]).shown == '"C:\\Program Files\\x.exe" "a b"'
     assert shell_args("powershell", None) == ["-NoLogo"]
     assert shell_args("pwsh", "Get-Date") == ["-NoLogo", "-Command", "Get-Date"]
     assert shell_line("pwsh", 'echo "a b"') == '-NoLogo -Command "echo \\"a b\\""'  # as any program reads it

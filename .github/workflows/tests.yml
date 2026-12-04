@@ -25,12 +25,15 @@ jobs:
         include:
           - os: windows-2025
             lock: requirements.lock
-            tests: tests/test_installer.py tests/test_terminals.py tests/test_commands.py
+            tests: >-
+              tests/test_installer.py tests/test_terminals.py tests/test_commands.py tests/test_claude_code.py
+              tests/test_client_rights.py tests/test_entry_points.py
           - os: macos-26  # Apple Silicon; macos-14 is retired (GitHub, 2026-11)
             lock: requirements-macos.lock
             tests: >-
               tests/test_installer.py::test_the_programs_libraries_at_their_tested_versions
               tests/test_installer.py::test_the_mac_has_its_own_lock_at_the_same_versions
+              tests/test_entry_points.py::test_the_hub_imports_where_there_is_no_pywinpty
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:

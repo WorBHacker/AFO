@@ -59,6 +59,16 @@ def stop_tree(process: subprocess.Popen) -> None:
     process.wait(timeout=30)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows' terminals are ConPTY's: pywinpty is its own")
+def test_the_hub_imports_where_there_is_no_pywinpty(env):
+    """The macOS plan, M1.1: pywinpty has no build for a Mac, and the hub's code imports without it - Windows' console
+    layer (hub/pty_win.py) alone takes it, and is taken on Windows alone."""
+    code = "import importlib.util; assert not importlib.util.find_spec('winpty'); import hub.server, hub.mcp_server"
+    done = subprocess.run([sys.executable, "-c", code], cwd=PROJECT_ROOT, env=env, capture_output=True, text=True,
+                          encoding="utf-8", timeout=120)  # fmt: skip
+    assert done.returncode == 0, done.stderr
+
+
 def test_hub_serves_and_refuses_a_second_copy(env, isolated_data_dir):
     port = int(env[PORT_ENV])
     hub = subprocess.Popen([sys.executable, "-m", "hub"], cwd=PROJECT_ROOT, env=env)

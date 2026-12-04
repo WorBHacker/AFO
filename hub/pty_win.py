@@ -1,0 +1,123 @@
+"""The console of a terminal on Windows (stage 2, D4; the macOS plan, M1.1): a Windows pseudo-console (ConPTY, through
+pywinpty), the shells Windows has and how each reads its command line.
+
+hub/terminals.py runs every terminal through this layer and knows nothing of the console under it: `shell_launch` or
+`program_launch` says what to run, `spawn` starts it in a new console, and the `Console` it gives back is read, written
+and resized; a failure of the console is a `ConsoleError`. The layer is taken on Windows alone - pywinpty has no build
+for another system; a Mac's own console is M1.2.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+import winpty
+
+SHELLS = ("pwsh", "powershell", "cmd")
+
+
+class ConsoleError(Exception):
+    """The message is fit to show."""
+
+
+@dataclass(frozen=True)
+class Launch:
+    """What a terminal runs: `kind` - the shell's ("pwsh", "powershell", "cmd") or "program"; the program, and its
+    command line after its own name as Windows hands it over."""
+
+    kind: str
+    program: str
+    line: str
+
+    @property
+    def shown(self) -> str:
+        """The command as the terminal's row says it."""
+        return f"{subprocess.list2cmdline([self.program])} {self.line}".rstrip()
+
+
+def find_shell(name: str = "") -> tuple[str, str]:
+    """(kind, full path) of the shell: the one asked for, else PowerShell 7, Windows PowerShell, cmd."""
+    for kind in (name,) if name else SHELLS:
+        path = shutil.which(kind)
+        if path:
+            return kind, path
+    raise ConsoleError(f"no shell found: {name or ', '.join(SHELLS)}")
+
+
+def shell_args(kind: str, command: str | None) -> list[str]:
+    """PowerShell's arguments for an interactive shell, or for running one command and ending with its exit code."""
+    return ["-NoLogo", "-Command", command] if command else ["-NoLogo"]
+
+
+def shell_line(kind: str, command: str | None) -> str:
+    """The shell's command line after its own name. PowerShell reads it as any program does (`\\"` is a quote). cmd
+    does not (ВО42: `echo "a b"` printed `\\"a b\\"`, a program by a quoted path with a space did not start): it
+    gets `/s /c "…"` - with /s cmd takes off that first quote and the last one, and what is between is the command as
+    it was written."""
+    if kind == "cmd":
+        return f'/d /s /c "{command}"' if command else "/d"
+    return subprocess.list2cmdline(shell_args(kind, command))
+
+
+def shell_launch(shell: str, command: str | None) -> Launch:
+    """A shell - the one asked for, else the first of SHELLS there is - running `command`, or interactive."""
+    kind, program = find_shell(shell)
+    return Launch(kind, program, shell_line(kind, command))
+
+
+def program_launch(argv: list[str]) -> Launch:
+    """A program of the hub's choice, run directly."""
+    return Launch("program", argv[0], subprocess.list2cmdline(argv[1:]))
+
+
+class Console:
+    """A running console and the program in it."""
+
+    def __init__(self, pty: winpty.PTY):
+        self._pty = pty
+        self.pid: int = pty.pid
+
+    def read(self) -> str:
+        """What the program printed since the last read, "" for nothing yet: it does not wait (ConPTY hands output
+        over a line or two at a time)."""
+        try:
+            return self._pty.read(blocking=False)
+        except winpty.WinptyError as exc:
+            raise ConsoleError(str(exc)) from exc
+
+    def write(self, data: str) -> None:
+        try:
+            self._pty.write(data)
+        except winpty.WinptyError as exc:
+            raise ConsoleError(str(exc)) from exc
+
+    def resize(self, cols: int, rows: int) -> None:
+        self._pty.set_size(cols, rows)
+
+    def alive(self) -> bool:
+        return self._pty.isalive()
+
+    def exit_code(self) -> int | None:
+        """The program's exit code; None while it runs, and for a moment after it ends."""
+        try:
+            return self._pty.get_exitstatus()
+        except winpty.WinptyError as exc:
+            raise ConsoleError(str(exc)) from exc
+
+
+def spawn(launch: Launch, cwd: Path, env: dict[str, str] | None, cols: int, rows: int) -> Console:
+    """`launch` started in a new console of cols x rows in `cwd`, with `env` set on top of the hub's own variables
+    (blocking: off the event loop)."""
+    pty = winpty.PTY(cols, rows)
+    block = "".join(f"{k}={v}\0" for k, v in {**os.environ, **env}.items()) if env else None
+    try:
+        spawned = pty.spawn(launch.program, cmdline=" " + launch.line, cwd=str(cwd), env=block)
+    except winpty.WinptyError as exc:
+        raise ConsoleError(f"the terminal did not start: {exc}") from exc
+    if not spawned:
+        raise ConsoleError("the terminal did not start")
+    return Console(pty)
