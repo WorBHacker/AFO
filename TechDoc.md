@@ -2841,16 +2841,49 @@ LTX-2.3/2.5, HunyuanVideo 1.5, MiniMax-H3. Сначала без звука. Р�
     1. Свои программы AFO: папка `tools` — своя (никогда не игра, не на встроенную графику); движки AFO по имени
        (`sd-cli.exe`, `audiocpp_cli.exe`, `realesrgan-ncnn-vulkan.exe`, `rife-ncnn-vulkan.exe`) — где бы ни лежали,
        нужны видеокарте и не игра; уже переведённые на встроенную графику возвращаются при следующем взгляде.
+       ✓ `341337a`: `machine_facts` — `app_home()/tools` среди своих (`own`, `afo`); `TOOL_ENGINES` — в `NEEDS_CARD`
+       («tool») и `OWN_ENGINES` (не игра для тишины); `ours(exe, facts)` — свой по имени или папке: `Watcher.check`
+       возвращает такие из `gpu.moved` (`Prefs.give_back_one`). Тест
+       `tests/test_gpu_prefs.py::test_afo_s_own_programs_are_never_a_game_and_never_moved` (настоящий реестр в ключе
+       теста): на прежнем коде папки `tools` нет среди своих.
     2. Игра запоминается, только когда рисует на `BUSY_3D` три взгляда подряд (`GAME_LOOKS`; взгляд — раз в 30 с:
        от минуты до полутора), не одну секунду.
+       ✓ `f0e1f9c`: `Watcher._drawing` — сколько взглядов подряд программа рисует; не рисовала на взгляде — счёт
+       сначала. Тест `tests/test_gpu_prefs.py::test_a_game_is_remembered_only_after_drawing_three_looks_in_a_row`: на
+       прежнем коде Telegram после одного взгляда — игра навсегда.
     3. Запомненный список очищается один раз (миграция 070): Telegram и движки уходят; игры Steam, Fortnite, Delta
        Force и сборка из папки с «game» узнаются по папке, Minecraft — снова после полутора минут игры.
+       ✓ `ddb659b`: `hub/db/migrations/070_forget_remembered_games.sql` — `DELETE FROM settings WHERE key =
+       'gpu.games'`; `gpu.moved`, `gpu.choices`, `gpu.on` остаются. Тест
+       `tests/test_db.py::test_the_games_remembered_before_are_forgotten_once`. С этим коммитом — и план порции.
     4. Программа, которая не игра, но сейчас рисует на `BUSY_3D`, держит фон AFO, только пока рисует, и называется
        словами «сейчас нагружает видеокарту», не «игра» (проба, подбор).
+       ✓ `4192b79`: `known_game` — игра по тому, что о ней известно (списки, папки, AppStatus, Unity), не по рисованию;
+       строка наблюдателя — `game`; `on_card` — `{"kind": "drawing"}`, известная игра называется первой;
+       `model_install.DRAWING_WORDS` «ждёт: {name} сейчас нагружает видеокарту», у подбора — «Жду: {name} сейчас
+       нагружает видеокарту — замер начнётся, когда нагрузка спадёт.»; строка состояния без `game` (прежняя) — игра.
+       Тесты `tests/test_gpu_prefs.py::test_a_program_drawing_now_is_named_so_not_a_game` и строка подбора в
+       `tests/test_ui.py::test_tuning_by_measurement_in_the_models_sheet`: на прежнем коде Telegram — `game`.
     5. «Запустить сейчас» у пробного запуска, который ждёт игру или чужую программу: проба идёт сразу, её ответ
        засчитывается (без 48.9б4 для неё), до конца пробы — и после остановки чатом; чаты, «Студия» и отданная
        «Выгрузить» карта по-прежнему первые. При нажатии окно говорит: если это правда игра, модели достанется меньше
        видеопамяти.
+       ✓ `bb6b01c`: `Installer.forcible` — проба ждёт в `_card` игру, рисующую или чужую программу или тишину (не
+       отданную карту, чат, «Студию»); строка (`GET /v1/install/jobs`, `install.changed`) — `forcible`;
+       `POST /v1/install/jobs/<id>/now` (`Installer.now`) — в `_forced`: `_card` не смотрит `other` и тишину, `Played`
+       для неё нет; `_forced` держится через `_Deferred`, снимается в конце пробы; не ждёт так — 409 словами. Окно:
+       `install_view.NOW` первой кнопкой, при нажатии — слова о видеопамяти. Тесты
+       `tests/test_together.py::test_a_trial_waiting_for_a_game_goes_at_once_by_the_person_s_word` (настоящий хаб,
+       подставной llama-swap, игра на карте всю пробу) и кнопки строки в
+       `tests/test_ui.py::test_an_install_gone_from_the_config_and_one_waiting_for_the_card_say_so`: на прежнем коде
+       `forcible` и `now` нет.
+    ✓ Порция сделана (2026-12-04): все пять шагов — `341337a`, `f0e1f9c`, `ddb659b`, `4192b79`, `bb6b01c`. Весь pytest
+    (`--ignore=tests/test_computer.py`, под сторожем зависания) — одним прогоном за 62 минуты, без зависаний и сбоев:
+    прошли 1736, пропущен 1, упавших нет. Вживую (только чтение, настоящая RTX 5080, код порции): dwm, claude.exe и
+    Telegram на карте — не `playing`, `on_card` — никого. Не проверено: кнопка «Запустить сейчас» в настоящем окне и
+    проба настоящей модели после неё — только тестами (настоящий хаб, подставной llama-swap). У пользователя AFO
+    0.1.18.2: исправление дойдёт до него со следующим выпуском, до тех пор обход — закрыть Telegram. В GitHub не
+    отправлено. Записи — в `DirectorIssues.md` (решения Р120, Р121).
   - найдено при 45.5 (2026-11-25, стенд): очередь видеокарты AFO не видит чужую модель на карте — модель, которую
     держит другой llama-swap (у пользователя — его AFO на 8080 с gemma-4-26B, 15,8 ГБ), не игра, и проба Strata
     пошла рядом с ней: Windows вытеснила gemma из памяти карты, ответ Strata оборвался. Теперь это хотя бы не
