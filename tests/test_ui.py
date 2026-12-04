@@ -5619,6 +5619,9 @@ def test_tuning_by_measurement_in_the_models_sheet(app):
     game = {**held, "why": "busy", "card": {"kind": "game", "name": "Hades2"}}
     assert ms.tune_text({**state, "job": game}, "big") == (
         "Жду: на видеокарте игра Hades2 — замер начнётся, когда её закроют.")  # fmt: skip
+    drawing = {**held, "why": "busy", "card": {"kind": "drawing", "name": "Telegram"}}  # no game («Стабилизация», 11)
+    assert ms.tune_text({**state, "job": drawing}, "big") == (
+        "Жду: Telegram сейчас нагружает видеокарту — замер начнётся, когда нагрузка спадёт.")  # fmt: skip
     assert ms.tune_text({**state, "job": {**held, "why": "given"}}, "big").startswith("Жду: видеокарта отдана вам")
     assert ms.tune_text({**state, "job": {"status": "idle", "queue": ["big"]}}, "big") == "В очереди на замер."
     better = {"status": "better", "at": "2026-11-04T20:00:00Z", "before": {"tg": 40.2, "pp": 900.0},

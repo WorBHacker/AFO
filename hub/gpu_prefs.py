@@ -429,14 +429,21 @@ def why_kept(program: dict[str, Any], facts: dict[str, Any]) -> str | None:
         return "tool"
     if name in NOT_GAMES:
         return None
-    value = facts["values"].get(low)
-    if (low in facts["games"] or any(low.startswith(f) for f in facts["game_folders"]) or GAME_PATH.search(low)
-            or program.get("busy_3d", 0.0) >= BUSY_3D or "appstatus" in (value or "").lower()
-            or any(os.path.isfile(os.path.join(os.path.dirname(exe), f)) for f in ENGINE_FILES)):  # fmt: skip
+    if known_game(program, facts) or program.get("busy_3d", 0.0) >= BUSY_3D:
         return "game"
-    if preference(value) is not None and low not in facts["moved"]:
+    if preference(facts["values"].get(low)) is not None and low not in facts["moved"]:
         return "chosen"
     return None
+
+
+def known_game(program: dict[str, Any], facts: dict[str, Any]) -> bool:
+    """A game by what is known of it, not by its drawing now: Windows' list or 43.6's remembering, a store's folder, a
+    folder that says «game», Unreal's build, Windows' AppStatus, Unity's player beside it."""
+    exe = program["exe"]
+    low = exe.lower()
+    return bool(low in facts["games"] or any(low.startswith(f) for f in facts["game_folders"]) or GAME_PATH.search(low)
+                or "appstatus" in (facts.get("values", {}).get(low) or "").lower()
+                or any(os.path.isfile(os.path.join(os.path.dirname(exe), f)) for f in ENGINE_FILES))  # fmt: skip
 
 
 def playing(program: dict[str, Any], facts: dict[str, Any]) -> bool:
@@ -466,15 +473,17 @@ def shown_name(program: dict[str, Any]) -> str:
 
 def on_card(state: dict[str, Any], used_mib: float | None, reserve_gib: float) -> dict[str, Any] | None:
     """What keeps AFO's background work off the card (48.9б3; after 45.5), from the watcher's state: a game -
-    {"kind": "game", "name"} -, or another program's model - {"kind": "program", "name", "gib"}: a program that works on
-    the card (WORKS_ON_CARD, Python) and is not AFO's own, holding OTHER_GIB or more by Windows' counter. The card says
-    so too (`used_mib`, the status monitor's look; None - not known): all it holds less AFO's own is more than the
-    desktop's share (`reserve_gib`) by OTHER_GIB - the counters say more than the card holds. None - nothing of
-    theirs."""
+    {"kind": "game", "name"} -, a program that is no known game drawing at BUSY_3D now - {"kind": "drawing", "name"}
+    (portion 11: Telegram was «игра») -, or another program's model - {"kind": "program", "name", "gib"}: a program that
+    works on the card (WORKS_ON_CARD, Python) and is not AFO's own, holding OTHER_GIB or more by Windows' counter. The
+    card says so too (`used_mib`, the status monitor's look; None - not known): all it holds less AFO's own is more
+    than the desktop's share (`reserve_gib`) by OTHER_GIB - the counters say more than the card holds. None - nothing
+    of theirs. A state without «game» in its rows (written before it) has games."""
     programs = [p for p in state.get("programs") or [] if p.get("where") != "moved"]
-    for program in programs:
-        if program.get("playing"):
-            return {"kind": "game", "name": shown_name(program)}
+    playing = [p for p in programs if p.get("playing")]
+    if playing:
+        top = next((p for p in playing if p.get("game", True)), playing[0])  # a known game first
+        return {"kind": "game" if top.get("game", True) else "drawing", "name": shown_name(top)}
     named = {id(p): shown_name(p).lower() for p in programs}
     others = [p for p in programs if (p.get("other_mib") or 0.0) >= OTHER_GIB * 1024 and (
         named[id(p)] + ".exe" in WORKS_ON_CARD or named[id(p)].startswith("python"))]  # fmt: skip
@@ -719,6 +728,7 @@ class Watcher:
                     drawn[low] = self._drawing.get(low, 0) + 1
                 if why == "game" and drawn.get(low, 0) >= GAME_LOOKS and low not in games:
                     games.add(low)  # remembered: a game in its menu is still a game
+                    facts["games"].add(low)  # and known as one from this look
                     remembered = sorted(games)
                     await self._db.acall(lambda conn, g=remembered: _put(conn, GAMES_SETTING, g))
                 goes = why is None and low not in facts["moved"] and on and found.get("two")
@@ -731,6 +741,7 @@ class Watcher:
                 afo = sum(mib for pid, mib in each.items() if pid in own)
                 rows[low] = {"exe": program["exe"], "name": program["name"], "mib": round(program["mib"], 1),
                              "where": where, "why": why or "", "playing": playing(program, facts),
+                             "game": known_game(program, facts),  # or drawing now only (portion 11)
                              "afo_mib": round(afo, 1), "other_mib": round(program["mib"] - afo, 1)}  # fmt: skip
             self._drawing = drawn  # one that did not draw at this look begins its count again
             moved = await self._db.acall(load_moved)

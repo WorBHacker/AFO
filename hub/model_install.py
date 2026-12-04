@@ -118,6 +118,8 @@ CARD_WAIT_S = 1.0  # how often a trial waiting for the graphics card looks again
 GAME_WORDS = N_("ждёт: на видеокарте игра {name}")  # a trial waiting for the quiet while a game is on the card (48.9б5)
 # ... or another program's model (after 45.5, the user's word «Ждать, как игру»): its name and what it holds
 OTHER_WORDS = N_("ждёт: видеокарту занимает {name} — {gib} ГБ")
+# ... or a program that is no game drawing hard now («Стабилизация», portion 11: Telegram was «игра»)
+DRAWING_WORDS = N_("ждёт: {name} сейчас нагружает видеокарту")
 LEAVING_WAIT_S = 0.05  # how soon the worker looks again past an install a cancel is taking off the queue (ВО25)
 ENGINE_WAIT_S = 2.0  # how often a model downloaded before the engine looks for it again (39.3)
 ENGINE_WAIT = N_("ждёт программу для локальных моделей: она скачивается")
@@ -335,12 +337,14 @@ def reserve_save(conn, vram_gib: Any, ram_gib: Any) -> dict[str, float]:
 
 
 def card_words(other: dict[str, Any] | None) -> str:
-    """Why a trial waits for the card, by name (48.9б5; after 45.5): a game on it, or another program's model and what
-    it holds; '' - neither."""
+    """Why a trial waits for the card, by name (48.9б5; after 45.5): a game on it, a program drawing hard now (portion
+    11), or another program's model and what it holds; '' - none."""
     if not other:
         return ""
     if other.get("kind") == "game":
         return tr(GAME_WORDS, name=other.get("name") or "")
+    if other.get("kind") == "drawing":
+        return tr(DRAWING_WORDS, name=other.get("name") or "")
     return tr(OTHER_WORDS, name=other.get("name") or "", gib=decimal(f"{other.get('gib') or 0:g}"))
 
 

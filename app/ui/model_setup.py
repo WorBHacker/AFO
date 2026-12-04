@@ -683,6 +683,9 @@ def tune_text(state: dict[str, Any], model_id: str) -> str:
     held = job.get("card") or {}  # what holds the card, by name: a game, another program's model (after 45.5)
     if mine and job.get("status") == "waiting" and held.get("kind") == "game":
         return tr("Жду: на видеокарте игра {name} — замер начнётся, когда её закроют.", name=held.get("name") or "")
+    if mine and job.get("status") == "waiting" and held.get("kind") == "drawing":  # no game (portion 11)
+        return tr("Жду: {name} сейчас нагружает видеокарту — замер начнётся, когда нагрузка спадёт.",
+                  name=held.get("name") or "")  # fmt: skip
     if mine and job.get("status") == "waiting" and held:
         return tr("Жду: видеокарту занимает {name} ({gib} ГБ) — замер начнётся, когда она её отпустит.",
                   name=held.get("name") or "", gib=decimal(f"{held.get('gib') or 0:g}"))  # fmt: skip

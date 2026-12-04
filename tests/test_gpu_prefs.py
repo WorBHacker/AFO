@@ -335,6 +335,33 @@ def test_a_game_is_remembered_only_after_drawing_three_looks_in_a_row(key, hub):
     assert look() == {"Telegram.exe": False, "quest.exe": True}  # in its menu: still a game
 
 
+def test_a_program_drawing_now_is_named_so_not_a_game(key, hub):  # noqa: F811
+    """«Стабилизация», portion 11, step 4 (the user's complaint of 2026-12-04, «у меня не было запушено игра»): what
+    holds background work was «игра» whatever drew - Telegram too. A program drawing at BUSY_3D now that no list, no
+    folder, no remembering makes a game is «drawing»: the trial's row says «сейчас нагружает видеокарту»; a known game
+    - Windows' own, a store's, one remembered - is a game, and named first when both are there."""
+    from hub import model_install
+
+    one = {"two": False, "power_saving": {"luid": "n", "name": "RTX"},
+           "high_performance": {"luid": "n", "name": "RTX", "vendor": "nvidia"}}  # fmt: skip
+    card = [{"luid": "n", "vendor": "nvidia", "dedicated_mib": 16303, "software": False}]
+    seen: list = []
+    watcher = gpu_prefs.Watcher(hub.app.state.db, hub.app.state.bus, gpu_prefs.Prefs(hub.app.state.db),
+                                interval_s=0, look=lambda luids: list(seen), facts=lambda: dict(FACTS),
+                                choice=lambda: one, adapters=lambda: card, own=lambda: set())  # fmt: skip
+    telegram = program(r"C:\Users\u\AppData\Roaming\Telegram Desktop\Telegram.exe", "Telegram.exe", 300.0, 60.0)
+    delta = program(r"E:\Games\Delta\delta.exe", "delta.exe", 900.0)  # Windows knows it; paused
+
+    def held(*programs) -> dict | None:
+        seen[:] = programs
+        return gpu_prefs.on_card(hub.portal.call(watcher.check), None, 1.0)
+
+    assert held(telegram) == {"kind": "drawing", "name": "Telegram"}
+    assert model_install.card_words(held(telegram)) == "ждёт: Telegram сейчас нагружает видеокарту"
+    assert held(telegram, delta) == {"kind": "game", "name": "delta"}
+    assert model_install.card_words(held(delta)) == "ждёт: на видеокарте игра delta"
+
+
 def test_the_api(hub):  # noqa: F811
     """43.6: GET /v1/gpu - the state; PUT - the switch; PUT /v1/gpu/programs - the person's choice for a program;
     POST /v1/gpu/give-back - «Вернуть как было». The desktop app only."""
