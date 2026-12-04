@@ -339,8 +339,8 @@ def written(tool: str, data: dict[str, Any], root: Path | None) -> Path | None:
     name = _named(tool, data)
     if not name:
         return None
-    if tool in HUB_WRITES:  # the hub's own tools read `\` as a folder's, on a Mac too (projects.resolve_inside)
-        name = name.replace("\\", "/")
+    if tool in HUB_WRITES and root is not None:  # as the hub's own tools read it: `\` a folder's on a Mac too
+        return projects.joined(root, name.strip())
     path = Path(name.strip())
     if not path.is_absolute():
         if root is None:

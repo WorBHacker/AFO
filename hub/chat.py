@@ -2130,8 +2130,9 @@ def _written(ctx: ToolContext, args: dict) -> str:
     path as written when the write will refuse it itself: no such project, a path out of the project."""
     path = str(args.get("path") or "")
     try:
-        root = ctx.project(args.get("project")).root
-        return resolve_inside(root, path).relative_to(root).as_posix()
+        root = ctx.project(args.get("project")).root.resolve()
+        names = samepath.below(resolve_inside(root, path), root)  # as the disk compares names: a Mac's case too
+        return path if names is None else "/".join(names)
     except ToolError, ProjectError, ValueError, OSError:
         return path
 

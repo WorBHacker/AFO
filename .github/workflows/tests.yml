@@ -30,7 +30,7 @@ jobs:
               tests/test_client_rights.py tests/test_entry_points.py tests/test_mcp_stdio.py tests/test_autostart.py
               tests/test_processes.py tests/test_agent_tools.py tests/test_paths.py tests/test_db.py
               tests/test_tools.py tests/test_approvals.py tests/test_symbols.py tests/test_export.py tests/test_links.py
-              tests/test_projects.py
+              tests/test_projects.py tests/test_guard.py
               tests/test_ui.py::test_key_sequences tests/test_ui.py::test_a_macs_keys_in_the_terminal
               tests/test_ui.py::test_the_terminals_keys_in_the_window tests/test_ui.py::test_terminal_panel
           - os: macos-26  # Apple Silicon; macos-14 is retired (GitHub, 2026-11)
@@ -46,8 +46,7 @@ jobs:
               tests/test_processes.py::test_stopping_a_project_process
               tests/test_processes.py::test_which_project_owns_a_process
               tests/test_terminals.py tests/test_agent_tools.py tests/test_tools.py tests/test_approvals.py
-              tests/test_symbols.py tests/test_export.py tests/test_links.py tests/test_projects.py
-              --deselect tests/test_projects.py::test_paths_stay_inside_the_project
+              tests/test_symbols.py tests/test_export.py tests/test_links.py tests/test_projects.py tests/test_guard.py
               --deselect tests/test_projects.py::test_a_models_search_and_diff_leave_the_hub_free
               tests/test_claude_code.py::test_the_data_folder_closed_but_the_way_to_a_copy_inside_it
               tests/test_ui.py::test_key_sequences tests/test_ui.py::test_a_macs_keys_in_the_terminal

@@ -1,10 +1,15 @@
 """The goal's guard (stage 11.4, D44; the user's plan 6 and its idea 3): a failure's fingerprint without its noise,
 the three signals of going round in circles, and the constraints the hub can check itself at a tool's call."""
 
-import _winapi
 import ctypes
+import os
+import sys
+import unicodedata
 from pathlib import Path
 
+import pytest
+
+from common import samepath
 from hub import guard
 
 TAIL = ("FAILED tests/test_x.py::test_y - AssertionError: 2 != 3\n1 failed in 0.53s\n12:01:33 "
@@ -112,10 +117,13 @@ def test_claude_codes_calls_as_the_guard_sees_them(tmp_path):
     assert guard.claude_call("WebFetch", {"url": "https://example.com"}, root) is None
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows' names: a junction, 8.3, streams")
 def test_dont_touch_holds_however_the_path_is_spelled(tmp_path):
     """ВО12: a constraint is matched with the file a write touches, not with the letters of its path - through
     `..`, a full path, another case, a backslash, a junction, a name Windows opens as another (a dot or a space at
     its end, a stream's name, a short name); Claude Code's writes are read the same way."""
+    import _winapi
+
     root = tmp_path / "proj"
     (root / "src").mkdir(parents=True)
     (root / "migrations").mkdir()
@@ -138,6 +146,27 @@ def test_dont_touch_holds_however_the_path_is_spelled(tmp_path):
     for path in ("src/../README.md", "src/../migrations/0.sql", str(root / "README.md"), "src./../README.md"):
         assert guard.refusal(only, *guard.claude_call("Edit", {"file_path": path}, root)) is not None, path
     assert guard.refusal(only, *guard.claude_call("Edit", {"file_path": "migrations/../src/a.py"}, root)) is None
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's disk")
+def test_dont_touch_holds_however_a_macs_path_is_spelled(tmp_path):
+    """M1.4б: on a Mac as on Windows - through `..`, a link, a full path, another case (the disk takes names without
+    case as it comes), and a name in NFD (how a Mac's Finder and keyboard may write «é») for a rule's NFC."""
+    root = tmp_path / "proj"
+    (root / "src").mkdir(parents=True)
+    (root / "migrations").mkdir()
+    (root / "café").mkdir()
+    (root / "src" / "way").symlink_to(root / "migrations")
+    rules = guard.rules(["не трогать: migrations/, café/"])
+    full = str(root / "migrations" / "0.sql")
+    nfd = unicodedata.normalize("NFD", "café")
+    spelled = ["src/../migrations/0.sql", full, "MIGRATIONS/0.sql", "src/way/0.sql", f"{nfd}/menu.txt",
+               str(root / nfd / "menu.txt"), *([full.upper()] if samepath.folds(root) else [])]  # fmt: skip
+    for path in spelled:
+        what, seen = guard.claude_call("Write", {"file_path": path}, root)
+        assert guard.refusal(rules, what, seen) is not None, (path, seen)
+    for fine in ("src/app.py", "migrations.txt", "cafe/menu.txt", str(root / "src" / "a.py")):
+        assert guard.refusal(rules, *guard.claude_call("Write", {"file_path": fine}, root)) is None, fine
 
 
 def _short(path):

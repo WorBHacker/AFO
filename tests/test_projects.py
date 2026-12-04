@@ -53,8 +53,14 @@ def test_paths_stay_inside_the_project(repo):
     root = repo.resolve()
     assert projects.resolve_inside(root, "src/app.py") == root / "src" / "app.py"
     assert projects.resolve_inside(root, "\\src\\app.py") == root / "src" / "app.py"
-    # "C:" alone would be the current folder of the project's own drive - inside; another drive is not
-    for escape in ("../outside.txt", "src/../../outside.txt", str(root.parent / "outside.txt"), "Z:/elsewhere"):
+    # a full path into the project is that file - on a Mac it was taken from the project's root, a folder of the
+    # path's names made inside it (the macOS plan, M1.4б: a goal's «не трогать» did not hold it)
+    assert projects.resolve_inside(root, str(root / "src" / "app.py")) == root / "src" / "app.py"
+    # "C:" alone would be the current folder of the project's own drive - inside; another drive is not; a Mac's path
+    # from its root is a full one
+    escapes = ["../outside.txt", "src/../../outside.txt", str(root.parent / "outside.txt")]
+    escapes += ["Z:/elsewhere"] if os.name == "nt" else ["/src/app.py"]
+    for escape in escapes:
         with pytest.raises(ProjectError, match="leaves the project"):
             projects.resolve_inside(root, escape)
 

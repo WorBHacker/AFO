@@ -146,10 +146,21 @@ def remove_project(conn: sqlite3.Connection, project_id: str) -> bool:
 # --- inside a project ---
 
 
+def joined(root: Path, rel: str) -> Path:
+    """`rel` as the hub's own tools read it, not resolved: from the project's root, `\\` a folder's separator and a
+    leading one the project's root, as on Windows; a full path is full - Windows' by its drive, a Mac's from `/` (it
+    was taken from the project's root there: a folder of the path's names was made inside the project, the macOS
+    plan, M1.4б)."""
+    if os.name != "nt" and rel.startswith("/"):
+        return Path(rel)
+    return root / rel.replace("\\", "/").lstrip("/")
+
+
 def resolve_inside(root: Path, rel: str) -> Path:
-    """`rel` (a path relative to the project) as an absolute path, refused if it would leave the project or reach
-    into the hub's own data - as the disk compares names (common/samepath.py: `DATA/hub.db` on a Mac too)."""
-    target = (root / rel.replace("\\", "/").lstrip("/")).resolve()
+    """`rel` (a path relative to the project, or a full one into it) as an absolute path, refused if it would leave
+    the project or reach into the hub's own data - as the disk compares names (common/samepath.py: `DATA/hub.db` on
+    a Mac too)."""
+    target = joined(root, rel).resolve()
     if not samepath.inside(target, root):
         raise ProjectError("the path leaves the project")
     if private(root, target):
