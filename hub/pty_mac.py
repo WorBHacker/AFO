@@ -38,7 +38,6 @@ import pwd
 import select
 import shlex
 import shutil
-import signal
 import struct
 import subprocess
 import sys
@@ -50,6 +49,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import psutil
+
+from .winjob import Session
 
 log = logging.getLogger("hub.terminals")
 
@@ -86,7 +87,6 @@ GATHER_WAIT_S = 0.005  # output read: what follows within this goes with it
 READ_MAX = 64 * 1024
 WRITE_WAIT_S = 5.0  # input the program takes none of for so long: refused, not waited for
 CLOSE_WAIT_S = 10.0  # longer than a write may wait
-LOOK_S = 0.02  # how often a stop looks whether the session has ended
 
 
 class ConsoleError(Exception):
@@ -259,86 +259,6 @@ class Console:
             if not self._idle.wait_for(lambda: not self._users, CLOSE_WAIT_S):
                 return
         os.close(self._fd)
-
-
-def _running(process: psutil.Process) -> bool:
-    """Still going: an end not yet collected (a zombie) is an end."""
-    try:
-        return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
-    except psutil.Error:
-        return False
-
-
-def _until_gone(processes: list[psutil.Process], wait_s: float) -> list[psutil.Process]:
-    """Those still going after `wait_s` (blocking); none - all have ended."""
-    deadline = time.monotonic() + wait_s
-    while True:
-        left = [p for p in processes if _running(p)]
-        if not left or time.monotonic() >= deadline:
-            return left
-        time.sleep(LOOK_S)
-
-
-class Session:
-    """What a terminal started, held (ВО39 on a Mac): its session - the terminal's program leads it (`spawn`), and all
-    it starts is in it, a program started apart from the shell too. The session's number is its leader's pid: once
-    nobody is in it, the number may become another session's - from then on it holds nothing. Asked from several
-    threads, as the job of Windows: each look reads the processes anew."""
-
-    def __init__(self, sid: int, started: float):
-        self.sid = sid
-        self._started = started  # the leader's start: what is in the session began after it
-        self._empty = False
-
-    def _members(self) -> list[psutil.Process]:
-        if self._empty:
-            return []
-        found: dict[int, psutil.Process] = {}
-        try:
-            leader = psutil.Process(self.sid)
-            if abs(leader.create_time() - self._started) > 0.01:  # the number is another process's now
-                self._empty = True
-                return []
-            if _running(leader):  # what left the session (setsid) still ends with it while it is the leader's
-                found.update((child.pid, child) for child in leader.children(recursive=True))
-        except psutil.Error:
-            pass
-        for pid in psutil.pids():
-            try:
-                if os.getsid(pid) != self.sid:
-                    continue
-                process = psutil.Process(pid)
-                if process.create_time() + 0.01 >= self._started and _running(process):
-                    found[pid] = process
-            except OSError, psutil.Error:
-                continue
-        if not found:
-            self._empty = True
-        return list(found.values())
-
-    def active(self) -> int:
-        """How many of its processes are still going."""
-        return len(self._members())
-
-    def end(self, wait_s: float) -> None:
-        """Every process of it ends: told to (HUP, TERM, and CONT for one stopped), killed after `wait_s` (blocking)."""
-        members = self._members()
-        for process in members:
-            for each in (signal.SIGHUP, signal.SIGTERM, signal.SIGCONT):
-                with contextlib.suppress(psutil.Error):
-                    process.send_signal(each)
-        left = _until_gone(members, wait_s)
-        for process in left:
-            with contextlib.suppress(psutil.Error):
-                process.kill()
-        _until_gone(left, wait_s)
-
-    def close(self) -> None:
-        """Let go of: what is still in it is killed at once, as a closed Windows job kills what is in it."""
-        for process in self._members():
-            with contextlib.suppress(psutil.Error):
-                process.kill()
-        self._empty = True
 
 
 def hold(pid: int) -> Session | None:

@@ -5,6 +5,7 @@ the user, the read-only commands nobody is asked about - and all of it through a
 import asyncio
 import json
 import os
+import sys
 import time
 
 import httpx
@@ -146,10 +147,11 @@ def test_a_script_is_walled_in_by_windows(tmp_path):
         at.appcontainer.run = run
 
 
-@pytest.mark.skipif(os.name != "nt", reason="a Windows job")
+@pytest.mark.skipif(sys.platform not in ("win32", "darwin"), reason="a Windows job, a Mac's session")
 def test_the_time_limit_stops_what_a_script_started_and_memory_is_bounded(tmp_path, monkeypatch):
-    """The audit (D46): a script's own child lived on after the time limit; now the Windows job stops it too. A
-    script and its children together get no more memory than the limit."""
+    """The audit (D46): a script's own child lived on after the time limit; now the Windows job stops it too - on a
+    Mac the script's session (M1.3г). A script and its children together get no more memory than the limit: Windows
+    refuses the allocation, a Mac stops the script once it measures more."""
     import psutil
 
     folder = at.sandbox_dir(tmp_path / "sandbox", "run2")
@@ -163,8 +165,10 @@ def test_the_time_limit_stops_what_a_script_started_and_memory_is_bounded(tmp_pa
     child = int((folder / "child.pid").read_text())
     assert wait(lambda: not psutil.pid_exists(child))
     monkeypatch.setattr(at, "SCRIPT_MEMORY", 200 * 1024**2)
-    out, failed = at.run_python(folder, "data = bytearray(400 * 1024**2)\nprint('got it')", 30, network=False)
-    assert failed and "MemoryError" in out and "got it" not in out
+    out, failed = at.run_python(folder, "import time\ndata = bytearray(400 * 1024**2)\ntime.sleep(3)\nprint('got it')",
+                                30, network=False)  # fmt: skip
+    assert failed and "got it" not in out, out
+    assert ("MemoryError" in out) if os.name == "nt" else ("more memory than 200 MB" in out), out
 
 
 def test_requests_to_allowed_hosts_and_the_rest_asked(db):

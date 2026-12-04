@@ -273,9 +273,11 @@ def run_python(folder: Path, code: str, timeout_s: int, *, network: bool) -> tup
                     log.warning("run_python: %s", exc)
                     return f"not run: {exc}", True
             else:
+                # a session of its own elsewhere than Windows: a Mac's job is the session (M1.3г)
                 process = subprocess.Popen([sys.executable, *argv], cwd=folder, env=env, stdin=subprocess.DEVNULL,
                                            stdout=output, stderr=subprocess.STDOUT,
-                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))  # fmt: skip
+                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                           start_new_session=os.name != "nt")  # fmt: skip
                 job.add(process)
                 try:
                     code_ = process.wait(timeout_s)
@@ -293,6 +295,8 @@ def run_python(folder: Path, code: str, timeout_s: int, *, network: bool) -> tup
         script.unlink(missing_ok=True)
     if code_ is None:
         return _tail(out) + f"\n[stopped: longer than {timeout_s} s]" + note, True
+    if job.over_memory:  # a Mac stops it (M1.3г); Windows refuses the allocation - its MemoryError says so
+        return _tail(out) + f"\n[stopped: more memory than {SCRIPT_MEMORY // 1024**2} MB]" + note, True
     return _tail(out) + f"\n[exit code {code_}]" + note, code_ != 0
 
 
