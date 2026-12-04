@@ -5,17 +5,28 @@ hub/terminals.py runs every terminal through this layer and knows nothing of the
 `program_launch` says what to run, `spawn` starts it in a new console, and the `Console` it gives back is read, written,
 resized and closed; a failure of the console is a `ConsoleError`. The layer is taken on Windows alone - pywinpty has no
 build for another system; a Mac's own console is hub/pty_mac.py.
+
+What a terminal started is held (`hold`, ВО39): a Windows job with its program in it - a program a command started
+apart from itself (`Start-Process`) too, which is nobody's child and which a walk down the children does not find.
 """
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import os
 import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+import psutil
 import winpty
+
+from . import winjob
+from .processes import stop_tree
+
+log = logging.getLogger("hub.terminals")
 
 SHELLS = ("pwsh", "powershell", "cmd")
 
@@ -110,6 +121,47 @@ class Console:
 
     def close(self) -> None:
         """Nothing to let go of here: pywinpty closes the console with the object."""
+
+
+class Held:
+    """A terminal's job and its program: `end` stops the program and its children, then all else in the job; `active`
+    - how many processes are in it; `close` lets go of it, and Windows ends what is still in it. Asked from several
+    threads: a closed job's kill does nothing."""
+
+    def __init__(self, pid: int, job: winjob.Job):
+        self._pid = pid
+        self._job = job
+
+    def end(self, wait_s: float) -> None:
+        stop_tree(self._pid, wait_s)
+        self._job.kill()
+
+    def active(self) -> int:
+        return self._job.active()
+
+    def close(self) -> None:
+        self._job.close()
+
+
+def hold(pid: int) -> Held | None:
+    """A job with the terminal's program in it, and what the program has started in the instant before - the console
+    starts it running, not held. None, with a line in the log: the terminal runs without one, as before (blocking)."""
+    try:
+        job = winjob.Job(None)
+    except OSError as exc:
+        log.warning("no job for the terminal's program %s: %s", pid, exc)
+        return None
+    try:
+        job.add_pid(pid)
+    except OSError as exc:  # a command that has ended already: nothing of it is left to hold
+        log.info("the terminal's program %s is in no job: %s", pid, exc)
+        job.close()
+        return None
+    with contextlib.suppress(psutil.Error):
+        for child in psutil.Process(pid).children(recursive=True):
+            with contextlib.suppress(OSError):
+                job.add_pid(child.pid)
+    return Held(pid, job)
 
 
 def spawn(launch: Launch, cwd: Path, env: dict[str, str] | None, cols: int, rows: int) -> Console:

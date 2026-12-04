@@ -170,12 +170,20 @@ time.sleep(120)
 """
 
 
+APART_SHELL = "powershell" if WINDOWS else ""  # what reads `apart`'s line: on a Mac the person's login shell
+ENTER = "\r\n" if WINDOWS else "\r"
+
+
 def apart(tmp_path, name):
-    """A PowerShell line that starts a program apart from the terminal - with a window of its own, hidden: not a
-    child the console holds - and the file its pid lands in."""
+    """A line that starts a program apart from the terminal, and the file its pid lands in: on Windows `Start-Process`
+    - with a window of its own, hidden: not a child the console holds; on a Mac `nohup … &` - the one way that
+    outlives the shell (M1.3в: `&`, `& disown`, `( … &)` end with it), nobody's child then."""
     script, said = tmp_path / "apart.py", tmp_path / f"{name}.pid"
     script.write_text(APART, encoding="utf-8")
-    return f"Start-Process -WindowStyle Hidden -FilePath '{sys.executable}' -ArgumentList '{script}','{said}'", said
+    if WINDOWS:
+        return f"Start-Process -WindowStyle Hidden -FilePath '{sys.executable}' -ArgumentList '{script}','{said}'", said
+    program = shlex.join([sys.executable, str(script), str(said)])
+    return f"nohup {program} >/dev/null 2>&1 &", said
 
 
 async def pid_in(said, timeout=30.0):
@@ -190,13 +198,12 @@ async def gone(pid, timeout=10.0):
     return not running(pid)
 
 
-@windows_only  # a Mac's: the process group, M1.3
 def test_a_program_started_apart_ends_with_its_terminal(db, tmp_path):
     """ВО39 (the user's word 2026-12-02, question 4: «Завершать»): a command that starts a program apart from itself
     (`Start-Process`) - the terminal ended «код 0», and the program outlived the terminal's stop, its removal and the
-    hub: `stop_tree` walks the children, and that one is nobody's child. A terminal is a Windows job now: what was
-    started in it goes while its command has ended (a server a model starts so), and ends when the terminal is
-    stopped or removed, and with the hub."""
+    hub: `stop_tree` walks the children, and that one is nobody's child. A terminal is a Windows job now - on a Mac
+    its session (M1.3в: `nohup … &`): what was started in it goes while its command has ended (a server a model starts
+    so), and ends when the terminal is stopped or removed, and with the hub."""
 
     async def scenario():
         bus = Bus()
@@ -205,7 +212,7 @@ def test_a_program_started_apart_ends_with_its_terminal(db, tmp_path):
         pids = []
         try:
             command, said = apart(tmp_path, "one")  # the command ends, what it started goes on
-            one = await terminals.create(cwd=tmp_path, by="model", command=command, shell="powershell")
+            one = await terminals.create(cwd=tmp_path, by="model", command=command, shell=APART_SHELL)
             await until(lambda: [e for e in bus.of("terminal.exited") if e["terminal_id"] == one["id"]], 30.0)
             pids.append(await pid_in(said))
             await asyncio.sleep(0.5)
@@ -214,19 +221,19 @@ def test_a_program_started_apart_ends_with_its_terminal(db, tmp_path):
             assert await gone(pids[0]), "a program started apart outlived its terminal's removal"
 
             command, said = apart(tmp_path, "two")  # typed into a shell that is then stopped
-            two = (await terminals.create(cwd=tmp_path, by="app", shell="powershell"))["id"]
-            await terminals.write(two, command + "\r\n")
+            two = (await terminals.create(cwd=tmp_path, by="app", shell=APART_SHELL))["id"]
+            await terminals.write(two, command + ENTER)
             pids.append(await pid_in(said))
             await terminals.kill(two)
             assert await gone(pids[1]), "a program started apart outlived its terminal's stop"
 
             command, said = apart(tmp_path, "three")  # and the hub stops: one ended, one going
-            three = await terminals.create(cwd=tmp_path, by="model", command=command, shell="powershell")
+            three = await terminals.create(cwd=tmp_path, by="model", command=command, shell=APART_SHELL)
             await until(lambda: [e for e in bus.of("terminal.exited") if e["terminal_id"] == three["id"]], 30.0)
             pids.append(await pid_in(said))
             command, said = apart(tmp_path, "four")
-            four = (await terminals.create(cwd=tmp_path, by="app", shell="powershell"))["id"]
-            await terminals.write(four, command + "\r\n")
+            four = (await terminals.create(cwd=tmp_path, by="app", shell=APART_SHELL))["id"]
+            await terminals.write(four, command + ENTER)
             pids.append(await pid_in(said))
             await terminals.stop()
             assert [await gone(pid) for pid in pids[2:]] == [True, True], "a program started apart outlived the hub"
@@ -356,7 +363,6 @@ def test_terminals_api_and_the_end_with_the_hub(repo):
         assert client.get(f"/v1/terminals/{tid}").status_code == 404
 
 
-@windows_only  # what an ended terminal left going (Start-Process); a Mac's: M1.3
 def test_a_project_removed_takes_its_terminals_with_it(repo, tmp_path):
     """ВО37 (the user's word 2026-12-02, question 3: «Закрывать»): a project taken out of AFO left its terminals
     running with no project (`ON DELETE SET NULL`) - a server went on holding its port, and the window, which shows
@@ -372,11 +378,11 @@ def test_a_project_removed_takes_its_terminals_with_it(repo, tmp_path):
                 encoding="utf-8")  # fmt: skip
             pid = client.post("/v1/projects", json={"path": str(repo)}).json()["id"]
             beside = client.post("/v1/projects", json={"path": str(other)}).json()["id"]
-            shell = client.post("/v1/terminals", json={"project_id": pid, "shell": "cmd"}).json()
-            kept = client.post("/v1/terminals", json={"project_id": beside, "shell": "cmd"}).json()
+            shell = client.post("/v1/terminals", json={"project_id": pid, "shell": SHELL}).json()
+            kept = client.post("/v1/terminals", json={"project_id": beside, "shell": SHELL}).json()
             command, said = apart(tmp_path, "left")  # a command that has ended and left a program going
             ended = client.post("/v1/terminals", json={"project_id": pid, "command": command,
-                                                       "shell": "powershell"}).json()  # fmt: skip
+                                                       "shell": APART_SHELL}).json()  # fmt: skip
             for _ in range(600):
                 if client.get(f"/v1/terminals/{ended['id']}").json()["status"] == "exited" and said.exists():
                     break
@@ -474,6 +480,44 @@ def test_a_mac_shell_has_job_control_and_the_terminals_size(db, tmp_path):
             await terminals.write(tid, "exit 4\r")
             await until(lambda: exits(bus, tid))
             assert exits(bus, tid)[0]["exit_code"] == 4 and exits(bus, tid)[0]["stopped"] is False
+        finally:
+            await terminals.stop()
+
+    asyncio.run(scenario())
+
+
+@mac_only
+def test_a_mac_terminal_stops_at_once_and_keeps_its_code(db, tmp_path):
+    """M1.3в: an interactive shell does not hear SIGTERM - stopping a terminal waited 2 s for SIGKILL, and psutil,
+    waiting, collected the shell's end itself (it takes kqueue's «no such process» for an end): the code was lost. Its
+    session is told to end (HUP, TERM, CONT), as a closed window of Terminal.app tells it; the console collects the end.
+    A job in the background ends with it."""
+
+    async def scenario():
+        bus = Bus()
+        terminals = TerminalManager(bus, db, data_paths().terminals)
+        await terminals.start(prune=False)
+        loop = asyncio.get_running_loop()
+        try:
+            shell = await terminals.create(cwd=tmp_path, by="app")
+            tid = shell["id"]
+
+            def sleeping(seconds):
+                return [p.pid for p in psutil.Process(shell["pid"]).children() if p.cmdline() == ["sleep", seconds]]
+
+            await terminals.write(tid, "sleep 300 &\r")
+            await until(lambda: sleeping("300"))
+            background = sleeping("300")[0]
+            await terminals.write(tid, "sleep 301\r")  # and one in front
+            await until(lambda: sleeping("301"))
+            await asyncio.sleep(0.5)
+            began = loop.time()
+            await terminals.kill(tid)
+            await until(lambda: exits(bus, tid), 10.0)
+            took = loop.time() - began
+            ended = exits(bus, tid)[0]
+            assert took < 1.0 and ended["stopped"] is True and ended["exit_code"] is not None, (took, ended)
+            assert await gone(background, 2.0), "the job in the background outlived its terminal's stop"
         finally:
             await terminals.stop()
 

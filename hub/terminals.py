@@ -15,11 +15,12 @@ Starting, typing into and stopping terminals is the app's alone: a terminal runs
 When the hub stops, its terminals and what runs in them end with it; a terminal that was running when the hub died
 is marked 'lost'.
 
-Each terminal is a Windows job (ВО39; the user's word 2026-12-02: «Завершать»): everything started in it is the
-job's - a program a command started apart from itself too (`Start-Process`), which is nobody's child and which a walk
-down the children (`stop_tree`) does not find. Stopping the terminal ends the job. A command that ends by itself
-leaves what it started going - a server a model starts so - and the job is kept (`_left`) till the terminal is
-removed, its project goes, or the hub stops; the hub dying closes the jobs' handles, and Windows ends what is in them.
+What a terminal started is held by its console's layer (ВО39; the user's word 2026-12-02: «Завершать»): a Windows
+job, a Mac's session (M1.3в) - a program a command started apart from itself too (`Start-Process`, `nohup … &`),
+which is nobody's child and which a walk down the children (`stop_tree`) does not find. Stopping the terminal ends
+all of it. A command that ends by itself leaves what it started going - a server a model starts so - and it is kept
+held (`_left`) till the terminal is removed, its project goes, or the hub stops. The hub dying closes the jobs'
+handles, and Windows ends what is in them; a Mac has no such thing - there it goes on.
 
 A project taken out of AFO takes its terminals with it (ВО37; the user's word 2026-12-02: «Закрывать»): the window
 shows terminals by project, and one without a project had no tab to stop it with.
@@ -42,11 +43,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TextIO
 
-import psutil
-
 from common.i18n import N_, tr
 
-from . import winjob
 from .db import Database, utc_now
 from .processes import stop_tree
 
@@ -93,36 +91,16 @@ class _Live:
     stopping: bool = False
     pending: list[str] = field(default_factory=list)  # read, not yet published (on the event loop)
     pending_offset: int = 0
-    job: winjob.Job | None = None  # everything started in it (ВО39); None - it could not be made
-
-
-def _job_of(pid: int) -> winjob.Job | None:
-    """A job with the terminal's program in it, and what the program has started in the instant before - the console
-    starts it running, not held. None, with a line in the log: the terminal runs without one, as before (blocking)."""
-    try:
-        job = winjob.Job(None)
-    except OSError as exc:
-        log.warning("no job for the terminal's program %s: %s", pid, exc)
-        return None
-    try:
-        job.add_pid(pid)
-    except OSError as exc:  # a command that has ended already: nothing of it is left to hold
-        log.info("the terminal's program %s is in no job: %s", pid, exc)
-        job.close()
-        return None
-    with contextlib.suppress(psutil.Error):
-        for child in psutil.Process(pid).children(recursive=True):
-            with contextlib.suppress(OSError):
-                job.add_pid(child.pid)
-    return job
+    held: Any = None  # everything started in it (ВО39): the layer's `hold`; None - it could not be made
 
 
 def _end(live: _Live, wait_s: float) -> None:
-    """The terminal's program, its children and then all else started in it (blocking)."""
-    job = live.job  # the terminal's end, on the loop, may take it away meanwhile: a closed job's kill does nothing
-    stop_tree(live.pid, wait_s)
-    if job is not None:
-        job.kill()
+    """The terminal's program, its children and all else started in it (blocking)."""
+    held = live.held  # the terminal's end, on the loop, may take it away meanwhile: one let go of ends nothing more
+    if held is None:
+        stop_tree(live.pid, wait_s)
+    else:
+        held.end(wait_s)
 
 
 def _row(row: sqlite3.Row) -> dict[str, Any]:
@@ -138,8 +116,8 @@ class TerminalManager:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._tasks: set[asyncio.Task] = set()
         self._prune_task: asyncio.Task | None = None
-        # ended terminals whose programs started apart still run (ВО39): the terminal -> (its project, its job)
-        self._left: dict[str, tuple[str | None, winjob.Job]] = {}
+        # ended terminals whose programs started apart still run (ВО39): the terminal -> (its project, what holds them)
+        self._left: dict[str, tuple[str | None, Any]] = {}
         self._starting = asyncio.Lock()  # a terminal starting: stop() waits till it is one of the live ones
         self._closed = False  # stopped: no terminal starts any more (the hub stops, 2026-11-11)
 
@@ -180,7 +158,7 @@ class TerminalManager:
         for task in list(self._tasks):
             with contextlib.suppress(asyncio.CancelledError):
                 await task
-        for terminal_id in list(self._left):  # what ended terminals left going (ВО39): closing the job ends it
+        for terminal_id in list(self._left):  # what ended terminals left going (ВО39): letting go of it ends it
             self._let_go(terminal_id)
 
     # --- reading ---
@@ -267,7 +245,7 @@ class TerminalManager:
                 console = await asyncio.to_thread(consoles.spawn, launch, cwd, env, cols, rows)
             except consoles.ConsoleError as exc:
                 raise TerminalError(str(exc)) from exc
-            job = await asyncio.to_thread(_job_of, console.pid)  # at once: before its shell starts anything of its own
+            held = await asyncio.to_thread(consoles.hold, console.pid)  # at once: before its shell starts its own
             shown, kind = launch.shown, launch.kind
             self._folder.mkdir(parents=True, exist_ok=True)
             live = _Live(
@@ -276,7 +254,7 @@ class TerminalManager:
                 console=console,
                 pid=console.pid,
                 log=self.log_path(terminal_id).open("a", encoding="utf-8", newline=""),
-                job=job,
+                held=held,
             )
             await self._db.acall(
                 lambda conn: conn.execute(
@@ -323,10 +301,10 @@ class TerminalManager:
         await asyncio.to_thread(_end, live, 2.0)
 
     def _let_go(self, terminal_id: str) -> None:
-        """What an ended terminal left going ends (ВО39): its job is closed."""
-        _project, job = self._left.pop(terminal_id, (None, None))
-        if job is not None:
-            job.close()
+        """What an ended terminal left going ends (ВО39): what holds it is let go of."""
+        _project, held = self._left.pop(terminal_id, (None, None))
+        if held is not None:
+            held.close()
 
     async def end_project(self, project_id: str) -> int:
         """A project is leaving AFO (ВО37): its terminals end, with everything started in them, and what its ended
@@ -342,7 +320,7 @@ class TerminalManager:
         await asyncio.sleep(0)  # let the readers' last callbacks run
         for live in mine:
             await self._ended(live.id, None)
-        for terminal_id, (project, _job) in list(self._left.items()):
+        for terminal_id, (project, _held) in list(self._left.items()):
             if project == project_id:
                 self._let_go(terminal_id)
         if mine:
@@ -473,15 +451,15 @@ class TerminalManager:
         live = self._live.pop(terminal_id, None)  # first, so a second call (the reader and stop()) does nothing
         if live is None:
             return
-        if live.job is not None:  # ВО39: its program ended - what it started apart may go on, and is still held
-            for known, (_project, job) in list(self._left.items()):
-                if not job.active():  # an older terminal's has ended by itself since
+        if live.held is not None:  # ВО39: its program ended - what it started apart may go on, and is still held
+            for known, (_project, held) in list(self._left.items()):
+                if not held.active():  # an older terminal's has ended by itself since
                     self._let_go(known)
-            if live.job.active() and not live.stopping and not self._closed:
-                self._left[terminal_id] = (live.project_id, live.job)
+            if live.held.active() and not live.stopping and not self._closed:
+                self._left[terminal_id] = (live.project_id, live.held)
             else:
-                live.job.close()
-            live.job = None
+                live.held.close()
+            live.held = None
         await self._publish_pending(live)  # the last output goes before the end
         with live.lock:
             if live.log is not None:
