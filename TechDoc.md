@@ -8526,7 +8526,11 @@ Mac ничего не запускалось, номера строк — на `
     размера, `exit 4`; общие тесты терминалов — с командами своей системы, cmd, PowerShell и `Start-Process` — только
     Windows.
   - M1.2б Клавиши окна терминала на Mac: Qt меняет Ctrl и Cmd местами — Control (для Qt Meta) даёт управляющие
-    символы, Cmd+V — вставка, прочие Cmd — окну (Cmd+Q, Cmd+W); `app/ui/terminals.py`, `TerminalPanel.qml`.
+    символы, Cmd+V — вставка, прочие Cmd — окну (Cmd+Q, Cmd+W); Option с буквой — сама буква раскладки (@ и скобки
+    на многих раскладках), как в Terminal.app, а не Esc и буква. Решение «чья клавиша» — в `app/ui/terminals.py`
+    (`window_keeps`, слот `takes`), `TerminalPanel.qml` только спрашивает. Тесты: перевод клавиш Mac (идёт везде) и
+    настоящий QML — Control+C даёт прерывание, Ctrl+L — терминалу, панели окна — окну, на Mac Cmd+Q — окну, Cmd+V —
+    вставка.
   - M1.3 Процессы: группа процесса вместо Job object (`start_new_session`, `os.killpg`, предел памяти — замером psutil);
     хаб — в своей сессии и переживает окно; `release.py` и прочие `creationflags` — только на Windows; порты — через
     `Process.net_connections()` по процессам. `python -m hub stop` на Mac ждёт зомби (найдено в M1.1): хаб кончился,

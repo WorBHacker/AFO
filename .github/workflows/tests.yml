@@ -28,6 +28,8 @@ jobs:
             tests: >-
               tests/test_installer.py tests/test_terminals.py tests/test_commands.py tests/test_claude_code.py
               tests/test_client_rights.py tests/test_entry_points.py
+              tests/test_ui.py::test_key_sequences tests/test_ui.py::test_a_macs_keys_in_the_terminal
+              tests/test_ui.py::test_the_terminals_keys_in_the_window tests/test_ui.py::test_terminal_panel
           - os: macos-26  # Apple Silicon; macos-14 is retired (GitHub, 2026-11)
             lock: requirements-macos.lock
             tests: >-
@@ -35,6 +37,8 @@ jobs:
               tests/test_installer.py::test_the_mac_has_its_own_lock_at_the_same_versions
               tests/test_entry_points.py::test_the_hub_imports_where_there_is_no_pywinpty
               tests/test_terminals.py
+              tests/test_ui.py::test_key_sequences tests/test_ui.py::test_a_macs_keys_in_the_terminal
+              tests/test_ui.py::test_the_terminals_keys_in_the_window tests/test_ui.py::test_terminal_panel
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:

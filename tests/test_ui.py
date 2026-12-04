@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import struct
+import sys
 import time
 from collections import Counter
 from datetime import UTC, datetime, timedelta
@@ -4413,8 +4414,84 @@ def test_key_sequences():
     assert key_sequence(k.Key_Shift.value, SHIFT, "") == ""
 
 
+MAC = sys.platform == "darwin"
+
+
+def test_a_macs_keys_in_the_terminal():
+    """The macOS plan, M1.2b: Qt on a Mac gives Cmd as Control and the key marked Control as Meta. The console's
+    Control is the key marked so; Option gives the letter the keyboard's layout makes (@ and brackets on many layouts),
+    as in Terminal.app, where Alt elsewhere is Meta; Cmd is the window's, but Cmd+V pastes."""
+    from app.ui.terminals import ALT, CTRL, META, SHIFT, console_modifiers, key_sequence, window_keeps
+
+    k = Qt.Key
+    assert console_modifiers(META | SHIFT, mac=True) == CTRL | SHIFT  # the key marked Control
+    assert console_modifiers(CTRL | SHIFT, mac=True) == SHIFT  # Cmd: none of the console's
+    assert console_modifiers(CTRL | META, mac=False) == CTRL | META  # elsewhere as Qt gives them
+    assert key_sequence(k.Key_C.value, console_modifiers(META, mac=True), "\x03") == "\x03"
+    assert key_sequence(k.Key_At.value, ALT, "@", mac=True) == "@"  # Option+L on a German Mac
+    assert key_sequence(k.Key_Left.value, ALT, "", mac=True) == "\x1b[1;3D"  # a key with no letter: as ever
+    assert key_sequence(k.Key_X.value, ALT, "x") == "\x1bx"
+    assert window_keeps(k.Key_Q.value, CTRL, mac=True) and window_keeps(k.Key_J.value, CTRL, mac=True)
+    assert not window_keeps(k.Key_V.value, CTRL, mac=True)  # Cmd+V: pasted into the terminal
+    assert not window_keeps(k.Key_J.value, META, mac=True)  # Control+J: the terminal's
+    assert window_keeps(k.Key_J.value, CTRL, mac=False) and not window_keeps(k.Key_L.value, CTRL, mac=False)
+
+
+def test_the_terminals_keys_in_the_window(qapp):
+    """Real QML (M1.2b): the key marked Control gives the terminal its Control - Ctrl+C, the interrupt - and Ctrl+L
+    stays the terminal's; the window keeps its own shortcuts, and on a Mac every Cmd one but Cmd+V, which pastes:
+    Cmd+Q quits AFO rather than being typed into the shell."""
+    from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtGui import QKeyEvent
+
+    from app.ui.main import QuickApp
+
+    mods = Qt.KeyboardModifier
+    control = mods.MetaModifier if MAC else mods.ControlModifier  # the key marked Control, as Qt gives it
+    command = mods.ControlModifier  # Cmd on a Mac, Ctrl elsewhere: the window's shortcuts
+
+    def overrides(item, code, modifiers) -> bool:
+        event = QKeyEvent(QEvent.Type.ShortcutOverride, code, modifiers)
+        event.ignore()
+        QApplication.sendEvent(item, event)
+        return event.isAccepted()
+
+    def press(item, code, modifiers, text="") -> None:
+        for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            QApplication.sendEvent(item, QKeyEvent(kind, code, modifiers, text))
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client = quick.controller, FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.setMode("projects")
+        app.projects.openProject("p1")
+        terms = app.terminals
+        wait_until(lambda: terms.tabs)
+        terms.setPanelOpen(True)
+        terms.openTerminal("t1")
+        wait_until(lambda: terms._emus["t1"].loaded)
+        keys = quick.window.findChild(QObject, "terminalKeys")
+        press(keys, Qt.Key.Key_C, control, "\x03")
+        wait_until(lambda: [d for _, d in client.inputs] == ["\x03"])
+        assert overrides(keys, Qt.Key.Key_L, control)  # Ctrl+L, the shell's clear: not the window's
+        assert not overrides(keys, Qt.Key.Key_J, command)  # the window's panels
+        if MAC:
+            assert not overrides(keys, Qt.Key.Key_Q, command)
+            assert overrides(keys, Qt.Key.Key_V, command)
+            app.copy("pasted")
+            press(keys, Qt.Key.Key_V, command)
+            wait_until(lambda: [d for _, d in client.inputs][-1:] == ["pasted"])
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_terminal_panel(app):
-    from app.ui.terminals import CTRL
+    from app.ui.terminals import CTRL, META
+
+    control = META if MAC else CTRL  # the key marked Control, as Qt gives it
 
     terms, client = app.terminals, app.client
     app.setMode("projects")
@@ -4443,7 +4520,7 @@ def test_terminal_panel(app):
     # keys go out in order; Ctrl+C is the interrupt
     assert terms.key(Qt.Key.Key_A.value, 0, "a")
     assert terms.key(Qt.Key.Key_Return.value, 0, "\r")
-    assert terms.key(Qt.Key.Key_C.value, CTRL, "\x03")
+    assert terms.key(Qt.Key.Key_C.value, control, "\x03")
     wait_until(lambda: len(client.inputs) == 3)
     assert [d for _, d in client.inputs] == ["a", "\r", "\x03"]
     terms.setViewSize(50, 6)
