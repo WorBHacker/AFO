@@ -85,7 +85,7 @@ from .completion import Completions
 from .computer import Computer, vision_eyes
 from .connections import ConnectionLock
 from .connections import kept as kept_secrets
-from .db import Database
+from .db import Database, SchemaMismatch
 from .director import Director
 from .editor import Editor
 from .enhance import Enhance
@@ -219,7 +219,15 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         paths = settings.paths.ensure()
         keep_private(paths.root)  # the data folder is never served through a project, even LocalChat's own (D46)
         db = Database(paths.db)
-        applied = migrate_keeping_a_copy(db, paths.backups)  # a copy of the database first (D46)
+        try:
+            applied = migrate_keeping_a_copy(db, paths.backups)  # a copy of the database first (D46)
+        except SchemaMismatch as exc:  # a newer AFO's database, or another build's (ВО110): not used, said why
+            log.error("the database %s is not this program's: %s", paths.db, exc)
+            db.close()
+            with contextlib.suppress(OSError):
+                paths.refused.write_bytes(str(exc).encode("utf-8"))  # the window waiting for the hub says it at once
+            raise
+        paths.refused.unlink(missing_ok=True)
         if applied:
             log.info("database %s: applied migrations %s", paths.db, applied)
         token_file = db.call(lambda conn: ensure_app_token(conn, paths.tokens))

@@ -16,9 +16,10 @@ import sqlite3
 from datetime import date, datetime
 from pathlib import Path
 
-from common.i18n import decimal, tr
+from common.i18n import N_, decimal, tr
 
-from .db import Database, available_migrations, current_version, migrate, read_only
+from .db import Database, SchemaMismatch, available_migrations, current_version, migrate, read_only
+from .db.migrate import check
 
 log = logging.getLogger("hub.backup")
 
@@ -105,6 +106,23 @@ def migrate_keeping_a_copy(db: Database, folder: Path, now: datetime | None = No
         except OSError, sqlite3.Error:
             log.exception("the copy of the database before migrations failed; migrating without it")
     return db.call(migrate)
+
+
+OLDER = N_("база данных старше этой программы (схема {have}, программа знает до {top}): запустите AFO этой версии — "
+           "хаб обновит базу, сохранив копию прежней; команда базу не обновляет")  # fmt: skip
+
+
+def ready_for_a_command(db: Database, folder: Path) -> None:
+    """A command of the console (`token`, `telegram`, `connections reset`) on the database as it is (the audit of
+    internal errors, ВО110): one not this program's is refused as the hub refuses it; an older one is left to the
+    hub - a command of a newer checkout brought up the installed AFO's database, with that older hub running on it;
+    only a new database is made here, as before."""
+    db.call(check)
+    have, top = db.call(current_version), available_migrations()[-1][0]
+    if have and have < top:
+        raise SchemaMismatch(tr(OLDER, have=have, top=top))
+    if not have:
+        migrate_keeping_a_copy(db, folder)
 
 
 def restorable(folder: Path) -> list[Path]:

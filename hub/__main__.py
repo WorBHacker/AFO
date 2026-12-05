@@ -39,7 +39,7 @@ from common.paths import DataPaths
 
 from . import backup, language
 from .auth import APP_CLIENT, create_client, list_clients, revoke_client
-from .db import Database, read_only, utc_now
+from .db import Database, SchemaMismatch, read_only, utc_now
 from .secret_filter import clean
 from .settings import HubSettings
 from .singleton import AlreadyRunning, InstanceLock
@@ -235,7 +235,7 @@ def token_command(settings: HubSettings, args: argparse.Namespace) -> int:
     paths = settings.paths.ensure()
     db = Database(paths.db)
     try:
-        backup.migrate_keeping_a_copy(db, paths.backups)
+        backup.ready_for_a_command(db, paths.backups)  # not a database of another AFO, nor brought up (ВО110)
         if args.action == "create":
             try:
                 token = db.call(lambda conn: create_client(conn, args.name, cloud=not args.local))
@@ -314,7 +314,7 @@ def telegram_command(settings: HubSettings, args: argparse.Namespace) -> int:
     paths = settings.paths.ensure()
     db = Database(paths.db)
     try:
-        backup.migrate_keeping_a_copy(db, paths.backups)
+        backup.ready_for_a_command(db, paths.backups)  # not a database of another AFO, nor brought up (ВО110)
         store = default_secret_store()
         has_token = bool(store.get(TOKEN))
         if args.action in ("link", "unlink") and not _password_given(store):
@@ -410,7 +410,7 @@ def connections_command(settings: HubSettings, args: argparse.Namespace) -> int:
     paths = settings.paths.ensure()
     db = Database(paths.db)
     try:
-        backup.migrate_keeping_a_copy(db, paths.backups)
+        backup.ready_for_a_command(db, paths.backups)  # not a database of another AFO, nor brought up (ВО110)
         removed = db.call(lambda conn: reset(store, conn))
     finally:
         db.close()
@@ -545,7 +545,14 @@ def main(argv: list[str] | None = None) -> int:
     database.add_argument("action", choices=("restore",))
     database.add_argument("name", nargs="?", help="the copy to restore; without it, the list of copies")
     args = parser.parse_args(argv)
+    try:
+        return _run(settings, args)
+    except SchemaMismatch as exc:  # a newer AFO's database, or another build's, or one the hub brings up (ВО110)
+        print(tr("Не сделано: {error}", error=exc), file=sys.stderr)
+        return 2
 
+
+def _run(settings: HubSettings, args: argparse.Namespace) -> int:
     if args.command == "token":
         return token_command(settings, args)
     if args.command == "key":

@@ -1,7 +1,11 @@
+import os
 import sqlite3
+import subprocess
 import sys
+import time
 
 import pytest
+from fastapi.testclient import TestClient
 
 from common.paths import data_paths
 from hub.db import Database, available_migrations, current_version, migrate
@@ -74,6 +78,72 @@ def test_failed_migration_is_rolled_back(db, monkeypatch):
         db.call(migrate)
     assert db.call(current_version) == real[-1][0]
     assert db.call(lambda c: c.execute("SELECT name FROM sqlite_master WHERE name = 'half_done'").fetchone()) is None
+
+
+def _command(*args: str) -> subprocess.CompletedProcess:
+    """`python -m hub …` as the person runs it, on the test's own data folder (the environment is inherited)."""
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    return subprocess.run([sys.executable, "-m", "hub", *args], capture_output=True, text=True, encoding="utf-8",
+                          env=env, timeout=120)  # fmt: skip
+
+
+def test_a_database_not_this_programs_is_refused_in_words(db, monkeypatch):
+    """The audit of internal errors, ВО110: a database a newer AFO had brought up was used by an older one silently -
+    old code on a new schema - and a command of a newer checkout (`token`, `telegram`, `connections reset`) brought
+    up whatever database it found, the installed AFO's too, while that older hub ran on it; migrations were matched
+    by their numbers alone, so a database brought up by another build (this branch's 070 and portion 11's 070) lost
+    the other's quietly. Now the hub and the commands refuse such a database in words that name the way back, the
+    window says it at once instead of «хаб не запустился за 30 с», and a command leaves an older database to the
+    hub, which keeps a copy first."""
+    from hub import locate
+    from hub.server import create_app
+    from hub.settings import LLAMA_SWAP_URL_ENV, HubSettings
+
+    monkeypatch.setenv(LLAMA_SWAP_URL_ENV, "http://127.0.0.1:9")  # nothing of the person's llama-swap is asked
+    db.call(migrate)
+    top = available_migrations()[-1][0]
+    db.call(lambda c: c.execute("INSERT INTO schema_migrations (version, name) VALUES (?, 'from_a_newer_afo')",
+                                (top + 1,)))  # fmt: skip
+    done = _command("token", "list")
+    assert done.returncode == 2 and "новее" in done.stderr, (done.returncode, done.stdout, done.stderr)  # old: 0
+    assert "python -m hub db restore" in done.stderr
+    with pytest.raises(migrate_module.SchemaMismatch, match="новее"), TestClient(create_app(HubSettings.from_env())):
+        pass  # the hub does not start on it (the old code served)
+    paths = data_paths()
+    assert "новее" in paths.refused.read_text(encoding="utf-8")
+    paths.refused.unlink()
+    began = time.monotonic()
+    with pytest.raises(locate.HubUnavailable, match="новее"):  # the window: the reason, not 30 s and «hub.log»
+        locate.running_hub(paths, timeout=60)
+    assert time.monotonic() - began < 30
+
+    db.call(lambda c: c.execute("DELETE FROM schema_migrations WHERE version = ?", (top + 1,)))
+    db.call(lambda c: c.execute("UPDATE schema_migrations SET name = 'another_builds' WHERE version = ?", (top,)))
+    done = _command("token", "list")  # another build's migration of the same number
+    assert done.returncode == 2 and "another_builds" in done.stderr, (done.returncode, done.stderr)  # old: 0
+
+    every = available_migrations()
+    older = Database(paths.root / "older.db")
+    try:
+        monkeypatch.setattr(migrate_module, "available_migrations", lambda: every[:-1])
+        older.call(migrate)
+    finally:
+        older.close()
+        monkeypatch.setattr(migrate_module, "available_migrations", lambda: every)
+    db.close()
+    paths.db.unlink()
+    for suffix in ("-wal", "-shm"):
+        paths.db.with_name(paths.db.name + suffix).unlink(missing_ok=True)
+    (paths.root / "older.db").rename(paths.db)
+    done = _command("token", "list")  # an older database: the hub brings it up, with a copy, not a command
+    assert done.returncode == 2 and "старше" in done.stderr, (done.returncode, done.stderr)  # old: 0, brought up
+    reopened = Database(paths.db)
+    try:
+        assert reopened.call(current_version) == top - 1
+    finally:
+        reopened.close()
+    paths.db.unlink()
+    assert _command("token", "list").returncode == 0  # a new database is made by the command as before
 
 
 def test_transaction_rolls_back_on_error(db):
