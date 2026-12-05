@@ -623,6 +623,27 @@ def test_a_model_that_does_not_start_gets_its_old_settings_back(hub):
     assert hub.post("/v1/llama/restore", json={"backup": "../hub.db"}).status_code == 404
 
 
+def test_a_copy_not_in_utf8_is_not_put_back_and_said_so(hub):
+    """(models step 12c) A copy of config.yaml saved since in the computer's own encoding (an editor opened it): the
+    trial of settings that did not start took it back with the reader that refuses such a file - a 500, the trial's
+    answer lost; and «Вернуть» of it read it as UTF-8 - a 500 too. Each is said in words now, and the file is not
+    touched."""
+    done = hub.put("/v1/llama/models/big", json={"changes": {"gpu_layers": 120}}).json()
+    copy = hub.config.parent / done["backup"]
+    ansi = CONFIG.replace("one address for every local model", "один адрес для всех моделей").encode("cp1251")
+    copy.write_bytes(ansi)
+    written = hub.config.read_bytes()
+    FakeLlamaSwap.fail = True
+    trial = hub.post("/v1/llama/models/big/trial")
+    assert trial.status_code == 200, trial.text
+    assert not trial.json()["ok"] and "UTF-8" in trial.json()["not_restored"], trial.json()
+    assert hub.config.read_bytes() == written
+    FakeLlamaSwap.fail = False
+    refused = hub.post("/v1/llama/restore", json={"backup": done["backup"]})
+    assert refused.status_code == 422 and "не в UTF-8" in refused.json()["detail"], refused.text
+    assert hub.config.read_bytes() == written
+
+
 def test_a_trial_past_the_video_memory_says_so(hub, tmp_path):
     """Past the video memory a model still starts on Windows - the NVIDIA driver lends it shared memory - and answers
     several times slower: live (stage 28) an 8B at 262144 tokens answered «на связи» at 16 tok/s instead of 83, and the

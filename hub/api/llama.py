@@ -206,10 +206,15 @@ async def _take_back(request: Request, tried: tuple[str, Path, str]) -> dict[str
         except OSError:
             return {"not_restored": tr("копии прежних настроек ({backup}) уже нет — настройки модели остались как "
                                        "записаны", backup=backup.name)}  # fmt: skip
+        except llama_config.ConfigError:  # (models step 12c) a copy not in UTF-8: said, not a 500
+            return {"not_restored": tr("копия прежних настроек ({backup}) сохранена не в UTF-8 — настройки модели "
+                                       "остались как записаны", backup=backup.name)}  # fmt: skip
         try:
             now = await asyncio.to_thread(llama_config.read, path)
         except OSError:  # no file to keep anything of: the copy, as before
             now = None
+        except llama_config.ConfigError as exc:  # saved since in another encoding: AFO does not change it
+            return {"not_restored": tr("прежние настройки не возвращены: {error}", error=exc)}
         if now is None or llama_config.fingerprint(now) == left:
             await asyncio.to_thread(llama_config.restore, path, backup)
             back = copy
@@ -256,10 +261,19 @@ async def restore(request: Request, body: Restore, client: Annotated[Client, Dep
     if found is None:
         raise HTTPException(status_code=404, detail=f"no copy {body.backup!r} beside the config")
     async with llama_config.writing():
-        # the copy's text as it is, the mark it may begin with too (ВО23): `write` puts no second one
-        await asyncio.to_thread(llama_config.write, path, found.read_text(encoding="utf-8"))  # the current one kept
+        # the copy's text as it is - the mark it may begin with too (ВО23): `write` puts no second one; its line ends
+        # too (ВО85). One not in UTF-8 is refused in words (models step 12c: it was a 500)
+        try:
+            copy = (await asyncio.to_thread(found.read_bytes)).decode("utf-8")
+        except OSError as exc:
+            raise HTTPException(status_code=404, detail=f"the copy {body.backup!r} is not readable: {exc}") from exc
+        except UnicodeDecodeError as exc:
+            raise HTTPException(status_code=422, detail=tr("копия {backup} сохранена не в UTF-8 — AFO её не "
+                                                           "возвращает", backup=body.backup)) from exc  # fmt: skip
+        await asyncio.to_thread(llama_config.write, path, copy)  # the current one kept
         request.app.state.llama_trial = None  # the person's own choice of the file: no trial takes a write back now
-        verified, problem = await _verify(request, list(llama_config.model_blocks(_read(path))), None)
+        text = await asyncio.to_thread(_read, path)
+        verified, problem = await _verify(request, list(llama_config.model_blocks(text)), None)
     await request.app.state.bus.publish("llama.config", {"restored": body.backup, "verified": verified})
     await request.app.state.gateway.sync_catalog()
     return {"verified": verified, "problem": problem, **await _listing(request)}
