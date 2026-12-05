@@ -1088,6 +1088,46 @@ def test_a_video_that_stops_moving_is_stopped_in_the_engine(hub, monkeypatch):
     assert broken["status"] == "failed" and broken["error"].endswith("CUDA error: out of memory"), broken["error"]
 
 
+def test_a_video_whose_vae_is_on_the_processor_turns_its_frames_past_the_stall_limit(hub, monkeypatch):
+    """M3.4 live, Apple M1 Pro: after a video's last step sd-server's job says nothing new until the clip is done - and
+    a Mac's chip turns the frames on the processor (`--backend vae=cpu`: Metal has no direct conv3d): Wan2.2-TI2V-5B's
+    2 s clip, 4 steps in 174 s, then ≈ 46 min of its VAE - past VIDEO_STALL_S, the clip would be stopped «стоит без
+    хода» every time. A model whose VAE is on the processor: after its last step only its whole time
+    (VIDEO_TIMEOUT_S) stops it, and the window is told the time meanwhile (the step stays the last); one that stops
+    moving before its last step - stopped as before; a card's model (its VAE on the card) - as before."""
+    for name, value in (("VIDEO_STALL_S", 0.5), ("VIDEO_TIMEOUT_S", 4.0), ("CANCEL_WAIT_S", 0.4),
+                        ("VIDEO_CLOCK_S", 0.1)):  # fmt: skip
+        monkeypatch.setattr(visual, name, value, raising=False)
+    mac = {**CLIP_PLAN, "build": "metal", "flags": [*WAN_FLAGS, "--vae-tiling", "--max-vram", "-2", "--backend",
+                                                    "vae=cpu"]}  # fmt: skip
+    _install(hub, "clip", mac)
+    _install(hub, "card", CLIP_PLAN)
+    steps = [(1, 1, 4), (1, 2, 4), (1, 3, 4), (1, 4, 4)]
+
+    def film(model, **fake):
+        for key, value in fake.items():
+            setattr(FakeDrawSwap, key, value)
+        FakeDrawSwap.polls = 0
+        job = hub.post("/v1/visual/videos", json={"prompt": "a fox", "model": model}).json()["job"]
+        return _wait(hub, job["id"], "done", "failed", timeout=15.0)
+
+    turned = film("clip", passes=steps, video_polls=36)  # its frames turned for longer than the stall limit
+    assert turned["status"] == "done", turned["error"]
+    told = [p for k, p in hub.seen if k == "visual.progress" and p["id"] == turned["id"]]
+    after = told[[(p["step"], p["steps"]) for p in told].index((4, 4)) :]
+    assert len(after) > 3 and all((p["step"], p["steps"]) == (4, 4) for p in after)  # the time, the last step kept
+    assert [p["seconds"] for p in after] == sorted(p["seconds"] for p in after) and after[-1]["seconds"] > 0.5
+    assert not FakeDrawSwap.cancels
+
+    stalled = film("clip", passes=steps[:3], video_polls=10_000)  # three steps, then nothing: as before
+    assert stalled["status"] == "failed" and "хода" in stalled["error"], stalled["error"]
+    endless = film("clip", passes=steps, video_polls=10_000)  # its last step, then nothing for its whole time
+    assert endless["status"] == "failed" and "не готово" in endless["error"], endless["error"]
+    card = film("card", passes=steps, video_polls=10_000)  # a card's VAE: no such wait, as before
+    assert card["status"] == "failed" and "хода" in card["error"], card["error"]
+    assert len(FakeDrawSwap.cancels) == 3 and not hub.app.state.visual.holding
+
+
 def test_a_trial_video_past_its_time_is_stopped_in_the_engine(hub, monkeypatch):
     """Stage 48's review, finding 6: an install's trial video past its 15 minutes left sd-server filming too."""
     monkeypatch.setattr(visual, "TRIAL_TIMEOUT_S", 0.4)

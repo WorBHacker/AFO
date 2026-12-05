@@ -1103,6 +1103,39 @@ def test_a_macs_picture_model_comes_with_the_metal_engine_alone(hub, monkeypatch
     assert not FakeHub.github_auth and len(hub.get("/v1/install/jobs").json()["jobs"]) == 1  # nothing else asked
 
 
+def test_a_macs_video_model_turns_its_frames_into_pictures_on_the_processor(hub, monkeypatch):
+    """M3.4 live, Apple M1 Pro: Wan2.2-TI2V-5B Turbo's trial (480×288, 9 frames) - its 4 steps on the chip's graphics
+    13 s, its VAE there (sd.cpp's Metal has no direct conv3d) 905 s: past the trial's 15 minutes, the model withdrawn;
+    the VAE on the processor - 177 s. A video model's engine on a Mac's chip (the plan's build `metal`) is started
+    with its VAE on the processor (`--backend vae=cpu`: the engine's auto-fit keeps the rest on the graphics), its
+    tiles as before; a picture model's (a 2D VAE: seconds on the graphics) and a card's video model - as they were;
+    a family that names its own `--backend` keeps it."""
+    monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{FakeHub.port}")
+    catalog = json.loads(mi.CATALOG.read_text(encoding="utf-8"))
+    probe = {**CLIP, "id": "probe", "name": "Probe", "mac": True}
+    catalog["pictures"] = [DRAW, CLIP, probe]
+    mi.CATALOG.write_text(json.dumps(catalog), encoding="utf-8")
+    installer = hub.app.state.installer
+    monkeypatch.setattr(installer, "machine", lambda: MAC_MACHINE)
+    for model_id in ("probe", "draw"):
+        job = hub.post("/v1/install/pictures", json={"id": model_id}).json()["job"]
+        done = wait_for(hub, job["id"], "done", "failed")
+        assert done["status"] == "done", done["error"]
+    text = hub.config.read_text(encoding="utf-8")
+    clip = lc.model_view(text, "probe")["command"].split()
+    assert clip[clip.index("--backend") + 1] == "vae=cpu", "a Mac's video model turns its frames on the graphics"
+    assert "--vae-tiling" in clip and "--max-vram" in clip  # its tiles and its reserve, as before
+    assert "--backend" not in lc.model_view(text, "draw")["command"]  # a picture: on the graphics, as it was
+
+    plan = {"kind": "video", "set": "probe", "build": "metal", "flags": [*probe["flags"], "--vae-tiling"]}
+    assert mi.flags_now(plan, [probe]).count("--backend") == 1  # written again: once
+    own = {**probe, "flags": [*probe["flags"], "--backend", "vae=MTL0"]}  # a family's own place for its VAE
+    flags = mi.flags_now(plan, [own])
+    assert flags.count("--backend") == 1 and flags[flags.index("--backend") + 1] == "vae=MTL0"
+    for build in ("cuda12", "vulkan", "cpu"):  # a card's, a processor's: as they were
+        assert "--backend" not in mi.flags_now({**plan, "build": build}, [probe])
+
+
 def test_a_picture_model_installed_with_its_engine_tried_and_removed(hub, monkeypatch):
     """29.3 (D55): a picture model - files from three repositories - and, with the first one, the picture engine's
     pinned build from GitHub; the trial is a picture through llama-swap, a blank one does not count. 29.4в: beside

@@ -641,7 +641,8 @@ def installed(conn, kind: str = "image") -> list[dict[str, Any]]:
     size, steps, cfg, cpu_id - its block on the processor's build, or "", sampler, high_steps - a pair's high half's
     (--high-noise-steps, 0 - sd.cpp splits `steps` at --moe-boundary), flow_shift, clip - a video family's own (48.3;
     one installed before - TI2V-5B's), modes - how it films (48.5; one installed before - by words), sound - whether
-    it films with sound (52.3): its audio VAE is among its files}."""
+    it films with sound (52.3): its audio VAE is among its files, vae_cpu - its VAE on the processor (M3.4: a Mac's
+    chip, `--backend vae=cpu`)}."""
     out = []
     for row in conn.execute("SELECT model_id, name, plan, files FROM model_installs WHERE status = 'done' "
                             "ORDER BY name"):  # fmt: skip
@@ -656,7 +657,8 @@ def installed(conn, kind: str = "image") -> list[dict[str, Any]]:
                     "high_steps": int(_flag(flags, "--high-noise-steps", 0)),  # a pair's high half's (48's review)
                     "flow_shift": _flag(flags, "--flow-shift", 0.0), "clip": clip_of(plan.get("clip")),
                     "modes": [m for m in plan.get("modes") or ["text"] if m in VIDEO_MODES],
-                    "sound": any(f.get("role") == SOUND_ROLE for f in json.loads(row["files"] or "[]"))})  # fmt: skip
+                    "sound": any(f.get("role") == SOUND_ROLE for f in json.loads(row["files"] or "[]")),
+                    "vae_cpu": "vae=cpu" in _text_flag(flags, "--backend", "").split(",")})  # fmt: skip
     return out
 
 
@@ -1768,18 +1770,21 @@ class Visual:
                                 error = tr(CARD_WORDS)
                             break
                         now = time.monotonic()
+                        # (M3.4 live) its frames turned by a VAE on the processor (a Mac's chip): after the last step
+                        # no step comes for tens of minutes - its time, as one that gives no step
+                        turning = model["vae_cpu"] and steps.shown is not None and steps.shown[0] >= steps.shown[1]
                         if (step := steps.seen(state.get("preview"))) is not None:  # each step once, as a picture's
                             await self._said(job_id, *step, now - start)
-                        elif steps.shown is None and now - clock >= VIDEO_CLOCK_S:  # no step yet, or none at all
+                        elif (steps.shown is None or turning) and now - clock >= VIDEO_CLOCK_S:  # no step (yet)
                             clock = now
-                            await self._said(job_id, 0, 0, now - start)
+                            await self._said(job_id, *(steps.shown or (0, 0)), now - start)
                         if (state.get("status"), state.get("queue_position"), steps.shown) != where:
                             moved, where = now, (state.get("status"), state.get("queue_position"), steps.shown)
                         # (48's review, finding 6) one that moved and stopped moving; one that gives no step - its time
-                        if steps.shown is not None and now - moved >= VIDEO_STALL_S:
+                        if steps.shown is not None and not turning and now - moved >= VIDEO_STALL_S:
                             error = tr("видео стоит без хода {minutes} мин — остановлено",
                                        minutes=round(VIDEO_STALL_S / 60))  # fmt: skip
-                        elif steps.shown is None and now - start >= VIDEO_TIMEOUT_S:
+                        elif (steps.shown is None or turning) and now - start >= VIDEO_TIMEOUT_S:
                             error = tr("видео не готово и за {hours} ч — остановлено",
                                        hours=round(VIDEO_TIMEOUT_S / 3600))  # fmt: skip
                         if error:

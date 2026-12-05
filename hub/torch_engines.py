@@ -117,8 +117,8 @@ TORCH_PINS = ("filelock==4.1.0", "fsspec==2026.9.0", "jinja2==3.1.6", "markupsaf
               "setuptools==84.2.1", "wheel==0.48.0")  # fmt: skip
 LIBRARIES_SIZE = 40 << 20  # ≈ what those libraries and an engine's own come to from PyPI (56.1)
 # an environment with PyTorch on the disk (56.1: 7.01 GiB) - once, in the uv cache; (M3.3) a Mac's - without CUDA's
-# libraries: an estimate till M3.4 measures it
-TORCH_DISK = (1 << 30) if MAC else int(7.05 * 2**30)
+# libraries (M3.4 live: the uv cache with SAM 2.1's libraries - 0.50 GiB)
+TORCH_DISK = int(0.55 * 2**30) if MAC else int(7.05 * 2**30)
 BASE_DISK = 100 << 20  # uv and its Python (56.1: 0.03 + 0.06 GiB)
 SCRIPTS = Path(__file__).with_name("torch_scripts")  # what an engine runs: AFO's own, in the engine's Python
 # (58) what diffusers and transformers take, as 58.1 had it (uv pip freeze), but PyTorch's own (TORCH_PINS) - the
