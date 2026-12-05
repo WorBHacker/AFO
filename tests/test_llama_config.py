@@ -770,6 +770,22 @@ def test_an_old_copy_held_open_does_not_undo_a_write(tmp_path):
     assert not oldest.exists() and len(lc.backups(path)) == lc.KEEP_BACKUPS
 
 
+def test_a_config_kept_with_crlf_lines_keeps_them(hub):
+    """ВО85 (models step 6): a config.yaml whose lines end in CRLF - Windows' own way, as Notepad and many editors keep
+    it - was read without the CR, and AFO's write gave it back with LF: every line of the file changed for one setting,
+    and a person comparing it with their own copy saw the whole file as new. Now a file that had CRLF keeps it; the
+    copy beside it is the file as it was; llama-swap reads the change as before."""
+    crlf = CONFIG.replace("\n", "\r\n").encode("utf-8")
+    hub.config.write_bytes(crlf)
+    done = hub.put("/v1/llama/models/big", json={"changes": {"context": 49152}}).json()
+    assert done["changed"] and done["verified"], done
+    data = hub.config.read_bytes()
+    assert data.count(b"\n") == data.count(b"\r\n") == crlf.count(b"\r\n"), "a line without its CR"
+    assert data == lc.edit(CONFIG, "big", {"context": 49152}).replace("\n", "\r\n").encode("utf-8")
+    assert (hub.config.parent / done["backup"]).read_bytes() == crlf  # the file as it was, byte for byte
+    assert lc.model_view(lc.read(hub.config), "big")["context"] == 49152
+
+
 # llama-server --help of b11899 (2026-11-13) - its own lines, those of the options a launch with speculative decoding
 # takes, out of 750
 KINDS = ("none,draft-simple,draft-eagle3,draft-mtp,draft-dflash,draft-dspark,ngram-simple,ngram-map-k,"

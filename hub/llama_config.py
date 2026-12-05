@@ -1031,9 +1031,11 @@ def write(path: Path, text: str, *, now: datetime | None = None, backup: Path | 
     """A copy of the file as it was beside it - under a name of its own (`free_copy`; `backup` - one taken for it
     already) -, then the new text in its place (whole or not at all). A file that began with the mark (MARK) begins
     with it again (ВО23): `read` gave its text without it, and the program the person saves the file with reads it by
-    that mark; a text that has the mark itself - a copy's, read as it is - gets no second one. The copies past the
-    last KEEP_BACKUPS go after it; one another program holds stays for the next write (ВО87: its PermissionError, the
-    new text in place, made the callers take the file for not written)."""
+    that mark; a text that has the mark itself - a copy's, read as it is - gets no second one. A file whose lines end
+    in CRLF keeps them (ВО85: `read` gives the lines without the CR, and the file the person keeps in Windows' way
+    came back with every line changed). The copies past the last KEEP_BACKUPS go after it; one another program holds
+    stays for the next write (ВО87: its PermissionError, the new text in place, made the callers take the file for not
+    written)."""
     backup = backup or free_copy(path, now)
     try:
         shutil.copy2(path, backup)
@@ -1041,8 +1043,10 @@ def write(path: Path, text: str, *, now: datetime | None = None, backup: Path | 
         with contextlib.suppress(OSError):  # the name let go: an empty copy is none
             backup.unlink()
         raise
-    with open(backup, "rb") as was:  # the copy just made: the file as this write found it
-        marked = was.read(len(MARK)) == MARK
+    was = backup.read_bytes()  # the copy just made: the file as this write found it
+    marked = was.startswith(MARK)
+    if b"\r\n" in was and "\r" not in text:
+        text = text.replace("\n", "\r\n")
     data = text.encode("utf-8")
     partial = path.with_name(f"{path.name}.part")
     partial.write_bytes(data if data.startswith(MARK) or not marked else MARK + data)
