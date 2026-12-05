@@ -34,6 +34,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 import uuid
@@ -73,6 +74,7 @@ from .tuning import RELOADING, server_path
 log = logging.getLogger("hub.install")
 
 CATALOG = Path(__file__).with_name("model_catalog.json")
+MAC = sys.platform == "darwin"
 PURPOSES = {"chat": N_("Разговоры"), "code": N_("Код"), "vision": N_("Понимать картинки"), "image": N_("Рисовать"),
             "video": N_("Видео")}  # fmt: skip
 SD_MACRO = "sd_server"  # the picture models' sd-server in llama-swap's config (29.3)
@@ -1103,11 +1105,16 @@ class Installer:
                     raise InstallError(hf.unsafe_words(entry["file"]), 422)
                 while self.busy():
                     await asyncio.sleep(ENGINE_WAIT_S)
-                drive = pick_drive(await asyncio.to_thread(self.drives), entry["size"] / GIB)
-                if drive is None:
-                    raise InstallError(tr("нет места для черновой модели: нужно {size:.1f} ГБ",
-                                          size=entry["size"] / GIB + DISK_MARGIN_GIB), 507)  # fmt: skip
-                dest = models_root(drive) / "drafts" / PurePosixPath(entry["file"]).name
+                found = await asyncio.to_thread(self.drives)
+                if MAC and not found:  # no drive letters (M2.4): AFO's own models folder; its room - checked below
+                    root = models_home()
+                else:
+                    drive = pick_drive(found, entry["size"] / GIB)
+                    if drive is None:
+                        raise InstallError(tr("нет места для черновой модели: нужно {size:.1f} ГБ",
+                                              size=entry["size"] / GIB + DISK_MARGIN_GIB), 507)  # fmt: skip
+                    root = models_root(drive)
+                dest = root / "drafts" / PurePosixPath(entry["file"]).name
                 await self._download_draft(model_id, entry, dest)
             record = self._drafts.get(str(dest)) or {key: entry[key] for key in ("repo", "file", "sha256", "size")}
             record["waiting"] = sorted({*record.get("waiting", []), model_id})

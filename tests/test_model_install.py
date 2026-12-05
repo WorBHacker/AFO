@@ -15,6 +15,7 @@ import shutil
 import socket
 import stat
 import struct
+import sys
 import threading
 import time
 import zipfile
@@ -1818,6 +1819,17 @@ def test_a_model_is_judged_by_this_computer_not_by_what_is_busy_now(hub):
     assert tuning.COMPUTE_GIB == llama_memory.COMPUTE_GIB  # one figure for llama.cpp's buffers
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's disks have no letters: the folder's own disk")
+def test_a_macs_models_folder_says_its_disks_free_room(hub):
+    """M2.4 (the live check): a Mac has no drive letters - common/disks.py lists none - and «Папка AFO» showed no free
+    room at all. Its free room is the disk's the folder really lies on."""
+    hub.app.state.installer.drives = lambda: []  # a Mac's, as it is
+    home = hub.get("/v1/install/system").json()["home"]
+    real = mi._real_place(Path(home["folder"]))
+    assert home["free_gib"] == pytest.approx(shutil.disk_usage(real).free / GIB, abs=1.0)
+    assert home["free_gib"] > 0 and home["letter"] == ""  # no letter: nothing like «C:» in its row
+
+
 SMALL_BLOCK = """
   "{name}":
     name: "{name}"
@@ -3224,6 +3236,36 @@ def test_a_draft_model_comes_by_itself_and_goes_when_it_gives_nothing(hub, tmp_p
     assert sped_up("tinyone") == ("tinyone", False) and not draft.exists()
     assert not FakeHub.spans and not FakeHub.ranges  # nothing asked of Hugging Face
     assert hub.post("/v1/install/speedup/nope").status_code == 404
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's disks have no letters: AFO's own folder")
+def test_a_macs_draft_model_goes_to_the_models_folder(hub, tmp_path, monkeypatch):
+    """M2.4 (the live check): a draft model went to the drive with room - and a Mac has no drive letters, so
+    «Ускорить» said «нет места для черновой модели» on a disk with hundreds of gigabytes. A Mac's goes to AFO's own
+    models folder, as a model does."""
+    catalog = json.loads(mi.CATALOG.read_text(encoding="utf-8"))
+    catalog["drafts"] = [{"id": "small", "repo": "test/Small-GGUF", "file": "Small-Q8_0.gguf", "name": "Small",
+                          "architectures": ["tiny"]}]  # fmt: skip
+    mi.CATALOG.write_text(json.dumps(catalog), encoding="utf-8")
+    model = tmp_path / "own" / "Tiny-Q4_K_M.gguf"
+    model.parent.mkdir()
+    model.write_bytes(tiny_gguf(400_000, tokens=WORDS))
+    text = hub.config.read_text(encoding="utf-8")
+    block = lc.model_block("tinyone", name="Tinyone", description="", server=lc.server_command(text), model=str(model),
+                           context=8192, gpu_layers="all")  # fmt: skip
+    hub.config.write_text(lc.add_model(text, "tinyone", block), encoding="utf-8")
+    installer = hub.app.state.installer
+    installer.drives = lambda: []  # a Mac's, as it is
+    asked = []
+    monkeypatch.setattr(installer, "on_speed_up", lambda model_id, automatic: asked.append((model_id, automatic)))
+    assert hub.post("/v1/install/speedup/tinyone").status_code == 200
+    deadline = time.monotonic() + 20
+    while not asked:
+        assert time.monotonic() < deadline, installer.drafting
+        time.sleep(0.05)
+    draft = mi.models_home() / "drafts" / "Small-Q8_0.gguf"
+    assert draft.read_bytes() == DRAFTS["test/Small-GGUF"]["Small-Q8_0.gguf"], installer.drafting
+    assert hub.portal.call(installer.draft_paths, "tinyone", model) == [draft]
 
 
 def test_a_draft_goes_with_the_model_it_waited_for(hub, tmp_path, monkeypatch):

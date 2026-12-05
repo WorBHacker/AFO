@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -34,6 +36,7 @@ from ..auth import Client
 from .llama import require_app
 
 router = APIRouter(prefix="/v1/install")
+MAC = sys.platform == "darwin"
 
 
 def _installer(request: Request) -> mi.Installer:
@@ -67,6 +70,13 @@ async def set_reserve(body: Reserve, request: Request, client: Annotated[Client,
     return await _system(request)
 
 
+def _free_gib(folder: Path) -> float | None:
+    try:
+        return round(mi._usage(mi._real_place(folder))[1] / mi.GIB, 1)
+    except OSError:
+        return None
+
+
 async def _system(request: Request) -> dict:
     installer = _installer(request)
     drives = await asyncio.to_thread(installer.drives)
@@ -78,6 +88,8 @@ async def _system(request: Request) -> dict:
         server, problem = "", str(exc)
     home = mi.models_home()
     on = next((d for d in drives if str(home).upper().startswith(str(d["root"]).upper()[:2])), None)
+    if on is None and MAC:  # no drive letters (M2.4): the free room of the disk the folder really lies on
+        on = {"letter": "", "free_gib": await asyncio.to_thread(_free_gib, home)}
     space = installer.space()
     return {"space": space, "fits_params": mi.fits_params(space),  # the search's «поместится» (32.5)
             "reserve": installer.reserve_view(),  # what a model may not count on, the user's (38.3)
