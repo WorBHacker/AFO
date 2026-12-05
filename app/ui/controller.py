@@ -193,7 +193,7 @@ class Controller(QObject):
     sidebarWidthChanged = Signal()  # the sidebar's right edge, dragged
     trayChanged = Signal()  # the tray: there or not, what the cross does, «Выход» going on (43.2)
     retentionChanged = Signal()  # how long and how much the hub keeps (D30)
-    doingChanged = Signal()  # «Очистить старое сейчас» on its way (Н51)
+    doingChanged = Signal()  # «Очистить старое сейчас», «Перезапустить llama-swap» on their way (Н51, Н10)
     claudeCodeChanged = Signal()
     statsChanged = Signal()
     draftRestored = Signal(str)  # a message that did not go out comes back to the composer
@@ -230,7 +230,7 @@ class Controller(QObject):
         self._key_set = False
         self._autostart: dict[str, Any] = {}
         self._retention: dict[str, Any] = {}
-        self._doing: set[str] = set()  # "prune": asked of the hub, not answered (Н51)
+        self._doing: set[str] = set()  # "prune", "restart": asked of the hub, not answered (Н51, Н10)
         self._status = rows.status_parts(None)
         self._limits: list[dict[str, Any]] = []  # Claude Code's subscription limits, as it last told them (20.3)
         self._hub_state = "connecting"
@@ -946,7 +946,7 @@ class Controller(QObject):
         self.load_studio()
         self.loadRetention()
         self._call(lambda: self.client.claude_code(), self._set_claude_code, lambda _e: None)
-        self._call(lambda: self.client.autostart(), self._set_autostart, lambda _e: None)
+        self.loadAutostart()
         if self.current:
             # read anew, not opened (Ч10): `openChat` is the way to a chat - from «Проекты» it leads to «Чаты»
             self._read_chat(self.current)
@@ -1039,14 +1039,44 @@ class Controller(QObject):
         self._do("prune", lambda: self.client.prune_kept(), done,
                  lambda e: self.show_error(tr("Не вышло: {error}", error=e)))  # fmt: skip
 
+    @Slot()
+    def loadAutostart(self) -> None:
+        """How AFO starts as the hub has it now: at the connect, and at each opening of «Запуск» and «Трей» (the
+        settings' audit, Н49: read once, at the connect)."""
+        if self.client is not None:
+            self._call(lambda: self.client.autostart(), self._set_autostart, lambda _e: None)
+
     def _set_autostart(self, found: dict[str, Any]) -> None:
         self._autostart = found
         self.autostartChanged.emit()
 
     @Property("QVariantMap", notify=autostartChanged)
     def autostart(self) -> dict:
-        """login, llama_swap, llama_swap_found - how LocalChat starts (Q8)."""
+        """login, llama_swap, llama_swap_found - how LocalChat starts (Q8); llama_swap_config_running - the config
+        the running llama-swap has when another was chosen since, llama_swap_restart - AFO may restart it (Н10)."""
         return self._autostart
+
+    @Property(bool, notify=doingChanged)
+    def restartingLlamaSwap(self) -> bool:
+        return "restart" in self._doing
+
+    @Slot()
+    def restartLlamaSwap(self) -> None:
+        """«Перезапустить llama-swap» of «Запуск», asked first: the models it holds unload, a local answer going on is
+        cut (the settings' audit, Н10). The hub refuses one not AFO's to restart - in its words."""
+
+        def done(found: dict[str, Any]) -> None:
+            self._set_autostart(found)
+            self.flash(tr("llama-swap перезапущен с конфигом {path}", path=found.get("llama_swap_config", "")))
+
+        def decide(yes: bool | None) -> None:
+            if yes:
+                self._do("restart", lambda: self.client.restart_llama_swap(), done,
+                         lambda e: self.show_error(tr("llama-swap не перезапущен: {error}", error=e)))  # fmt: skip
+
+        self._ask(tr("Перезапустить llama-swap?"),
+                  tr("llama-swap остановится и запустится снова с выбранным конфигом: загруженные модели выгрузятся, "
+                     "локальные ответы, которые идут сейчас, прервутся."), tr("Перезапустить"), decide)  # fmt: skip
 
     @Slot(str, bool)
     def setAutostart(self, what: str, on: bool) -> None:

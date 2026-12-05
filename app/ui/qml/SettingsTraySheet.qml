@@ -10,7 +10,8 @@ Sheet {
     objectName: "settingsTray"
     title: qsTr("Трей и видеокарта")
     iconName: "bolt"
-    onOpened: Gpu.load()
+    // «Запускать AFO при входе» as it is now - changed in «Запуск» or another window (the settings' audit, Н49)
+    onOpened: { Gpu.load(); App.loadAutostart() }
 
     Column {
         id: tray

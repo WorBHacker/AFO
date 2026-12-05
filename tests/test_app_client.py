@@ -92,6 +92,47 @@ def test_cleaning_the_old_now_waits_long_for_the_hub(client):
     assert waited == [True] and "removed" in found  # the old code: no long wait - the 30 s
 
 
+class Restarting(http.server.BaseHTTPRequestHandler):
+    """The hub's restart of llama-swap (the settings' audit, Н10): its state, or 409 with words."""
+
+    def do_POST(self):
+        self.server.asked.append(self.path)
+        if self.server.refuse:
+            code, body = 409, {"detail": "llama-swap запущен не AFO — перезапустите его сами"}
+        else:
+            code, body = 200, {"llama_swap_config_running": "", "llama_swap_restart": False}
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_the_client_restarts_llama_swap_or_says_why_not():
+    """The settings' audit, Н10: «Перезапустить llama-swap» of «Запуск» - POST /v1/autostart/llama-swap/restart, the
+    hub's state back, or its refusal in its words."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Restarting)
+    server.asked, server.refuse = [], False
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    client = HubClient(f"http://127.0.0.1:{server.server_address[1]}", "t")
+    try:
+        assert client.restart_llama_swap() == {"llama_swap_config_running": "", "llama_swap_restart": False}
+        server.refuse = True
+        with pytest.raises(HubError) as refused:
+            client.restart_llama_swap()
+        assert str(refused.value) == "llama-swap запущен не AFO — перезапустите его сами"
+        assert refused.value.status == 409
+        assert server.asked == ["/v1/autostart/llama-swap/restart"] * 2
+    finally:
+        client.close()
+        server.shutdown()
+        server.server_close()
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))

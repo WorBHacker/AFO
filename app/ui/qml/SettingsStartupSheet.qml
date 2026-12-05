@@ -9,6 +9,9 @@ Sheet {
     objectName: "settingsStartup"
     title: qsTr("Запуск")
     iconName: "power"
+    // the state as it is now - changed in «Трей», by another window, by llama-swap started since (the settings'
+    // audit, Н49: read once, at the connect)
+    onOpened: App.loadAutostart()
 
     Column {
         id: startup
@@ -83,8 +86,11 @@ Sheet {
                 }
                 Row {
                     spacing: 6
+                    // a variable goes first: a choice here would change nothing, the hub refuses it (the settings'
+                    // audit, Н47)
                     PlainButton {
                         objectName: "choose_" + place.modelData.id
+                        visible: place.modelData.source !== "env"
                         iconName: "folder"
                         text: qsTr("Выбрать…")
                         onClicked: { pathDialog.what = place.modelData.id; pathDialog.open() }
@@ -95,7 +101,38 @@ Sheet {
                         onClicked: App.chooseLlamaSwap(place.modelData.id, "")
                     }
                 }
+                Text {
+                    objectName: "envNote_" + place.modelData.id
+                    visible: place.modelData.source === "env"
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    text: qsTr("задан переменной окружения — выбор здесь не действует")
+                    color: Theme.p.faint
+                    font.family: Theme.uiFont
+                    font.pixelSize: 12
+                }
             }
+        }
+        // a config chosen while llama-swap runs: the hub reads it at once, llama-swap at its next start (the settings'
+        // audit, Н10); restarted from here only when AFO started it and no other AFO goes through it
+        Text {
+            objectName: "llamaSwapOldConfig"
+            visible: !!App.autostart.llama_swap_config_running
+            width: parent.width
+            wrapMode: Text.WrapAnywhere
+            text: qsTr("llama-swap сейчас работает со старым конфигом (%1). Новый вступит в силу после перезапуска llama-swap.")
+                  .arg(App.autostart.llama_swap_config_running || "")
+            color: Theme.p.warn
+            font.family: Theme.uiFont
+            font.pixelSize: 12
+        }
+        PlainButton {
+            objectName: "restartLlamaSwap"
+            visible: !!App.autostart.llama_swap_config_running && App.autostart.llama_swap_restart === true
+            enabled: !App.restartingLlamaSwap
+            iconName: "refresh"
+            text: App.restartingLlamaSwap ? qsTr("Перезапускаю…") : qsTr("Перезапустить llama-swap")
+            onClicked: App.restartLlamaSwap()
         }
         FileDialog {
             id: pathDialog

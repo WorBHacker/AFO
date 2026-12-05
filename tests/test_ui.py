@@ -1879,6 +1879,11 @@ class FakeClient:
         self.started.update(change)
         return dict(self.started)
 
+    def restart_llama_swap(self):
+        self.log.append(("restart llama-swap",))
+        self.started.update(llama_swap_config_running="", llama_swap_restart=False)
+        return dict(self.started)
+
     def release(self):
         return json.loads(json.dumps(self.release_state))
 
@@ -3565,6 +3570,91 @@ def test_autostart(app):
     assert app.client.started["login"] is True
     app.setAutostart("nonsense", True)  # ignored
     assert "nonsense" not in app.client.started
+
+
+def test_a_config_chosen_while_llama_swap_runs_says_it_waits_for_a_restart(qapp):
+    """The settings' audit, Н10 (the window's part): a config chosen while llama-swap runs is read by the hub at once,
+    by llama-swap only when it starts again - the window said just «Конфиг llama-swap: …». Now «Запуск» says that the
+    running llama-swap has the old config and the new one comes with its restart, and offers «Перезапустить
+    llama-swap» when AFO may (it starts it, and no other AFO copy goes through it) - asked first."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    class Running(FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.started |= {"llama_swap_config": r"D:\new\config.yaml", "llama_swap_config_source": "chosen",
+                             "llama_swap_config_found": True, "llama_swap_config_running": r"C:\old\config.yaml",
+                             "llama_swap_restart": False}  # fmt: skip
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = Running()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.autostart)
+        sheet = quick.window.findChild(QObject, "settingsStartup")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+        line = quick.window.findChild(QObject, "llamaSwapOldConfig")
+        restart = quick.window.findChild(QObject, "restartLlamaSwap")
+        assert line is not None and line.property("visible")  # the old code: no such line
+        assert line.property("text") == ("llama-swap сейчас работает со старым конфигом (C:\\old\\config.yaml). "
+                                         "Новый вступит в силу после перезапуска llama-swap.")  # fmt: skip
+        assert not restart.property("visible")  # not AFO's to restart (another copy goes through it, or not its own)
+        app._set_autostart({**app.autostart, "llama_swap_restart": True})
+        QApplication.processEvents()
+        assert restart.property("visible")
+        click(quick.window, restart)
+        assert app.question["title"] == "Перезапустить llama-swap?" and not [e for e in client.log if e[0] ==
+                                                                              "restart llama-swap"]  # fmt: skip
+        app.answer(True)
+        wait_until(lambda: not app.bg.busy and ("restart llama-swap",) in client.log)
+        assert not line.property("visible") and not restart.property("visible")
+        assert app.flashText == "llama-swap перезапущен с конфигом D:\\new\\config.yaml"
+        # refused: the hub's words
+        client.restart_llama_swap = lambda: (_ for _ in ()).throw(HubError("llama-swap запущен не AFO", status=409))
+        app._set_autostart({**app.autostart, "llama_swap_config_running": r"C:\old\config.yaml",
+                            "llama_swap_restart": True})  # fmt: skip
+        app.restartLlamaSwap()
+        app.answer(True)
+        wait_until(lambda: not app.bg.busy and app.flashError)
+        assert app.flashText == "llama-swap не перезапущен: llama-swap запущен не AFO"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_place_set_by_an_environment_variable_offers_no_choice(qapp):
+    """The settings' audit, Н47 (the window's part): with LOCALCHAT_LLAMA_SWAP_CONFIG (or _START) set, «Выбрать…»
+    saved a choice that changed nothing - the variable goes first - and the window said the variable's path as if it
+    were the one chosen. The hub refuses such a choice now; the sheet offers no «Выбрать…» for that place and says
+    why."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.started |= {"llama_swap_config": r"D:\env\config.yaml", "llama_swap_config_source": "env",
+                           "llama_swap_config_found": True, "llama_swap_script_source": "chosen"}  # fmt: skip
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.autostart)
+        sheet = quick.window.findChild(QObject, "settingsStartup")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+        content = sheet.property("contentItem")
+        assert not item_named(content, "choose_llama_swap_config").isVisible()  # the old code: offered
+        assert item_named(content, "choose_llama_swap_start").isVisible()
+        note = item_named(content, "envNote_llama_swap_config")
+        assert note.isVisible() and note.property("text") == "задан переменной окружения — выбор здесь не действует"
+        assert not item_named(content, "envNote_llama_swap_start").isVisible()
+        assert quick.warnings == []
+    finally:
+        quick.close()
 
 
 def test_a_switch_goes_back_when_the_hub_did_not_take_it(qapp):
@@ -12075,6 +12165,46 @@ def test_a_refused_term_of_keeping_goes_back_and_the_bounds_are_said(qapp):
         app._set_flash("")
         app.setRetention("90", "inf")
         assert app.flashError and app.flashText == "Хранение: дни — целое число, размер — число гигабайт"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_hub_and_startup_sheets_read_their_state_when_opened(qapp):
+    """The settings' audit, Н49: «Сейчас: …» of «Хранение» and the state of «Запуск» were read when the window
+    connected and never again - opened an hour later they showed what was then. Now each opening reads them."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    class Changing(FakeClient):
+        kept_bytes = 12 * 1024**2
+
+        def retention(self):
+            found = super().retention()
+            found["usage"]["snapshots"]["bytes"] = self.kept_bytes
+            return found
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = Changing()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.retention and app.autostart)
+        assert app.retention["usage"].startswith("снимки файлов 12 МБ")
+        client.kept_bytes = 700 * 1024**2  # the hub went on keeping
+        client.started["login"] = True  # changed in another window
+        for name, read in (("settingsHub", lambda: app.retention["usage"].startswith("снимки файлов 700 МБ")),
+                           ("settingsStartup", lambda: app.autostart["login"] is True),
+                           ("settingsTray", lambda: app.autostart["login"] is True)):  # fmt: skip
+            if name == "settingsTray":
+                client.started["login"] = False
+                read = lambda: app.autostart["login"] is False  # noqa: E731
+            sheet = quick.window.findChild(QObject, name)
+            QMetaObject.invokeMethod(sheet, "open")
+            wait_until(lambda s=sheet, r=read: s.property("opened") and not app.bg.busy and r(), timeout=3)
+            QMetaObject.invokeMethod(sheet, "close")
+            wait_until(lambda s=sheet: not s.property("opened"))
         assert quick.warnings == []
     finally:
         quick.close()

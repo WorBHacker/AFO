@@ -25,6 +25,7 @@ log = logging.getLogger("app.hub")
 
 LONG_S = 30.0  # a request given more than the usual 30 s is a long wait (0.1.16 step 9б)
 PRUNE_WAIT_S = 600.0  # «Очистить старое сейчас» on a big store (Н51)
+RESTART_WAIT_S = 90.0  # llama-swap stopped and started again, its answer waited for (Н10)
 
 
 class HubError(Exception):
@@ -1005,6 +1006,11 @@ class HubClient:
         """login (the hub at Windows login), llama_swap (the hub starts it); llama_swap_config, llama_swap_start - the
         files chosen in the window ('' - the default; 10.3)."""
         return self._call("PUT", "/v1/autostart", change)
+
+    def restart_llama_swap(self) -> dict:
+        """llama-swap AFO starts, stopped and started again with the config chosen now (the settings' audit, Н10): the
+        state of /v1/autostart back, or the hub's refusal (409: not AFO's to restart) in its words."""
+        return self._call("POST", "/v1/autostart/llama-swap/restart", timeout=RESTART_WAIT_S)
 
     # --- connections (D13): keys, tokens and addresses behind the user's password ---
 
