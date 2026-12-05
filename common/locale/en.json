@@ -2687,6 +2687,7 @@
  "давать задачи пачкой, параллельно (координатор)": "give batches of tasks, in parallel (coordinator)",
  "дальше": "go on",
  "дата цен": "price date",
+ "дата цен: нужна дата вида ГГГГ-ММ-ДД, не позже сегодняшней": "prices date: a date like YYYY-MM-DD is needed, not later than today",
  "две половины — на карте по одной": "two halves - one on the card at a time",
  "движение не то, что в описании": "the motion is not the one described",
  "движок": "the engine",

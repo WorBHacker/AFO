@@ -72,11 +72,19 @@ def _build_of(program: Path | None) -> str:
     return "cpu" if names else ""
 
 
+def _day(value: Any) -> date | None:
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
 def prices_line(models: list[dict[str, Any]], today: date) -> dict[str, Any] | None:
     """The paid models' prices (stage 20.1): a provider's table checked more than PRICES_FRESH_DAYS ago, or a
-    promotion that ended after it was checked - compare with the provider's page. None: nothing paid here."""
+    promotion that ended after it was checked - compare with the provider's page. None: nothing paid here. A date
+    that is not one is not counted (the settings' audit, Н26: one bad date made the whole check the hub's 500)."""
     paid = [m for m in models if m.get("locality") == "cloud" and m.get("prices")]
-    dated = [m for m in paid if (m.get("capabilities") or {}).get("prices_asof")]  # OpenRouter's are live
+    dated = [m for m in paid if _day((m.get("capabilities") or {}).get("prices_asof"))]  # OpenRouter's are live
     if not paid:
         return None
     oldest: dict[str, str] = {}

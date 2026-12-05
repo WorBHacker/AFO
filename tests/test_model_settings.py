@@ -420,6 +420,27 @@ def test_roles_and_a_file_out_of_shape_are_refused_in_words(hub):
     assert gone.status_code == 404 and gone.json()["detail"] == "нет версии 7 настроек этой модели"
 
 
+def test_a_prices_date_out_of_shape_is_refused_and_one_kept_before_breaks_no_reader(hub):
+    """The settings' audit (Н26): the prices' date came from a file as any text, and the window's sheet and «Проверить
+    систему» read it as a date - «вчера» broke both. A date that is not ГГГГ-ММ-ДД, or one ahead of today, is refused;
+    one kept before this check is shown as none and not counted."""
+
+    def put(asof):
+        settings = {"prices": {"input": 3.0}, "prices_asof": asof}
+        return hub.put("/v1/model_settings", json={"model_id": "tune/m", "settings": settings})
+
+    for asof in ("вчера", "2026-13-01", "2999-01-01"):
+        refused = put(asof)
+        assert refused.status_code == 422 and "дата цен" in refused.json()["detail"], asof
+    assert put("2026-08-01").json()["settings"]["prices_asof"] == "2026-08-01"
+    hub.app.state.db.call(lambda c: c.execute(
+        "UPDATE model_settings SET settings = json_set(settings, '$.prices_asof', 'вчера')"))  # fmt: skip
+    listed = {m["id"]: m for m in hub.get("/v1/models").json()["models"]}
+    assert listed["tune/m"]["capabilities"]["prices_asof"] == ""  # the sheet's subtitle: no date to read
+    checked = hub.get("/v1/support/check")
+    assert checked.status_code == 200 and "prices" in {line["id"] for line in checked.json()["lines"]}
+
+
 class Vectored(Tunable):
     """A local model with Strata's refusal vector: it takes «refusal_vector»."""
 
