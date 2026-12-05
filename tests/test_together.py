@@ -2511,6 +2511,106 @@ def test_the_continue_button_writes_a_broken_off_answer_on_in_its_row(hub, qapp,
         assert quick.warnings == []
 
 
+@pytest.mark.filterwarnings("ignore:You should not use the .timeout. argument")  # the window's client
+def test_an_answer_being_written_on_is_shown_once_and_keeps_its_button_after_an_error(hub, qapp, broke_off, stalled):  # noqa: F811
+    """The «Чаты» audit, step 18 (finding Ч18), in the window on the real hub. A chat read anew while «Продолжить»
+    writes its broken-off answer on showed the broken part twice: the hub's history brought the stored answer back,
+    and the row of the answer being written began with the same words. And when the writing on failed, the row lost
+    «Продолжить» until the chat was opened again: it stayed as a cut answer with no line under it. Now the stored
+    answer is left out while it is written on, and a failure puts the row back as it was."""
+    from PySide6.QtCore import QObject
+
+    def broken_chat():
+        hub.app.state.gateway.register(OpenAICompatProvider("cut", broke_off.url))
+        assert hub.post("/v1/models/sync").status_code == 200
+        made = hub.post("/v1/conversations", json={}).json()["id"]
+        body = {"content": "Скажи привет", "model_id": "cut/coder"}
+        assert hub.post(f"/v1/conversations/{made}/messages", json=body).status_code == 202
+        wait_until(lambda: not hub.get(f"/v1/conversations/{made}").json()["busy"], timeout=10)
+        return made
+
+    def kept(cid, *kinds):
+        """The chat's events of these kinds, as the hub kept them."""
+        found = hub.app.state.db.call(lambda c: c.execute("SELECT type, payload FROM events ORDER BY id").fetchall())
+        return [(t, json.loads(p)) for t, p in found if t in kinds and json.loads(p).get("conversation_id") == cid]
+
+    first, second = broken_chat(), broken_chat()
+    with closing(socket.socket()) as free:  # a port nobody listens on: the model's server is gone
+        free.bind(("127.0.0.1", 0))
+        nobody = f"http://127.0.0.1:{free.getsockname()[1]}"
+    with window_on(hub, qapp) as quick:
+        window, app = quick.window, quick.controller
+        window.resize(1200, 800)
+        window.show()
+        wizard = window.findChild(QObject, "wizardSheet")
+        wait_until(lambda: wizard.property("opened"), timeout=10)  # a hub with no engine: «Первый запуск» over all
+        click(window, item_named(window.contentItem(), "wizardLater"))
+        wait_until(lambda: not wizard.property("visible"))
+        app.load_models()
+
+        def answers():
+            return [r for r in app.messages.rows if r["role"] == "assistant"]
+
+        def drawn():
+            window.grabWindow()
+            item = item_named(window.contentItem(), "continueAnswer")
+            return item if item is not None and item.isVisible() else None
+
+        def started(cid):
+            wait_until(lambda: not app.bg.busy and any(r.get("broken") for r in app.messages.rows), timeout=10)
+            wait_until(drawn, timeout=10)
+            click(window, drawn())
+            wait_until(lambda: app.busyNow and not app.bg.busy, timeout=10)
+            app.on_event({"type": "chat.run_started", "payload": {"conversation_id": cid, "model_id": "cut/coder"}})
+
+        # the server writes the rest slowly: the chat is read anew meanwhile (a click on it in the list, the link back)
+        hub.app.state.gateway.register(OpenAICompatProvider("cut", stalled.url))
+        app.openChat(first)
+        started(first)
+        wait_until(lambda: hub.get(f"/v1/conversations/{first}").json()["busy"], timeout=10)
+        piece = {"conversation_id": first, "kind": "content", "text": Stalled.PIECE}
+        app.on_event({"type": "chat.delta", "payload": piece})  # the hub's deltas are not kept: as it sent them
+        app._render_live()
+        for again in (lambda: app.openChat(first), lambda: (app.openChat(second), app.openChat(first))):
+            again()  # read anew in its place, and opened again from another chat
+            wait_until(lambda: not app.bg.busy and app.messages.find("live") >= 0, timeout=10)
+            app._render_live()
+            # the old code: «При» under the question and «ПриНачало ответа» after it
+            assert [r["markdown"] for r in answers()] == [BrokeOff.PIECE + Stalled.PIECE]
+            assert drawn() is None  # nothing to «Продолжить» while it is written on
+        assert hub.post(f"/v1/conversations/{first}/cancel").json()["cancelled"] is True
+        wait_until(lambda: not hub.get(f"/v1/conversations/{first}").json()["busy"], timeout=10)
+
+        # the model's server is gone: the writing on fails, and the answer is as it was, «Продолжить» under it
+        hub.app.state.gateway.register(OpenAICompatProvider("cut", nobody))
+        app.openChat(second)
+        wait_until(lambda: not app.bg.busy and any(r.get("broken") for r in app.messages.rows), timeout=10)
+        was = dict(answers()[-1])
+        started(second)
+        wait_until(lambda: not hub.get(f"/v1/conversations/{second}").json()["busy"], timeout=30)
+        failed = kept(second, "chat.error")
+        assert failed, "the hub said no chat.error"
+        app.on_event({"type": "chat.error", "payload": failed[-1][1]})
+        assert not app.busyNow and app.messages.find("live") < 0
+        now = answers()[-1]
+        # the old code: the key «cut1», not broken, no line under it - and no button
+        assert (now["key"], now["broken"], now["markdown"], now["footer"]) == (
+            was["key"], True, BrokeOff.PIECE, was["footer"])  # fmt: skip
+        wait_until(drawn, timeout=10)
+
+        # and the button does its work: the server is back, the answer is written on to its end
+        broke_off.whole, broke_off.piece = True, "вет!"
+        hub.app.state.gateway.register(OpenAICompatProvider("cut", broke_off.url))
+        started(second)
+        live = app.messages.rows[-1]  # the card of the failure went: the answer is written on at the chat's end
+        assert (live["key"], live["markdown"]) == ("live", BrokeOff.PIECE)
+        wait_until(lambda: not hub.get(f"/v1/conversations/{second}").json()["busy"], timeout=10)
+        for kind, payload in kept(second, "chat.message", "chat.done")[-2:]:  # the answer that went on, and its end
+            app.on_event({"type": kind, "payload": payload})
+        assert [(r["markdown"], r["broken"]) for r in answers()] == [("Привет!", False)] and not app.busyNow
+        assert quick.warnings == []
+
+
 @pytest.mark.parametrize("tool", ["yarn", "pnpm"])
 def test_a_package_command_in_a_tasks_copy_leaves_the_projects_packages(hub, repo, tmp_path, tool):  # noqa: F811
     """Portion 9, step 8 (DirectorIssues, problem 48, recommendation Ф2): a task's copy has the project's packages

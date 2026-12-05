@@ -98,6 +98,11 @@ HUB_STATES = {
 }
 
 
+def written_on(row: dict[str, Any]) -> dict[str, Any]:
+    """A broken-off answer's row as the row of the answer being written on from it (Э2): its words, then what comes."""
+    return {**row, "key": "live", "streaming": True, "footer": "", "broken": False}
+
+
 @dataclass
 class LiveRun:
     """An answer being streamed: what arrived so far, and when it started thinking and answering."""
@@ -1472,6 +1477,13 @@ class Controller(QObject):
         # a run the hub lost (read before the hub's status came: this says the same); an older history says nothing
         # of it, the next read does
         dead = not late and not answering and conversation_id in self._stale_runs
+        # (Ч18) «Продолжить» writes the chat's broken-off answer on: its words are in the row of the answer being
+        # written, and the stored answer under the same history would say them a second time
+        went = self._going_on.get(conversation_id)
+        writing = went is not None and not dead and (
+            answering or conversation_id in self.live or conversation_id in self._sending)  # fmt: skip
+        if writing and made and made[-1]["key"] == went["key"]:
+            made = made[:-1]
         if first:
             self.messages.reset(made)
         else:
@@ -1479,7 +1491,7 @@ class Controller(QObject):
             # the hub: the rows change only where the history does, and a reader who scrolled up keeps the place (a
             # reset took the view to the chat's start); the answer being written keeps its row
             live = self.messages.find("live")
-            going = live >= 0 and not dead and (answering or conversation_id in self.live)
+            going = live >= 0 and not dead and (answering or conversation_id in self.live or writing)
             self.messages.sync([*made, *([self.messages.rows[live]] if going else [])])
         if not late:
             self._shown = conversation_id
@@ -1503,7 +1515,9 @@ class Controller(QObject):
             # the hub says the chat is free, and no event of a run of its is on the way: free here too - «busy» got
             # only ever added to (the list of chats, read as an answer ended, put it back for good)
             self.busy.discard(conversation_id)
-        if conversation_id in self.live or answering:
+            if not writing:
+                self._going_on.pop(conversation_id, None)
+        if conversation_id in self.live or answering or writing:
             self._ensure_live_row()
             self._render_live()
         if last_model and first and not late:
@@ -1964,22 +1978,30 @@ class Controller(QObject):
         """(portion 9, step 6; Э2) «Продолжить» under the chat's last answer, one the server broke off: its model
         writes it on at the hub, and the window shows it going on in the same row - its text, then what comes."""
         conversation_id, client = self.current, self.client
-        last = len(self.messages.rows) - 1
-        if not conversation_id or client is None or self.busyNow or last < 0 or not self.messages.rows[last].get(
-                "broken"):  # fmt: skip
+        shown = self.messages.rows
+        last = next((n for n in reversed(range(len(shown))) if shown[n].get("broken")), -1)
+        if not conversation_id or client is None or self.busyNow or self.sendingNow or last < 0:
             return
-        self._going_on[conversation_id] = dict(self.messages.rows[last])
-        self.messages.update(last, key="live", streaming=True, footer="", broken=False)
+        self._going_on[conversation_id] = dict(shown[last])
+        self.messages.remove(last + 1, len(shown) - last - 1)  # the card of why it broke off: written on from here
+        self.messages.update(last, **written_on(shown[last]))
         effort = self._depth()
+        self._sending.add(conversation_id)  # asked of the hub: no message beside it, and a read keeps the row
+        self.busyChanged.emit()
+
+        def asked(_result: Any) -> None:
+            self._sending.discard(conversation_id)
+            self._sent(conversation_id)
 
         def failed(error: Exception) -> None:
+            self._sending.discard(conversation_id)
             self._going_on.pop(conversation_id, None)
+            self.busyChanged.emit()
             self.show_error(str(error))
             if conversation_id == self.current:
                 self._read_chat(conversation_id)  # its row as it was
 
-        self.bg.run(lambda: client.continue_answer(conversation_id, effort), lambda _: self._sent(conversation_id),
-                    failed)  # fmt: skip
+        self.bg.run(lambda: client.continue_answer(conversation_id, effort), asked, failed)
 
     @Slot()
     def stop(self) -> None:
@@ -1990,9 +2012,9 @@ class Controller(QObject):
                 # (portion 9, step 3) nothing goes on there at the hub: its end did not reach the window - the chat is
                 # free, and what the hub kept is read again
                 if not cancelled and conversation_id in self.busy:
-                    self._run_ended(conversation_id)
+                    went = self._run_ended(conversation_id)
                     if conversation_id == self.current:
-                        self._drop_live_row()
+                        self._drop_live_row(went)
                         self._read_chat(conversation_id)
 
             self._call(lambda: self.client.cancel(conversation_id), stopped)
@@ -2081,12 +2103,12 @@ class Controller(QObject):
                 for index, tools in rows.with_subagent_step(self.messages.rows, parent, step).items():
                     self.messages.update(index, tools=tools)
         elif kind == "chat.done":
-            self._run_ended(cid)
+            went = self._run_ended(cid)
             self.session.add(payload.get("usage"), payload.get("cost_usd"))
             if cid == self.current:
                 # (Ч17) an end with no message - «Стоп» before the first word, a run stopped while paused - leaves
                 # the row «отвечает»: it goes (what it had shown stays, cut), or the next answer is written into it
-                self._drop_live_row()
+                self._drop_live_row(went)
                 self._spent += payload.get("cost_usd") or 0
                 self._update_meta()
                 if payload.get("fill"):  # how full the window is now (a stopped answer may say nothing of it)
@@ -2127,9 +2149,9 @@ class Controller(QObject):
                 self.flash(rows.fallback_note({"from_name": payload.get("from_name"), "reason": payload.get("reason")},
                                               answering=payload.get("name", "")), ms=10000)  # fmt: skip
         elif kind == "chat.error":
-            self._run_ended(cid)
+            went = self._run_ended(cid)
             if cid == self.current:
-                self._drop_live_row()
+                self._drop_live_row(went)
                 detail = payload.get("detail", tr("ошибка"))
                 if payload.get("refusal") and payload.get("cost_usd"):
                     detail += tr(" Потрачено: {cost}.", cost=presenter.money(payload["cost_usd"]))
@@ -2252,10 +2274,10 @@ class Controller(QObject):
     def _end_dead_run(self, conversation_id: str) -> None:
         """A run the hub no longer has (it stopped or restarted mid-answer): what was shown stays, marked cut. The
         chat is read again after a break, so the mark waits for that, too (`_interrupted`)."""
-        self._run_ended(conversation_id)
+        went = self._run_ended(conversation_id)
         self._interrupted.add(conversation_id)
         if conversation_id == self.current:
-            self._drop_live_row()
+            self._drop_live_row(went)
             self._mark_interrupted()
 
     def _mark_interrupted(self) -> None:
@@ -2268,13 +2290,15 @@ class Controller(QObject):
         return [next((c["title"] for c in self.conversations if c["id"] == cid), "") or tr("чат")
                 for cid, model in self._run_models.items() if model == model_id and cid in self.busy]  # fmt: skip
 
-    def _run_ended(self, conversation_id: str | None) -> None:
+    def _run_ended(self, conversation_id: str | None) -> dict[str, Any] | None:
+        """The chat's run is over. Returns the row of the broken-off answer it was writing on (Э2), if it still was:
+        nothing came of it, and `_drop_live_row` puts that answer back."""
         self.busy.discard(conversation_id)
         self.live.pop(conversation_id, None)
         # (Ч16) an answer whose own end came - replayed after a break of the link, too - is not one the hub lost: the
         # status that says the chat is free would call it cut
         self._stale_runs.discard(conversation_id or "")
-        self._going_on.pop(conversation_id or "", None)
+        went = self._going_on.pop(conversation_id or "", None)
         if conversation_id == self.current and self._chat_ask:
             self._set_chat_question(None)  # the answer ended: its question went with it
         self._run_models.pop(conversation_id, None)
@@ -2282,6 +2306,7 @@ class Controller(QObject):
             self._think_timer.stop()
         self.busyChanged.emit()
         self.chatsChanged.emit()
+        return went
 
     def _message_arrived(self, message: dict[str, Any], run: LiveRun | None) -> None:
         if self.messages.find(f"m{message['id']}") >= 0:
@@ -2320,14 +2345,20 @@ class Controller(QObject):
     def _ensure_live_row(self) -> None:
         if self.messages.find("live") < 0:
             run = self.live.get(self.current)
-            self.messages.append(rows.live_row(run.model_id if run else "", self.models))
+            went = self._going_on.get(self.current or "")  # a broken-off answer written on (Э2): from its words
+            self.messages.append(written_on(went) if went else rows.live_row(run.model_id if run else "", self.models))
 
-    def _drop_live_row(self) -> None:
+    def _drop_live_row(self, went: dict[str, Any] | None = None) -> None:
+        """The row of the answer being written goes: empty - away, with some text - a cut answer. `went`: the
+        broken-off answer it was writing on (`_run_ended`), and nothing came of that (an error, «Стоп» before a word):
+        the row is that answer again, «Продолжить» under it (Ч18: it stayed a cut answer with no button)."""
         self._think_timer.stop()
         index = self.messages.find("live")
         if index < 0:
             return
-        if self.messages.rows[index]["segments"]:
+        if went:
+            self.messages.update(index, **went)
+        elif self.messages.rows[index]["segments"]:
             self._errors += 1
             text = self.messages.rows[index]["markdown"]
             whole = {"segments": rows.segments(text)} if rows.streaming(text) != text else {}  # its held «-» too
