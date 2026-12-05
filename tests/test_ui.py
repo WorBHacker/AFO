@@ -7145,6 +7145,60 @@ def test_all_the_settings_into_a_file_and_back_after_a_look(app, tmp_path):
     assert not transfer.openFile((tmp_path / "models.json").as_uri()) and "Настройке моделей" in app.flashText
 
 
+def test_a_late_answer_about_one_file_never_lands_on_the_next(app, tmp_path):
+    """The settings' audit (Н64, «рядом» Р3, Р5): file A's look was slow, the sheet closed, file B opened - A's look
+    came last and its lines were shown while «Загрузить выбранное» sent B; a password's ticket that came after the
+    sheet closed stayed open ten minutes; an import that ended after B was opened closed B's sheet. Now each answer
+    belongs to the file it was asked for: a late one is dropped (a late ticket is locked at once), and a late import
+    still says what it loaded and reloads the window, but leaves the file open now alone."""
+    import threading
+
+    transfer, client = app.transfer_view, app.client
+    files = {}
+    for name, folder in (("A", r"C:\a"), ("B", r"C:\b")):
+        files[name] = tmp_path / f"{name}.json"
+        data = {"kind": "localchat-settings", "version": 1, "exported_at": name, "projects": [{"path": folder}]}
+        files[name].write_text(json.dumps(data), encoding="utf-8")
+    held = threading.Event()
+    look, unlock, load = client.preview_settings, client.unlock_connections, client.import_settings
+
+    def slow_look(data, parts, ticket=""):
+        if data.get("exported_at") == "A":
+            held.wait(5)
+        return look(data, parts, ticket)
+
+    client.preview_settings = slow_look
+    assert transfer.openFile(files["A"].as_uri())
+    transfer.close()  # the sheet closed while A's look is on its way
+    assert transfer.openFile(files["B"].as_uri())
+    wait_until(lambda: transfer.parts)
+    held.set()
+    wait_until(lambda: not app.bg.busy)
+    projects = next(p for p in transfer.parts if p["id"] == "projects")
+    assert [i["what"] for i in projects["items"]] == [r"C:\b"] and transfer.fileName == "B.json"
+
+    held.clear()  # a ticket asked for, the sheet closed before it came: locked at once
+    client.set_connections_password("пароль подключений")
+    client.unlock_connections = lambda password: (held.wait(5), unlock(password))[1]
+    transfer.unlock("пароль подключений")
+    transfer.close()
+    held.set()
+    wait_until(lambda: not app.bg.busy and ("lock", "ticket-1") in client.secret_calls)
+
+    held.clear()  # an import on its way, another file opened meanwhile: that file stays
+    client.preview_settings = look
+    client.import_settings = lambda data, parts, ticket="": (held.wait(5), load(data, parts, ticket))[1]
+    assert transfer.openFile(files["A"].as_uri())
+    wait_until(lambda: not app.bg.busy and transfer.parts)
+    finished = []
+    transfer.finished.connect(lambda: finished.append(True))
+    transfer.apply()
+    assert transfer.openFile(files["B"].as_uri())
+    held.set()
+    wait_until(lambda: not app.bg.busy and app.flashText.startswith("Настройки загружены"))
+    assert transfer.fileName == "B.json" and transfer.parts and finished == []
+
+
 def test_a_task_paused_before_the_hub_restarted_is_shown_paused(app):
     """The agents' audit, #8, the window's part: which tasks are paused the window knew from the events it had heard
     and from a task it had opened - after a restart of the hub, or of the window, a paused task in the list read

@@ -124,6 +124,9 @@ class TransferView(QObject):
         self._ticket = ""
         self._busy = False
         self._error = ""
+        # the file open now, numbered: each answer belongs to the file it was asked for, and a late one about a file
+        # closed since never lands on the next (the settings' audit, Н64)
+        self._turn = 0
 
     # ---------------------------------------------------------------- out
 
@@ -192,8 +195,11 @@ class TransferView(QObject):
         self._busy, self._error = True, ""
         self.changed.emit()
         data, chosen, ticket = self._data, None if not self._parts else self._hub_parts(), self._ticket
+        turn = self._turn
 
         def done(result: dict[str, Any]) -> None:
+            if turn != self._turn:  # about a file closed since
+                return
             self._busy = False
             for part in result.get("parts") or []:
                 self._parts[part["id"]] = part
@@ -203,6 +209,8 @@ class TransferView(QObject):
             self.changed.emit()
 
         def failed(error: Exception) -> None:
+            if turn != self._turn:
+                return
             self._busy, self._error = False, tr("Хаб не показал, что загрузится: {error}", error=error)
             self.changed.emit()
 
@@ -245,12 +253,18 @@ class TransferView(QObject):
             return
         self._busy, self._error = True, ""
         self.changed.emit()
+        turn = self._turn
 
         def done(ticket: str) -> None:
+            if turn != self._turn:  # the sheet closed before it came: nobody would lock it (Р3)
+                self._lock(ticket)
+                return
             self._ticket, self._busy = ticket, False
             self._preview()
 
         def failed(error: Exception) -> None:
+            if turn != self._turn:
+                return
             self._busy, self._error = False, str(error)
             self.changed.emit()
 
@@ -264,18 +278,24 @@ class TransferView(QObject):
         self.changed.emit()
         data, hub_parts, ticket = self._data, self._hub_parts(), self._ticket
         window = self._parts.get(WINDOW) if WINDOW in self._chosen else None
+        turn = self._turn
 
         def done(result: dict[str, Any]) -> None:
             parts = list(result.get("parts") or [])
             if window is not None:
                 self._apply_window(data[WINDOW], window)
                 parts.append(window)
-            self.app.flash(summary(parts), ms=15000)
+            self.app.flash(summary(parts), ms=15000)  # loaded, whatever is open now
             self.app.reload_all()
+            if turn != self._turn:  # another file opened meanwhile: its sheet stays (Р5)
+                return
             self.close()
             self.finished.emit()
 
         def failed(error: Exception) -> None:
+            if turn != self._turn:
+                self.app.show_error(tr("Не загружено: {error}", error=error))
+                return
             self._busy, self._error = False, tr("Не загружено: {error}", error=error)
             self.changed.emit()
 
@@ -311,10 +331,14 @@ class TransferView(QObject):
 
     @Slot()
     def close(self) -> None:
-        """The sheet closed: the password's ticket ends at once, the file is forgotten."""
-        if self._ticket and self.app.client is not None:
-            ticket = self._ticket
-            self.app._call(lambda: self.app.client.lock_connections(ticket), None, lambda _e: None)
+        """The sheet closed: the password's ticket ends at once, the file is forgotten - and what is still on its way
+        about it with it."""
+        self._lock(self._ticket)
+        self._turn += 1
         self._data, self._file, self._parts, self._chosen = {}, "", {}, set()
         self._ticket, self._busy, self._error = "", False, ""
         self.changed.emit()
+
+    def _lock(self, ticket: str) -> None:
+        if ticket and self.app.client is not None:
+            self.app._call(lambda: self.app.client.lock_connections(ticket), None, lambda _e: None)
