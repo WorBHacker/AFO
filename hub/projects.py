@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import sqlite3
 import subprocess
 import uuid
@@ -193,6 +194,33 @@ def secret_file(root: Path, rel: str) -> bool:
         return is_secret_file(target.name) or linked_secret(target)
     except ProjectError, OSError:
         return False
+
+
+_DIFF_NAME = re.compile(r"^(?:rename|copy) (?:from|to) (.+)$|^(?:---|\+\+\+) [ab]/(.+?)\t?$", re.M)
+
+
+def _diff_names(section: str) -> set[str]:
+    """Every name a file has in its section of a git diff: the one before and the one after a rename (`diff --git
+    a/X b/Y`, `rename from` / `rename to`, `--- a/X` / `+++ b/Y`)."""
+    head = section.split("\n@@", 1)[0]
+    names = {a or b for a, b in _DIFF_NAME.findall(head)}
+    first = head.split("\n", 1)[0].removeprefix("diff --git ")
+    if match := re.match(r"a/(.+?) b/", first):  # a name may hold spaces: up to " b/"
+        names.add(match.group(1))
+    if first.startswith("a/") and " b/" in first:
+        half = (len(first) - 5) // 2  # not renamed: "a/<name> b/<name>", whatever the name holds
+        if first == f"a/{first[2 : 2 + half]} b/{first[2 : 2 + half]}":
+            names.add(first[2 : 2 + half])
+        names.add(first.rsplit(" b/", 1)[1])
+    return names
+
+
+def diff_without_secrets(root: Path, diff: str) -> str:
+    """A git diff as a model may read it: the section of a secret file is left out whole (D10) - secret by any name
+    it has there, so a file renamed into `.env` and changed does not come with its lines (the «Проекты» audit,
+    finding 8: only the first name was asked). The rest is the caller's to filter (`clean`)."""
+    sections = re.split(r"(?=^diff --git )", diff, flags=re.M)
+    return "".join(s for s in sections if not any(secret_file(root, name) for name in _diff_names(s)))
 
 
 def linked_secret(path: Path, nlink: int | None = None) -> bool:

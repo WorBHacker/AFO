@@ -696,6 +696,35 @@ def test_git_diff_staged_a_branch_and_the_log(ctx, repo):
     assert not error and "feature work" in log and "first" not in log
 
 
+def test_a_file_renamed_into_a_secret_name_stays_out_of_a_models_diff(hub, ctx, repo):
+    """The «Проекты» audit (2026-11-30), finding 8: a diff's section was held back by the first of its two names only
+    (`diff --git a/X b/Y`): a file renamed into a secret name and changed (`git mv settings.txt prod.env`) came to a
+    model with its lines - plain keys are masked by the filter, the rest is not. Now a section is secret by either
+    name: the chat's tool and another client's GET …/diff alike; the window shows the user their own file."""
+    from hub.auth import create_client
+
+    (repo / "settings.txt").write_text("DB_HOST=prod-db.internal\nMODE = 1\nREGION = eu\n", encoding="utf-8")
+    run_git(repo, "add", "settings.txt")
+    run_git(repo, "commit", "-q", "-m", "settings")
+    run_git(repo, "mv", "settings.txt", "prod.env")
+    (repo / "prod.env").write_text("DB_HOST=prod-db.internal\nMODE = 2\nREGION = eu\nPIN_HINT = кот\n", "utf-8")
+    run_git(repo, "add", "src/app.py", "prod.env")
+    staged, error = tool("git_diff", {"project": "proj", "staged": True}, ctx)
+    assert not error and "+print('new line')" in staged
+    assert "prod.env" not in staged and "PIN_HINT" not in staged and "MODE" not in staged, staged  # old: all three
+    for was, now in [("a.txt", "a.txt"), ("a b.txt", "a b.txt"), ("a b/c.txt", "key.pem"), ("x.env", "y.txt")]:
+        head = f"diff --git a/{was} b/{now}\n--- a/{was}\t\n+++ b/{now}\t\n@@ -1 +1 @@\n-x\n+rename to id_rsa\n"
+        assert projects._diff_names(head) >= {was, now} and "id_rsa" not in projects._diff_names(head), head
+
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    agent = hub.app.state.db.call(lambda conn: create_client(conn, "local-agent", cloud=False))
+    seen = hub.get(f"/v1/projects/{pid}/diff", params={"staged": "true"}, headers={"Authorization": f"Bearer {agent}"})
+    assert seen.status_code == 200 and "+print('new line')" in seen.json()["diff"]
+    assert "prod.env" not in seen.json()["diff"] and "PIN_HINT" not in seen.json()["diff"], seen.json()["diff"]
+    own = hub.get(f"/v1/projects/{pid}/diff", params={"staged": "true"}).json()["diff"]
+    assert "rename to prod.env" in own and "+PIN_HINT = кот" in own  # the user's own window
+
+
 def test_encodings_line_ends_and_invisible_characters(ctx, repo):
     """The audit (D46): a byte order mark is not text, UTF-16 is not binary, a model is told of CRLF - and of bidi
     or zero-width characters that can make code read differently from what it does."""

@@ -492,11 +492,7 @@ def _git_diff(args: dict[str, Any], ctx: ToolContext) -> str:
     if not diff:
         what = f"no changes since {base}" if base else "nothing staged" if staged else "no uncommitted changes"
         return what + (f" in {path}" if path else "")
-    # a diff of a secret file is left out whole (its name may hold spaces: up to " b/")
-    sections = re.split(r"(?=^diff --git )", diff, flags=re.M)
-    named = [(s, re.match(r"diff --git a/(.+?) b/", s)) for s in sections]
-    kept = [s for s, m in named if not m or not projects.secret_file(project.root, m.group(1))]
-    lines = "".join(kept).splitlines()
+    lines = projects.diff_without_secrets(project.root, diff).splitlines()  # a secret file's changes: left out whole
     more = f"\n[{len(lines) - DIFF_LINES} more lines: ask for one file at a time]" if len(lines) > DIFF_LINES else ""
     return "\n".join(lines[:DIFF_LINES]) + more
 

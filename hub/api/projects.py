@@ -11,7 +11,6 @@ removed.
 from __future__ import annotations
 
 import asyncio
-import re
 from pathlib import Path
 from typing import Annotated
 
@@ -268,8 +267,4 @@ async def project_diff(
 
 def _diff_for_a_model(root: Path, found: dict) -> dict:
     """A secret file's changes left out whole, the rest through the filter - aside, as a model's search."""
-    sections = re.split(r"(?=^diff --git )", found["diff"], flags=re.M)
-    kept = [d for d in sections
-            if not (m := re.match(r"diff --git a/(.+?) b/", d))
-            or not projects.secret_file(root, m.group(1))]  # fmt: skip
-    return {**found, "diff": clean("".join(kept))}
+    return {**found, "diff": clean(projects.diff_without_secrets(root, found["diff"]))}
