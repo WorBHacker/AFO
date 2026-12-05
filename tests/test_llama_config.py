@@ -371,9 +371,20 @@ class FakeLlamaSwap(BaseHTTPRequestHandler):
     # («Стабилизация» portion 7) the next this many questions meet llama-swap stopping its models - it rereads a file
     # another writer changed, or swaps one out (14.11, ten models added from the disk one after another)
     stopping: ClassVar[int] = 0
+    # (ВО88) before it has noticed the change (`reread_s`) the real one runs the models of the file it read before -
+    # no «group is shutting down»; and a model whose block, as served, has these words does not start
+    unnoticed: ClassVar[bool] = False
+    fails_on: ClassVar = None
 
     def log_message(self, *args):
         pass
+
+    def _fails_as_served(self, model_id) -> bool:
+        if self.fails_on is None:
+            return False
+        text = self._text()
+        start, end = lc.model_blocks(text).get(model_id, (0, 0))
+        return self.fails_on in "\n".join(text.splitlines()[start:end])
 
     def _text(self) -> str:
         now = self.config.read_text(encoding="utf-8-sig")  # the real one reads a file with the UTF-8 mark as usual
@@ -438,7 +449,7 @@ class FakeLlamaSwap(BaseHTTPRequestHandler):
             self._send(202, {"id": "job_v", "status": "queued"})
             return
         FakeLlamaSwap.asked.append(body)
-        if self.fail:
+        if self.fail or self._fails_as_served(body.get("model")):
             self._send(502, {"error": "upstream command exited prematurely"})
             return
         if self.path == "/sdapi/v1/txt2img":  # a picture asked of the hub (29.4): drawn until `held` is set
@@ -456,7 +467,8 @@ class FakeLlamaSwap(BaseHTTPRequestHandler):
             if self.fail:  # it did not start after all, while the answer was held (48.9б4: a game took the memory)
                 self._send(502, {"error": "upstream command exited prematurely"})
                 return
-        if self._rereading() or FakeLlamaSwap.stopping > 0:  # (45.5) the real one's words, 2026-11-25 on the stand
+        # (45.5) the real one's words, 2026-11-25 on the stand
+        if (self._rereading() and not self.unnoticed) or FakeLlamaSwap.stopping > 0:
             FakeLlamaSwap.stopping = max(FakeLlamaSwap.stopping - 1, 0)
             self._send(500, {"src": "llama-swap", "error": {"message": "unspecific error: group is shutting down",
                                                             "code": "internal_error"}})  # fmt: skip

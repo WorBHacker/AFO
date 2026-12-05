@@ -2986,13 +2986,25 @@ class Installer:
         return None
 
     async def _relaunch(self, model_id: str, plan: dict[str, Any]) -> None:
+        """The trial's smaller settings written, and waited for until llama-swap has read them - as the window's own
+        write is (api/llama.py `_verify`; the audit of internal errors, ВО88): by the context its list tells, when the
+        write changed it; else not sooner than llama-swap could have looked at the file (WATCH_S). The layers taken
+        off with the same context (`smaller`'s second step) were waited for by that context - the old file told it
+        already, «read» came at once, and the next try met the model with its old `-ngl 99`: «не запустилась», and
+        `--fit on` never tried. Nothing changed - nothing written."""
         path = llama_config.config_path()
         async with llama_config.writing():
             text = await asyncio.to_thread(config_text)
             changes = {"context": plan["context"], "gpu_layers": plan["gpu_layers"], "ttl": plan["ttl"]}
             new = llama_config.edit(text, model_id, changes)
+            if new == text:
+                return
             await asyncio.to_thread(llama_config.write, path, new)
-            await llama_config.reloaded(self._url, list(llama_config.model_blocks(new)), (model_id, plan["context"]))
+            told = llama_config.told_context(new, model_id)
+            new_told = told is not None and told != llama_config.told_context(text, model_id)
+            context = (model_id, told) if new_told else None
+            await llama_config.reloaded(self._url, list(llama_config.model_blocks(new)), context,
+                                        watch_s=0.0 if context else llama_config.WATCH_S)  # fmt: skip
         await self._sync()
 
     async def _withdraw(self, *model_ids: str) -> None:

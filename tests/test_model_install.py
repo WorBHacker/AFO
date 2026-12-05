@@ -1440,6 +1440,29 @@ def test_a_model_that_will_not_start_tries_smaller_settings_then_leaves_the_conf
     assert done["status"] == "done" and "tiny-q4_k_m" in lc.model_blocks(hub.config.read_text(encoding="utf-8"))
 
 
+def test_the_trials_layers_taken_off_are_tried_once_llama_swap_has_read_them(hub, monkeypatch):
+    """The audit of internal errors, ВО88: the trial's smaller settings were waited for by their context - and the
+    step that only takes the layers off the card (`smaller`: `-ngl 99` -> `--fit on`, the same context) has a context
+    the old file told already: «read» came at once, the next try met the model as llama-swap still ran it, with its
+    old `-ngl 99`, and the install ended «не запустилась» - `--fit on` never tried. Here the stand-in llama-swap runs
+    the file it read before for 1.5 s after a change (as the real one does until it looks at it), and the model starts
+    only without `-ngl 99`."""
+    monkeypatch.setattr("hub.llama_config.WATCH_S", 2.0)  # llama-swap's look at the file: past the stand-in's reread
+    FakeLlamaSwap.reread_s, FakeLlamaSwap.read, FakeLlamaSwap.unnoticed = 1.5, None, True
+    FakeLlamaSwap.fails_on = "-ngl 99"
+    try:
+        assert not _listed(hub, "tiny-q4_k_m")  # the stand-in has read the file as it is before the install
+        job = hub.post("/v1/install", json=TINY).json()["job"]
+        done = wait_for(hub, job["id"], "done", "failed", timeout=60)
+    finally:
+        FakeLlamaSwap.reread_s, FakeLlamaSwap.read, FakeLlamaSwap.unnoticed = 0.0, None, False
+        FakeLlamaSwap.fails_on = None
+    assert done["status"] == "done", done["error"]
+    assert [(t["context"], t["gpu_layers"], t["ok"]) for t in done["trial"]["tries"]] == [
+        (16384, "all", False), (8192, "all", False), (4096, "all", False), (4096, "auto", True)]  # fmt: skip
+    assert "--fit on" in lc.model_view(hub.config.read_text(encoding="utf-8"), done["model_id"])["command"]
+
+
 def test_an_install_paused_resumed_and_cancelled(hub):
     FakeHub.slow = 0.05
     job = hub.post("/v1/install", json={"repo": "test/Tiny-GGUF", "quant": "BF16", "drive": "T"}).json()["job"]
