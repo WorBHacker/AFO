@@ -95,6 +95,7 @@
  "64 тыс.": "64 K",
  ": решите, как быть, и продолжите или снимите цель": ": decide what to do, then continue or drop the goal",
  "; возвращено: {files}": "; put back: {files}",
+ "; вышла и AFO {latest}": "; AFO {latest} is out too",
  "; драйвер NVIDIA {version}, CUDA {cuda}": "; NVIDIA driver {version}, CUDA {cuda}",
  "; ошибки: {errors}": "; errors: {errors}",
  "; последние 7 дней — {daily} в день, к концу месяца ≈ {forecast}": "; the last 7 days — {daily} a day, ≈ {forecast} by the end of the month",

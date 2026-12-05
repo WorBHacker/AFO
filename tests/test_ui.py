@@ -2908,6 +2908,94 @@ def test_afos_own_update_from_the_settings(app):
     assert not view.canDownload
 
 
+def test_a_newer_release_found_after_a_download_can_be_downloaded_and_the_question_names_the_one_ready(app):
+    """The settings' audit, Н16 (the window's part): 0.2.0 downloaded and ready, then a check found 0.3.0 - the sheet
+    asked «Установить AFO 0.3.0?» and installed 0.2.0's installer, and 0.3.0 could not be downloaded until 0.2.0 was
+    installed. Now the question names the version downloaded, and the newer one is offered beside it."""
+    view = app.release_view
+    ready = {"status": "ready", "version": "0.2.0", "done": 88_000_000, "total": 88_000_000, "file": "x.exe"}
+    app.client.release_state.update(latest="0.3.0", newer=True, size=90_000_000, job=ready)
+    view.load()
+    wait_until(lambda: not app.bg.busy and view.canInstall)
+    assert view.canDownload and view.latest == "0.3.0"  # the old code: no «Скачать» while one is ready
+    assert view.text == "AFO 0.2.0 скачана — можно ставить; вышла и AFO 0.3.0"
+    view.install()
+    assert app.question["title"] == "Установить AFO 0.2.0?"  # the old code: 0.3.0
+    app.answer(False)
+    app.client.release_state["latest"] = "0.2.0"  # the one downloaded is the newest: nothing more to fetch
+    view.load()
+    wait_until(lambda: not app.bg.busy and not view.canDownload)
+    assert view.canInstall and view.text == "AFO 0.2.0 скачана — можно ставить"
+
+
+def test_check_for_updates_says_it_goes_and_goes_once(qapp):
+    """The settings' audit, Н17 (the window's part): «Проверить обновления» showed nothing while the hub asked GitHub
+    (up to 30 s with a slow one), and each click more sent another check - four held all four of the window's
+    threads. Now the button says «Проверяю…» and is off until the answer; a click meanwhile sends nothing."""
+    import threading
+
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    let_go = threading.Event()
+
+    class Slow(FakeClient):
+        def release_check(self):
+            let_go.wait(10)
+            return super().release_check()
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, view = quick.controller, quick.controller.release_view
+        client = Slow()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and view.known)
+        sheet = quick.window.findChild(QObject, "settingsAbout")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened"))
+        button = quick.window.findChild(QObject, "releaseCheck")
+        click(quick.window, button)
+        click(quick.window, button)
+        said = (button.property("text"), button.property("enabled"), view.property("checking"))
+        let_go.set()
+        wait_until(lambda: not app.bg.busy)
+        assert client.release_calls == ["check"]  # the old code: two
+        assert said == ("Проверяю…", False, True)
+        assert button.property("text") == "Проверить обновления" and button.property("enabled")
+        assert quick.warnings == []
+    finally:
+        let_go.set()
+        quick.close()
+
+
+def test_two_quick_picks_of_the_auto_check_end_as_the_last_one(app):
+    """The settings' audit, Н23: each pick of «Проверять обновления сами» went to the hub at once, two quick ones
+    side by side - the hub could keep the first, or the window show the first answer after the second. Now one goes
+    at a time, the last pick after it; the switch shows the pick at once."""
+    import threading
+
+    let_go = threading.Event()
+    set_auto = app.client.set_release_auto
+
+    def slow_set_auto(on):
+        if on is False:  # the first pick («выкл») is answered slowly
+            let_go.wait(10)
+        return set_auto(on)
+
+    app.client.set_release_auto = slow_set_auto
+    view = app.release_view
+    wait_until(lambda: view.known)
+    view.setAuto(False)
+    view.setAuto(True)
+    assert view.auto  # the last pick, shown at once
+    let_go.set()
+    wait_until(lambda: not app.bg.busy and app.client.release_calls[-1:] == [("auto", True)])
+    wait_until(lambda: not app.bg.busy)
+    assert [c for c in app.client.release_calls if c[0] == "auto"] == [("auto", False), ("auto", True)]
+    assert app.client.release_state["auto"] is True and view.auto
+
+
 def test_the_about_sheet_with_no_hub_says_so_and_shows_no_auto_check(qapp):
     """The settings' audit, Н18: with no hub, «Проверить обновления» (and the other buttons of «О программе») did
     nothing - not a word - and «Проверять обновления сами» showed «вкл», a state the hub had not said. Now a button

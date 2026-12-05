@@ -47,11 +47,13 @@ Sheet {
     Flow {
         width: parent.width
         spacing: 8
+        // said while the hub asks GitHub, and off: one check at a time (the settings' audit, Н17)
         PlainButton {
             objectName: "releaseCheck"
             visible: !Release.busy
+            enabled: !Release.checking
             iconName: "refresh"
-            text: qsTr("Проверить обновления")
+            text: Release.checking ? qsTr("Проверяю…") : qsTr("Проверить обновления")
             onClicked: Release.check()
         }
         PlainButton {
