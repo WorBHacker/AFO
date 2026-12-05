@@ -301,6 +301,56 @@ def test_a_seed_too_large_is_refused_in_words_not_by_a_failure_of_the_hub(hub): 
     assert 0 <= again["seed"] < 2**31
 
 
+def test_a_take_that_does_not_come_out_leaves_the_scene_its_take_before(hub):  # noqa: F811
+    """The Studio's audit, Б3: «Переснять» took the scene's clip away for an attempt. The new take failed, was
+    refused or was stopped - and the scene was «не снята», the joined film forgotten, though the clip before lay on
+    the disk: a film that was whole could not be joined until the scene was filmed once more. Now a scene filmed
+    before keeps that take, and the film its joined video, when the new take does not come out; the film says why.
+    A scene never filmed is «не снята» with the reason, as before."""
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    state = hub.app.state
+    film_id = _film_of(hub, [{"mode": "picture", "words": "Лампа", "prompt": "a lamp", "frames": 25},
+                             {"mode": "picture", "words": "Свет", "prompt": "it lights", "frames": 25}])  # fmt: skip
+    out_of_memory = {"code": "generation_failed", "message": "CUDA error: out of memory"}
+
+    def shot(only=None):
+        hub.portal.call(lambda: state.director.shoot(film_id, only=only))
+        return _until(hub, film_id, lambda f: f["status"] == "ready")
+
+    def first(found):
+        return tuple(found["scenes"][0][k] for k in ("status", "job_id", "error"))
+
+    FakeDrawSwap.fails = out_of_memory
+    never = shot()
+    assert never["scenes"][0]["status"] == "failed" and "out of memory" in never["scenes"][0]["error"]
+    FakeDrawSwap.fails = None
+    done = shot()
+    assert [s["status"] for s in done["scenes"]] == ["done", "done"]
+    take = done["scenes"][0]["job_id"]
+    joined = f"2026-11/film-{film_id}-abc123.mp4"
+    (state.visual.media / joined).write_bytes(b"the film as it was joined")
+    state.db.call(lambda conn: director.update_film(conn, film_id, file=joined))
+
+    FakeDrawSwap.fails = out_of_memory  # «Переснять»: the new take fails
+    failed = shot(only=1)
+    assert first(failed) == ("done", take, "")  # the old code: ('failed', <the new job>, 'CUDA error: out of memory')
+    assert "сцена 1" in failed["error"] and "out of memory" in failed["error"] and failed["file"] == joined
+    assert failed["scenes"][0]["clip"] and failed["scenes"][1]["status"] == "done"
+
+    FakeDrawSwap.fails, FakeDrawSwap.video_polls = None, 10_000  # «Переснять», then «Стоп»
+    hub.portal.call(lambda: state.director.shoot(film_id, only=1))
+    _until(hub, film_id, lambda f: f["scenes"][0]["status"] == "filming" and f["scenes"][0]["job_id"] != take)
+    stopped = hub.portal.call(state.director.stop, film_id)
+    assert first(stopped) == ("done", take, "") and (stopped["error"], stopped["file"]) == ("", joined)
+
+    FakeDrawSwap.video_polls = 3  # a take that comes out is the scene's, and the joined film is of the old one
+    anew = shot(only=1)
+    assert anew["scenes"][0]["status"] == "done" and anew["scenes"][0]["job_id"] != take
+    assert (anew["error"], anew["file"]) == ("", "") and state.card.holder == ""
+
+
 def test_a_film_stops_at_once_and_a_scene_that_fails_stops_it_with_words(hub, monkeypatch):  # noqa: F811
     """50.7: «Стоп» while a scene is filmed - its job is stopped as the Studio's ✕ stops one (the model unloaded),
     the scene is «not filmed» again, the card is given; «Продолжить» films what is left. A scene that fails says why
@@ -328,7 +378,8 @@ def test_a_film_stops_at_once_and_a_scene_that_fails_stops_it_with_words(hub, mo
     FakeDrawSwap.fails = {"code": "generation_failed", "message": "CUDA error: out of memory"}
     hub.portal.call(lambda: state.director.shoot(film_id, only=1))
     failed = _until(hub, film_id, lambda f: f["status"] == "ready")
-    assert failed["scenes"][0]["status"] == "failed" and failed["scenes"][0]["error"]
+    # (the Studio's audit, Б3) the scene was filmed before: its take stays, the film says why the new one did not come
+    assert failed["scenes"][0]["status"] == "done" and failed["scenes"][0]["job_id"] == done["scenes"][0]["job_id"]
     assert "сцена 1" in failed["error"] and state.card.holder == ""
 
     state.db.call(lambda conn: (director.update_film(conn, film_id, status="filming"),

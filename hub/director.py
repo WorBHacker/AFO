@@ -890,14 +890,45 @@ class Director:
         self._studio.keep(stop.set, tr("видеокарта снимает фильм — ответ начнётся после него; «Стоп» в Студии её "
                                        "освободит"))  # fmt: skip
 
-    async def _take(self, found: dict[str, Any], model: dict[str, Any], n: int,
-                    stop: asyncio.Event) -> tuple[dict[str, Any] | None, str]:  # fmt: skip
-        """One take of scene `n`: (its job done, '') - or (None, why the film stops at this scene; '' - «Стоп»)."""
+    async def _take(self, found: dict[str, Any], model: dict[str, Any], n: int, stop: asyncio.Event,
+                    looked: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str]:  # fmt: skip
+        """One take of scene `n`: (its job done, '') - or (None, why the film stops at this scene; '' - «Стоп»).
+        (The Studio's audit, Б3) A scene filmed before keeps that take when the new one does not come out - refused,
+        failed, stopped: «Переснять» took the clip away for an attempt, and a film that was whole could not be joined
+        until the scene was filmed once more, though the clip lay on the disk. The joined film stays with it.
+        `looked` - what the look said of the take before (the shooting forgets it before its first take): back
+        with it."""
         film_id = found["id"]
+
+        def kept(conn: sqlite3.Connection) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
+            scene = dict(conn.execute("SELECT status, job_id, heard FROM film_scenes WHERE film_id = ? AND n = ?",
+                                      (film_id, n)).fetchone())  # fmt: skip
+            joined = conn.execute("SELECT file FROM films WHERE id = ?", (film_id,)).fetchone()[0]
+            filmed = scene["status"] in ("done", "stale") and scene["job_id"]
+            return scene, joined, visual.job(conn, scene["job_id"]) if filmed else None
+
+        before, joined, clip = await self._db.acall(kept)
+
+        async def back() -> bool:
+            """The take before is the scene's again - if there was one and its clip is here."""
+            if clip is None or self._studio.file(clip) is None:
+                return False
+            fields = {**before, "error": "", **(looked or {})}
+            film_file = joined if self.own(joined) is not None else ""
+
+            def write(conn: sqlite3.Connection) -> None:
+                update_scene(conn, film_id, n, **fields)
+                update_film(conn, film_id, file=film_file)
+
+            await self._db.acall(write)
+            await self._changed(film_id)
+            return True
+
         try:
             job = await self._studio.video(await self._spec(found, model, await self._the_scene(film_id, n)), "film")
         except (DirectorError, visual.VisualError) as exc:
-            await self._scene(film_id, n, status="failed", error=str(exc))
+            if not await back():
+                await self._scene(film_id, n, status="failed", error=str(exc))
             return None, tr("сцена {n} не снята: {error}", n=n, error=exc)
         await self._db.acall(lambda conn: update_film(conn, film_id, file=""))  # the joined film is of the old
         await self._scene(film_id, n, status="filming", error="", job_id=job["id"], heard="")
@@ -908,10 +939,12 @@ class Director:
             await self._scene(film_id, n, status="done")
             return done, ""
         if stop.is_set():
-            await self._scene(film_id, n, status="new", error="")
+            if not await back():
+                await self._scene(film_id, n, status="new", error="")
             return None, ""
         said = (done or {}).get("error") or tr("видео не снято")
-        await self._scene(film_id, n, status="failed", error=said)
+        if not await back():
+            await self._scene(film_id, n, status="failed", error=said)
         return None, tr("сцена {n} не снята: {error}", n=n, error=said)
 
     async def _look(self, found: dict[str, Any], model: dict[str, Any], n: int, job: dict[str, Any],
@@ -991,9 +1024,12 @@ class Director:
             for n in numbers:
                 if stop.is_set():
                     break
+                scene = await self._the_scene(film_id, n)
+                looked = {key: scene[key] for key in ("tries", "verdict", "reason")}  # of the take before (Б3)
                 await self._db.acall(lambda conn, n=n: update_scene(conn, film_id, n, tries=0, verdict="", reason=""))
                 while True:
-                    job, error = await self._take(found, model, n, stop)
+                    job, error = await self._take(found, model, n, stop, looked)
+                    looked = None  # a take filmed anew after a look: the look's own words stay
                     if job is None or not looks["on"] or not await self._look(found, model, n, job, looks, stop):
                         break
                 if job is None:  # not filmed, or «Стоп»: the next scene would go on from nothing
