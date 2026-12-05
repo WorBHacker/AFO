@@ -1,15 +1,18 @@
 """A mailbox for the tests of the agent's mail (stage 9.4b): a small IMAP server (LOGIN, EXAMINE, UID SEARCH, UID
-FETCH with BODY.PEEK - nothing gets marked read) and an SMTP server (EHLO, AUTH PLAIN, MAIL, RCPT, DATA) on
-127.0.0.1, plain TCP, in threads. Python's own imaplib and smtplib talk to them as to a real mailbox."""
+FETCH with BODY.PEEK - nothing gets marked read - or INTERNALDATE, when the letter came) and an SMTP server (EHLO,
+AUTH PLAIN, MAIL, RCPT, DATA) on 127.0.0.1, plain TCP, in threads. Python's own imaplib and smtplib talk to them as
+to a real mailbox."""
 
 from __future__ import annotations
 
 import base64
 import email
 import email.policy
+import imaplib
 import re
 import socketserver
 import threading
+import time
 from typing import Any
 
 USER, PASSWORD = "anna@example.com", "app-password-1"
@@ -28,7 +31,7 @@ class Box:
 
     def add(self, raw: bytes, seen: bool = False) -> int:
         uid = len(self.letters) + 1
-        self.letters.append({"uid": uid, "raw": raw, "seen": seen})
+        self.letters.append({"uid": uid, "raw": raw, "seen": seen, "at": time.time()})  # its INTERNALDATE
         return uid
 
 
@@ -110,6 +113,10 @@ class _Imap(socketserver.StreamRequestHandler):
         wanted = set(_uids(spec, top))
         for seq, letter in enumerate(letters, 1):
             if letter["uid"] not in wanted:
+                continue
+            if "INTERNALDATE" in items.upper() and "BODY" not in items.upper():  # when the server took it, its zone
+                came = imaplib.Time2Internaldate(letter["at"])
+                self.say(f"* {seq} FETCH (UID {letter['uid']} INTERNALDATE {came})\r\n")
                 continue
             if "HEADER.FIELDS" in items.upper():
                 message = email.message_from_bytes(letter["raw"], policy=email.policy.default)

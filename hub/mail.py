@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import calendar
 import contextlib
 import email
 import email.policy
@@ -336,12 +337,14 @@ class Mailbox:
             _close(box)
         return sorted(found, key=lambda f: f["uid"])
 
-    def news(self, uid: int | None, validity: int = 0,
-             folder: str = "INBOX") -> tuple[int, int, list[dict[str, Any]]]:  # fmt: skip
+    def news(self, uid: int | None, validity: int = 0, folder: str = "INBOX",
+             since: float | None = None) -> tuple[int, int, list[dict[str, Any]]]:  # fmt: skip
         """What came after the letter `uid` of the folder's numbering `validity`: the numbering now, the newest
         letter's uid, the letters (oldest first). With no `uid` - the first look - or when the server has numbered
         the folder anew (RFC 3501, 2.3.1.1: the uids of before mean nothing now, ВО62), only where the mail is
-        now: what is there is not news."""
+        now: what is there is not news. A first look with `since` - when a mail schedule began to watch (ВО113) -
+        counts as news the letters the server took at or after it (INTERNALDATE), of the folder's last LIST_MAX:
+        one that came between the schedule's start and this look was taken for old."""
         box = self._imap()
         try:
             now = self._select(box, folder)
@@ -350,6 +353,9 @@ class Mailbox:
             if status != "OK":
                 raise MailError(f"«{folder}» did not list its letters")
             uids = [int(u) for u in (data[0] or b"").split()]
+            if first and uid is None and since is not None and uids:
+                found = self._headers(box, _came_since(box, uids[-LIST_MAX:], since))
+                return now, max(uids), sorted(found, key=lambda f: f["uid"])
             if first:
                 return now, max(uids, default=0), []
             uids = [u for u in uids if u > uid]
@@ -438,6 +444,31 @@ def _quoted(folder: str) -> str:
 def _close(box: imaplib.IMAP4) -> None:
     with contextlib.suppress(imaplib.IMAP4.error, OSError):
         box.logout()
+
+
+def _arrived(meta: bytes) -> float | None:
+    """When the server took a letter - its INTERNALDATE («06-Dec-2026 12:00:01 +0500») in a FETCH answer - in
+    seconds since the epoch; None when the answer has none. By imaplib's own pattern and month names: no locale."""
+    found = imaplib.InternalDate.match(meta)
+    if not found:
+        return None
+    zone = (int(found["zoneh"]) * 60 + int(found["zonem"])) * 60 * (-1 if found["zonen"] == b"-" else 1)
+    at = (int(found["year"]), imaplib.Mon2num[found["mon"]], int(found["day"]), int(found["hour"]),
+          int(found["min"]), int(found["sec"]))  # fmt: skip
+    return calendar.timegm(at) - zone
+
+
+def _came_since(box: imaplib.IMAP4, uids: list[int], since: float) -> list[int]:
+    """Of the letters `uids`, those the server took at or after `since` (ВО113)."""
+    status, data = box.uid("FETCH", ",".join(map(str, uids)), "(UID INTERNALDATE)")
+    came = []
+    for item in data if status == "OK" else []:
+        meta = item[0] if isinstance(item, tuple) else item
+        uid = re.search(rb"UID (\d+)", meta) if isinstance(meta, bytes) else None
+        at = _arrived(meta) if uid else None
+        if uid and at is not None and at >= since:
+            came.append(int(uid[1]))
+    return came
 
 
 # ---------------------------------------------------------------- the agent's tools

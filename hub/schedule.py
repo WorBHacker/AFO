@@ -22,8 +22,10 @@ import contextlib
 import fnmatch
 import json
 import logging
+import math
 import re
 import sqlite3
+import time
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -46,6 +48,7 @@ GOAL_FIELDS = ("goal", "done_when", "model_id", "profile_id", "autonomy", "proje
 TICK_S = 20.0
 MAIL_EVERY_S = 120.0  # how often INBOX is looked into while a mail schedule is on
 MAIL_SEEN = "mail.seen_uid"  # settings: the newest letter already looked at - its uid, of which mailbox and numbering
+MAIL_SINCE = "mail.watch_since"  # settings: when a mail schedule began to watch with no mark (ВО113), epoch seconds
 FILE_SETTLE_S = 3.0  # a file still being written: wait until it stays the same
 
 
@@ -184,6 +187,7 @@ def add_schedule(conn: sqlite3.Connection, data: dict[str, Any], now: datetime) 
         (sid, checked["title"], json.dumps(checked["goal"], ensure_ascii=False), json.dumps(checked["trigger"]),
          int(checked["computer"]), int(checked["enabled"]), after.isoformat(timespec="minutes") if after else None),
     )  # fmt: skip
+    forget_mail_unwatched(conn)  # a mail schedule that begins to watch: when (ВО113)
     return get_schedule(conn, sid)
 
 
@@ -239,9 +243,24 @@ def mail_seen(conn: sqlite3.Connection) -> dict[str, Any] | None:
 def forget_mail_unwatched(conn: sqlite3.Connection) -> None:
     """With no mail schedule on, nobody waits for letters and the mark of the last one seen goes (ВО62): it stayed
     where the last schedule had left it, and one made or turned on later started at once on all that had come
-    meanwhile. With no mark its first look only notes where the mail is now."""
+    meanwhile. With no mark its first look only notes where the mail is now - and what came since the schedule
+    began to watch (ВО113): that time is kept here, at the schedule's own write, for the first look; a letter
+    between the two was taken for old (a tick's time, or hours while the server was away)."""
     if not mail_watched(conn):
-        conn.execute("DELETE FROM settings WHERE key = ?", (MAIL_SEEN,))
+        conn.execute("DELETE FROM settings WHERE key IN (?, ?)", (MAIL_SEEN, MAIL_SINCE))
+    elif mail_seen(conn) is None:  # whole seconds, as INTERNALDATE: a letter of the same second came before
+        conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING",
+                     (MAIL_SINCE, json.dumps(math.ceil(time.time()))))  # fmt: skip
+
+
+def mail_since(conn: sqlite3.Connection) -> float | None:
+    """When a mail schedule began to watch with no mark (ВО113); None when it is not known."""
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (MAIL_SINCE,)).fetchone()
+    try:
+        value = json.loads(row["value"]) if row else None
+    except ValueError:
+        return None
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
 
 
 # ---------------------------------------------------------------- the hub's part
@@ -427,11 +446,14 @@ class Scheduler:
             return 0
         try:
             box = await self._mail.mailbox()
-            seen = await self._db.acall(mail_seen)
-            if seen is not None and seen["box"] not in ("", box.name):
-                seen = None
-            validity, newest, letters = await asyncio.to_thread(box.news, seen["uid"] if seen else None,
-                                                                seen["validity"] if seen else 0)  # fmt: skip
+            seen, since = await self._db.acall(lambda conn: (mail_seen(conn), mail_since(conn)))
+            if seen is not None:  # a mark: what came after it; the time the watch began is of a first look only
+                since = None
+                if seen["box"] not in ("", box.name):
+                    seen = None
+            validity, newest, letters = await asyncio.to_thread(
+                box.news, seen["uid"] if seen else None, seen["validity"] if seen else 0, since=since
+            )
         except Exception as exc:  # no mailbox, the server away: the next look tries again
             log.info("mail not looked into: %s", exc)
             return 0
@@ -441,6 +463,7 @@ class Scheduler:
             if mail_watched(conn):  # the last mail schedule removed while the server answered: no mark is put back
                 conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET "
                              "value = excluded.value", (MAIL_SEEN, mark))  # fmt: skip
+                conn.execute("DELETE FROM settings WHERE key = ?", (MAIL_SINCE,))  # the first look is done
 
         await self._db.acall(note)
         for f in letters:

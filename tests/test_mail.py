@@ -232,6 +232,32 @@ def test_letters_that_came_while_nobody_waited_start_nothing(hub, servers):  # n
     ended(hub, told["conversation_id"])
 
 
+def test_a_letter_that_came_before_the_first_look_is_news(hub, servers):  # noqa: F811
+    """The internal errors' audit, ВО113, part 1: a mail schedule's first look only noted where the mail was - so a
+    letter that came between turning the schedule on and that look (up to a tick, or hours while the server was
+    away) was taken for old and started nothing. Now the time the schedule began to watch is kept, and the first look
+    counts as news the letters the server took at or after it (their INTERNALDATE); those before stay old (ВО62)."""
+    import time
+
+    headers = unlocked(hub)
+    hub.put("/v1/mail", json={**servers.account(), "password": PASSWORD}, headers=headers)
+    use(hub, Scripted("agent", [[("finish", {"summary": "Разобрано.", "goal_met": True})]]))
+    hub.put("/v1/agent/quiet", json={"enabled": False})
+    body = {"title": "Почта", "goal": {"goal": "Разобрать письмо", "model_id": "agent/m", "autonomy": "free"},
+            "trigger": {"kind": "mail", "words": ""}}  # fmt: skip
+    sid = hub.post("/v1/schedules", json=body).json()["id"]
+    time.sleep(1.1)  # INTERNALDATE counts whole seconds
+    servers.box.add(letter("Бухгалтерия <buh@example.org>", "Пришло до первого взгляда", "…"))
+    scheduler = hub.app.state.scheduler
+    assert hub.portal.call(scheduler.check_mail) == 1  # on the old code: 0, the first look took it for old
+    assert hub.portal.call(scheduler.check_mail) == 0  # the mark is set: nothing more
+    hub.portal.call(scheduler.tick)
+    query = "SELECT conversation_id, goal FROM agent_runs WHERE schedule_id = ?"
+    run = wait(lambda: hub.app.state.db.call(lambda c: c.execute(query, (sid,)).fetchone()))
+    assert "«Пришло до первого взгляда»" in run["goal"] and "Счёт за октябрь" not in run["goal"]
+    ended(hub, run["conversation_id"])
+
+
 def test_a_folder_named_not_in_latin_letters_is_read(servers):
     """The audit of internal errors, step 9.6: IMAP writes a folder's name in its own «modified UTF-7» (RFC 3501,
     5.1.3) - «Входящие» went to the server as it is, which imaplib cannot even send: a UnicodeEncodeError, for
