@@ -360,6 +360,7 @@
  "{name}: {words}": "{name}: {words}",
  "{name}: возвращена версия от {when}": "{name}: the version of {when} is back",
  "{name}: да или нет": "{name}: yes or no",
+ "{name}: не ответил за {seconds} с": "{name}: no answer in {seconds} s",
  "{name}: нужно целое число": "{name}: a whole number is needed",
  "{name}: нужно число": "{name}: a number is needed",
  "{name}: от {low:g} до {high:g}": "{name}: from {low:g} to {high:g}",

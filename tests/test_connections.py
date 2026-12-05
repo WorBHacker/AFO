@@ -434,3 +434,42 @@ def test_a_value_that_does_not_fit_is_refused_in_the_persons_words(hub):
     assert hub.put("/v1/connections/anthropic_api_key", json={}, headers=headers).json()["detail"][0]["msg"] == (
         "не задано")  # fmt: skip
     assert _misfit(said) == "значение: не длиннее 20000 знаков"  # the window's line
+
+
+def test_a_key_saved_waits_for_its_own_provider_only_and_not_for_ever(hub, monkeypatch):
+    """The settings' audit, Н30: saving a provider's key asked every provider for its models, one after another -
+    llama-swap that does not answer, a slow cloud - and the window gives up after 30 s: «хаб не отвечает» though the
+    key was saved. Now only the provider of the key is asked, and not longer than SYNC_WAIT_S: past it the answer
+    comes, the key saved, and says the provider did not answer in time."""
+    import asyncio
+    import time
+
+    from hub.api import connections as api
+
+    entered = []
+
+    class Slow:
+        def __init__(self, name):
+            self.name = name
+
+        async def list_models(self):
+            entered.append(self.name)
+            await asyncio.sleep(60)
+            return []
+
+        def accepts(self, model_ref):
+            return frozenset()
+
+    hub.app.state.gateway.register(Slow("slowpoke"))
+    headers = unlocked(hub)
+    begun = time.monotonic()
+    saved = hub.put("/v1/connections/anthropic_api_key", json={"value": "sk-ant-x"}, headers=headers)
+    took = time.monotonic() - begun
+    assert saved.status_code == 200 and took < 10 and entered == [], (took, entered)  # the old code: 60 s, asked
+    assert saved.json()["catalog"]["synced"] == 1  # Claude's own model, listed
+    monkeypatch.setattr(api, "SYNC_WAIT_S", 0.5)
+    hub.app.state.gateway.register(Slow("anthropic"))  # its own provider silent
+    begun = time.monotonic()
+    again = hub.put("/v1/connections/anthropic_api_key", json={"value": "sk-ant-y"}, headers=headers)
+    assert again.status_code == 200 and time.monotonic() - begun < 10
+    assert "не ответил" in again.json()["catalog"]["errors"] and hub.store.get(ANTHROPIC_API_KEY) == "sk-ant-y"

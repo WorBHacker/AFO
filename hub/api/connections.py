@@ -22,6 +22,8 @@ from ..secrets import unkept
 from ..telegram import LINK_TTL_S, linked_chat, new_link_code, unlink
 from .deps import require_client
 
+SYNC_WAIT_S = 20.0  # a key saved: its provider's models are asked this long (the window waits 30 s)
+
 router = APIRouter(prefix="/v1/connections")
 
 Ticket = Annotated[str | None, Header(alias=conns.UNLOCK_HEADER)]
@@ -228,7 +230,14 @@ async def _changed(request: Request, connection: conns.Connection, *, is_set: bo
     await state.bus.publish("secrets.changed", {"name": connection.name, "title": title, "set": is_set})
     result: dict[str, Any] = {"name": connection.name, "set": is_set}
     if connection.provider:
-        result["catalog"] = await state.gateway.sync_catalog()
+        # (the settings' audit, Н30) its own provider only, and not longer than the window waits: every provider
+        # was asked, one after another, and the window gave up - «хаб не отвечает» - with the key saved
+        try:
+            result["catalog"] = await asyncio.wait_for(state.gateway.sync_catalog(only=connection.provider),
+                                                       SYNC_WAIT_S)  # fmt: skip
+        except TimeoutError:
+            said = tr("{name}: не ответил за {seconds} с", name=connection.provider, seconds=f"{SYNC_WAIT_S:g}")
+            result["catalog"] = {"synced": 0, "providers": 1, "errors": said}
         await state.bus.publish("models.synced", result["catalog"])
     return result
 

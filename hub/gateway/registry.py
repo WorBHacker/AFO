@@ -55,15 +55,17 @@ class Gateway:
         accepts = getattr(provider, "accepts", None)
         return accepts(model_ref) if accepts is not None else frozenset()
 
-    async def sync_catalog(self) -> dict[str, int | str]:
+    async def sync_catalog(self, only: str | None = None) -> dict[str, int | str]:
         """Asks every provider for its models: those it lists are upserted and enabled, its other models are
         disabled (a removed API key, a model dropped from llama-swap). A provider that fails keeps its rows as
-        they were, and does not stop the rest."""
+        they were, and does not stop the rest. `only`: that provider alone (a key of it saved - the settings'
+        audit, Н30: every provider was asked, one after another)."""
         from ..store import disable_models_except, upsert_model
 
         total = 0
         errors: dict[str, str] = {}
-        for name, provider in list(self._providers.items()):  # one may be registered while this awaits
+        asked = [(n, p) for n, p in self._providers.items() if only is None or n == only]
+        for name, provider in asked:  # a copy: one may be registered while this awaits
             try:
                 models = await provider.list_models()
             except ProviderError as exc:
@@ -78,7 +80,7 @@ class Gateway:
 
             await self._db.acall(write)
             total += len(models)
-        result: dict[str, int | str] = {"synced": total, "providers": len(self._providers)}
+        result: dict[str, int | str] = {"synced": total, "providers": len(asked)}
         if errors:  # an adapter's words mostly start with its name already: once is enough
             result["errors"] = "; ".join(v if v.startswith(f"{k}:") else f"{k}: {v}" for k, v in errors.items())
         return result
