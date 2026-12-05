@@ -83,6 +83,7 @@ class Connections(QObject):
         self._data: dict[str, Any] = {}
         self._ticket = ""
         self._error = ""
+        self._unread_text = ""  # the words of a list not read (Н39), taken away when it is read
         self._notes: dict[str, dict[str, Any]] = {}
         self._link = ""  # the one-time code for "/link" to the bot
         self._busy = False
@@ -229,10 +230,13 @@ class Connections(QObject):
     @Slot()
     def load(self) -> None:
         if self.app.client is None:
+            self._unread(tr("нет связи с хабом"))
             return
         ticket = self._ticket
 
         def show(data: dict[str, Any]) -> None:
+            if self._error and self._error == self._unread_text:  # read now: the words why not go
+                self._error = ""
             if ticket and ticket == self._ticket and not data.get("unlocked"):
                 self._ticket, self._link = "", ""
                 self._error = tr("Подключения закрылись (10 минут без изменений): введите пароль снова")
@@ -240,7 +244,15 @@ class Connections(QObject):
             self.app.show_connections(data.get("connections", []))
             self.changed.emit()
 
-        self.app._call(lambda: self.app.client.connections(ticket), show, lambda _e: None)
+        self.app._call(lambda: self.app.client.connections(ticket), show, self._unread)
+
+    def _unread(self, error: Any) -> None:
+        """The list was not read (Н39): with nothing shown yet the sheet says why - else it was an empty page with no
+        buttons; an error a change has just shown stays."""
+        if self._data and self._error:
+            return
+        self._unread_text = tr("Хаб не отвечает — подключения не прочитаны: {error}", error=error)
+        self._say(self._unread_text)
 
     @Slot(str, str)
     def createPassword(self, password: str, repeat: str) -> None:

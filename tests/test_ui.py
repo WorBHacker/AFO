@@ -3582,6 +3582,45 @@ def test_a_check_that_fails_does_not_stay_checking(app):
     assert "ReadTimeout" in conns.items[0]["note"] and conns.items[0]["noteOk"] is False
 
 
+class HubDown(FakeClient):
+    def __init__(self):
+        super().__init__()
+        self.down = True
+
+    def connections(self, ticket=""):
+        if self.down:
+            raise HubError("хаб не отвечает (ConnectError)")
+        return super().connections(ticket)
+
+
+def test_connections_say_the_hub_did_not_answer(qapp):
+    """The settings' audit (Н39): «Подключения» opened while the hub does not answer - the sheet says why instead of
+    an empty page with no buttons; the hub's answer later takes the words away."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = HubDown()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        conns = app.connections
+        sheet = quick.window.findChild(QObject, "connectionsSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and conns.error)
+        assert conns.state == "loading" and conns.error.startswith("Хаб не отвечает — подключения не прочитаны")
+        assert "ConnectError" in conns.error
+        wait_until(lambda: quick.window.findChild(QObject, "connectionsError").property("visible"))
+        client.down = False
+        conns.load()
+        wait_until(lambda: conns.state == "new")
+        assert conns.error == ""
+    finally:
+        quick.close()
+
+
 def test_autostart(app):
     wait_until(lambda: app.autostart.get("llama_swap") is True)
     app.setAutostart("login", True)
