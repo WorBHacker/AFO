@@ -441,7 +441,11 @@ class Autonomy:
         if before is not None:
             if not reason:
                 raise AutonomyError("a new plan needs its reason: what did not work, what you learnt")
-            replans = before["version"]  # the first plan is not a re-plan
+            # the first plan is not a re-plan - and the user's own edits of the plan are not the agent's: the
+            # count was the plan's version, which they raise too (the agents' audit, #14)
+            replans = await self._db.acall(lambda conn: conn.execute(
+                "SELECT COUNT(*) FROM run_plans WHERE conversation_id = ? AND made_by = 'agent'", (run_id,)
+            ).fetchone()[0])  # fmt: skip
             if replans > (run["max_replans"] if run["max_replans"] is not None else DEFAULTS["max_replans"]):
                 raise AutonomyError("the limit of new plans is reached: ask the user (ask_user) or finish with an "
                                     "honest report")  # fmt: skip

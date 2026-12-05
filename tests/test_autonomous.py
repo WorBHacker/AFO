@@ -342,6 +342,32 @@ def test_a_local_planner_waits_its_turn_for_the_video_card(hub):  # noqa: F811
     assert ended(hub, last)["status"] == "cancelled"
 
 
+def test_the_users_own_plans_are_not_the_agents_new_plans(hub):  # noqa: F811
+    """The agents' audit, #14: a task may plan anew a few times (`max_replans`), and the count was the plan's version -
+    which the user's own edits of the plan raise too. Two edits by the user, and the agent's first new plan was
+    refused: «the limit of new plans is reached». Now only the plans the agent made are counted; its limit holds."""
+    again = {"steps": [{"title": "Посчитать иначе", "check": "число сверено"}], "reason": "первый способ не вышел"}
+    agent = use(hub, Scripted("agent", [[PLAN], [("set_plan", again)], [("set_plan", {**again, "reason": "ещё раз"})],
+                                        [("finish", {"summary": "Не вышло.", "goal_met": False})]]))  # fmt: skip
+    run_id = start(hub, max_replans=1, autonomy="plan")
+    asked = wait(lambda: hub.get("/v1/approvals").json()["approvals"])[0]
+    assert hub.post(f"/v1/runs/{run_id}/pause").status_code == 202  # the user edits the plan while it stands
+    hub.post(f"/v1/approvals/{asked['id']}", json={"allow": True})
+    wait(lambda: hub.get(f"/v1/runs/{run_id}/plan").json()["plans"])
+    for reason in ("короче", "ещё короче"):
+        edited = hub.put(f"/v1/runs/{run_id}/plan", json={"steps": [{"title": "Только посчитать", "check": "число"}],
+                                                          "reason": reason})  # fmt: skip
+        assert edited.status_code == 200, edited.text
+    assert edited.json()["version"] == 3
+    hub.post(f"/v1/runs/{run_id}/resume")
+    asked = wait(lambda: hub.get("/v1/approvals").json()["approvals"])[0]  # the agent's own new plan, its first
+    hub.post(f"/v1/approvals/{asked['id']}", json={"allow": True})
+    assert ended(hub, run_id)["status"] == "done"
+    said = results(agent)
+    assert said[1].startswith("Plan version 4 saved"), said[1]  # the old code: «the limit of new plans is reached»
+    assert said[2].startswith("the limit of new plans is reached")  # its second: the limit is one
+
+
 def test_the_plan_comes_before_acting(hub):  # noqa: F811
     agent = use(hub, Scripted("agent", [
         [("run_command", {"project": "x", "command": "echo hi"})],  # acting before a plan: refused
