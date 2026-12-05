@@ -5066,6 +5066,22 @@ def test_project_processes(app):
     assert app.question == {}
 
 
+def test_a_goal_whose_first_turn_did_not_begin_is_not_said_to_have_begun(app):
+    """«Мельче» of the internal errors' audit (after ВО71): a goal whose first turn did not begin comes back from the
+    hub «ждёт вас», with why - the window still said «модель начала работу». It says what stands, and why."""
+    opened(app)
+    detail = "следующий ход не начался: модель не отвечает"
+    app.client.set_goal = lambda cid, contract: {"id": "g1", "conversation_id": cid, "status": "blocked",
+                                                 "detail": detail}  # fmt: skip
+    view = app.goal_view
+    view.openEditor("Тесты проходят")
+    view.addCriterion("semantic")
+    view.setCriterion(0, "rule", "README описывает запуск")
+    view.start()
+    wait_until(lambda: not app.bg.busy and app.flashText)
+    assert app.flashText == f"Цель поставлена, но ждёт вас: {detail}"
+
+
 def test_search_in_a_project(app):
     projects, client = app.projects, app.client
     projects.openProject("p1")

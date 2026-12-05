@@ -2395,6 +2395,8 @@
  "Цель на паузе: лимит подписки Claude Code": "Goal paused: Claude Code's subscription limit",
  "Цель не достигнута": "Goal not achieved",
  "Цель не поставлена: {error}": "The goal was not set: {error}",
+ "Цель поставлена, но {status}": "Goal set, but {status}",
+ "Цель поставлена, но {status}: {detail}": "Goal set, but {status}: {detail}",
  "Цель поставлена: модель начала работу, хаб проверит её после каждого хода": "Goal set: the model has started, the hub will check it after every turn",
  "Цель снова в работе": "The goal is back at work",
  "Цель снова в работе — пределы подняты": "The goal is back at work — limits raised",

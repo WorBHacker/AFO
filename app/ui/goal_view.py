@@ -614,7 +614,14 @@ class GoalView(QObject):
             self._editor = blank_editor()
             self.editorChanged.emit()
             self.started.emit()
-            self.app.flash(tr("Цель поставлена: модель начала работу, хаб проверит её после каждого хода"))
+            status, detail = goal.get("status") or "", goal.get("detail") or ""
+            if status == "active":
+                self.app.flash(tr("Цель поставлена: модель начала работу, хаб проверит её после каждого хода"))
+            elif detail:  # its first turn did not begin: «ждёт вас», and why - not «модель начала работу»
+                self.app.flash(tr("Цель поставлена, но {status}: {detail}", status=tr(STATUS.get(status, status)),
+                                  detail=detail))  # fmt: skip
+            else:
+                self.app.flash(tr("Цель поставлена, но {status}", status=tr(STATUS.get(status, status))))
             self.load()
 
         self.app.ensure_chat(lambda cid: self.app.call_or_fail(
