@@ -17005,8 +17005,8 @@ def test_the_sandbox_shows_what_git_does_not_see(qapp):
         app.on_event({"type": "sandbox.changed", "payload": {"conversation_id": "c1", "project_id": "p1"}})
         wait_until(lambda: not app.bg.busy and view.count == 1 and view.hiddenCount == 2)
         row = view.projects[0]
-        assert [h["label"] for h in row["hidden"]] == [".env — скрыт от git, заменит файл проекта",
-                                                       "dist/ — папка, скрыта от git"]  # fmt: skip
+        replaces = ".env — скрыт от git, заменит файл проекта (прежний AFO сохранит)"
+        assert [h["label"] for h in row["hidden"]] == [replaces, "dist/ — папка, скрыта от git"]
         assert [h["ticked"] for h in row["hidden"]] == [False, False] and row["applyText"] == "Применить"
         sheet = quick.window.findChild(QObject, "sandboxSheet")
         QMetaObject.invokeMethod(sheet, "open")

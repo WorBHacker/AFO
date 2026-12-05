@@ -53,6 +53,9 @@ def applied_text(result: dict[str, Any]) -> str:
                          count=result["hidden_lost"])  # fmt: skip
     if result.get("hidden_left"):
         text += " " + tr("Скрытые от git файлы ({count}) остались в песочнице.", count=result["hidden_left"])
+    if kept := result.get("replaced"):  # ВО117: the project's own files a hidden one went over, kept by the hub
+        text += " " + tr("Прежние файлы проекта, которые заменены ({count}), сохранены в {folder}",
+                         count=len(kept.get("files") or []), folder=kept.get("folder", ""))  # fmt: skip
     if result.get("unfinished"):  # ВО70: the files went, the copy did not move on - the hub's words
         text += " " + result["unfinished"]
     return text
@@ -97,7 +100,7 @@ def hidden_row(h: dict[str, Any], key: str, taken: frozenset | set) -> dict[str,
         label += tr(", такая есть и в проекте: одноимённые файлы заменятся") if h.get("replaces") else ""
     else:
         label = tr("{path} — скрыт от git", path=h["path"])
-        label += tr(", заменит файл проекта") if h.get("replaces") else ""
+        label += tr(", заменит файл проекта (прежний AFO сохранит)") if h.get("replaces") else ""
     return {"path": h["path"], "label": label, "key": key, "ticked": key in taken}
 
 
