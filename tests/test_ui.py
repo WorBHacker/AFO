@@ -2172,6 +2172,27 @@ def test_an_answer_the_hub_lost_does_not_keep_the_chat_busy(app):
     assert not app.busyNow and app.messages.find("live") == -1
 
 
+def test_an_answer_that_ended_while_the_link_was_down_is_not_called_cut(app):
+    """The «Чаты» audit, step 15 (finding Ч16): the link to the hub broke with the hub alive and the answer ended
+    meanwhile. Back, the answer was marked as one the break had caught, its message and its end were replayed - and
+    the hub's status, saying the chat is free, drew «Ответ прервался: хаб остановился.» under the whole answer: an
+    answer's own end did not take that mark off."""
+    opened(app)
+    on = app.on_event
+    on(event("chat.run_started", model_id="llama-swap/coder"))
+    on(event("chat.delta", kind="content", text="половина"))
+    app._render_live()
+    app._on_connected(False)
+    final = {"id": 3, "role": "assistant", "model_id": "llama-swap/coder", "content": [{"type": "text", "text": "Всё"}]}
+    app.client.histories["c1"] = {**HISTORY, "messages": [*HISTORY["messages"], final]}
+    app._on_connected(True)  # back: the status and the chat are asked for, and the hub replays what the break hid
+    on(event("chat.message", message=final))
+    on(event("chat.done", message_id=3, usage={}, stats={}))
+    wait_until(lambda: not app.bg.busy)
+    assert [row["key"] for row in app.messages.rows] == ["m1", "m2", "m3"]  # the old code: an error row after them
+    assert not app.busyNow and app._stale_runs == set() and app._interrupted == set()
+
+
 def test_a_chat_read_while_its_answer_ended_is_read_again(app):
     """The «Чаты» audit, step 15 (finding Ч3): a chat's history is read on a pool thread, and the answer's last
     message and its end reached the window before that read did - the older history was laid over them: the answer

@@ -2174,7 +2174,6 @@ class Controller(QObject):
         """A run the hub no longer has (it stopped or restarted mid-answer): what was shown stays, marked cut. The
         chat is read again after a break, so the mark waits for that, too (`_interrupted`)."""
         self._run_ended(conversation_id)
-        self._stale_runs.discard(conversation_id)
         self._interrupted.add(conversation_id)
         if conversation_id == self.current:
             self._drop_live_row()
@@ -2193,6 +2192,9 @@ class Controller(QObject):
     def _run_ended(self, conversation_id: str | None) -> None:
         self.busy.discard(conversation_id)
         self.live.pop(conversation_id, None)
+        # (Ч16) an answer whose own end came - replayed after a break of the link, too - is not one the hub lost: the
+        # status that says the chat is free would call it cut
+        self._stale_runs.discard(conversation_id or "")
         self._going_on.pop(conversation_id or "", None)
         if conversation_id == self.current and self._chat_ask:
             self._set_chat_question(None)  # the answer ended: its question went with it
