@@ -780,6 +780,13 @@ class ChatService:
         last_failed: frozenset[tuple[str, str, str]] = frozenset()  # its last tool step's failed calls (Б3, `failures`)
         last_words = 2 if limits.autonomous and self.autonomy is not None else 0  # turns to mark a step and report
         message_id, completion = None, None  # its last step stored, its last model call: none before the first
+
+        async def out_of_turns() -> None:  # the window says so under the answer (31.3); a goal's turn did not end well
+            outcome.status, outcome.detail = "error", f"the step limit ({limits.max_steps}) was reached"
+            outcome.limited = True
+            await self._bus.publish("chat.done", {**run.done(conversation_id, message_id, completion),
+                                                  "limited": True})  # fmt: skip
+
         for step in range(limits.max_steps + 2 + last_words):
             if limits.autonomous and self.autonomy is not None:  # paused by the user; what it should hear first
                 await self.autonomy.wait_resumed(conversation_id, cancel)
@@ -916,10 +923,7 @@ class ChatService:
                                          refuse=autonomous.LIMIT if last else STEP_LIMIT, counted=last,
                                          let=autonomous.LAST_WORDS if last else frozenset())  # fmt: skip
                 if step > limits.max_steps + last_words:
-                    outcome.status, outcome.detail = "error", f"the step limit ({limits.max_steps}) was reached"
-                    outcome.limited = True  # the window says so under the answer (31.3)
-                    await self._bus.publish("chat.done", {**run.done(conversation_id, message_id, completion),
-                                                          "limited": True})  # fmt: skip
+                    await out_of_turns()
                     return
                 continue
             sees = (model.get("capabilities") or {}).get("vision") is True
@@ -956,6 +960,10 @@ class ChatService:
                 raise GatewayError("the task's time limit was reached; give it more time or a narrower task")
             if limits.budget_usd is not None and run.cost >= limits.budget_usd:
                 raise GatewayError(f"the task's budget (${limits.budget_usd:g}) was reached at ${run.cost:.4f}")
+        # the turns ran out on a way that goes round once more - a request sent shorter, the spare taking over, a
+        # call cut off and said to the model, a nudge: the run ended with neither `chat.done` nor `chat.error`, the
+        # window stayed on «ответ идёт…» and a goal heard «done» (the «Чаты» audit, Ч9)
+        await out_of_turns()
 
     async def _hub_note(self, conversation_id: str, text: str, mark: dict[str, Any] | None = None) -> None:
         """A word from the hub to the model between its steps (D40): stored as a user turn, marked as the hub's

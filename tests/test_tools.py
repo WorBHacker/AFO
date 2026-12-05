@@ -4,6 +4,7 @@ import asyncio
 import itertools
 import json
 import os
+import time
 
 import httpx
 import pytest
@@ -632,6 +633,44 @@ def test_the_step_limit(hub, repo, monkeypatch):
     _conv, events = run_chat(hub, stubborn, attach=[pid])
     assert events[-1]["type"] == "chat.done" and events[-1]["payload"]["steps"] == 5 and len(stubborn.calls) == 5
     assert events[-1]["payload"]["limited"] is True
+
+
+def test_an_answer_whose_last_turn_goes_round_again_still_ends_with_a_word(hub, repo, monkeypatch):
+    """The «Чаты» audit, Ч9: on the run's last turn the model's call was cut off by its length - the hub says so to it
+    and goes round again, but there was no turn left: the loop ended with neither `chat.done` nor `chat.error`, the
+    window stayed on «ответ идёт…» and a goal heard «done». The run ends as one that reached its step limit."""
+    monkeypatch.setattr(chat_module, "MAX_TOOL_STEPS", 3)
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+
+    class CutAtTheEnd(ToolProvider):
+        async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+            if len(self.calls) < 4:  # three steps run their tools, the fourth is answered «answer now»
+                async for event in super().stream_chat(model_ref, messages, effort, cancel, tools):
+                    yield event
+                return
+            self.calls.append((messages, tools))  # the last turn: a call cut off by the answer's length
+            yield StreamEvent("content", "Запишу. ")
+            yield StreamEvent("end", usage={"input_tokens": 10, "output_tokens": 2}, stop_reason="length",
+                              tool_calls=[{"id": "cut", "name": "git_status", "input": {}}])  # fmt: skip
+
+    provider = CutAtTheEnd([[{"id": f"c{n}", "name": "git_status", "input": {"project": "proj"}}] for n in range(4)])
+    hub.app.state.gateway.register(provider)
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    conv = hub.post("/v1/conversations", json={}).json()["id"]
+    hub.put(f"/v1/conversations/{conv}/projects", json={"project_ids": [pid]})
+    hub.post(f"/v1/conversations/{conv}/messages", json={"content": "что в проекте?", "model_id": "fake/echo"})
+    deadline = time.monotonic() + 30
+    while hub.get(f"/v1/conversations/{conv}").json()["busy"] and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not hub.get(f"/v1/conversations/{conv}").json()["busy"] and len(provider.calls) == 5
+
+    def ended(conn):
+        rows = conn.execute("SELECT type, payload FROM events WHERE type IN ('chat.done', 'chat.error') ORDER BY id")
+        return [(r["type"], json.loads(r["payload"])) for r in rows]
+
+    ends = [(kind, payload) for kind, payload in hub.app.state.db.call(ended) if payload["conversation_id"] == conv]
+    assert [kind for kind, _ in ends] == ["chat.done"], ends  # on the old code: nothing at all
+    assert ends[0][1]["limited"] is True and ends[0][1]["steps"] == 5
 
 
 def test_context_settings_shape_the_next_context(hub, repo):
