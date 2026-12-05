@@ -1828,6 +1828,36 @@ def test_a_pause_holds_while_the_model_waits_for_the_engine(hub, monkeypatch):
     assert done["model_id"] in lc.model_blocks(hub.config.read_text(encoding="utf-8"))
 
 
+def test_a_pause_said_as_the_worker_takes_the_install_from_the_queue_holds(hub):
+    """The audit of internal errors, ВО91: the worker reads the oldest queued install, then begins it; «Пауза» said
+    between the two saw it «в очереди», not yet the worker's, and wrote «paused» past it - the worker went on with the
+    row it had read, wrote «загружается» over the pause, and the model was installed. Now the worker passes over an
+    install a pause is looking at (as over one a cancel takes away, ВО25): it stays paused until «Продолжить»."""
+    installer = hub.app.state.installer
+    FakeHub.slow = 0.05
+    job = hub.post("/v1/install", json=TINY).json()["job"]
+    wait_for(hub, job["id"], "downloading")
+    hub.post(f"/v1/install/jobs/{job['id']}/pause")
+    wait_for(hub, job["id"], "paused")
+    FakeHub.slow = 0.0
+    deadline = time.monotonic() + 10
+    while installer.busy():  # the worker has looked at the queue once more and found nothing
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+
+    async def taken_and_paused():
+        await installer._set(job["id"], status="queued")  # back in the queue, the worker not told yet
+        installer._kick()  # the worker reads the queue...
+        await installer.pause(job["id"])  # ...while «Пауза» reads the install
+
+    hub.portal.call(taken_and_paused)
+    time.sleep(1.0)  # the download is 0.2 s long
+    still = wait_for(hub, job["id"], "paused", "queued", "downloading", "configuring", "trial", "done", "failed")
+    assert still["status"] == "paused", "the worker went on past the pause"
+    assert hub.post(f"/v1/install/jobs/{job['id']}/resume").status_code == 200
+    assert wait_for(hub, job["id"], "done", "failed")["status"] == "done"
+
+
 def test_a_model_is_judged_by_this_computer_not_by_what_is_busy_now(hub):
     """38.1 (2026-11-12, a screenshot from the user's laptop): an RTX 3060 of 6 GB and 16 GB of RAM, Ollama holding a
     14B model. Ollama is not llama-swap, so the hub counted its memory as taken and judged every model «не поместится»,

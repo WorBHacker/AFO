@@ -682,6 +682,7 @@ class Installer:
         self._cancel: dict[str, threading.Event] = {}
         self._wanted: dict[str, str] = {}  # job -> "paused" | "cancelled", what a stopped download becomes
         self._leaving: set[str] = set()  # installs a cancel is taking away (ВО25): the worker begins none of them
+        self._pausing: set[str] = set()  # installs a pause is looking at (ВО91): nor these
         self._clients: dict[str, Any] = {}  # job -> who started it (the trial is recorded as theirs)
         self._repos: dict[str, tuple[float, dict[str, Any]]] = {}
         self._headers: dict[tuple[str, str], dict[str, Any] | None] = {}
@@ -2018,17 +2019,24 @@ class Installer:
         return found
 
     async def pause(self, job_id: str) -> dict[str, Any]:
-        found = await self._get(job_id)
-        # in the worker's hands (`_cancel` has it) it is told, and the worker writes «paused» when it hears: one
-        # «в очереди» there waits for the engine (39.3), and that wait wrote «queued» over a «paused» written past it
-        # (ВО31) - the engine in, a paused model was installed
-        if found["status"] in ("queued", "downloading") and job_id in self._cancel:
-            self._wanted[job_id] = "paused"
-            self._cancel[job_id].set()
-        elif found["status"] == "queued":
-            await self._set(job_id, status="paused", error="")
-        else:
-            raise InstallError(tr("приостановить можно только загрузку"))
+        # the worker begins none it reads while a pause looks at it (ВО91, as `_leaving` for a cancel): it read the
+        # row «в очереди», the pause - not the worker's yet - wrote «paused» past it, and the worker wrote «загружается»
+        # over it with the row it had read; the model was installed
+        self._pausing.add(job_id)
+        try:
+            found = await self._get(job_id)
+            # in the worker's hands (`_cancel` has it) it is told, and the worker writes «paused» when it hears: one
+            # «в очереди» there waits for the engine (39.3), and that wait wrote «queued» over a «paused» written past
+            # it (ВО31) - the engine in, a paused model was installed
+            if found["status"] in ("queued", "downloading") and job_id in self._cancel:
+                self._wanted[job_id] = "paused"
+                self._cancel[job_id].set()
+            elif found["status"] == "queued":
+                await self._set(job_id, status="paused", error="")
+            else:
+                raise InstallError(tr("приостановить можно только загрузку"))
+        finally:
+            self._pausing.discard(job_id)
         return await self._get(job_id)
 
     async def resume(self, job_id: str, client: Any) -> dict[str, Any]:
@@ -2297,8 +2305,10 @@ class Installer:
             found = await self._db.acall(oldest)
             if found is None or self._stopping:  # ВО27: looked at after the read - `stop` may have come during it
                 return
-            if found["id"] in self._leaving:  # ВО25: read as queued while its cancel takes it off the queue - not
-                await asyncio.sleep(LEAVING_WAIT_S)  # begun; looked at again, it is off
+            # ВО25: read as queued while its cancel takes it off the queue - not begun; looked at again, it is off; the
+            # same while a pause looks at it (ВО91)
+            if found["id"] in self._leaving or found["id"] in self._pausing:
+                await asyncio.sleep(LEAVING_WAIT_S)
                 continue
             try:
                 await self._run(found)
