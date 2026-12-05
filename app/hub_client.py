@@ -92,7 +92,8 @@ class HubClient:
         return response.json() if response.content else None
 
     def _raw(self, method: str, path: str, timeout: float | None = None) -> bytes:
-        """A response's bytes as they are (a picture); refused - the hub's words (56), when it gives them."""
+        """A response's bytes as they are (a picture); refused - the hub's words (56), when it gives them, and the
+        HTTP status (the Studio's audit, А6: «no such file», 404, was not told from a lost link)."""
         extra = {"timeout": httpx.Timeout(timeout, connect=3.0)} if timeout else {}
         try:
             with self._waiting(timeout):
@@ -104,7 +105,8 @@ class HubClient:
                 detail = response.json().get("detail")
             except ValueError, AttributeError:
                 detail = None
-            raise HubError(str(detail) if isinstance(detail, str) and detail else f"HTTP {response.status_code}")
+            status = response.status_code
+            raise HubError(str(detail) if isinstance(detail, str) and detail else f"HTTP {status}", status=status)
         return response.content
 
     def _waiting(self, timeout: float | None) -> contextlib.AbstractContextManager:

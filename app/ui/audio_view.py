@@ -122,18 +122,25 @@ class AudioView(QObject):
 
     @Property(list, notify=changed)
     def pieces(self) -> list:
-        """The latest pieces, the newest first: what each is, its words, how long - or how it goes."""
+        """The latest pieces, the newest first: what each is, its words, how long - or how it goes. `done` - there to
+        be played; `gone` - made, and its file is not on the disk any more (the Studio's audit, А6: the hub's cleaning
+        takes the files after a time, and ▶ was offered for a piece that could not play): said in place of its
+        length."""
         names = dict(KINDS)
         out = []
         for p in self._pieces:
             status = p["status"]
+            gone = status == "done" and self._file(p) is None
             note = length_text(p.get("seconds")) if status == "done" else tr(STATUS.get(status, status))
+            if gone:
+                note = tr("файла нет на диске")
             if status == "failed" and p.get("error"):
                 note = f"{note}: {p['error']}"
             voice = next((v["name"] for v in self._voices() if v["id"] == p.get("voice")), "")
             out.append({"id": p["id"], "kind": tr(names.get(p["kind"], p["kind"])), "words": p["words"],
-                        "voice": voice, "note": note, "status": status, "done": status == "done",
-                        "going": status in ("queued", "running"), "chosen": p["id"] == self._chosen})  # fmt: skip
+                        "voice": voice, "note": note, "status": status, "done": status == "done" and not gone,
+                        "gone": gone, "going": status in ("queued", "running"),
+                        "chosen": p["id"] == self._chosen})  # fmt: skip
         return out
 
     def _file(self, found: dict[str, Any] | None) -> Path | None:
@@ -228,15 +235,21 @@ class AudioView(QObject):
             self._pieces = [found, *self._pieces][:RECENT]
         else:
             self._pieces[at] = found
-        if found.get("status") == "done" and not self._chosen:  # the first one done: in the player
+        if not self._chosen and self._file(found) is not None:  # the first one done: in the player, silent there
             self._chosen = found["id"]
 
-    @Slot(str)
-    def pick(self, piece_id: str) -> None:
-        """A piece into the player (a click on it): it plays."""
-        if self._file(next((p for p in self._pieces if p["id"] == piece_id), None)) is not None:
-            self._chosen = piece_id
-            self.changed.emit()
+    @Slot(str, result=bool)
+    def pick(self, piece_id: str) -> bool:
+        """A piece into the player - ▶ on it; True - it is there, and the player may play it. One made whose file is
+        gone says so (the Studio's audit, А6: nothing happened and nothing was said)."""
+        found = next((p for p in self._pieces if p["id"] == piece_id), None)
+        if self._file(found) is None:
+            if found is not None and found.get("status") == "done":
+                self.app.show_error(tr("Файла этого звука уже нет на диске — удалите запись"))
+            return False
+        self._chosen = piece_id
+        self.changed.emit()
+        return True
 
     @Slot(str)
     def cancel(self, piece_id: str) -> None:
@@ -300,8 +313,8 @@ class AudioView(QObject):
 
         def pieces(data: dict[str, Any]) -> None:
             self._pieces = list(data.get("pieces") or [])[:RECENT]
-            if not self._chosen_piece():
-                self._chosen = next((p["id"] for p in self._pieces if p["status"] == "done"), "")
+            if self._file(self._chosen_piece()) is None:  # the newest that is there to play: in the player, silent
+                self._chosen = next((p["id"] for p in self._pieces if self._file(p) is not None), "")
             self.changed.emit()
 
         self.app._call(lambda: self.app.client.sound(), self._take_sound, lambda _e: None)

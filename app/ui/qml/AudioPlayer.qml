@@ -5,6 +5,8 @@ import QtMultimedia
 // A piece of sound of the Studio's «Аудио» («Стабилизация», portion 5): Qt Multimedia's player over its WAV, with
 // play and pause, the time to go to and the time it is at. The volume and «без звука» are the window's own, one for
 // every player (Visual). `source` "" - nothing: the file let go (Windows keeps a file being played).
+// A file given is silent until asked (the Studio's audit, Б19: it began to play by itself - at every opening of
+// «Аудио», and whenever a piece was made): its own button, or `play()` - ▶ of a piece in the list.
 Row {
     id: root
     property string source: ""
@@ -17,6 +19,10 @@ Row {
         return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0")
     }
 
+    function play() {
+        if (player.source.toString() !== "") player.play()
+    }
+
     MediaPlayer {
         id: player
         objectName: "audioMedia"
@@ -26,7 +32,6 @@ Row {
             volume: Visual.volume
             muted: Visual.muted
         }
-        onSourceChanged: if (source.toString() !== "") play()
     }
     IconButton {
         id: playPause

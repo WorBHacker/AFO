@@ -211,6 +211,9 @@ class VisualView(QObject):
         self._listing = 0
         self._heard: dict[str, dict[str, Any] | None] = {}
         self._fetching: set[str] = set()
+        # the jobs «готово» whose picture the hub does not have (404: its cleaning took the file) - not asked for at
+        # every `load` again (the Studio's audit, А6)
+        self._gone: set[str] = set()
         self._source: dict[str, str] = {}  # «По картинке»: {from_job | from_blob | from_png: value, shown: url}
         self._shown = 0  # bumped with each source: QML asks the provider again
         self._strength = "some"
@@ -246,6 +249,7 @@ class VisualView(QObject):
         wanted = self._wanted()
         for job_id in [k for k in self.provider.pictures if k not in wanted]:
             self.provider.pictures.pop(job_id, None)
+        self._gone &= wanted
 
     def _wanted(self) -> set[str]:
         """The jobs whose pictures the window shows: the latest, the one on the canvas, the sample's."""
@@ -1019,7 +1023,7 @@ class VisualView(QObject):
         self.app._call(lambda: self.app.client.visual_job(job_id), got, failed)
 
     def _fetch(self, job_id: str) -> None:
-        if job_id in self.provider.pictures or job_id in self._fetching:
+        if job_id in self.provider.pictures or job_id in self._fetching or job_id in self._gone:
             return
         self._fetching.add(job_id)
 
@@ -1029,8 +1033,10 @@ class VisualView(QObject):
                 self.provider.pictures[job_id] = data
                 self.changed.emit()
 
-        def failed(_error: Exception) -> None:
+        def failed(error: Exception) -> None:
             self._fetching.discard(job_id)
+            if getattr(error, "status", None) == 404 and job_id in self._wanted():  # no such file: not a lost link
+                self._gone.add(job_id)
 
         self.app._call(lambda: self.app.client.visual_file(job_id), keep, failed)
 

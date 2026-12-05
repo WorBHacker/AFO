@@ -921,6 +921,14 @@ Item {
         y: kindBar.height
         width: parent.width - settings.width
         height: parent.height - kindBar.height
+
+        // ▶ of a piece in the list: into the player, and played - the player itself is silent until asked (the
+        // Studio's audit, Б19). Here, not in the row: choosing a piece makes the list anew, and the row that was
+        // clicked is gone before its own handler could go on to the player
+        function listen(id) {
+            if (Audio.pick(id)) audioPlayer.play()
+        }
+
         Column {
             id: audioTop
             x: 20
@@ -945,6 +953,7 @@ Item {
                 spacing: 10
                 visible: Audio.playing !== ""
                 AudioPlayer {
+                    id: audioPlayer
                     objectName: "audioPlayer"
                     width: parent.width - audioSave.width - 10
                     source: Audio.playing
@@ -996,7 +1005,8 @@ Item {
                         elide: Text.ElideRight
                         text: [piece.modelData.kind, piece.modelData.voice, piece.modelData.note]
                               .filter((part) => part !== "").join(" · ")
-                        color: piece.modelData.status === "failed" ? Theme.p.error : Theme.p.muted
+                        color: piece.modelData.status === "failed" || piece.modelData.gone ? Theme.p.error
+                                                                                           : Theme.p.muted
                         font.family: Theme.uiFont
                         font.pixelSize: 12
                     }
@@ -1012,7 +1022,7 @@ Item {
                         visible: piece.modelData.done
                         iconName: "play"
                         tip: qsTr("Слушать")
-                        onClicked: Audio.pick(piece.modelData.id)
+                        onClicked: audioStage.listen(piece.modelData.id)
                     }
                     IconButton {
                         objectName: "audioCancel_" + piece.modelData.id

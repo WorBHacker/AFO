@@ -400,6 +400,8 @@ class FakeClient:
         self.part_calls = []  # (62) «Скачать» of a part of «Улучшить ролик» or of sound: (kind, part, licence_ok)
         self.visual_calls = []  # «Нарисовать» (29.5)
         self.visual_jobs_list = []
+        self.visual_files_asked = []  # the jobs whose picture was asked for, each time
+        self.visual_gone = set()  # the jobs whose file is not on the disk any more: 404
         self.visual_rungs = {}  # the rung each model came out on here (29.4б)
         self.visual_owns = {}  # each model's own settings (portion 5)
         self.visual_videos = []  # the video models (29.8)
@@ -810,6 +812,9 @@ class FakeClient:
         return self._enhance_part("remove", part, state="missing", got=0)
 
     def visual_file(self, job_id):
+        self.visual_files_asked.append(job_id)
+        if job_id in self.visual_gone:  # as the hub answers for a job whose file the cleaning took
+            raise HubError("картинки ещё нет", status=404)
         return PICTURE
 
     def visual_mp4(self, job_id):
@@ -10244,6 +10249,162 @@ def test_the_studio_makes_a_voice_music_and_a_sound_and_plays_them(qapp, tmp_pat
         assert view.mode == "audio" and named("audioSide").property("visible") and quick.warnings == []
     finally:
         quick.close()
+
+
+def silent_wav(path, seconds: float) -> None:
+    """A WAV of silence, as long as asked - a piece of sound of the Studio's on the disk."""
+    import wave
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(24000)
+        out.writeframes(struct.pack("<h", 0) * round(24000 * seconds))
+
+
+def studio_on_audio(quick, client):
+    """The window with the Studio open on «Аудио»: (the app, the window, a finder of items by their names)."""
+    from PySide6.QtCore import QObject
+
+    app, window = quick.controller, quick.window
+    for one in client.program_list:
+        one["fresh"] = False  # the question about a new program would cover the Studio's top
+    app.attach(client, start_events=False)
+    wait_until(lambda: not app.bg.busy)
+    app.openUi("draw")
+    window.resize(1400, 900)
+    window.show()
+    studio = window.findChild(QObject, "studioView")
+    wait_until(lambda: studio.property("visible") and not app.bg.busy and app.visual_view.hasModels)
+
+    def named(name):
+        return item_named(window.contentItem(), name)
+
+    click(window, item_saying(named("visualMode"), "Аудио"))
+    wait_until(lambda: app.visual_view.mode == "audio" and not app.bg.busy)
+    window.grabWindow()
+    return app, window, named
+
+
+def test_a_sound_whose_file_is_gone_is_not_offered_to_play(qapp):
+    """The Studio's audit, А6 (the window's part): the hub's cleaning takes a sound's file after 90 days or over the
+    limit, and its record stayed «готово» - the list offered ▶ for it, and the click did nothing and said nothing.
+    Now such a piece says «файла нет на диске» in place of its length, has no ▶ (it can be deleted), is not put into
+    the player, and choosing it says why. Real QML."""
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        client = FakeClient()
+        piece = {"kind": "voice", "voice": "ryan", "seconds": 5.0, "status": "done", "error": ""}
+        client.piece_list = [
+            {**piece, "id": "gone", "words": "Этот звук убрала очистка.", "file": "2026-08/gone.wav"},
+            {**piece, "id": "here", "words": "А этот на месте.", "file": "2026-11/here.wav"},
+        ]
+        silent_wav(data_paths().media / "2026-11" / "here.wav", 5.0)
+        app, _window, named = studio_on_audio(quick, client)
+        audio = app.audio_view
+        wait_until(lambda: len(audio.pieces) == 2)
+        gone, here = audio.pieces
+        assert (here["done"], here["note"]) == (True, "0:05") and named("audioPlay_here").property("visible")
+        assert not named("audioPlay_gone").property("visible")  # on the old code: ▶ that plays nothing
+        assert (gone["done"], gone["note"]) == (False, "файла нет на диске")
+        said = "Голос · Райан — мужской · файла нет на диске"
+        assert named("audioDelete_gone").property("visible") and item_saying(named("audioPiece_gone"), said)
+        assert audio.playing.endswith("/here.wav")  # the player holds one that is there, not the newest
+        assert audio.pick("gone") is False and audio.playing.endswith("/here.wav")
+        assert app.flashText == "Файла этого звука уже нет на диске — удалите запись"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_audio_player_plays_only_when_asked(qapp):
+    """The Studio's audit, Б19: the player of «Аудио» began to play whenever it was given a file - at every opening
+    of the Studio's «Аудио» (the newest piece), and when a piece was made. Now a piece is put into the player and is
+    silent there; ▶ in the list, or the player's own, plays it. Real QML, clicks."""
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        client = FakeClient()
+        piece = {"kind": "voice", "voice": "ryan", "seconds": 8.0, "status": "done", "error": ""}
+        client.piece_list = [{**piece, "id": "a1", "words": "Первый звук.", "file": "2026-11/a1.wav"}]
+        for name in ("a1", "a2"):
+            silent_wav(data_paths().media / "2026-11" / f"{name}.wav", 8.0)
+        app, window, named = studio_on_audio(quick, client)
+        audio = app.audio_view
+        wait_until(lambda: audio.playing.endswith("/a1.wav") and named("audioPlayer").property("visible"))
+        player = named("audioPlayer")
+
+        def stays_silent() -> bool:
+            """Half a second of the window's life, and the player has not begun."""
+            until = time.monotonic() + 0.5
+            while time.monotonic() < until:
+                QApplication.processEvents()
+                if player.property("playing"):
+                    return False
+                time.sleep(0.01)
+            return True
+
+        assert stays_silent()  # on the old code: it plays as soon as «Аудио» is opened
+        made = {**piece, "id": "a2", "words": "Второй звук.", "file": "2026-11/a2.wav"}
+        client.piece_list.insert(0, made)
+        send(app, "sound.piece", {"piece": made})  # a piece just made: in the list, and nothing plays
+        assert stays_silent() and audio.playing.endswith("/a1.wav")
+
+        click(window, named("audioPlay_a2"))  # ▶ in the list: that piece, playing
+        assert audio.playing.endswith("/a2.wav") and named("audioPlaying").property("text") == "Второй звук."
+        wait_until(lambda: player.property("playing"), timeout=10)
+        click(window, named("audioPlayPause"))  # the player's own button: a pause, then on again
+        wait_until(lambda: not player.property("playing"))
+        click(window, named("audioPlayPause"))
+        wait_until(lambda: player.property("playing"), timeout=10)
+
+        app.setMode("chats")  # the Studio left: the file let go; shown again: silent
+        wait_until(lambda: not player.property("playing"))
+        app.setMode("studio")
+        wait_until(lambda: not app.bg.busy and named("audioPlayer").property("visible"))
+        assert stays_silent() and quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_picture_whose_file_is_gone_is_asked_for_once(app):
+    """The Studio's audit, А6 (the window's part): a picture «готово» whose file the hub's cleaning took was asked of
+    the hub again at every opening of the Studio - up to thirty requests answered 404 each time. Now the window
+    remembers that the hub has no such file; a request that failed otherwise (the link) is made again."""
+    client, view = app.client, app.visual_view
+    row = {"prompt": "рыжая лиса", "model_id": "flux2-klein-4b", "width": 1024, "height": 1024, "seed": 7,
+           "error": "", "seconds": 4.0, "status": "done"}  # fmt: skip
+    client.visual_jobs_list = [{**row, "id": "here", "file": "2026-11/here.png"},
+                               {**row, "id": "gone", "file": "2026-08/gone.png"}]  # fmt: skip
+    client.visual_gone = {"gone"}
+    for _ in range(3):  # the Studio opened three times
+        view.load()
+        wait_until(lambda: not app.bg.busy)
+    assert [r["id"] for r in view.recent] == ["here"]
+    assert client.visual_files_asked.count("gone") == 1  # on the old code: 3
+    client.visual_jobs_list = [j for j in client.visual_jobs_list if j["id"] != "gone"]
+    send(app, "visual.deleted", {"id": "gone"})  # the hub's cleaning removes the record: forgotten here too
+    assert "gone" not in view._gone
+
+    file = client.visual_file
+
+    def no_link(job_id):
+        if job_id == "late" and client.visual_files_asked.count("late") == 0:
+            client.visual_files_asked.append(job_id)
+            raise HubError("хаб не отвечает (timed out)")
+        return file(job_id)
+
+    client.visual_file = no_link
+    client.visual_jobs_list.insert(0, {**row, "id": "late", "file": "2026-11/late.png"})
+    view.load()
+    wait_until(lambda: not app.bg.busy)
+    assert [r["id"] for r in view.recent] == ["here"]
+    view.load()
+    wait_until(lambda: not app.bg.busy and [r["id"] for r in view.recent] == ["late", "here"])
 
 
 def test_a_chats_picture_is_read_at_the_size_it_is_shown(qapp):

@@ -52,6 +52,18 @@ def test_errors_carry_the_hubs_detail(client):
         client.conversation("ghost")
 
 
+def test_a_refused_file_says_its_http_status(client):
+    """The Studio's audit, А6 (the window's part): a file asked as bytes (`_raw`: a picture, a video, a film) and
+    refused gave a `HubError` with no status, so «the hub has no such file» (404) could not be told from a lost
+    link - and the window asked for the same missing picture at every opening of the Studio."""
+    with pytest.raises(HubError) as refused:
+        client.visual_file("ghost")
+    assert refused.value.status == 404 and str(refused.value)  # on the old code: None
+    with pytest.raises(HubError) as refused:
+        client.conversation("ghost")  # the JSON calls carried it already
+    assert refused.value.status == 404
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
