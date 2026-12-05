@@ -79,6 +79,8 @@ VERSION_TIMEOUT_S = 15
 LIMITS_KEY = "claude_code.limits"  # the subscription's limits as last told, per window (20.3)
 LIMIT_RETRY_S = 600  # a reached limit with no reset said: tried again after this
 EARLIER_CHARS = 6_000  # of the chat so far, given in words with the first message of a Claude Code session
+EARLIER_CUT = "[the start of the chat is left out]"  # leads the chat in words when it is longer (ВО107)
+EARLIER_CALL_CHARS = 200  # of what another model's tool call was called on, in the chat in words (ВО107)
 STDERR_LINES = 30
 TOKEN_READS = (0.1, 0.2, None)  # a token file read empty is read again after these waits, then a new token is made
 STDERR_WAIT_S = 2.0  # after the CLI ended: its last words are read to their end (they say why it ended)
@@ -448,19 +450,33 @@ def _own(message: store.MessageRow) -> bool:
 
 def earlier_text(history: list[store.MessageRow]) -> str:
     """The chat in words, for a Claude Code session that has not seen it: its visible text, the latest part - the
-    person's messages, other models' answers and Claude Code's own of a session before (ВО54, ВО55)."""
-    lines = []
+    person's messages, other models' answers and Claude Code's own of a session before (ВО54, ВО55) -, and a line
+    for each of another model's tool calls: its name and its target, never its result (ВО107). A chat longer than
+    that starts with a mark: its first line may be the end of one."""
+    said = []
     for message in history:
-        text = _visible(message)
-        if message.role in ("user", "assistant") and text:
-            who = "User" if message.role == "user" else "You (Claude Code)" if _own(message) else "Assistant"
-            lines.append(f"{who}: {text}")
-    joined = "\n\n".join(lines)
-    return joined[-EARLIER_CHARS:] if joined else ""
+        if message.role not in ("user", "assistant"):
+            continue
+        who = "User" if message.role == "user" else "You (Claude Code)" if _own(message) else "Assistant"
+        lines = [f"{who}: {text}"] if (text := _visible(message)) else []
+        if message.role == "assistant" and not _own(message):
+            lines += [f"{who} called {_called(block)}" for block in message.content if block.get("type") == "tool_call"]
+        if lines:
+            said.append("\n".join(lines))
+    joined = "\n\n".join(said)
+    return joined if len(joined) <= EARLIER_CHARS else f"{EARLIER_CUT}\n…{joined[-EARLIER_CHARS:]}"
 
 
 def _visible(message: store.MessageRow) -> str:
     return "".join(b.get("text", "") for b in message.content if b.get("type") == "text").strip()
+
+
+def _called(block: dict[str, Any]) -> str:
+    """Another model's tool call in a line (ВО107): its name, and what it was called on - a file, a command, a page."""
+    data = block.get("input") if isinstance(block.get("input"), dict) else {}
+    target = next((data[k] for k in ("path", "command", "url") if isinstance(data.get(k), str) and data[k]), "")
+    target = _short(" ".join(target.split()), EARLIER_CALL_CHARS)
+    return f"{block.get('name', '')}: {target}" if target else str(block.get("name", ""))
 
 
 def since_own(history: list[store.MessageRow], heard: int | None = None) -> list[store.MessageRow]:

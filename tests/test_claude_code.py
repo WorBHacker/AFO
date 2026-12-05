@@ -454,6 +454,53 @@ def session_of(hub, cid):
     return json.loads(row["agent_session"] or "{}")
 
 
+def test_other_models_tool_calls_reach_claude_code_and_a_cut_start_is_marked(hub):
+    """ВО107 (the user's word, the plan of 2026-12-06): what Claude Code learnt of other models' turns was their
+    visible text only - which files they edited, which commands they ran was dropped -, and a long chat was cut from
+    its start in the middle of a line with no mark, so the first half sentence read as the chat's start. Now each of
+    another model's tool calls is a line - its name and its target (`path`, `command`, `url`, cut at 200 characters),
+    never its result -, and a cut chat starts with a mark. (The tools' names here are not the hub's edit_file,
+    run_command, web_fetch: the stand-in would take their words for what to do.)"""
+    cid = chat_with_project(hub)
+    write_it = {"project": "proj", "path": "src/app.py", "content": "x = 2"}
+    long_command = "python -m pytest " + "tests/test_a.py " * 40
+
+    def write(conn):
+        store.add_message(conn, cid, "user", [{"type": "text", "text": "поправь app.py"}])
+        store.add_message(conn, cid, "assistant", [{"type": "text", "text": "Правлю."},
+                                                   {"type": "tool_call", "id": "t1", "name": "write_file",
+                                                    "input": write_it},
+                                                   {"type": "tool_call", "id": "t2", "name": "shell",
+                                                    "input": {"project": "proj", "command": long_command}}],
+                          model_id="llama-swap/coder")  # fmt: skip
+        store.add_message(conn, cid, "tool", [{"type": "tool_result", "id": "t1", "name": "write_file",
+                                               "output": "the secret result", "error": False}])  # fmt: skip
+        store.add_message(conn, cid, "assistant", [{"type": "tool_call", "id": "t3", "name": "open_page",
+                                                    "input": {"url": "https://example.com/doc"}}],
+                          model_id="llama-swap/coder")  # fmt: skip
+
+    hub.app.state.db.call(write)
+    send(hub, cid, "hello")
+    hub.wait_idle(cid)
+    (run,) = runs(hub)
+    said = run["text"]
+    assert "Assistant: Правлю.\nAssistant called write_file: src/app.py\nAssistant called shell: python -m" in said
+    called = next(line for line in said.splitlines() if line.startswith("Assistant called shell: "))
+    assert len(called.removeprefix("Assistant called shell: ")) <= 200 and called.endswith("…")
+    assert "Assistant called open_page: https://example.com/doc" in said
+    assert "the secret result" not in said and "x = 2" not in said  # no results, no other arguments
+    assert said.startswith("<earlier_in_this_chat>\nUser: поправь app.py\n\n")  # whole: no mark
+
+    long = chat_with_project(hub)
+    hub.app.state.db.call(lambda c: [store.add_message(c, long, "user", [{"type": "text", "text": f"строка {n} " * 50}])
+                                     for n in range(30)])  # fmt: skip
+    send(hub, long, "hello")
+    hub.wait_idle(long)
+    cut = runs(hub)[1]["text"]
+    assert cut.startswith("<earlier_in_this_chat>\n[the start of the chat is left out]\n")
+    assert "строка 29" in cut and "строка 0 " not in cut
+
+
 def test_a_session_claude_code_no_longer_has_is_begun_anew(hub, monkeypatch):
     """ВО54: Claude Code clears its old sessions away; `--resume` of one it no longer has is refused («No
     conversation found with session ID»), and the chat kept that id - every message after it ended in the same
