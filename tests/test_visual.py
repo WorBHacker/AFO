@@ -262,6 +262,8 @@ class FakeDrawSwap(BaseHTTPRequestHandler):
     unloaded: ClassVar[list] = []
     step = total = 0
     stopped = False
+    says: ClassVar[list] = []  # a chat model's answer, piece after piece, each `steps_s` after the one before
+    cut = False  # the chat model was unloaded: its answer going on ends there
 
     def log_message(self, *args):
         pass
@@ -328,7 +330,26 @@ class FakeDrawSwap(BaseHTTPRequestHandler):
         if self.path.startswith("/api/models/unload"):  # one model - or, «Выгрузить» (48.9г), all of them: "unload"
             cls.unloaded.append(self.path.rsplit("/", 1)[1])
             cls.stopped = True
+            cls.cut = cls.cut or cls.unloaded[-1] in ("unload", "chat")
             self._send(200, {"msg": "ok"})
+            return
+        if self.path == "/v1/chat/completions":  # a chat model's answer as a stream; unloaded meanwhile, it ends
+            # where it was, with no [DONE] and no finish_reason - as llama-swap v267 with a real model does (the live
+            # check of the Studio's audit, Б11, 2026-12-05)
+            self.rfile.read(int(self.headers["content-length"]))
+            cls.cut = False
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            for word in cls.says:
+                if cls.cut:
+                    return
+                self.wfile.write(f"data: {json.dumps({'choices': [{'delta': {'content': word}}]})}\n\n".encode())
+                self.wfile.flush()
+                time.sleep(cls.steps_s)
+            if not cls.cut:
+                end = {"choices": [{"delta": {}, "finish_reason": "stop"}]}
+                self.wfile.write(f"data: {json.dumps(end)}\n\ndata: [DONE]\n\n".encode())
             return
         if self.path.endswith("/sdcpp/v1/jobs/job_v/cancel"):
             cls.cancels.append(self.path)
@@ -386,6 +407,7 @@ def hub(monkeypatch):
     FakeDrawSwap.cancels, FakeDrawSwap.heeds, FakeDrawSwap.cancelling, FakeDrawSwap.fails = [], True, False, None
     FakeDrawSwap.filmed, FakeDrawSwap.logs = None, {}
     FakeDrawSwap.step = FakeDrawSwap.total = 0
+    FakeDrawSwap.says, FakeDrawSwap.cut = [], False
     swap = ThreadingHTTPServer(("127.0.0.1", 0), FakeDrawSwap)
     threading.Thread(target=swap.serve_forever, daemon=True).start()
     monkeypatch.setattr(visual, "STEP_S", 0.05)
@@ -1399,6 +1421,32 @@ def test_a_chat_is_offered_a_video_by_words_only_with_a_model_that_films_by_word
     result = _drawn(_finished(hub, filmed))
     assert "generate_video" in [t["name"] for t in provider.calls[-2][1]]
     assert not result["error"], result["output"]
+
+
+def answering(hub, words):
+    """A local chat model's answer going on - through the hub's own llama-swap provider, as a chat's, over real HTTP:
+    `words`, each FakeDrawSwap.steps_s after the one before. What comes back: the answer's future - (how it ended,
+    its whole text) - and the pieces that have come so far."""
+    from hub import gpu_card
+
+    FakeDrawSwap.says = list(words)
+    provider, got = hub.app.state.gateway.provider("llama-swap"), []
+
+    async def answer():
+        with gpu_card.named(gpu_card.CHAT):
+            asked = provider.stream_chat("chat", [{"role": "user", "content": "привет"}], "low", asyncio.Event())
+            async for event in asked:
+                if event.kind == "content":
+                    got.append(event.text)
+                if event.kind == "end":
+                    return event.stop_reason, "".join(got)
+
+    going = hub.portal.start_task_soon(answer)
+    deadline = time.monotonic() + 10
+    while not got and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert got, "the answer has not begun"
+    return going, got
 
 
 def test_a_local_chat_model_waits_while_the_card_draws_a_video():

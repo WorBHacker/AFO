@@ -1220,6 +1220,38 @@ def test_a_stop_in_the_instant_the_worker_takes_a_piece_is_a_stop(stand, monkeyp
     assert state.card.holder == ""
 
 
+def test_a_piece_of_sound_waits_for_a_local_answer_going_on_and_its_stop_ends_the_wait(stand):
+    """The Studio's audit, Б11: before the engine of sound works on the card, every model llama-swap holds is
+    unloaded - new local answers wait at the card's gate, but one going on was not waited for, and the unload cut it
+    (the live check with a real model: the stream ended in the middle of a word, with no [DONE]). Now the unload
+    waits for the answers going on; the piece's own ✕ ends the wait at once - nothing unloaded, the answer goes on."""
+    from tests.test_visual import answering
+
+    hub = stand  # noqa: F811
+    card = hub.app.state.card
+    install(hub, "effects")
+    FakeDrawSwap.steps_s = 0.1
+    answer, _got = answering(hub, ["слово "] * 20)  # two seconds of an answer
+    piece = hub.post("/v1/sound/pieces", json={"kind": "effect", "words": "rain on a roof", "seconds": 2}).json()
+    made = _piece(hub, piece["piece"]["id"], "done", "failed", "cancelled")
+    assert answer.result(20) == ("stop", "слово " * 20)  # the old code: «broken_off» and a part of it
+    assert made["status"] == "done" and FakeDrawSwap.unloaded == ["unload"]  # unloaded all the same - after it
+
+    answer, got = answering(hub, ["слово "] * 200)  # twenty seconds
+    waiting = hub.post("/v1/sound/pieces", json={"kind": "effect", "words": "wind", "seconds": 2}).json()["piece"]
+    time.sleep(0.5)
+    assert _piece(hub, waiting["id"], "queued", "running", "done")["status"] == "queued" and card.holder == "sound"
+    began, came = time.monotonic(), len(got)
+    hub.post(f"/v1/sound/pieces/{waiting['id']}/cancel")
+    stopped = _piece(hub, waiting["id"], "cancelled", "failed", "done")
+    assert stopped["status"] == "cancelled" and time.monotonic() - began < 3
+    assert FakeDrawSwap.unloaded == ["unload"] and card.holder == "" and card.free.is_set()
+    time.sleep(0.5)
+    assert len(got) > came and not answer.done()  # the answer goes on
+    FakeDrawSwap.cut = True  # the test's end: the stand-in stops talking
+    assert answer.result(20)[0] == "broken_off"
+
+
 def _piece(hub, piece_id, *statuses, timeout=20.0):  # noqa: F811
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

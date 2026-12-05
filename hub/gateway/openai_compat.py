@@ -193,6 +193,9 @@ class OpenAICompatProvider:
         self.gate_words: Callable[[], str] | None = None
         # llama-swap's: each request counted on the card while it goes on, waiting at the gate too (48.9а)
         self.asking: Callable[[], contextlib.AbstractContextManager[None]] | None = None
+        # llama-swap's: an answer going on at it, past the gate (the Studio's audit, Б11) - one who unloads every
+        # model waits for it (`GpuCard.after_answers`)
+        self.answering: Callable[[], contextlib.AbstractContextManager[None]] | None = None
         # llama-swap's on this computer (0.1.13): each model's reasoning depths, as its chat template names them
         # (hub/llama_config.model_efforts) - in the catalog for the window, and a request asks one the model takes
         self.efforts: Callable[[], Awaitable[dict[str, list[str]]]] | None = None
@@ -308,6 +311,9 @@ class OpenAICompatProvider:
                 return
         # read: a local model can be slow between tokens, and silent over a long prompt (READ_TIMEOUT_S)
         timeout = httpx.Timeout(connect=10.0, read=self.READ_TIMEOUT_S, write=30.0, pool=10.0)
+        going = contextlib.ExitStack()  # the answer going on at the server, to its end - or to this one's close
+        if self.answering is not None:
+            going.enter_context(self.answering())
         try:
             async with (
                 httpx.AsyncClient(timeout=timeout, transport=self._transport) as client,
@@ -381,6 +387,8 @@ class OpenAICompatProvider:
                 raise ProviderError(f"{self.name}: {torn}") from exc
         else:
             torn = ""
+        finally:
+            going.close()
         if torn:  # the connection broke after the answer had begun (the «Чаты» audit, Ч13): what came is kept, as
             # of a stream closed midway - it used to be lost with the provider's error
             log.info("%s: the connection broke midway (%s): what came is kept", model_ref, torn)

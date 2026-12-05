@@ -586,6 +586,39 @@ def wait_job(hub, job_id, *statuses, timeout=30.0):  # noqa: F811
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_an_improvement_waits_for_a_local_answer_going_on_and_its_stop_ends_the_wait(stand, monkeypatch):
+    """The Studio's audit, Б11 - «Улучшить ролик», as a piece of sound (tests/test_sound.py): every model llama-swap
+    holds is unloaded before its programs work on the card, and a local answer going on was cut by it. Now the unload
+    waits for the answer; ✕ of the improvement ends the wait - nothing unloaded, the answer goes on."""
+    from tests.test_visual import FakeDrawSwap, answering
+
+    hub = stand  # noqa: F811
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: Path(FFMPEG))
+    source_id = a_video_job(hub)
+    install(hub, "smooth")
+    FakeDrawSwap.steps_s = 0.1
+    answer, _got = answering(hub, ["слово "] * 20)  # two seconds of an answer
+    job_id = hub.post("/v1/visual/improve", json={"from_job": source_id, "motion": "fps60"}).json()["job"]["id"]
+    done = wait_job(hub, job_id, "done", "failed", "cancelled")
+    assert answer.result(20) == ("stop", "слово " * 20)  # the old code: «broken_off» and a part of it
+    assert done["status"] == "done" and FakeDrawSwap.unloaded.count("unload") == 1  # unloaded - after it
+
+    answer, got = answering(hub, ["слово "] * 200)  # twenty seconds
+    waiting = hub.post("/v1/visual/improve", json={"from_job": source_id, "motion": "slow2"}).json()["job"]["id"]
+    wait_job(hub, waiting, "running")
+    time.sleep(0.5)
+    began, came = time.monotonic(), len(got)
+    assert hub.post(f"/v1/visual/jobs/{waiting}/cancel").status_code == 200
+    stopped = wait_job(hub, waiting, "cancelled", "failed", "done")
+    assert stopped["status"] == "cancelled" and stopped["error"] == "" and time.monotonic() - began < 3
+    assert FakeDrawSwap.unloaded.count("unload") == 1 and not list(hub.app.state.visual.media.glob(f"*/{waiting}*"))
+    time.sleep(0.5)
+    assert len(got) > came and not answer.done()  # the answer goes on
+    FakeDrawSwap.cut = True  # the test's end: the stand-in stops talking
+    assert answer.result(20)[0] == "broken_off"
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
 def test_joining_a_film_anew_leaves_its_improved_videos_and_deleting_it_takes_them(stand, monkeypatch):
     """The Studio's audit, А3: «Собрать заново» removed «the videos joined before» by the mask `film-<id>-*.mp4` -
     which is also the name of the film's improved videos («Улучшить…», 54.5: kept while the film is) and of the joined

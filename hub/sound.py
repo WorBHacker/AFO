@@ -247,6 +247,11 @@ class Sound:
                 raise SoundError(tr("остановлено"))
             try:
                 if audio_cpp.backend_of(await self.build()) != "cpu":
+                    # (the Studio's audit, Б11) a local answer going on is not cut by the unload: waited for - new
+                    # ones wait at the card's gate already -, and the work's «Стоп» ends the wait
+                    await self._card.after_answers(cancel)
+                    if cancel.is_set():
+                        raise SoundError(tr("остановлено"))
                     await self._unload()
                 yield
             finally:

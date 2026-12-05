@@ -1865,6 +1865,11 @@ class Visual:
 
         try:
             await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
+            # (the Studio's audit, Б11) a local answer going on is not cut by the unload: waited for - new ones wait
+            # at the card's gate, the card is the Studio's as for a video -, and ✕ or «Выгрузить» ends the wait
+            await self.card.after_answers(cancel)
+            if cancel.is_set():
+                raise VisualError(tr("остановлено"))
             with contextlib.suppress(httpx.HTTPError):
                 async with httpx.AsyncClient(timeout=60.0) as http:
                     await http.post(f"{self._url}/api/models/unload")

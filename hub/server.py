@@ -328,6 +328,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             swap.gate = app.state.card.gate
             swap.gate_words = app.state.card.words
             swap.asking = app.state.card.asking  # each request counted on the card, with who asks (48.9а)
+            swap.answering = app.state.card.answering  # and its answer going on, past the gate (the Studio's audit)
         app.state.started_monotonic = time.monotonic()
         app.state.card_drafts = set()  # projects whose card a model is drafting now
         # the hub's own data may sit inside a project (this repository): its writes are not project changes

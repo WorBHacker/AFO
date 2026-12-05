@@ -153,6 +153,9 @@ class GpuCard:
         self._person = asyncio.Event()  # no local request or turn of the person now (portion 6): their work goes on
         self._person.set()
         self._aside: dict[str, int] = {}  # turns of `asked` waiting aside now (`aside`) -> how many
+        self._answers = 0  # local chat models' answers going on now: past the gate, at llama-swap (`answering`)
+        self._silent = asyncio.Event()  # none of them: one who unloads every model goes on (`after_answers`)
+        self._silent.set()
 
     @contextlib.asynccontextmanager
     async def unattended(self, local: bool = True) -> AsyncIterator[None]:
@@ -199,6 +202,28 @@ class GpuCard:
                 yield
         finally:
             HELD.reset(token)
+
+    @contextlib.contextmanager
+    def answering(self) -> Iterator[None]:
+        """A local chat model's answer goes on in this scope - past the gate, asked of llama-swap (the Studio's
+        audit, Б11). `asked` counts it from before the gate: one waiting there for the card would be waited for by
+        the card's holder, for ever."""
+        self._answers += 1
+        self._silent.clear()
+        try:
+            yield
+        finally:
+            self._answers -= 1
+            if not self._answers:
+                self._silent.set()
+
+    async def after_answers(self, cancel: asyncio.Event) -> None:
+        """Until no local chat model's answer goes on - or the work's «Стоп» (the Studio's audit, Б11). For the one
+        that holds the card from chats and is about to unload every model llama-swap holds - «Улучшить ролик», a
+        piece of sound: new answers wait at the gate, but the unload cut the one going on in the middle of a word
+        (the live check with a real model, 2026-12-05: the stream ended with no [DONE])."""
+        while self._answers and not cancel.is_set():
+            await _either(cancel, self._silent)
 
     def person_busy(self) -> bool:
         """A local request or turn of the person goes on (portion 6)."""
@@ -373,9 +398,11 @@ async def _either(cancel: asyncio.Event, event: asyncio.Event) -> None:
     """Until `event` is set or the user stops."""
     stopping = asyncio.ensure_future(cancel.wait())
     waiting = asyncio.ensure_future(event.wait())
-    await asyncio.wait({stopping, waiting}, return_when=asyncio.FIRST_COMPLETED)
-    for each in (stopping, waiting):
-        each.cancel()
+    try:
+        await asyncio.wait({stopping, waiting}, return_when=asyncio.FIRST_COMPLETED)
+    finally:  # the one waiting cancelled too (the hub closes): its two waits do not stay behind it
+        for each in (stopping, waiting):
+            each.cancel()
 
 
 class Quiet:
