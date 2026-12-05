@@ -76,6 +76,27 @@ def test_names_that_begin_with_a_dot_are_searched(tree, use_ripgrep):
     assert search.search(tree, "refs/heads/main", use_ripgrep=use_ripgrep)["files"] == []  # .git/HEAD is git's own
 
 
+@pytest.mark.parametrize("use_ripgrep", ENGINES)
+def test_a_file_in_neither_utf8_nor_cp1251_is_searched_as_it_is_shown(tree, use_ripgrep):
+    """The «Проекты» audit (2026-11-30), finding 9: the walk without ripgrep tried UTF-8, then cp1251, and had no
+    branch for «neither» (a byte 0x98): such a file first was an UnboundLocalError out of the search, after another
+    file it was given that file's lines. Now it is read as the viewer reads it (`projects.decoded`): what cannot be
+    read becomes «�», and a UTF-16 file with its mark is text too - as ripgrep takes both."""
+    if use_ripgrep and search.ripgrep() is None:
+        pytest.skip("no ripgrep: neither the checkout's tools/ripgrep, nor AFO's own, nor on PATH")
+    (tree / "a_odd.txt").write_bytes(b"caf\x98 oddword\n")  # the first file of the walk
+    (tree / "src" / "odd.txt").write_bytes(b"plain line\nna\x98ve oddword\n")  # after src/app.py
+    (tree / "wide.txt").write_bytes("﻿первая\nвторая oddword\n".encode("utf-16-le"))
+    result = found(search.search(tree, "oddword", use_ripgrep=use_ripgrep))
+    assert result == {
+        "a_odd.txt": [(1, "caf� oddword", [[5, 12]])],
+        "src/odd.txt": [(2, "na�ve oddword", [[6, 13]])],
+        "wide.txt": [(2, "вторая oddword", [[7, 14]])],
+    }
+    hits = found(search.search(tree, "print", use_ripgrep=use_ripgrep))  # nobody is given another file's lines
+    assert hits == {"src/app.py": [(1, "print('hi')", [[0, 5]]), (2, "print('new line')", [[0, 5]])]}
+
+
 def test_search_api(tree):
     app = create_app(
         HubSettings(paths=data_paths(), llama_swap_url="http://127.0.0.1:9", status_interval_s=0, process_interval_s=0)

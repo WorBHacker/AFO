@@ -233,16 +233,15 @@ def _walk(root: Path, text: str, regex: bool, case: str, glob: str, limit: int):
             data = (root / path).read_bytes()
         except OSError:
             continue
-        if len(data) > WALK_MAX_BYTES or b"\0" in data[:8192]:
+        if len(data) > WALK_MAX_BYTES:
             continue
-        for encoding in ("utf-8", "cp1251"):
-            try:
-                content = data.decode(encoding)
-                break
-            except UnicodeDecodeError:
-                continue
+        # read as the viewer reads it: UTF-8, UTF-16 by its mark, cp1251 - and one that is none of them with «�» for
+        # what cannot be read (the «Проекты» audit, finding 9: it was left with the lines of the file before it)
+        shown = projects.decoded(data)
+        if shown["binary"]:
+            continue
         in_file = 0
-        for number, line in enumerate(content.splitlines(), 1):
+        for number, line in enumerate(shown["text"].splitlines(), 1):
             ranges = [[m.start(), m.end()] for m in pattern.finditer(line) if m.end() > m.start()]
             if not ranges:
                 continue
