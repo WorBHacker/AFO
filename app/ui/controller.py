@@ -81,6 +81,9 @@ MOVED_FLASH_MS = 20000  # the hub on another port (43.9): long enough to read an
 MODES = ("chats", "projects", "agent", "studio")  # «Студия» (48.7а): pictures and videos on a screen of their own
 DRAFTS_KEY = "chat/drafts"  # app.ini: what was typed in each chat and not sent - kept across switches and crashes
 NEW_CHAT = "new"  # the drafts' key of a chat not made yet
+# the events that change what a chat's history says - its rows, whether it answers: a history read before one of them
+# reached the window is older than what the window shows (Ч3)
+CHAT_TURNS = ("chat.run_started", "chat.message", "chat.done", "chat.error")
 PROJECT_CONTEXT = 16384  # less context than this in a chat with a project: said (portion 6)
 DRAFT_SAVE_MS = 700  # typing is saved this long after the last key
 NOT_CONNECTED = N_("Хаб ещё не подключён")
@@ -207,6 +210,8 @@ class Controller(QObject):
         self._run_models: dict[str, str] = {}  # each running chat's model: a run's answers after tool steps, too
         self.llama_reachable: bool | None = None  # llama-swap answers, by the hub's last system.status (None: not yet)
         self.current: str | None = None
+        self._shown: str | None = None  # the chat whose history the rows hold (None: the open one is not read yet)
+        self._chat_seen = 0  # the open chat's turns so far (CHAT_TURNS, a message sent): `_read_chat` notes it (Ч3)
         self.messages = RowModel(self)
         self.session = presenter.Session()
         self.totals: dict[str, Any] | None = None
@@ -1244,7 +1249,7 @@ class Controller(QObject):
         self._new_home = ""  # an ordinary chat (newProjectChat sets its project after this)
         if self.role_model("chat"):  # the model the user chose for new chats (D39)
             self.chooseModel(self.role_model("chat"))
-        self.current = None
+        self.current = self._shown = None
         self._title, self._meta = tr("Новый чат"), ""
         self._count, self._spent, self._last_author = 0, 0.0, ""
         self.messages.reset([])
@@ -1405,7 +1410,7 @@ class Controller(QObject):
             self._project_chat = False
             self.setMode("chats")
         if conversation_id != self.current:
-            self.current = conversation_id
+            self.current, self._shown = conversation_id, None
             self.messages.reset([])
             self._set_fill(None)  # the other chat's figure until this one's comes
             title = next((c["title"] for c in self.conversations if c["id"] == conversation_id), "")
@@ -1413,7 +1418,12 @@ class Controller(QObject):
             self.currentChanged.emit()
             self.headerChanged.emit()
             self.busyChanged.emit()
-        models = self.models
+        self._read_chat(conversation_id)
+
+    def _read_chat(self, conversation_id: str) -> None:
+        """The chat's history from the hub into the rows. It is read and laid out on a pool thread, and the chat's
+        events reach the window meanwhile: `seen` tells `_show_conversation` whether any did."""
+        models, seen = self.models, self._chat_seen
 
         def fetch() -> tuple[dict[str, Any], str, list[dict[str, Any]]]:
             # the rows are made here, off the window's thread: a long chat's Markdown and code take a while (D46)
@@ -1421,26 +1431,40 @@ class Controller(QObject):
             data = self.client.conversation(conversation_id)
             return data, theme, rows.rows_for(data["messages"], models)
 
-        self._call(fetch, lambda found: self._show_conversation(conversation_id, *found))
+        self._call(fetch, lambda found: self._show_conversation(conversation_id, *found, seen=seen))
 
     def _show_conversation(
-        self, conversation_id: str, data: dict[str, Any], theme: str = "", made: list[dict[str, Any]] | None = None
-    ) -> None:
-        """`made`: the rows, made with the history in `theme`; none, or another theme now - they are made here."""
+        self, conversation_id: str, data: dict[str, Any], theme: str = "", made: list[dict[str, Any]] | None = None,
+        *, seen: int | None = None,
+    ) -> None:  # fmt: skip
+        """`made`: the rows, made with the history in `theme`; none, or another theme now - they are made here.
+        `seen`: the chat's turns the window knew of when the read began (`_read_chat`)."""
         if conversation_id != self.current:
             return  # the user moved on while this was loading
-        if data.get("busy"):
+        # (Ч3) the chat's events came while this was read: it may be older than they are - the answer that has ended
+        # since is not in it, and it says the chat still answers. It is read again; rows that show the chat already
+        # (they have those events in them) stay as they are till then, and a chat only now opened shows what came,
+        # with the window's own word on whether it answers
+        late = seen is not None and seen != self._chat_seen
+        if late:
+            self._read_chat(conversation_id)
+            if self._shown == conversation_id:
+                return
+        answering = conversation_id in self.busy if late else bool(data.get("busy"))
+        if answering:
             self._load_chat_question(conversation_id)  # it may be waiting on a question to the user
         else:
             self._set_chat_question(None)
         if made is None or theme != palette.current().name:  # a theme switched meanwhile: made in its colours
             made = rows.rows_for(data["messages"], self.models)
         self.messages.reset(made)
-        if conversation_id in self._stale_runs and not data.get("busy"):
-            self._end_dead_run(conversation_id)  # read before the hub's status came: this says the same
-        elif conversation_id in self._interrupted and not data.get("busy"):
-            self._mark_interrupted()  # the history has no trace of the cut answer: say what happened
-        self._interrupted.discard(conversation_id)
+        self._shown = conversation_id
+        if not late:  # an older history says nothing of a run the hub lost: the next read does
+            if conversation_id in self._stale_runs and not answering:
+                self._end_dead_run(conversation_id)  # read before the hub's status came: this says the same
+            elif conversation_id in self._interrupted and not answering:
+                self._mark_interrupted()  # the history has no trace of the cut answer: say what happened
+            self._interrupted.discard(conversation_id)
         self._set_chat_projects(data.get("projects") or [], push=False)
         self._set_context(data["messages"], data.get("context"))
         self._set_fill(data.get("fill"))
@@ -1450,9 +1474,13 @@ class Controller(QObject):
         self._last_author = rows.model_name(self.models, last_model) if last_model else ""
         self._title = data.get("title") or tr("Новый чат")
         self._update_meta()
-        if data.get("busy"):
+        if answering:
             self.busy.add(conversation_id)
-        if conversation_id in self.live or data.get("busy"):
+        elif conversation_id not in self.live:
+            # the hub says the chat is free, and no event of a run of its is on the way: free here too - «busy» got
+            # only ever added to (the list of chats, read as an answer ended, put it back for good)
+            self.busy.discard(conversation_id)
+        if conversation_id in self.live or answering:
             self._ensure_live_row()
             self._render_live()
         if last_model:
@@ -1810,6 +1838,8 @@ class Controller(QObject):
 
     def _sent(self, conversation_id: str) -> None:
         self.busy.add(conversation_id)
+        if conversation_id == self.current:
+            self._chat_seen += 1  # a history read before the hub took the message says the chat is free
         self._adopt(conversation_id)
         self.busyChanged.emit()
         self.chatsChanged.emit()
@@ -1935,6 +1965,8 @@ class Controller(QObject):
         payload = event.get("payload") or {}
         cid = payload.get("conversation_id")
         self.chat_folder.on_event(kind, payload)
+        if kind in CHAT_TURNS and cid is not None and cid == self.current:
+            self._chat_seen += 1
         if kind == "chat.run_started":
             self.busy.add(cid)
             self.live[cid] = LiveRun(payload.get("model_id", ""))

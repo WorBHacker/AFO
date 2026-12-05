@@ -359,6 +359,8 @@ class FakeClient:
         self.symbol_calls = []
         self.log = []
         self.histories = {"ct": TOOL_HISTORY}
+        self.read = []  # each read of a chat's history, by the chat
+        self.slow = None  # a threading.Event: a chat's history, once read, is held back until it is set
         self.map_by_default = ["p1"]  # a chat's map with no ticks: its own projects and those linked to them
         self.note_list = []
         self.link_list = []
@@ -1351,7 +1353,11 @@ class FakeClient:
         }
 
     def conversation(self, cid):
-        return self.histories.get(cid, HISTORY)
+        found = self.histories.get(cid, HISTORY)
+        self.read.append(cid)
+        if self.slow is not None:  # a hub that takes its time: what it has read waits here
+            self.slow.wait(5)
+        return found
 
     def set_context(self, cid, **settings):
         self.log.append(("context", cid, settings))
@@ -2164,6 +2170,48 @@ def test_an_answer_the_hub_lost_does_not_keep_the_chat_busy(app):
     assert app.busyNow
     send(app, "hub.stopping", {})
     assert not app.busyNow and app.messages.find("live") == -1
+
+
+def test_a_chat_read_while_its_answer_ended_is_read_again(app):
+    """The «Чаты» audit, step 15 (finding Ч3): a chat's history is read on a pool thread, and the answer's last
+    message and its end reached the window before that read did - the older history was laid over them: the answer
+    was gone, the chat was «busy» again with «ответ идёт…» in its row, and only «Стоп» or a reconnect healed it. Now
+    a history older than the chat's events is read again - for a chat just opened and for one read anew alike; and a
+    read that says the chat is free frees it here too («busy» was only ever added to)."""
+    import threading
+
+    client = app.client
+
+    def ends_while_read(message_id):
+        """The hub reads the chat while it answers; the answer's message and end come before that read does."""
+        answer = {"id": message_id, "role": "assistant", "model_id": "llama-swap/coder",
+                  "content": [{"type": "text", "text": "Ответ"}]}  # fmt: skip
+        before = client.histories.get("c1", HISTORY)
+        client.histories["c1"] = {**before, "busy": True}
+        send(app, "chat.run_started", {"conversation_id": "c1", "model_id": "llama-swap/coder"})
+        client.slow, reads = threading.Event(), len(client.read)
+        app.openChat("c1")
+        wait_until(lambda: len(client.read) == reads + 1)  # read: the chat answers, the answer is not there yet
+        client.histories["c1"] = {**before, "messages": [*before["messages"], answer]}  # what the hub has from now
+        send(app, "chat.message", {"conversation_id": "c1", "message": answer})
+        send(app, "chat.done", {"conversation_id": "c1", "message_id": message_id, "usage": {}, "stats": {}})
+        held, client.slow = client.slow, None
+        held.set()
+        wait_until(lambda: not app.bg.busy)
+        shown = [(row["key"], row.get("notice") or "") for row in app.messages.rows][2:]
+        # the old code: busy for good, [("live", "ответ идёт…")] in place of the answer
+        assert (app.busyNow, shown) == (False, [(f"m{n}", "") for n in range(3, message_id + 1)])
+        assert not app.live and client.read[reads:] == ["c1", "c1"]  # read once more, and no more than that
+
+    ends_while_read(3)  # the chat is opened as its answer ends
+    ends_while_read(4)  # the open chat is read anew (a click on it, a reconnect) as its next answer ends
+
+    # the list of chats, read as the answer ended, said the chat was answering: the chat's own read says it is free
+    app._set_conversations({"conversations": app.conversations, "busy": ["c1"]})
+    assert app.busyNow
+    app.openChat("c1")
+    wait_until(lambda: not app.bg.busy)
+    assert not app.busyNow and app.messages.find("live") == -1  # the old code: busy until «Стоп»
 
 
 def test_the_answer_after_a_tool_step_keeps_its_model(app):
