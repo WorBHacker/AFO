@@ -1292,7 +1292,10 @@ def test_a_chat_models_trial_does_not_wait_for_itself(installs):  # noqa: F811
     done = wait_for(installs, job["id"], "done", "failed", timeout=20.0)
     assert done["status"] == "done", done["error"]
     assert time.monotonic() - started < 20.0 and done["trial"]["tries"][-1]["ok"]  # its request through the gate
-    assert not installs.app.state.visual.holding and not installs.app.state.card.holder
+    # the card is let go as the install's work ends, a moment after «done» is written - GitHub's Windows asked between
+    # the two (M1.7)
+    wait(lambda: not installs.app.state.card.holder, timeout=5.0)
+    assert not installs.app.state.visual.holding
 
 
 def test_a_chat_stops_a_chat_models_trial_and_it_waits_for_quiet(installs, monkeypatch):  # noqa: F811
