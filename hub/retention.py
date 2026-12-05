@@ -281,14 +281,15 @@ def lost_records(db: Database, media: Path) -> tuple[int, list[str], list[dict[s
     return files, gone, lost
 
 
-def goals_kept(conn: sqlite3.Connection, now: float | None = None) -> tuple[list[Path], set[str]]:
-    """The projects' folders, and the goals whose checkpoints' refs stay (11.6): open ones, and those ended within
-    D30's term; the others' refs go - and those of goals gone with their chat."""
+def goals_ended(conn: sqlite3.Connection, now: float | None = None) -> tuple[list[Path], set[str]]:
+    """The projects' folders, and this hub's goals whose checkpoints' refs go (11.6): those ended longer ago than
+    D30's term. Not «all but the open ones» (the settings' audit, Н50): a goal this hub does not know is another AFO's
+    on the same project, its refs are its own; a deleted chat's goals' refs go with the chat."""
     days = int(current(conn)["days"])
     cutoff = datetime.fromtimestamp((now if now is not None else time.time()) - days * 86400, UTC)
     since = cutoff.strftime("%Y-%m-%dT%H:%M:%S")
-    live = {r[0] for r in conn.execute("SELECT id FROM goals WHERE ended_at IS NULL OR ended_at > ?", (since,))}
-    return [Path(r[0]) for r in conn.execute("SELECT DISTINCT path FROM projects")], live
+    ended = {r[0] for r in conn.execute("SELECT id FROM goals WHERE ended_at IS NOT NULL AND ended_at <= ?", (since,))}
+    return [Path(r[0]) for r in conn.execute("SELECT DISTINCT path FROM projects")], ended
 
 
 class Keeper:
@@ -320,9 +321,9 @@ class Keeper:
                     await self._bus.publish("visual.deleted", {"id": job_id}, persist=False)
                 for found in pieces:
                     await self._bus.publish("sound.piece", {"piece": {**found, "status": "removed"}})
-            roots, live = await self._db.acall(goals_kept)
+            roots, ended = await self._db.acall(goals_ended)
             removed["goal_refs"] = await asyncio.to_thread(
-                lambda: sum(len(checkpoints.prune(root, live)) for root in roots))  # fmt: skip
+                lambda: sum(len(checkpoints.prune(root, ended)) for root in roots))  # fmt: skip
             return removed
 
     async def _loop(self) -> None:

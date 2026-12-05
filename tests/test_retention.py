@@ -159,6 +159,49 @@ def test_the_database_answers_while_the_hub_walks_its_folders(tmp_path, monkeypa
     db.close()
 
 
+def test_only_this_hubs_goals_lose_their_checkpoints(hub, repo, caplog):  # noqa: F811
+    """The settings' audit (Н50): pruning removed the checkpoints' refs of every goal not in this hub's database - of
+    two copies of AFO on one project, one took the other's way back - and a ref git refused to remove made «Очистить
+    старое сейчас» the hub's 500 after the rest was gone. Now the refs of this hub's goals ended past the term go, and
+    a chat's goals' when the chat is deleted; another's stay, and one git refuses is said in the log."""
+    import subprocess
+
+    from hub import checkpoints
+
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    chats = [hub.post("/v1/conversations", json={}).json()["id"] for _ in range(3)]
+    db = hub.app.state.db
+    for goal, chat, ended in (("ended", chats[0], "2020-01-01T00:00:00.000Z"), ("open", chats[1], None),
+                              ("deleted", chats[2], None)):  # fmt: skip
+        db.call(lambda c, g=goal, ch=chat, e=ended: c.execute(
+            "INSERT INTO goals (id, conversation_id, objective, model_id, max_turns, max_tokens, max_seconds,"
+            " soft_ratio, created_by, status, ended_at) VALUES (?, ?, 'x', 'm', 1, 1, 1, 0.8, 'app', ?, ?)",
+            (g, ch, "cleared" if e else "active", e)))  # fmt: skip
+    for goal in ("ended", "open", "deleted", "theirs"):  # «theirs»: a goal of another AFO's on this project
+        saved = checkpoints.save(repo, goal, "start")
+        db.call(lambda c, g=goal, s=saved: c.execute(
+            "INSERT INTO goal_checkpoints (goal_id, name, project_id, commit_id, tree) VALUES (?, 'start', ?, ?, ?)",
+            (g, pid, s["commit"], s["tree"])) if g != "theirs" else None)  # fmt: skip
+
+    def refs():
+        found = subprocess.run(["git", "-C", str(repo), "for-each-ref", "--format=%(refname)", checkpoints.REFS],
+                               capture_output=True, text=True).stdout  # fmt: skip
+        return [line.removeprefix(checkpoints.REFS + "/") for line in found.split()]
+
+    assert hub.post("/v1/support/retention/prune").json()["removed"]["goal_refs"] == 1
+    assert refs() == ["deleted/start", "open/start", "theirs/start"]  # the ended one's only
+    for name in ("stage-1", "stage-2"):  # left of the ended goal: one of them held by a git that died
+        checkpoints.save(repo, "ended", name)
+    (repo / ".git" / "refs" / "localchat" / "goals" / "ended" / "stage-1.lock").write_bytes(b"")
+    with caplog.at_level("WARNING", logger="hub.checkpoints"):
+        pruned = hub.post("/v1/support/retention/prune")
+    assert pruned.status_code == 200 and pruned.json()["removed"]["goal_refs"] == 1
+    assert refs() == ["deleted/start", "ended/stage-1", "open/start", "theirs/start"]
+    assert any("ended/stage-1" in r.getMessage() for r in caplog.records)
+    assert hub.delete(f"/v1/conversations/{chats[2]}").status_code == 204
+    assert refs() == ["ended/stage-1", "open/start", "theirs/start"]  # the deleted chat's goal's went with it
+
+
 def test_the_api_reads_sets_and_prunes(hub):  # noqa: F811
     found = hub.get("/v1/support/retention").json()
     assert (found["days"], found["max_gb"]) == (90, 2.0) and set(found["usage"]) == {"snapshots", "screens",

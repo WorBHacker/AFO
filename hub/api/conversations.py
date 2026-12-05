@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from .. import links, sandbox, store
+from .. import checkpoints, links, sandbox, store
 from ..auth import APP_CLIENT, Client
 from ..chat import DEFAULT_EFFORT, BudgetReached, _attached
 from ..gateway import GatewayError
@@ -218,9 +219,12 @@ async def delete_conversation(
         log.warning("the answer in %s did not end within its time: the chat is deleted under it", conversation_id)
     await request.app.state.agents.chat_deleted(conversation_id)  # a batch's task: its row while it is found
     attached = await request.app.state.db.acall(lambda conn: _attached(conn, conversation_id))
+    checkpoints_of = await request.app.state.db.acall(lambda conn: _goal_checkpoints(conn, conversation_id))
     deleted = await request.app.state.db.acall(lambda conn: store.delete_conversation(conn, conversation_id))
     if not deleted:
         raise HTTPException(status_code=404, detail="no such conversation")
+    if checkpoints_of:  # its goals' checkpoints go with it; pruning leaves refs of goals the hub does not know (Н50)
+        await asyncio.to_thread(_drop_checkpoints, checkpoints_of)
     if chat.sandboxes is not None:  # its «Песочница» goes with it: worktree, branch, ref (D46), its symbols (19.4)
         await asyncio.to_thread(_drop_sandboxes, chat.sandboxes, conversation_id, attached)
         for project in attached:
@@ -228,6 +232,28 @@ async def delete_conversation(
     for kept in (chat.sandbox_broken, chat.seen_files, chat.scales):  # what the hub held for it in memory
         kept.pop(conversation_id, None)
     chat.outside.discard(conversation_id)
+
+
+def _goal_checkpoints(conn, conversation_id: str) -> dict[str, set[str]]:
+    """The projects' folders where the chat's goals keep checkpoints (11.6), and those goals."""
+    found: dict[str, set[str]] = {}
+    for row in conn.execute(
+        "SELECT DISTINCT p.path, c.goal_id FROM goal_checkpoints c JOIN goals g ON g.id = c.goal_id"
+        " JOIN projects p ON p.id = c.project_id WHERE g.conversation_id = ?",
+        (conversation_id,),
+    ):
+        found.setdefault(row[0], set()).add(row[1])
+    return found
+
+
+def _drop_checkpoints(found: dict[str, set[str]]) -> None:
+    """A deleted chat's goals' checkpoints' refs removed - as far as git lets: what it refuses stays, said in the log
+    (the settings' audit, Н50; the pruning no longer takes refs of goals the hub does not know)."""
+    for root, goals in found.items():
+        try:
+            checkpoints.prune(Path(root), goals)
+        except OSError as exc:
+            log.warning("the checkpoints in %s stay: %s", root, exc)
 
 
 def _drop_sandboxes(folder, conversation_id: str, attached: list) -> None:
