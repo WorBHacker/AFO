@@ -149,7 +149,7 @@ def test_the_trays_menu_does_what_the_window_would(qapp):  # noqa: F811
 
 SWAP = r'''"""A stand-in llama-swap: listens where --listen says; /api/models/unload is written down; it runs a
 «model» (a child that sleeps), as llama-swap runs llama-server."""
-import json, pathlib, subprocess, sys
+import json, pathlib, socketserver, subprocess, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 here = pathlib.Path(__file__).parent
@@ -179,7 +179,13 @@ class Handler(BaseHTTPRequestHandler):
         self._send({"msg": "ok"})
 
 
-HTTPServer((host, int(port)), Handler).serve_forever()
+class Server(HTTPServer):
+    def server_bind(self):  # not HTTPServer's: it asks socket.getfqdn, a lookup in the network - on GitHub's Mac
+        socketserver.TCPServer.server_bind(self)  # it held the start past the tests' waiting (M1.7)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+Server((host, int(port)), Handler).serve_forever()
 '''
 
 

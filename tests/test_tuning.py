@@ -865,7 +865,7 @@ SERVER = r'''"""A stand-in llama-server (42.4): says its --help; else serves /he
 answers with llama.cpp's timings - its speed by --spec-type, and by -ngl when it is not all the layers; by where the
 experts are (44.2: «now», «layersN», «all», «cache») when speeds.json says. Each launch and each request are written
 down beside it; served.txt - what it did, when (a test that fails shows it: GitHub's Mac, M1.7)."""
-import json, os, pathlib, sys, time
+import json, os, pathlib, socketserver, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 here = pathlib.Path(__file__).parent
@@ -933,7 +933,13 @@ class Handler(BaseHTTPRequestHandler):
                                      "draft_n_accepted": int(drafted * how.get("accepted", 0.7))}})
 
 
-server = HTTPServer(("127.0.0.1", int(flag("--port"))), Handler)
+class Server(HTTPServer):
+    def server_bind(self):  # not HTTPServer's: it asks socket.getfqdn, a lookup in the network - on GitHub's Mac
+        socketserver.TCPServer.server_bind(self)  # it held the start past the tests' waiting (M1.7)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+server = Server(("127.0.0.1", int(flag("--port"))), Handler)
 said(f"listening at {server.server_address}")
 server.serve_forever()
 '''
