@@ -8,6 +8,7 @@ one short question with these settings: its words, how soon, how fast, what it c
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from datetime import date
@@ -79,14 +80,17 @@ BLANK: dict[str, Any] = {"name": "", "hidden": False, "weak_russian": False, "co
 
 
 def number(text: str, label: str, *, whole: bool = False) -> float | int | None:
-    """A field's number: '' is "not set", a comma is a decimal point; anything else is said back."""
+    """A field's number: '' is "not set", a comma is a decimal point; anything else is said back - «inf», «nan» and
+    1e999 too (the settings' audit, Н25: `int(inf)` escaped `save`, and JSON refused them as a library's English)."""
     text = text.strip().replace(",", ".").replace(" ", "")
     if not text:
         return None
     try:
         value = float(text)
     except ValueError:
-        raise ValueError(tr("{label}: «{text}» — не число", label=label, text=text)) from None
+        value = math.nan
+    if not math.isfinite(value):
+        raise ValueError(tr("{label}: «{text}» — не число", label=label, text=text))
     if whole:
         if value != int(value):
             raise ValueError(tr("{label}: нужно целое число", label=label))
@@ -1537,7 +1541,7 @@ class ModelSetup(QObject):
     def save(self) -> None:
         try:
             settings = settings_of(self._draft, self.accepts, general=self._model == GENERAL)
-        except ValueError as exc:
+        except (ValueError, OverflowError) as exc:  # a number too big for an integer is a refusal too, not silence
             self._error = str(exc)
             self.changed.emit()
             return

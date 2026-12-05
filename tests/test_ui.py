@@ -4093,6 +4093,24 @@ def test_the_models_sheet_in_the_window(qapp):
         quick.close()
 
 
+def test_a_number_of_the_models_sheet_refuses_inf_and_nan_in_words(app):
+    """The settings' audit, Н25: «inf» (or 1e999) in «Контекст», «Предел ответа» or a budget made `int(inf)` - an
+    OverflowError `save` did not catch: «Сохранить» did nothing, not a word; «nan» there - «cannot convert float NaN to
+    integer»; «inf» or «nan» in a price or the temperature passed the window and came back from the client's JSON as
+    «Out of range float values are not JSON compliant» (and a bug in the log). Each is «не число» now, as any word."""
+    setup = app.model_setup
+    setup.open("llama-swap/coder")
+    wait_until(lambda: not app.bg.busy and setup.modelId == "llama-swap/coder" and not setup.loading)
+    for field, value in (("context", "inf"), ("max_tokens", "1e999"), ("context", "nan"), ("price_input", "nan"),
+                         ("temperature", "inf"), ("budget_map", "-inf")):  # fmt: skip
+        setup.discard()
+        setup.setField(field, value)
+        setup.save()
+        wait_until(lambda: not app.bg.busy)
+        assert "не число" in setup.error, (field, value, setup.error)
+    assert not [c for c in app.client.model_calls if c[0] == "save"]
+
+
 def test_the_picker_leaves_hidden_models_out_and_a_model_sets_its_depth(app):
     hidden = [{**MODELS[0], "hidden": True}, {**MODELS[1], "effort": "low"}]
     items = rows.picker_items(hidden, set(), "llama-swap/coder")
