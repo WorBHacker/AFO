@@ -1585,6 +1585,7 @@ class InstallView(QObject):
             self.changed.emit()
             if job["status"] == "done":
                 self.app.load_models()
+                self.app.load_studio()  # a picture or video model removed (the Studio's audit, А1)
                 self._catalog = []
                 self._load_catalog()  # «установлена» there too
 
@@ -1620,6 +1621,7 @@ class InstallView(QObject):
                           trial=trial_text(job) or tr("готова"))  # fmt: skip
                 self.app.flash(" ".join(s for s in (said, advice_of(job)) if s))
                 self.app.load_models()
+                self.app.load_studio()  # installed from the empty Studio: it appears there (the Studio's audit, А1)
                 self._catalog = []
                 self._load_catalog()
             elif job.get("status") == "failed" and before != "failed":

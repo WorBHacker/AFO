@@ -10243,6 +10243,151 @@ def test_the_empty_studio_offers_a_model_for_pictures_and_one_for_video(qapp):
         quick.close()
 
 
+def test_a_window_opened_on_the_studio_loads_it(qapp):
+    """The Studio's audit, А1: the Studio asked the hub for its models and lists only when it became visible, and a
+    window closed on «Студия» opens with it visible from the start - no change, no load: an empty grey screen until
+    the person went to «Чаты» and back. Now what the window reads when the hub is there (`reload_all`) includes the
+    Studio's models, its latest jobs, the pieces of sound and the films when «Студия» is the screen shown - at the
+    start and after the hub came back."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    paths = data_paths().ensure()
+    kept = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
+    kept.setValue("ui/mode", "studio")  # the window was closed on «Студия»
+    kept.sync()
+    del kept
+    quick = QuickApp(qapp, paths, connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False  # the question about a new program would cover the Studio's top
+        client.piece_list = [{"id": "s1", "kind": "voice", "words": "Привет.", "voice": "ryan", "seconds": None,
+                              "status": "queued", "error": "", "file": ""}]  # fmt: skip
+        client.new_film({"idea": "Ролик о латунной лампе", "seconds": 15})
+        app.attach(client, start_events=False)
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        assert app.mode == "studio" and studio.property("visible")
+        wait_until(lambda: not app.bg.busy)
+        for _ in range(10):
+            QApplication.processEvents()
+        view, audio, films = app.visual_view, app.audio_view, app.film_view
+        assert view.loaded and view.hasModels  # on the old code: never asked
+        window.grabWindow()
+        assert item_named(studio, "visualPrompt").property("visible")
+        assert item_named(studio, "visualDraw").property("visible")
+        assert [p["id"] for p in audio.pieces] == ["s1"] and [f["id"] for f in films.filmChoices] == ["", "f1"]
+
+        # the hub came back (it was restarted): what it has now is read again, the Studio still on the screen
+        client.piece_list[0]["status"] = "failed"
+        client.visual_videos = [{"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832,
+                                 "steps": 4, "cfg": 1.0}]  # fmt: skip
+        app.reload_all()
+        wait_until(lambda: not app.bg.busy and view.hasVideo)
+        assert audio.pieces[0]["status"] == "failed"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_model_installed_from_the_empty_studio_appears_there(qapp):
+    """The Studio's audit, А1: the empty Studio offers to install a model; the install's sheet is not a change of the
+    Studio's `visible`, so the model just installed did not appear - «Моделей … ещё нет» stayed with the model on the
+    disk. Now an install that is done (or a model removed) reads the Studio's models again while it is the screen
+    shown."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False
+        client.visual_models = lambda: {"models": [], "default": "", "videos": []}
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1400, 900)
+        window.show()
+        app.setMode("studio")
+        view, studio = app.visual_view, window.findChild(QObject, "studioView")
+        wait_until(lambda: not app.bg.busy and view.loaded)
+        window.grabWindow()
+        assert not view.hasModels and item_named(studio, "visualInstall").property("visible")
+        del client.visual_models  # the hub has the model now
+        job = {"id": "p1", "repo": "leejet/Z-Image-Turbo-GGUF", "quant": "Q4_K", "name": "Z-Image-Turbo",
+               "model_id": "z-image-turbo", "status": "done", "done_bytes": 1, "total_bytes": 1, "percent": 100.0,
+               "error": "", "trial": {"seconds": 2.0}, "files": []}  # fmt: skip
+        send(app, "install.changed", {"job": job})
+        wait_until(lambda: not app.bg.busy and view.hasModels)  # on the old code: never
+        window.grabWindow()
+        assert not item_named(studio, "visualInstall").property("visible")
+        assert item_named(studio, "visualPrompt").property("visible")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def shown_texts(root):
+    """What the visible items below `root` say - each `text` that is not empty."""
+    out = []
+    for child in root.childItems():
+        if not child.isVisible():
+            continue
+        if isinstance(said := child.property("text"), str) and said:
+            out.append(said)
+        out += shown_texts(child)
+    return out
+
+
+def test_the_studio_says_it_did_not_load_and_loads_by_a_click(qapp):
+    """The Studio's audit, А1: one failed `GET /v1/visual/models` (the hub busy, the link down for a moment) left the
+    Studio an empty screen with no word - the error was dropped, and neither the columns nor «Моделей ещё нет» are
+    shown before the first answer. Now the screen says it and offers «Повторить»."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False
+
+        def refused():
+            raise HubError("хаб не отвечает (timed out)")
+
+        client.visual_models = refused
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1400, 900)
+        window.show()
+        app.setMode("studio")
+        view, studio = app.visual_view, window.findChild(QObject, "studioView")
+        wait_until(lambda: not app.bg.busy)
+        for _ in range(10):
+            QApplication.processEvents()
+        window.grabWindow()
+        assert not view.loaded
+        said = shown_texts(studio)
+        assert "Студия не загрузилась: хаб не отвечает (timed out)" in said, said  # on the old code: nothing at all
+        del client.visual_models  # the hub answers again
+        click(window, item_saying(studio, "Повторить"))
+        wait_until(lambda: not app.bg.busy and view.loaded)
+        window.grabWindow()
+        assert item_named(studio, "visualPrompt").property("visible")
+        assert not any("не загрузилась" in text for text in shown_texts(studio))
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_studio_chooses_its_model_and_films_by_two_frames(qapp, tmp_path):
     """48.7б: in the Studio the model is chosen - «Авто» as «Быстрее ↔ Качественнее» says, or one of those installed;
     a video by words, by a picture or by two frames as its model films (the hub's `modes`): the first frame as «По

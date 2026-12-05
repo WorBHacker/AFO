@@ -174,6 +174,7 @@ class VisualView(QObject):
         self._models: list[dict[str, Any]] = []
         self._default = ""
         self._loaded = False
+        self._load_error = ""  # why the models did not come at the last `load` (the Studio's audit, А1)
         self._job: dict[str, Any] = {}  # the picture shown
         self._step = (0, 0)
         self._preview = 0  # bumped with each preview: QML asks the provider again
@@ -471,6 +472,12 @@ class VisualView(QObject):
     @Property(bool, notify=changed)
     def loaded(self) -> bool:
         return self._loaded
+
+    @Property(str, notify=changed)
+    def loadError(self) -> str:
+        """Why the Studio is not loaded, in words - the hub did not give its models (the Studio's audit, А1: the
+        screen stayed empty with no word); "" - loaded, or not asked yet."""
+        return tr("Студия не загрузилась: {error}", error=self._load_error) if self._load_error else ""
 
     @Property(bool, notify=changed)
     def hasModels(self) -> bool:
@@ -827,7 +834,7 @@ class VisualView(QObject):
 
         def models(data: dict[str, Any]) -> None:
             self._models, self._default, self._loaded = data.get("models", []), data.get("default", ""), True
-            self._videos = data.get("videos") or []
+            self._videos, self._load_error = data.get("videos") or [], ""
             kinds = self._kinds()
             if self._mode not in [*kinds, "audio"]:  # no video model: pictures; (48.8) no picture model: videos
                 self._mode = kinds[0] if kinds else "picture"
@@ -843,7 +850,11 @@ class VisualView(QObject):
                     self._fetch(j["id"])
             self.changed.emit()
 
-        self.app._call(lambda: self.app.client.visual_models(), models, lambda _e: None)
+        def no_models(error: Exception) -> None:
+            self._load_error = str(error)
+            self.changed.emit()
+
+        self.app._call(lambda: self.app.client.visual_models(), models, no_models)
         self.app._call(lambda: self.app.client.visual_jobs(RECENT), jobs, lambda _e: None)
 
     def _fetch(self, job_id: str) -> None:

@@ -939,6 +939,7 @@ class Controller(QObject):
         self.schedules_view.load()
         self.gpu_view.load()
         self.install_view.connected()  # an install going on: in the status bar before the sheet is opened
+        self.load_studio()
         self.loadRetention()
         self._call(lambda: self.client.claude_code(), self._set_claude_code, lambda _e: None)
         self._call(lambda: self.client.autostart(), self._set_autostart, lambda _e: None)
@@ -946,6 +947,16 @@ class Controller(QObject):
             # read anew, not opened (Ч10): `openChat` is the way to a chat - from «Проекты» it leads to «Чаты»
             self._read_chat(self.current)
             self.goal_view.load()  # the same chat again is no change of it: its goal is read anew here
+
+    def load_studio(self) -> None:
+        """The Studio's models, latest jobs, pieces of sound and films, read while «Студия» is the screen shown (the
+        Studio's audit, А1): its QML asks for them only when it becomes visible - a window opened on «Студия», a hub
+        that came back, a model installed from the empty Studio are no such change. Another screen shown: nothing -
+        the Studio reads them itself when it is opened (up to 30 pictures come with them)."""
+        if self._mode == "studio" and self.client is not None:
+            self.visual_view.load()
+            self.audio_view.load()
+            self.film_view.load()
 
     # ---------- what the hub keeps on disk (D30, 2026-10-28) ----------
 

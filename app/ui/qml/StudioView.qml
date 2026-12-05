@@ -179,6 +179,22 @@ Item {
         }
     }
 
+    // the hub did not give the Studio's models (the Studio's audit, А1: an empty screen with no word): why, and
+    // «Повторить» - before the first answer neither the columns nor «Моделей ещё нет» are shown
+    Column {
+        visible: !Visual.loaded && Visual.loadError !== ""
+        anchors.centerIn: parent
+        width: Math.min(460, parent.width - 48)
+        spacing: 12
+        Note { objectName: "visualLoadError"; text: Visual.loadError; color: Theme.p.error }
+        PlainButton {
+            objectName: "visualReload"
+            iconName: "refresh"
+            text: qsTr("Повторить")
+            onClicked: { Visual.load(); Audio.load() }
+        }
+    }
+
     // left: what to make
     Rectangle {
         id: settings

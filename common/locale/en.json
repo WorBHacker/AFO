@@ -2152,6 +2152,7 @@
  "Структура файла: классы, функции, методы": "File outline: classes, functions, methods",
  "Структуру получить не удалось": "Could not get the outline",
  "Студия": "Studio",
+ "Студия не загрузилась: {error}": "The Studio did not load: {error}",
  "Стыки сцен": "Joints between scenes",
  "Суммы — числа в долларах, например 5 или 2.50": "Amounts are numbers in dollars, for example 5 or 2.50",
  "Сцена %1": "Scene %1",
