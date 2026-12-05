@@ -160,6 +160,9 @@ TRAY_ITEMS = ("projects", "model", "quiet", "gpu")  # the tray menu's optional i
 class Controller(QObject):
     chatsChanged = Signal()
     currentChanged = Signal()  # another chat (or a new one) is open
+    # the open chat's id is another: with `currentChanged`, and when a new chat is made by its first message - the
+    # same chat, so no `currentChanged` (the view keeps its place, the goal's card its text), but an id at last (Ч20)
+    currentIdChanged = Signal()
     headerChanged = Signal()  # its title or the line under it: not a switch, the view keeps its place
     modelChanged = Signal()
     effortChanged = Signal()
@@ -317,6 +320,7 @@ class Controller(QObject):
         self.setup_view.modelsRequested.connect(lambda: self.uiRequested.emit("setup-first-model"))  # 39.3
         self.contextChanged.connect(self.sandbox_view.load)  # another chat, or its mode changed
         self.goal_view = GoalView(self)  # a chat's goal: its bar, its contract card, steering (D44, 11.3)
+        self.currentChanged.connect(self.currentIdChanged)
         self.currentChanged.connect(self.goal_view.load)
         self.currentChanged.connect(self.chat_folder.load)
         self.tasks_view = TasksView(self)  # a coordinator's board: its tasks, live (16.4, D50)
@@ -461,7 +465,7 @@ class Controller(QObject):
         if self._project_chat and self._home_of(self.current) != self.projects.currentId:
             self._project_chat = False
 
-    @Property(str, notify=currentChanged)
+    @Property(str, notify=currentIdChanged)
     def currentId(self) -> str:
         return self.current or ""
 
@@ -1539,7 +1543,7 @@ class Controller(QObject):
     @Slot(str, str)
     def renameChat(self, conversation_id: str, title: str) -> None:
         cid = conversation_id or self.current
-        if cid:
+        if cid and title.strip():  # an empty title is no title: the chat would be «Новый чат» in the list (Ч20)
             self._call(lambda: self.client.rename(cid, title.strip()))
 
     @Slot(str)
@@ -1920,6 +1924,7 @@ class Controller(QObject):
     def _adopt(self, conversation_id: str) -> None:
         if self.current is None:  # a new chat was made for this message (or goal)
             self.current = conversation_id
+            self.currentIdChanged.emit()  # F2, the context chip: all in QML that asks whether a chat is open
             # what was typed while it was being made (the sent text left the composer before): this chat's now
             self._set_draft(conversation_id, self._drafts.pop(NEW_CHAT, ""))
             if self._new_home and self._project_chat:  # a project's session: known as such before the list comes

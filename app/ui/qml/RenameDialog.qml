@@ -26,6 +26,7 @@ Popup {
         title.forceActiveFocus()
     }
     function save() {
+        if (title.text.trim() === "") return  // Enter in an empty field, as the button: a chat keeps a title
         App.renameChat(chatId, title.text)
         close()
     }
@@ -47,6 +48,7 @@ Popup {
         }
         Field {
             id: title
+            objectName: "renameTitle"
             width: dialog.availableWidth
             onAccepted: dialog.save()
         }

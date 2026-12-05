@@ -3469,6 +3469,83 @@ def test_the_palette_sheets_and_rename_dialog_open_without_warnings(qapp):
         quick.theme.setMode("dark")
 
 
+def test_enter_in_the_rename_dialog_does_not_save_an_empty_title(qapp):
+    """The «Чаты» audit, step 19 (finding Ч20): in «Переименовать чат» only the button looked whether the title was
+    empty - Enter in the field saved an empty one, and the chat was «Новый чат» in the list from then on. Enter with
+    nothing but spaces does nothing now; with a title it saves it, trimmed."""
+    from PySide6.QtCore import Q_ARG, QMetaObject, QObject
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client, window = quick.controller, FakeClient(), quick.window
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.show()
+        window.requestActivate()
+        opened(app)
+        dialog = window.findChild(QObject, "renameDialog")
+        QMetaObject.invokeMethod(dialog, "openFor", Q_ARG("QVariant", "c1"))
+        wait_until(lambda: dialog.property("opened"))
+        title = item_named(dialog.property("contentItem"), "renameTitle")
+        assert title.property("text") == "Первый" and title.property("activeFocus")
+        title.setProperty("text", "   ")
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        for _ in range(20):
+            QApplication.processEvents()
+        wait_until(lambda: not app.bg.busy)
+        assert client.renamed == []  # the old code: [("c1", "")]
+        assert dialog.property("opened")  # still there, for a title
+        title.setProperty("text", " Новое имя ")
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        wait_until(lambda: client.renamed == [("c1", "Новое имя")] and not dialog.property("visible"))
+        app.renameChat("c1", "  ")  # by any other way to it, too
+        wait_until(lambda: not app.bg.busy)
+        assert client.renamed == [("c1", "Новое имя")]
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_f2_renames_a_chat_made_by_its_first_message(qapp):
+    """The «Чаты» audit, step 19 (finding Ч20): a new chat becomes a chat with its first message, and the window took
+    its number without a word to the QML (`currentId` is told by `currentChanged`, and that is the sign of another
+    chat opened) - F2 stayed switched off in it until another chat was opened and this one again."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.show()
+        window.requestActivate()
+        dialog = window.findChild(QObject, "renameDialog")
+
+        def f2() -> bool:
+            QTest.keyClick(window, Qt.Key.Key_F2)
+            for _ in range(50):
+                QApplication.processEvents()
+                time.sleep(0.002)
+            return bool(dialog.property("visible"))
+
+        assert not f2()  # a chat not made yet: nothing to rename
+        switches = []
+        app.currentChanged.connect(lambda: switches.append(1))
+        app.send("привет")
+        wait_until(lambda: app.current == "c2" and not app.bg.busy)
+        assert switches == []  # the same chat, made: not another one opened (the view, the input stay as they are)
+        assert f2(), "F2 does nothing in a chat just made"  # the old code: nothing
+        assert dialog.property("chatId") == "c2" and quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_card_on_top_of_the_chat(qapp):
     """The open chat's requests (D38): a card over the conversation, "1 из N", the next after an answer; a comment
     being typed stays while other requests come and go; the keys; "Показать всё"; the shield's list."""
