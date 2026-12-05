@@ -24,6 +24,7 @@ __all__ = ["HubClient", "HubError", "connect", "hub_address", "probe", "wanted_p
 log = logging.getLogger("app.hub")
 
 LONG_S = 30.0  # a request given more than the usual 30 s is a long wait (0.1.16 step 9б)
+PRUNE_WAIT_S = 600.0  # «Очистить старое сейчас» on a big store (Н51)
 
 
 class HubError(Exception):
@@ -685,7 +686,9 @@ class HubClient:
         return self._call("PUT", "/v1/support/retention", {"days": days, "max_gb": max_gb})
 
     def prune_kept(self) -> dict:
-        return self._call("POST", "/v1/support/retention/prune")
+        """«Очистить старое сейчас»: every project's folders and git walked, a cleaning the hub's timer began waited
+        for - minutes on a big store; the usual 30 s gave up while the hub went on (the settings' audit, Н51)."""
+        return self._call("POST", "/v1/support/retention/prune", timeout=PRUNE_WAIT_S)
 
     def chat_questions(self, conversation_id: str) -> dict:
         return self._call("GET", f"/v1/conversations/{conversation_id}/questions")

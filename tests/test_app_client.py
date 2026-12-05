@@ -1,5 +1,6 @@
 """The app's hub client: its calls against the real API, and finding or starting a real hub process."""
 
+import contextlib
 import http.server
 import json
 import os
@@ -73,6 +74,22 @@ def test_a_request_that_does_not_fit_is_said_field_by_field(client):
     said = str(refused.value)
     assert said == "запрос: не длиннее 4000 знаков; ширина: не больше 4096", said  # in words (the settings' audit, Н32)
     assert refused.value.status == 422
+
+
+def test_cleaning_the_old_now_waits_long_for_the_hub(client):
+    """The settings' audit, Н51: «Очистить старое сейчас» walks every project's folders and git, and waits for a
+    cleaning the hub's timer began - the client gave up after its usual 30 s («хаб не отвечает») while the hub went
+    on. It waits up to 10 minutes now: a long wait, the window's thread let go meanwhile (`long_wait`)."""
+    waited = []
+
+    @contextlib.contextmanager
+    def long_wait():
+        waited.append(True)
+        yield
+
+    client.long_wait = long_wait
+    found = client.prune_kept()
+    assert waited == [True] and "removed" in found  # the old code: no long wait - the 30 s
 
 
 def free_port() -> int:

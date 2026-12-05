@@ -57,6 +57,23 @@ Sheet {
         font.family: Theme.uiFont
         font.pixelSize: 12
     }
+    // the terms and «Сейчас: …» as they are now, not as at the connect (the settings' audit, Н49)
+    onOpened: App.loadRetention()
+
+    // a field is set from the hub's terms unless it is being typed in - an answer, a refusal puts the kept term back
+    // in a field left (the settings' audit, Н48: a refused «3» stayed and went again with the size)
+    function showRetention() {
+        if (!keepDays.activeFocus)
+            keepDays.text = App.retention.days || ""
+        if (!keepGb.activeFocus)
+            keepGb.text = App.retention.maxGb || ""
+    }
+    Component.onCompleted: showRetention()
+    Connections {
+        target: App
+        function onRetentionChanged() { sheet.showRetention() }
+    }
+
     Flow {
         width: parent.width
         spacing: 8
@@ -65,7 +82,7 @@ Sheet {
             id: keepDays
             objectName: "retentionDays"
             width: 72
-            text: App.retention.days || ""
+            enabled: !!App.retention.days  // off until the hub has said its terms
             onEditingFinished: App.setRetention(text, keepGb.text)
         }
         Text { text: qsTr("не больше, ГБ каждого вида"); color: Theme.p.text_soft; font.family: Theme.uiFont; font.pixelSize: 13; height: 34; verticalAlignment: Text.AlignVCenter }
@@ -73,15 +90,27 @@ Sheet {
             id: keepGb
             objectName: "retentionGb"
             width: 72
-            text: App.retention.maxGb || ""
+            enabled: !!App.retention.days
             onEditingFinished: App.setRetention(keepDays.text, text)
         }
+        // said while the hub cleans - minutes on a big store - and off: one cleaning at a time (Н51)
         PlainButton {
             objectName: "retentionPrune"
             iconName: "trash"
-            text: qsTr("Очистить старое сейчас")
+            enabled: !App.pruning
+            text: App.pruning ? qsTr("Чищу…") : qsTr("Очистить старое сейчас")
             onClicked: App.pruneKept()
         }
+    }
+    // the hub's bounds (hub/retention.py DAYS, MAX_GB), said before a refusal says them (Н48)
+    Text {
+        objectName: "retentionBounds"
+        width: parent.width
+        wrapMode: Text.Wrap
+        text: qsTr("можно: от 7 до 3650 дней, от 0,1 до 1000 ГБ")
+        color: Theme.p.faint
+        font.family: Theme.uiFont
+        font.pixelSize: 12
     }
     Text {
         objectName: "retentionUsage"

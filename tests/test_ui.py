@@ -12031,6 +12031,80 @@ def test_what_the_hub_keeps_in_the_settings(qapp):
         quick.close()
 
 
+def test_a_refused_term_of_keeping_goes_back_and_the_bounds_are_said(qapp):
+    """The settings' audit, Н48 and beside it: «3» days, refused (7–3650), stayed in its field, and the size changed
+    next sent it again - refused for the days; the bounds were said only by a refusal; with no hub, leaving a field
+    said «дни — целое число…» of fields nobody had typed in; «inf» passed to the client's JSON (English back). Now a
+    refused number goes back to the one kept, the bounds are said under the fields, the fields are off until the hub
+    has said its terms, and «inf» is no number."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+    from hub.retention import DAYS, MAX_GB
+
+    class Bounded(FakeClient):
+        def set_retention(self, days, max_gb):
+            if days < DAYS[0]:
+                self.log.append(("refused", days, max_gb))
+                raise HubError("сколько дней хранить: целое от 7 до 3650", status=422)
+            return super().set_retention(days, max_gb)
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        sheet = quick.window.findChild(QObject, "settingsHub")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened"))
+        days, size = quick.window.findChild(QObject, "retentionDays"), quick.window.findChild(QObject, "retentionGb")
+        assert not days.property("enabled") and not size.property("enabled")  # no hub: nothing to change
+        app.setRetention("", "")
+        assert not app.flashError
+        client = Bounded()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.retention and days.property("text") == "90")
+        bounds = quick.window.findChild(QObject, "retentionBounds").property("text")
+        low, high = (f"{gb:g}".replace(".", ",") for gb in MAX_GB)
+        assert bounds == f"можно: от {DAYS[0]} до {DAYS[1]} дней, от {low} до {high} ГБ"
+        click(quick.window, days)
+        typed(quick.window, [SELECT_ALL, Qt.Key.Key_3, Qt.Key.Key_Tab])  # on to the size's field
+        wait_until(lambda: not app.bg.busy and ("refused", 3, 2.0) in client.log)
+        assert app.flashError and "от 7 до 3650" in app.flashText
+        assert days.property("text") == "90"  # the old code: «3»
+        typed(quick.window, [SELECT_ALL, Qt.Key.Key_5, Qt.Key.Key_Return])
+        wait_until(lambda: not app.bg.busy and ("retention", 90, 5.0) in client.log)  # the old code: (3, 5), refused
+        app._set_flash("")
+        app.setRetention("90", "inf")
+        assert app.flashError and app.flashText == "Хранение: дни — целое число, размер — число гигабайт"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_cleaning_the_old_now_says_it_goes_and_goes_once(app):
+    """The settings' audit, Н51 (the window's part): «Очистить старое сейчас» on a big store - the hub walks every
+    project's folders and git - gave up after the client's 30 s («хаб не отвечает») while the hub went on, and a
+    second click sent a second cleaning. Now it waits for the hub up to 10 minutes, the button says «Чищу…» and is
+    off until the answer. (The 10 minutes reaching the request: tests/test_app_client.py.)"""
+    import threading
+
+    let_go = threading.Event()
+    prune = app.client.prune_kept
+
+    def slow_prune(timeout=None):
+        let_go.wait(10)
+        return prune()
+
+    app.client.prune_kept = slow_prune
+    app.pruneKept()
+    app.pruneKept()
+    going = app.property("pruning")
+    let_go.set()
+    wait_until(lambda: not app.bg.busy)
+    assert [e for e in app.client.log if e[0] == "prune"] == [("prune",)]  # the old code: two
+    assert going is True and not app.pruning
+    assert app.flashText == "Удалено старых файлов: 3"
+
+
 def test_unloading_the_local_model_from_the_hub_sheet_is_asked_first(qapp):
     """The settings' audit, Н53: «Выгрузить локальную модель» in «Настройки → Хаб» unloaded at once - an answer going
     on was cut with no question, while the sidebar's button asks first. The sheet's asks the same question now."""

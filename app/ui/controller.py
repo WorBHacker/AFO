@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import re
 import subprocess
 import sys
@@ -192,6 +193,7 @@ class Controller(QObject):
     sidebarWidthChanged = Signal()  # the sidebar's right edge, dragged
     trayChanged = Signal()  # the tray: there or not, what the cross does, «Выход» going on (43.2)
     retentionChanged = Signal()  # how long and how much the hub keeps (D30)
+    doingChanged = Signal()  # «Очистить старое сейчас» on its way (Н51)
     claudeCodeChanged = Signal()
     statsChanged = Signal()
     draftRestored = Signal(str)  # a message that did not go out comes back to the composer
@@ -228,6 +230,7 @@ class Controller(QObject):
         self._key_set = False
         self._autostart: dict[str, Any] = {}
         self._retention: dict[str, Any] = {}
+        self._doing: set[str] = set()  # "prune": asked of the hub, not answered (Н51)
         self._status = rows.status_parts(None)
         self._limits: list[dict[str, Any]] = []  # Claude Code's subscription limits, as it last told them (20.3)
         self._hub_state = "connecting"
@@ -971,6 +974,8 @@ class Controller(QObject):
 
     @Slot()
     def loadRetention(self) -> None:
+        """The terms and «Сейчас: …» as the hub has them now: at the connect, and at each opening of «Хаб» (the
+        settings' audit, Н49: read once, at the connect)."""
         if self.client is not None:
             self._call(lambda: self.client.retention(), self._set_retention, lambda _e: None)
 
@@ -980,26 +985,59 @@ class Controller(QObject):
 
     @Slot(str, str)
     def setRetention(self, days: str, max_gb: str) -> None:
+        """A field of «Хранение» left. Before the hub has said its terms the fields are off: nothing to save, nothing
+        said; «inf» is no number; a refusal puts the term kept back in a field left with the refused one - kept, it
+        was sent again with the other field's next change and refused again (the settings' audit, Н48)."""
+        if not self._retention:
+            return
         try:
             whole, size = int(days.strip()), float(max_gb.strip().replace(",", "."))
         except ValueError:
+            whole, size = 0, math.nan
+        if not math.isfinite(size):
+            self.retentionChanged.emit()
             self.show_error(tr("Хранение: дни — целое число, размер — число гигабайт"))
             return
-        if self._retention and (whole, size) == (self._retention["days"], self._retention["max_gb"]):
+        if (whole, size) == (self._retention["days"], self._retention["max_gb"]):
             return
+
+        def failed(error: Exception) -> None:
+            self.retentionChanged.emit()
+            self.show_error(tr("Не сохранено: {error}", error=error))
+
         self.call_or_fail(lambda: self.client.set_retention(whole, size),
                           lambda found: (self._set_retention(found), self.flash(tr("Сроки хранения сохранены"))),
-                          lambda e: self.show_error(tr("Не сохранено: {error}", error=e)))  # fmt: skip
+                          failed)  # fmt: skip
+
+    @Property(bool, notify=doingChanged)
+    def pruning(self) -> bool:
+        """«Очистить старое сейчас» asked, not answered: «Чищу…», the button off (the settings' audit, Н51)."""
+        return "prune" in self._doing
+
+    def _do(self, action: str, fn, done, failed) -> None:
+        """`fn` asked of the hub as `action`, once at a time: its button off until the answer."""
+        if action in self._doing:
+            return
+        self._doing.add(action)
+        self.doingChanged.emit()
+
+        def end() -> None:
+            self._doing.discard(action)
+            self.doingChanged.emit()
+
+        self.call_or_fail(fn, lambda result: (end(), done(result)), lambda error: (end(), failed(error)))
 
     @Slot()
     def pruneKept(self) -> None:
+        """Up to 10 minutes on a big store - the client waits that long (Н51), and a second click sends nothing."""
+
         def done(found: dict[str, Any]) -> None:
             self._set_retention(found)
             gone = sum((found.get("removed") or {}).values())
             self.flash(tr("Удалено старых файлов: {count}", count=gone) if gone else tr("Старого нет — всё в пределах"))
 
-        self.call_or_fail(lambda: self.client.prune_kept(), done,
-                          lambda e: self.show_error(tr("Не вышло: {error}", error=e)))  # fmt: skip
+        self._do("prune", lambda: self.client.prune_kept(), done,
+                 lambda e: self.show_error(tr("Не вышло: {error}", error=e)))  # fmt: skip
 
     def _set_autostart(self, found: dict[str, Any]) -> None:
         self._autostart = found
