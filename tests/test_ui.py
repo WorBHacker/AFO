@@ -6808,21 +6808,36 @@ def test_a_busy_window_thread_is_written_down(qapp, caplog):
     watch = HitchWatch(stall_ms=100, quiet_s=0)
     watch.start()
     try:
+        ended = []
 
         def slow_thing():
             time.sleep(0.3)  # the window's thread busy: no frame, no event
+            # ...till the watch's thread has looked: on GitHub's Mac, among the threads of hundreds of tests in one
+            # process, it came to look only after the stall, and the next beat ended a stall nobody had seen (M1.7)
+            deadline = time.monotonic() + 3
+            while watch._stall is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            ended.append(time.monotonic())
+
+        def told() -> list[str]:
+            return [s for s in watch.told if "slow_thing" in s]
 
         for _ in range(5):
             QApplication.processEvents()
             time.sleep(0.02)
         with caplog.at_level("INFO", logger="app.hitches"):
-            QTimer.singleShot(0, slow_thing)
-            wait_until(lambda: any("slow_thing" in s for s in watch.told), timeout=5)
-        # its own stall; a machine that stops the whole process now and then has its own too - GitHub's Mac
-        # stood 0.6 s in the test's own wait and lines (M1.7): the watch writes them as well, as it should
-        (said,) = [s for s in watch.told if "slow_thing" in s]
+            # a machine that stops the whole process now and then has stalls of its own - GitHub's Mac stood 0.6 s
+            # in the test's own lines (M1.7): the watch writes them too, as it should; one just before slow_thing is
+            # the same stall as its own, written where it began - then slow_thing is tried again
+            for tried in range(3):
+                QTimer.singleShot(0, slow_thing)
+                # it ended, and a beat after it wrote its stall
+                wait_until(lambda tried=tried: len(ended) > tried and watch._beat > ended[-1], timeout=10)
+                if told():
+                    break
+        (said,) = told()
         busy = int(said.split("busy ")[1].split(" ms")[0])
-        assert 250 <= busy <= 2000 and said in caplog.text
+        assert 250 <= busy <= 4000 and said in caplog.text  # up to 0.3 s and the watch's 3 s
         for _ in range(10):  # an idle thread: nothing more is written of it
             QApplication.processEvents()
             time.sleep(0.02)
