@@ -288,6 +288,20 @@ class Provider(Protocol):
         ...
 
 
+async def stream_lines(response: Any) -> AsyncIterator[str]:
+    """The lines of a streamed answer (SSE, an httpx response), cut at "\\n" alone - "\\r\\n" too. httpx's own
+    `aiter_lines` cuts as `str.splitlines` does: also at U+2028, U+2029, U+0085 and the old control separators, which
+    a JSON string may hold as they are - llama.cpp writes a model's text unescaped. A `data:` line cut there was not
+    JSON any more, and the whole answer was lost for one sign in it (the «Чаты» audit, Ч8)."""
+    held = ""
+    async for text in response.aiter_text():
+        *whole, held = (held + text).split("\n")
+        for line in whole:
+            yield line.removesuffix("\r")
+    if held:
+        yield held.removesuffix("\r")
+
+
 STOP_GRACE_S = 1.0  # after a stop: the time a provider has to see it at its next piece and end with its own count
 
 

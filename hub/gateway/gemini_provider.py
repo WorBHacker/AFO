@@ -35,7 +35,7 @@ from typing import Any
 
 import httpx
 
-from .base import Model, ProviderError, StreamEvent, long_tier, own_raw, scheduled
+from .base import Model, ProviderError, StreamEvent, long_tier, own_raw, scheduled, stream_lines
 
 log = logging.getLogger("hub.gateway.gemini")
 
@@ -223,7 +223,7 @@ class GeminiProvider:
                 if response.status_code != 200:
                     await response.aread()
                     raise ProviderError(f"{self.name}: {self._describe(response)}")
-                async for line in response.aiter_lines():
+                async for line in stream_lines(response):
                     if cancel.is_set():
                         break
                     if not line.startswith("data:"):

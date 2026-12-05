@@ -32,7 +32,7 @@ from common.i18n import N_, tr
 
 from . import model_settings, store
 from .db import Database
-from .gateway.base import ProviderError, cost_usd
+from .gateway.base import ProviderError, cost_usd, stream_lines
 from .gateway.registry import Gateway
 from .gpu_card import COMPLETION, GpuCard, named
 from .projects import Project
@@ -194,7 +194,7 @@ class Completions:
                 raise _NoFim
             if response.status_code >= 400:
                 raise ProviderError(f"llama.cpp /infill: HTTP {response.status_code}")
-            async for line in response.aiter_lines():
+            async for line in stream_lines(response):  # cut at the line feed alone (the «Чаты» audit, Ч8)
                 if not line.startswith("data:"):
                     continue
                 with contextlib.suppress(ValueError):

@@ -28,6 +28,7 @@ class FakeLlama:
     def __init__(self, *, running: bool = True, fim: bool = True, pieces: int = 12, delay: float = 0.05):
         self.running, self.fim, self.pieces, self.delay = running, fim, pieces, delay
         self.script: list[str] = []  # the pieces to stream, when set; else "t0 ", "t1 ", ...
+        self.as_is = False  # the pieces' text unescaped, as llama.cpp writes it
         self.events: list[tuple[str, int]] = []
         self.bodies: list[dict] = []
         self.slot = threading.Lock()
@@ -73,7 +74,7 @@ class FakeLlama:
                     self.end_headers()
                     for text in fake.script or [f"t{n} " for n in range(fake.pieces)]:
                         piece = {"choices": [{"delta": {"content": text}}]} if chat else {"content": text}
-                        self.wfile.write(f"data: {json.dumps(piece)}\n\n".encode())
+                        self.wfile.write(f"data: {json.dumps(piece, ensure_ascii=not fake.as_is)}\n\n".encode())
                         self.wfile.flush()
                         time.sleep(fake.delay)
                     last = ({"choices": [{"delta": {}, "finish_reason": "stop"}],
@@ -207,6 +208,18 @@ def test_the_grey_text_keeps_the_typed_indent_and_ends_with_its_block(hub, llama
     assert grey("def f(x):\n    ", ["if x:\n        return 1\n", "    return 0\n", "\nclass A:\n"]) == (
         "if x:\n        return 1\n    return 0")  # a block inside keeps its own indent  # fmt: skip
     assert grey("x = ", ["compute(", "1)\n"]) == "compute(1)"  # at the file's left edge only the end is trimmed
+
+
+@pytest.mark.parametrize("as_is", [True, False])
+def test_a_line_separator_in_the_grey_text_reaches_the_window(hub, llama, repo, as_is):
+    """The «Чаты» audit, Ч8, the same in code completion: U+2028 in a piece - as llama.cpp writes it (`as_is`) the hub
+    could not read the piece and dropped it; escaped, the hub read it and sent it on to the window as it is, where
+    the window's own reading of lines (`ask` reads as `HubClient.complete` does) cut the line in two."""
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    choose(hub, "llama-swap/coder")
+    llama.delay, llama.as_is = 0.01, as_is
+    llama.script = ['"до\u2028после"', "\n"]
+    assert "".join(p.get("text", "") for p in ask(hub, pid, before="x = ")) == '"до\u2028после"'
 
 
 def test_without_fill_in_the_middle_it_asks_in_words(hub, llama, repo):

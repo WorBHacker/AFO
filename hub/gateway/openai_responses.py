@@ -35,7 +35,7 @@ import httpx
 
 from common.efforts import own_efforts
 
-from .base import INVALID_JSON, Model, ProviderError, StreamEvent, long_tier, own_raw, scheduled
+from .base import INVALID_JSON, Model, ProviderError, StreamEvent, long_tier, own_raw, scheduled, stream_lines
 
 log = logging.getLogger("hub.gateway.openai")
 
@@ -177,7 +177,7 @@ class OpenAIProvider:
                 if response.status_code != 200:
                     detail = (await response.aread()).decode("utf-8", "replace")
                     raise ProviderError(f"{self.name}: {_describe(response.status_code, detail)}")
-                async for line in response.aiter_lines():
+                async for line in stream_lines(response):
                     if cancel.is_set():
                         break
                     if not line.startswith("data:"):

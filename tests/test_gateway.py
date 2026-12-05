@@ -88,7 +88,7 @@ class BrokeOff:
     finish_reason. With `whole`, the same piece ends properly. Its one model is «coder». Each request's body is kept
     (`bodies`); with `no_prefill`, a request ending with an assistant turn is refused, as a server that takes no answer
     to go on from (portion 9, step 6). `fail`: that many next requests are answered 500 (a model that did not
-    start)."""
+    start). `as_is`: the piece's text goes unescaped, as llama.cpp writes it."""
 
     PIECE = "При"
 
@@ -97,6 +97,7 @@ class BrokeOff:
         self.piece = BrokeOff.PIECE
         self.no_prefill = False
         self.fail = 0
+        self.as_is = False
         self.bodies: list[dict] = []
         broke = self
 
@@ -132,7 +133,7 @@ class BrokeOff:
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
                 piece = {"choices": [{"index": 0, "delta": {"content": broke.piece}, "finish_reason": None}]}
-                self.wfile.write(f"data: {json.dumps(piece)}\n\n".encode())
+                self.wfile.write(f"data: {json.dumps(piece, ensure_ascii=not broke.as_is)}\n\n".encode())
                 if broke.whole:
                     end = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
                     self.wfile.write(f"data: {json.dumps(end)}\n\ndata: [DONE]\n\n".encode())
@@ -152,6 +153,34 @@ def broke_off():
     server = BrokeOff()
     yield server
     server.close()
+
+
+SEPARATORS = "Первая строка\u2028вторая\u2029третья\u0085и конец"  # line ends to Python and httpx, text to JSON
+
+
+def test_a_line_separator_in_the_answers_text_does_not_break_the_stream(broke_off):
+    """The «Чаты» audit, Ч8: llama.cpp writes a model's text unescaped, and U+2028, U+2029 or U+0085 in it cut the
+    stream's `data:` line in two for httpx - neither half was JSON, the error was not one the adapter caught, and the
+    whole answer ended as «internal error». The stream is cut into lines at the line feed alone. A line that is not
+    JSON at all is the provider's failure in words, not an error inside the hub."""
+    from hub.gateway.base import ProviderError
+
+    broke_off.whole, broke_off.as_is, broke_off.piece = True, True, SEPARATORS
+    events = asyncio.run(collect(OpenAICompatProvider("llama-swap", broke_off.url)))
+    assert "".join(e.text for e in events if e.kind == "content") == SEPARATORS
+    assert events[-1].kind == "end" and events[-1].stop_reason == "stop"
+
+    def not_json(request):
+        return httpx.Response(200, content=b'data: {"choices": [{"delta": {"content": "a"}}]}\n\ndata: {oops\n\n')
+
+    with pytest.raises(ProviderError, match="could not be read"):
+        asyncio.run(collect(provider_with(not_json)))
+
+    def not_an_object(request):
+        return httpx.Response(200, content=sse('["a list"]', '"a text"', '{"choices": [{"delta": {"content": "b"}}]}'))
+
+    events = asyncio.run(collect(provider_with(not_an_object)))
+    assert [e.text for e in events if e.kind == "content"] == ["b"]  # was: AttributeError, «internal error»
 
 
 def test_list_models_maps_fields():

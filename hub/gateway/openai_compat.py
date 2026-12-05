@@ -31,7 +31,7 @@ from common.i18n import tr
 
 from .. import llama_config
 from . import text_calls
-from .base import BROKE_OFF, INVALID_JSON, Model, ProviderError, StreamEvent
+from .base import BROKE_OFF, INVALID_JSON, Model, ProviderError, StreamEvent, stream_lines
 
 log = logging.getLogger("hub.gateway.openai")
 
@@ -322,7 +322,7 @@ class OpenAICompatProvider:
                         words = await llama_config.said(self.base_url, model_ref)
                         said += f" - llama.cpp: {words}" if words else ""
                     raise ProviderError(f"{self.name}: {said}")
-                async for line in response.aiter_lines():
+                async for line in stream_lines(response):
                     if cancel.is_set():
                         break
                     if not line.startswith("data:"):
@@ -335,7 +335,12 @@ class OpenAICompatProvider:
                     if data == "[DONE]":
                         ended = True
                         break
-                    obj = json.loads(data)
+                    try:
+                        obj = json.loads(data)
+                    except ValueError as exc:  # not an error inside the hub: the server's line is not JSON (Ч8)
+                        raise ProviderError(f"{self.name}: an answer that could not be read; try again") from exc
+                    if not isinstance(obj, dict):
+                        continue
                     if isinstance(obj.get("error"), dict):  # a failure after the stream began (OpenRouter)
                         raise ProviderError(f"{self.name}: {obj['error'].get('message') or 'the answer broke off'}")
                     usage = obj.get("usage") or usage

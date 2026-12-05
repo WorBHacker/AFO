@@ -109,11 +109,11 @@ async def complete(body: Around, request: Request, client: Annotated[Client, Dep
     except Paused as exc:
         head, pieces = {"paused": exc.reason, "message": str(exc)}, None
 
-    async def lines():
-        yield json.dumps(head, ensure_ascii=False) + "\n"
+    async def lines():  # escaped: U+2028 in a piece as it is would cut the window's line in two (the «Чаты» audit, Ч8)
+        yield json.dumps(head) + "\n"
         if pieces is not None:
             async for piece in pieces:
-                yield json.dumps({"text": piece}, ensure_ascii=False) + "\n"
+                yield json.dumps({"text": piece}) + "\n"
             yield json.dumps({"done": True}) + "\n"
 
     return StreamingResponse(lines(), media_type="application/x-ndjson")
