@@ -729,6 +729,7 @@ class Installer:
         self._load_answers()
         self._shown: dict[str, tuple[float, int]] = {}  # job -> (when, bytes) of the last progress sent
         self._sending: set[asyncio.Task] = set()  # progress on its way (kept: a task nobody holds may vanish)
+        self._progress: dict[str, set[asyncio.Task]] = {}  # job -> its progress on its way to the database
         self.speed: dict[str, float] = {}  # job -> bytes a second
         # the fix after 0.1.16: job -> where the picture engine's archives end, while they come from GitHub - its speed
         # is not Hugging Face's, the time said is theirs
@@ -1696,8 +1697,17 @@ class Installer:
             await self._bus.publish("install.changed", {"job": (await self.mark_lost([found]))[0]})
 
     async def _set(self, job_id: str, **fields: Any) -> None:
+        if "done_bytes" in fields:  # a report sent before this write lands before it - a late one put the bar back
+            await self._reported(job_id)
         await self._db.acall(lambda conn: _update(conn, job_id, **fields))
         await self._publish(job_id)
+
+    async def _reported(self, job_id: str) -> None:
+        """The job's progress sent so far written (M2.2's CI, Windows: Strata's 90 % written after the install's own
+        100 % - its report's write went through the database's thread later)."""
+        pending = [t for t in self._progress.get(job_id, ()) if not t.done()]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     async def install(self, spec: dict[str, Any], client: Any) -> dict[str, Any]:
         """A new install: {repo, quant, projector (true/false/None: as the model has), drive or folder, name}."""
@@ -2515,11 +2525,14 @@ class Installer:
         return report
 
     def _send(self, job_id: str, done: int, total: int, words: str = "") -> None:
-        task = asyncio.create_task(self._progress(job_id, done, total, words))
+        task = asyncio.create_task(self._report(job_id, done, total, words))
         self._sending.add(task)
         task.add_done_callback(self._sending.discard)
+        mine = self._progress.setdefault(job_id, set())
+        mine.add(task)
+        task.add_done_callback(mine.discard)
 
-    async def _progress(self, job_id: str, done: int, total: int, words: str = "") -> None:
+    async def _report(self, job_id: str, done: int, total: int, words: str = "") -> None:
         await self._db.acall(lambda conn: _update(conn, job_id, done_bytes=done))
         end = self._engine_end.get(job_id)  # the engine from GitHub on its way: how much of it is left (after 0.1.16)
         shown = {"id": job_id, "done_bytes": done, "total_bytes": total, "speed": round(self.speed.get(job_id, 0.0)),

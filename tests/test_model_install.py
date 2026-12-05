@@ -3437,3 +3437,24 @@ def test_a_picture_engine_under_a_folder_with_an_apostrophe_leaves_the_config_va
         server = home / "engines" / "stable-diffusion.cpp" / f"{engines.SD_TAG}-{build}" / "sd-server.exe"
         assert yaml_reads(text, macro) == f'"{server.as_posix()}"'  # the old code: «not YAML»
         assert mi.sd_server(text, macro) == server and server.is_file()
+
+
+def test_a_report_sent_before_the_end_does_not_put_the_bar_back(hub):
+    """M2.2's CI (Windows): Strata's preparation reported 90 % - its write goes to the database by a task of its own -
+    and the install wrote its own 100 % at the end; the report's write came after it: the job done at 90 %. A write
+    of the install's bytes waits for what was reported before it (without it this test reads 90 %: checked)."""
+    installer = hub.app.state.installer
+
+    def add(conn, job_id):
+        conn.execute("INSERT INTO model_installs (id, repo, revision, quant, files, folder, model_id, name, purposes, "
+                     "license, status, total_bytes, done_bytes, own_files) VALUES (?, '', '', 'Q4', '[]', '', 'm', "
+                     "'m', '[\"chat\"]', '', 'failed', 100, 0, 0)", (job_id,))  # fmt: skip
+
+    async def report_then_end(job_id):
+        installer._send(job_id, 90, 100)  # the preparation's last report, from its thread onto the loop
+        await installer._set(job_id, done_bytes=100)
+        await asyncio.sleep(0.3)  # a late report's write would have come by now
+        return await installer._db.acall(lambda conn: mi.job(conn, job_id))
+
+    hub.app.state.db.call(lambda conn: add(conn, "late-report"))
+    assert hub.portal.call(report_then_end, "late-report")["percent"] == 100.0

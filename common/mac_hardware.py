@@ -110,7 +110,15 @@ def _pool() -> Iterator[None]:
 
 def metal_device() -> dict[str, Any] | None:
     """The Mac's graphics as Metal says it: {name, limit (bytes Metal lets it hold), unified (its memory is the
-    RAM)}; None - no Metal device (not a Mac; a Mac without one)."""
+    RAM)}; None - no Metal device (not a Mac; a Mac without one). Asked of Metal once a process: none of it changes
+    while it runs, and each device Metal makes keeps a little of the memory (M2.2's CI: 1.3 MB in 3000 on a virtual
+    Mac)."""
+    found = _metal_device()
+    return dict(found) if found else None
+
+
+@functools.cache
+def _metal_device() -> dict[str, Any] | None:
     if sys.platform != "darwin":
         return None
     try:

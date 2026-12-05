@@ -189,8 +189,9 @@ def test_this_macs_chip_metal_and_graphics():
 
 @mac
 def test_asking_the_graphics_again_and_again_keeps_no_memory():
-    """The hub asks the graphics every 2 s for weeks: what IOKit and Metal give is released - 3000 looks hold no
-    more memory than a little."""
+    """The hub asks the graphics' load every 2 s for weeks: what IOKit gives is released - 3000 looks hold no more
+    memory than a little. Metal's device is made once a process (M2.2's CI: each new one kept ~0.4 KB) - the wizard
+    and the system's check ask it again and again."""
     import psutil
 
     from common import mac_hardware
@@ -203,3 +204,7 @@ def test_asking_the_graphics_again_and_again_keeps_no_memory():
             look()
         grown = psutil.Process().memory_info().rss - before
         assert grown < 1024 * 1024, (look.__name__, grown)  # a leaked dictionary a look would be 3 MB and more
+    found = mac_hardware.metal_device()
+    if found:  # each caller its own copy of what Metal said once
+        found["name"] = "changed"
+        assert mac_hardware.metal_device()["name"] != "changed"
