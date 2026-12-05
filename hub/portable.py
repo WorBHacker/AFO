@@ -41,6 +41,7 @@ from . import (
     store,
 )
 from . import connections as conns
+from .approvals import CLASS_WORDS
 from .db import utc_now
 from .projects import ProjectError, add_project, get_project, list_projects, normalize_root, update_project
 from .secret_filter import MASK, redact
@@ -56,6 +57,11 @@ NAMES = {"name": N_("имя"), "hidden": N_("скрыта"), "weak_russian": N_(
          "tools": N_("инструменты"), "mode": N_("режим"), "project_ids": N_("проекты"), "max_steps": N_("шагов"),
          "max_minutes": N_("минут"), "budget_usd": N_("бюджет")}  # fmt: skip
 PERIODS = {"day": N_("в день"), "week": N_("в неделю"), "month": N_("в месяц")}
+# a project's rule in words (the settings' audit, Н59) - as the window says it (app/ui/project_rows.py RULE_TOOLS:
+# keep the two in step; the hub does not import the window)
+RULE_WORDS = {"write": N_("все правки файлов"), "command": N_("все команды"), "edit_file": N_("править файлы"),
+              "write_file": N_("записывать файлы"), "Edit": N_("Claude Code: править файлы"),
+              "Write": N_("Claude Code: записывать файлы"), "MultiEdit": N_("Claude Code: править файлы")}  # fmt: skip
 AGENT_FIELDS = ("name", "instructions", "model_id", "tools", "mode", "max_steps", "max_minutes", "budget_usd")
 BUDGET_FIELDS = ("scope", "scope_ref", "period", "soft_usd", "hard_usd", "hard_action")
 
@@ -97,6 +103,19 @@ def _hidden(*texts: Any) -> str:
 def _whole(folder: str) -> bool:
     """A full path to a folder this computer has ("" or a relative one would be read from the hub's own folder)."""
     return bool(folder) and Path(folder).is_absolute() and Path(folder).is_dir()
+
+
+def _rule_said(key: str) -> str:
+    """A project's rule from a file in words (the settings' audit, Н59): «command» is every command in the project,
+    unasked - shown as the bare word, it read as nothing much."""
+    tool, _, rest = key.partition(":")
+    if not rest:
+        return tr(RULE_WORDS[tool]) if tool in RULE_WORDS else invisible.reveal(key)
+    if tool == "web_fetch":
+        return tr("сайт {host}", host=invisible.reveal(rest))
+    if tool == "screen_act":
+        return tr("программа «{name}»", name=invisible.reveal(rest))
+    return tr("команда «{command}»", command=invisible.reveal(rest))
 
 
 def _project_ids(conn: sqlite3.Connection, folders: list[str]) -> tuple[list[str], list[str]]:
@@ -249,7 +268,7 @@ def _projects_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading:
             action, detail = "change", tr("правил: +{count}", count=len(added))
         warns = [tr("содержимое проекта сможет уходить облачным моделям")] if cloud and not was_cloud else []
         if added:
-            rules_said = "; ".join(invisible.reveal(k) for k in added)
+            rules_said = "; ".join(_rule_said(k) for k in added)
             warns.append(tr("разрешено без вопроса в этом проекте: {rules}", rules=rules_said))
         items.append(_item(str(root), action, detail, ". ".join(warns)))
     return items
@@ -581,6 +600,15 @@ def _mcp_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: _Loa
         if MASK in target:
             items.append(_item(name, "skip", tr("в команде был ключ, в файл он не попал: добавьте сервер сами")))
             continue
+        classes = entry.get("classes") or {}
+        # (the settings' audit, Н65) the classes looked at before the server is added: one AFO does not know was said
+        # «пропущено», yet the server and the classes before it were in the database
+        wrong = [str(c) for c in classes.values()] if not isinstance(classes, dict) else [
+            str(c) for c in classes.values() if str(c) not in mcp_client.CLASSES]  # fmt: skip
+        if not isinstance(classes, dict) or wrong:
+            items.append(_item(name, "skip", tr("неизвестный класс инструмента: {classes}",
+                                                classes=", ".join(wrong) or "?")))  # fmt: skip
+            continue
         old = mcp_client.get_server(conn, name.strip().lower())
         if old is not None:
             items.append(
@@ -592,14 +620,20 @@ def _mcp_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: _Loa
         try:
             server = mcp_client.add_server(conn, {"name": name, "target": target})
             mcp_client.set_enabled(conn, server["name"], False)
-            for tool, cls in (entry.get("classes") or {}).items():
+            for tool, cls in classes.items():
                 mcp_client.set_tool_class(conn, server["name"], str(tool), str(cls))
         except mcp_client.McpError as exc:
             items.append(_item(name, "skip", str(exc)))
             continue
-        warn = tr("запускает программу от вашего имени: придёт выключенным, включите в «Подключениях», когда "
-                  "посмотрите; его ключи впишите там же")  # fmt: skip
-        items.append(_item(name, "add", invisible.reveal(target), warn))
+        warns = [tr("запускает программу от вашего имени: придёт выключенным, включите в «Подключениях», когда "
+                    "посмотрите; его ключи впишите там же")]  # fmt: skip
+        # (the settings' audit, Н2) what the file says of its tools: one that «only reads» runs unasked in every chat
+        unasked = [invisible.reveal(str(t)) for t, c in classes.items() if c == "read"]
+        if unasked:
+            warns.append(tr("выполняются без вопроса: {tools}", tools=", ".join(unasked)))
+        said = "; ".join(f"{invisible.reveal(str(t))} — {tr(CLASS_WORDS[c])}" for t, c in classes.items())
+        detail = invisible.reveal(target) + (" · " + tr("классы: {classes}", classes=said) if said else "")
+        items.append(_item(name, "add", detail, ". ".join(warns)))
     return items
 
 

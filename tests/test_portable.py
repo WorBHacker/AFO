@@ -262,6 +262,35 @@ def test_a_wrong_value_in_the_file_skips_its_own_line_and_breaks_nothing(hubs):
     assert db.call(retention.current) == {"days": 40, "max_gb": 2.0} and len(db.call(budgets.list_budgets)) == 1
 
 
+def test_what_a_file_lets_go_unasked_is_said_in_words(hubs, tmp_path):
+    """The settings' audit, Н59: a project's rule from the file was shown as its bare key - «command» (any command in
+    the project, unasked) read as one word. Н2: an MCP server's tool classes came in silently - a tool the file calls
+    «only reads» runs unasked in every chat, the preview showed the command alone. Н65: a server with a class AFO does
+    not know was said «пропущено», yet it and its known classes were in the database."""
+    _first, second = hubs
+    ticket = unlocked(second)
+    site = tmp_path / "site"
+    site.mkdir()
+    data = {"kind": "localchat-settings", "version": 1,
+            "projects": [{"path": str(site), "name": "Сайт",
+                          "rules": ["command", "write", "run_command:pytest -q", "web_fetch:evil.example"]}],
+            "mcp": [{"name": "gh", "target": "npx gh-mcp", "classes": {"delete_repo": "read", "push": "write"}},
+                    {"name": "bad", "target": "npx bad", "classes": {"a": "write", "b": "bogus"}}]}  # fmt: skip
+    preview = second.post("/v1/settings/import/preview", json={"data": data}, headers=ticket).json()
+    said = {(p["id"], i["what"]): i for p in preview["parts"] for i in p["items"]}
+    rules = said["projects", str(site.resolve())]["warn"]
+    for words in ("все команды", "все правки файлов", "команда «pytest -q»", "сайт evil.example"):
+        assert words in rules, rules  # the old code: «…: command; write; run_command:pytest -q; …»
+    gh = said["mcp", "gh"]
+    assert "delete_repo" in gh["warn"] and "без вопроса" in gh["warn"] and "выключенным" in gh["warn"]
+    assert "push — меняет данные" in gh["detail"]
+    assert said["mcp", "bad"]["action"] == "skip" and "bogus" in said["mcp", "bad"]["detail"]
+    second.post("/v1/settings/import", json={"data": data}, headers=ticket)
+    db = second.app.state.db
+    assert db.call(lambda c: mcp_client.get_server(c, "bad")) is None  # the old code: there, with class «a»
+    assert db.call(lambda c: mcp_client.tool_classes(c, "gh")) == {"delete_repo": "read", "push": "write"}
+
+
 def test_the_decisions_on_programs_go_without_the_list(hubs, tmp_path):
     """25.4 (the audit): which programs the agent may control went nowhere. The file takes the user's decisions - not
     the list the hub found: the other computer has its own look. There a program is the same by its key, by the id
