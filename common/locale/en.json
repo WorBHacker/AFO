@@ -3493,6 +3493,8 @@
  "с {count}-й попытки — настройки уменьшены": "on try {count} — settings reduced",
  "с {date} — {then}": "from {date} — {then}",
  "с новыми настройками модель не запустилась ({error}) — конфиг возвращён": "the model did not start with the new settings ({error}) — the config is back as it was",
+ "с новыми настройками модель не запустилась ({error}); возвращать нечего — модели уже нет в config.yaml": "the model did not start with the new settings ({error}); nothing to put back — the model is no longer in config.yaml",
+ "с новыми настройками модель не запустилась ({error}); прежние настройки не возвращены — подробности в журнале хаба": "the model did not start with the new settings ({error}); the previous settings were not put back — see the hub's log for details",
  "сайт {host}": "site {host}",
  "сайты без вопроса": "sites without asking",
  "сам ключ в файл не попадает: впишите его в «Папки и сайты для агента»": "the key itself does not go into the file: enter it in “Folders and sites for the agent”",

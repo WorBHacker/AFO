@@ -858,6 +858,101 @@ def test_settings_a_killed_hub_left_unchecked_are_taken_back_at_the_next_start(h
     assert setup.read_text(encoding="utf-8") == lc.rename_model(before, "big", "bigger", "Bigger")
 
 
+def held_at_guessing_ahead(found):
+    """The tuning held where guessing ahead looks for the model's drafts: (it is there, let it go on)."""
+    there, go = asyncio.Event(), asyncio.Event()
+
+    async def drafts(model_id, file):
+        there.set()
+        await go.wait()
+        return []
+
+    found._drafts = drafts
+    return there, go
+
+
+def test_settings_checked_before_the_hubs_stop_are_kept_and_measured_again(hub, setup, spec_server,  # noqa: F811
+                                                                           monkeypatch):  # fmt: skip
+    """ВО86 (models step 8): the result was kept only at the tuning's end; «Выход» from AFO after llama-bench's
+    settings were written and checked - while the experts or guessing ahead were measured - cancelled the tuning, and
+    the settings stayed in config.yaml with nothing kept: the window showed the model as never tuned, and nothing
+    measured it again - an install's automatic tuning was lost for good. Now the checked settings are kept at once,
+    marked unfinished, and the next start measures the model again, as background work, automatic as it was asked."""
+    monkeypatch.setattr(gpu_card, "QUIET_S", 0.1)
+    monkeypatch.setattr(tuning, "WAIT_S", 0.05)
+    found = tuner(hub, measured=FASTER)
+    there, _go = held_at_guessing_ahead(found)
+
+    async def stopped():
+        found.request("big", auto=True)
+        await asyncio.wait_for(there.wait(), 20)
+        await found.stop()
+
+    asyncio.run(stopped())
+    assert lc.model_view(setup.read_text(encoding="utf-8"), "big")["ubatch"] == 2048  # checked: it stays
+    kept = hub.app.state.db.call(tuning.load_results)
+    assert "big" in kept, "the checked settings stayed in the config with nothing kept"
+    assert kept["big"]["status"] == "better" and kept["big"]["settings"]["ubatch"] == 2048
+    queue, record = started_again(hub)
+    assert queue == [("big", True, True)] and record is None, (queue, record)
+
+
+def test_a_model_renamed_while_it_is_tuned_keeps_its_result_under_the_new_id(hub, setup, spec_server):  # noqa: F811
+    """ВО86 (models step 8): Ollama's own name given to a model while it was tuned (36.1, at the hub's start) moved
+    what was kept to the new id, and the tuning's end kept its result under the old one - an id the config no longer
+    has. Now the tuning follows the rename: its result, and its steps after it, are under the new id."""
+    found = tuner(hub, measured=FASTER)
+    there, go = held_at_guessing_ahead(found)
+    renamed_job = []
+
+    async def renamed():
+        found.request("big")
+        await asyncio.wait_for(there.wait(), 20)
+        setup.write_bytes(lc.rename_model(setup.read_text(encoding="utf-8"), "big", "bigger", "Bigger").encode())
+        await found.rename("big", "bigger")
+        renamed_job.append(found.job.get("model_id"))  # what the window shows as being measured
+        go.set()
+        await asyncio.wait_for(found._task, 60)
+
+    asyncio.run(renamed())
+    assert list(found.results) == ["bigger"], list(found.results)
+    assert list(hub.app.state.db.call(tuning.load_results)) == ["bigger"]
+    assert found.results["bigger"]["status"] == "better" and "unfinished" not in found.results["bigger"]
+    assert renamed_job == ["bigger"]
+
+
+def test_a_model_that_did_not_start_is_said_returned_only_when_it_was(hub, setup):  # noqa: F811
+    """ВО86 (models step 8): settings the model did not start with were said «конфиг возвращён» each time - also when
+    nothing was put back: the model taken out of config.yaml meanwhile, the copy gone. Now the words say what was
+    done; the file is not touched when there is nothing to put back."""
+    before = setup.read_text(encoding="utf-8")
+    found = tuner(hub, measured=FASTER, check_ok=False)
+    assert "конфиг возвращён" in asyncio.run(found.tune("big"))["error"]
+    assert setup.read_text(encoding="utf-8") == before
+
+    async def taken_out(model_id):  # the model is taken out of the file while it loads
+        setup.write_bytes(lc.remove_model(setup.read_text(encoding="utf-8"), model_id).encode())
+        return {"ok": False, "error": "out of memory"}
+
+    found = tuner(hub, measured=FASTER)
+    found._check = taken_out
+    error = asyncio.run(found.tune("big"))["error"]
+    assert "возвращать нечего" in error and "конфиг возвращён" not in error, error
+    assert "big" not in lc.model_blocks(setup.read_text(encoding="utf-8"))
+
+    setup.write_bytes(before.encode())
+
+    async def copy_gone(model_id):  # the copy of the file as it was is gone while the model loads
+        lc.backups(setup)[-1].unlink()
+        return {"ok": False, "error": "out of memory"}
+
+    found = tuner(hub, measured=FASTER)
+    found._check = copy_gone
+    error = asyncio.run(found.tune("big"))["error"]
+    assert "не возвращены" in error and "конфиг возвращён" not in error, error
+    assert lc.model_view(setup.read_text(encoding="utf-8"), "big")["ubatch"] == 2048  # what was written stays
+
+
 # --- guessing ahead, measured by llama-server itself (42.4) ---
 
 SERVER = r'''"""A stand-in llama-server (42.4): says its --help; else serves /health (503 while «loading») and
