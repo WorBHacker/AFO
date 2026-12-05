@@ -433,6 +433,23 @@ def test_a_network_path_in_the_file_is_refused_before_it_is_asked_for(hubs):
         assert action == "skip" and "сетев" in detail, (part, said[part])
 
 
+def test_a_cloud_model_not_here_yet_says_what_brings_it(hubs):
+    """The settings' audit, Н68: on a new computer with no keys yet, everything the file names on a cloud model - its
+    settings, a role, an agent on it (and so its schedules) - was «такой модели нет в этом хабе» or, for the agent,
+    «unknown model '…'» in English; nothing said that the key in «Подключения» and the file loaded again bring it."""
+    _first, second = hubs
+    data = {"kind": "localchat-settings", "version": 1,
+            "models": {"general": {"roles": {"fallback": "anthropic/claude-x"}},
+                       "models": {"anthropic/claude-x": {"name": "Клод"}, "nobody/m": {"name": "Никто"}}},
+            "agents": [{"name": "Облачный", "instructions": "Смотри.", "model_id": "anthropic/claude-x",
+                        "max_steps": 30, "max_minutes": 30, "mode": "ask", "tools": []}]}  # fmt: skip
+    preview = second.post("/v1/settings/import/preview", json={"data": data}).json()
+    said = {(p["id"], i["what"]): i["detail"] for p in preview["parts"] for i in p["items"]}
+    for line in (("models", "anthropic/claude-x"), ("models", "роль fallback"), ("agents", "Облачный")):
+        assert "Anthropic" in said[line] and "ещё раз" in said[line], (line, said[line])  # the old code: no word
+    assert said["models", "nobody/m"] == "такой модели нет в этом хабе"
+
+
 def test_the_decisions_on_programs_go_without_the_list(hubs, tmp_path):
     """25.4 (the audit): which programs the agent may control went nowhere. The file takes the user's decisions - not
     the list the hub found: the other computer has its own look. There a program is the same by its key, by the id

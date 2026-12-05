@@ -2937,6 +2937,7 @@
  "минут {used:.0f} из {limit}": "minutes {used:.0f} of {limit}",
  "моделей в списке: {count}": "models in the list: {count}",
  "модели {model} нет в этом хабе": "this hub has no model {model}",
+ "модели {model} пока нет: впишите ключ «{title}» в «Подключениях» и загрузите файл ещё раз": "the model {model} is not here yet: enter the «{title}» key in “Connections” and load the file again",
  "модели {provider} в списке": "{provider} models in the list",
  "модели видео нет — поставьте её: «Установка моделей» → «Рисовать»": "there is no video model — install one: «Install models» → «Draw»",
  "модели картинок ещё нет — поставьте её: «Установка моделей» → «Рисовать»": "there is no picture model yet — install one: “Install models” → “Draw”",

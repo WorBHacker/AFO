@@ -140,6 +140,17 @@ def _kept(text: Any, here: Any) -> tuple[Any, str]:
     return text, tr("в тексте вырезано похожее на ключ ({mask}) — проверьте", mask=MASK)
 
 
+def _absent(model_id: str, said: str) -> str:
+    """Why a model the file names is not taken (the settings' audit, Н68): a cloud one whose key is not here yet - on
+    a new computer, everything on it was «нет в этом хабе», with no word of what brings it."""
+    provider = model_id.split("/", 1)[0]
+    found = next((c for c in conns.CONNECTIONS if c.provider == provider and c.kind in ("key", "file")), None)
+    if found is None:
+        return said
+    return tr("модели {model} пока нет: впишите ключ «{title}» в «Подключениях» и загрузите файл ещё раз",
+              model=model_id, title=tr(found.title))  # fmt: skip
+
+
 def _project_ids(conn: sqlite3.Connection, folders: list[str]) -> tuple[list[str], list[str]]:
     """This hub's projects at these folders, and the folders that are none of its projects."""
     found, missing = [], []
@@ -182,7 +193,8 @@ def _models_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loadin
     known = {m["id"] for m in store.list_models(conn, enabled_only=False)}
     general = dict(value.get("general") or {})
     roles = dict(general.get("roles") or {})
-    items = [_item(tr("роль {role}", role=role), "skip", tr("модели {model} нет в этом хабе", model=mid))
+    items = [_item(tr("роль {role}", role=role), "skip",
+                   _absent(str(mid), tr("модели {model} нет в этом хабе", model=mid)))
              for role, mid in roles.items() if mid not in known]  # fmt: skip
     entries = [(model_settings.ALL, {"system_prompt": general.get("system_prompt"),
                                      "roles": {r: m for r, m in roles.items() if m in known}})]  # fmt: skip
@@ -190,7 +202,7 @@ def _models_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loadin
     for model_id, settings in entries:
         what = model_id or tr("общие: системный промпт и роли")
         if model_id and model_id not in known:
-            items.append(_item(what, "skip", tr("такой модели нет в этом хабе")))
+            items.append(_item(what, "skip", _absent(model_id, tr("такой модели нет в этом хабе"))))
             continue
         number, before = model_settings.current(conn, model_id)
         named = {k: v for k, v in dict(settings).items() if v not in (None, "", [], {})}
@@ -332,6 +344,10 @@ def _agents_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: _
         what = " ".join(str(data["name"] or "").split())
         here = have.get(what)
         data["instructions"], cut = _kept(data["instructions"], here["instructions"] if here else None)
+        model_id = str(data.get("model_id") or "")
+        if model_id and store.get_model(conn, model_id) is None:  # (Н68) in words, and what brings it
+            items.append(_item(what, "skip", _absent(model_id, tr("такой модели нет в этом хабе"))))
+            continue
         try:
             checked = agents.check_profile(conn, data)
         except agents.AgentError as exc:
