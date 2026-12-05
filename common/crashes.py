@@ -13,6 +13,7 @@ import atexit
 import contextlib
 import faulthandler
 import os
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -22,10 +23,13 @@ CAUGHT = "the record above is an exception Windows caught, not a crash"
 TOO_OLD = "the record above is from before the sessions were marked: whether it was a crash is not known"
 KEEP_BYTES = 1024 * 1024  # a longer file keeps its last half at the next start
 
+_end: Callable[[], None] | None = None  # this process's session marked ended: `mark_ended`, or at the exit
+
 
 def watch(path: Path) -> None:
     """At the process's start: the last session's crash written down, this session's start marked, faulthandler on;
     a normal exit marks the end."""
+    global _end
     _trim(path)
     verdict = _verdict(path)
     crash_file = open(path, "a", encoding="utf-8")  # noqa: SIM115 - open until exit
@@ -34,13 +38,30 @@ def watch(path: Path) -> None:
     _write(crash_file, f"{MARK}{_now()} pid {os.getpid()} started")
     size = path.stat().st_size
     faulthandler.enable(crash_file, all_threads=True)
+    done = False
 
     def ended() -> None:
+        nonlocal done
+        if done:
+            return
+        done = True
         with contextlib.suppress(OSError, ValueError):
             caught = path.stat().st_size > size  # faulthandler wrote, and the process lived on
             _write(crash_file, f"{MARK}{_now()} pid {os.getpid()} ended normally" + (f": {CAUGHT}" if caught else ""))
 
+    _end = ended
     atexit.register(ended)
+
+
+def mark_ended() -> None:
+    """This session's end written now, before the exit: the window's restart for another language starts the new
+    window while this one still lives, and the new one - the one window from then on - reads the file at its start (the
+    settings' audit, Н21: this window's record of an exception Windows had caught, with no end after it, was written
+    down as a crash; and its end, written after the new start's mark, said a caught exception of a normal end). The
+    file is the new session's from here: faulthandler writes no more into it, the exit nothing more."""
+    if _end is not None:
+        _end()
+        faulthandler.disable()
 
 
 def found(path: Path, since: datetime) -> list[tuple[datetime, str]]:

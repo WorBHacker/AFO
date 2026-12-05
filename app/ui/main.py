@@ -9,6 +9,7 @@ import logging
 import os
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPoint, QProcess, QSettings, QTimer
 from PySide6.QtGui import QGuiApplication, QWindow
@@ -17,6 +18,7 @@ from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
 from shiboken6 import Shiboken
 
 from app.hub_client import HubError
+from common import crashes
 from common.paths import DataPaths
 
 from . import snap, video_surface
@@ -26,6 +28,9 @@ from .icons import IconProvider
 from .notify import Notifier
 from .theme import Theme
 from .tray import TrayMenu
+
+if TYPE_CHECKING:
+    from app.single import Single
 
 log = logging.getLogger("app.ui")
 QML_DIR = Path(__file__).parent / "qml"
@@ -88,6 +93,15 @@ def save_geometry(window: QWindow, settings: QSettings) -> None:
         g = window.geometry()
         settings.setValue("quick/geometry", [g.x(), g.y(), g.width(), g.height()])
     settings.sync()
+
+
+def hand_over(single: Single | None) -> None:
+    """Before the new window of a restart starts: this window's session marked ended in app-crash.log, then its lock
+    and its socket let go - the new one is the one window from then on and reads the file at its start (the settings'
+    audit, Н21: a record of this window's caught exception, with no end after it, was written down as a crash)."""
+    crashes.mark_ended()
+    if single is not None:
+        single.close()
 
 
 class QuickApp:
@@ -244,9 +258,9 @@ class QuickApp:
         as it starts. The hub, its chats and agents go on (D2)."""
         if self.window is not None:
             save_geometry(self.window, self.settings)  # before the new window reads it
-        if self.single is not None:  # the new one is the first AFO: this one lets its lock and its socket go
-            self.single.close()
-            self.single = None
+        # the new one is the first AFO: this one's end written down, its lock and its socket let go (Н21)
+        hand_over(self.single)
+        self.single = None
         QProcess.startDetached(sys.executable, ["-m", "app"], str(Path.cwd()))
         QGuiApplication.instance().quit()
 
