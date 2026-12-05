@@ -402,6 +402,24 @@ def test_settings_out_to_a_file_and_back(hub):
     assert hub.post("/v1/model_settings/import", json={"data": {"models": {}}}).status_code == 422
 
 
+def test_roles_and_a_file_out_of_shape_are_refused_in_words(hub):
+    """The settings' audit (Н27): roles that are not «role -> model» and a file whose parts are not what the export
+    makes were the hub's 500 - now a 422 in words, nothing saved; the API's other refusals are Russian too."""
+    for roles in (["chat"], {"chat": ["tune/m"]}, "tune/m"):
+        refused = hub.put("/v1/model_settings", json={"model_id": "", "settings": {"roles": roles}})
+        assert refused.status_code == 422 and "роли: нужен словарь" in refused.json()["detail"], roles
+    file = {"kind": "localchat-model-settings", "version": 1, "general": {}, "models": {}}
+    for part, value in (("general", ["chat"]), ("general", {"roles": ["chat"]}),
+                        ("general", {"roles": {"chat": ["tune/m"]}}), ("models", ["tune/m"])):  # fmt: skip
+        refused = hub.post("/v1/model_settings/import", json={"data": {**file, part: value}})
+        assert refused.status_code == 422 and "файл настроек моделей повреждён" in refused.json()["detail"], value
+    assert hub.get("/v1/model_settings").json()["version"] == 0  # nothing of them saved
+    assert hub.get("/v1/model_settings", params={"model_id": "nope/x"}).json()["detail"] == (
+        "в каталоге нет модели «nope/x»")  # fmt: skip
+    gone = hub.post("/v1/model_settings/revert", json={"model_id": "tune/m", "version": 7})
+    assert gone.status_code == 404 and gone.json()["detail"] == "нет версии 7 настроек этой модели"
+
+
 class Vectored(Tunable):
     """A local model with Strata's refusal vector: it takes «refusal_vector»."""
 

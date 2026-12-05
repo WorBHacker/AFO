@@ -43,8 +43,14 @@ async def _known(request: Request, model_id: str) -> dict[str, Any] | None:
         return None
     model = await request.app.state.db.acall(lambda conn: store.get_model(conn, model_id))
     if model is None:
-        raise HTTPException(status_code=404, detail=f"no model {model_id!r} in the catalog")
+        raise HTTPException(status_code=404, detail=tr("в каталоге нет модели «{model}»", model=model_id))
     return model
+
+
+def _roles_shaped(roles: Any) -> bool:
+    """Roles as the hub keeps them: «role -> model id» (no model: None or "") - or none at all (the settings' audit,
+    Н27: a list or a list for a model was the hub's 500)."""
+    return roles is None or (isinstance(roles, dict) and all(isinstance(v, str | None) for v in roles.values()))
 
 
 def _described(request: Request, model_id: str, model: dict | None, number: int, settings: dict, past: list) -> dict:
@@ -78,6 +84,8 @@ async def write(request: Request, body: Saved, client: Annotated[Client, Depends
     settings = body.settings
     if not body.model_id:  # the general row: the system prompt for every model, and the roles
         settings = {"system_prompt": settings.get("system_prompt"), "roles": settings.get("roles")}
+        if not _roles_shaped(settings["roles"]):
+            raise HTTPException(status_code=422, detail=tr("роли: нужен словарь «роль → модель»"))
         for role, model_id in (settings["roles"] or {}).items():
             if model_id and await request.app.state.db.acall(lambda conn, m=model_id: store.get_model(conn, m)) is None:
                 raise HTTPException(
@@ -97,7 +105,8 @@ async def revert(request: Request, body: Revert, client: Annotated[Client, Depen
     await _known(request, body.model_id)
     old = await request.app.state.db.acall(lambda conn: model_settings.version(conn, body.model_id, body.version))
     if old is None:
-        raise HTTPException(status_code=404, detail=f"no version {body.version} for {body.model_id!r}")
+        said = tr("нет версии {version} настроек этой модели", version=body.version)
+        raise HTTPException(status_code=404, detail=said)
     return await _save(request, body.model_id, old, client)
 
 
@@ -129,7 +138,7 @@ async def check(request: Request, body: Check, client: Annotated[Client, Depends
     fast the rest, what it cost (recorded as usage of the app, so budgets count it)."""
     model = await _known(request, body.model_id)
     if model is None or not model["enabled"]:
-        raise HTTPException(status_code=404, detail="this model is not offered now")
+        raise HTTPException(status_code=404, detail=tr("эта модель сейчас недоступна"))
     ask_as(BUTTON)  # «Проверить»: the person's (48.9а); an install's trial names itself
     return await run_check(request.app.state, model, client)
 
@@ -143,11 +152,11 @@ async def probe_tools(request: Request, body: Check, client: Annotated[Client, D
     a budget is used up, what its request took recorded as usage of the app."""
     model = await _known(request, body.model_id)
     if model is None or not model["enabled"]:
-        raise HTTPException(status_code=404, detail="this model is not offered now")
+        raise HTTPException(status_code=404, detail=tr("эта модель сейчас недоступна"))
     ask_as(BUTTON)  # the person's button, as «Проверить» (48.9а)
     state = request.app.state
     if model["prices"] and await state.db.acall(lambda conn: budgets.reached(conn, model["id"])):
-        raise HTTPException(status_code=402, detail="a budget for this model is used up")
+        raise HTTPException(status_code=402, detail=tr("бюджет этой модели исчерпан"))
     counted = _Counted(state.gateway)
     try:
         result = await tool_probe.probe(counted, model["id"], local=model["locality"] != "cloud")
@@ -205,7 +214,7 @@ async def _spent(state: Any, model: dict[str, Any], client: Client, usage: dict[
 async def run_check(state: Any, model: dict[str, Any], client: Client) -> dict:
     """The check itself - also the trial of a local model's new launch settings (hub/api/llama.py)."""
     if model["prices"] and await state.db.acall(lambda conn: budgets.reached(conn, model["id"])):
-        raise HTTPException(status_code=402, detail="a budget for this model is used up")
+        raise HTTPException(status_code=402, detail=tr("бюджет этой модели исчерпан"))
     number, own = await state.db.acall(lambda conn: model_settings.current(conn, model["id"]))
     general = (await state.db.acall(lambda conn: model_settings.current(conn, model_settings.ALL)))[1]
     system = "\n\n".join(p for p in (general.get("system_prompt"), own.get("system_prompt")) if p)
@@ -267,19 +276,24 @@ async def import_settings(request: Request, body: Imported, client: Annotated[Cl
     data = body.data
     if data.get("kind") != EXPORT_KIND:
         raise HTTPException(status_code=422, detail=tr("это не файл настроек моделей AFO"))
+    general, models = data.get("general") or {}, data.get("models") or {}
+    roles_shaped = isinstance(general, dict) and _roles_shaped(general.get("roles"))
+    for part, shaped in (("general", isinstance(general, dict)), ("models", isinstance(models, dict)),
+                         ("general.roles", roles_shaped)):  # fmt: skip
+        if not shaped:  # the settings' audit (Н27): each was the hub's 500
+            raise HTTPException(status_code=422, detail=tr("файл настроек моделей повреждён: {part}", part=part))
     db = request.app.state.db
 
     def apply(conn):
         known = {m["id"] for m in store.list_models(conn, enabled_only=False)}
         report: dict[str, Any] = {"saved": [], "skipped": [], "errors": {}}
-        general = dict(data.get("general") or {})
         roles = general.get("roles") or {}
         report["skipped"] += [
             tr("роль {role}: {model}", role=role, model=mid) for role, mid in roles.items() if mid not in known
         ]
-        general["roles"] = {role: mid for role, mid in roles.items() if mid in known}
-        entries = [(model_settings.ALL, {k: general.get(k) for k in ("system_prompt", "roles")})]
-        entries += list((data.get("models") or {}).items())
+        kept = {role: mid for role, mid in roles.items() if mid in known}
+        entries = [(model_settings.ALL, {"system_prompt": general.get("system_prompt"), "roles": kept})]
+        entries += list(models.items())
         for model_id, settings in entries:
             if model_id and model_id not in known:
                 report["skipped"].append(model_id)
