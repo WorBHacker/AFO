@@ -102,8 +102,19 @@ class GpuView(QObject):
 
     @Slot(bool)
     def setOn(self, on: bool) -> None:
-        self.app._call(lambda: self.app.client.set_gpu(on), self._set,
-                       lambda e: self.app.show_error(tr("Не вышло: {error}", error=e)))  # fmt: skip
+        """The switch flips itself at the click: refused, not answered, no hub or an empty answer - it goes back to
+        what the hub keeps (the settings' audit, Н9)."""
+
+        def done(state: dict[str, Any]) -> None:
+            self._set(state)
+            if not state:
+                self.changed.emit()
+
+        def failed(error: Exception) -> None:
+            self.changed.emit()
+            self.app.show_error(tr("Не вышло: {error}", error=error))
+
+        self.app.call_or_fail(lambda: self.app.client.set_gpu(on), done, failed)
 
     @Slot(str, str)
     def choose(self, exe: str, where: str) -> None:

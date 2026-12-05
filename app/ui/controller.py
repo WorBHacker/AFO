@@ -1011,6 +1011,8 @@ class Controller(QObject):
 
     @Slot(str, bool)
     def setAutostart(self, what: str, on: bool) -> None:
+        """A switch of «Запуск» or «Трей»; refused, not answered, no hub - said, and the switch goes back to what the
+        hub keeps: it flips itself at the click (the settings' audit, Н9)."""
         if what not in ("login", "llama_swap"):
             return
 
@@ -1022,7 +1024,11 @@ class Controller(QObject):
                     else tr("Автозапуск при входе в Windows выключен")
                 )  # fmt: skip
 
-        self._call(lambda: self.client.set_autostart(**{what: on}), done)
+        def failed(error: Exception) -> None:
+            self.autostartChanged.emit()  # its `checked:` bound to `autostart` again
+            self.show_error(tr("Не сохранено: {error}", error=error))
+
+        self.call_or_fail(lambda: self.client.set_autostart(**{what: on}), done, failed)
 
     @Slot(str, str)
     def chooseLlamaSwap(self, what: str, url: str) -> None:

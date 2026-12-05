@@ -3442,6 +3442,59 @@ def test_autostart(app):
     assert "nonsense" not in app.client.started
 
 
+def test_a_switch_goes_back_when_the_hub_did_not_take_it(qapp):
+    """The settings' audit, Н9: a switch flips itself at the click (`OnOff` is checkable); the hub refused, did not
+    answer or was not there - an error line, and the switch went on showing the state the hub never took, until the
+    next reload («Запуск» and «Трей» even disagreed about the start at login). Now the window says it and the switch
+    goes back: «Запускать AFO при входе» in both sheets, «Хаб сам запускает llama-swap», «Переводить неигровые
+    программы…»."""
+    from PySide6.QtCore import QMetaObject, QObject
+    from PySide6.QtQuick import QQuickItem
+
+    from app.ui.main import QuickApp
+
+    class Refusing(FakeClient):
+        def gpu(self):
+            return {"available": True, "on": False, "integrated": "Intel(R) Graphics", "card": "RTX", "programs": []}
+
+        def set_gpu(self, on):
+            raise HubError("хаб не отвечает (timed out)")
+
+        def set_autostart(self, **change):
+            raise HubError("хаб не отвечает (timed out)")
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(Refusing(), start_events=False)
+        wait_until(lambda: not app.bg.busy and app.autostart and app.gpu_view.available)
+        for ui, name, switches in (("settings-startup", "settingsStartup", ("autostartLogin", "autostartLlamaSwap")),
+                                   ("settings-tray", "settingsTray", ("trayLogin", "gpuOn"))):  # fmt: skip
+            sheet = quick.window.findChild(QObject, name)
+            app.openUi(ui)
+            wait_until(lambda s=sheet: s.property("opened") and not app.bg.busy)
+            for switch in switches:
+                item = quick.window.findChild(QQuickItem, switch)
+                was = item.property("checked")
+                app._set_flash("")
+                click(quick.window, item)
+                wait_until(lambda: not app.bg.busy and app.flashText)
+                assert app.flashError and "хаб не отвечает" in app.flashText, switch
+                assert item.property("checked") is was, switch  # back as the hub keeps it
+            QMetaObject.invokeMethod(sheet, "close")
+            wait_until(lambda s=sheet: not s.property("opened"))
+        app.client = None  # no hub: the same
+        app.openUi("settings-startup")
+        sheet = quick.window.findChild(QObject, "settingsStartup")
+        wait_until(lambda: sheet.property("opened"))
+        item = quick.window.findChild(QQuickItem, "autostartLogin")
+        click(quick.window, item)
+        assert app.flashError and "Хаб ещё не подключён" in app.flashText and not item.property("checked")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_connection_rows():
     from app.ui.connections import connection_rows
 
