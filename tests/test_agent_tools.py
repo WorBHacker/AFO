@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -374,6 +375,55 @@ def test_keys_through_the_hub(hub):  # noqa: F811
     assert hub.get("/v1/agent/keys").json()["keys"][0]["host"] == "api2.weather.example"  # the key kept
     assert hub.delete("/v1/agent/keys/weather", headers=headers).json() == {"keys": []}
     assert hub.app.state.secrets.get(at.KEY_SECRET + "weather") is None
+
+
+def test_a_key_saved_again_replaces_its_record_and_a_name_not_in_latin_is_refused(hub):  # noqa: F811
+    """The settings' audit, Н6: a key's record was looked for by the name as typed and kept by the name made of
+    `[a-z0-9_]` - «weather-api» saved again with a new site left the old record `weather_api` beside the new one, and
+    the one secret of that name (the new key) went to the old site too; «погода» and «задачи» both became `______`,
+    and the first site got the second one's key. Now the record is found by the name it is kept by, a name not in
+    Latin letters is refused in words, one name is one record - also of the lists saved twice before - and «Удалить»
+    finds it by that name."""
+    from tests.test_connections import unlocked
+
+    headers = unlocked(hub)
+    key = {"host": "api.old.example", "header": "X-Api-Key", "prefix": "", "value": "K1"}
+    hub.put("/v1/agent/keys/weather-api", json=key, headers=headers)
+    listed = hub.put("/v1/agent/keys/weather-api", json={**key, "host": "api.new.example", "value": "K2"},
+                     headers=headers).json()["keys"]  # fmt: skip
+    assert [(k["name"], k["host"]) for k in listed] == [("weather_api", "api.new.example")]  # the old code: two
+    refused = hub.put("/v1/agent/keys/погода", json=key, headers=headers)
+    assert refused.status_code == 422 and "латинск" in refused.json()["detail"]  # the old code: 200, `______`
+    assert hub.delete("/v1/agent/keys/weather-api", headers=headers).json() == {"keys": []}  # the old code: kept
+    assert hub.app.state.secrets.get(at.KEY_SECRET + "weather_api") is None
+    twice = [{"name": "______", "host": "api.pogoda.example", "header": "X-Key", "prefix": ""},
+             {"name": "______", "host": "api.zadachi.example", "header": "X-Key", "prefix": ""}]  # fmt: skip
+    hub.app.state.db.call(lambda c: at.set_setting(c, at.KEYS, twice))  # saved so before
+    assert [k["host"] for k in hub.get("/v1/agent/keys").json()["keys"]] == ["api.zadachi.example"]  # its secret's
+
+
+def test_a_secret_file_is_known_by_its_folder_and_the_profile_whole_is_refused(db, tmp_path):
+    """The settings' audit, Н7: «Файлы с секретами — никогда» - and folder_read looked at the file's name only, so a
+    file secret by its folder (`.docker/config.json`, `.kube/config`, anything in `.ssh`) went to the model from an
+    allowed folder that holds it; the user's whole folder (C:\\Users\\<имя>) was allowed as any other. Now the whole
+    path is looked at, and the profile whole, a folder holding it and the programs' data folders whole are refused
+    as a whole drive is."""
+    home = tmp_path / "home"
+    secrets = {".docker/config.json": '{"auths": {"r.example": {"auth": "dXNlcjpwYXNzd29yZA=="}}}',
+               ".kube/config": "users:\n- user:\n    client-key-data: LS0tLS1CRUdJTiBSU0E=\n",
+               ".ssh/known_hosts": "git.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5\n"}  # fmt: skip
+    for name, text in secrets.items():
+        (home / name).parent.mkdir(parents=True, exist_ok=True)
+        (home / name).write_bytes(text.encode())
+    db.call(lambda c: at.set_setting(c, at.FOLDERS, at.check_folders([{"path": str(home)}])))
+    for name in secrets:
+        with pytest.raises(at.AgentToolError, match="secrets"):  # the old code: the content
+            db.call(lambda c, n=name: at.folder_read(c, str(home / n)))
+    mine = Path.home()
+    for whole in (mine, mine.parent, mine / "AppData", mine / "AppData" / "Roaming", mine / "AppData" / "Local"):
+        with pytest.raises(at.AgentToolError, match=r"целиком|всех программ"):  # the old code: allowed
+            at.check_folders([{"path": str(whole)}])
+    assert at.check_folders([{"path": str(tmp_path)}])  # a folder inside the programs' data: one chosen, allowed
 
 
 def test_a_folder_file_is_written_whole_and_keeps_its_line_ends(tmp_path):

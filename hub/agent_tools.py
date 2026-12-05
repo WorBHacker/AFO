@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from common.i18n import N_, tr
 from common.paths import app_home
 
 from . import appcontainer, changes, projects, winjob
@@ -129,7 +130,25 @@ def domains(conn: sqlite3.Connection) -> list[str]:
 
 
 def keys(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    return [k for k in _setting(conn, KEYS, []) if isinstance(k, dict) and k.get("name")]
+    """The user's keys, one record a name (the settings' audit, Н6): a name saved twice before left two records and
+    one secret - the later record stays, the one the secret was last given for."""
+    found: dict[str, dict[str, Any]] = {}
+    for key in _setting(conn, KEYS, []):
+        if isinstance(key, dict) and key.get("name"):
+            found.pop(key["name"], None)
+            found[key["name"]] = key
+    return list(found.values())
+
+
+def key_name(raw: Any) -> str:
+    """The name a key is kept and named by: lower case, any other sign `_` («Weather pro» - weather_pro)."""
+    return re.sub(r"[^a-z0-9_]", "_", str(raw or "").strip().lower())
+
+
+WHOLE_PROFILE = N_("{path}: это папка пользователя целиком (или папка с ней) - слишком много; выберите папку внутри, "
+                   "например «Документы»")  # fmt: skip
+ALL_PROGRAMS = N_("{path}: здесь данные всех программ сразу - выберите папку одной программы внутри")
+NOT_LATIN = N_("имя ключа «{name}»: только латинские буквы, цифры и «_» - по этому имени агент называет ключ")
 
 
 def check_folders(value: Any) -> list[dict[str, Any]]:
@@ -143,6 +162,12 @@ def check_folders(value: Any) -> list[dict[str, Any]]:
         resolved = path.resolve()
         if resolved == Path(resolved.anchor):
             raise AgentToolError("a whole drive is too much: choose a folder")
+        # (the settings' audit, Н7) the user's folder whole is as much as a drive: every program's data and keys
+        home = Path.home().resolve()
+        if home.is_relative_to(resolved):
+            raise AgentToolError(tr(WHOLE_PROFILE, path=str(resolved)))
+        if home / "AppData" in (resolved, resolved.parent):
+            raise AgentToolError(tr(ALL_PROGRAMS, path=str(resolved)))
         out.append({"path": str(resolved), "write": bool(item.get("write")), "cloud": bool(item.get("cloud"))})
     return out
 
@@ -162,17 +187,23 @@ def check_domains(value: Any) -> list[str]:
 def check_keys(value: Any) -> list[dict[str, Any]]:
     if not isinstance(value, list):
         raise AgentToolError("keys: a list")
-    out = []
+    out: dict[str, dict[str, Any]] = {}
     for item in value:
-        name = re.sub(r"[^a-z0-9_]", "_", str((item or {}).get("name") or "").strip().lower())
+        typed = str((item or {}).get("name") or "").strip()
+        name = key_name(typed)
+        # (the settings' audit, Н6) «погода» and «задачи» both were `______`: one secret, the first site got the
+        # second one's key. A name the agent cannot write exactly is refused, and one name is one record
+        if typed and (not name.strip("_") or any(c.isalnum() and not c.isascii() for c in typed)):
+            raise AgentToolError(tr(NOT_LATIN, name=typed[:60]))
         host = str(item.get("host") or "").strip().lower()
         header = str(item.get("header") or "Authorization").strip()
         if not name or not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", host):
             raise AgentToolError("a key needs a name and its host (api.example.com)")
         if not re.fullmatch(r"[A-Za-z0-9-]+", header):
             raise AgentToolError(f"«{header}» is not a header name")
-        out.append({"name": name, "host": host, "header": header, "prefix": str(item.get("prefix") or "")})
-    return out
+        out.pop(name, None)
+        out[name] = {"name": name, "host": host, "header": header, "prefix": str(item.get("prefix") or "")}
+    return list(out.values())
 
 
 def allowed_path(conn: sqlite3.Connection, raw: str, *, write: bool = False, cloud: bool = False) -> Path:
@@ -214,7 +245,7 @@ def folder_read(conn: sqlite3.Connection, raw: str, *, cloud: bool = False) -> s
     path = allowed_path(conn, raw, cloud=cloud)
     if not path.is_file():
         raise AgentToolError("not a file")
-    if is_secret_file(path.name):
+    if is_secret_file(str(path)):  # the whole path: `.ssh`, `.docker/config.json` (the settings' audit, Н7)
         raise AgentToolError("not read: it looks like a file of secrets")
     data = path.read_bytes()[:READ_MAX]
     if b"\0" in data[:4096]:
@@ -435,7 +466,7 @@ class AgentToolbox:
         # for a site. Settled before anyone is asked: a request that will not go is not asked about
         named = await self._db.acall(keys)
         fitting = [k for k in named if host == k["host"] or host.endswith("." + k["host"])]
-        wanted = re.sub(r"[^a-z0-9_]", "_", str(args.get("key") or "").strip().lower())  # as `check_keys` keeps it
+        wanted = key_name(args.get("key"))  # as `check_keys` keeps it
         if wanted:
             key = next((k for k in named if k["name"] == wanted), None)
             if key is None:

@@ -396,7 +396,7 @@ async def set_agent_key(name: str, body: Key, request: Request, client: Annotate
     store = request.app.state.secrets
 
     def write(conn):
-        found = [k for k in agent_tools.keys(conn) if k["name"] != name.strip().lower()]
+        found = [k for k in agent_tools.keys(conn) if k["name"] != agent_tools.key_name(name)]  # (Н6) as it is kept
         checked = agent_tools.check_keys([*found, {"name": name, "host": body.host, "header": body.header,
                                                    "prefix": body.prefix}])  # fmt: skip
         mine = checked[-1]
@@ -419,6 +419,7 @@ async def set_agent_key(name: str, body: Key, request: Request, client: Annotate
 async def delete_agent_key(name: str, request: Request, client: Annotated[Client, Depends(require_client)],
                            ticket: Ticket = None) -> dict:  # fmt: skip
     await _open(request, client, ticket)
+    name = agent_tools.key_name(name)  # (the settings' audit, Н6) by the name it is kept by
 
     def write(conn):
         agent_tools.set_setting(conn, agent_tools.KEYS, [k for k in agent_tools.keys(conn) if k["name"] != name])
