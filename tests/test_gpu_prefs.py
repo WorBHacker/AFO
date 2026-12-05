@@ -444,4 +444,36 @@ def test_the_registry_guard_leaves_the_persons_own_afo_alone():
     assert not persons_afo_did(exe, wrote, None, record, record)  # taken away by another: it still holds its record
     own = {exe.lower(): {"before": "AppStatus=0;", "wrote": "AppStatus=0;GpuPreference=1;"}}
     assert persons_afo_did(exe, ("AppStatus=0;GpuPreference=1;", 1), ("AppStatus=0;", 1), own, {})  # Windows' own back
-    assert not persons_afo_did(exe, ("AppStatus=0;GpuPreference=1;", 1), None, own, {})
+    # the value gone whole: its GpuPreference given back all the same (AppStatus is Windows', not the guard's - ВО71)
+    assert persons_afo_did(exe, ("AppStatus=0;GpuPreference=1;", 1), None, own, {})
+
+
+def test_the_registry_guard_judges_only_the_gpu_preference():
+    """ВО71: Windows writes fields of its own into «Графика» - `SwapEffectUpgradeEnable=1;` beside a GpuPreference
+    AFO wrote (seen since 76cb06e), and `DirectXUserGlobalSettings`. The guard compared whole values: a field Windows
+    added to a value the person's AFO wrote was a test's change, taken back, and the run failed. It judges the
+    GpuPreference field alone, as AFO's own give-back does, and puts back only that field."""
+    from tests.conftest import persons_afo_did
+
+    exe = r"C:\Program Files (x86)\Steam\steamapps\common\wallpaper_engine\wallpaper64.exe"
+    record = {exe.lower(): {"before": None, "wrote": "GpuPreference=1;"}}
+    extended = ("GpuPreference=1;SwapEffectUpgradeEnable=1;", 1)
+    assert persons_afo_did(exe, None, extended, {}, record)  # its AFO wrote it during the run, Windows added its own
+
+    from tests.conftest import put_back, tests_did
+
+    assert not tests_did(exe, ("GpuPreference=1;", 1), extended, record, record)  # written before the run
+    assert persons_afo_did(exe, extended, ("SwapEffectUpgradeEnable=1;", 1), record, {})  # given back: Windows' stays
+    windows = "DirectXUserGlobalSettings"
+    assert not tests_did(windows, ("SwapEffectUpgradeEnable=1;", 1), ("SwapEffectUpgradeEnable=1;VRROptimizeEnable=0;",
+                                                                       1), {}, {})  # fmt: skip
+    assert not tests_did(r"C:\Games\game.exe", None, ("SwapEffectUpgradeEnable=1;", 1), {}, {})  # Windows' alone
+    assert not tests_did(r"C:\Games\game.exe", ("AppStatus=0;", 1), None, {}, {})
+    stray = r"C:\Games\game.exe"  # a stray hub wrote it: no record of the person's AFO
+    assert tests_did(stray, None, ("GpuPreference=1;", 1), {}, {})
+    assert tests_did(stray, ("GpuPreference=2;AppStatus=0;", 1), ("GpuPreference=1;AppStatus=1;", 1), {}, {})
+    assert put_back(None, ("GpuPreference=1;", 1)) is None  # the value goes again
+    assert put_back(("GpuPreference=2;AppStatus=0;", 1), ("GpuPreference=1;AppStatus=1;", 1)) == (
+        "GpuPreference=2;AppStatus=1;", 1)  # only the field: Windows' AppStatus as it is now  # fmt: skip
+    assert put_back(("GpuPreference=2;AppStatus=0;", 1), None) == ("GpuPreference=2;AppStatus=0;", 1)  # taken whole
+    assert put_back(None, ("AppStatus=1;GpuPreference=2;", 1)) == ("AppStatus=1;", 1)
