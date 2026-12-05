@@ -2,6 +2,7 @@
 Face, and a stand-in of the programs - a real process that writes real files (tests/fake_enhance.py)."""
 
 import asyncio
+import contextlib
 import hashlib
 import io
 import json
@@ -498,6 +499,53 @@ def test_cleaning_old_pictures_leaves_the_folders_of_a_video_being_improved(stan
     assert described(target)["fps"] == 60 and not work.exists()
 
 
+@pytest.mark.parametrize("whose", ["enhance", "sound"])
+def test_what_a_program_of_the_studio_started_goes_with_it(whose, tmp_path, monkeypatch):
+    """The Studio's audit, Б10 (the programs): the programs of «Улучшить» and of sound were started outside any job
+    of Windows. Stopped, the program was killed - and what it had started itself lived on; a hub that died left
+    the program itself at its work, for up to hours, the card and the files held. Now each runs in a job that is
+    closed with it and with the hub: whatever it started goes too."""
+    import psutil
+
+    from hub import audio_cpp
+
+    pid_file = tmp_path / "child.pid"
+    monkeypatch.setenv("FAKE_ENHANCE_SLOW", "60")
+    monkeypatch.setenv("FAKE_ENHANCE_CHILD", str(pid_file))
+    for module in (enhance, audio_cpp):  # a real process that starts one of its own, and waits
+        monkeypatch.setattr(module, "command", lambda program: [sys.executable, str(FAKE), program.name])
+    program, halt, ended = tmp_path / "rife-ncnn-vulkan.exe", threading.Event(), []
+
+    def work():
+        try:
+            if whose == "enhance":
+                enhance.run(program, [], halt)
+            else:
+                audio_cpp._started(program, [], halt, 120.0)
+        except Exception as exc:  # said below, in the test's own thread
+            ended.append(exc)
+
+    going = threading.Thread(target=work)
+    going.start()
+    deadline = time.monotonic() + 30
+    while not (pid_file.is_file() and pid_file.read_text().strip()):
+        assert time.monotonic() < deadline and not ended, ended
+        time.sleep(0.05)
+    child = int(pid_file.read_text())
+    try:
+        assert psutil.pid_exists(child)
+        halt.set()
+        going.join(40)
+        assert len(ended) == 1 and isinstance(ended[0], enhance.Stopped | audio_cpp.Stopped), ended
+        deadline = time.monotonic() + 10
+        while psutil.pid_exists(child) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not psutil.pid_exists(child)  # the old code: it lived on for its minute
+    finally:
+        with contextlib.suppress(psutil.Error):
+            psutil.Process(child).kill()
+
+
 def a_video_job(hub, *, side=64):  # noqa: F811
     """A video the Studio filmed with sound, as it lies in data/media: the engine's WebM, its poster, its MP4."""
     visual, job_id = hub.app.state.visual, uuid.uuid4().hex[:12]
@@ -700,9 +748,10 @@ def test_a_stop_at_the_very_end_of_an_improvement_is_a_stop_and_waiting_for_it_d
     monkeypatch.setattr(ffmpeg, "find", lambda _tools: Path(FFMPEG))
     install(hub, "smooth")
     source_id = a_video_job(hub)
-    at, go, put = threading.Event(), threading.Event(), ffmpeg.from_frames
+    at, go, put, stops = threading.Event(), threading.Event(), ffmpeg.from_frames, []
 
     def held(*args, **kwargs):  # the video is being put together of its frames - the hub's own, a real ffmpeg
+        stops.append(kwargs.get("cancel"))
         at.set()
         go.wait(30)
         return put(*args, **kwargs)
@@ -732,6 +781,7 @@ def test_a_stop_at_the_very_end_of_an_improvement_is_a_stop_and_waiting_for_it_d
     waiting.join(30)
     assert ended and ended[0]["status"] == "cancelled" and ended[0]["error"] == ""  # the old code: «done»
     assert spun < 100, spun  # the old code: thousands in that second
+    assert stops[0] is not None and stops[0].is_set()  # (step 12) ffmpeg has the job's stop: it is killed by it
     media = hub.app.state.visual.media
     assert not [path.name for path in media.rglob("*") if path.is_file() and path.name.startswith(job_id)]
     assert (media / f"2026-11/{source_id}.mp4").is_file()

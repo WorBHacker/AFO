@@ -41,7 +41,7 @@ import httpx
 
 from common.i18n import N_, tr
 
-from . import engines, hf
+from . import engines, hf, winjob
 from .engines import EngineError
 
 REPO = "0xShug0/audio.cpp"
@@ -198,10 +198,12 @@ class Stopped(EngineError):
 
 def _started(program: Path, args: list[str], cancel: threading.Event, timeout: float) -> tuple[int, str]:
     """The program once (blocking): (its exit code, what it said). `cancel` set, or the time out - the program is
-    killed. What it says goes to a file, not a pipe: nothing reads a pipe while we wait."""
+    killed. What it says goes to a file, not a pipe: nothing reads a pipe while we wait. (The Studio's audit, Б10)
+    In a job of Windows, closed with this run and with the hub: what the program started goes with it, and a hub
+    that dies does not leave the engine at its work, the card held."""
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     began = time.monotonic()
-    with tempfile.TemporaryFile() as said:
+    with tempfile.TemporaryFile() as said, winjob.Job(None) as job:
         try:
             process = subprocess.Popen([*command(program), *args], stdout=said, stderr=subprocess.STDOUT,
                                        stdin=subprocess.DEVNULL, cwd=str(program.parent),
@@ -209,9 +211,13 @@ def _started(program: Path, args: list[str], cancel: threading.Event, timeout: f
         except OSError as exc:
             raise EngineError(tr("движок звука не запустился: {error}", error=exc)) from exc
         try:
+            if sys.platform == "win32":
+                with contextlib.suppress(OSError):  # ended already: nothing to take into the job
+                    job.add(process)
             while process.poll() is None:
                 if cancel.is_set() or time.monotonic() - began > timeout:
                     process.kill()
+                    job.kill()
                     process.wait(timeout=30)
                     if cancel.is_set():
                         raise Stopped(tr("остановлено"))

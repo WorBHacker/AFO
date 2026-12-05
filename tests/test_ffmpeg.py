@@ -8,6 +8,7 @@ import json
 import shutil
 import subprocess
 import threading
+import time
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -126,7 +127,7 @@ def test_a_webp_into_mp4(tmp_path, monkeypatch):
         (tmp_path / args[-1]).write_bytes(b"MP4")
         return subprocess.CompletedProcess(args, 0, b"", b"")
 
-    monkeypatch.setattr(ffmpeg.subprocess, "run", run)
+    monkeypatch.setattr(ffmpeg, "_did", run)  # where the hub starts ffmpeg (a process of its own since the audit)
     source, target = tmp_path / "v.webp", tmp_path / "v.mp4"
     source.write_bytes(b"RIFF")
     ffmpeg.to_mp4(tmp_path / "ffmpeg.exe", source, target)
@@ -612,6 +613,31 @@ def test_where_a_sounds_energy_lies_is_measured_by_bands(tmp_path):
     with pytest.raises(EngineError, match="не взял звук клипа"):
         ffmpeg.sound_of(program, silent, tmp_path / "no.wav")
     assert not (tmp_path / "no.wav").exists()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_ffmpeg_at_a_long_piece_is_killed_by_its_works_stop(tmp_path):
+    """The Studio's audit, Б6 and Б9 - a real ffmpeg at an hour of video: nothing looked at a stop while ffmpeg
+    worked (`subprocess.run` with a limit of half an hour) - a film's «Стоп» while its scenes were joined and ✕ at an
+    ffmpeg stage of «Улучшить» waited for ffmpeg to end by itself. With the work's stop given, ffmpeg is killed at
+    once, `Stopped` is said, and nothing of the piece is left - the half-written file can be removed: nobody holds
+    it. A stop set before ffmpeg begins - it is not started."""
+    program = Path(shutil.which("ffmpeg"))
+    target, halt = tmp_path / "long.mp4", threading.Event()
+    hour = ["-f", "lavfi", "-i", "testsrc2=duration=3600:size=1920x1080:rate=30", *ffmpeg.H264]
+    threading.Timer(1.0, halt.set).start()
+    began = time.monotonic()
+    with pytest.raises(ffmpeg.Stopped):
+        ffmpeg._written(program, hour, target, "ffmpeg: {said}", timeout=ffmpeg.JOIN_TIMEOUT_S, cancel=halt)
+    assert 0.9 < time.monotonic() - began < 15
+    assert list(tmp_path.iterdir()) == []
+    began = time.monotonic()
+    with pytest.raises(ffmpeg.Stopped):
+        ffmpeg._written(program, hour, target, "ffmpeg: {said}", timeout=ffmpeg.JOIN_TIMEOUT_S, cancel=halt)
+    assert time.monotonic() - began < 0.5 and list(tmp_path.iterdir()) == []
+    with pytest.raises(EngineError, match="ffmpeg не запустился"):  # its own limit, as before
+        ffmpeg._written(program, hour, target, "ffmpeg: {said}", timeout=0.5)
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")

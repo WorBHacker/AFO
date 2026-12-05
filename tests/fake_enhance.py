@@ -11,11 +11,13 @@
 
 What it was asked is a line of $FAKE_ENHANCE_LOG (JSON). $FAKE_ENHANCE_SLOW - seconds it waits first (to be stopped);
 $FAKE_ENHANCE_FAIL - «oom»: sd-cli's words for a card too small, exit 1; anything else: those words, exit 1.
+$FAKE_ENHANCE_CHILD - a file: before it waits it starts a process of its own that waits as long, its pid written there.
 """
 
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -41,7 +43,11 @@ def main():
     if log := os.environ.get("FAKE_ENHANCE_LOG"):
         with open(log, "a", encoding="utf-8") as out:
             out.write(json.dumps({"program": name, "args": args, "cwd": os.getcwd()}) + "\n")
-    time.sleep(float(os.environ.get("FAKE_ENHANCE_SLOW") or 0))
+    slow = float(os.environ.get("FAKE_ENHANCE_SLOW") or 0)
+    if slow and (pid_file := os.environ.get("FAKE_ENHANCE_CHILD")):
+        child = subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({slow})"])
+        Path(pid_file).write_text(str(child.pid))
+    time.sleep(slow)
     if failing := os.environ.get("FAKE_ENHANCE_FAIL"):
         if failing == "oom":
             print("[W] execution engine cannot make enough memory available on CUDA0: need 4304.68 MB device")

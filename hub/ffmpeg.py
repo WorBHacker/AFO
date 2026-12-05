@@ -14,6 +14,7 @@ shot begins - the frames between are not made across it - and puts the frames ba
 
 from __future__ import annotations
 
+import contextlib
 import math
 import re
 import shutil
@@ -21,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +31,7 @@ import httpx
 from common.i18n import N_, tr
 from common.paths import app_home
 
-from . import engines, hf
+from . import engines, hf, winjob
 from .engines import EngineError
 
 REPO = "BtbN/FFmpeg-Builds"
@@ -100,14 +102,54 @@ def install(found: dict[str, Any], into: Path, cancel: threading.Event) -> Path:
     return folder / "ffmpeg.exe"
 
 
-def _run(program: Path, args: list[str], failed: str, *, made: Path | None = None,
-         timeout: float = CONVERT_TIMEOUT_S) -> None:  # fmt: skip
-    """ffmpeg with these arguments (blocking). `failed` - the words when it does not do it, with {said}: what ffmpeg
-    said; `made` - the file it must leave."""
+class Stopped(EngineError):
+    """ffmpeg was stopped by its work's «Стоп»: the piece is not made."""
+
+
+POLL_S = 0.1  # how often a stop is looked at while ffmpeg works
+
+
+def _did(command: list[str], *, timeout: float,
+         cancel: threading.Event | None = None) -> subprocess.CompletedProcess[bytes]:  # fmt: skip
+    """The program run to its end (blocking), what it wrote and said kept - as `subprocess.run` gives it: OSError -
+    not started; TimeoutExpired - not ended in `timeout`, killed. (The Studio's audit) `cancel` - the work's «Стоп»
+    (Б6, Б9): set, ffmpeg is killed and `Stopped` is raised - nothing looked at a stop while ffmpeg worked, a
+    film's «Стоп» and ✕ of «Улучшить» waited for its end, up to half an hour. And it runs in a job of Windows that
+    is closed with the hub (Б10): ffmpeg outlived a hub that died, writing into data/media and holding its
+    files."""
+    if cancel is not None and cancel.is_set():
+        raise Stopped(tr("остановлено"))
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    began = time.monotonic()
+    with winjob.Job(None) as job:
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags)
+        try:
+            if sys.platform == "win32":
+                with contextlib.suppress(OSError):  # ended already: nothing to take into the job
+                    job.add(process)
+            while True:
+                try:  # asked again after its time is out, it goes on reading: nothing ffmpeg said is lost
+                    out, said = process.communicate(timeout=POLL_S)
+                    return subprocess.CompletedProcess(command, process.returncode, out, said)
+                except subprocess.TimeoutExpired:
+                    if cancel is not None and cancel.is_set():
+                        raise Stopped(tr("остановлено")) from None
+                    if time.monotonic() - began > timeout:
+                        raise subprocess.TimeoutExpired(command, timeout) from None
+        finally:
+            if process.poll() is None:
+                process.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.communicate(timeout=30)  # ended, its pipes closed: its half-made file can be removed
+
+
+def _run(program: Path, args: list[str], failed: str, *, made: Path | None = None,
+         timeout: float = CONVERT_TIMEOUT_S, cancel: threading.Event | None = None) -> None:  # fmt: skip
+    """ffmpeg with these arguments (blocking). `failed` - the words when it does not do it, with {said}: what ffmpeg
+    said; `made` - the file it must leave; `cancel` - the work's «Стоп» (`_did`: `Stopped`)."""
     command = [str(program), "-hide_banner", "-loglevel", "error", "-y", *args]
     try:
-        done = subprocess.run(command, capture_output=True, timeout=timeout, creationflags=flags, check=False)
+        done = _did(command, timeout=timeout, cancel=cancel)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise EngineError(tr("ffmpeg не запустился: {error}", error=exc)) from exc
     if done.returncode != 0 or (made is not None and not made.is_file()):
@@ -116,12 +158,12 @@ def _run(program: Path, args: list[str], failed: str, *, made: Path | None = Non
 
 
 def _written(program: Path, args: list[str], target: Path, failed: str, *,
-             timeout: float = CONVERT_TIMEOUT_S) -> None:  # fmt: skip
+             timeout: float = CONVERT_TIMEOUT_S, cancel: threading.Event | None = None) -> None:  # fmt: skip
     """One file made by ffmpeg: written beside under another name, then put in place - a player that has the old
     one open, or a reader that comes meanwhile, never sees a half of it; nothing is left when it fails."""
     part = target.with_name(target.name + ".part")
     try:
-        _run(program, [*args, str(part)], failed, made=part, timeout=timeout)
+        _run(program, [*args, str(part)], failed, made=part, timeout=timeout, cancel=cancel)
         part.replace(target)
     except (EngineError, OSError) as exc:
         part.unlink(missing_ok=True)
@@ -197,12 +239,12 @@ CUT_SCORE = 10.0  # (54.1) scdet's score of a hard cut between two clips - 38; t
 FRAME_NAME = "%06d.png"  # (54.3) a video's frames in a folder: 000001.png, 000002.png...
 
 
-def frames_out(program: Path, source: Path, folder: Path) -> int:
+def frames_out(program: Path, source: Path, folder: Path, cancel: threading.Event | None = None) -> int:
     """All of a video's frames as PNGs in `folder`, by FRAME_NAME (54.3, blocking): what «Улучшить ролик» gives its
     programs; how many."""
     folder.mkdir(parents=True, exist_ok=True)
     _run(program, ["-i", str(source), "-fps_mode", "passthrough", str(folder / FRAME_NAME)],
-         N_("ffmpeg не разобрал видео на кадры: {said}"), timeout=JOIN_TIMEOUT_S)  # fmt: skip
+         N_("ffmpeg не разобрал видео на кадры: {said}"), timeout=JOIN_TIMEOUT_S, cancel=cancel)  # fmt: skip
     count = sum(1 for _ in folder.glob("*.png"))
     if not count:
         raise EngineError(tr("ffmpeg не разобрал видео на кадры: {said}", said=tr("кадров нет")))
@@ -212,10 +254,9 @@ def frames_out(program: Path, source: Path, folder: Path) -> int:
 def frame_count(program: Path, source: Path) -> int:
     """How many frames a video has (56, blocking): its picture copied to nowhere - nothing decoded - and the last
     count ffmpeg tells. An MP4's frame is one packet each: what `frames_out` would write."""
-    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     command = [str(program), "-hide_banner", "-i", str(source), "-map", "0:v:0", "-c", "copy", "-f", "null", "-"]
     try:
-        done = subprocess.run(command, capture_output=True, timeout=JOIN_TIMEOUT_S, creationflags=flags, check=False)
+        done = _did(command, timeout=JOIN_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise EngineError(tr("ffmpeg не запустился: {error}", error=exc)) from exc
     said = (done.stderr or b"").decode("utf-8", "replace")
@@ -226,14 +267,13 @@ def frame_count(program: Path, source: Path) -> int:
     return int(counted[-1])
 
 
-def cuts(program: Path, source: Path) -> list[int]:
+def cuts(program: Path, source: Path, cancel: threading.Event | None = None) -> list[int]:
     """Where a new shot begins in a video - its frames' numbers, from 0 (54.3, blocking): ffmpeg's scene detector,
     a score past CUT_SCORE. A film's scenes that go on from the last frame of the one before have none (54.1)."""
-    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     command = [str(program), "-hide_banner", "-i", str(source), "-an", "-vf",
                f"scdet=threshold={CUT_SCORE:g},metadata=print:file=-", "-f", "null", "-"]  # fmt: skip
     try:
-        done = subprocess.run(command, capture_output=True, timeout=JOIN_TIMEOUT_S, creationflags=flags, check=False)
+        done = _did(command, timeout=JOIN_TIMEOUT_S, cancel=cancel)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise EngineError(tr("ffmpeg не запустился: {error}", error=exc)) from exc
     if done.returncode != 0:
@@ -248,26 +288,28 @@ def cuts(program: Path, source: Path) -> list[int]:
     return found
 
 
-def scaled_frames(program: Path, folder: Path, target: Path, *, width: int, height: int, start: int) -> None:
+def scaled_frames(program: Path, folder: Path, target: Path, *, width: int, height: int, start: int,
+                  cancel: threading.Event | None = None) -> None:  # fmt: skip
     """The PNG frames of `folder` (FRAME_NAME, from 1) brought to `width` × `height` into `target`, numbered from
     `start` (54.4, blocking): Real-ESRGAN's four times to twice, a piece at a time - its frames are not kept."""
     _run(program, ["-i", str(folder / FRAME_NAME), "-vf", f"scale={width}:{height}:flags=lanczos", "-start_number",
                    str(start), str(target / FRAME_NAME)], N_("ffmpeg не уменьшил кадры: {said}"),
-         timeout=JOIN_TIMEOUT_S)  # fmt: skip
+         timeout=JOIN_TIMEOUT_S, cancel=cancel)  # fmt: skip
 
 
-def from_frames(program: Path, folder: Path, target: Path, *, fps: int, sound: Path | None = None) -> None:
+def from_frames(program: Path, folder: Path, target: Path, *, fps: int, sound: Path | None = None,
+                cancel: threading.Event | None = None) -> None:  # fmt: skip
     """A video of the PNG frames in `folder` (FRAME_NAME) at `fps` (54.3, blocking): H.264 as `to_mp4` makes it,
     with the sound of `sound` - another video - when it has one, cut to the picture's length."""
     args = ["-framerate", str(fps), "-i", str(folder / FRAME_NAME)]
     if sound is not None:
         args += ["-i", str(sound), "-map", "0:v", "-map", "1:a?", "-shortest"]
     _written(program, [*args, *H264], target, N_("ffmpeg не собрал видео из кадров: {said}"),
-             timeout=JOIN_TIMEOUT_S)  # fmt: skip
+             timeout=JOIN_TIMEOUT_S, cancel=cancel)  # fmt: skip
 
 
 def voice_track(program: Path, source: Path, target: Path, *, seconds: float, rate: int, channels: int,
-                at: float = 0.0) -> None:  # fmt: skip
+                at: float = 0.0, cancel: threading.Event | None = None) -> None:  # fmt: skip
     """(57, blocking) The sound of `source` - a video's or a sound file's - as a WAV of `rate` Hz and `channels`,
     exactly `seconds` long: padded with silence, or cut. «Губы под голос» hears the voice at 16 kHz, one channel; a
     person's file becomes the new video's sound at 48 kHz, two. (57.4) `at` - the sound begins so many seconds in,
@@ -275,7 +317,7 @@ def voice_track(program: Path, source: Path, target: Path, *, seconds: float, ra
     late = f"adelay=delays={round(at * 1000)}:all=1," if at > 0 else ""
     _written(program, ["-i", str(source), "-vn", "-af", f"{late}apad,atrim=duration={seconds:.4f}", "-ac",
                        str(channels), "-ar", str(rate), "-c:a", "pcm_s16le", "-f", "wav"], target,
-             N_("ffmpeg не взял голос: {said}"))  # fmt: skip
+             N_("ffmpeg не взял голос: {said}"), cancel=cancel)  # fmt: skip
 
 
 def seconds_long(program: Path, source: Path) -> float | None:
@@ -290,7 +332,8 @@ def seconds_long(program: Path, source: Path) -> float | None:
     return int(found[1]) * 3600 + int(found[2]) * 60 + float(found[3]) if found else None
 
 
-def join(program: Path, clips: list[tuple[Path, float]], target: Path, *, fps: int, fade_s: float = 0.0) -> None:
+def join(program: Path, clips: list[tuple[Path, float]], target: Path, *, fps: int, fade_s: float = 0.0,
+         cancel: threading.Event | None = None) -> None:  # fmt: skip
     """Scenes into one MP4 (50.3, blocking): `clips` - each with its length in seconds (frames / fps: the engine's
     WebP does not say it). Cut to cut - every frame of each, once; with `fade_s` - a cross-fade of that length at
     each joint, the film shorter by the fades. Each scene's frames are stamped anew, one every 1/fps: a WebP keeps
@@ -332,7 +375,7 @@ def join(program: Path, clips: list[tuple[Path, float]], target: Path, *, fps: i
         out, sound = "v", "a"
     heard_too = ["-map", f"[{sound}]"] if loud else []
     _written(program, [*args, "-filter_complex", ";".join(graph), "-map", f"[{out}]", *heard_too, *H264], target,
-             N_("ffmpeg не склеил сцены: {said}"), timeout=JOIN_TIMEOUT_S)  # fmt: skip
+             N_("ffmpeg не склеил сцены: {said}"), timeout=JOIN_TIMEOUT_S, cancel=cancel)  # fmt: skip
 
 
 # (53.5) the film's added sound, each kind at a mean volume of its own, dB: the voice is heard over the rest
@@ -469,7 +512,8 @@ def _silenced(stretches: list[tuple[float, float]]) -> str:
 
 def dub(program: Path, source: Path, target: Path, *, seconds: float, lines: list[tuple[Path, float]] | None = None,
         music: Path | None = None, effects: list[tuple[Path, float, float]] | None = None,
-        own_music: bool = False, mute: list[tuple[float, float]] | None = None) -> None:  # fmt: skip
+        own_music: bool = False, mute: list[tuple[float, float]] | None = None,
+        cancel: threading.Event | None = None) -> None:  # fmt: skip
     """The joined film with its added sound (53.5, blocking): the picture as it is - copied, not coded anew - and
     one sound track of `seconds`: the film's own sound (its scenes', when they have one), the scenes' made sounds
     (`effects`: file, the second it begins at, how long it is), music under the whole film (`music`: a shorter one
@@ -541,4 +585,4 @@ def dub(program: Path, source: Path, target: Path, *, seconds: float, lines: lis
     graph.append(f"{last}alimiter=limit=0.95[a]")
     _written(program, [*args, "-filter_complex", ";".join(graph), "-map", "0:v", "-map", "[a]", "-c:v", "copy",
                        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"], target,
-             N_("ffmpeg не свёл звук фильма: {said}"), timeout=JOIN_TIMEOUT_S)  # fmt: skip
+             N_("ffmpeg не свёл звук фильма: {said}"), timeout=JOIN_TIMEOUT_S, cancel=cancel)  # fmt: skip

@@ -1050,6 +1050,62 @@ def test_a_sound_and_a_films_join_asked_for_after_unload_take_the_card_back(stan
     assert [a["text"] for a in hub.asked() if a["family"] == "moss_soundeffect"] == ["rain", "thunder"]
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_films_stop_while_its_scenes_are_joined_stops_the_join(stand, monkeypatch, tmp_path):
+    """The Studio's audit, Б6: «Стоп» of a film being joined with added sound stopped the making of the sound's
+    pieces - and nothing after: once the scenes were being joined and the sound mixed (ffmpeg, minutes for a long
+    film) the button waited for the end, and the film came out joined all the same. Now ffmpeg has the film's stop:
+    it is killed, the film is «готов» to be joined again, nothing half-made is left."""
+    from app.hub_client import HubClient
+    from hub import ffmpeg
+    from tests.test_director import _film_of, _until
+    from tests.test_ffmpeg import _solid, animated_webp
+    from tests.test_visual import _install
+
+    hub = stand  # noqa: F811
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    model = tmp_path / "film.gguf"
+    model.write_bytes(b"x")
+    _install(hub, "film", SILENT, [{"role": "diffusion-model", "repo": "test/Film-GGUF", "path": model.name,
+                                    "size": 1, "at": str(model)}])  # fmt: skip
+    FakeDrawSwap.filmed = animated_webp([_solid((20, 40, 30 + 3 * k)) for k in range(73)], 64, 64)
+    install(hub, "effects")
+    film_id = _film_of(hub, [{"mode": "text", "words": "Дождь", "prompt": "rain falls", "frames": 73,
+                              "sound_words": "thunder"}])  # fmt: skip
+    client = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+    media, card = hub.app.state.visual.media, hub.app.state.card
+    client.shoot_film(film_id)
+    _until(hub, film_id, lambda f: f["status"] == "ready" and all(s["status"] == "done" for s in f["scenes"]))
+    at, go, join, stops = threading.Event(), threading.Event(), ffmpeg.join, []
+
+    def held(program, clips, target, **how):  # the hub's own join, a real ffmpeg - begun when the test lets it
+        stops.append(how.get("cancel"))
+        at.set()
+        go.wait(30)
+        return join(program, clips, target, **how)
+
+    monkeypatch.setattr(ffmpeg, "join", held)
+    client.join_film(film_id)
+    assert at.wait(30), "the join did not begin"
+    stopped: list = []
+    asking = threading.Thread(target=lambda: stopped.append(client.stop_film(film_id)["film"]))
+    asking.start()
+    time.sleep(0.3)  # «Стоп» is said
+    go.set()
+    asking.join(30)
+    assert stopped, "«Стоп» did not answer"
+    assert (stopped[0]["status"], stopped[0]["error"], stopped[0]["file"]) == ("ready", "", "")  # old: joined
+    assert stops[0] is not None and stops[0].is_set()
+    assert not list(media.glob("*/*.cut.mp4")) and not list(media.glob("*/*.part")) and card.holder == ""
+
+    monkeypatch.setattr(ffmpeg, "join", join)
+    before = len(hub.asked())
+    client.join_film(film_id)  # and joined again it comes out, the sound made before as it is
+    joined = _until(hub, film_id, lambda f: f["status"] == "ready" and (f["file"] or f["error"]))
+    assert joined["error"] == "" and (media / joined["file"]).is_file() and len(hub.asked()) == before
+
+
 def _piece(hub, piece_id, *statuses, timeout=20.0):  # noqa: F811
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

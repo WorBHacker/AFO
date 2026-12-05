@@ -46,6 +46,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import threading
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -1437,14 +1438,19 @@ class Director:
                     made = await self._pieces(found, added, stop)
                 if added["lips"] and made is not None:
                     await self._lips(found, added, made["lines"], clips, stop)
-            await self._studio.with_ffmpeg(cut, lambda program: ffmpeg.join(program, clips, cut, fps=fps, fade_s=fade))
+            stop = self._stops.get(film_id)  # None - nothing is added: joined in a moment, there is no «Стоп»
+            await self._made(cut, stop, lambda program, halt: ffmpeg.join(program, clips, cut, fps=fps, fade_s=fade,
+                                                                          cancel=halt))  # fmt: skip
+            if stop is not None and stop.is_set():  # «Стоп» as the join ended
+                raise SoundError(tr("остановлено"))
             if added and made is not None:
                 note = made["note"]
                 used = {p for p, *_ in (*made["lines"], *made["effects"])} | {made["music"]}
                 mute = await self._replaced(film_id, added, made, amiss)
-                await self._studio.with_ffmpeg(target, lambda program: ffmpeg.dub(
+                await self._made(target, stop, lambda program, halt: ffmpeg.dub(
                     program, cut, target, seconds=added["seconds"], lines=made["lines"], music=made["music"],
-                    effects=made["effects"], own_music=isinstance(added["music"], Path), mute=mute))  # fmt: skip
+                    effects=made["effects"], own_music=isinstance(added["music"], Path), mute=mute,
+                    cancel=halt))  # fmt: skip
                 await asyncio.to_thread(self._unlink_pieces, film_id, used)
             elif added:  # the scenes' own sound was heard, and nothing is to be added: the film as it was joined
                 await asyncio.to_thread(os.replace, cut, target)
@@ -1462,6 +1468,24 @@ class Director:
         spare = await self._db.acall(lambda conn: improved(conn, film_id))
         await asyncio.to_thread(self._unlink, film_id, "*.mp4", target, spare)
         await self._changed(film_id, status="ready", file=name, fade=fade, error=note)
+
+    async def _made(self, target: Path, stop: asyncio.Event | None,
+                    make: Callable[[Path, threading.Event], None]) -> None:  # fmt: skip
+        """A file of the film's made by ffmpeg (`make(program, halt)`, blocking; `Visual.with_ffmpeg`). `stop` - the
+        film's «Стоп» (the Studio's audit, Б6): it kills ffmpeg - the join and the mix did not look at it, and the
+        film came out joined after «Стоп». The work is waited for all the same: it holds the Studio's ffmpeg."""
+        halt = threading.Event()
+        going = asyncio.ensure_future(self._studio.with_ffmpeg(target, lambda program: make(program, halt)))
+        waiting = asyncio.ensure_future(stop.wait()) if stop is not None else None
+        try:
+            await asyncio.wait({going} | ({waiting} if waiting is not None else set()),
+                               return_when=asyncio.FIRST_COMPLETED)  # fmt: skip
+        finally:
+            if waiting is not None:
+                waiting.cancel()
+            if not going.done():
+                halt.set()  # «Стоп», or the hub closes
+        await going
 
     def _unlink_pieces(self, film_id: str, used: set[Path | None]) -> None:
         """The pieces of the film's added sound that the film as it is now does not use (blocking)."""
