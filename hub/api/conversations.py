@@ -92,12 +92,14 @@ async def get_conversation(
             store.conversation_projects(conn, conversation_id),
             with_map(conn, conversation_id, store.context_settings(conn, conversation_id)),
             store.context_fill(conn, conversation_id),
+            store.last_error(conn, conversation_id),
         )
 
     found = await request.app.state.db.acall(read)
     if found is None:
         raise HTTPException(status_code=404, detail="no such conversation")
-    title, messages, attached, settings, fill = found
+    title, messages, attached, settings, fill, error = found
+    busy = conversation_id in request.app.state.chat.busy
     return {
         "id": conversation_id,
         "title": title,
@@ -105,7 +107,10 @@ async def get_conversation(
         "projects": attached,
         "context": settings,
         "fill": fill,  # how full the model's window is after the last answer (stage 40)
-        "busy": conversation_id in request.app.state.chat.busy,
+        "busy": busy,
+        # (Ч2) the error its last answer ended with, nothing stored since - it is kept as an event only, and a chat
+        # opened after it showed a question with nothing under it; none while an answer is being written
+        "error": None if busy else error,
     }
 
 

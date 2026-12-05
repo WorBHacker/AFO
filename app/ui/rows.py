@@ -576,6 +576,14 @@ def error_row(key: str, text: str) -> dict[str, Any]:
             "title": plain[0] if plain else tr("Ошибка"), "hint": plain[1] if plain else ""}  # fmt: skip
 
 
+def error_text(said: dict[str, Any]) -> str:
+    """An answer's error in the card's words - from the hub's event, or from its read of the chat (Ч2)."""
+    detail = said.get("detail") or tr("ошибка")
+    if said.get("refusal") and said.get("cost_usd"):
+        detail += tr(" Потрачено: {cost}.", cost=presenter.money(said["cost_usd"]))
+    return detail
+
+
 STEP_LIMIT_SAID = "the step limit for one answer"  # in the hub's refusal (hub/chat.py STEP_LIMIT)
 
 

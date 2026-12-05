@@ -1517,6 +1517,7 @@
  "Ошибка": "Error",
  "Ошибка в выражении: {error}": "Error in the expression: {error}",
  "Ошибка в чате «{chat}»": "Error in the chat “{chat}”",
+ "Ошибка в чате «{title}» — подробности в нём": "Error in the chat “{title}” — open it to read why",
  "Ошибки поставщиков: {errors}": "Provider errors: {errors}",
  "Память": "Memory",
  "Память агента": "The agent's memory",

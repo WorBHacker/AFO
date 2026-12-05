@@ -2539,6 +2539,45 @@ def test_refusal_is_a_row_with_its_cost(app):
     assert app.sessionText == "Сессия: 5 ток. · $0.0020"
 
 
+def test_an_error_in_a_chat_that_is_not_open_is_said_and_shown_when_it_is_opened(app):
+    """The «Чаты» audit, Ч2: an answer's error drew its card only in the chat open at that moment; in another chat
+    it was shown nowhere - the question stayed with nothing under it, then and whenever the chat was opened. Now the
+    window says in whose chat the error is, and the chat's read (the hub says the error its last answer ended with)
+    puts the card under the question - once: over the card the event drew, too, and not while an answer is written."""
+    opened(app)
+    app.on_event({"type": "chat.error", "payload": {"conversation_id": "c0", "detail": "llama-swap: 502"}})
+    assert app.flashError and "Старый" in app.flashText, app.flashText
+    assert [r["role"] for r in app.messages.rows].count("error") == 0  # not the open chat's
+    refused = {"detail": "Claude declined.", "refusal": True, "cost_usd": 0.002, "ts": "2026-12-05T10:00:00.000Z"}
+    app.client.histories["c0"] = {**HISTORY, "id": "c0", "title": "Старый", "messages": HISTORY["messages"][:1],
+                                  "error": refused}  # fmt: skip
+    app.openChat("c0")
+    wait_until(lambda: not app.bg.busy and len(app.messages.rows) == 2)
+    card = app.messages.rows[-1]
+    assert card["role"] == "error" and "Claude declined." in card["text"] and "$0.0020" in card["text"]
+    app.openChat("c0")  # read anew in its place: the card is there once
+    wait_until(lambda: not app.bg.busy)
+    assert [r["role"] for r in app.messages.rows] == ["user", "error"]
+
+    # the open chat: the event draws the card, and the chat's read after it does not draw a second one
+    app.client.histories["c1"] = {**HISTORY, "messages": HISTORY["messages"][:1]}
+    app.openChat("c1")
+    wait_until(lambda: not app.bg.busy and len(app.messages.rows) == 1)
+    app.on_event(event("chat.run_started", model_id="x"))
+    app.on_event(event("chat.error", detail="llama-swap: 502"))
+    drawn = app.messages.rows[-1]["key"]
+    app.client.histories["c1"] = {**app.client.histories["c1"], "error": {"detail": "llama-swap: 502"}}
+    app.openChat("c1")
+    wait_until(lambda: not app.bg.busy)
+    assert [(r["role"], r["key"]) for r in app.messages.rows][1:] == [("error", drawn)]
+
+    # an answer is being written (the read is older than its start): the last one's error is not put under it
+    app.on_event(event("chat.run_started", model_id="x"))
+    app.openChat("c1")
+    wait_until(lambda: not app.bg.busy)
+    assert app.messages.rows[-1]["key"] == "live" and "error" not in [r["role"] for r in app.messages.rows]
+
+
 def test_budget_question_then_confirmed_send(app):
     app.client.over_budget = True
     app.chooseModel("anthropic/claude-opus-5-5")

@@ -1502,6 +1502,15 @@ class Controller(QObject):
             answering or conversation_id in self.live or conversation_id in self._sending)  # fmt: skip
         if writing and made and made[-1]["key"] == went["key"]:
             made = made[:-1]
+        failed = data.get("error")
+        if failed and not (late or answering or writing or conversation_id in self.live):
+            # (Ч2) the error the chat's last answer ended with, as the hub keeps it: the card the event drew when the
+            # chat was open is here whenever it is opened or read anew - and is that same card, not a second one
+            card = rows.error_row("failed", rows.error_text(failed))
+            last = self.messages.rows[-1] if not first and self.messages.rows else None
+            if last is not None and last["role"] == "error" and last["text"] == card["text"]:
+                card["key"] = last["key"]
+            made = [*made, card]
         if first:
             self.messages.reset(made)
         else:
@@ -2171,11 +2180,15 @@ class Controller(QObject):
             went = self._run_ended(cid)
             if cid == self.current:
                 self._drop_live_row(went)
-                detail = payload.get("detail", tr("ошибка"))
-                if payload.get("refusal") and payload.get("cost_usd"):
-                    detail += tr(" Потрачено: {cost}.", cost=presenter.money(payload["cost_usd"]))
                 self._errors += 1
-                self.messages.append(rows.error_row(f"e{self._errors}", detail))
+                self.messages.append(rows.error_row(f"e{self._errors}", rows.error_text(payload)))
+            else:
+                # (Ч2) the error of a chat that is not open was shown nowhere: said here, and its card is under the
+                # question when the chat is opened (the hub's read of the chat says it). An agent's task says its own
+                listed = next((c for c in self.conversations if c["id"] == cid), None)
+                if listed is not None and listed.get("kind", "chat") == "chat":
+                    self.flash(tr("Ошибка в чате «{title}» — подробности в нём",
+                                  title=listed.get("title") or tr("Новый чат")), error=True, ms=10000)  # fmt: skip
             if payload.get("usage"):
                 self.session.add(payload.get("usage"), payload.get("cost_usd"))
                 self.sessionChanged.emit()

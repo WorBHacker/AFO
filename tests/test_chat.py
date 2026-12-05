@@ -224,6 +224,49 @@ def test_a_deleted_chats_words_leave_the_events_too(hub):
     assert hub.get("/v1/usage", headers=auth(hub)).json()["requests"] == 2  # the spending is counted as before
 
 
+def test_a_chats_read_says_the_error_its_last_answer_ended_with(hub):
+    """The «Чаты» audit, Ч2: the hub keeps an answer's error as an event only, so a chat read after it - opened
+    later, or read anew - had a question with nothing under it and no word of why. The chat's read says the error
+    its last answer ended with, until something is stored in the chat after it; another chat's read says none."""
+    priced = [Model("fake/echo", "fake", "echo", "Echo", "cloud", {}, {"input": 1.0, "output": 2.0})]
+    refused = StreamEvent(
+        "end", usage={"input_tokens": 10, "output_tokens": 4}, stop_reason="refusal", refusal="Claude declined this."
+    )
+    provider = register_fake(hub, end=refused, models=priced)
+    conv = hub.post("/v1/conversations", headers=auth(hub), json={}).json()["id"]
+    other = hub.post("/v1/conversations", headers=auth(hub), json={}).json()["id"]
+
+    def read(cid):
+        return hub.get(f"/v1/conversations/{cid}", headers=auth(hub)).json()
+
+    assert read(conv)["error"] is None
+    with hub.websocket_connect("/v1/events", headers={**auth(hub), **WS_HOST}) as ws:
+        ws.receive_json()
+        send(hub, conv, "что-то")
+        drain_until(ws, "chat.error")
+        wait_free(hub, conv)
+        said = read(conv)["error"]
+        assert (said["detail"], said["refusal"]) == ("Claude declined this.", True)
+        assert said["cost_usd"] == pytest.approx((10 * 1.0 + 4 * 2.0) / 1e6)
+        assert read(other)["error"] is None
+        provider.end = StreamEvent("end", usage={"input_tokens": 5, "output_tokens": 3})
+        send(hub, conv, "ещё раз")  # answered: the error is the past
+        drain_until(ws, "chat.done")
+    wait_free(hub, conv)
+    assert [m["role"] for m in read(conv)["messages"]] == ["user", "user", "assistant"]
+    assert read(conv)["error"] is None
+
+
+def wait_free(hub, conv, seconds=10.0):
+    """Till the hub no longer counts the chat as answering (its events come a moment before that)."""
+    import time
+
+    until = time.monotonic() + seconds
+    while conv in hub.get("/v1/conversations", headers=auth(hub)).json()["busy"]:
+        assert time.monotonic() < until, "the chat is still answering"
+        time.sleep(0.01)
+
+
 def test_usage_endpoint_counts_the_run(hub):
     register_fake(hub)
     conv = hub.post("/v1/conversations", headers=auth(hub), json={}).json()["id"]

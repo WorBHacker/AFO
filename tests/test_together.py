@@ -2677,6 +2677,64 @@ def test_an_answer_being_written_on_is_shown_once_and_keeps_its_button_after_an_
         assert quick.warnings == []
 
 
+@pytest.mark.filterwarnings("ignore:You should not use the .timeout. argument")  # the window's client
+def test_an_error_in_a_chat_that_is_not_open_is_said_and_stays_under_its_question(hub, qapp, broke_off):  # noqa: F811
+    """The «Чаты» audit, step 14 (finding Ч2), in the window on the real hub. A model's server that is gone (a port
+    nobody listens on) fails a chat's answer while another chat is open: the error was shown nowhere - not then, not
+    when the chat was opened - and its question stayed with nothing under it. Now the window says whose chat it is,
+    the chat opened later has the error's card under the question, and an answer that came after takes it away."""
+    hub.app.state.gateway.register(OpenAICompatProvider("cut", broke_off.url))
+    assert hub.post("/v1/models/sync").status_code == 200
+    with closing(socket.socket()) as free:  # a port nobody listens on: the model's server is gone
+        free.bind(("127.0.0.1", 0))
+        nobody = f"http://127.0.0.1:{free.getsockname()[1]}"
+    hub.app.state.gateway.register(OpenAICompatProvider("cut", nobody))
+    failed = hub.post("/v1/conversations", json={"title": "Отчёт"}).json()["id"]
+    other = hub.post("/v1/conversations", json={"title": "Другой"}).json()["id"]
+
+    def free_again():
+        wait_until(lambda: not hub.get(f"/v1/conversations/{failed}").json()["busy"], timeout=30)
+
+    def kept(*kinds):
+        found = hub.app.state.db.call(lambda c: c.execute("SELECT type, payload FROM events ORDER BY id").fetchall())
+        return [json.loads(p) for t, p in found if t in kinds and json.loads(p).get("conversation_id") == failed]
+
+    with window_on(hub, qapp) as quick:
+        app = quick.controller
+        app.load_models()
+        app.openChat(other)
+        wait_until(lambda: not app.bg.busy)
+        body = {"content": "Скажи привет", "model_id": "cut/coder"}
+        assert hub.post(f"/v1/conversations/{failed}/messages", json=body).status_code == 202
+        free_again()
+        said = kept("chat.error")
+        assert said, "the hub said no chat.error"
+        app.on_event({"type": "chat.error", "payload": said[-1]})  # as the hub sent it
+        assert app.flashError and "Отчёт" in app.flashText, app.flashText  # the old code: no word of it
+        assert app.messages.rows == []  # the open chat is another
+
+        app.openChat(failed)
+        wait_until(lambda: not app.bg.busy and app.messages.rows, timeout=10)
+        # the old code: the question alone
+        assert [r["role"] for r in app.messages.rows] == ["user", "error"]
+        assert said[-1]["detail"] in app.messages.rows[-1]["text"]
+        app.openChat(failed)  # read anew in its place
+        wait_until(lambda: not app.bg.busy)
+        assert [r["role"] for r in app.messages.rows] == ["user", "error"]
+
+        # the server is back: the next message is answered, and the chat no longer says the error
+        broke_off.whole, broke_off.piece = True, "Привет!"
+        hub.app.state.gateway.register(OpenAICompatProvider("cut", broke_off.url))
+        assert hub.post(f"/v1/conversations/{failed}/messages", json=body).status_code == 202
+        free_again()
+        assert hub.get(f"/v1/conversations/{failed}").json()["error"] is None
+        app.openChat(other)
+        app.openChat(failed)
+        wait_until(lambda: not app.bg.busy and app.messages.rows, timeout=10)
+        assert [r["role"] for r in app.messages.rows] == ["user", "user", "assistant"]
+        assert quick.warnings == []
+
+
 @pytest.mark.parametrize("tool", ["yarn", "pnpm"])
 def test_a_package_command_in_a_tasks_copy_leaves_the_projects_packages(hub, repo, tmp_path, tool):  # noqa: F811
     """Portion 9, step 8 (DirectorIssues, problem 48, recommendation Ф2): a task's copy has the project's packages

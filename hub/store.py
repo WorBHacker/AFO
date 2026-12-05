@@ -156,6 +156,26 @@ def get_title(conn: sqlite3.Connection, conversation_id: str) -> str | None:
     return row["title"] if row else None
 
 
+def last_error(conn: sqlite3.Connection, conversation_id: str) -> dict[str, Any] | None:
+    """The error the chat's last answer ended with, while nothing is stored in the chat after it (the «Чаты» audit,
+    Ч2). An error is kept as an event only (`chat.error`) - a chat read after it had a question with nothing under
+    it. Only the errors' own events are looked through (the index by type), from the chat's last message on."""
+    since = conn.execute(
+        "SELECT max(created_at) FROM messages WHERE conversation_id = ?", (conversation_id,)
+    ).fetchone()
+    found = conn.execute(
+        "SELECT ts, payload FROM events WHERE type = 'chat.error' AND ts >= ? AND instr(payload, ?) > 0"
+        " ORDER BY id DESC",
+        (since[0] or "", conversation_id),
+    )
+    for row in found:
+        payload = json.loads(row["payload"])
+        if payload.get("conversation_id") == conversation_id:
+            return {"detail": payload.get("detail") or "", "refusal": bool(payload.get("refusal")),
+                    "cost_usd": payload.get("cost_usd") or 0, "ts": row["ts"]}  # fmt: skip
+    return None
+
+
 def list_conversations(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """Newest first; each with the model of its last answer (the app marks local and cloud chats)."""
     rows = conn.execute(
