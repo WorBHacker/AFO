@@ -188,13 +188,41 @@ async def whoami(token: str | None) -> str:
     return str(found.get("name") or found.get("fullname") or "?")
 
 
+def _whole(value: Any) -> int:
+    """(ВО93) A count in an answer of Hugging Face's: a whole number, or one in digits - anything else 0. The answer
+    is somebody else's word: of the right shape, a field of another kind was a TypeError or a ValueError - a 500."""
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isascii() and value.strip().isdigit():
+        return int(value.strip())
+    return 0
+
+
+def _texts(value: Any) -> list[str]:
+    """(ВО93) The words of a list in its answer (the tags) - what is not a word is passed over."""
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _part(info: dict[str, Any], key: str) -> dict[str, Any]:
+    """(ВО93) A part of its answer that is to be a dict (`gguf`, `cardData`, a file's `lfs`) - else an empty one."""
+    found = info.get(key)
+    return found if isinstance(found, dict) else {}
+
+
+def _word(value: Any) -> str:
+    """(ВО93) A field that is to be a word - else ''."""
+    return value if isinstance(value, str) else ""
+
+
 def _license(info: dict[str, Any]) -> str:
-    card = info.get("cardData") or {}
+    card = _part(info, "cardData")
     found = card.get("license_name") or card.get("license")
     if isinstance(found, list):
         found = ", ".join(str(x) for x in found)
     if not found:
-        found = next((t.split(":", 1)[1] for t in info.get("tags") or [] if t.startswith("license:")), "")
+        found = next((t.split(":", 1)[1] for t in _texts(info.get("tags")) if t.startswith("license:")), "")
     return str(found or "")
 
 
@@ -262,8 +290,8 @@ def named_params(repo: str) -> int:
 def params_of(info: dict[str, Any]) -> int:
     """A model's parameter count: Hugging Face's, read from one of the repository's GGUF files - unless the name says
     more than twice as many: then it read the vision projector or a draft (32.4: «…-27B-…-MTP-GGUF», 0.46 billion)."""
-    read = int((info.get("gguf") or {}).get("total") or 0)
-    named = named_params(info.get("id") or info.get("modelId") or "")
+    read = _whole(_part(info, "gguf").get("total"))
+    named = named_params(_word(info.get("id")) or _word(info.get("modelId")))
     return named if named > 2 * read else read
 
 
@@ -271,9 +299,9 @@ def bases(info: dict[str, Any]) -> list[str]:
     """The models a repository's files are made of (47.2): Hugging Face's `base_model:quantized:<id>` and
     `base_model:finetune:<id>` tags - a LoRA (`adapter`) or a merge is not the model itself."""
     out: list[str] = []
-    for tag in info.get("tags") or []:
-        kind, _, name = str(tag).removeprefix("base_model:").partition(":")
-        if str(tag).startswith("base_model:") and kind in BASES and name and name not in out:
+    for tag in _texts(info.get("tags")):
+        kind, _, name = tag.removeprefix("base_model:").partition(":")
+        if tag.startswith("base_model:") and kind in BASES and name and name not in out:
             out.append(name)
     return out
 
@@ -281,29 +309,33 @@ def bases(info: dict[str, Any]) -> list[str]:
 def experts(info: dict[str, Any], repo: str) -> bool:
     """A mixture of experts (41.1): its architecture says so (qwen3moe), its tags, or its name («30B-A3B») - not every
     repository tags it."""
-    architecture = str((info.get("gguf") or {}).get("architecture") or "").lower()
-    tags = [str(t).lower() for t in info.get("tags") or []]
+    architecture = _word(_part(info, "gguf").get("architecture")).lower()
+    tags = [t.lower() for t in _texts(info.get("tags"))]
     return "moe" in architecture or "moe" in tags or bool(EXPERTS_NAME.search(repo.split("/")[-1]))
 
 
 def summary(info: dict[str, Any]) -> dict[str, Any]:
-    """A repository as a search lists it."""
-    repo = info.get("id") or info.get("modelId") or ""
+    """A repository as a search lists it - each field of the kind the window reads, whatever Hugging Face put in it
+    (ВО93)."""
+    repo = _word(info.get("id")) or _word(info.get("modelId"))
+    tags = _texts(info.get("tags"))
+    gated = info.get("gated")
     return {
         "repo": repo,
-        "downloads": info.get("downloads") or 0,
-        "likes": info.get("likes") or 0,
-        "gated": info.get("gated") or False,  # False, "auto" or "manual": the licence is accepted on the site
+        "downloads": _whole(info.get("downloads")),
+        "likes": _whole(info.get("likes")),
+        # False, "auto" or "manual": the licence is accepted on the site
+        "gated": gated if gated in ("auto", "manual") else bool(gated) and "manual",
         "license": _license(info),
         "license_kind": license_kind(_license(info)),
-        "updated": (info.get("lastModified") or "")[:10],
-        "pipeline": info.get("pipeline_tag") or "",
+        "updated": _word(info.get("lastModified"))[:10],
+        "pipeline": _word(info.get("pipeline_tag")),
         "params": params_of({**info, "id": repo}),
         "moe": experts(info, repo),
         "bases": bases(info),
-        "unrestricted": bool(UNRESTRICTED.search(repo)) or any(UNRESTRICTED.search(t) for t in info.get("tags") or []),
+        "unrestricted": bool(UNRESTRICTED.search(repo)) or any(UNRESTRICTED.search(t) for t in tags),
         # (portion 7) made for AMD cards in a format AFO's engines do not read - its name or its tags say so
-        "foreign": "amd" if any(AMD_FORMAT.search(str(t)) for t in [repo, *(info.get("tags") or [])]) else "",
+        "foreign": "amd" if any(AMD_FORMAT.search(t) for t in [repo, *tags]) else "",
         "page": f"{base_url()}/{repo}",
     }
 
@@ -341,9 +373,16 @@ async def search(http: httpx.AsyncClient, query: str = "", *, limit: int = 30, t
             if isinstance(info, dict):
                 found.setdefault(str(info.get("id") or info.get("modelId") or ""), info)
     infos = list(found.values())
-    if len(answers) > 1:  # two answers, one order: by Hugging Face's own field, as it sorts
-        empty = "" if order in ("lastModified", "createdAt") else 0
-        infos.sort(key=lambda info: info.get(order) or empty, reverse=True)
+    if len(answers) > 1:  # two answers, one order: by Hugging Face's own field, as it sorts - of one kind (ВО93)
+        dated = order in ("lastModified", "createdAt")
+
+        def rank(info: dict[str, Any]) -> str | float:
+            value = info.get(order)
+            if dated:
+                return _word(value)
+            return value if isinstance(value, int | float) and not isinstance(value, bool) else 0
+
+        infos.sort(key=rank, reverse=True)
     out = []
     for info in infos:
         shown = summary(info)
@@ -504,9 +543,9 @@ async def _tree(http: httpx.AsyncClient, repo: str, token: str | None,
     for f in tree:
         if not (isinstance(f, dict) and f.get("type") == "file" and isinstance(f.get("path"), str)):
             continue
-        lfs = f.get("lfs") or {}
+        lfs = _part(f, "lfs")
         given = lfs.get("oid") or lfs.get("sha256")
-        files.append({"path": f["path"], "size": int(f.get("size") or 0), "sha256": sha256_of(given)})
+        files.append({"path": f["path"], "size": _whole(f.get("size")), "sha256": sha256_of(given)})
         hidden = hidden or (bool(given) and files[-1]["sha256"] is None)
     return files, hidden
 
@@ -523,13 +562,13 @@ async def repository(http: httpx.AsyncClient, repo: str, token: str | None = Non
     found, projectors = variants(files)
     unsafe = [{"quant": v["quant"], "file": odd} for v in variants(files, checked=False)[0]
               if (odd := next((f["path"] for f in v["files"] if not safe_path(f["path"])), None))]  # fmt: skip
-    gguf = info.get("gguf") or {}
-    params = params_of({**info, "id": info.get("id") or repo})
+    gguf = _part(info, "gguf")
+    params = params_of({**info, "id": _word(info.get("id")) or repo})
     for v in found:
         v["bits"] = round(v["size"] * 8 / params, 1) if params else None  # bits per weight: how much was kept
-    return {**summary({**info, "id": info.get("id") or repo}), "revision": info.get("sha") or "main",
-            "params": params, "architecture": gguf.get("architecture") or "",
-            "context_trained": int(gguf.get("context_length") or 0), "variants": found,
+    return {**summary({**info, "id": _word(info.get("id")) or repo}), "revision": _word(info.get("sha")) or "main",
+            "params": params, "architecture": _word(gguf.get("architecture")),
+            "context_trained": _whole(gguf.get("context_length")), "variants": found,
             "projectors": projectors, "hidden": hidden, "unsafe": unsafe}  # fmt: skip
 
 
@@ -541,8 +580,8 @@ async def files(http: httpx.AsyncClient, repo: str, token: str | None = None) ->
     info = await _get(http, f"/api/models/{repo}", repo, token, **{"expand[]": list(INFO_FIELDS)})
     found, hidden = await _tree(http, repo, token)
     listed = {f["path"]: {"size": f["size"], "sha256": f["sha256"]} for f in found}
-    return {**summary({**info, "id": info.get("id") or repo}), "revision": info.get("sha") or "main", "files": listed,
-            "hidden": hidden}  # fmt: skip
+    return {**summary({**info, "id": _word(info.get("id")) or repo}), "revision": _word(info.get("sha")) or "main",
+            "files": listed, "hidden": hidden}  # fmt: skip
 
 
 async def sums(http: httpx.AsyncClient, repo: str, revision: str, token: str | None) -> dict[str, str | None]:
@@ -637,9 +676,12 @@ def _safetensors_largest(f: BinaryIO) -> int:
     text = f.read(length)
     if len(text) != length:
         raise GGUFError("the file ends inside its header")
-    table = json.loads(text)
-    return max((int(t["data_offsets"][1]) - int(t["data_offsets"][0]) for name, t in table.items()
-                if name != "__metadata__"), default=0)  # fmt: skip
+    try:  # (ВО93) somebody else's file: a header of another shape is said as a file not read, not a 500
+        table = json.loads(text)
+        return max((int(t["data_offsets"][1]) - int(t["data_offsets"][0]) for name, t in table.items()
+                    if name != "__metadata__"), default=0)  # fmt: skip
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+        raise GGUFError(f"the safetensors header is not of its shape ({exc.__class__.__name__})") from exc
 
 
 def largest_tensor(repo: str, path: str, token: str | None = None, revision: str = "main") -> int:

@@ -197,6 +197,10 @@ class FakeHub(BaseHTTPRequestHandler):
     licence = "mit"  # the Tiny model's (62: one that forbids commercial use)
     seen: ClassVar[list] = []  # the path of every request (ВО27: none after the hub's stop)
     page = github_page = False  # (ВО33) a network's sign-in page, 200, in place of Hugging Face's answer and GitHub's
+    # (ВО93) answers of the right shape with fields of another kind: Hugging Face's search, the Tiny model's info and
+    # tree; GitHub's release of the picture engine - "list" in its place, or "assets" of other shapes
+    odd = False
+    github_odd = ""
     lock = threading.Lock()
 
     def log_message(self, *args):
@@ -229,6 +233,10 @@ class FakeHub(BaseHTTPRequestHandler):
             self.send_header("Location", self.path.replace(old, RENAMED[old], 1))
             self.send_header("content-length", "0")
             self.end_headers()
+        elif path == "/api/models" and self.odd:
+            self._json([{"id": "test/Odd-GGUF", "downloads": "много", "likes": [1], "trendingScore": "x",
+                         "tags": ["gguf", 5, {"a": 1}], "lastModified": 5, "pipeline_tag": 7, "gguf": ["total"],
+                         "cardData": "mit"}, 5])  # fmt: skip
         elif path == "/api/models":  # as Hugging Face filters: every tag, the words in the id, the count it read
             query = parse_qs(url.query)
             FakeHub.searches.append(query)
@@ -249,6 +257,12 @@ class FakeHub(BaseHTTPRequestHandler):
             if path.endswith("Gated-GGUF") and self.headers.get("Authorization") != "Bearer hf_good":
                 self._json({"error": "gated"}, 401)
                 return
+            if self.odd:
+                self._json({"id": repo, "sha": "abc123", "gated": False, "downloads": "много", "likes": None,
+                            "cardData": ["mit"], "tags": ["license:mit", 5, {"a": 1}], "lastModified": 5,
+                            "pipeline_tag": 7, "gguf": {"total": "много", "architecture": 3,
+                                                        "context_length": "много"}})  # fmt: skip
+                return
             self._json({"id": path.removeprefix("/api/models/"), "sha": "abc123", "gated": False, "downloads": 10,
                         "cardData": {"license": self.licence}, "tags": [f"license:{self.licence}"],
                         "lastModified": "2026-10-01",
@@ -256,7 +270,8 @@ class FakeHub(BaseHTTPRequestHandler):
         elif path in (f"/api/models/{repo}/tree/main", "/api/models/test/Gated-GGUF/tree/main"):
             self._json([{"type": "file", "path": name, "size": len(data), "oid": "x",
                          **({"lfs": {"oid": hashlib.sha256(data).hexdigest(), "size": len(data)}}
-                            if name.endswith(".gguf") else {})} for name, data in FILES.items()])  # fmt: skip
+                            if name.endswith(".gguf") else {"size": "big", "lfs": "x"} if self.odd else {})}
+                        for name, data in FILES.items()])  # fmt: skip
         elif path.startswith(f"/{repo}/resolve/"):
             name = path.split("/resolve/", 1)[1].split("/", 1)[1]
             self.send_response(302)
@@ -289,7 +304,13 @@ class FakeHub(BaseHTTPRequestHandler):
             assets = [{"name": name, "browser_download_url": f"http://127.0.0.1:{self.port}/gh/{name}",
                        "size": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
                       for name, data in ENGINE.items()]  # fmt: skip
-            self._json({"tag_name": engines.SD_TAG, "assets": assets})
+            if self.github_odd == "list":
+                self._json([{"tag_name": engines.SD_TAG, "assets": assets}])
+            elif self.github_odd == "assets":
+                odd = [5, {"name": 7}, *({"name": a["name"]} for a in assets)]  # no address; a name not in words
+                self._json({"tag_name": engines.SD_TAG, "assets": odd})
+            else:
+                self._json({"tag_name": engines.SD_TAG, "assets": assets})
         elif path.startswith("/gh/"):
             FakeHub.github_auth.append(self.headers.get("Authorization"))
             self._send_file(path.removeprefix("/gh/"), ENGINE, slow=self.github_slow)
@@ -366,6 +387,7 @@ def fake_hub(monkeypatch):
     FakeHub.slow_once, FakeHub.break_once, FakeHub.first_byte_s = {}, {}, 0.0
     FakeHub.picture_auth, FakeHub.github_auth, FakeHub.searches, FakeHub.github_slow = [], [], [], None
     FakeHub.licence, FakeHub.seen, FakeHub.page, FakeHub.github_page = "mit", [], False, False
+    FakeHub.odd, FakeHub.github_odd = False, ""
     server = QuietServer(("127.0.0.1", 0), FakeHub)
     FakeHub.port = server.server_port
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1146,6 +1168,38 @@ def test_a_page_in_place_of_an_answer_is_said_in_words(hub, monkeypatch):
     assert wait_for(hub, job["id"], "done", "queued", "failed")["status"] == "done"  # as it was
     FakeHub.page = False
     assert hub.post(f"/v1/install/jobs/{job['id']}/sound").status_code == 200
+
+
+def test_an_answer_with_fields_of_another_kind_is_read_or_said_in_words(hub, monkeypatch):
+    """ВО93 (models step 10): Hugging Face's and GitHub's answers are checked at the top only (ВО33) - one of the right
+    shape with a field of another kind (a tag that is not a word, a date that is a number, a count in words, a list
+    in place of a release, an asset with no address) was a TypeError, a ValueError or a KeyError: a 500. Now what can
+    be read is shown - such a field as none -, and a release AFO cannot read is said in words: 502."""
+    monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{FakeHub.port}")
+    catalog = json.loads(mi.CATALOG.read_text(encoding="utf-8"))
+    catalog["pictures"] = [CLIP]
+    mi.CATALOG.write_text(json.dumps(catalog), encoding="utf-8")
+    monkeypatch.setattr(hub.app.state.installer, "machine", lambda: {**MACHINE, "tiles": False})
+
+    FakeHub.odd = True
+    shown = hub.get("/v1/install/repo/test/Tiny-GGUF")
+    assert shown.status_code == 200, shown.text
+    page = shown.json()
+    assert (page["context_trained"], page["downloads"], page["updated"], page["pipeline"], page["license"]) == (
+        0, 0, "", "", "mit")  # fmt: skip
+    assert [v["quant"] for v in page["variants"]] == ["Q4_K_M", "Q8_0", "BF16"]
+    for path in ("/v1/install/search?q=odd", "/v1/install/search?task=video&sort=trending"):
+        found = hub.get(path)
+        assert found.status_code == 200, (path, found.text)
+        assert [(m["repo"], m["downloads"], m["updated"]) for m in found.json()["models"]] == [("test/Odd-GGUF", 0, "")]
+    FakeHub.odd = False
+
+    for odd, said in (("list", "GitHub ответил не тем"), ("assets", "нет сборки")):
+        FakeHub.github_odd = odd
+        refused = hub.post("/v1/install/pictures", json={"id": "clip"})
+        assert refused.status_code == 502 and said in refused.json()["detail"], (odd, refused.status_code, refused.text)
+    FakeHub.github_odd = ""
+    assert hub.get("/v1/install/jobs").json()["jobs"] == []
 
 
 def test_a_video_models_engine_keeps_room_on_the_card_for_its_own_work(hub, monkeypatch):
