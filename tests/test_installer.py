@@ -623,6 +623,40 @@ def test_the_installer_lets_the_programs_files_go(tmp_path, monkeypatch):
     assert (window.ended, hub.ended, other.ended, gone.ended) == (True, True, False, False)
 
 
+@pytest.mark.skipif(not MAC, reason="a Mac's AFO.app")
+def test_a_macs_update_lets_the_programs_files_go(tmp_path, monkeypatch):
+    """M4.2: before AFO.app is replaced (`python -m hub stop --program` from its update's script) every other process
+    of its Python ends - the window, a hub that did not stop: their file is the one the link in Contents/MacOS leads
+    to. Only an AFO.app's (its Info.plist names AFO): a checkout's Python is shared with other programs."""
+    import psutil
+
+    from hub import __main__ as hub_main
+
+    app = tmp_path / "Applications" / "AFO.app"
+    real = app / "Contents" / "Resources" / "python" / "bin" / "python3.14"
+    real.parent.mkdir(parents=True)
+    real.write_bytes(b"x")
+    (app / "Contents" / "MacOS").mkdir()
+    (app / "Contents" / "MacOS" / "python").symlink_to(Path("..", "Resources", "python", "bin", "python3.14"))
+
+    class Process:
+        def __init__(self, pid, exe):
+            self.pid, self.info, self.ended = pid, {"exe": exe}, False
+
+        def terminate(self):
+            self.ended = True
+
+    window, hub = Process(11, str(real)), Process(12, str(real))
+    other = Process(13, str(tmp_path / "uv" / "python" / "bin" / "python3.14"))
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs: iter([window, hub, other]))
+    monkeypatch.setattr(psutil, "wait_procs", lambda procs, timeout: (procs, []))
+    assert hub_main.let_go(app / "Contents" / "MacOS" / "python") == 1  # no Info.plist: not AFO.app
+    assert not any(p.ended for p in (window, hub, other))
+    (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps(build.info_plist("9.9.9")))
+    assert hub_main.let_go(app / "Contents" / "MacOS" / "python") == 0
+    assert (window.ended, hub.ended, other.ended) == (True, True, False)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 def test_the_scripts_python_from_the_embedded_one(tmp_path, monkeypatch):
     """Installed, the hub runs on the embeddable Python - one folder, the standard library zipped. The scripts' copy

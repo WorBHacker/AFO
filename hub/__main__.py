@@ -225,11 +225,15 @@ def stop(settings: HubSettings) -> int:
 def let_go(python: Path | None = None) -> int:
     """Before the installer replaces or removes the program's files (10.4c): every other process run by this
     installed program's Python - the window, a hub that did not stop - is ended. Only the embedded Python of an
-    installed AFO (its ._pth beside it): a checkout's Python is shared with other programs."""
+    installed AFO (its ._pth beside it), on a Mac AFO.app's (M4.2: the link in its Contents/MacOS, its Info.plist
+    naming AFO; the processes' file is the one the link leads to): a checkout's Python is shared with other programs."""
     import psutil
 
-    here = (python or Path(sys.executable)).resolve().parent
-    if not any(here.glob("python*._pth")):
+    from .release import mac_app
+
+    python = python or Path(sys.executable)
+    here = python.resolve().parent
+    if not (any(here.glob("python*._pth")) or (sys.platform == "darwin" and mac_app(python))):
         print(tr("Это не установленная программа: её процессы не ищу"), file=sys.stderr)
         return 1
     mine = []

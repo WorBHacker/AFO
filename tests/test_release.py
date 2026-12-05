@@ -1,10 +1,18 @@
 """AFO's own updates (step 10.4d): the newest release on GitHub (a tag vX.Y.Z with AFO-Setup-X.Y.Z.exe and its
 .sha256), the installer downloaded and kept only whole and with its sha256, and run silently over the installed
-program at the person's word - never over a checkout of the code. GitHub is a stand-in on this computer here."""
+program at the person's word - never over a checkout of the code. GitHub is a stand-in on this computer here.
+
+A Mac (the macOS plan, M4.2): the release's AFO-X.Y.Z.dmg - a real disk image of an AFO.app frame here, opened by
+hdiutil and its AFO.app taken out and checked once downloaded; the update replaces AFO.app whole (a real /bin/sh
+script) and opens it again."""
 
 import asyncio
+import functools
 import hashlib
 import json
+import plistlib
+import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,8 +28,38 @@ from hub.auth import create_client
 from installer import build
 from tests.test_tools import hub  # noqa: F401 - the hub fixture
 
-SETUP = b"MZ" + b"afo" * 4000
-NAME = "AFO-Setup-0.2.0.exe"
+MAC = sys.platform == "darwin"
+NAME = release.asset_name("0.2.0")
+
+
+def app_frame(app: Path, version: str, bundle_id: str = build.BUNDLE_ID) -> Path:
+    """An AFO.app as the build lays it out, without the libraries: Info.plist, the Python in Contents/Resources (a
+    script here) and its link in Contents/MacOS."""
+    macos, bin_ = app / "Contents" / "MacOS", app / "Contents" / "Resources" / "python" / "bin"
+    bin_.mkdir(parents=True)
+    macos.mkdir()
+    (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({**build.info_plist(version),
+                                                                  "CFBundleIdentifier": bundle_id}))  # fmt: skip
+    (bin_ / "python3.14").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (bin_ / "python3.14").chmod(0o755)
+    (macos / "python").symlink_to(Path("..", "Resources", "python", "bin", "python3.14"))
+    return app
+
+
+@functools.cache
+def disk_image(version: str = "0.2.0", bundle_id: str = build.BUNDLE_ID) -> bytes:
+    """AFO-<version>.dmg as installer/build.py makes it, of an AFO.app frame signed ad hoc."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="afo-dmg-test-") as scratch:
+        app = app_frame(Path(scratch) / "AFO.app", version, bundle_id)
+        build.sign(app)
+        return build.dmg(app, Path(scratch) / "out", version).read_bytes()
+
+
+def program(version: str = "0.2.0") -> bytes:
+    """The release's file of this system: Windows' installer (bytes are enough), a Mac's disk image (opened)."""
+    return disk_image(version) if MAC else b"MZ" + b"afo" * 4000
 
 
 class FakeGitHub(BaseHTTPRequestHandler):
@@ -50,8 +88,9 @@ class FakeGitHub(BaseHTTPRequestHandler):
             self.end_headers()
 
 
-def published(tag="v0.2.0", setup=SETUP, *, digest=True, sums=True, name=NAME):
-    """A release as GitHub's API gives it, its files served by the stand-in."""
+def published(tag="v0.2.0", setup=None, *, digest=True, sums=True, name=NAME):
+    """A release as GitHub's API gives it, its files served by the stand-in (the program: the tag's version)."""
+    setup = program(tag.removeprefix("v")) if setup is None else setup
     url = f"http://127.0.0.1:{FakeGitHub.port}/download/"
     sha = hashlib.sha256(setup).hexdigest()
     FakeGitHub.files = {name: setup, f"{name}.sha256": f"{sha}  {name}\n".encode()}
@@ -103,7 +142,7 @@ def test_a_release_of_four_numbers_is_seen(hub, github):  # noqa: F811
     assert release.version("v0.1.2.3.4") is None
     ours = [int(n) for n in __version__.split(".")]  # three numbers or four (0.1.18.1): the next one has four
     later = ".".join(map(str, [*ours, 1] if len(ours) == 3 else [*ours[:3], ours[3] + 1]))
-    published(tag=f"v{later}", name=f"AFO-Setup-{later}.exe")
+    published(tag=f"v{later}", name=release.asset_name(later))
     found = hub.post("/v1/release/check").json()
     assert found["newer"] and found["latest"] == later
     assert hub.post("/v1/release/download").json()["job"]["status"] == "downloading"
@@ -113,7 +152,7 @@ def test_a_release_of_four_numbers_is_seen(hub, github):  # noqa: F811
 def test_the_newest_release_and_its_installer(github):
     sha = published()
     found = asyncio.run(newest())
-    assert (found["version"], found["sha256"], found["size"], found["name"]) == ("0.2.0", sha, len(SETUP), NAME)
+    assert (found["version"], found["sha256"], found["size"], found["name"]) == ("0.2.0", sha, len(program()), NAME)
     assert found["url"].endswith("/releases/tag/v0.2.0") and found["notes"] == "Что нового: всё."
     published(digest=False)  # the .sha256 beside it is enough
     assert asyncio.run(newest())["sha256"] == sha
@@ -124,13 +163,13 @@ def test_the_newest_release_and_its_installer(github):
     FakeGitHub.files[f"{NAME}.sha256"] = b"0" * 64 + b"  " + NAME.encode()  # the two disagree
     with pytest.raises(release.ReleaseError, match="не совпада"):
         asyncio.run(newest())
-    published(name="AFO-Setup-0.3.0.exe")  # the tag says 0.2.0, the installer another version
+    published(name=release.asset_name("0.3.0"))  # the tag says 0.2.0, the installer another version
     with pytest.raises(release.ReleaseError, match="установщик"):
         asyncio.run(newest())
     published(tag="nightly")
     assert asyncio.run(newest()) is None  # not a release of this kind
     published()
-    FakeGitHub.release["assets"][0]["browser_download_url"] = "http://example.org/AFO-Setup-0.2.0.exe"
+    FakeGitHub.release["assets"][0]["browser_download_url"] = f"http://example.org/{NAME}"
     with pytest.raises(release.ReleaseError, match="адрес"):
         asyncio.run(newest())  # a download from anywhere but GitHub (or this computer, in tests) is refused
     FakeGitHub.release = None
@@ -153,14 +192,15 @@ def test_the_hub_checks_and_downloads_only_a_whole_file(hub, github):  # noqa: F
     assert first["current"] == __version__ and first["auto"] is True and first["latest"] == "" and not first["newer"]
     assert first["installed"] is False  # this checkout: the installer is not for it
     found = hub.post("/v1/release/check").json()
-    assert (found["latest"], found["newer"], found["size"], found["error"]) == ("0.2.0", True, len(SETUP), "")
+    assert (found["latest"], found["newer"], found["size"], found["error"]) == ("0.2.0", True, len(program()), "")
     assert hub.post("/v1/release/download").json()["job"]["status"] == "downloading"
     ready = wait_for(hub, "ready")
     kept = Path(ready["job"]["file"])
-    assert kept.name == NAME and kept.read_bytes() == SETUP and kept.parent.name == "updates"
+    assert kept.name == NAME and kept.read_bytes() == program() and kept.parent.name == "updates"
     # a file that is not the published one is thrown away
     kept.unlink()
-    FakeGitHub.files[NAME] = SETUP[:-1] + b"!"
+    release.shutil.rmtree(kept.with_name("AFO-0.2.0.app"), ignore_errors=True)
+    FakeGitHub.files[NAME] = program()[:-1] + b"!"
     hub.post("/v1/release/download")
     failed = wait_for(hub, "failed")
     assert "sha256" in failed["job"]["error"] and not any(kept.parent.iterdir())
@@ -169,6 +209,32 @@ def test_the_hub_checks_and_downloads_only_a_whole_file(hub, github):  # noqa: F
     assert hub.get("/v1/release").json()["auto"] is False
     other = hub.app.state.db.call(lambda c: create_client(c, "cline"))
     assert hub.post("/v1/release/check", headers={"Authorization": f"Bearer {other}"}).status_code == 403
+
+
+def test_a_new_download_keeps_its_own_half_downloaded_file(hub, github, monkeypatch):  # noqa: F811
+    """A download cut off leaves `<file>.part` beside it, hf.download goes on from it: the release's next download
+    keeps it, the older releases' files go (one installer kept, the newest; M4.2 kept it so)."""
+    published()
+    hub.post("/v1/release/check")
+    folder = hub.app.state.releases.folder
+    folder.mkdir(parents=True, exist_ok=True)
+    half = folder / f"{NAME}.part"
+    half.write_bytes(b"half")
+    older = [folder / "AFO-Setup-0.0.9.exe", folder / "AFO-0.0.9.dmg"]
+    for file in older:
+        file.write_bytes(b"old")
+    seen = []
+    whole = release.hf.download
+
+    def download(url, dest, **kwargs):
+        seen.append((half.is_file(), [f.exists() for f in older]))
+        half.unlink(missing_ok=True)
+        return whole(url, dest, **kwargs)
+
+    monkeypatch.setattr(release.hf, "download", download)
+    hub.post("/v1/release/download")
+    wait_for(hub, "ready")
+    assert seen == [(True, [False, False])]
 
 
 def test_the_installer_runs_over_the_installed_program_only(hub, github, monkeypatch, tmp_path):  # noqa: F811
@@ -185,6 +251,8 @@ def test_the_installer_runs_over_the_installed_program_only(hub, github, monkeyp
         def __init__(self, command, **options):
             started.append((command, options))
 
+    if MAC:  # a Mac's AFO.app (M4.2)
+        program = app_frame(tmp_path / "Applications" / "AFO.app", __version__)
     monkeypatch.setattr(release, "program_folder", lambda: program)
     monkeypatch.setattr(release.subprocess, "Popen", Started)
     assert hub.get("/v1/release").json()["installed"] is True
@@ -192,10 +260,17 @@ def test_the_installer_runs_over_the_installed_program_only(hub, github, monkeyp
     assert found["job"]["status"] == "installing"
     ((command, options),) = started
     setup = Path(ready["job"]["file"])
-    assert command[0] == str(setup) and {"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE=1",
-                                        "/LANG=russian"} <= set(command)  # fmt: skip
-    log = Path(next(c for c in command if c.startswith("/LOG=")).removeprefix("/LOG="))
-    assert log.parent == setup.parent and options.get("creationflags")  # on its own: the hub is stopped by it
+    if MAC:  # the script that replaces AFO.app whole, in a session of its own: it outlives the hub it stops
+        script, log = setup.parent / release.MAC_SCRIPT, setup.parent / "install.log"
+        assert command == ["/bin/sh", str(script), str(program), ready["job"]["app"], str(log), release.OPEN]
+        assert script.read_text(encoding="utf-8") == release.MAC_UPDATE and options.get("start_new_session") is True
+        assert not options.get("creationflags")
+    else:
+        assert command[0] == str(setup) and {"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE=1",
+                                            "/LANG=russian"} <= set(command)  # fmt: skip
+        log = Path(next(c for c in command if c.startswith("/LOG=")).removeprefix("/LOG="))
+        assert options.get("creationflags")  # on its own: the hub is stopped by it
+    assert log.parent == setup.parent
     pending = json.loads((setup.parent / release.PENDING).read_text(encoding="utf-8"))
     assert pending == {"from": __version__, "to": "0.2.0", "log": str(log)}
 
@@ -205,6 +280,10 @@ def test_after_an_update_the_hub_says_how_it_went(tmp_path):
     folder = tmp_path / "updates"
     folder.mkdir()
     (folder / "AFO-Setup-0.0.9.exe").write_bytes(b"old")
+    (folder / "AFO-0.0.9.dmg").write_bytes(b"old")  # a Mac's (M4.2): the image, the AFO.app taken out, the script
+    (folder / "AFO-0.0.9.dmg.part").write_bytes(b"half")
+    (folder / "AFO-0.0.9.app" / "Contents").mkdir(parents=True)
+    (folder / release.MAC_SCRIPT).write_text(release.MAC_UPDATE, encoding="utf-8")
     (folder / release.PENDING).write_text(json.dumps({"from": "0.0.9", "to": __version__, "log": ""}), "utf-8")
     told = []
 
@@ -231,7 +310,7 @@ def test_a_version_newer_than_the_update_just_made_can_be_taken(hub, github):  #
     makes that update the past; one that is not newer leaves its word."""
     keeper = hub.app.state.releases
     keeper.job = {"status": "updated", "version": __version__, "from": "0.0.9"}
-    published(tag=f"v{__version__}", name=f"AFO-Setup-{__version__}.exe")  # the version just put in: nothing newer
+    published(tag=f"v{__version__}", name=release.asset_name(__version__))  # the version just put in: nothing newer
     found = hub.post("/v1/release/check").json()
     assert not found["newer"] and found["job"]["status"] == "updated"
     published()
@@ -247,3 +326,127 @@ def test_the_wizard_opens_the_window_again_after_a_silent_update():
     iss = build.ISS.read_text(encoding="utf-8")
     assert "ExpandConstant('{param:update|0}') = '1'" in iss
     assert 'Parameters: "-m app"; WorkingDir: "{app}"; Flags: nowait; Check: IsUpdate' in iss
+
+
+def test_each_system_takes_its_own_file_of_a_release():
+    """M4.2: a release holds Windows' installer and a Mac's disk image (release.yml, M4.1) - each system's hub takes
+    its own, by the name installer/build.py gives it."""
+    assert release.asset_name("1.2.3") == ("AFO-1.2.3.dmg" if MAC else "AFO-Setup-1.2.3.exe")
+    assert release.BUNDLE_ID == build.BUNDLE_ID  # the AFO.app the hub updates is the one the build makes
+
+
+@pytest.mark.skipif(not MAC, reason="a Mac's AFO.app")
+def test_a_macs_installed_program_is_its_app(tmp_path, monkeypatch):
+    """M4.2: on a Mac the installed program is AFO.app - its Python by the link in Contents/MacOS (the path the Mac
+    takes the process for the app by, not the file it leads to) and AFO's identifier in its Info.plist; a checkout's
+    Python, or an app of another identifier, is not."""
+    app = app_frame(tmp_path / "Applications" / "AFO.app", __version__)
+    monkeypatch.setattr(release.sys, "executable", str(app / "Contents" / "MacOS" / "python"))
+    assert release.program_folder() == app
+    real = app / "Contents" / "Resources" / "python" / "bin" / "python3.14"  # the file the link leads to
+    monkeypatch.setattr(release.sys, "executable", str(real))
+    assert release.program_folder() is None
+    other = app_frame(tmp_path / "Other" / "AFO.app", __version__, bundle_id="org.example.other")
+    monkeypatch.setattr(release.sys, "executable", str(other / "Contents" / "MacOS" / "python"))
+    assert release.program_folder() is None
+    monkeypatch.setattr(release.sys, "executable", str(Path(build.ROOT) / ".venv" / "bin" / "python3"))
+    assert release.program_folder() is None
+
+
+@pytest.mark.skipif(not MAC, reason="a Mac's disk image")
+def test_a_macs_download_is_ready_once_its_app_is_out_and_checked(hub, github):  # noqa: F811
+    """M4.2: the disk image downloaded whole is opened (hdiutil, read-only, not shown in Finder), its AFO.app copied
+    out beside it and checked - its signature holds, it is AFO's, of the release's version - and the image let go;
+    only then is the update ready. An image of another version, or of another program, is refused in words."""
+    published()
+    hub.post("/v1/release/check")
+    hub.post("/v1/release/download")
+    ready = wait_for(hub, "ready", timeout=60)
+    app = Path(ready["job"]["app"])
+    assert app == Path(ready["job"]["file"]).with_name("AFO-0.2.0.app")
+    assert plistlib.loads((app / "Contents" / "Info.plist").read_bytes())["CFBundleShortVersionString"] == "0.2.0"
+    build.verify(app)
+    mounted = subprocess.run(["hdiutil", "info"], capture_output=True, text=True, check=True).stdout
+    assert str(app.parent) not in mounted  # the image is let go
+    for image, said in ((disk_image("0.3.0"), "0.3.0"), (disk_image("0.2.0", "org.example.other"), "AFO")):
+        release.shutil.rmtree(app, ignore_errors=True)
+        published(setup=image)
+        hub.post("/v1/release/check")
+        hub.post("/v1/release/download")
+        failed = wait_for(hub, "failed", timeout=60)
+        assert said in failed["job"]["error"] and not app.exists(), failed["job"]
+
+
+def swap(tmp_path: Path, *, new_version: str | None = "0.2.0") -> tuple[subprocess.CompletedProcess, dict]:
+    """The update's script run for real: the installed AFO.app (its Python a script that writes what it was asked),
+    the new one taken out of the image beside the download, and `open` - a script that writes what it opened."""
+    old = app_frame(tmp_path / "Applications" / "AFO.app", "0.1.0")
+    said = tmp_path / "said.txt"
+    stop = old / "Contents" / "Resources" / "python" / "bin" / "python3.14"
+    stop.write_text(f'#!/bin/sh\necho "stop $*" >> "{said}"\n', encoding="utf-8")
+    updates = tmp_path / "updates"
+    updates.mkdir()
+    new = updates / "AFO-0.2.0.app"
+    if new_version:
+        app_frame(new, new_version)
+    opener = tmp_path / "open.sh"
+    opener.write_text(f'#!/bin/sh\necho "open $*" >> "{said}"\n', encoding="utf-8")
+    opener.chmod(0o755)
+    script = updates / release.MAC_SCRIPT
+    script.write_text(release.MAC_UPDATE, encoding="utf-8")
+    log = updates / "install.log"
+    done = subprocess.run(["/bin/sh", str(script), str(old), str(new), str(log), str(opener)], capture_output=True,
+                          text=True, timeout=60)  # fmt: skip
+    return done, {"old": old, "new": new, "said": said.read_text(encoding="utf-8").splitlines(), "log": log,
+                  "updates": updates}  # fmt: skip
+
+
+@pytest.mark.skipif(not MAC, reason="a Mac's update")
+def test_a_macs_update_replaces_the_app_whole_and_opens_it_again(tmp_path):
+    """M4.2: the script stops the hub and lets the program's other processes go (`python -m hub stop --program`, as
+    the Windows installer does), puts the installed AFO.app aside, the new one in its place, removes the old, and
+    opens AFO again - the hub that starts says how it went (pending.json)."""
+    done, seen = swap(tmp_path)
+    assert done.returncode == 0, done.stdout + done.stderr
+    old = seen["old"]
+    assert plistlib.loads((old / "Contents" / "Info.plist").read_bytes())["CFBundleShortVersionString"] == "0.2.0"
+    assert (old / "Contents" / "MacOS" / "python").is_symlink() and not seen["new"].exists()
+    assert sorted(p.name for p in old.parent.iterdir()) == ["AFO.app"]  # nothing put aside is left
+    assert sorted(p.name for p in seen["updates"].iterdir()) == ["install.log", release.MAC_SCRIPT]
+    assert seen["said"] == ["stop -m hub stop --program", f"open {old}"]
+
+
+@pytest.mark.skipif(not MAC, reason="a Mac's update")
+def test_a_macs_update_that_cannot_put_the_new_app_in_keeps_the_old_one(tmp_path):
+    """M4.2: the new AFO.app is not there (taken away since) - the installed one is put back where it was, the log
+    says why (the next hub tells the window: «AFO 0.2.0 не установилась: …»), and AFO opens again as it was."""
+    done, seen = swap(tmp_path, new_version=None)
+    assert done.returncode != 0
+    old = seen["old"]
+    assert plistlib.loads((old / "Contents" / "Info.plist").read_bytes())["CFBundleShortVersionString"] == "0.1.0"
+    assert sorted(p.name for p in old.parent.iterdir()) == ["AFO.app"]
+    assert "Error" in release._said(str(seen["log"]))
+    assert seen["said"] == ["stop -m hub stop --program", f"open {old}"]
+
+
+@pytest.mark.skipif(not MAC, reason="a Mac's update")
+def test_a_mac_whose_app_folder_is_not_writable_is_told_to_drag_the_new_one(hub, github, monkeypatch, tmp_path):  # noqa: F811
+    """M4.2: AFO.app in a folder this user may not write in (/Applications of a standard account) cannot be
+    replaced by the hub: said in words, the image opened for the person to drag AFO.app themselves - nothing is
+    started."""
+    published()
+    hub.post("/v1/release/check")
+    hub.post("/v1/release/download")
+    wait_for(hub, "ready", timeout=60)
+    folder = tmp_path / "Applications"
+    app = app_frame(folder / "AFO.app", __version__)
+    opened = []
+    monkeypatch.setattr(release, "program_folder", lambda: app)
+    monkeypatch.setattr(release.subprocess, "Popen", lambda command, **options: opened.append(command))
+    folder.chmod(0o555)
+    try:
+        refused = hub.post("/v1/release/install")
+    finally:
+        folder.chmod(0o755)
+    assert refused.status_code == 409 and str(folder) in refused.json()["detail"]
+    assert opened == [[release.OPEN, hub.get("/v1/release").json()["job"]["file"]]]
