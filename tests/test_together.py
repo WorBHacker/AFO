@@ -2000,6 +2000,22 @@ def test_continue_gives_the_card_back_and_tuning_goes_on_at_once(installs, monke
     wait(lambda: seen["runs"] == 2 and "fast" in tuner.results, timeout=10)
 
 
+def test_a_macs_queue_names_its_chips_graphics():
+    """M3.1: a Mac has no graphics card - the queue's words (a chat waiting for the person's turn, the Studio's video
+    and film, the film's sound, a trial and tuning letting go, «Выгрузить»'s „Продолжить“ - the hub's, the editor's,
+    the tray's) name the chip's graphics there; on Windows, as they were."""
+    from app.ui import tray
+    from hub import director
+
+    assert gpu_card.MAC_WORDS.keys() == gpu_card.CARD_WORDS.keys()
+    said = [gpu_card.PERSON_WORDS, gpu_card.GIVEN_WORDS, *gpu_card.WORDS.values(), completion.PAUSES["given"],
+            director.FILM_WORDS, tray.GIVEN]  # fmt: skip
+    if sys.platform == "darwin":
+        assert all("графика чипа" in w and "видеокарт" not in w for w in said), said
+    else:
+        assert all("видеокарта" in w for w in said), said
+
+
 def test_continue_lets_a_trial_put_off_by_unload_go_on_at_once(installs, monkeypatch):  # noqa: F811
     """48.9д: an install's trial put off by «Выгрузить» says why it waits - «видеокарта отдана — „Продолжить“» - and
     goes on at once by «Продолжить»."""

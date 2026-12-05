@@ -34,7 +34,7 @@ from . import model_settings, store
 from .db import Database
 from .gateway.base import ProviderError, cost_usd
 from .gateway.registry import Gateway
-from .gpu_card import COMPLETION, GpuCard, named
+from .gpu_card import COMPLETION, MAC, GpuCard, named
 from .projects import Project
 from .secret_filter import clean, is_secret_file
 from .system_status import llama_swap_sample
@@ -59,6 +59,8 @@ PAUSES = {
     "off": N_("Дописывание: модель недоступна"),
     "given": N_("Дописывание ждёт: видеокарта отдана — „Продолжить“"),  # «Выгрузить» (48.9г)
 }
+if MAC:  # M3.1: a Mac's chip, in its own words
+    PAUSES["given"] = N_("Дописывание ждёт: графика чипа отдана — „Продолжить“")
 
 
 class Paused(Exception):

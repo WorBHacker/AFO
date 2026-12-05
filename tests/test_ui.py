@@ -7236,6 +7236,32 @@ def test_a_found_video_model_in_the_window(qapp):
         quick.close()
 
 
+def test_a_macs_install_sheet_says_where_a_model_goes_in_its_one_memory():
+    """M3.1: on a Mac's chip the sheet says a picture model with its encoders and VAE goes in the one memory - not «на
+    видеокарте ≈ …, в памяти компьютера ≈ …»; a video family that does not film there - the hub's words alone, no
+    «нужно ≈ 0»; a trial's place - the chip's graphics, not the video memory. A card's: as it was."""
+    from app.ui.install_view import job_rows, picture_place_text, trial_text
+
+    fit = {"verdict": "gpu", "card": 5_800_000_000, "ram": 0, "words": "помещается — на графике чипа",
+           "checked": True, "unified": True}  # fmt: skip
+    assert picture_place_text(fit) == "в общей памяти ≈ 5,8 ГБ — помещается — на графике чипа"
+    split = {**fit, "verdict": "split", "words": "часть на процессоре — медленнее", "checked": False}
+    assert picture_place_text(split) == "в общей памяти ≈ 5,8 ГБ — часть на процессоре — медленнее (по расчёту, " \
+                                        "не проверялась)"  # fmt: skip
+    refused = {"verdict": "no", "card": 0, "ram": 0, "room": 12_000_000_000, "checked": True, "unified": True,
+               "words": "на Mac — нет: из видео на графике чипа идёт только Wan2.2-TI2V-5B"}  # fmt: skip
+    assert picture_place_text(refused) == refused["words"]
+    short = {**refused, "ram": 9_900_000_000, "words": "не поместится: не хватает памяти"}
+    assert picture_place_text(short) == "не поместится: не хватает памяти: нужно ≈ 9,9 ГБ, есть ≈ 12,0 ГБ"
+    card = {"verdict": "gpu", "card": 4_100_000_000, "ram": 2_500_000_000, "words": "быстро", "checked": True}
+    assert picture_place_text(card) == "на видеокарте ≈ 4,1 ГБ, в памяти компьютера ≈ 2,5 ГБ — быстро"
+    job = {"id": "j", "name": "Gemma", "model_id": "gemma", "repo": "x/Gemma-GGUF", "status": "done",
+           "trial": {"seconds": 4.6, "tok_s": 23.0, "where": "gpu"}}  # fmt: skip
+    assert trial_text(job, unified=True) == "загрузилась и ответила за 4,6 с · 23 ток/с · целиком на графике чипа"
+    assert job_rows([job], unified=True)[0]["trial"].endswith("целиком на графике чипа")
+    assert trial_text(job).endswith("целиком в видеопамяти")
+
+
 def test_installing_a_local_model_from_the_window(qapp):
     from PySide6.QtCore import QObject
 
@@ -9557,6 +9583,59 @@ def test_the_studio_with_only_video_models_films(qapp):
         view.draw()
         wait_until(lambda: not app.bg.busy and client.visual_calls)
         assert client.visual_calls[-1][0] == "video" and client.visual_calls[-1][1]["model"] == "wan"
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_macs_studio_films_a_short_small_clip(qapp):
+    """M3.1: on a Mac's chip (the hub's status: `unified`) the Studio films Wan2.2-TI2V-5B only to try it - 1 or 2 s,
+    no HD («Качественнее» keeps the clip's own size), and how long it takes said before it is filmed: tens of minutes;
+    no «Другие модели для видео» - no other family films there; the queue's «Продолжить» names the chip's graphics
+    on a Mac."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+    from common.i18n import tr
+    from hub.gpu_card import GIVEN_WORDS
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.visual_models = lambda: {"models": [], "default": "", "videos": client.visual_videos}
+        client.status = lambda: {**STATUS, "gpu": {**STATUS["gpu"], "name": "Apple M1 Pro", "unified": True}}
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.status.get("unified"))
+        view = app.visual_view
+        view.open("рыжая лиса")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and view.loaded)
+        studio = quick.window.findChild(QObject, "studioView")
+        quick.window.grabWindow()
+        assert item_named(studio, "visualInstallVideo").property("visible")  # no model yet: Wan2.2-TI2V-5B's card
+        assert not item_named(studio, "visualMoreVideo").property("visible")
+        client.visual_videos = [{"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832,
+                                 "steps": 4, "cfg": 1.0, "modes": ["text", "picture"]}]  # fmt: skip
+        view.load()
+        wait_until(lambda: not app.bg.busy and view.hasVideo)
+        assert view.onChip and [m["id"] for m in view.lengths] == ["1", "2"]
+        view.setMode("video")
+        view.setShape("wide")
+        view.setQuality("quality")
+        view.setLength("3")
+        assert view.length == "2"
+        assert view.modelText == "Wan2.2 TI2V 5B Turbo · 832 × 480 · 2 с — графика чипа снимает его десятки минут"
+        view.draw()
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        asked = client.visual_calls[-1][1]
+        assert (asked["hd"], asked["seconds"]) == (False, 2.0)
+        waiting = {**client.visual_jobs_list[0], "status": "queued"}
+        app.on_event({"type": "system.status", "payload": {**client.status(), "card": {"studio_held": True}}})
+        app.on_event({"type": "visual.changed", "payload": {"job": waiting}})
+        wait_until(lambda: view.queue and view.queue[0]["words"] == tr(GIVEN_WORDS))
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []

@@ -166,6 +166,27 @@ def test_a_macs_chip_is_one_card_in_the_ram():
     assert hardware.build_for([], None)["build"] == "cpu"
 
 
+def test_what_pictures_and_videos_a_macs_chip_gets():
+    """M3.1: a Mac's chip draws with sd.cpp's Metal build, in the memory it shares - its budget is the less of
+    Metal's limit and the RAM macOS and the programs leave (M2.2); a video only to try (Wan2.2-TI2V-5B, the installer
+    says which) from 16 GB of memory on; the VAE in tiles always - it saves the one memory. Not «видеокарта»,
+    not «NVIDIA», not «в облаке» for what a bigger Mac does."""
+    m1 = {"name": "Apple M1 Pro", "vendor": "apple", "vram_gib": 11.8, "ram_gib": 16.0, "unified": True}
+    plan = hardware.pictures_for([m1], None, vulkan=False, ram_gib=16.0)
+    assert plan | {"why": ""} == {"build": "metal", "card": "Apple M1 Pro", "memory_gib": 11.5, "pictures": "main",
+                                  "quality": True, "video": "slow", "tiles": True, "unified": True,
+                                  "why": ""}  # fmt: skip
+    assert plan["why"].startswith("Apple M1 Pro: картинки на графике чипа")
+    assert "Wan2.2-TI2V-5B" in plan["why"] and "видеокарт" not in plan["why"] and "NVIDIA" not in plan["why"]
+    air = hardware.pictures_for([{**m1, "name": "Apple M2", "vram_gib": 5.3, "ram_gib": 8.0}], None, vulkan=False,
+                                ram_gib=8.0)  # fmt: skip
+    assert (air["memory_gib"], air["pictures"], air["quality"], air["video"]) == (3.5, "main", False, "cloud")
+    assert "видео на этом Mac — нет" in air["why"] and "в облаке" not in air["why"]
+    big = hardware.pictures_for([{**m1, "name": "Apple M3 Max", "vram_gib": 48.0, "ram_gib": 64.0}], None,
+                                vulkan=False, ram_gib=64.0)  # fmt: skip
+    assert (big["memory_gib"], big["video"], big["tiles"]) == (48.0, "slow", True)
+
+
 @mac
 def test_this_macs_chip_metal_and_graphics():
     """The real look at this Mac: the chip by sysctl, Metal's device, the graphics' statistics by IOKit - on a Mac

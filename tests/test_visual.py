@@ -8,6 +8,7 @@ import os
 import random
 import shutil
 import struct
+import sys
 import threading
 import time
 import zlib
@@ -962,12 +963,66 @@ def test_a_video_the_card_had_no_room_for_says_so(hub):
         return failed["error"]
 
     short = film(SHORT_LOG)
-    assert "памяти видеокарты" in short and "generate_video" not in short, short
+    memory = "памяти графике чипа" if sys.platform == "darwin" else "памяти видеокарты"  # a Mac's (M3.1)
+    assert memory in short and "generate_video" not in short, short
     assert "закройте программы" in short  # what to do
     for log in ("[I] generate_video 768x512x49 --- video.cpp:1928\n[E] sampling failed --- video.cpp:2022\n",
                 SHORT_LOG + FILMED_LOG + "[I] generate_video 768x512x49 --- video.cpp:1928\n", None):  # fmt: skip
         said = film(log)
         assert said.endswith("generate_video returned no results") and "памяти" not in said, said
+
+
+METAL_LOG = (  # ggml's Metal backend, short of memory on a Mac's chip (M3.1)
+    "[I] generate_video 832x480x49 --- video.cpp:1928\n"
+    "ggml_metal_graph_compute: command buffer 0 failed with status 5\n"
+    "error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)\n"
+)
+
+
+def test_a_video_the_chips_graphics_had_no_room_for_says_so(hub):
+    """M3.1: on a Mac's chip ggml's Metal says it ran out of memory in its own words («Insufficient Memory»,
+    kIOGPUCommandBufferCallbackErrorOutOfMemory) - the person is told so, as on a card; on a Mac the words name the
+    chip's graphics and its one memory - there is no graphics card."""
+    _install(hub, "clip", CLIP_PLAN)
+    FakeDrawSwap.fails, FakeDrawSwap.logs = NO_RESULTS, {"clip": METAL_LOG}
+    job = hub.post("/v1/visual/videos", json={"prompt": "a fox", "model": "clip"}).json()["job"]
+    said = _wait(hub, job["id"], "done", "failed")["error"]
+    assert "generate_video" not in said and "закройте программы" in said, said
+    if sys.platform == "darwin":
+        assert "памяти графике чипа" in said and "видеокарт" not in said, said
+    else:
+        assert "памяти видеокарты" in said, said
+
+
+CHIP = {"build": "metal", "card": "Apple M1 Pro", "pictures": "main", "quality": True, "video": "slow", "tiles": True,
+        "unified": True}  # fmt: skip
+
+
+def test_a_macs_chip_films_a_short_small_clip_only(hub):
+    """M3.1: a Mac's chip films Wan2.2-TI2V-5B only to try it - tens of minutes for a short clip: no «Качественнее»
+    (HD's 1280×704 would take hours) and MAC_VIDEO_S at most; asked for more - refused in words, nothing queued; a
+    chat's generate_video has its seconds cut to it. A card's: as it was."""
+    _install(hub, "clip", CLIP_PLAN)
+    hub.app.state.installer.machine = lambda: CHIP
+    hd = hub.post("/v1/visual/videos", json={"prompt": "a fox", "model": "clip", "seconds": 2, "hd": True})
+    assert hd.status_code == 422 and "«Качественнее»" in hd.json()["detail"], hd.text
+    long = hub.post("/v1/visual/videos", json={"prompt": "a fox", "model": "clip", "seconds": 3})
+    assert long.status_code == 422 and "до 2 с" in long.json()["detail"], long.text
+    assert not hub.get("/v1/visual/jobs").json()["jobs"]
+    job = hub.post("/v1/visual/videos", json={"prompt": "a fox", "model": "clip", "seconds": 2}).json()["job"]
+    assert (job["width"], job["height"], job["frames"]) == (832, 480, 49)
+    assert _wait(hub, job["id"], "done", "failed")["status"] == "done"
+
+    provider = OncePerTurn([[{"id": "v1", "name": "generate_video", "input": {"prompt": "a fox", "seconds": 5}}]])
+    hub.app.state.gateway.register(provider)
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    result = _drawn(_finished(hub, _chat(hub)))
+    assert not result["error"] and ", 2 s (49 frames" in result["output"], result["output"]
+    assert FakeDrawSwap.video[-1]["video_frames"] == 49
+
+    hub.app.state.installer.machine = lambda: {"build": "cuda12", "pictures": "main", "quality": False}
+    card = hub.post("/v1/visual/videos", json={"prompt": "a fox", "model": "clip", "seconds": 3, "hd": True})
+    assert card.status_code == 200 and card.json()["job"]["width"] == 1280  # a card's: as it was
 
 
 PAIR_PLAN = {**CLIP_PLAN, "set": "pair", "flags": [*WAN_FLAGS, "--high-noise-steps", "2"]}  # 2 high steps, 4 low

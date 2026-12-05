@@ -87,7 +87,7 @@ from common.picture_sizes import (
 from . import enhance, ffmpeg, hf, llama_config
 from .db import utc_now
 from .engines import EngineError
-from .gpu_card import ASKER, STUDIO, GpuCard, rank
+from .gpu_card import ASKER, MAC, STUDIO, GpuCard, rank
 
 log = logging.getLogger("hub.visual")
 
@@ -249,6 +249,9 @@ def _no_answer(exc: Exception) -> str:
 
 
 def _blank_words() -> str:
+    if MAC:  # a Mac's chip (M3.1): no card to name
+        return tr("картинка вышла пустой, одного цвета: движку здесь не хватило памяти или он не работает с графикой "
+                  "этого чипа")  # fmt: skip
     return tr("картинка вышла пустой, одного цвета: движку здесь не хватило памяти или он не работает с этой "
               "видеокартой")  # fmt: skip
 
@@ -367,11 +370,21 @@ async def trial_video(base_url: str, model_id: str, *, frames: int = 9, clip: di
 
 STILL_WORDS = N_("вместо видео — одна неподвижная картинка: все кадры вышли одинаковыми, модель снимает неверно")
 # («Стабилизация», 2026-11-20) a video the card had no room for: sd-server says only «generate_video returned no
-# results» to the job, its log says why - the model manager's words (model_manager.cpp 2041), CUDA's own
-CARD_SHORT = re.compile(r"cannot make enough memory available|out of memory|cudaMalloc failed|failed to allocate")
+# results» to the job, its log says why - the model manager's words (model_manager.cpp 2041), CUDA's own; (M3.1)
+# ggml's Metal on a Mac's chip: a command buffer the GPU had no memory for
+CARD_SHORT = re.compile(r"cannot make enough memory available|out of memory|cudaMalloc failed|failed to allocate|"
+                        r"Insufficient Memory|kIOGPUCommandBufferCallbackErrorOutOfMemory")  # fmt: skip
 FILMED = "generate_video completed"  # sd-server's line of a video it filmed (video.cpp 2282)
 CARD_WORDS = N_("не хватило памяти видеокарты — закройте программы, которые её занимают, или снимите ролик короче "
                 "или меньше")  # as «Улучшить ролик» says it (54.4)  # fmt: skip
+if MAC:  # a Mac's chip (M3.1): its graphics computes in the memory the programs share
+    CARD_WORDS = N_("не хватило памяти графике чипа — закройте программы, которые занимают память, или снимите ролик "
+                    "короче или меньше")  # fmt: skip
+# a Mac's chip (M3.1) films Wan2.2-TI2V-5B only to try it - tens of minutes for a short clip: this long at most, and
+# no «Качественнее» (HD's 1280×704 - hours)
+MAC_VIDEO_S = 2.0
+MAC_HD_WORDS = N_("на Mac — без «Качественнее»: графика чипа снимала бы такой ролик часами")
+MAC_LONG_WORDS = N_("на Mac — ролик до {seconds} с: графика чипа снимает его десятки минут")
 
 
 def short_of_card(log: str) -> bool:
@@ -895,6 +908,11 @@ class Visual:
             said = "text" if mode == "text" else "picture" if "picture" not in model["modes"] else "frames"
             raise VisualError(tr(MODE_WORDS[said], name=model["name"]), 422)
         clip = model["clip"]  # the family's own (48.3)
+        if await self.on_chip():  # a Mac's chip (M3.1): a short small clip only - asked for more, in words
+            if spec.get("hd"):
+                raise VisualError(tr(MAC_HD_WORDS), 422)
+            if float(spec.get("seconds") or 2.0) > MAC_VIDEO_S:
+                raise VisualError(tr(MAC_LONG_WORDS, seconds=decimal(f"{MAC_VIDEO_S:g}")), 422)
         # the first frame's shape - but a film's scenes all have the film's (50.7: `shape_fixed`)
         own = first is None or bool(spec.get("shape_fixed"))
         shape = str(spec.get("shape") or "wide") if own else shape_of(*png_size(first))
@@ -1304,6 +1322,10 @@ class Visual:
         """Whether a picture model is here: a new chat is offered generate_image (29.6)."""
         return bool(await self._db.acall(installed))
 
+    async def on_chip(self) -> bool:
+        """Whether this computer films on a Mac's chip (M3.1: the machine's plan - `unified`)."""
+        return bool((await asyncio.to_thread(self._machine)).get("unified"))
+
     async def can_film(self) -> bool:
         """Whether a video model that films by words is here: a new chat is offered generate_video (29.8б), which films
         by words only - one that films only by a picture is not enough (48.10в, the review's finding 10)."""
@@ -1339,6 +1361,8 @@ class Visual:
             seconds = min(SECONDS[1], max(1.0, float(args.get("seconds") or 2.0)))
         except TypeError, ValueError:
             seconds = 2.0
+        if await self.on_chip():  # a Mac's chip (M3.1): a short clip only
+            seconds = min(seconds, MAC_VIDEO_S)
         # silent (52.3): a chat keeps its video as a WebP - a message's picture -, and a WebM is none
         spec = {"prompt": prompt[:4000], "shape": str(args.get("shape") or "wide"), "seconds": seconds,
                 "conversation_id": conversation_id, "sound": False}  # fmt: skip

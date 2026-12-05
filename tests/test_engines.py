@@ -3,6 +3,8 @@ which GitHub release holds it, the archives unpacked safely, and llama-swap's fi
 
 import io
 import os
+import stat
+import subprocess
 import sys
 import tarfile
 import zipfile
@@ -180,6 +182,44 @@ def test_the_picture_engines_pinned_build():
     assert [a["name"] for a in engines.pick_sd_cpp(pinned, "cpu")["assets"]] == [f"sd-master-{sha}-bin-win-cpu-x64.zip"]
     assert engines.pick_sd_cpp(release(engines.SD_TAG, f"sd-master-{sha}-bin-win-cuda12-x64.zip"), "cuda12") is None
     assert engines.pick_sd_cpp(release("master-1060-0000000", "sd-master-0000000-bin-win-cpu-x64.zip"), "cpu") is None
+
+
+def test_a_macs_picture_engine_is_its_one_arm64_zip():
+    """M3.1: stable-diffusion.cpp's macOS archive on the pinned tag - Metal and the processor in one program, named by
+    the macOS of the machine that built it (it drifts from release to release), no runtime beside it; its sd-server
+    has no `.exe`. The build «metal» says it is a Mac's: data, not this system's name (M2.2)."""
+    sha = engines.SD_TAG.rsplit("-", 1)[1]
+    mac = f"sd-master-{sha}-bin-Darwin-macOS-26.7.2-arm64.zip"
+    pinned = release(engines.SD_TAG, "sd-master-0000000-bin-Darwin-macOS-27.0-arm64.zip",
+                     f"sd-master-{sha}-bin-win-cpu-x64.zip", mac)  # fmt: skip
+    found = engines.pick_sd_cpp(pinned, "metal")
+    assert (found["tag"], found["build"], [a["name"] for a in found["assets"]]) == (engines.SD_TAG, "metal", [mac])
+    assert engines.pick_sd_cpp(release(engines.SD_TAG, f"sd-master-{sha}-bin-win-cpu-x64.zip"), "metal") is None
+    assert [a["name"] for a in engines.pick_sd_cpp(pinned, "cpu")["assets"]] == [f"sd-master-{sha}-bin-win-cpu-x64.zip"]
+    assert engines.sd_program("metal") == "sd-server" and engines.sd_program("cuda12") == "sd-server.exe"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a program's bit to run: Windows has none")
+def test_a_zip_made_on_a_mac_keeps_its_programs_bit(tmp_path):
+    """M3.1: sd.cpp's Mac archive is a zip - and `zipfile` writes every file without the bit to run its Unix maker
+    kept in it: sd-server would not start («Permission denied»). A program made on Unix comes out one to run; a
+    file not one to run there, or one from an archive made on Windows, stays as it is."""
+    archive = tmp_path / "sd.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        for name, system, mode, data in (("sd-server", 3, 0o755, b"#!/bin/sh\necho drawn\n"),
+                                         ("LICENSE.txt", 3, 0o644, b"MIT"),
+                                         ("start-server.bat", 0, 0o755, b"#!/bin/sh\necho no\n")):  # fmt: skip
+            member = zipfile.ZipInfo(name)
+            member.create_system, member.external_attr = system, (stat.S_IFREG | mode) << 16
+            zf.writestr(member, data)
+    folder = tmp_path / "engines" / "stable-diffusion.cpp" / "master-1-metal"
+    engines.unpack(archive, folder)
+    server = engines.sd_server_in(folder, "metal")
+    assert server == folder / "sd-server"
+    assert subprocess.run([server], capture_output=True, text=True, timeout=30).stdout == "drawn\n"  # it runs
+    assert not os.access(folder / "LICENSE.txt", os.X_OK) and not os.access(folder / "start-server.bat", os.X_OK)
+    with pytest.raises(engines.EngineError, match=r"sd-server\.exe"):
+        engines.sd_server_in(folder, "cuda12")  # a Windows build's program is another
 
 
 def test_archives_unpack_inside_their_folder_and_the_first_config(tmp_path):

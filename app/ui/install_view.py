@@ -69,6 +69,8 @@ SHOWN = ("done", "added", "failed", "paused", "trialwait")
 LIVE = ("queued", "downloading", "trialwait", "configuring", "trial")
 WHERE = {"gpu": N_("целиком в видеопамяти"), "split": N_("частью в ОЗУ"),
          "cpu": N_("на процессоре — видеокарта здесь не нарисовала")}  # fmt: skip
+MAC_WHERE = {"gpu": N_("целиком на графике чипа"), "split": N_("частью на процессоре"),
+             "cpu": N_("на процессоре — графика чипа здесь не нарисовала")}  # a Mac's chip (M3.1)  # fmt: skip
 # how much of the model a variant kept (41.3, hub.model_install.quality_of): words; the bits go to the tooltip
 QUALITY = {"same": N_("как у оригинала"), "near": N_("качество почти как у оригинала"),
            "less": N_("немного хуже оригинала"), "worse": N_("заметно хуже")}  # fmt: skip
@@ -348,13 +350,18 @@ def picture_place_text(fit: dict[str, Any]) -> str:
     """Where a picture or video model would be here, with its encoder and VAE (the fix after 0.1.15, the user's word:
     «≈ 35,7 ГБ с кодировщиком и VAE — помещается в видеопамять» on a 16 GB card - only the model goes there): «на
     видеокарте ≈ 12,3 ГБ, в памяти компьютера ≈ 23,4 ГБ — быстро», what the memory lacks - «не хватит памяти
-    компьютера: нужно ≈ 40,1 ГБ, есть ≈ 30,0 ГБ»; a family nobody ran here - «(по расчёту, не проверялась)»."""
+    компьютера: нужно ≈ 40,1 ГБ, есть ≈ 30,0 ГБ»; a family nobody ran here - «(по расчёту, не проверялась)». A Mac's
+    chip (M3.1, `unified`): «в общей памяти ≈ …» - one memory; a video family that does not film there - its words."""
+    if fit["verdict"] == "no" and fit.get("unified") and not fit.get("ram"):
+        return fit["words"]  # not this family at all - nothing to need or have
     if fit["verdict"] == "no":
         text = tr("{words}: нужно ≈ {need}, есть ≈ {have}", words=fit["words"], need=gb(fit.get("ram", 0)),
                   have=gb(fit.get("room", 0)))  # fmt: skip
     else:
         where = [tr("на видеокарте ≈ {size}", size=gb(fit["card"]))] if fit.get("card") else []
-        if fit.get("ram"):
+        if fit.get("unified"):
+            where = [tr("в общей памяти ≈ {size}", size=gb(fit.get("card", 0) + fit.get("ram", 0)))]
+        elif fit.get("ram"):
             where.append(tr("в памяти компьютера ≈ {size}", size=gb(fit["ram"])))
         text = tr("{where} — {words}", where=", ".join(where), words=fit["words"])
     return text if fit.get("checked") else tr("{text} (по расчёту, не проверялась)", text=text)
@@ -541,7 +548,7 @@ def with_hint(error: str) -> str:
     return f"{error}\n{plain[1]}" if plain and plain[1] not in error else error
 
 
-def trial_text(job: dict[str, Any]) -> str:
+def trial_text(job: dict[str, Any], *, unified: bool = False) -> str:
     trial = job.get("trial") or {}
     if trial.get("skipped"):
         return trial["skipped"]
@@ -549,8 +556,9 @@ def trial_text(job: dict[str, Any]) -> str:
         parts = [tr("загрузилась и ответила за {seconds} с", seconds=decimal(str(trial["seconds"])))]
         if trial.get("tok_s"):
             parts.append(tr("{speed} ток/с", speed=round(trial["tok_s"])))
-        if trial.get("where") in WHERE:
-            parts.append(tr(WHERE[trial["where"]]))
+        where = MAC_WHERE if unified else WHERE  # a Mac's chip (M3.1): its graphics, not the video memory
+        if trial.get("where") in where:
+            parts.append(tr(where[trial["where"]]))
         if len(trial.get("tries") or []) > 1:
             parts.append(tr("с {count}-й попытки — настройки уменьшены", count=len(trial["tries"])))
         return " · ".join(parts)
@@ -623,12 +631,13 @@ def advice_of(job: dict[str, Any]) -> str:
     return tr(SPLIT_ADVICE)
 
 
-def job_rows(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def job_rows(jobs: list[dict[str, Any]], *, unified: bool = False) -> list[dict[str, Any]]:
     return [{"id": j["id"], "name": j["name"], "modelId": j["model_id"], "repo": j["repo"], "status": j["status"],
              "ownFiles": bool(j.get("own_files", 1)),
              "statusWords": tr(LOST) if j.get("lost") else status_words(j["status"]),
              "percent": j.get("percent") or 0.0, "progress": progress_text(j),
-             "error": tr(LOST_WHY) if j.get("lost") else with_hint(j.get("error") or ""), "trial": trial_text(j),
+             "error": tr(LOST_WHY) if j.get("lost") else with_hint(j.get("error") or ""),
+             "trial": trial_text(j, unified=unified),
              "live": j["status"] in LIVE, "file": (file := job_file(j)), "actions": job_actions(j, file),
              "advice": advice_of(j)}
             for j in jobs if j["status"] != "removed"]  # fmt: skip
@@ -963,7 +972,7 @@ class InstallView(QObject):
 
     @Property(list, notify=changed)
     def jobs(self) -> list:
-        return job_rows(self._jobs)
+        return job_rows(self._jobs, unified=self._unified())
 
     @Property(int, notify=changed)
     def activeCount(self) -> int:
@@ -1670,7 +1679,7 @@ class InstallView(QObject):
                 self._heard[job["id"]] = {**(self._heard.get(job["id"]) or {}), **job}
             if job.get("status") == "done" and before != "done":
                 said = tr("Модель «{name}» установлена: {trial}", name=job.get("name"),
-                          trial=trial_text(job) or tr("готова"))  # fmt: skip
+                          trial=trial_text(job, unified=self._unified()) or tr("готова"))  # fmt: skip
                 self.app.flash(" ".join(s for s in (said, advice_of(job)) if s))
                 self.app.load_models()
                 self._catalog = []

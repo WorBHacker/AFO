@@ -15,7 +15,9 @@ releases, for a computer that has neither yet.
   names llama-server in a macro - the installer (10.1) adds the models.
 - stable-diffusion.cpp (pictures and videos, D55, 29.3): its sd-server, from the one release AFO was checked on - it
   publishes a build per commit, several a day, and some are broken (29.1); CUDA 12 for NVIDIA with its runtime
-  beside it, Vulkan, the processor's. Into `<engines>/stable-diffusion.cpp/<tag>-<build>`.
+  beside it, Vulkan, the processor's. A Mac's (M3.1) - the build «metal»: the release's one macOS zip, Metal and the
+  processor in one universal program, its sd-server without `.exe`; the zip's bit to run is kept (`unpack`). Into
+  `<engines>/stable-diffusion.cpp/<tag>-<build>`.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import sys
 import tarfile
 import threading
@@ -61,6 +64,8 @@ SWAP = "llama-swap.exe" if WINDOWS else "llama-swap"
 SD_CPP = "leejet/stable-diffusion.cpp"
 SD_TAG = "master-1053-5a1ba5d"  # checked on 2026-11-07 (29.1, docs/visual.md §2a); a newer one after the same trials
 SD_RUNTIME = "cudart-sd-bin-win-cu12-x64.zip"
+# a Mac's (M3.1): one universal zip - Metal and the processor -, named by the macOS of the machine that built it
+SD_MAC_ASSET = re.compile(r"^sd-master-([0-9a-f]{7})-bin-Darwin-macOS-[\d.]+-arm64\.zip$")
 CONFIG = """# llama-swap: one OpenAI-compatible address (http://127.0.0.1:8080/v1) for every local model.
 # Written by AFO's first-run wizard; models are added by {installer}. The model asked for is started,
 # the one running before it stopped (one graphics card).
@@ -158,10 +163,14 @@ def pick_llama_swap(release: dict[str, Any], *, system: str = "") -> dict[str, A
 
 
 def pick_sd_cpp(release: dict[str, Any], build: str) -> dict[str, Any] | None:
-    """The pinned release's Windows archive for this build (cuda12 | vulkan | cpu) and, for CUDA, its runtime:
-    {tag, build, assets}; None when the release is another or lacks them."""
+    """The pinned release's Windows archive for this build (cuda12 | vulkan | cpu) and, for CUDA, its runtime; a
+    Mac's (metal, M3.1) - its one macOS zip: {tag, build, assets}; None when the release is another or lacks them."""
     if release.get("tag_name") != SD_TAG:
         return None
+    if build == "metal":
+        archive = next((a for a in release.get("assets") or [] if (m := SD_MAC_ASSET.match(a["name"]))
+                        and m.group(1) == SD_TAG.rsplit("-", 1)[1]), None)  # fmt: skip
+        return {"tag": SD_TAG, "build": build, "assets": [_asset(archive)]} if archive is not None else None
     named = {a["name"]: a for a in release.get("assets") or []}
     archive = named.get(f"sd-master-{SD_TAG.rsplit('-', 1)[1]}-bin-win-{build}-x64.zip")
     runtime = named.get(SD_RUNTIME) if build == "cuda12" else None
@@ -173,16 +182,22 @@ def pick_sd_cpp(release: dict[str, Any], build: str) -> dict[str, Any] | None:
 async def sd_cpp_release(http: httpx.AsyncClient, build: str) -> dict[str, Any]:
     found = pick_sd_cpp(await github(http, SD_CPP, f"releases/tags/{SD_TAG}"), build)
     if found is None:
-        raise EngineError(tr("в выпуске stable-diffusion.cpp {tag} нет сборки {build} для Windows", tag=SD_TAG,
-                             build=build))  # fmt: skip
+        raise EngineError(tr("в выпуске stable-diffusion.cpp {tag} нет сборки {build} для {system}", tag=SD_TAG,
+                             build=build, system="macOS" if build == "metal" else "Windows"))  # fmt: skip
     return found
 
 
-def sd_server_in(folder: Path) -> Path:
-    """sd-server.exe in an unpacked stable-diffusion.cpp build."""
-    found = next(iter(sorted(folder.rglob("sd-server.exe"), key=lambda p: len(p.parts))), None)
+def sd_program(build: str) -> str:
+    """sd-server as a build's archive names it: a Mac's (metal, M3.1) without `.exe`."""
+    return "sd-server" if build == "metal" else "sd-server.exe"
+
+
+def sd_server_in(folder: Path, build: str = "") -> Path:
+    """sd-server in an unpacked stable-diffusion.cpp build - the program of that build's system."""
+    program = sd_program(build)
+    found = next(iter(sorted(folder.rglob(program), key=lambda p: len(p.parts))), None)
     if found is None:
-        raise EngineError(tr("в {folder} нет sd-server.exe", folder=folder))
+        raise EngineError(tr("в {folder} нет {program}", folder=folder, program=program))
     return found
 
 
@@ -212,7 +227,8 @@ async def llama_swap_release(http: httpx.AsyncClient) -> dict[str, Any]:
 def unpack(archive: Path, folder: Path) -> list[str]:
     """The archive's files into the folder (blocking); a name that would leave the folder is refused. A Mac's tar.gz
     (M2.3) - each file's bit to run kept, links among the libraries kept: one that leads out of the folder, a device
-    or another odd member is refused before anything is written."""
+    or another odd member is refused before anything is written. A zip made on Unix (sd.cpp's for a Mac, M3.1) keeps
+    its programs' bit to run off Windows - `zipfile` writes none."""
     folder.mkdir(parents=True, exist_ok=True)
     if archive.name.endswith((".tar.gz", ".tgz")):
         return _untar(archive, folder)
@@ -223,7 +239,18 @@ def unpack(archive: Path, folder: Path) -> list[str]:
             if not target.is_relative_to(root):
                 raise EngineError(tr("в архиве {archive} файл вне папки: {name}", archive=archive.name, name=name))
         zf.extractall(folder)
+        if os.name != "nt":
+            _keep_programs(zf, folder)
         return zf.namelist()
+
+
+def _keep_programs(zf: zipfile.ZipFile, folder: Path) -> None:
+    """A Unix maker's programs (its owner's bit to run) - the bit to run again; nothing else of the modes is taken."""
+    for member in zf.infolist():
+        mode = member.external_attr >> 16
+        if member.create_system == 3 and stat.S_ISREG(mode) and mode & stat.S_IXUSR:
+            path = folder / member.filename
+            path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
 def _untar(archive: Path, folder: Path) -> list[str]:

@@ -32,6 +32,7 @@ from PySide6.QtQuick import QQuickImageProvider
 
 from common.i18n import N_, tr
 from common.picture_sizes import CPU_PIXELS, GUIDANCE, SHAPES, STEPS, clip_of, fit, size_for, video_size
+from hub.gpu_card import GIVEN_WORDS
 
 from ..hub_client import HubError
 from .enhance_view import improvement
@@ -53,6 +54,7 @@ NO_KIND = {"picture": N_("Модели для картинок ещё нет —
 VIDEO_MODES = [("text", N_("Описание"), N_("по описанию")), ("picture", N_("Кадр"), N_("по картинке")),
                ("frames", N_("Два кадра"), N_("по двум кадрам"))]  # fmt: skip
 LENGTHS = [("1", N_("1 с")), ("2", N_("2 с")), ("3", N_("3 с"))]
+CHIP_S = 2.0  # a Mac's chip (M3.1, the hub's visual.MAC_VIDEO_S): a clip this long at most, and no HD
 STRENGTHS = [("little", N_("Чуть"), 0.3), ("some", N_("Заметно"), 0.6), ("much", N_("Сильно"), 0.85)]
 _TIER = {"fast": ("main", "light", "quality"), "quality": ("quality", "main", "light")}
 TUNING = ("steps", "cfg", "negative", "seed")  # a model's own settings («Стабилизация», portion 5), the hub's OWN_KEYS
@@ -196,6 +198,7 @@ class VisualView(QObject):
         self._clock: dict[str, float] = {}  # a video's time so far, its model giving no step (48's review)
         self._gallery = "all"  # the gallery: all, pictures or videos (48.7в)
         self._held = False  # the hub's queue waits for the person after «Выгрузить» (48.9д): its words change
+        self._chip = False  # (M3.1) the hub's status says the computer films on a Mac's chip
         app.statusChanged.connect(self._held_changed)
         self._making: set[str] = set()  # the videos whose MP4 the hub is making for the player (48.12)
         self._unplayable: dict[str, str] = {}  # those it could not make: why
@@ -237,6 +240,10 @@ class VisualView(QObject):
     def _chosen(self) -> dict[str, Any] | None:
         """The model chosen by name, of this mode's kind; None - «Авто»."""
         return next((m for m in self._kind() if self._model and m["model_id"] == self._model), None)
+
+    def _hd(self) -> bool:
+        """A video's «Качественнее» - the family's larger size; not on a Mac's chip (M3.1: hours)."""
+        return self._quality == "quality" and not self._chip
 
     def _video_model(self) -> dict[str, Any] | None:
         """The video's model: the one chosen, or (Авто) the first that films as asked."""
@@ -310,7 +317,7 @@ class VisualView(QObject):
 
     @Property(list, notify=changed)
     def lengths(self) -> list:
-        return [{"id": k, "name": tr(n)} for k, n in LENGTHS]
+        return [{"id": k, "name": tr(n)} for k, n in LENGTHS if not self._chip or float(k) <= CHIP_S]
 
     @Property(str, notify=changed)
     def length(self) -> str:
@@ -485,11 +492,14 @@ class VisualView(QObject):
                 return ""
             if self._video_mode != "text":  # by a picture (48.7б): the picture's shape - the hub sizes it
                 how = tr("по двум кадрам") if self._video_mode == "frames" else tr("по картинке")
-                return tr("{name} · {how} · {seconds} с", name=model["name"], how=how, seconds=self._length)
-            width, height = video_size(self._shape, self._quality == "quality",
-                                       clip_of(model.get("clip")))  # the family's own (48.3)  # fmt: skip
-            return tr("{name} · {width} × {height} · {seconds} с", name=model["name"], width=width,
-                      height=height, seconds=self._length)  # fmt: skip
+                text = tr("{name} · {how} · {seconds} с", name=model["name"], how=how, seconds=self._length)
+            else:
+                width, height = video_size(self._shape, self._hd(),
+                                           clip_of(model.get("clip")))  # the family's own (48.3)  # fmt: skip
+                text = tr("{name} · {width} × {height} · {seconds} с", name=model["name"], width=width,
+                          height=height, seconds=self._length)  # fmt: skip
+            # a Mac's chip (M3.1): how long, before it is filmed
+            return tr("{text} — графика чипа снимает его десятки минут", text=text) if self._chip else text
         model, width, height, why = self._plan()
         if model is None:
             return why
@@ -592,10 +602,17 @@ class VisualView(QObject):
         return self._gallery
 
     def _held_changed(self) -> None:
-        held = bool(self.app.status.get("studioHeld"))
-        if held != self._held:
-            self._held = held
+        held, chip = bool(self.app.status.get("studioHeld")), bool(self.app.status.get("unified"))
+        if (held, chip) != (self._held, self._chip):
+            self._held, self._chip = held, chip
+            if chip and float(self._length) > CHIP_S:
+                self._length = f"{CHIP_S:g}"
             self.changed.emit()
+
+    @Property(bool, notify=changed)
+    def onChip(self) -> bool:
+        """A Mac's chip (M3.1): a short small clip, and no other video family than Wan2.2-TI2V-5B."""
+        return self._chip
 
     @Property(list, notify=changed)
     def queue(self) -> list:
@@ -607,7 +624,7 @@ class VisualView(QObject):
             video = j.get("kind") == "video"
             step, steps = self._progress.get(j["id"], (0, 0))
             if j["status"] == "queued" and not steps:  # after «Выгрузить» it waits for the person (48.9д)
-                words = tr("видеокарта отдана — „Продолжить“") if self.app.status.get("studioHeld") else tr("в очереди")
+                words = tr(GIVEN_WORDS) if self.app.status.get("studioHeld") else tr("в очереди")
             elif j.get("enhance"):  # a video being improved (54.6)
                 words = improving((step, steps))
             elif video:
@@ -917,6 +934,8 @@ class VisualView(QObject):
     @Slot(str)
     def setLength(self, length: str) -> None:
         self._length = length if length in {k for k, _n in LENGTHS} else "2"
+        if self._chip and float(self._length) > CHIP_S:  # a Mac's chip (M3.1)
+            self._length = f"{CHIP_S:g}"
         self.changed.emit()
 
     @Slot()
@@ -996,7 +1015,7 @@ class VisualView(QObject):
             self.app.flash(tr("Выберите первый кадр"), ms=2500)
             return
         spec = {"prompt": self._prompt.strip(), "model": model["model_id"], "shape": self._shape,
-                "seconds": float(self._length), "hd": self._quality == "quality", "seed": seed}  # fmt: skip
+                "seconds": float(self._length), "hd": self._hd(), "seed": seed}  # fmt: skip
         if model.get("sound"):  # (52.5) «Со звуком» and what is heard; a model without is not asked of it
             spec["sound"] = self._sound
             if self._sound and self._sound_words.strip():

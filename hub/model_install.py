@@ -174,6 +174,17 @@ PICTURE_VERDICTS = {
     "cpu": N_("медленно: без видеокарты"),
     "no": N_("не хватит памяти компьютера"),
 }
+# a Mac's chip (M3.1): the model with its encoders and VAE in the one memory it shares - or not
+MAC_PICTURE_VERDICTS = {
+    "gpu": N_("помещается — на графике чипа"),
+    "tight": N_("впритык: если другие программы займут больше памяти, macOS уйдёт в подкачку — медленнее"),
+    "split": N_("часть на процессоре — медленнее"),
+    "cpu": N_("без графики чипа — на процессоре, медленно"),
+    "no": N_("не поместится: не хватает памяти"),
+}
+# the video a Mac's chip may try (M3.1): Wan2.2-TI2V-5B alone - the catalog's `mac`; every other family, in words
+MAC_VIDEO_NO = N_("на Mac — нет: из видео на графике чипа идёт только Wan2.2-TI2V-5B")
+MAC_VIDEO_SLOW = N_("только попробовать: десятки минут на короткий ролик")
 # («Стабилизация» portion 7) a variant in a format AFO's engines do not read (hf.foreign): its verdict "foreign", these
 # words, «Установить» refused
 FOREIGN_WORDS = {
@@ -221,8 +232,11 @@ def picture_sets() -> list[dict[str, Any]]:
 
 def picture_verdict(entry: dict[str, Any], machine: dict[str, Any]) -> str:
     """How a picture model runs here (hardware.pictures_for): fast | slow - minutes a picture, on the processor or
-    an integrated card; a video model (29.8): fast | slow | no - videos here only in the cloud."""
+    an integrated card; a video model (29.8): fast | slow | no - videos here only in the cloud; a Mac's chip (M3.1) -
+    only a family the catalog marks `mac` (Wan2.2-TI2V-5B), slowly."""
     if entry.get("kind") == "video":
+        if machine.get("unified") and not entry.get("mac"):
+            return "no"
         return {"local": "fast", "slow": "slow"}.get(machine.get("video", ""), "no")
     if entry["tier"] == "light":
         return "fast"
@@ -242,6 +256,30 @@ def _card_left(model: int, space: dict[str, Any], staging: int | None) -> tuple[
     return card, max(vram - SD_MARGIN_GIB, 0.0) - model / GIB - PICTURE_COMPUTE_GIB - stage
 
 
+def _chip_fit(model: int, parts: int, space: dict[str, Any], staging: int | None) -> str:
+    """picture_fit on a Mac's chip (M3.1): all of it - the model, its parts, the room for computing and the encoder's
+    staged tensor - in the one budget (`vram_gib`: the less of Metal's limit and the RAM macOS leaves); past Metal's
+    limit on a Mac whose RAM outgrows it - split, the processor computing the rest in the same memory; past the RAM -
+    no. What the desktop holds now (`picture_gib`) is not looked at: Metal's room is the process's own."""
+    stage = PICTURE_STAGING_GIB if staging is None else staging / GIB
+    need = (model + parts) / GIB + PICTURE_COMPUTE_GIB + stage + SD_MARGIN_GIB
+    left = space["vram_gib"] - need
+    if left >= 0:
+        return "tight" if left < TIGHT_GIB else "gpu"
+    return "split" if need <= space["vram_gib"] + space["ram_gib"] else "no"
+
+
+def picture_words(verdict: str, space: dict[str, Any]) -> str:
+    """A picture model's verdict in words - a Mac's chip's own (M3.1)."""
+    return tr((MAC_PICTURE_VERDICTS if space.get("unified") else PICTURE_VERDICTS)[verdict])
+
+
+def picture_room(space: dict[str, Any]) -> int:
+    """What a picture model may have of the computer's memory, bytes, for «нужно ≈ X, есть ≈ Y»: the RAM; a Mac's
+    chip (M3.1) - the one memory: its budget and what is left of the RAM beside it."""
+    return int((space["vram_gib"] + space["ram_gib"] if space.get("unified") else space["ram_gib"]) * GIB)
+
+
 def picture_fit(model: int, parts: int, space: dict[str, Any], staging: int | None = None) -> str:
     """How a picture model of `model` bytes with its encoders and VAE (`parts`) runs here (47.4, 47.9), as sd.cpp's
     auto-fit places them: gpu - the model with its room for computing on the card (the parts on the card's rest or in
@@ -249,7 +287,9 @@ def picture_fit(model: int, parts: int, space: dict[str, Any], staging: int | No
     more held by another program and it is split); split - the model in RAM, on the card in pieces: slower - and the
     parts with it, an encoder on the card would want room for the model's pieces too; cpu - no graphics card, all in
     RAM; no - not even the RAM holds them all. Whatever the picture's size: the places are chosen before it is asked.
-    `staging` - the encoder's largest tensor (Installer._staging)."""
+    `staging` - the encoder's largest tensor (Installer._staging). A Mac's chip - _chip_fit (M3.1)."""
+    if space.get("unified"):
+        return _chip_fit(model, parts, space, staging)
     card, left = _card_left(model, space, staging)
     if card and left >= 0 and parts / GIB <= left + space["ram_gib"]:
         return "tight" if left < TIGHT_GIB else "gpu"
@@ -265,7 +305,9 @@ def picture_place(model: int, parts: int, space: dict[str, Any], staging: int | 
     the computer's memory (split, cpu: all; no: all it would want)."""
     verdict = picture_fit(model, parts, space, staging)
     card = 0
-    if verdict in ("gpu", "tight"):
+    if space.get("unified"):  # a Mac's chip (M3.1): one memory - all of it there, or all it would want
+        card = model + parts if verdict in ("gpu", "tight", "split") else 0
+    elif verdict in ("gpu", "tight"):
         card = model + (parts if parts <= _card_left(model, space, staging)[1] * GIB else 0)
     return {"verdict": verdict, "card": card, "ram": model + parts - card}
 
@@ -385,7 +427,7 @@ def room(status: dict[str, Any] | None, reserve: dict[str, float] | None = None,
 
     A Mac's chip (M2.2, `unified`): its graphics computes in the RAM - a model may have the less of Metal's limit and
     the RAM macOS and the programs leave (card_reserve); its layers on the processor take the same RAM, so `ram_gib`
-    is what is left of it beside the graphics' share."""
+    is what is left of it beside the graphics' share; a picture model's is the same share (M3.1)."""
     reserve = reserve or default_reserve(status)
     gpu = (status or {}).get("gpu") or {}
     memory = (status or {}).get("memory") or {}
@@ -401,6 +443,8 @@ def room(status: dict[str, Any] | None, reserve: dict[str, float] | None = None,
     # a verdict; while llama-swap holds a model its share is not told from theirs - the window says that one unloads
     busy = short_now({"vram_gb": vram - BUSY_SLACK_GIB}, status) if vram > BUSY_SLACK_GIB and not loaded else ""
     picture = total - max(card_reserve(status, reserve), others or 0.0) if total else 0.0
+    if unified:  # M3.1: Metal's room is the process's own - what the desktop holds now is not taken from it
+        picture = vram
     return {"gpu": gpu.get("name") or "", "vram_total_gib": round(total, 1), "vram_gib": round(max(vram, 0.0), 1),
             "ram_total_gib": round(ram_total, 1), "ram_gib": round(max(ram, 0.0), 1), "loaded": loaded,
             "busy": busy, "picture_gib": round(max(picture, 0.0), 1), "unified": unified}  # fmt: skip
@@ -1508,9 +1552,13 @@ class Installer:
                 continue
             (rest, coming, staging), model = found, int(o["params"] * FIT_BITS / 8)
             place = picture_place(model, rest, space, staging)
-            o["fit"] = {"gb": round((model + rest) / 1e9, 1), "quant": FIT_QUANT, **place,
-                        "words": tr(PICTURE_VERDICTS[place["verdict"]]), "parts": rest, "download": model + coming,
-                        "room": int(space["ram_gib"] * GIB),
+            words = picture_words(place["verdict"], space)
+            if space.get("unified") and sets[o["family"]].get("kind") == "video" and not sets[o["family"]].get("mac"):
+                place = {"verdict": "no", "card": 0, "ram": 0}  # a Mac's chip (M3.1): not this video family at all
+                words = tr(MAC_VIDEO_NO)
+            o["fit"] = {"gb": round((model + rest) / 1e9, 1), "quant": FIT_QUANT, **place, "words": words,
+                        "parts": rest, "download": model + coming, "room": picture_room(space),
+                        "unified": bool(space.get("unified")),
                         "checked": bool(sets[o["family"]].get("checked"))}  # fmt: skip
         if wanted:
             await self._keep_answers()
@@ -1596,7 +1644,12 @@ class Installer:
             words = {"fast": tr("быстро"), "slow": tr("медленно — минуты на картинку"),
                      "no": tr("видео на этом компьютере — только в облаке")}  # fmt: skip
             if entry.get("kind") == "video" and verdict == "slow":
-                words["slow"] = tr("медленно — минуты на секунду видео")
+                slow = MAC_VIDEO_SLOW if machine.get("unified") else N_("медленно — минуты на секунду видео")
+                words["slow"] = tr(slow)
+            if machine.get("unified") and entry.get("kind") == "video":  # a Mac's chip (M3.1): its own words
+                ram = decimal(f"{hardware.VIDEO_RAM_GIB:g}")
+                small = tr("видео на этом Mac — нет: нужно от {ram} ГБ памяти", ram=ram)
+                words["no"] = small if entry.get("mac") else tr(MAC_VIDEO_NO)
             shown = {**entry, "kind": entry.get("kind", "image"), "verdict": verdict, "words": words[verdict],
                      "purpose_words": [tr(PURPOSES[p]) for p in entry["purposes"]],
                      "recommended": entry["tier"] == ("main" if machine.get("pictures") == "main" else "light"),
@@ -1626,6 +1679,7 @@ class Installer:
         parts_of: dict[str, list[dict[str, Any]]] = {}
         for entry in families:  # 48.2: each family's model of the repository, with that family's parts
             variants = family_variants(entry, found["files"])
+            refused = bool(space.get("unified") and entry.get("kind") == "video" and not entry.get("mac"))  # M3.1
             if not variants:
                 continue
             listed = await self.picture_files(entry)
@@ -1639,12 +1693,16 @@ class Installer:
                 odd = hf.foreign_files(v["files"])  # (portion 7) a format sd.cpp does not read: not where, but that
                 if odd:
                     place = {**place, "verdict": "foreign"}
+                elif refused:  # a Mac's chip (M3.1): not this video family, whatever it would take
+                    place = {"verdict": "no", "card": 0, "ram": 0}
+                words = tr(FOREIGN_WORDS[odd]) if odd else tr(MAC_VIDEO_NO) if refused else picture_words(
+                    place["verdict"], space)  # fmt: skip
                 shown.append({"family": entry["id"], "name": entry["name"], "quant": v["quant"], "size": v["size"],
                               "gb": round(v["size"] / 1e9, 1), "bits": bits, "quality": quality_of(bits), **place,
-                              "words": tr(FOREIGN_WORDS[odd] if odd else PICTURE_VERDICTS[place["verdict"]]),
-                              "with_parts": v["size"] + with_parts,
+                              "words": words, "with_parts": v["size"] + with_parts,
                               "coming": v["size"] + coming, "modes": entry.get("modes") or ["text"],
-                              "room": int(space["ram_gib"] * GIB), "checked": bool(entry.get("checked")),
+                              "room": picture_room(space), "unified": bool(space.get("unified")),
+                              "checked": bool(entry.get("checked")),
                               "files": [{k: f[k] for k in ("path", "role", "size")} for f in v["files"]]})  # fmt: skip
         if not shown:
             raise InstallError(tr("в {repo} нет файлов модели GGUF", repo=repo), 404)
@@ -1676,9 +1734,10 @@ class Installer:
 
     async def _engine_files(self, build: str) -> list[dict[str, Any]]:
         """The picture engine's archives the config does not name yet: its pinned build for this computer and, beside
-        a card's, the processor's (29.4в: ~18 MB, the ladder's last rung)."""
+        a card's, the processor's (29.4в: ~18 MB, the ladder's last rung) - not beside a Mac's chip (M3.1: on one memory
+        that rung frees nothing, and the Mac's one program computes on the processor too)."""
         text = await asyncio.to_thread(config_text)
-        builds = {SD_MACRO: build} | ({SD_CPU_MACRO: "cpu"} if build != "cpu" else {})
+        builds = {SD_MACRO: build} | ({SD_CPU_MACRO: "cpu"} if build not in ("cpu", "metal") else {})
         out = []
         for macro, wanted in builds.items():
             if sd_server(text, macro) is not None:
@@ -1863,6 +1922,10 @@ class Installer:
             return same
         machine = await asyncio.to_thread(self.machine)
         video = entry.get("kind") == "video"
+        if video and machine.get("unified") and not entry.get("mac"):  # a Mac's chip (M3.1): before anything is asked
+            raise InstallError(tr("{name}: {words}", name=entry["name"], words=tr(MAC_VIDEO_NO)))
+        if video and machine.get("unified") and picture_verdict(entry, machine) == "no":  # a Mac without the memory
+            raise InstallError(machine.get("why", ""))
         if video and not found_repo and picture_verdict(entry, machine) == "no":  # the set's: its measured thresholds
             raise InstallError(tr("видео на этом компьютере — только в облаке: {why}", why=machine.get("why", "")))
         parts = {**entry, "files": [f for f in entry["files"] if f["role"] not in PICTURE_MAIN]}
@@ -1882,7 +1945,7 @@ class Installer:
                 self.space))  # fmt: skip
             if verdict == "no":
                 raise InstallError(tr("{name}: {words}", name=f"{repo_name(repo)} {quant}",
-                                      words=tr(PICTURE_VERDICTS["no"])))  # fmt: skip
+                                      words=picture_words("no", await asyncio.to_thread(self.space))))  # fmt: skip
         engine = await self._engine_files(machine["build"])
         root = self._root(spec, await asyncio.to_thread(self.drives))
         folder = root / "pictures" / (repo.replace("/", os.sep) if own else entry["id"])
@@ -2723,7 +2786,7 @@ class Installer:
                 try:
                     for f in parts:
                         await asyncio.to_thread(engines.unpack, _dest(folder, f), target)
-                    server = engines.sd_server_in(target)
+                    server = engines.sd_server_in(target, build)
                 except engines.EngineError as exc:
                     raise InstallError(str(exc), 502) from exc
                 text = llama_config.with_macro(text, macro, engines.macro_of(server))  # ВО22: an apostrophe in it

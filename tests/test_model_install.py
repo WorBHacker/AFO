@@ -167,11 +167,28 @@ ODD = {"someone/Odd-GGUF": {"Odd-Q4_K_M.gguf": tiny_gguf(60_000), "Odd-IQ4_KS.gg
                                 "Strange-Q4_0.gguf": tiny_gguf(55_000, types=(2, 31)),
                                 "Strange-Q8_0.gguf": tiny_gguf(70_000, types=(8, 0, 1))}}  # fmt: skip
 REPOS = {**PICTURES, **DRAFTS, **ODD}  # served beside the Tiny model's: their info, tree and files
+
+
+def _unix_zip(files: dict[str, tuple[bytes, int]]) -> bytes:
+    """A zip as a Mac's `zip` makes it (M3.1): each file's Unix mode kept in it - the program's bit to run."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        for name, (data, mode) in files.items():
+            member = zipfile.ZipInfo(name)
+            member.create_system, member.external_attr = 3, (stat.S_IFREG | mode) << 16
+            zf.writestr(member, data)
+    return buffer.getvalue()
+
+
 ENGINE = {f"sd-master-{engines.SD_TAG.rsplit('-', 1)[1]}-bin-win-cuda12-x64.zip":
           _zip({"sd-server.exe": b"MZ server", "ggml-cuda.dll": b"MZ"}),
           "cudart-sd-bin-win-cu12-x64.zip": _zip({"cudart64_12.dll": b"MZ"}),
           f"sd-master-{engines.SD_TAG.rsplit('-', 1)[1]}-bin-win-cpu-x64.zip":
           _zip({"sd-server.exe": b"MZ cpu server", "ggml-cpu-x64.dll": b"MZ"})}  # fmt: skip
+# a Mac's (M3.1): one universal zip - Metal and the processor -, its sd-server without `.exe`
+MAC_ENGINE = {f"sd-master-{engines.SD_TAG.rsplit('-', 1)[1]}-bin-Darwin-macOS-26.7.2-arm64.zip":
+              _unix_zip({"sd-server": (b"#!/bin/sh\necho metal server\n", 0o755),
+                         "libstable-diffusion.dylib": (b"\xcf\xfa\xed\xfe", 0o644)})}  # fmt: skip
 
 
 class FakeHub(BaseHTTPRequestHandler):
@@ -289,11 +306,11 @@ class FakeHub(BaseHTTPRequestHandler):
         elif path == f"/repos/{engines.SD_CPP}/releases/tags/{engines.SD_TAG}":
             assets = [{"name": name, "browser_download_url": f"http://127.0.0.1:{self.port}/gh/{name}",
                        "size": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
-                      for name, data in ENGINE.items()]  # fmt: skip
+                      for name, data in (ENGINE | MAC_ENGINE).items()]  # fmt: skip
             self._json({"tag_name": engines.SD_TAG, "assets": assets})
         elif path.startswith("/gh/"):
             FakeHub.github_auth.append(self.headers.get("Authorization"))
-            self._send_file(path.removeprefix("/gh/"), ENGINE, slow=self.github_slow)
+            self._send_file(path.removeprefix("/gh/"), ENGINE | MAC_ENGINE, slow=self.github_slow)
         else:
             self._json({"error": "not found"}, 404)
 
@@ -1004,6 +1021,86 @@ CLIP = {"id": "clip", "name": "Clip", "kind": "video", "purposes": ["video"], "t
                   {"role": "vae", "repo": "test/Vae", "path": "split_files/vae/vae.safetensors"}]}  # fmt: skip
 MACHINE = {"build": "cuda12", "card": "RTX", "memory_gib": 15.6, "pictures": "main", "quality": False,
            "video": "local", "tiles": False, "why": "RTX: картинки 1024 × 1024 за секунды"}  # fmt: skip
+
+
+MAC_MACHINE = {"build": "metal", "card": "Apple M1 Pro", "memory_gib": 11.5, "pictures": "main", "quality": True,
+               "video": "slow", "tiles": True, "unified": True,
+               "why": "Apple M1 Pro: картинки на графике чипа, в общей памяти — моделям до 11,5 ГБ"}  # fmt: skip
+MAC_SPACE = {"gpu": "Apple M1 Pro", "vram_total_gib": 11.8, "vram_gib": 11.5, "ram_total_gib": 16.0, "ram_gib": 0.0,
+             "picture_gib": 10.0, "unified": True}  # fmt: skip
+
+
+def test_a_macs_picture_model_is_judged_in_its_one_memory():
+    """M3.1: a Mac's chip draws in the memory it shares - a picture model with its encoders and VAE, its room for
+    computing and the encoder's staged tensor fit the one budget (room()'s `vram_gib`: the less of Metal's limit and
+    the RAM macOS leaves) or not; no «on the card, the rest in RAM» (that RAM is the same), no processor's rung; what
+    the desktop holds now does not move it - Metal's room is the process's own (`picture_gib` is a card's). A bigger
+    Mac whose RAM outgrows Metal's limit: a model past the limit is split - part of it computed by the processor."""
+    assert mi.picture_fit(int(2.4 * GIB), int(3.0 * GIB), MAC_SPACE) == "gpu"  # FLUX.2-klein-4B and its parts
+    assert mi.picture_fit(int(2.4 * GIB), int(3.0 * GIB), {**MAC_SPACE, "picture_gib": 2.0}) == "gpu"
+    assert mi.picture_fit(int(4.0 * GIB), int(4.2 * GIB), MAC_SPACE) == "tight"  # less than TIGHT_GIB to spare
+    assert mi.picture_fit(int(4.2 * GIB), int(5.7 * GIB), MAC_SPACE) == "no"  # Qwen-Image 2.1
+    big = {**MAC_SPACE, "vram_total_gib": 48.0, "vram_gib": 48.0, "ram_total_gib": 64.0, "ram_gib": 11.5}
+    assert mi.picture_fit(int(40 * GIB), int(10 * GIB), big) == "split"
+    assert mi.picture_fit(int(50 * GIB), int(10 * GIB), big) == "no"
+    assert mi.room(MAC, mi.MAC_RESERVE, others=3.0)["picture_gib"] == 11.5  # the desktop's 3 GB are not Metal's
+    place = mi.picture_place(int(2.4 * GIB), int(3.0 * GIB), MAC_SPACE)
+    assert place == {"verdict": "gpu", "card": int(2.4 * GIB) + int(3.0 * GIB), "ram": 0}  # all of it in the one
+    assert mi.picture_words("gpu", MAC_SPACE) == "помещается — на графике чипа"
+    assert mi.picture_words("gpu", {"vram_gib": 15.0, "ram_gib": 61.0}) == "быстро"  # a card's: as it was
+    assert mi.picture_room(MAC_SPACE) == int(11.5 * GIB) and mi.picture_room(big) == int(59.5 * GIB)
+    assert mi.picture_room({"vram_gib": 15.0, "ram_gib": 61.0}) == int(61.0 * GIB)  # a card's: the RAM, as it was
+
+    # the video a Mac's chip may try (M3.1): Wan2.2-TI2V-5B alone - the catalog's `mac`; every other one: no
+    ti2v = {"id": "wan2.2-ti2v-5b-turbo", "kind": "video", "tier": "video", "mac": True}
+    ltx = {"id": "ltx-2.3-distilled", "kind": "video", "tier": "video"}
+    assert mi.picture_verdict(ti2v, MAC_MACHINE) == "slow" and mi.picture_verdict(ltx, MAC_MACHINE) == "no"
+    assert mi.picture_verdict(ti2v, {**MAC_MACHINE, "video": "cloud"}) == "no"  # an 8 GB Mac
+    assert mi.picture_verdict(ltx, MACHINE) == "fast"  # a card's: as it was
+    shipped = json.loads(Path(mi.__file__).with_name("model_catalog.json").read_text(encoding="utf-8"))["pictures"]
+    assert sorted(e["id"] for e in shipped if e.get("mac")) == ["wan2.2-ti2v-5b", "wan2.2-ti2v-5b-turbo"]
+
+
+def test_a_macs_picture_model_comes_with_the_metal_engine_alone(hub, monkeypatch):
+    """M3.1: on a Mac's chip a picture model brings sd.cpp's Mac zip - one universal program, Metal and the processor
+    -, its sd-server a program to run in `<tag>-metal`; no processor's build beside it and no `-cpu` block (on one
+    memory that rung frees nothing). A video family other than Wan2.2-TI2V-5B is refused in words before anything
+    is asked or downloaded; on a Mac without the memory for a video - its own words, not «в облаке»."""
+    monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{FakeHub.port}")
+    catalog = json.loads(mi.CATALOG.read_text(encoding="utf-8"))
+    catalog["pictures"] = [DRAW, CLIP, {**CLIP, "id": "probe", "name": "Probe", "mac": True}]
+    mi.CATALOG.write_text(json.dumps(catalog), encoding="utf-8")
+    installer = hub.app.state.installer
+    monkeypatch.setattr(installer, "machine", lambda: MAC_MACHINE)
+    listed = {m["id"]: m for m in hub.get("/v1/install/pictures").json()["models"]}
+    assert (listed["draw"]["verdict"], listed["clip"]["verdict"], listed["probe"]["verdict"]) == ("fast", "no", "slow")
+    assert listed["clip"]["words"] == "на Mac — нет: из видео на графике чипа идёт только Wan2.2-TI2V-5B"
+    assert listed["probe"]["words"] == "только попробовать: десятки минут на короткий ролик"
+
+    job = hub.post("/v1/install/pictures", json={"id": "draw"}).json()["job"]
+    assert [(f["role"], f.get("build")) for f in job["files"]] == [
+        ("engine", "metal"), ("diffusion-model", None), ("llm", None), ("vae", None)]  # fmt: skip
+    done = wait_for(hub, job["id"], "done", "failed")
+    assert done["status"] == "done", done["error"]
+    assert done["plan"]["build"] == "metal" and "cpu" not in done["plan"]
+    text = hub.config.read_text(encoding="utf-8")
+    server = engines_home() / "stable-diffusion.cpp" / f"{engines.SD_TAG}-metal" / "sd-server"
+    assert lc.macros(text)["sd_server"] == f'"{server.as_posix()}"' and "sd_server_cpu" not in lc.macros(text)
+    if os.name != "nt":
+        assert os.access(server, os.X_OK)  # the zip's bit to run kept
+    assert "draw-cpu" not in lc.model_blocks(text)
+
+    FakeHub.github_auth.clear()
+    refused = hub.post("/v1/install/pictures", json={"id": "clip"})
+    assert refused.status_code == 409 and refused.json()["detail"] == (
+        "Clip: на Mac — нет: из видео на графике чипа идёт только Wan2.2-TI2V-5B")  # fmt: skip
+    found = hub.post("/v1/install/pictures", json={"id": "clip", "repo": "someone/Clip-Fine-GGUF", "quant": "Q4_K_M"})
+    assert found.status_code == 409 and "только Wan2.2-TI2V-5B" in found.json()["detail"]  # one found by search alike
+    small_mac = {**MAC_MACHINE, "video": "cloud", "why": "видео на этом Mac — нет: нужно от 16 ГБ памяти"}
+    monkeypatch.setattr(installer, "machine", lambda: small_mac)
+    small = hub.post("/v1/install/pictures", json={"id": "probe"})
+    assert small.status_code == 409 and small.json()["detail"] == "видео на этом Mac — нет: нужно от 16 ГБ памяти"
+    assert not FakeHub.github_auth and len(hub.get("/v1/install/jobs").json()["jobs"]) == 1  # nothing else asked
 
 
 def test_a_picture_model_installed_with_its_engine_tried_and_removed(hub, monkeypatch):
@@ -2358,6 +2455,41 @@ def test_a_found_video_model_among_the_others_of_its_repository(hub, monkeypatch
 
     hub.delete(f"/v1/install/models/{done['model_id']}")
     assert not (folder / "pair_low_noise_Q4_0.gguf").exists() and not (folder / "pair_high_noise_Q4_0.gguf").exists()
+
+
+def test_a_macs_found_picture_models_say_where_they_go_in_its_one_memory(hub, monkeypatch):
+    """M3.1: on a Mac's chip a found model of a known family - its repository's variants and the search's estimate -
+    goes in the one memory, in the chip's words, «есть ≈» its whole budget; a video family that does not film there
+    (not the catalog's `mac`) - each variant refused in words, nothing to need or have."""
+    catalog = json.loads(mi.CATALOG.read_text(encoding="utf-8"))
+    mi.CATALOG.write_text(json.dumps({**catalog, "pictures": [DRAW, FILM]}), encoding="utf-8")
+    installer = hub.app.state.installer
+    monkeypatch.setattr(installer, "machine", lambda: MAC_MACHINE)
+    for name in ("PICTURE_COMPUTE_GIB", "PICTURE_STAGING_GIB", "SD_MARGIN_GIB", "TIGHT_GIB"):  # the stand: kilobytes
+        monkeypatch.setattr(mi, name, 0.0)
+    space = {**MAC_SPACE, "vram_gib": 1.0, "ram_gib": 0.0}
+    monkeypatch.setattr(installer, "space", lambda: space)
+
+    film = hub.get("/v1/install/pictures/repo/someone/Film-Two-GGUF").json()
+    assert film["variants"] and all(
+        (v["verdict"], v["words"], v["unified"]) == ("no", "на Mac — нет: из видео на графике чипа идёт только "
+                                                     "Wan2.2-TI2V-5B", True) for v in film["variants"])  # fmt: skip
+    draw = hub.get("/v1/install/pictures/repo/someone/Draw-More-GGUF").json()
+    fitting = [v for v in draw["variants"] if v["verdict"] == "gpu"]
+    assert fitting and all(v["words"] == "помещается — на графике чипа" and v["unified"] for v in fitting)
+    assert all(v["room"] == int(1.0 * mi.GIB) and v["ram"] == 0 for v in fitting)  # all of it in the one memory
+
+    made = "2026-11-15T00:00:00.000Z"
+    extra = [{"id": "someone/Draw-More-GGUF", "downloads": 1, "likes": 0, "trendingScore": 0, "createdAt": made,
+              "lastModified": made, "tags": ["gguf", "text-to-image", *BASES["someone/Draw-More-GGUF"]],
+              "gguf": {"total": 100_000}}]  # fmt: skip
+    SEARCH.extend(extra)
+    try:
+        fit = hub.get("/v1/install/search", params={"q": "draw-more"}).json()["models"][0]["fit"]
+        assert (fit["verdict"], fit["words"], fit["unified"], fit["ram"]) == (
+            "gpu", "помещается — на графике чипа", True, 0)  # fmt: skip
+    finally:
+        del SEARCH[-len(extra) :]
 
 
 def test_a_variant_in_a_format_afos_engines_do_not_read_is_marked_and_not_installed(hub, monkeypatch):

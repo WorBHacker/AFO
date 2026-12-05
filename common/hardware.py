@@ -21,7 +21,8 @@ import re
 import sys
 from typing import Any
 
-from .i18n import tr
+from .i18n import decimal, tr
+from .llama_memory import MAC_RAM_RESERVE_GIB
 
 GIB = 1024**3
 DISPLAY_CLASS = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
@@ -215,7 +216,10 @@ def pictures_for(cards: list[dict[str, Any]], nvidia: dict[str, Any] | None, *, 
     """What pictures and videos this computer can make, before its trial run (D55, 29.2): the engine's build
     (cuda12 | vulkan | cpu), the card it runs on and its memory, the pictures' tier (main: FLUX.2-klein; light: SDXS
     and the main one slowly), whether Z-Image-Turbo is offered, the video (local | slow | cloud), whether a video's
-    VAE goes in tiles. `cards` - dxgi_adapters()."""
+    VAE goes in tiles. `cards` - dxgi_adapters(); a Mac's chip among them (M3.1) - its plan (_chip_pictures)."""
+    chip = next((c for c in cards if c.get("unified")), None)
+    if chip is not None:
+        return _chip_pictures(chip, ram_gib)
     discrete = sorted((c for c in cards if c["dedicated_gib"] >= INTEGRATED_GIB), key=lambda c: -c["dedicated_gib"])
     green = next((c for c in discrete if c["vendor"] == "nvidia"), None)
     compute = tuple((nvidia or {}).get("compute") or (0, 0))
@@ -241,9 +245,30 @@ def pictures_for(cards: list[dict[str, Any]], nvidia: dict[str, Any] | None, *, 
     return plan | {"why": _pictures_why(plan, card, compute, nvidia)}
 
 
+def _chip_pictures(chip: dict[str, Any], ram_gib: float) -> dict[str, Any]:
+    """A Mac's chip (M3.1): sd.cpp's Metal build, in the memory it shares - its budget the less of Metal's limit and
+    the RAM macOS and the programs leave (M2.2: the installer judges each model by the person's own reserve); a video
+    only to try from VIDEO_RAM_GIB of memory on (the installer allows Wan2.2-TI2V-5B alone); the VAE in tiles always -
+    on one memory what it saves is the models' too."""
+    ram = chip.get("ram_gib") or ram_gib
+    memory = round(max(min(chip["vram_gib"], ram - MAC_RAM_RESERVE_GIB), 0.0), 1)
+    plan = {"build": "metal", "card": chip["name"], "memory_gib": memory,
+            "pictures": "main" if memory >= MAIN_GIB else "light", "quality": memory >= QUALITY_GIB,
+            "video": "slow" if memory >= VIDEO_GIB and ram >= VIDEO_RAM_GIB else "cloud", "tiles": True,
+            "unified": True}  # fmt: skip
+    where = tr("{card}: картинки на графике чипа, в общей памяти — моделям до {gib} ГБ", card=chip["name"],
+               gib=decimal(f"{memory:g}"))  # fmt: skip
+    if plan["video"] == "slow":
+        video = tr("видео — только попробовать, одной моделью Wan2.2-TI2V-5B: десятки минут на короткий ролик")
+    else:
+        video = tr("видео на этом Mac — нет: нужно от {ram} ГБ памяти", ram=decimal(f"{VIDEO_RAM_GIB:g}"))
+    return plan | {"why": f"{where}; {video}"}
+
+
 def pictures_here(ram_gib: float) -> dict[str, Any]:
-    """pictures_for() of this computer."""
-    return pictures_for(dxgi_adapters(), nvidia_driver(), vulkan=vulkan_loader(), ram_gib=ram_gib)
+    """pictures_for() of this computer - a Mac's chip too (M3.1)."""
+    chips = [c for c in adapters() if c.get("unified")] if sys.platform == "darwin" else []
+    return pictures_for(dxgi_adapters() + chips, nvidia_driver(), vulkan=vulkan_loader(), ram_gib=ram_gib)
 
 
 def _pictures_why(plan: dict[str, Any], card: dict[str, Any] | None, compute: tuple, nvidia: dict | None) -> str:
