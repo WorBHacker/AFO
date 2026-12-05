@@ -139,7 +139,11 @@ class Programs(QObject):
             return tr("Хаб ещё не искал программы")
         allowed = sum(1 for p in self._programs if p.get("decision") == "allow" and visible(p))
         when = tr("Последний поиск — {time}. ", time=local_time(self._scanned_at)[-5:]) if self._scanned_at else ""
-        return when + tr("Агенту разрешено программ: {count}. Не решённая — то же, что запрещённая.", count=allowed)
+        return when + tr(
+            "Агенту разрешено программ: {count}. Не решённую агент без вас не трогает — откроет, только спросив; в "
+            "режиме «Полный» он управляет любой, кроме запрещённых.",
+            count=allowed,
+        )
 
     @Property(bool, notify=changed)
     def empty(self) -> bool:

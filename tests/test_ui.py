@@ -4452,6 +4452,8 @@ def test_the_programs_window_part(app):
     assert [r["name"] for r in progs.rows.rows] == ["7-Zip", "Блокнот", "Telegram"]
     assert [q["name"] for q in progs.pending] == ["Telegram"] and progs.offer == 0
     assert progs.filters[0]["name"] == "Все 3" and "Агенту разрешено программ: 1" in progs.status
+    # the settings' audit (Н11): an undecided program is not a denied one - opened after asking, «Полный» drives it
+    assert "«Полный»" in progs.status and "спросив" in progs.status and "запрещённая" not in progs.status
 
     asked = []
     progs.pendingChanged.connect(lambda: asked.append(len(progs.pending)))

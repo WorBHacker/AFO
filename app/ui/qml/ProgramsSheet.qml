@@ -3,7 +3,8 @@ import QtQuick.Controls.Basic
 import QtQuick.Dialogs
 
 // The programs of this computer and what the autonomous agent may control (D43): search, a filter by decision, and
-// per program "allowed" / "denied" (choosing the chosen one again takes the decision back). Not decided is no.
+// per program "allowed" / "denied" (choosing the chosen one again takes the decision back). Not decided: the agent
+// asks before it opens one; in «Полный» (D56) it controls any program that is not denied.
 Sheet {
     id: sheet
     objectName: "programsSheet"
@@ -15,7 +16,7 @@ Sheet {
     Text {
         width: parent.width
         wrapMode: Text.Wrap
-        text: qsTr("Автономный агент сможет управлять только разрешёнными программами. Хаб сам находит программы из меню «Пуск» и Microsoft Store и спрашивает о каждой новой.")
+        text: qsTr("Разрешённой программой автономный агент управляет сам, запрещённую не трогает. Не решённую он откроет, только спросив вас, а в режиме «Полный» управляет любой, кроме запрещённых. Хаб сам находит программы из меню «Пуск» и Microsoft Store и спрашивает о каждой новой.")
         color: Theme.p.text_soft
         font.family: Theme.uiFont
         font.pixelSize: 13
