@@ -20,6 +20,8 @@ DRAFT_COMPUTE_GIB = 0.3  # a small draft model's (42.2): mostly its logits over 
 # the desktop keep, the RAM Windows 11 keeps
 RESERVE_GIB = 1.0
 RAM_RESERVE_GIB = 3.0
+# how far the person may set them (38.3): the hub refuses past these, «Настройки → Модели» says them under the fields
+RESERVE_BOUNDS = {"vram_gib": (0.0, 8.0), "ram_gib": (0.0, 32.0)}
 
 
 QUANT_BLOCK = 32  # llama.cpp's quantized KV cache types (q8_0, q4_0, q5_1, ...) keep blocks of 32 values

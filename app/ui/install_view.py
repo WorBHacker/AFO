@@ -8,6 +8,7 @@ The hub does the work (hub/model_install.py); this only shows it and asks. Words
 
 from __future__ import annotations
 
+import math
 from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -16,6 +17,7 @@ from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
 
 from common import kept_json
 from common.i18n import N_, decimal, language, tr
+from common.llama_memory import RESERVE_BOUNDS
 from common.plain_errors import explain
 
 from .visual_view import VIDEO_MODES
@@ -602,6 +604,9 @@ class InstallView(QObject):
     shownAsked = Signal()  # the Studio led to a card (the fix after 0.1.15): the sheet scrolls to it once
     partsChanged = Signal()  # a part of «Улучшить…» or «Звук фильма» downloads (2026-11-27): «Установки» lists it
     statusChanged = Signal()  # the status bar's line: an install's, or a part's download (portion 5)
+    # the memory reserve alone (the settings' audit, Н4): `changed` comes every second of a download, and the reserve's
+    # fields, bound to it, took the stored number back over the one being typed
+    reserveChanged = Signal()
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -645,22 +650,30 @@ class InstallView(QObject):
         self._local: dict[str, Any] = {}  # the models found on the drives (15.1)
         self._pending: dict[str, str] = {}  # an action asked of the hub, not answered yet -> its word (0.1.16 step 9а)
         self._reserve_next: tuple[float, float] | None = None  # a reserve typed while one was on its way: after it
+        self._reserve_asked = False  # «Настройки → Модели» has been opened: its reserve is read when the hub comes
 
     # ================= for QML =================
 
-    @Property("QVariantMap", notify=changed)
+    @Property("QVariantMap", notify=reserveChanged)
     def reserve(self) -> dict:
         """«Настройки → Модели»: what a model may not count on of the memory, as the hub keeps it (38.3); {} until it
-        says."""
+        says. `bounds` - how far it may be set (the settings' audit, Н14: they were said only by a refusal)."""
         found = self._system.get("reserve") or {}
         if not found:
             return {}
         default = found.get("default") or {}
+
+        def span(key: str) -> str:
+            low, high = RESERVE_BOUNDS[key]
+            return f"{decimal(f'{low:g}')}–{decimal(f'{high:g}')}"
+
         return {"vram": decimal(f"{found['vram_gib']:g}"), "ram": decimal(f"{found['ram_gib']:g}"),
                 "isDefault": all(found[key] == default.get(key) for key in ("vram_gib", "ram_gib")),
                 "defaults": tr("по умолчанию: видеопамять {vram} ГБ, ОЗУ {ram} ГБ",
                                vram=decimal(f"{default.get('vram_gib', 0):g}"),
-                               ram=decimal(f"{default.get('ram_gib', 0):g}"))}  # fmt: skip
+                               ram=decimal(f"{default.get('ram_gib', 0):g}")),
+                "bounds": tr("можно: видеопамять {vram} ГБ, ОЗУ {ram} ГБ", vram=span("vram_gib"),
+                             ram=span("ram_gib"))}  # fmt: skip
 
     @Property(str, notify=changed)
     def systemText(self) -> str:
@@ -1022,16 +1035,26 @@ class InstallView(QObject):
 
     @Slot()
     def loadReserve(self) -> None:
-        """«Настройки → Модели» opened: the reserves as the hub keeps them now (38.3)."""
+        """«Настройки → Модели» opened: the reserves as the hub keeps them now (38.3) - or, no hub yet, once it is
+        there (`connected`; the settings' audit, Н15: the sheet says they come when the hub answers)."""
+        self._reserve_asked = True
         if self.app.client is not None:
             self._system_tries = 0
             self._load_system()
 
     @Slot(str, str)
     def setReserve(self, vram: str, ram: str) -> None:
+        """A field of the reserve left. Before the hub has said its reserve the fields are off and empty: nothing to
+        save, nothing said (the settings' audit, Н15: «Запас памяти — число гигабайт…» of a field nobody typed in).
+        «inf» and «nan» are no number (they came back from the client's JSON in English)."""
+        if not self._system.get("reserve"):
+            return
         try:
             wanted = float(vram.strip().replace(",", ".")), float(ram.strip().replace(",", "."))
         except ValueError:
+            wanted = (math.nan, math.nan)
+        if not all(math.isfinite(value) for value in wanted):
+            self.reserveChanged.emit()  # a field left with it shows the number kept again (Н14)
             self.app.show_error(tr("Запас памяти — число гигабайт, например 1 или 2,5"))
             return
         self._save_reserve(wanted)
@@ -1055,12 +1078,17 @@ class InstallView(QObject):
         def saved(data: dict[str, Any]) -> None:
             self._system = data
             self.changed.emit()
+            self.reserveChanged.emit()
             self.app.flash(tr("Запас памяти сохранён"))
             if self._catalog and not self._catalog_loading:
                 self._load_catalog()  # its recommendations were judged with the old reserve
             after()
 
         def failed(error: Exception) -> None:
+            # a field left with the refused number shows the one the hub keeps again: kept, it was sent once more
+            # with the other field's next change - the same refusal, and that change not saved (the settings' audit,
+            # Н14)
+            self.reserveChanged.emit()
             self.app.show_error(tr("Не сохранено: {error}", error=error))
             after()
 
@@ -1079,11 +1107,15 @@ class InstallView(QObject):
             self.load()
         else:
             self.load_jobs()
+            if self._reserve_asked:  # «Настройки → Модели» was opened: its reserve (Н15)
+                self._system_tries = 0
+                self._load_system()
 
     def _load_system(self) -> None:
         def system(data: dict[str, Any]) -> None:
             self._system = data  # no drive chosen: LocalChat's own `model` folder (2026-10-28, the user's word)
             self.changed.emit()
+            self.reserveChanged.emit()
 
         def failed(_error: Exception) -> None:  # the hub still starting: its word is asked again
             self._system_tries += 1

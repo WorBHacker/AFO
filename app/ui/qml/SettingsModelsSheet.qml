@@ -26,6 +26,20 @@ Sheet {
     // 38.3: what a model may not count on of the computer's memory - the installer, the wizard and the search judge by
     // it; the hub's own figures until the user changes them
     onOpened: Installer.loadReserve()
+    // the fields take the hub's numbers on the reserve's own signal, and not the one being typed in (the settings'
+    // audit, Н4: bound to the install sheet's common signal - every second of a download - they took the stored
+    // number back over the typed one: «10» became «30»)
+    function showReserve() {
+        if (!reserveVram.activeFocus)
+            reserveVram.text = Installer.reserve.vram || ""
+        if (!reserveRam.activeFocus)
+            reserveRam.text = Installer.reserve.ram || ""
+    }
+    Component.onCompleted: showReserve()
+    Connections {
+        target: Installer
+        function onReserveChanged() { sheet.showReserve() }
+    }
     SectionTitle { text: qsTr("Запас памяти") }
     Text {
         width: parent.width
@@ -43,7 +57,7 @@ Sheet {
             id: reserveVram
             objectName: "reserveVram"
             width: 64
-            text: Installer.reserve.vram || ""
+            enabled: !!Installer.reserve.vram  // the hub has said (Н15)
             onEditingFinished: Installer.setReserve(text, reserveRam.text)
         }
         Text { text: qsTr("ОЗУ, ГБ"); color: Theme.p.text_soft; font.family: Theme.uiFont; font.pixelSize: 13; height: 34; verticalAlignment: Text.AlignVCenter }
@@ -51,7 +65,7 @@ Sheet {
             id: reserveRam
             objectName: "reserveRam"
             width: 64
-            text: Installer.reserve.ram || ""
+            enabled: !!Installer.reserve.vram
             onEditingFinished: Installer.setReserve(reserveVram.text, text)
         }
         PlainButton {
@@ -71,11 +85,25 @@ Sheet {
         font.family: Theme.uiFont
         font.pixelSize: 12
     }
+    // the defaults and how far the reserve may be set (Н14: said only by a refusal)
     Text {
+        objectName: "reserveBounds"
         width: parent.width
+        wrapMode: Text.Wrap
         visible: !!Installer.reserve.defaults
-        text: Installer.reserve.defaults || ""
+        text: Installer.reserve.defaults ? Installer.reserve.defaults + " · " + Installer.reserve.bounds : ""
         color: Theme.p.faint
+        font.family: Theme.uiFont
+        font.pixelSize: 12
+    }
+    // the hub has not said its reserve yet (starting, or not answering): the fields are off, and why (Н15)
+    Text {
+        objectName: "reserveUnknown"
+        width: parent.width
+        wrapMode: Text.Wrap
+        visible: !Installer.reserve.vram
+        text: qsTr("Хаб ещё не ответил — запас памяти покажется, когда он ответит.")
+        color: Theme.p.muted
         font.family: Theme.uiFont
         font.pixelSize: 12
     }

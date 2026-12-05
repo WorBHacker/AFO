@@ -50,6 +50,7 @@ from common.llama_memory import (
     COMPUTE_GIB,
     GIB,
     RAM_RESERVE_GIB,
+    RESERVE_BOUNDS,
     RESERVE_GIB,
     draft_load,
     estimate,
@@ -101,8 +102,7 @@ DISK_MARGIN_GIB = 2.0
 BUSY_SLACK_GIB = 0.5  # the desktop holding a little more video memory than its share is not worth a word (38.2)
 # what a model may not count on of the computer's memory (38.1), the user's to change (38.3): hub.db's settings
 RESERVE_SETTING = "install.reserve"
-DEFAULT_RESERVE = {"vram_gib": RESERVE_GIB, "ram_gib": RAM_RESERVE_GIB}
-RESERVE_BOUNDS = {"vram_gib": (0.0, 8.0), "ram_gib": (0.0, 32.0)}
+DEFAULT_RESERVE = {"vram_gib": RESERVE_GIB, "ram_gib": RAM_RESERVE_GIB}  # their bounds: RESERVE_BOUNDS (common)
 SPLIT_TTL_S = 900  # a model partly in RAM unloads after 15 minutes without requests
 # (45.5) llama-swap rereads a Strata model's block only once the Strata running it has ended - its chain takes seconds
 STRATA_RELOAD_S = 60.0

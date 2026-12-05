@@ -11930,6 +11930,130 @@ def test_the_memory_reserves_in_the_models_settings(qapp):
         quick.close()
 
 
+def typed(window, keys) -> None:
+    """Keys pressed in the window: what has the focus takes them."""
+    from PySide6.QtTest import QTest
+
+    for key in keys:
+        QTest.keyClick(window, *key) if isinstance(key, tuple) else QTest.keyClick(window, key)
+
+
+SELECT_ALL = (Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+
+
+def test_a_reserve_being_typed_is_not_written_over(qapp):
+    """The settings' audit, Н4: the reserve's fields were bound to `Installer.reserve`, whose signal was the install
+    sheet's common one - it comes every second of a model's download and after every save, and each time it put the
+    stored number over the one being typed: «10» became «30». The fields take the hub's numbers on a signal of their
+    own now, and not while one is typed in."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.install_view
+        sheet = quick.window.findChild(QObject, "settingsModels")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: not app.bg.busy and sheet.property("opened") and view.reserve)
+        ram = quick.window.findChild(QObject, "reserveRam")
+        assert ram.property("text") == "3"
+        click(quick.window, ram)
+        typed(quick.window, [SELECT_ALL, Qt.Key.Key_1])
+        send(app, "install.progress", {"id": "d1", "done_bytes": 1, "total_bytes": 2})  # a download goes on
+        QApplication.processEvents()
+        typed(quick.window, [Qt.Key.Key_0])
+        assert ram.property("text") == "10"  # the old code: «30»
+        typed(quick.window, [Qt.Key.Key_Return])
+        wait_until(lambda: not app.bg.busy and ("reserve", 1.0, 10.0) in client.log)
+        assert view.reserve["ram"] == "10" and ram.property("text") == "10"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_refused_reserve_goes_back_and_the_bounds_are_said(qapp):
+    """The settings' audit, Н14: the hub refused «9» for the video memory (0–8 GB) - the error said so, but «9» stayed
+    in its field, and the RAM changed next sent it again: the same refusal, about the video memory, and the RAM not
+    saved. Now a refused number goes back to the one the hub keeps, and the bounds are said under the fields."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    class Bounded(FakeClient):
+        def install_reserve(self, vram_gib, ram_gib):
+            if vram_gib > 8:
+                self.log.append(("refused", vram_gib, ram_gib))
+                raise HubError("запас видеопамяти: от 0 до 8 ГБ", status=422)
+            return super().install_reserve(vram_gib, ram_gib)
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = Bounded()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.install_view
+        sheet = quick.window.findChild(QObject, "settingsModels")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: not app.bg.busy and sheet.property("opened") and view.reserve)
+        vram, ram = quick.window.findChild(QObject, "reserveVram"), quick.window.findChild(QObject, "reserveRam")
+        click(quick.window, vram)
+        typed(quick.window, [SELECT_ALL, Qt.Key.Key_9, Qt.Key.Key_Tab])  # on to the RAM's field
+        wait_until(lambda: not app.bg.busy and ("refused", 9.0, 3.0) in client.log)
+        assert app.flashError and "от 0 до 8" in app.flashText
+        assert vram.property("text") == "1"  # the old code: «9»
+        typed(quick.window, [SELECT_ALL, Qt.Key.Key_4, Qt.Key.Key_Return])
+        wait_until(lambda: not app.bg.busy and ("reserve", 1.0, 4.0) in client.log)  # the old code: (9, 4), refused
+        assert ram.property("text") == "4" and vram.property("text") == "1"
+        assert view.reserve["bounds"] == "можно: видеопамять 0–8 ГБ, ОЗУ 0–32 ГБ"
+        assert quick.window.findChild(QObject, "reserveBounds").property("text") == (
+            "по умолчанию: видеопамять 1 ГБ, ОЗУ 3 ГБ · можно: видеопамять 0–8 ГБ, ОЗУ 0–32 ГБ")  # fmt: skip
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_reserve_with_no_hub_and_a_word_that_is_no_number(qapp):
+    """The settings' audit, Н15 and beside it: with the hub not answering the reserve's fields were empty with no word
+    why, and leaving one said «Запас памяти — число гигабайт…» - of a field nobody had typed in. Now the fields are
+    off with a line saying the hub has not answered, and leaving one says nothing. «inf» and «nan» passed the window's
+    check and came back from the client's JSON in English: they are no number either."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, view = quick.controller, quick.controller.install_view
+        sheet = quick.window.findChild(QObject, "settingsModels")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened"))
+        vram = quick.window.findChild(QObject, "reserveVram")
+        note = quick.window.findChild(QObject, "reserveUnknown")
+        assert not vram.property("enabled") and note is not None and note.property("visible")
+        assert note.property("text") == "Хаб ещё не ответил — запас памяти покажется, когда он ответит."
+        view.setReserve("", "")
+        assert not app.flashError
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and view.reserve)
+        assert vram.property("enabled") and not note.property("visible")
+        for vram_text, ram_text in (("inf", "3"), ("1", "nan"), ("1e999", "3")):
+            app._set_flash("")
+            view.setReserve(vram_text, ram_text)
+            assert app.flashError and app.flashText == "Запас памяти — число гигабайт, например 1 или 2,5"
+        wait_until(lambda: not app.bg.busy)
+        assert not [e for e in client.log if e[0] == "reserve"]
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_how_full_the_models_context_is_under_the_input(qapp):
     """40.2 (2026-11-12, the user's word): under the input, how much of the chosen model's context the chat fills -
     by its last answer, as the hub says it (`fill`). From 80 % - or where hub/fit.py starts shortening, when that is
