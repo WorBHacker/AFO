@@ -359,6 +359,7 @@ class FakeClient:
         self.symbol_calls = []
         self.log = []
         self.histories = {"ct": TOOL_HISTORY}
+        self.chat_list = None  # the chats the hub lists, in its order (none: the two usual ones)
         self.created = 0  # the chats made
         self.own_ids = False  # each chat made has an id of its own ("c2", "c3"…); else every one is "c2"
         self.making = None  # a threading.Event: the making of a chat waits for it (a hub that takes its time)
@@ -1345,6 +1346,8 @@ class FakeClient:
         return {"ok": True, "text": "на связи", "ttft_s": 0.3, "tok_s": 88.0, "seconds": 1.2, "cost_usd": 0}
 
     def conversations(self):
+        if self.chat_list is not None:
+            return {"conversations": [dict(c) for c in self.chat_list], "busy": []}
         recent = datetime.now(UTC).isoformat().replace("+00:00", "Z")  # "now" is today even at midnight
         old = (NOW - timedelta(days=30)).isoformat().replace("+00:00", "Z")
         return {
@@ -5889,6 +5892,100 @@ def test_unloading_the_local_model_from_the_sidebar_is_asked_first(qapp):
         app._show_status({**STATUS, "local": {"reachable": True, "running": []}})
         QApplication.processEvents()
         assert not sidebar.property("visible")  # nothing in memory: no card
+    finally:
+        quick.close()
+
+
+def test_the_chat_list_keeps_its_place_when_an_answer_starts_and_ends(qapp):
+    """The «Чаты» audit, step 20 (finding Ч21): the sidebar's list of chats was a plain list given to the ListView anew
+    with every change - an answer starting or ending in any chat, the list read again - and each time the view went
+    back to its top under a reader who had scrolled down. The chats are rows of a model now: a row changes, moves,
+    comes or goes, and the view stays. The project's sessions are listed the same way."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    def said(item) -> str:
+        """The first text an item shows."""
+        for child in item.childItems():
+            text = child.property("text")
+            if isinstance(text, str) and text:
+                return text
+            if found := said(child):
+                return found
+        return ""
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client, window = quick.controller, FakeClient(), quick.window
+        now = datetime.now(UTC)
+
+        def chat(n: int, **more) -> dict:
+            at = (now - timedelta(seconds=n)).isoformat().replace("+00:00", "Z")
+            return {"id": f"k{n}", "title": f"Чат {n}", "updated_at": at, "last_model_id": "llama-swap/coder", **more}
+
+        session = chat(900, id="s1", title="Сеанс проекта", home_project="p1")
+        client.chat_list = [*(chat(n) for n in range(80)), session]
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and len(app.chats) == 80)
+        lists = [o for o in window.findChildren(QObject) if o.metaObject().className().startswith("QQuickListView")]
+        view = next(o for o in lists if o.property("count") == 80)
+
+        def settle() -> None:
+            wait_until(lambda: not app.bg.busy)
+            for _ in range(30):
+                QApplication.processEvents()
+                time.sleep(0.002)
+
+        def rows_in_sight() -> list:
+            top = view.property("contentY")
+            made = [c for c in view.property("contentItem").childItems() if c.property("selected") is not None]
+            return sorted((c for c in made if top < c.y() + c.height() and c.y() < top + view.height()),
+                          key=lambda c: c.y())  # fmt: skip
+
+        def place() -> tuple[str, float]:
+            """The first chat in sight, and how far its row is from the view's top."""
+            first = rows_in_sight()[0]
+            return said(first), first.y() - view.property("contentY")
+
+        settle()
+        view.setProperty("contentY", 600)  # the reader looks for an old chat
+        settle()
+        before = place()
+        assert view.property("contentY") == 600 and before[0] not in ("", "Чат 0")
+        send(app, "chat.run_started", {"conversation_id": "k60", "model_id": "llama-swap/coder"})  # out of sight
+        settle()
+        assert place() == before  # the old code: «Чат 0», the list at its top
+        seen = said(rows_in_sight()[2])
+        send(app, "chat.run_started", {"conversation_id": f"k{seen.split()[1]}", "model_id": "llama-swap/coder"})
+        settle()
+        assert place() == before and rows_in_sight()[2].property("busy") is True  # its dot, in the same row
+
+        # the answer ends: the list is read again, and the chat is the first of its day now - above what is in sight
+        client.chat_list = [chat(-1, id="k60", title="Чат 60"), *(c for c in client.chat_list if c["id"] != "k60")]
+        send(app, "chat.done", {"conversation_id": "k60", "message_id": None, "usage": {}, "stats": {}})
+        settle()
+        assert [c["id"] for c in app.chats][:2] == ["k60", "k0"] and place() == before
+        client.chat_list = [chat(-2, id="k99", title="Новый"), *client.chat_list[:5], *client.chat_list[6:]]
+        app.load_conversations()  # a chat made elsewhere comes, one is deleted: the same place
+        settle()
+        assert [c["id"] for c in app.chats][:2] == ["k99", "k60"] and len(app.chats) == 80 and place() == before
+        assert app.chat_list.rows == app.chats and view.property("count") == 80  # the rows are the chats, in order
+        whole = rows_in_sight()[1]  # (the first is half out of sight: a click would be scrolled to it)
+        click(window, whole)  # and a row opens its own chat
+        settle()
+        assert app.chats[[c["title"] for c in app.chats].index(said(whole))]["id"] == app.current
+        assert whole.property("selected") is True and place() == before
+
+        app.projects.openProject("p1")  # the project's sessions: the same kind of list
+        wait_until(lambda: not app.bg.busy and app.projects.currentId == "p1")
+        app.setMode("projects")
+        settle()
+        row = item_saying(window.contentItem(), "Сеанс проекта")
+        assert row is not None
+        click(window, row)
+        wait_until(lambda: not app.bg.busy and app.current == "s1")
+        assert app.showProjectChat and quick.warnings == []
     finally:
         quick.close()
 

@@ -223,21 +223,23 @@ Rectangle {
             width: parent.width
             height: parent.height - y
             clip: true
-            model: App.projectChats
+            model: App.projectChatModel  // rows that change in place: the list keeps its place (as «Чаты» below)
             spacing: 2
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ThinScrollBar {}
             delegate: PlainRow {
-                required property var modelData
+                id: sessionRow
+                required property string key  // the chat's id
+                required property string title
                 width: ListView.view.width
                 iconName: "chat"
-                text: modelData.title
-                chosen: App.showProjectChat && modelData.id === App.currentId
-                onClicked: App.openProjectChat(modelData.id)
+                text: title
+                chosen: App.showProjectChat && key === App.currentId
+                onClicked: App.openProjectChat(key)
                 TapHandler {
                     acceptedButtons: Qt.RightButton
-                    onTapped: (point) => sidebar.chatMenuRequested(modelData.id, parent.mapToItem(null, point.position.x,
-                                                                                                    point.position.y))
+                    onTapped: (point) => sidebar.chatMenuRequested(
+                        sessionRow.key, sessionRow.mapToItem(null, point.position.x, point.position.y))
                 }
             }
         }
@@ -394,7 +396,9 @@ Rectangle {
         width: parent.width - 16
         height: footer.y - y - 8
         clip: true
-        model: App.chats
+        // a model of rows, not a list: a list given anew with every change - an answer starting or ending in any
+        // chat - took the view back to its top under a reader who had scrolled down
+        model: App.chatModel
         spacing: 2
         boundsBehavior: Flickable.StopAtBounds
         section.property: "section"
@@ -414,12 +418,15 @@ Rectangle {
         ScrollBar.vertical: ThinScrollBar {}
         delegate: AbstractButton {
             id: chatRow
-            required property var modelData
-            readonly property bool selected: modelData.id === App.currentId
+            required property string key  // the chat's id
+            required property string title
+            required property bool busy
+            required property bool cloud
+            readonly property bool selected: key === App.currentId
             width: chats.width
             height: 34
             hoverEnabled: true
-            onClicked: App.openChat(modelData.id)
+            onClicked: App.openChat(key)
             background: Rectangle {
                 radius: 6
                 color: chatRow.selected ? Theme.p.item_selected : (chatRow.hovered ? Theme.p.item_hover : "transparent")
@@ -428,7 +435,7 @@ Rectangle {
                 Icon {
                     x: 10
                     anchors.verticalCenter: parent.verticalCenter
-                    name: chatRow.modelData.cloud ? "cloud" : "cpu"
+                    name: chatRow.cloud ? "cloud" : "cpu"
                     size: 14
                     tint: chatRow.selected ? Theme.p.text_soft : Theme.p.faint
                 }
@@ -436,7 +443,7 @@ Rectangle {
                     x: 32
                     width: parent.width - 54
                     anchors.verticalCenter: parent.verticalCenter
-                    text: chatRow.modelData.title
+                    text: chatRow.title
                     elide: Text.ElideRight
                     color: chatRow.selected ? Theme.p.text : Theme.p.text_soft
                     font.family: Theme.uiFont
@@ -444,24 +451,24 @@ Rectangle {
                 }
                 Rectangle {
                     id: busyDot
-                    visible: chatRow.modelData.busy
+                    visible: chatRow.busy
                     width: 7; height: 7; radius: 3.5
                     color: Theme.p.accent
                     anchors.right: parent.right
                     anchors.rightMargin: 12
                     anchors.verticalCenter: parent.verticalCenter
-                    Pulse { target: busyDot; running: chatRow.modelData.busy }
+                    Pulse { target: busyDot; running: chatRow.busy }
                 }
             }
             TapHandler {
                 acceptedButtons: Qt.RightButton
                 onTapped: (point) => sidebar.chatMenuRequested(
-                    chatRow.modelData.id, chatRow.mapToItem(null, point.position.x, point.position.y))
+                    chatRow.key, chatRow.mapToItem(null, point.position.x, point.position.y))
             }
             ToolTip.visible: hovered && titleTooLong
             ToolTip.delay: 700
-            ToolTip.text: modelData.title
-            readonly property bool titleTooLong: modelData.title.length > 30
+            ToolTip.text: title
+            readonly property bool titleTooLong: title.length > 30
         }
     }
 

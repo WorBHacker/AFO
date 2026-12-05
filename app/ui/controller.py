@@ -53,7 +53,7 @@ from .mail_view import MailView
 from .mcp_view import McpView
 from .memory_view import MemoryView
 from .model_setup import ModelSetup
-from .models import RowModel
+from .models import CHAT_ROLES, RowModel
 from .programs import Programs
 from .projects import Projects
 from .proving_view import ProvingView
@@ -276,6 +276,12 @@ class Controller(QObject):
         self.modelChanged.connect(self.chatProjectsChanged)  # a cloud model sees local-only projects by name
         for signal in (self.chatsChanged, self.currentChanged, self.modeChanged, self.projects.projectChanged):
             signal.connect(self.projectChatChanged)
+        # (Ч21) the sidebar's chats and the open project's sessions, row by row: a list given to the view anew with
+        # every change took it back to its top
+        self.chat_list = RowModel(self, CHAT_ROLES)
+        self.session_list = RowModel(self, CHAT_ROLES)
+        self.chatsChanged.connect(lambda: self.chat_list.arrange(self.chats))
+        self.projectChatChanged.connect(lambda: self.session_list.arrange(self.projectChats))
         self.projects.projectChanged.connect(self._project_switched)
         self.modelChanged.connect(self.chatRefusalChanged)  # the refusal switch: only a model with Strata's vector
         self.modelChanged.connect(self.fillChanged)  # another model: another window («из»)
@@ -345,6 +351,14 @@ class Controller(QObject):
     @Property(QObject, constant=True)
     def messageModel(self) -> RowModel:
         return self.messages
+
+    @Property(QObject, constant=True)
+    def chatModel(self) -> RowModel:
+        return self.chat_list
+
+    @Property(QObject, constant=True)
+    def projectChatModel(self) -> RowModel:
+        return self.session_list
 
     @Property(list, notify=chatsChanged)
     def chats(self) -> list:

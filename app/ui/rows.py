@@ -654,6 +654,7 @@ def chat_rows(
 ) -> list[dict[str, Any]]:
     return [
         {
+            "key": c["id"],  # the row's own name in the sidebar's list (RowModel.arrange)
             "id": c["id"],
             "title": c.get("title") or tr("Новый чат"),
             "section": day_section(c.get("updated_at", ""), now),

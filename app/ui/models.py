@@ -28,6 +28,7 @@ ROLES = [
     "broken",  # the chat's last answer, one the server broke off: «Продолжить» under it (Э2)
 ]
 TREE_ROLES = ["key", "name", "path", "depth", "dir", "open", "status", "size", "secret"]
+CHAT_ROLES = ["key", "title", "section", "busy", "cloud"]  # the sidebar's chats (rows.chat_rows); key: the chat's id
 
 
 class RowModel(QAbstractListModel):
@@ -96,6 +97,28 @@ class RowModel(QAbstractListModel):
         self.insert(start, rows[start:end_new])
         for index, row in enumerate(rows):
             if not start <= index < end_new and self._rows[index] != row:
+                self.update(index, **{k: v for k, v in row.items() if self._rows[index].get(k) != v})
+
+    def arrange(self, rows: list[dict[str, Any]]) -> None:
+        """Becomes `rows` row by row, by key: a row that is there stays that row - changed in place, moved when its
+        place is another - and only rows that came or went are put in or taken out. For a list whose rows change
+        places (the chats: the one just answered goes first): `sync` would take out and put back every row between the
+        two places, those in sight too."""
+        wanted = {row.get("key") for row in rows}
+        for index in range(len(self._rows) - 1, -1, -1):
+            if self._rows[index].get("key") not in wanted:
+                self.remove(index)
+        for index, row in enumerate(rows):
+            key = row.get("key")
+            at = next((n for n in range(index, len(self._rows)) if self._rows[n].get("key") == key), -1)
+            if at < 0:
+                self.insert(index, [row])
+                continue
+            if at != index:
+                self.beginMoveRows(QModelIndex(), at, at, QModelIndex(), index)
+                self._rows.insert(index, self._rows.pop(at))
+                self.endMoveRows()
+            if self._rows[index] != row:
                 self.update(index, **{k: v for k, v in row.items() if self._rows[index].get(k) != v})
 
     def remove(self, index: int, count: int = 1) -> None:
