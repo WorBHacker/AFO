@@ -864,8 +864,8 @@ def test_settings_a_killed_hub_left_unchecked_are_taken_back_at_the_next_start(h
 SERVER = r'''"""A stand-in llama-server (42.4): says its --help; else serves /health (503 while «loading») and
 answers with llama.cpp's timings - its speed by --spec-type, and by -ngl when it is not all the layers; by where the
 experts are (44.2: «now», «layersN», «all», «cache») when speeds.json says. Each launch and each request are written
-down beside it."""
-import json, pathlib, sys, time
+down beside it; served.txt - what it did, when (a test that fails shows it: GitHub's Mac, M1.7)."""
+import json, os, pathlib, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 here = pathlib.Path(__file__).parent
@@ -873,6 +873,14 @@ args = sys.argv[1:]
 if "--help" in args:
     sys.stdout.write((here / "help.txt").read_text(encoding="utf-8"))
     sys.exit(0)
+
+
+def said(what):
+    with open(here / "served.txt", "a", encoding="utf-8") as f:
+        f.write(f"{time.time():.2f} {os.getpid()} {what}\n")
+
+
+said("started")
 with open(here / "launches.txt", "a", encoding="utf-8") as f:
     f.write(json.dumps(args) + "\n")
 how = json.loads((here / "speeds.json").read_text(encoding="utf-8"))
@@ -912,6 +920,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         ready = time.monotonic() - started > how.get("load_s", 0.3)
+        said(f"GET {self.path} {200 if ready else 503}")
         self._send(200 if ready else 503, {"status": "ok"} if ready else {"error": {"message": "Loading model"}})
 
     def do_POST(self):
@@ -924,18 +933,20 @@ class Handler(BaseHTTPRequestHandler):
                                      "draft_n_accepted": int(drafted * how.get("accepted", 0.7))}})
 
 
-HTTPServer(("127.0.0.1", int(flag("--port"))), Handler).serve_forever()
+server = HTTPServer(("127.0.0.1", int(flag("--port"))), Handler)
+said(f"listening at {server.server_address}")
+server.serve_forever()
 '''
 
 
 @pytest.fixture
 def spec_server(setup, tmp_path, monkeypatch):
     """The config's llama-server is a stand-in that runs (a .cmd: Windows starts it as a program) with b11899's
-    --help; a draft model's file beside the model's. One that does not answer fails its test in a minute - not the
-    whole run after the hub's ten (GitHub's Mac, M1.7)."""
+    --help; a draft model's file beside the model's. One that does not answer fails its test in 20 s - not the
+    whole run after the hub's ten minutes; what it did is shown with the test (GitHub's Mac, M1.7)."""
     from tests.test_llama_config import HELP
 
-    monkeypatch.setattr(tuning, "SERVE_TIMEOUT_S", 60.0)
+    monkeypatch.setattr(tuning, "SERVE_TIMEOUT_S", 20.0)
     folder = tmp_path / "llama.cpp"
     (folder / "server.py").write_text(SERVER, encoding="utf-8")
     (folder / "help.txt").write_text(HELP, encoding="utf-8")
@@ -948,7 +959,10 @@ def spec_server(setup, tmp_path, monkeypatch):
             "tiny.embedding_length": 128, "tiny.attention.head_count": 2,
             "tiny.attention.head_count_kv": 1}  # fmt: skip
     gguf(tmp_path / "draft.gguf", keys)
-    return folder
+    yield folder
+    served = folder / "served.txt"
+    if served.exists():  # pytest shows it with a test that failed
+        print("the stand-in llama-server:", *served.read_text(encoding="utf-8").splitlines()[-60:], sep="\n")
 
 
 def speeds(folder, by_kind, *, fewer=0.0, crash=(), rejects=(), load_s=0.3, moe=None):

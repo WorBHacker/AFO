@@ -160,7 +160,10 @@ def test_an_interactive_terminal(db, tmp_path):
 
 
 def running(pid):
-    return psutil.pid_exists(pid) and psutil.Process(pid).is_running()
+    try:  # not «exists, then asked»: it may end between the two (GitHub's Mac, M1.7)
+        return psutil.Process(pid).is_running()
+    except psutil.NoSuchProcess:
+        return False
 
 
 APART = """import os, sys, time
