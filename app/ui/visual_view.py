@@ -864,11 +864,20 @@ class VisualView(QObject):
 
     @Slot(str)
     def open(self, prompt: str) -> None:
-        """The sheet opened - from the chip, with what was typed in the chat's input."""
+        """The sheet opened - from the chip, with what was typed in the chat's input: a picture by hand, whatever the
+        Studio was left on (`_by_hand`)."""
         if prompt.strip():
             self._prompt = prompt.strip()
-        self.changed.emit()
+        self._by_hand()
         self.load()
+
+    def _by_hand(self) -> None:
+        """«Нарисовать» from a chat - the chip of its input, «Нарисовать по ней» of its picture - is a picture made by
+        hand (the Studio's audit, Б16: the Studio opened as it was left - «Аудио» hid the description, «Режиссёр»
+        stood in place of the canvas, «Видео» took the chat's picture for a first frame). Video models alone: a
+        video, as `setMode` falls back."""
+        self.app.film_view.setKind("manual")
+        self.setMode("picture")
 
     @Slot()
     def load(self) -> None:
@@ -1031,7 +1040,16 @@ class VisualView(QObject):
 
     @Slot()
     def again(self) -> None:
-        """«Ещё вариант»: the same description, a new seed."""
+        """«Ещё вариант»: the same description, a new seed - of the kind that is on the frame (the Studio's audit,
+        Б14: it made what the switch said - a video by a picture's words, a picture under a video). The switch goes
+        to that kind first: the left column shows what is being made; no model of that kind any more - «Установки»
+        offers one (`pickMode`), nothing is made of the other kind."""
+        if self._job.get("id"):
+            wanted = "video" if self._job.get("kind") == "video" else "picture"
+            if self._mode != wanted:
+                self.pickMode(wanted)
+            if self._mode != wanted:
+                return
         self._start(seed=-1)
 
     def _start(self, *, seed: int | None) -> None:
@@ -1136,8 +1154,9 @@ class VisualView(QObject):
 
     @Slot(str)
     def fromChat(self, blob: str) -> None:
-        """A picture in a chat (a click on it there) is the source."""
+        """A picture in a chat (a click on it there) is the source - of a picture made by hand (`_by_hand`)."""
         if blob:
+            self._by_hand()
             self._use("from_blob", blob, shown=f"image://pictures/blob/{blob}")
 
     @Slot(str)

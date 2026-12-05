@@ -9706,6 +9706,153 @@ def test_a_click_on_the_latest_while_a_job_goes_on_says_why_nothing_opens(qapp):
         quick.close()
 
 
+def test_another_variant_is_of_the_kind_that_is_on_the_frame(qapp):
+    """The Studio's audit, Б14: «Ещё вариант» made what the switch said, not what the frame shows - under a picture
+    with the switch on «Видео» it filmed a video by the picture's description, under a video with «Картинка» it drew
+    a picture. Now it makes another of what is on the frame, and the switch goes to that kind first - the left column
+    shows what is being made. Real QML, clicks."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832,
+                                 "steps": 4, "cfg": 1.0, "modes": ["text"]}]  # fmt: skip
+        for one in client.program_list:
+            one["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.visual_view
+        view.open("рыжая лиса в снегу")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and view.hasVideo)
+        switch, again = item_named(studio, "visualMode"), item_named(studio, "visualAgain")
+
+        click(window, item_named(studio, "visualDraw"))
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        picture = {**client.visual_jobs_list[0], "status": "done", "seconds": 4.5, "file": "2026-11/v1.png"}
+        send(app, "visual.changed", {"job": picture})
+        wait_until(lambda: not app.bg.busy and view.done)
+        click(window, item_saying(switch, "Видео"))  # the next one would be a video; the picture is still on the frame
+        assert view.mode == "video" and lit(switch) == ["video"] and again.property("visible")
+        click(window, again)
+        wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 2)
+        assert client.visual_calls[-1][0] == "draw"  # on the old code: "video" - a video of the picture's words
+        assert client.visual_calls[-1][1]["seed"] == -1 and view.mode == "picture" and lit(switch) == ["picture"]
+        send(app, "visual.changed", {"job": {**client.visual_jobs_list[0], "status": "cancelled"}})
+
+        click(window, item_saying(switch, "Видео"))  # now a video on the frame, and the switch on «Картинка»
+        click(window, item_named(studio, "visualDraw"))
+        wait_until(lambda: not app.bg.busy and client.visual_calls[-1][0] == "video")
+        filmed = client.visual_jobs_list[0]
+        clip = app.paths.media / "2026-11" / f"{filmed['id']}.webp"
+        clip.parent.mkdir(parents=True, exist_ok=True)
+        frame = QImage(32, 32, QImage.Format.Format_RGB32)
+        frame.fill(Qt.GlobalColor.darkCyan)
+        assert frame.save(str(clip), "WEBP")  # one frame stands for the engine's animated WebP
+        send(app, "visual.changed", {"job": {**filmed, "status": "done", "seconds": 21.7,
+                                             "file": f"2026-11/{filmed['id']}.webp"}})  # fmt: skip
+        wait_until(lambda: not app.bg.busy and view.done and view.shownVideo)
+        click(window, item_saying(switch, "Картинка"))
+        assert view.mode == "picture" and again.property("visible")
+        calls = len(client.visual_calls)
+        click(window, again)
+        wait_until(lambda: not app.bg.busy and [c for c in client.visual_calls[calls:] if c[0] != "mp4"])
+        made = [c for c in client.visual_calls[calls:] if c[0] != "mp4"][-1]  # "mp4": the player's, of the video shown
+        assert made[0] == "video" and made[1]["seed"] == -1  # on the old code: "draw"
+        assert view.mode == "video" and lit(switch) == ["video"]
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_draw_from_a_chat_opens_the_picture_mode_by_hand(qapp):
+    """The Studio's audit, Б16: «Нарисовать» in a chat's input and «Нарисовать по ней» of a chat's picture opened the
+    Studio as it was left - on «Аудио» the description was not even shown, on «Режиссёр» a film's screen stood in
+    place of the canvas, on «Видео» the chat's picture became a video's first frame. Now both open «Вручную»,
+    «Картинка». Real QML, clicks."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text", "picture"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        for one in client.program_list:
+            one["fresh"] = False
+        blob = "ab" * 32
+        client.histories["cp"] = {"id": "cp", "title": "Лиса", "busy": False, "projects": [], "messages": [
+            {"id": 21, "role": "user", "model_id": None, "usage": None,
+             "content": [{"type": "text", "text": "нарисуй лису"}]},
+            {"id": 22, "role": "assistant", "model_id": "llama-swap/coder", "usage": None, "content": [
+                {"type": "tool_call", "id": "g1", "name": "generate_image", "input": {"prompt": "a red fox"}}]},
+            {"id": 23, "role": "tool", "model_id": None, "usage": None, "content": [
+                {"type": "tool_result", "id": "g1", "name": "generate_image", "output": "Drawn: 32×32",
+                 "error": False, "blob": blob, "media_type": "image/png", "size": 100}]},
+            {"id": 24, "role": "assistant", "model_id": "llama-swap/coder", "usage": None,
+             "content": [{"type": "text", "text": "Готово."}]}]}  # fmt: skip
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1400, 900)
+        window.show()
+        view, films = app.visual_view, app.film_view
+        studio = window.findChild(QObject, "studioView")
+
+        def left_on_audio_and_the_director():
+            """The Studio as the person left it: «Режиссёр» on the screen, «Аудио» under «Вручную»; then a chat."""
+            app.setMode("studio")
+            wait_until(lambda: not app.bg.busy and films.available)
+            view.setMode("audio")
+            films.setKind("director")
+            wait_until(lambda: not app.bg.busy)
+            app.setMode("chats")
+            app.openChat("cp")
+            wait_until(lambda: len(app.messages.rows) == 3 and not studio.property("visible"))
+
+        def by_hand_a_picture():
+            wait_until(lambda: app.mode == "studio" and studio.property("visible") and not app.bg.busy)
+            window.grabWindow()
+            assert (view.mode, films.kind) == ("picture", "manual")  # on the old code: ("audio", "director")
+            assert item_named(studio, "visualPrompt").property("visible")
+            assert item_named(studio, "visualDraw").property("text") == "Нарисовать"
+            assert not item_named(studio, "directorView").property("visible")
+
+        left_on_audio_and_the_director()
+        item_named(window.contentItem(), "composerInput").setProperty("text", "рыжая лиса в снегу")
+        click(window, item_named(window.contentItem(), "drawChip"))
+        by_hand_a_picture()
+        assert item_named(studio, "visualPrompt").property("text") == "рыжая лиса в снегу"
+
+        left_on_audio_and_the_director()
+
+        def drawn(name):
+            window.grabWindow()
+            item = item_named(window.contentItem(), name)
+            return item if item is not None and item.isVisible() and item.property("implicitWidth") > 0 else None
+
+        wait_until(lambda: drawn("toolPicture"), timeout=10)
+        click(window, drawn("toolPicture"))
+        wait_until(lambda: drawn("pictureViewerDraw"), timeout=10)
+        click(window, item_named(window.contentItem(), "pictureViewerDraw"))
+        by_hand_a_picture()
+        assert view.sourceSource == f"image://pictures/blob/{blob}" and item_named(studio, "visualSource").isVisible()
+        assert item_named(studio, "visualStrength").property("visible")  # a sample of a picture, no video's first frame
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_models_own_settings_are_set_in_the_studio_and_put_back(qapp):
     """«Стабилизация», portion 5 (the user's complaint 13 of 2026-11-27: no settings for picture and video models):
     «Настройки модели» in the Studio unfolds the model's steps, «сила подсказки», negative and seed - empty, what it
