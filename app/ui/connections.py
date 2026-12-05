@@ -202,7 +202,8 @@ class Connections(QObject):
 
     # --- talking to the hub ---
 
-    def _run(self, fn, done=None) -> None:
+    def _run(self, fn, done=None, failed=None) -> None:
+        """`failed`, if given, sees the error first (and then calls `_failed` itself)."""
         self._busy = True
         self._error = ""
         self.changed.emit()
@@ -213,7 +214,7 @@ class Connections(QObject):
                 done(result)
             self.changed.emit()
 
-        self.app.call_or_fail(fn, ok, self._failed)
+        self.app.call_or_fail(fn, ok, failed or self._failed)
 
     def _failed(self, error: Exception) -> None:
         self._busy = False
@@ -329,7 +330,11 @@ class Connections(QObject):
             ok, detail = bool(result.get("ok")), str(result.get("detail", ""))
             self._notes[name] = {"ok": ok, "text": detail if ok else with_hint(detail)}
 
-        self._run(lambda: self.app.client.check_connection(name, ticket), checked)
+        def failed(error: Exception) -> None:  # the call itself failed: the row says why, not «Проверяю…» (Н38)
+            self._notes[name] = {"ok": False, "text": with_hint(str(error))}
+            self._failed(error)
+
+        self._run(lambda: self.app.client.check_connection(name, ticket), checked, failed)
 
     @Slot(str, str, str)
     def changePassword(self, old: str, new: str, repeat: str) -> None:

@@ -3563,6 +3563,25 @@ def test_connections_behind_the_password(app):
     assert conns.error == "Подключения закрылись: введите пароль снова"
 
 
+def test_a_check_that_fails_does_not_stay_checking(app):
+    """The settings' audit (Н38): «Проверить» whose call fails (the hub slow, gone) - the row says why, not
+    «Проверяю…» until the sheet is opened again."""
+    conns = app.connections
+    wait_until(lambda: conns.state == "new")
+    conns.createPassword("секрет-1", "секрет-1")
+    wait_until(lambda: conns.state == "open")
+
+    def timed_out(name, ticket):
+        raise HubError("хаб не отвечает (ReadTimeout)")
+
+    app.client.check_connection = timed_out
+    conns.check("anthropic_api_key")
+    assert conns.items[0]["note"] == "Проверяю…"
+    wait_until(lambda: conns.error and not conns.busy)
+    wait_until(lambda: not app.bg.busy)  # the list read again after the failure
+    assert "ReadTimeout" in conns.items[0]["note"] and conns.items[0]["noteOk"] is False
+
+
 def test_autostart(app):
     wait_until(lambda: app.autostart.get("llama_swap") is True)
     app.setAutostart("login", True)
