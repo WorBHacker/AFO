@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import math
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Annotated, Any
@@ -71,22 +70,6 @@ def _ended(task: asyncio.Task[None]) -> None:
     _reading.discard(task)
     if not task.cancelled() and task.exception() is not None:  # its client may be gone: no one else would hear of it
         log.error("a request's answer was not read to its end", exc_info=task.exception())
-
-
-def _cut_usage(usage: dict[str, Any], model: dict[str, Any], messages: list[dict[str, Any]],
-               tools: list[dict[str, Any]] | None, received: int) -> dict[str, Any]:  # fmt: skip
-    """The count of an answer its client cut off (ВО53), an estimate: the provider's own figures where it had them,
-    and where it had not - the prompt's count comes with the answer's end, which never came - the size of what was
-    sent and of the `received` characters, by hub/fit.py's measure. The prompt counts once an answer began or the
-    model is a cloud one: a local request may not have reached its model yet (the card's gate, a model loading)."""
-    prompt = int(usage.get("input_tokens") or 0)
-    answer = max(int(usage.get("output_tokens") or 0), math.ceil(received / fit.CHARS_PER_TOKEN))
-    if not prompt and (received or model["locality"] == "cloud"):
-        prompt = fit.estimate(messages, tools)
-    out = {**usage, "input_tokens": prompt, "output_tokens": answer, "estimated": 1}
-    if (prompt, answer) != (int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)):
-        out.pop("cost_microusd", None)  # the provider's own price was of its count: this one goes by the catalog's
-    return out
 
 
 @router.get("/models")
@@ -180,7 +163,7 @@ async def _complete(request: Request, client: Client, body: dict[str, Any]) -> J
             leaving.cancel()
             usage = (end.usage if end else None) or {}
             if cut:
-                await record(_cut_usage(usage, model, messages, tools, received), end, True)
+                await record(fit.cut_usage(usage, model, messages, tools, received), end, True)
             elif end is not None:
                 await record(usage, end, False)
             answer.end = end

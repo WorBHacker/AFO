@@ -420,6 +420,30 @@ def test_a_client_that_left_stops_the_model_and_its_answer_is_counted(served, sl
     print(f"\nthe provider's connection closed {took:.3f} s after the client left; the row: {row}")
 
 
+def test_a_chats_answer_stopped_midway_counts_what_was_sent(served, slow):
+    """The «Чаты» audit, Ч12 (the audit of internal errors, ВО79): «Стоп» on a paid model of the chat API (DeepSeek,
+    OpenRouter, OpenAI's compatible ones) - the service's count comes with the answer's end, which never comes, and
+    the row said 0 tokens in: the service took its money for the whole prompt, the spending and the budgets counted
+    the few words that came. The row is an estimate now, as a request its client cut off is (ВО53): the prompt by the
+    size of what was sent."""
+    served.app.state.gateway.register(Paid(slow.url))
+    assert served.http.post("/v1/models/sync").status_code == 200
+    cid = served.http.post("/v1/conversations", json={}).json()["id"]
+    body = {"content": LONG[0]["content"], "model_id": "paid/big"}
+    assert served.http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
+    assert slow.began.wait(10)
+    assert served.http.post(f"/v1/conversations/{cid}/cancel").json()["cancelled"] is True
+    answer = served.wait_idle(cid, timeout=10)["messages"][-1]
+    assert answer["role"] == "assistant" and answer["usage"]["cancelled"] is True
+    asked = "SELECT input_tokens, output_tokens, cost_usd, estimated FROM usage WHERE conversation_id = ?"
+    rows = served.app.state.db.call(lambda c: [dict(r) for r in c.execute(asked, (cid,))])
+    assert len(rows) == 1, rows
+    sent = len(LONG[0]["content"]) // 4  # at least: no measure of the hub's counts a token longer than four signs
+    assert rows[0]["input_tokens"] >= sent and rows[0]["estimated"] == 1, rows  # on the old code: 0 in, not marked
+    assert rows[0]["cost_usd"] >= sent * Paid.PRICES["input"] / 1_000_000
+    assert answer["usage"]["input_tokens"] == rows[0]["input_tokens"]  # the window shows the same
+
+
 def test_a_request_that_ended_leaves_one_row_and_one_the_provider_failed_none(served, slow):
     """The other endings of a request to a paid model, on the same sockets: an answer that ended, whole or streamed -
     one row each, the provider's own count, neither an estimate nor cut off; a request the provider failed - none,

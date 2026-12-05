@@ -31,6 +31,7 @@ The stored conversation stays whole: only the request is shortened.
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any
 
@@ -74,6 +75,23 @@ def calibrate(actual: int, prompt: list[dict[str, Any]], tools: list[dict] | Non
     """How much the guess fell short of the model's own count of a request (at least 1)."""
     guessed = estimate(prompt, tools)
     return max(1.0, actual / guessed) if actual > 0 and guessed > 0 else 1.0
+
+
+def cut_usage(usage: dict[str, Any], model: dict[str, Any], messages: list[dict[str, Any]],
+              tools: list[dict[str, Any]] | None, received: int) -> dict[str, Any]:  # fmt: skip
+    """The count of an answer cut off before its end - by its client's leaving (/v1/openai, ВО53) or by «Стоп» in a
+    chat (the «Чаты» audit, Ч12) -, an estimate: the provider's own figures where it had them, and where it had not -
+    the chat API's count of the prompt comes with the answer's end, which never came - the size of what was sent and
+    of the `received` characters, by this module's measure. The prompt counts once an answer began or the model is a
+    cloud one: a local request may not have reached its model yet (the card's gate, a model loading)."""
+    prompt = int(usage.get("input_tokens") or 0)
+    answer = max(int(usage.get("output_tokens") or 0), math.ceil(received / CHARS_PER_TOKEN))
+    if not prompt and (received or model["locality"] == "cloud"):
+        prompt = estimate(messages, tools)
+    out = {**usage, "input_tokens": prompt, "output_tokens": answer, "estimated": 1}
+    if (prompt, answer) != (int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)):
+        out.pop("cost_microusd", None)  # the provider's own price was of its count: this one goes by the catalog's
+    return out
 
 
 def overflow(detail: str) -> int | None:

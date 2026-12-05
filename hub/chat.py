@@ -869,6 +869,9 @@ class ChatService:
                 model = spare
                 provider, model_ref, cloud, ctx, system, params, version = await setup(model)
                 continue
+            if completion.cancelled:  # «Стоп»: the service's count comes with the end that never came (Ч12)
+                received = len(completion.text) + len(completion.reasoning)
+                completion.usage = fit.cut_usage(completion.usage or {}, model, prompt, tools, received)
             completion.settings_version = version
             completion.fallback = fallback
             completion.window = (model.get("capabilities") or {}).get("context")  # how full it is (stage 40)
