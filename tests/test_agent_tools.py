@@ -244,6 +244,73 @@ def test_a_request_goes_to_the_address_its_name_was_checked_at(db):
         server.shutdown()
 
 
+def test_an_answer_that_drips_or_never_ends_is_not_read_for_ever(db, monkeypatch):
+    """The internal errors' audit, ВО111: the request's time was for each piece of the answer, and the whole answer
+    was read into memory before it was cut for the model. A site sending a byte now and then held the run - and its
+    «Стоп» - for as long as it liked; a huge answer was read whole. Now «Стоп» ends the reading at once, the whole
+    request has its time, and no more than a cap of bytes is read. Real servers on 127.0.0.1."""
+    import http.server
+    import threading
+
+    endless = 64 * 1024**2
+    written = []
+
+    class Api(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", "100" if self.path == "/drip" else str(endless))
+            self.end_headers()
+            count = 0
+            try:
+                if self.path == "/drip":  # a byte each 0.2 s: 20 s for the whole, each piece well in time
+                    for _ in range(100):
+                        self.wfile.write(b"x")
+                        time.sleep(0.2)
+                else:
+                    while count < endless:
+                        self.wfile.write(b"y" * 65536)
+                        count += 65536
+            except OSError:  # the hub has gone
+                pass
+            written.append(count)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Api)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    toolbox = at.AgentToolbox(db, None, None, db.path.parent / "sandbox", resolve=lambda host: ["127.0.0.1"])
+
+    async def ask(tool, data, cover):
+        return None
+
+    async def call(path, stop_after=None):
+        cancel = asyncio.Event()
+        if stop_after is not None:
+            asyncio.get_running_loop().call_later(stop_after, cancel.set)
+        began = time.monotonic()
+        url = f"http://api.nowhere.invalid:{server.server_address[1]}{path}"
+        out = await toolbox.handle("r1", {"name": "http_request", "input": {"url": url}}, cancel, ask)
+        return out, time.monotonic() - began
+
+    try:
+        (out, error), took = asyncio.run(call("/drip", stop_after=1.0))
+        assert took < 3 and error and "the run was stopped" in out, (took, out)
+        monkeypatch.setattr(at, "HTTP_TOTAL_S", 1.5)
+        (out, error), took = asyncio.run(call("/drip"))
+        assert took < 4 and error and "did not come whole in 1.5 s" in out, (took, out)
+        monkeypatch.undo()
+        (out, error), took = asyncio.run(call("/endless"))
+        assert not error and out.startswith("HTTP 200 from api.nowhere.invalid") and "the rest was not read" in out
+        assert len(out) < 2 * at.HTTP_MAX
+        assert wait(lambda: len(written) == 3), written
+        assert written[-1] < endless // 4, written  # the hub stopped reading: its end of the socket was closed
+    finally:
+        server.shutdown()
+
+
 def test_beyond_projects_through_an_autonomous_run(hub, tmp_path):  # noqa: F811
     reports = tmp_path / "reports"
     reports.mkdir()
