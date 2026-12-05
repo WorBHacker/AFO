@@ -5059,6 +5059,12 @@ def test_project_processes(app):
     send(app, "processes.changed", {"projects": {}})
     assert projects.processes == [] and projects.processesSummary == ""
 
+    # ВО95: one the hub runs under (AFO's own folder a project: the window that started it) - not offered either
+    send(app, "processes.changed", {"projects": {"p1": [{**PROCESSES["p1"][0], "holds_hub": True}]}})
+    assert projects.processes[0]["holds_hub"] and not projects.processes[0]["hub"]
+    projects.askStopProcess(10)
+    assert app.question == {}
+
 
 def test_search_in_a_project(app):
     projects, client = app.projects, app.client

@@ -111,11 +111,15 @@ class ProcessScanner:
 
     def scan(self, projects: list[Any]) -> dict[str, list[dict[str, Any]]]:
         """project id -> its processes, each {pid, ppid, name, exe, cwd (relative), cmdline, started_at, cpu,
-        memory_mb, ports, hub}, parents before their children."""
+        memory_mb, ports, hub, holds_hub}, parents before their children. `holds_hub`: the hub runs under it - the one
+        that started it, and so on up (ВО95: the window offered «Завершить» there, the hub refused after the yes)."""
         roots = roots_of(projects)
         if not roots:
             self._known.clear()
             return {}
+        under: set[int] = set()
+        with contextlib.suppress(psutil.Error):
+            under = {parent.pid for parent in psutil.Process(self.own_pid).parents()}
         listening: dict[int, set[int]] = {}
         with contextlib.suppress(psutil.Error, OSError):
             for conn in psutil.net_connections(kind="tcp"):
@@ -160,6 +164,7 @@ class ProcessScanner:
                     "memory_mb": round(memory),
                     "ports": sorted(listening.get(info["pid"], ())),
                     "hub": info["pid"] == self.own_pid,
+                    "holds_hub": info["pid"] in under,
                 }
             )
         for key in [k for k in self._known if k not in alive]:

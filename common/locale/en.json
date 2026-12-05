@@ -121,6 +121,7 @@
  "AFO перестанет считать потерянным: {lost}. Дальше тесты считаются от того, как файлы стоят сейчас, и цель продолжит работу.": "AFO will stop counting as lost: {lost}. From now on the tests are counted from where the files stand now, and the goal goes on.",
  "AFO пока не умеет ставить {repo} сам: семейства этой модели нет в его списке": "AFO cannot install {repo} by itself yet: this model's family is not on its list",
  "AFO пока не умеет ставить её сам — щелчок откроет страницу на Hugging Face": "AFO cannot install it by itself yet - a click opens its page on Hugging Face",
+ "AFO работает под этим процессом\n": "AFO runs under this process\n",
  "AFO ставит её сам — щелчок покажет её варианты": "AFO installs it by itself - a click shows its variants",
  "AFO ставит её сам: {place} · скачается ≈ {size}": "AFO installs it by itself: {place} · downloads ≈ {size}",
  "AFO — при входе в Windows, в трей · llama-swap на месте": "AFO - at Windows sign-in, in the tray · llama-swap in place",

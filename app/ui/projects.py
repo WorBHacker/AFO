@@ -223,7 +223,9 @@ class Projects(QObject):
 
     @Property(list, notify=processesChanged)
     def processes(self) -> list:
-        return project_rows.process_rows(self._processes.get(self.currentId, []))
+        found = self._processes.get(self.currentId, [])
+        rows = project_rows.process_rows(found)  # the hub runs under one (ВО95): no «Завершить» there, as on its own
+        return [{**row, "holds_hub": bool(p.get("holds_hub"))} for row, p in zip(rows, found, strict=True)]
 
     @Property(str, notify=processesChanged)
     def processesSummary(self) -> str:
@@ -997,7 +999,7 @@ class Projects(QObject):
     @Slot(int)
     def askStopProcess(self, pid: int) -> None:
         process = next((p for p in self._processes.get(self.currentId, []) if p["pid"] == pid), None)
-        if process is None or process.get("hub"):
+        if process is None or process.get("hub") or process.get("holds_hub"):  # the hub refuses both (ВО41, ВО95)
             return
 
         def decide(yes: bool) -> None:

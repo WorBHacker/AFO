@@ -859,8 +859,9 @@ Item {
                             anchors.right: parent.right
                             anchors.rightMargin: 2
                             anchors.verticalCenter: parent.verticalCenter
-                            opacity: proc.modelData.hub ? 0 : 1
-                            enabled: !proc.modelData.hub
+                            // the hub itself, and what it runs under (ВО95): the hub would refuse to end them
+                            opacity: proc.modelData.hub || proc.modelData.holds_hub ? 0 : 1
+                            enabled: !proc.modelData.hub && !proc.modelData.holds_hub
                             iconName: "power"
                             hoverTint: Theme.p.error
                             tip: qsTr("Завершить (вместе с дочерними)")
@@ -868,7 +869,9 @@ Item {
                         }
                         ToolTip.visible: procHover.hovered && !stopButton.hovered
                         ToolTip.delay: 900
-                        ToolTip.text: (proc.modelData.hub ? qsTr("Это сам хаб AFO\n") : "") + "PID " + proc.modelData.pid
+                        ToolTip.text: (proc.modelData.hub ? qsTr("Это сам хаб AFO\n")
+                                       : proc.modelData.holds_hub ? qsTr("AFO работает под этим процессом\n") : "")
+                                      + "PID " + proc.modelData.pid
                                       + (proc.modelData.folder ? qsTr(" · папка %1").arg(proc.modelData.folder) : "")
                                       + "\n" + proc.modelData.cmdline
                     }
