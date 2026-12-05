@@ -63,6 +63,8 @@ async def _off_loop(fn, *args, **kwargs):
         return await asyncio.to_thread(fn, *args, **kwargs)
     except ProjectError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:  # a file another program holds, a folder gone meanwhile: words, not a 500 (finding 2)
+        raise HTTPException(status_code=400, detail=f"could not read: {exc.strerror or exc}") from exc
 
 
 @router.get("/projects")

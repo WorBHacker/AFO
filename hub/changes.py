@@ -162,12 +162,18 @@ def _target(root: Path, args: dict[str, Any]) -> tuple[str, Path]:
 
 
 def _current(target: Path) -> bytes | None:
+    """The file's bytes now; None - no file. One that cannot be read (another program holds it with no sharing: an
+    antivirus, a build writing it) is a WriteError with words, as every other reason not to write is - a model reads
+    it and goes on, the editor shows it (the «Проекты» audit, finding 2: it was an error inside the hub)."""
     try:
         if target.stat().st_size > MAX_BYTES:
             raise WriteError(f"{target.name} is larger than 2 MB: the hub does not change it")
         return target.read_bytes()
     except FileNotFoundError:
         return None
+    except OSError as exc:
+        raise WriteError(f"could not read {target.name}: {exc.strerror or exc} - another program may hold it; "
+                         "try again later") from exc  # fmt: skip
 
 
 def _text_of(name: str, data: bytes) -> str:

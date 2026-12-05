@@ -794,6 +794,36 @@ def test_a_projects_broken_or_silent_git_does_not_stop_its_chat(hub, repo, monke
     assert answer.status_code == 400 and "did not answer" in answer.json()["detail"]  # the old code: 500
 
 
+def test_a_file_another_program_holds_is_said_in_words_and_the_answer_goes_on(hub, repo):  # noqa: F811
+    """Finding 2: a model's edit of a file another program held with no sharing (an antivirus, a build writing it) -
+    `changes.plan` read the file, PermissionError went up to the run: `chat.error` «internal error» at the audit;
+    since the tools' common guard, «the tool did not work: PermissionError … an error inside AFO» - which it is not.
+    A reading tool on the same file told the model «could not read». Now the write tells it the same, with the
+    reason, and the answer goes on; the window's own reading and saving of that file answer in words too, not with
+    a 500. A real program holds the file (CreateFileW, no sharing)."""
+    from tests.test_sandbox import a_program_reading
+
+    file = repo / "src" / "app.py"
+    pid, conv, provider = ch.setup_chat(hub, repo, [[{"id": "w1", "name": "edit_file", "input": edit()}]], "trusted")
+    with a_program_reading(file, shared=False):
+        ch.say(hub, conv)
+        messages = ch.finished(hub, conv)
+        assert [m["role"] for m in messages] == ["user", "system", "assistant", "tool", "assistant"]  # old: no result
+        result = ch.result_of(messages)
+        assert result["error"] and result["output"].startswith("could not read app.py: "), result
+        assert "another program may hold it" in result["output"]
+        assert len(provider.calls) == 2  # the model read the refusal and answered
+        read = hub.get(f"/v1/projects/{pid}/file", params={"path": "src/app.py"})
+        assert read.status_code == 400 and read.json()["detail"].startswith("could not read: "), read.text  # old: 500
+        saved = hub.put(f"/v1/projects/{pid}/file", json={"path": "src/app.py", "text": "x = 1\n", "base": "0" * 64})
+        assert saved.status_code == 422 and "could not read app.py" in saved.json()["detail"], saved.text  # old: 500
+    assert file.read_text(encoding="utf-8") == "print('hi')\nprint('new line')\n"
+    provider.steps = [[{"id": "w2", "name": "edit_file", "input": edit()}]]  # the program is gone: the same edit works
+    ch.say(hub, conv)
+    assert ch.finished(hub, conv)[-2]["content"][0]["error"] is False
+    assert file.read_text(encoding="utf-8").startswith("print('привет')")
+
+
 # --- an agent's chat deleted while it waits or works (2026-11-10, the user's word)
 
 
