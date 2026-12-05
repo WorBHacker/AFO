@@ -1554,7 +1554,12 @@ class AgentRunner:
         return out
 
     def busy_tasks(self, coordinator: str, tasks: list[dict[str, Any]]) -> bool:
-        return any(r in self._chat.busy for r in [coordinator, *(t["run_id"] for t in tasks if t["run_id"])])
+        """Whether the coordinator or a task of its batches still works: their copies are not to be taken. Not only
+        who answers now (the agents' audit, #6): after a restart the coordinator waits aside for its batch
+        (`_resumed`), and a run waits for its turn - for the video card, or to get under way (`_waiting`). Not by
+        the rows' statuses: a row a killed hub left «running» would refuse for ever."""
+        runs = [coordinator, *(t["run_id"] for t in tasks if t["run_id"])]
+        return coordinator in self._resumed or any(r in self._chat.busy or r in self._waiting for r in runs)
 
     async def apply_tasks(self, coordinator: str, files: dict[str, dict[str, list[str]]] | None = None,
                           hunks: dict[str, dict[str, dict[str, list[int]]]] | None = None) -> dict:  # fmt: skip

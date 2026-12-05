@@ -1227,6 +1227,38 @@ def test_a_batch_goes_on_after_the_hub_restarts(hub):  # noqa: F811
     assert hub.app.state.agents._resumed == {}
 
 
+def test_a_batch_going_on_after_a_restart_is_not_applied_or_discarded(hub):  # noqa: F811
+    """The agents' audit, #6: «Применить всё» and «Отбросить всё» are refused while the batch works - by whether the
+    coordinator or a task's run is answering now. After a restart the coordinator is not: it waits aside for its
+    batch, and a task whose turn for the video card has not come is not answering either - here another local run,
+    begun before the stop, has the card. The buttons took the tasks' copies from under a batch that goes on. Now a
+    coordinator that waits for its batch, and a run that waits for its turn, are «still working» too."""
+    provider = plug(hub, ByTask("fake", "local", {"Сделай": []}, pause=30))
+    writer = profile(hub, name="Писатель", tools=[])
+    boss_profile = profile(hub, name="Координатор", tools=["delegate_tasks"])
+
+    def another(conn):  # a run of its own, under way when the hub stopped: begun first, it gets the card first
+        run_id = agents.create_run(conn, agents.get_profile(conn, writer["id"]), "Занят", [])
+        store.add_message(conn, run_id, "user", [{"type": "text", "text": "Занят"}])
+        conn.execute("UPDATE agent_runs SET status = 'running' WHERE conversation_id = ?", (run_id,))
+        return run_id
+
+    other = hub.app.state.db.call(another)
+    time.sleep(0.01)  # the runs' order is their time of making
+    boss, b_run = _stopped_in_a_batch(hub, boss_profile, writer, checked=False)
+    hub.portal.call(hub.app.state.agents.start)
+    wait(lambda: provider.active == 1)
+    assert [task for _, task in provider.started] == ["Занят"] and run_of(hub, b_run)["status"] == "queued"
+    for button in ("apply", "discard"):
+        refused = hub.post(f"/v1/runs/{boss}/tasks/{button}")
+        assert refused.status_code == 409, (button, refused.text)  # the old code: 200
+        assert refused.json()["detail"] == "the tasks are still working: wait for them to end"
+    for run_id in (boss, other):
+        hub.post(f"/v1/runs/{run_id}/cancel")
+    assert ended(hub, boss)["status"] == "cancelled" and ended(hub, other)["status"] == "cancelled"
+    assert hub.post(f"/v1/runs/{boss}/tasks/discard").status_code == 200  # ended: its copies can go
+
+
 def test_stopping_a_coordinator_whose_batch_goes_on_after_a_restart(hub):  # noqa: F811
     """61.5: «Стоп» while the batch goes on after the restart stops it - its running task and the one not begun -
     and the coordinator ends stopped, its call answered with the board."""
