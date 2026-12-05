@@ -91,7 +91,7 @@ def test_llama_swap_is_started_only_when_it_is_down_and_wanted(tmp_path):
     script.write_text("@echo off\n", encoding="utf-8")
     assert ensure(down, wanted=False, tmp_path=tmp_path) == "off" and down.starts == []
     assert ensure(down, tmp_path=tmp_path) == "started"
-    assert down.starts == [(["cmd", "/c", str(script)], tmp_path / "logs" / "out.log")]
+    assert down.starts == [(f'cmd.exe /d /s /c "call "{script}""', tmp_path / "logs" / "out.log")]
     remote = FakeLlamaSwap()
     assert ensure(remote, url="http://192.168.0.5:8080", tmp_path=tmp_path) == "remote" and remote.starts == []
 
@@ -191,7 +191,7 @@ def test_where_llama_swap_and_its_config_are_found(tmp_path, monkeypatch):
     assert exe == [str(home / "llama-swap.exe"), "--config", str(tmp_path / "env.yaml"), "--listen", "127.0.0.1:8099",
                    "--watch-config"]  # fmt: skip
     script = autostart.start_command(tmp_path / "go.cmd", "http://127.0.0.1:8080")
-    assert script == ["cmd", "/c", str(tmp_path / "go.cmd")]
+    assert script == f'cmd.exe /d /s /c "call "{tmp_path / "go.cmd"}""'
 
 
 def test_the_window_chooses_the_paths(hub, tmp_path, monkeypatch):  # noqa: F811
@@ -376,3 +376,23 @@ def test_the_hub_moves_off_a_port_another_program_holds(tmp_path):
     with TestClient(create_app(replace(settings, port=8765, wanted_port=None)), base_url=BASE):
         pass
     assert autostart.kept_hub_port(db, 8765) is None  # on its own port again: nothing kept
+
+
+def test_a_start_script_in_a_folder_with_signs_in_its_name_starts(tmp_path):
+    """The settings' audit, Н55: the script that starts llama-swap was run as `cmd /c <path>`, and cmd reads `&`,
+    `(`, `)` in a path as its own signs - `D:\\Tools&Co\\start.cmd` ran `D:\\Tools` and then `Co\\start.cmd`, and with
+    spaces the quotes were taken off and the path split again. Now the script is called inside quotes cmd keeps.
+    Real folders, a real cmd, a real file written by each script."""
+    import time
+
+    log = tmp_path / "logs" / "out.log"
+    for folder in ("a&b", "Program Files (x86)", "с пробелом & знаком", "two  spaces (1)"):
+        place = tmp_path / folder
+        place.mkdir()
+        script = place / "start llama-swap.cmd"
+        script.write_bytes(b'@echo off\r\necho started> "%~dp0started.txt"\r\n')
+        autostart.spawn(autostart.start_command(script, "http://127.0.0.1:9"), place, log)
+        deadline = time.monotonic() + 10
+        while not (place / "started.txt").is_file() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert (place / "started.txt").is_file(), (folder, log.read_bytes().decode("cp866", "replace"))

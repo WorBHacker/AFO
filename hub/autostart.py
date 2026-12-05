@@ -402,10 +402,14 @@ async def find_running(db, url: str) -> bool:
     return True
 
 
-def start_command(script: Path, url: str) -> list[str]:
-    """The command for a script, or for llama-swap.exe with the config and the address it should listen on."""
+def start_command(script: Path, url: str) -> list[str] | str:
+    """The command for a script, or for llama-swap.exe with the config and the address it should listen on.
+
+    A script is called inside quotes that cmd keeps (the settings' audit, Н55): `cmd /c <path>` read `&`, `(`, `)`
+    of a folder's name as cmd's own signs and split the path - `/s` takes off only the outer pair, and inside the
+    inner one they are letters. (A `%` in a path cmd still reads as its own: rare in a folder's name.)"""
     if script.suffix.lower() != ".exe":
-        return ["cmd", "/c", str(script)]
+        return f'cmd.exe /d /s /c "call "{script}""'
     from .llama_config import config_path
 
     parts = urlsplit(url)
@@ -572,7 +576,7 @@ async def answers(url: str, transport: httpx.AsyncBaseTransport | None = None) -
     return response.status_code < 500
 
 
-def spawn(command: list[str], cwd: Path, log_file: Path) -> None:
+def spawn(command: list[str] | str, cwd: Path, log_file: Path) -> None:
     """The command on its own, hidden: it outlives the hub (D2). Inside a job that forbids leaving, it ends with it."""
     log_file.parent.mkdir(parents=True, exist_ok=True)
     flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
