@@ -11,7 +11,8 @@
 
 - `.gitattributes` — как git хранит файлы: переводы строк, двоичные типы
 - `.gitignore` — что не попадает в git
-- `.github/workflows/release.yml` — сборка установщика на GitHub по тегу vX.Y.Z и черновик выпуска
+- `.github/workflows/release.yml` — сборка установщика и AFO.app для Mac (`macos-26`) на GitHub по тегу vX.Y.Z и
+  черновик выпуска
 - `.github/workflows/tests.yml` — ruff и тесты текущего шага плана Mac на GitHub (`windows-2025`, `macos-26`) при
   каждой отправке рабочей ветки Mac
 - `AFO.cmd` — запуск окна двойным щелчком, без консоли
@@ -351,7 +352,8 @@
 
 - `installer/__init__.py` — пакет установщика
 - `installer/afo.iss` — мастер установки Inno Setup
-- `installer/build.py` — сборка папки программы и установщика
+- `installer/build.py` — сборка папки программы и установщика; на Mac — `AFO.app` и `.dmg` (M4.1)
+- `installer/mac_launcher.c` — запускатель `AFO.app`: Python программы с `-m app` из `Contents/Resources` (M4.1)
 
 ### vscode/ — расширение VS Code
 
@@ -383,7 +385,7 @@
 - `app/ui/agents.py` — агенты хаба в окне
 - `app/ui/approvals.py` — очередь разрешений в окне
 - `app/ui/autonomy.py` — режим «Агент»
-- `app/ui/brand.py` — значок AFO
+- `app/ui/brand.py` — значок AFO: `.ico` Windows, `.icns` Mac
 - `app/ui/chat_folder.py` — папка чата Claude Code без проекта
 - `app/ui/check_view.py` — «Проверить систему»
 - `app/ui/commands.py` — палитра команд Ctrl+K
@@ -9117,6 +9119,64 @@ Mac ничего не запускалось, номера строк — на `
 - M4. Сборка, установка, обновление.
   - M4.1 Программа `AFO.app` (свой Python, Qt) и `.dmg`; `installer/build.py` — вторая платформа; `release.yml` —
     сборка и на `macos-26`.
+    Сделано (2026-12-06, пользователь спал — по его слову «можешь сам продолжить все этапы без меня»; решения ниже —
+    решение Claude 2026-12-06, пользователь спал, — ждут его слова):
+    - Устройство `AFO.app`: `Contents/Resources` — то же, что папка программы Windows: `python/` (Python 3.14.7
+      python-build-standalone 20260929 для arm64 — та сборка, которую ставит uv для тестов; `MAC_PYTHON`, sha256 из
+      SHA256SUMS выпуска `44b4716f…dc79` совпал со скачанным), код `hub`, `app`, `common`, LICENSE, `afo.icns`;
+      `Contents/MacOS` — запускатель `AFO` (`installer/mac_launcher.c`, clang, arm64) и ссылка `python` на
+      `../Resources/python/bin/python3.14`. Проверено на макете: процесс, запущенный через ссылку, система считает
+      программой `AFO.app` (`CFBundleGetMainBundle` — её путь и идентификатор: в Dock — её имя и значок, разрешения
+      Mac — за ней), а Python находит свою папку (`sys.prefix` — `Resources/python`, `sys.executable` — ссылка). Код
+      AFO Python находит по файлу `afo.pth` в site-packages (`../../../..`).
+    - Запускатель: Python рядом с собой по пути в `Contents/MacOS`, `-m app` и свои аргументы, папка —
+      `Contents/Resources` (папка ярлыка на Windows; без неё `-m app` из папки, где лежит чужой `app/`, взял бы его — так
+      и было на макете из папки репозитория), тот же процесс (exec), аргумент `-psn_` старого Finder не передаётся.
+    - Python урезан до того, что есть у встраиваемого Python Windows (`MAC_LEFT_OUT`): без других команд, заголовков C,
+      Tcl/Tk и IDLE, pip и общей libpython (python3.14 содержит Python в себе; ни одна библиотека программы libpython
+      не грузит — проверено `otool -L` по всем .so и .dylib).
+    - Библиотеки — по `requirements-macos.lock`, только колёса; кроме watchdog (`MAC_FROM_SOURCE`): у 6.0.0 колёса до
+      Python 3.13, его часть fsevents собирает clang — так её собрал pip и для `.venv` тестов.
+    - Колёса Qt для Mac — универсальные (x86_64 и arm64, PySide6 — 580 МиБ): `thin` (`ditto --arch arm64`) оставляет
+      половину arm64, подпись каждой части — её собственная. Программа — только для чипа Apple: Python и все движки
+      Mac — arm64.
+    - Плеер — как на Windows (48.12): из Addons остаются файлы плеера `MAC_PLAYER` (фреймворки Qt Multimedia, его модуль
+      QML, бэкенд FFmpeg, библиотеки FFmpeg по именам, которыми они грузят друг друга; копии под длинными именами
+      уходят); лицензия FFmpeg — своя (`installer/ffmpeg-license-macos.txt`: библиотеки Mac и `configure`, как их
+      собрала Qt, — из самой `libavutil`).
+    - Байт-код — `compileall --invalidation-mode unchecked-hash` всего `Contents/Resources`: Python не сверяет .pyc с
+      исходником и ничего не пишет внутрь подписанной программы (файл, записанный после подписи, ломает её — тест).
+      Шаблоны PySide6 для Android (`*.tmpl.py`) — не Python, не компилируются.
+    - `Info.plist`: `CFBundleIdentifier` `local.afo.app` — как метка LaunchAgent (`local.afo.tray`, M1.5а): по нему Mac
+      держит разрешения (M5), сменить потом — разрешения заново; `LSMinimumSystemVersion` 14.0 — колёса PySide6 6.12
+      (тест берёт самый новый macOS из колёс программы); языки `ru`, `en` — диалоги Mac на языке системы; категория —
+      инструменты разработчика.
+    - Значок `.icns` — из того же логотипа (`brand.icns()`): PNG 16–512 и вдвое для Retina (логотип — 512, без 1024);
+      `iconutil` Mac читает его обратно (тест).
+    - Подпись ad-hoc (`codesign --force --deep --sign -`), проверка `codesign --verify --deep --strict` — после сборки и
+      после проверки программы (окно и плеер ничего не записали внутрь). Подпись Apple — M4.3 (вопрос 1).
+    - Образ `AFO-X.Y.Z.dmg` (UDZO): `AFO.app` и ссылка на /Applications; `hdiutil` на машинах GitHub иногда отвечает
+      «Resource busy» — три попытки.
+    - `release.yml`: работа `build-mac` на `macos-26` — Python uv, как в `tests.yml`, `requirements-macos.lock`, та же
+      `python -m installer.build`; черновик выпуска получает `.dmg` и его `.sha256` рядом с установщиком Windows.
+      Выпуск AFO для Mac — по-прежнему только по слову пользователя (черновик публикуется руками).
+    - Найдено попутно: `autostart.copy_folder` у `AFO.app` называл копией `Contents/MacOS` — теперь сам `AFO.app`
+      (окно говорит «запускается другая копия AFO» с её путём). Скрипты агента на Mac — с `-S`: Python программы
+      держит в site-packages её библиотеки и код, скрипт их не видит (как копия Python скриптов Windows со своим
+      `._pth`; `exit()` без `site` — как и на Windows).
+    - Тесты (сначала упали): `test_installer` — Python Mac и его sha256, урезание Python, `Info.plist`, macOS из колёс,
+      `.icns` и `iconutil`, запускатель (настоящий clang и запуск), подпись и файл, записанный после неё, `thin`
+      (настоящий `ditto`, `lipo`, `codesign`), образ (настоящий `hdiutil`: смонтирован, программа и ссылка, подпись
+      цела), плеер Mac (его список, лицензия, библиотеки, которые грузят его файлы, — `otool`), `release.yml`;
+      `test_autostart` — копия `AFO.app`; `test_agent_tools` — скрипт в песочнице Mac не видит site-packages.
+    - Сборка на этом Mac (Apple M1 Pro, macOS 27.2): `python -m installer.build` — `AFO.app` 397 МБ (Python с
+      библиотеками — 369 МБ, из них PySide6 — 213 МБ вместо 592 МБ универсальных), `AFO-0.1.18.5.dmg` — 212 МБ;
+      с загрузками в кэше — 34 с. Проверка программы: импорты, окно через запускатель (`--smoke`), плеер показал
+      кадр, подпись после них цела. Запуск через `open` (как из Finder; `--args --smoke`, папки данных — отдельные):
+      окно собрано на настоящей Cocoa, 0 предупреждений QML. `CFBundleGetMainBundle` в процессе программы —
+      `AFO.app`, `local.afo.app`. `spctl` отказывает (ad-hoc, не Apple) — ожидаемо до M4.3. На macOS 27 `hdiutil
+      create` пишет, что устарел (советует `diskutil image create`), но работает.
+    - Найдено сборкой: у watchdog нет колеса для 3.14 на Mac (см. выше); compileall падал на шаблонах Android PySide6.
   - M4.2 Обновление на Mac: скачать `.dmg`, заменить программу целиком, перезапустить; `hub.release.latest` различает
     сборки Windows и Mac.
   - M4.3 Подпись — по ответу на вопрос 1; README — раздел о Mac.

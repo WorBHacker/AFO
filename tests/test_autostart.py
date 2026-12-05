@@ -211,6 +211,15 @@ def test_a_login_value_of_another_afo_copy_is_not_this_ones(hub, tmp_path):  # n
         assert found["login"] is True and found["login_other"] == "", value
 
 
+def test_the_copy_a_python_belongs_to():
+    """The AFO copy a login value runs is named in the window (2026-11-27): an installed Windows program's folder, a
+    checkout's - and a Mac's AFO.app (M4.1), whose Python is linked into Contents/MacOS."""
+    assert autostart.copy_folder(Path("/Applications/AFO.app/Contents/MacOS/python")) == Path("/Applications/AFO.app")
+    assert autostart.copy_folder(Path("/Users/me/AFO/.venv/bin/python3")) == Path("/Users/me/AFO")
+    assert autostart.copy_folder(Path("/x/AFO/python/pythonw.exe")) == Path("/x/AFO")
+    assert autostart.copy_folder(Path("/x/LocalChat/.venv/Scripts/pythonw.exe")) == Path("/x/LocalChat")
+
+
 def test_the_test_hub_never_starts_llama_swap(hub):  # noqa: F811
     assert hub.app.state.settings.manage_llama_swap is False  # only `python -m hub` (HubSettings.from_env) does
 

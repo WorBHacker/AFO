@@ -1,8 +1,10 @@
 # AFO's release (20.6, Q16): GitHub's Windows machine builds the installer from this repository - the same
 # `python -m installer.build` as on the developer's computer: the embeddable Python from python.org (its sha256
 # checked), the libraries at the versions of requirements.lock, Inno Setup's wizard (installer/afo.iss); the build
-# itself checks that the program's folder imports and its window is built. A tag vX.Y.Z makes a draft release with
-# AFO-Setup-X.Y.Z.exe and its .sha256, published by hand once its notes are written; a manual run only builds.
+# itself checks that the program's folder imports and its window is built. GitHub's Apple Silicon machine builds a
+# Mac's AFO.app and its disk image with the same command (the macOS plan, M4.1): its own Python, the libraries of
+# requirements-macos.lock, signed ad hoc and checked. A tag vX.Y.Z makes a draft release with AFO-Setup-X.Y.Z.exe,
+# AFO-X.Y.Z.dmg and their .sha256, published by hand once its notes are written; a manual run only builds.
 # Signing (SignPath Foundation) goes between the build and the release once the project is accepted - then the
 # .sha256 is written again for the signed file (`python -m installer.build --checksum`).
 name: release
@@ -43,8 +45,42 @@ jobs:
           path: build/dist/AFO-Setup-*
           if-no-files-found: error
 
+  build-mac:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14.7"
+      # uv's own CPython, as the tests' (tests.yml): python-build-standalone's - the one AFO.app brings
+      - name: The build's Python, .venv
+        run: |
+          python -m pip install --disable-pip-version-check uv==0.13.12
+          uv=$(python -c "import uv; print(uv.find_uv_bin())")
+          "$uv" python install 3.14.7
+          "$uv" venv --seed --python "$("$uv" python find --managed-python 3.14.7)" .venv
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+      - name: The libraries at their tested versions
+        run: python -m pip install --disable-pip-version-check -r requirements-macos.lock -e . --no-deps
+      - name: The tag is the code's version
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(python -c "from common import __version__; print(__version__)")
+          if [ "v$version" != "$TAG" ]; then echo "the tag is not the code's version: $TAG, the code $version"; exit 1; fi
+      - name: Build
+        env:
+          QT_QPA_PLATFORM: offscreen  # the build draws the icon and checks the window without a screen
+        run: python -m installer.build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: AFO-mac
+          path: build/dist/AFO-*.dmg*
+          if-no-files-found: error
+
   release:
-    needs: build
+    needs: [build, build-mac]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
@@ -53,12 +89,16 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: AFO-Setup
+      - uses: actions/download-artifact@v8
+        with:
+          name: AFO-mac
       - name: A draft release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: >-
-          gh release create "$TAG" AFO-Setup-* --repo "$GITHUB_REPOSITORY" --draft --title "AFO ${TAG#v}"
+          gh release create "$TAG" AFO-Setup-* AFO-*.dmg* --repo "$GITHUB_REPOSITORY" --draft --title "AFO ${TAG#v}"
           --notes "Built by GitHub Actions from this tag's commit. Code signing policy:
           https://github.com/WorBHacker/AFO/blob/main/README.en.md#code-signing-policy - until SignPath Foundation accepts the project, the
-          installer is not signed. The notes follow before the release is published."
+          installer is not signed. AFO.app (AFO-X.Y.Z.dmg, a Mac with Apple's chip, macOS 14 or
+          later) is signed ad hoc only, not by Apple. The notes follow before the release is published."

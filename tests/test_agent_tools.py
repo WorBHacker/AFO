@@ -211,12 +211,16 @@ def test_a_script_is_walled_in_by_a_mac(tmp_path):
              "print('db', sqlite3.connect('own.db').execute('select 1').fetchone()[0])\n"
              "open('own.txt', 'w').write('моё')\nprint('own', open('own.txt', encoding='utf-8').read())\n"
              "import importlib.util\nprint('numpy' if importlib.util.find_spec('numpy') else 'stdlib only')\n"
+             "print('site' if any(p.endswith('site-packages') for p in sys.path) else 'no site')\n"
              "print('in', sys.prefix)")  # fmt: skip
     for network in (False, True):
         out, failed = at.run_python(folder, probe, 60, network=network)
         assert not failed, out
         assert "closed" in out and "reached the hub" not in out, out
         assert "not read PermissionError" in out and "тайна" not in out, out
+        # AFO.app's Python has the program's libraries and code in its site-packages (M4.1): a script has none of
+        # them, as the Windows scripts' copy (its own path file) has none
+        assert "no site" in out, out
         assert "not listed PermissionError" in out and "not written PermissionError" in out, out
         assert not outside.exists() and "echo not run PermissionError" in out and "echo ran" not in out, out
         assert "\n42\n" in out and "db 1" in out and "own моё" in out and "stdlib only" in out, out

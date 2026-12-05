@@ -7,11 +7,16 @@ checked), the libraries at the versions in requirements.lock, AFO's code and ico
     .venv/Scripts/python.exe -m installer.build --folder     the folder only
     .venv/Scripts/python.exe -m installer.build --checksum F   F.sha256 only (again after signing)
 
+On a Mac (the macOS plan, M4.1) the same command builds AFO.app - its own Python (python-build-standalone's, its
+sha256 checked), the libraries of requirements-macos.lock cut to Apple's chip, AFO's code and icon, a launcher - signs
+it ad hoc, checks it, and puts it in build/dist/AFO-<version>.dmg with its .sha256 (`--folder`: build/AFO.app only).
+
 A release is built the same way by GitHub Actions from the repository (.github/workflows/release.yml, 20.6).
 
 Not one frozen .exe (PyInstaller, Nuitka): the hub runs Python itself - the agent's scripts, `python -m hub` from the
 window and at login, the MCP bridge `python -m hub mcp`, the syntax check - and a frozen program has none. The build
-needs the network (python.org, PyPI) and Inno Setup 6 (`winget install JRSoftware.InnoSetup`).
+needs the network (python.org, PyPI) and Inno Setup 6 (`winget install JRSoftware.InnoSetup`); on a Mac - GitHub and
+PyPI, and the Mac's developer tools (clang: `xcode-select --install`).
 """
 
 from __future__ import annotations
@@ -19,10 +24,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import platform
+import plistlib
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
+import time
 import tomllib
 import urllib.request
 import zipfile
@@ -56,6 +65,44 @@ FFMPEG_LICENSE = Path(__file__).with_name("ffmpeg-license.txt")  # FFmpeg's (LGP
 QT_LICENSE = Path(__file__).with_name("qt-license.txt")
 QT_LIBRARIES = ("pyside6_essentials", ADDONS, "shiboken6")
 
+# A Mac's AFO.app (the macOS plan, M4.1). Its Python: python-build-standalone's CPython for Apple's chip - the build uv
+# puts in for the tests (`uv python install 3.14.7`) - one folder, python3.14 with Python inside it
+MAC_RELEASE = "20260929"
+MAC_PYTHON = (f"https://github.com/astral-sh/python-build-standalone/releases/download/{MAC_RELEASE}/"
+              f"cpython-{PYTHON}%2B{MAC_RELEASE}-aarch64-apple-darwin-install_only_stripped.tar.gz")  # fmt: skip
+MAC_PYTHON_SHA256 = "44b4716f4e63bc85e1c07ea2aca730d13a0ec3557d06526d84a13b1d111cf4f9"  # the release's SHA256SUMS
+MAC_LOCK = ROOT / "requirements-macos.lock"
+# wheels only - but for a library with none for this Python on a Mac: watchdog 6.0.0 has wheels up to 3.13, and pip
+# builds its fsevents part from its source (clang), as it did for the tests' .venv
+MAC_FROM_SOURCE = ("watchdog",)
+X_Y = PYTHON.rsplit(".", 1)[0]
+# of that Python, what the program never runs (Windows' embeddable Python has none of it): its other commands, C
+# headers, Tcl/Tk with IDLE, pip, the shared libpython (no library of the program loads it)
+MAC_LEFT_OUT = ("bin/idle*", "bin/pip*", "bin/pydoc*", "bin/python", "bin/python3", "bin/*-config", "include", "share",
+                "lib/pkgconfig", "lib/libpython*", "lib/libtcl*", "lib/tcl*", "lib/tk*", "lib/itcl*", "lib/thread*",
+                f"lib/python{X_Y}/idlelib", f"lib/python{X_Y}/tkinter", f"lib/python{X_Y}/turtledemo",
+                f"lib/python{X_Y}/ensurepip", f"lib/python{X_Y}/lib-dynload/_tkinter*",
+                f"lib/python{X_Y}/site-packages/pip", f"lib/python{X_Y}/site-packages/pip-*")  # fmt: skip
+APP = "AFO.app"
+LAUNCHER = "AFO"  # Contents/MacOS/AFO - installer/mac_launcher.c
+LAUNCHER_SOURCE = Path(__file__).with_name("mac_launcher.c")
+BUNDLE_ID = "local.afo.app"  # as the LaunchAgent's label (hub/autostart.py): a Mac keeps its permissions by it
+MIN_MACOS = "14.0"  # PySide6 6.12's wheels (macosx_14_0); the Python asks for 11.0
+MAC_ICON = "afo.icns"
+MAC_PTH = "../../../.."  # site-packages -> python3.14 -> lib -> python -> Contents/Resources: AFO's code
+# The player's files of a Mac (48.12 as on Windows): Qt Multimedia and its QML module as frameworks, the FFmpeg
+# backend and FFmpeg's libraries - by the names they load each other with (Addons' copies under a longer name go)
+_FRAMEWORK = ("Resources/Info.plist", "Resources/PrivacyInfo.xcprivacy", "Versions/A/{0}",
+              "Versions/A/Resources/Info.plist", "Versions/A/Resources/PrivacyInfo.xcprivacy")  # fmt: skip
+MAC_PLAYER = (*(f"PySide6/Qt/lib/{qt}.framework/{part.format(qt)}" for qt in ("QtMultimedia", "QtMultimediaQuick")
+                for part in _FRAMEWORK),
+              "PySide6/QtMultimedia.abi3.so", "PySide6/Qt/qml/QtMultimedia/qmldir",
+              "PySide6/Qt/qml/QtMultimedia/libquickmultimediaplugin.dylib", "PySide6/Qt/qml/QtMultimedia/Video.qml",
+              "PySide6/Qt/plugins/multimedia/libffmpegmediaplugin.dylib", "PySide6/Qt/lib/libavcodec.63.dylib",
+              "PySide6/Qt/lib/libavformat.63.dylib", "PySide6/Qt/lib/libavutil.61.dylib",
+              "PySide6/Qt/lib/libswresample.7.dylib", "PySide6/Qt/lib/libswscale.10.dylib")  # fmt: skip
+MAC_FFMPEG_LICENSE = Path(__file__).with_name("ffmpeg-license-macos.txt")  # a Mac's FFmpeg as Qt built it
+
 
 class BuildError(Exception):
     """The message says what to do."""
@@ -79,23 +126,25 @@ def pth(stdlib: str) -> str:
     return f"{stdlib}\n.\nLib\\site-packages\n..\nimport site\n"
 
 
-def player_only(site: Path) -> None:
-    """PySide6-Addons as pip put it, cut down to the player's files (`PLAYER`): every other file its RECORD names is
-    deleted, with the folders left empty - but not one another library's RECORD names too (Essentials' PySide6/
-    __init__.py, which finds Qt's DLLs, is in both); the RECORD names what is left, and FFmpeg's licence lies beside
-    Addons'. A file of the player missing (a new Addons, FFmpeg's DLLs renamed) stops the build."""
+def player_only(site: Path, player: tuple[str, ...] = PLAYER, licence_text: Path = FFMPEG_LICENSE) -> None:
+    """PySide6-Addons as pip put it, cut down to the player's files (`PLAYER`, a Mac's `MAC_PLAYER`): every other file
+    its RECORD names is deleted, with the folders left empty - but not one another library's RECORD names too
+    (Essentials' PySide6/__init__.py, which finds Qt's DLLs, is in both); the RECORD names what is left, and FFmpeg's
+    licence lies beside Addons'. A file of the player missing (a new Addons, FFmpeg's DLLs renamed) stops the
+    build."""
     info = next(site.glob(f"{ADDONS}-*.dist-info"), None)
     if info is None:
         raise BuildError("PySide6-Addons is not installed: the video player needs it")
-    missing = [name for name in PLAYER if not (site / name).is_file()]
+    missing = [name for name in player if not (site / name).is_file()]
     if missing:
-        raise BuildError(f"PySide6-Addons has no {', '.join(missing)}: PLAYER in installer/build.py is out of date")
+        listed = "PLAYER" if player is PLAYER else "the player's list"
+        raise BuildError(f"PySide6-Addons has no {', '.join(missing)}: {listed} in installer/build.py is out of date")
     others = {line.split(",", 1)[0] for record in site.glob("*.dist-info/RECORD") if record.parent != info
               for line in record.read_text(encoding="utf-8").splitlines()}  # fmt: skip
     kept, folders = [], set()
     for line in (info / "RECORD").read_text(encoding="utf-8").splitlines():
         name = line.split(",", 1)[0]
-        if not name or name in PLAYER or name in others or name.startswith(f"{info.name}/"):
+        if not name or name in player or name in others or name.startswith(f"{info.name}/"):
             kept.append(line)
             continue
         (site / name).unlink(missing_ok=True)
@@ -105,7 +154,7 @@ def player_only(site: Path) -> None:
             folder.rmdir()
     licence = info / "licenses" / FFMPEG_LICENSE.name
     licence.parent.mkdir(exist_ok=True)
-    shutil.copy2(FFMPEG_LICENSE, licence)
+    shutil.copy2(licence_text, licence)
     kept.append(f"{licence.relative_to(site).as_posix()},,")
     (info / "RECORD").write_text("\n".join(kept) + "\n", encoding="utf-8", newline="\n")
 
@@ -202,14 +251,152 @@ def folder(out: Path = BUILD) -> Path:
     return program
 
 
-def _icon() -> bytes:
+def _icon(kind: str = "ico") -> bytes:
+    """The program's icon: Windows' .ico, a Mac's .icns."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtGui import QGuiApplication
 
     from app.ui import brand
 
     _app = QGuiApplication.instance() or QGuiApplication(["build"])
-    return brand.ico()
+    return brand.icns() if kind == "icns" else brand.ico()
+
+
+# --- a Mac's AFO.app (the macOS plan, M4.1) ---
+
+
+def trim_python(home: Path) -> None:
+    """python-build-standalone's Python as AFO.app takes it: `MAC_LEFT_OUT` goes - python3.14 and the standard library
+    stay."""
+    for pattern in MAC_LEFT_OUT:
+        for path in home.glob(pattern):
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+
+
+def thin(folder: Path) -> None:
+    """The universal files (x86_64 and arm64: Qt's wheels for a Mac) cut to their arm64 part - AFO.app runs on Apple's
+    chip alone, its Python and every engine are arm64; each part keeps the signature it has. Other files and links
+    stay as they are (ditto copies them)."""
+    cut = folder.with_name(folder.name + ".arm64")
+    shutil.rmtree(cut, ignore_errors=True)
+    _run(["ditto", "--arch", "arm64", str(folder), str(cut)])
+    shutil.rmtree(folder)
+    cut.rename(folder)
+
+
+def launcher(target: Path) -> Path:
+    """installer/mac_launcher.c built for Apple's chip into `target` (Contents/MacOS/AFO); the linker signs it ad
+    hoc."""
+    try:
+        _run(["xcrun", "clang", "-arch", "arm64", f"-mmacosx-version-min={MIN_MACOS}", "-Os", "-Wall", "-Wextra",
+              "-Werror", "-o", str(target), str(LAUNCHER_SOURCE)])  # fmt: skip
+    except (OSError, subprocess.CalledProcessError) as exc:
+        tools = "the Mac's developer tools - xcode-select --install"
+        raise BuildError(f"the launcher was not built ({exc}): {tools}") from exc
+    return target
+
+
+def info_plist(version: str) -> dict[str, Any]:
+    """AFO.app's Info.plist: its name, version, icon and executable; the macOS it needs; Retina; the languages AFO
+    speaks - the Mac's own dialogs follow the system's of them."""
+    from common import i18n
+
+    return {"CFBundleDevelopmentRegion": "en", "CFBundleDisplayName": "AFO", "CFBundleExecutable": LAUNCHER,
+            "CFBundleIconFile": MAC_ICON, "CFBundleIdentifier": BUNDLE_ID, "CFBundleInfoDictionaryVersion": "6.0",
+            "CFBundleLocalizations": list(i18n.LANGUAGES), "CFBundleName": "AFO", "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": version, "CFBundleVersion": version,
+            "LSApplicationCategoryType": "public.app-category.developer-tools", "LSMinimumSystemVersion": MIN_MACOS,
+            "NSHighResolutionCapable": True}  # fmt: skip
+
+
+def mac_bundle(out: Path = BUILD) -> Path:
+    """AFO.app as it will be installed: out/AFO.app. Contents/Resources holds what the Windows program's folder does -
+    the Python, the libraries, AFO's code, the licence, the icon; Contents/MacOS - the launcher and a link to the
+    Python, by which the Mac takes every process of it for AFO.app (its name and icon in the Dock, its permissions).
+    AFO's code is found through a path file in site-packages; everything is compiled with hashes that are not checked
+    (`unchecked-hash`), so Python never writes into the signed program."""
+    from common import __version__
+
+    if sys.version.split()[0] != PYTHON:
+        raise BuildError(f"build with Python {PYTHON} (the .venv's): the libraries' wheels must be AFO.app's one's")
+    if platform.machine() != "arm64":
+        raise BuildError("build on a Mac with Apple's chip: AFO.app is for it alone")
+    app = out / APP
+    shutil.rmtree(app, ignore_errors=True)
+    contents = app / "Contents"
+    resources, macos = contents / "Resources", contents / "MacOS"
+    resources.mkdir(parents=True)
+    macos.mkdir()
+    print("Python", PYTHON, f"(python-build-standalone {MAC_RELEASE})", flush=True)
+    with tarfile.open(fetch(MAC_PYTHON, MAC_PYTHON_SHA256, out / "cache")) as archive:
+        archive.extractall(resources, filter="data")  # its one folder: python/
+    home = resources / "python"
+    trim_python(home)
+    (macos / "python").symlink_to(Path("..", "Resources", "python", "bin", f"python{X_Y}"))
+    print("the libraries (requirements-macos.lock)", flush=True)
+    constraints = out / "constraints-macos.txt"
+    constraints.write_text("\n".join(pins(MAC_LOCK)) + "\n", encoding="utf-8")
+    site = home / "lib" / f"python{X_Y}" / "site-packages"
+    _run([sys.executable, "-m", "pip", "install", "--target", str(site), "--only-binary=:all:", "--no-compile",
+          *(f"--no-binary={name}" for name in MAC_FROM_SOURCE), "--disable-pip-version-check",
+          "--no-warn-script-location", "--constraint", str(constraints), *requirements()])  # fmt: skip
+    shutil.rmtree(site / "bin", ignore_errors=True)  # the libraries' console commands: AFO runs none of them
+    player_only(site, MAC_PLAYER, MAC_FFMPEG_LICENSE)
+    qt_licences(site)
+    thin(site)
+    (site / "afo.pth").write_text(MAC_PTH + "\n", encoding="utf-8")
+    print("AFO's code", flush=True)
+    for part in CODE:
+        shutil.copytree(ROOT / part, resources / part, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    for file in FILES:
+        shutil.copy2(ROOT / file, resources / file)
+    (resources / MAC_ICON).write_bytes(_icon("icns"))
+    launcher(macos / LAUNCHER)
+    (contents / "Info.plist").write_bytes(plistlib.dumps(info_plist(__version__)))
+    # PySide6's templates for Android's builds (*.tmpl.py) are not Python: never imported, not compiled
+    _run([str(macos / "python"), "-m", "compileall", "-q", "-j", "0", "--invalidation-mode", "unchecked-hash", "-x",
+          r"\.tmpl\.py$", str(resources)])  # fmt: skip
+    return app
+
+
+def sign(app: Path) -> None:
+    """AFO.app signed ad hoc - a Mac's chip runs no code unsigned (the libraries' files bring their own), and every
+    file of the program is sealed. Apple's signature (Developer ID) - M4.3, by the user's answer to question 1."""
+    _run(["codesign", "--force", "--deep", "--sign", "-", str(app)])
+
+
+def verify(app: Path) -> None:
+    """The Mac's strict check of the signature: a file changed, added or taken away since - a CalledProcessError."""
+    _run(["codesign", "--verify", "--deep", "--strict", str(app)])
+
+
+def dmg(app: Path, out: Path = BUILD, version: str | None = None) -> Path:
+    """The disk image a Mac's user opens: AFO.app and a link to /Applications to drag it onto, compressed (UDZO) -
+    out/dist/AFO-<version>.dmg. hdiutil on GitHub's Mac machines sometimes says «Resource busy»: three tries."""
+    from common import __version__
+
+    dist = out / "dist"
+    dist.mkdir(parents=True, exist_ok=True)
+    made = dist / f"AFO-{version or __version__}.dmg"
+    with tempfile.TemporaryDirectory(prefix="afo-dmg-") as scratch:
+        stage = Path(scratch) / "AFO"
+        stage.mkdir()
+        _run(["ditto", str(app), str(stage / app.name)])
+        (stage / "Applications").symlink_to("/Applications")
+        for attempt in range(3):
+            made.unlink(missing_ok=True)
+            try:
+                _run(["hdiutil", "create", "-volname", "AFO", "-srcfolder", str(stage), "-format", "UDZO", "-ov",
+                      str(made)], stdout=subprocess.DEVNULL)  # fmt: skip
+                return made
+            except subprocess.CalledProcessError:
+                if attempt == 2:
+                    raise
+                time.sleep(10)
+    return made
 
 
 def isolated(scratch: Path) -> dict[str, str]:
@@ -286,14 +473,22 @@ print("  player: ok")
 
 def check(program: Path) -> None:
     """The folder works on its own: its Python finds the code and the libraries, the window is built, and the video
-    player shows a frame."""
-    python = program / "python" / "python.exe"
+    player shows a frame. A Mac's AFO.app (M4.1): the window through its launcher, and afterwards its signature still
+    holds - nothing was written into it."""
+    mac = program.suffix == ".app"
+    python = program / "Contents" / "MacOS" / "python" if mac else program / "python" / "python.exe"
+    modules = "hub.server, hub.mcp_server, app.ui.main, tree_sitter_python, PySide6.QtQuick"
+    modules += "" if mac else ", winpty"
     with tempfile.TemporaryDirectory(prefix="afo-check-") as scratch:
         env = isolated(Path(scratch))
-        _run([str(python), "-c", "import hub.server, hub.mcp_server, app.ui.main, winpty, tree_sitter_python, "
-              "PySide6.QtQuick; print('  imports: ok')"], env=env, cwd=scratch)  # fmt: skip
-        _run([str(python), "-m", "app", "--smoke"], env=env, cwd=scratch)
+        _run([str(python), "-c", f"import {modules}; print('  imports: ok')"], env=env, cwd=scratch)
+        if mac:
+            _run([str(program / "Contents" / "MacOS" / LAUNCHER), "--smoke"], env=env, cwd=scratch)
+        else:
+            _run([str(python), "-m", "app", "--smoke"], env=env, cwd=scratch)
         _run([str(python), "-c", PLAYER_CHECK], env=env, cwd=scratch)
+    if mac:
+        verify(program)
 
 
 def room(program: Path) -> int:
@@ -332,12 +527,16 @@ def main(argv: list[str] | None = None) -> int:
         print("ready:", checksum(args.checksum))
         return 0
     try:
-        program = folder()
+        if sys.platform == "darwin":  # AFO.app (M4.1): signed before the check, which sees that it stays so
+            program = mac_bundle()
+            sign(program)
+        else:
+            program = folder()
         check(program)
         if args.folder:
             print("ready:", program)
             return 0
-        made = installer(program)
+        made = dmg(program) if sys.platform == "darwin" else installer(program)
         checksum(made)
     except (BuildError, subprocess.CalledProcessError) as exc:
         print("not built:", exc, file=sys.stderr)

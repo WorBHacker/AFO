@@ -280,7 +280,9 @@ def run_python(folder: Path, code: str, timeout_s: int, *, network: bool) -> tup
     command = [sys.executable, *argv]
     if sys.platform == "darwin":  # a Mac's sandbox (hub/macsandbox.py, M1.4г): the script by its name, from its folder
         try:
-            command = macsandbox.command(folder, [*argv[:-1], script.name], network=network)
+            # -S: no site-packages - AFO.app's Python holds the program's libraries and code there (M4.1); the
+            # Windows scripts' copy has none either (its own path file)
+            command = macsandbox.command(folder, [argv[0], "-S", *argv[1:-1], script.name], network=network)
             env["HOME"] = env["TMPDIR"] = macsandbox.on_disk(folder)
         except macsandbox.SandboxError as exc:
             log.warning("run_python outside its sandbox: %s", exc)

@@ -43,6 +43,20 @@ def ico(sides: tuple[int, ...] = SIDES) -> bytes:
     return struct.pack("<HHH", 0, 1, len(frames)) + entries + b"".join(frames)
 
 
+# a Mac's .icns (the macOS plan, M4.1): each entry's kind and side in pixels - 16 to 512 and Retina's twice as many
+# (the logo is 512: no 1024), PNG in each, as macOS reads them since 10.7
+ICNS = (("icp4", 16), ("icp5", 32), ("ic11", 32), ("ic12", 64), ("ic07", 128), ("ic13", 256), ("ic08", 256),
+        ("ic14", 512), ("ic09", 512))  # fmt: skip
+
+
+def icns(entries: tuple[tuple[str, int], ...] = ICNS) -> bytes:
+    """AFO.app's icon: Finder, the Dock, Launchpad, the Mac's switcher - big-endian, each entry its kind and length."""
+    frames = {side: png(side) for side in {side for _kind, side in entries}}
+    body = b"".join(kind.encode("ascii") + struct.pack(">I", 8 + len(frames[side])) + frames[side]
+                    for kind, side in entries)  # fmt: skip
+    return b"icns" + struct.pack(">I", 8 + len(body)) + body
+
+
 def icon() -> QIcon:
     """The window's and the tray's icon: the taskbar button, Alt+Tab, the notification area."""
     made = QIcon()
