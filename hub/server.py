@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 from starlette.routing import Route
 
 from common import __version__
+from common.i18n import N_, tr
 from common.paths import models_home
 
 from . import autostart, cancelling, language, mcp_server
@@ -141,6 +142,44 @@ def _whole(text: str) -> str:
     return text.encode("utf-8", "replace").decode("utf-8")
 
 
+MISFITS = {  # (the settings' audit, Н32) what pydantic says of a value that does not fit, in the person's words
+    "missing": N_("не задано"),
+    "string_too_long": N_("не длиннее {max_length} знаков"),
+    "string_too_short": N_("не короче {min_length} знаков"),
+    "string_type": N_("нужен текст"),
+    "int_parsing": N_("нужно целое число"),
+    "int_type": N_("нужно целое число"),
+    "int_from_float": N_("нужно целое число"),
+    "float_parsing": N_("нужно число"),
+    "float_type": N_("нужно число"),
+    "bool_parsing": N_("нужно «да» или «нет»"),
+    "bool_type": N_("нужно «да» или «нет»"),
+    "greater_than_equal": N_("не меньше {ge}"),
+    "less_than_equal": N_("не больше {le}"),
+    "greater_than": N_("больше {gt}"),
+    "less_than": N_("меньше {lt}"),
+    "too_long": N_("не больше {max_length} элементов"),
+    "list_type": N_("нужен список"),
+    "dict_type": N_("нужен набор полей"),
+    "json_invalid": N_("это не JSON"),
+}
+
+
+def _misfit(error: dict[str, Any]) -> str:
+    """What is wrong with a value, in the person's language where pydantic's kind of error is known (Н32): its
+    English («String should have at most 20000 characters») came to the window as it was."""
+    kind, ctx = str(error.get("type", "")), error.get("ctx") or {}
+    if kind == "string_too_short" and ctx.get("min_length") == 1:
+        kind = "missing"  # an empty line is not given
+    said = MISFITS.get(kind)
+    if said is not None:
+        try:
+            return tr(said, **{k: v for k, v in ctx.items() if isinstance(v, int | float | str)})
+        except KeyError, IndexError, ValueError:
+            pass
+    return _whole(str(error.get("msg", "")))
+
+
 async def invalid_request(_request: Request, exc: RequestValidationError) -> JSONResponse:
     """The answer to a request that does not fit its route: where and what is wrong - never the value sent (the audit
     of internal errors, ВО56). FastAPI's own answer repeats it (`input`): a secret typed into a wrong field came back
@@ -148,7 +187,7 @@ async def invalid_request(_request: Request, exc: RequestValidationError) -> JSO
     of 422, the request's sender told nothing."""
     said = [{"type": str(error.get("type", "")),
              "loc": [part if isinstance(part, int) else _whole(str(part)) for part in error.get("loc", ())],
-             "msg": _whole(str(error.get("msg", "")))} for error in exc.errors()]  # fmt: skip
+             "msg": _misfit(error)} for error in exc.errors()]  # fmt: skip
     return JSONResponse({"detail": said}, status_code=422)
 
 

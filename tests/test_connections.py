@@ -415,3 +415,22 @@ def test_a_store_that_keeps_says_nothing(hub):
     from hub.secrets import Masking, unkept
 
     assert unkept(Masking(MemorySecretStore())) == "" and unkept(MemorySecretStore(lost="нет")) == "нет"
+
+
+def test_a_value_that_does_not_fit_is_refused_in_the_persons_words(hub):
+    """The settings' audit, Н32: a value that does not fit its field - a key file of more than 20 000 characters, a
+    port «abc» - was refused in pydantic's English, «value: String should have at most 20000 characters», «port:
+    Input should be a valid integer, unable to parse string as an integer». Now what is wrong is said in the
+    person's language, the field too, and where it is (`loc`) and its kind (`type`) stay as they were."""
+    from app.hub_client import _misfit
+
+    headers = unlocked(hub)
+    long = hub.put("/v1/connections/anthropic_api_key", json={"value": "x" * 20_001}, headers=headers)
+    said = long.json()["detail"]
+    assert long.status_code == 422 and said[0]["loc"] == ["body", "value"] and said[0]["type"] == "string_too_long"
+    assert said[0]["msg"] == "не длиннее 20000 знаков", said  # the old code: «String should have at most …»
+    port = hub.put("/v1/mail", json={"address": "me@example.com", "imap_port": "abc"}, headers=headers)
+    assert port.status_code == 422 and port.json()["detail"][0]["msg"] == "нужно целое число"
+    assert hub.put("/v1/connections/anthropic_api_key", json={}, headers=headers).json()["detail"][0]["msg"] == (
+        "не задано")  # fmt: skip
+    assert _misfit(said) == "значение: не длиннее 20000 знаков"  # the window's line

@@ -71,8 +71,7 @@ def test_a_request_that_does_not_fit_is_said_field_by_field(client):
     with pytest.raises(HubError) as refused:
         client.visual_draw({"prompt": "x" * 4001, "model": "m", "width": 5000, "height": 64})
     said = str(refused.value)
-    assert said == ("prompt: String should have at most 4000 characters; "
-                    "width: Input should be less than or equal to 4096"), said  # fmt: skip
+    assert said == "запрос: не длиннее 4000 знаков; ширина: не больше 4096", said  # in words (the settings' audit, Н32)
     assert refused.value.status == 422
 
 

@@ -15,7 +15,7 @@ from urllib.parse import quote, urlencode
 
 import httpx
 
-from common.i18n import tr
+from common.i18n import N_, tr
 from common.paths import DataPaths, data_paths
 from hub.locate import START_TIMEOUT_S, HubUnavailable, hub_address, probe, running_hub, wanted_port
 
@@ -39,6 +39,15 @@ class HubError(Exception):
         self.status = status
 
 
+FIELDS = {  # (the settings' audit, Н32) the fields a person fills, by the names the hub's answer gives them
+    "value": N_("значение"), "password": N_("пароль"), "port": N_("порт"), "imap_port": N_("порт IMAP"),
+    "smtp_port": N_("порт SMTP"), "name": N_("имя"), "host": N_("адрес"), "address": N_("адрес"), "path": N_("путь"),
+    "title": N_("название"), "prompt": N_("запрос"), "target": N_("команда"), "env": N_("переменные"),
+    "instructions": N_("инструкции"), "width": N_("ширина"), "height": N_("высота"), "login": N_("логин"),
+    "text": N_("текст"), "goal": N_("цель"),
+}  # fmt: skip
+
+
 def _misfit(detail: list) -> str:
     """The hub's answer to a request that does not fit its route (422) in a line for a person: «prompt: String should
     have at most 4000 characters; width: …» - each field and what is wrong with it. The answer is a list of {loc,
@@ -51,7 +60,10 @@ def _misfit(detail: list) -> str:
         where = [str(part) for part in error.get("loc") or ()]
         if where and where[0] in ("body", "query", "path", "header"):  # where in the request: not the person's word
             del where[0]
-        field, what = ".".join(where), str(error.get("msg") or "")
+        field, what = (
+            ".".join(tr(FIELDS[part]) if part in FIELDS else part for part in where),
+            str(error.get("msg") or ""),
+        )
         said.append(f"{field}: {what}" if field and what else field or what)
     return "; ".join(part for part in said if part)
 
