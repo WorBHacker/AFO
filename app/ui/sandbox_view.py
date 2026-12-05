@@ -53,6 +53,8 @@ def applied_text(result: dict[str, Any]) -> str:
                          count=result["hidden_lost"])  # fmt: skip
     if result.get("hidden_left"):
         text += " " + tr("Скрытые от git файлы ({count}) остались в песочнице.", count=result["hidden_left"])
+    if result.get("unfinished"):  # ВО70: the files went, the copy did not move on - the hub's words
+        text += " " + result["unfinished"]
     return text
 
 

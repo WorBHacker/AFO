@@ -424,6 +424,31 @@ def test_a_lock_of_the_users_git_is_waited_out(repo, monkeypatch):
     assert explain(str(caught.value))[0] == "Git занят другой программой"
 
 
+def test_files_written_with_the_copy_not_moved_on_are_said_done_not_refused(repo, tmp_path, monkeypatch):
+    """The audit of internal errors, ВО70: «Применить» wrote the project's files, and then git refused to move the
+    copy's base (the person's git holding its ref - an automatic `gc`, VS Code): the answer was 409 «ничего не
+    перенесено»-like, though the files were in the project, and no `sandbox.applied` went. Now the files' part is
+    said done, with what is left unfinished, and a second «Применить» finishes it."""
+    from app.ui.sandbox_view import applied_text
+
+    folder, project = tmp_path / "worktrees", project_of(repo)
+    inside = sb.ensure(folder, "conv-l", project).root
+    write(inside, "a.md", "a\n")
+    write(inside, "b.md", "b\n")
+    monkeypatch.setattr(sb, "LOCK_WAITS", (0, 0, 0))
+    lock = repo / ".git" / (sb.base_ref("conv-l") + ".lock")  # the person's git at work on that ref
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_bytes(b"")
+    done = sb.apply(folder, "conv-l", project, only=["a.md"])  # the old code: SandboxError, a.md already written
+    assert (repo / "a.md").read_text(encoding="utf-8") == "a\n"
+    assert done["applied"] == ["a.md"] and done["kept"] == ["b.md"] and "git" in done["unfinished"], done
+    assert done["unfinished"] in applied_text(done)  # the window says it beside what went
+    lock.unlink()
+    again = sb.apply(folder, "conv-l", project, only=["a.md"])  # the second press finishes what was left
+    assert "unfinished" not in again and again["kept"] == ["b.md"]
+    assert named(sb.changes(folder, "conv-l", project)) == [{"path": "b.md", "status": "added"}]
+
+
 def test_a_node_projects_copy_gets_its_packages_and_removing_the_copy_leaves_them(repo, tmp_path):
     """«Стабилизация», portion 6 (found at 61.4): a task's copy is a git worktree, and node_modules is never
     committed - a Node project's checks could not run there, and the hub did not offer them. Now the copy's

@@ -39,6 +39,7 @@ import ctypes
 import dataclasses
 import filecmp
 import functools
+import logging
 import os
 import re
 import shutil
@@ -57,6 +58,8 @@ from . import changes as edits
 from . import projects
 from .changes import write_atomic
 from .projects import Project
+
+log = logging.getLogger(__name__)
 
 GIT_TIMEOUT = 60
 DIFF_MAX = 400_000
@@ -586,14 +589,19 @@ def apply(folder: Path, conversation_id: str, project: Project, only: list[str] 
     looked = [(name, _looked_at(project.root, name, data), data) for name, data, _clean in planned]
     _write_all([(name, *found_there, data) for name, found_there, data in looked if found_there is not None])
     kept = [f["path"] for f in found["files"] if f not in files or f["path"] in taken]
-    if kept or keep:
-        if files:
-            _advance(project, path, conversation_id, base, [f["path"] for f in files], taken)
-    else:
-        discard(folder, conversation_id, project)
-    return said({"applied": [name for name, _data, _clean in planned],
-                 "conflicts": [name for name, _data, clean in planned if not clean], "kept": kept},
-                bool(kept or keep))  # fmt: skip
+    result: dict[str, Any] = {"applied": [name for name, _data, _clean in planned], "kept": kept,
+                              "conflicts": [name for name, _data, clean in planned if not clean]}  # fmt: skip
+    try:
+        if kept or keep:
+            if files:
+                _advance(project, path, conversation_id, base, [f["path"] for f in files], taken)
+        else:
+            discard(folder, conversation_id, project)
+    except SandboxError as exc:  # the files are in the project (ВО70): that is said done, what is left - unfinished
+        log.warning("applied to %s, but the copy of %s was not moved on: %s", project.root, conversation_id, exc)
+        result["unfinished"] = tr("копию песочницы обновить не вышло — git занят другой программой. Нажмите "
+                                  "«Применить» ещё раз чуть позже: перенесённое не повторится")  # fmt: skip
+    return said(result, bool(kept or keep))
 
 
 # «Применить» is all or nothing (the audit of internal errors, ВО36): the files were written one after another, and

@@ -2962,6 +2962,7 @@
  "конфиг llama-swap": "llama-swap config",
  "конфликт": "conflict",
  "копии прежних настроек ({backup}) уже нет — настройки модели остались как записаны": "the copy of the earlier settings ({backup}) is gone — the model's settings stay as written",
+ "копию песочницы обновить не вышло — git занят другой программой. Нажмите «Применить» ещё раз чуть позже: перенесённое не повторится": "the sandbox's copy could not be moved on — git is busy in another program. Press «Apply» again a little later: what went will not go twice",
  "копия {name} повреждена: {verdict}": "copy {name} is damaged: {verdict}",
  "копия {name} пустая: базы AFO в ней нет": "the copy {name} is empty: AFO's database is not in it",
  "копия «Песочницы» не создана: {why}": "the Sandbox copy was not made: {why}",
