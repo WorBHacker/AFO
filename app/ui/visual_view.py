@@ -179,6 +179,11 @@ class VisualView(QObject):
         self._step = (0, 0)
         self._preview = 0  # bumped with each preview: QML asks the provider again
         self._recent: list[dict[str, Any]] = []
+        # (the Studio's audit, А2) the latest jobs being read from the hub - how many requests are on their way -, and
+        # what came meanwhile (id -> the job, None: deleted): newer than what such a request read, it goes over its
+        # answer
+        self._listing = 0
+        self._heard: dict[str, dict[str, Any] | None] = {}
         self._fetching: set[str] = set()
         self._source: dict[str, str] = {}  # «По картинке»: {from_job | from_blob | from_png: value, shown: url}
         self._shown = 0  # bumped with each source: QML asks the provider again
@@ -541,7 +546,7 @@ class VisualView(QObject):
         job_id = self._job.get("id", "")
         if self._job.get("status") == "done" and job_id in self.provider.pictures:
             return f"image://pictures/job/{job_id}"
-        if self.busy and self._preview:
+        if self.busy and self.provider.preview:  # this job's: `_show` drops the one before's (the Studio's audit, Б13)
             return f"image://pictures/preview/{self._preview}"
         return ""
 
@@ -705,8 +710,9 @@ class VisualView(QObject):
 
     def open_job(self, job_id: str) -> None:
         """A job of the Studio's on its canvas - from «Режиссёр» (54.6: a film's improved video): one of the latest,
-        or asked of the hub."""
+        or asked of the hub. The canvas taken by a job going on: said (the Studio's audit, Б17)."""
         if self.busy:
+            self._say_busy()
             return
         found = next((j for j in self._recent if j["id"] == job_id), None)
         if found is not None:
@@ -717,10 +723,48 @@ class VisualView(QObject):
             job = result.get("job") or {}
             if job.get("id") and not self.busy:
                 self._keep(job)
-                self._job, self._prompt = job, job.get("prompt", "")
+                self._show(job)
+                self._prompt = job.get("prompt", "")
                 self.changed.emit()
 
         self.app._call(lambda: self.app.client.visual_job(job_id), got, lambda _e: None)
+
+    def _say_busy(self) -> None:
+        """Why a click that would put another job on the canvas opens nothing (the Studio's audit, Б17: it was
+        silent, and the thumbnails look clickable)."""
+        self.app.flash(tr("Сейчас идёт работа — откроется, когда она закончится или после «Стоп»"), ms=4000)
+
+    def _show(self, job: dict[str, Any]) -> None:
+        """Another job on the canvas, or {} - none. What the window kept of the one before - its step, its preview -
+        is not this one's (the Studio's audit, Б13: the previous picture's preview stood under a new job, under a
+        video for the whole filming)."""
+        self._job, self.provider.preview = job, b""
+        self._step = self._progress.get(job.get("id", ""), (0, 0)) if job.get("status") == "running" else (0, 0)
+
+    def _took(self, job: dict[str, Any]) -> bool:
+        """A job as the hub has it now - from its event, from the answer of «Стоп», of a new job, of one asked for:
+        among the latest and, the one on the canvas, there (the Studio's audit, А2: only the events were taken, and a
+        job the hub's restart failed with no event stayed «рисую…» for ever). False, and nothing taken: it is older
+        than what is known of it (`updated_at`) - an answer that came after the event of a later change."""
+        job_id = job.get("id")
+        if not job_id:
+            return False
+        known = next((j for j in self._recent if j["id"] == job_id), None)
+        if known is None and self._job.get("id") == job_id:
+            known = self._job
+        if known is not None and job.get("updated_at", "") < known.get("updated_at", ""):
+            return False
+        self._keep(job)
+        if job.get("status") not in ("queued", "running"):
+            self._progress.pop(job_id, None)
+            self._clock.pop(job_id, None)
+        if job_id == self._job.get("id"):
+            self._job = job
+            if job.get("status") != "running":
+                self._step = (0, 0)
+        if job.get("status") == "done" and job.get("kind") != "video":
+            self._fetch(job_id)
+        return True
 
     def step_of(self, job_id: str) -> tuple[int, int]:
         """A job's step out of its steps; (0, 0) - none said yet."""
@@ -844,18 +888,68 @@ class VisualView(QObject):
             self.changed.emit()
 
         def jobs(data: dict[str, Any]) -> None:
-            self._recent = data.get("jobs", [])[:RECENT]
-            for j in self._recent:
-                if j["status"] == "done" and j.get("kind") != "video":  # a video plays from its file (29.8б)
-                    self._fetch(j["id"])
+            self._listed(data.get("jobs") or [])
             self.changed.emit()
+
+        def no_jobs(_error: Exception) -> None:
+            self._listing -= 1
+            if not self._listing:
+                self._heard = {}
 
         def no_models(error: Exception) -> None:
             self._load_error = str(error)
             self.changed.emit()
 
         self.app._call(lambda: self.app.client.visual_models(), models, no_models)
-        self.app._call(lambda: self.app.client.visual_jobs(RECENT), jobs, lambda _e: None)
+        self._listing += 1
+        self.app._call(lambda: self.app.client.visual_jobs(RECENT), jobs, no_jobs)
+
+    def _listed(self, jobs: list[dict[str, Any]]) -> None:
+        """The hub's latest jobs, read: the list of the latest - and the job on the canvas as the hub has it now (the
+        Studio's audit, А2: the canvas was left as it was, «рисую…» for ever after the hub restarted - `Visual.start`
+        fails the jobs in the base with no event). What came while the list was on its way stays: a job begun or
+        deleted meanwhile, a later state of one (`updated_at`)."""
+        self._listing -= 1
+        heard = self._heard
+        if not self._listing:
+            self._heard = {}
+        known = {j["id"]: j for j in self._recent}
+        listed = [j for j in jobs if heard.get(j["id"], j) is not None]  # not one deleted meanwhile
+        fresh = [j for i, j in heard.items() if j is not None and i not in {j["id"] for j in listed}]
+        latest = []
+        for j in [*fresh, *listed][:RECENT]:
+            before = known.get(j["id"])
+            older = before is not None and j.get("updated_at", "") < before.get("updated_at", "")
+            latest.append(before if older else j)
+        self._recent = latest
+        for j in latest:
+            if j["status"] not in ("queued", "running"):
+                self._progress.pop(j["id"], None)
+                self._clock.pop(j["id"], None)
+            if j["status"] == "done" and j.get("kind") != "video":  # a video plays from its file (29.8б)
+                self._fetch(j["id"])
+        shown = self._job.get("id")
+        now = next((j for j in latest if j["id"] == shown), None)
+        if now is not None and now is not self._job:
+            self._job = now
+            if now["status"] != "running":
+                self._step = (0, 0)
+        elif shown and now is None and self.busy:  # not among the latest any more: what became of it
+            self._ask_job(shown)
+
+    def _ask_job(self, job_id: str) -> None:
+        """One job asked of the hub - the one on the canvas, thought to be going on, that the list did not have; a
+        job the hub does not know is forgotten."""
+
+        def got(result: dict[str, Any]) -> None:
+            if self._took((result or {}).get("job") or {}):
+                self.changed.emit()
+
+        def failed(error: Exception) -> None:
+            if getattr(error, "status", None) == 404:
+                self._forget(job_id)
+
+        self.app._call(lambda: self.app.client.visual_job(job_id), got, failed)
 
     def _fetch(self, job_id: str) -> None:
         if job_id in self.provider.pictures or job_id in self._fetching:
@@ -964,20 +1058,21 @@ class VisualView(QObject):
         if self.app.currentId:
             spec["conversation_id"] = self.app.currentId
         if not queued:
-            self._job, self._step = {"status": "queued", "prompt": spec["prompt"],
-                                     **({"kind": "video"} if video else {})}, (0, 0)  # fmt: skip
+            self._show({"status": "queued", "prompt": spec["prompt"], **({"kind": "video"} if video else {})})
             self.changed.emit()
 
         def started(result: dict[str, Any]) -> None:
             job = result.get("job") or {}
-            self._keep(job)  # among the latest as it came: the queue keeps the hub's order
+            # among the latest as it came: the queue keeps the hub's order. Not over a later state of it - «рисую»
+            # by an event that outran this answer went back to «в очереди» (the Studio's audit, А2)
+            self._took(job)
             if not queued:
-                self._job = job
+                self._show(next((j for j in self._recent if j["id"] == job.get("id")), job))
             self.changed.emit()
 
         def failed(error: Exception) -> None:
             if not queued:
-                self._job = {}
+                self._show({})
             self.app.show_error(tr("Не снять видео: {error}", error=error) if video else tr(
                 "Не нарисовать: {error}", error=error))  # fmt: skip
             self.changed.emit()
@@ -991,6 +1086,8 @@ class VisualView(QObject):
         """A job among the latest: a new one first, a known one where it was (48.7в: the queue keeps its order)."""
         if not job.get("id"):
             return
+        if self._listing:  # the list is being read: this is newer than what the hub read for it
+            self._heard[job["id"]] = job
         at = next((i for i, j in enumerate(self._recent) if j["id"] == job["id"]), None)
         if at is None:
             self._recent = [job, *self._recent][:RECENT]
@@ -1092,13 +1189,29 @@ class VisualView(QObject):
     def stop(self) -> None:
         job_id = self._job.get("id")
         if job_id and self.busy:
-            self.app._call(lambda: self.app.client.visual_cancel(job_id), lambda _r: None, lambda _e: None)
+            self._cancel(job_id)
 
     @Slot(str)
     def cancelJob(self, job_id: str) -> None:
         """✕ of a job in the queue (48.7в)."""
         if any(j["id"] == job_id and j["status"] in ("queued", "running") for j in self._recent):
-            self.app._call(lambda: self.app.client.visual_cancel(job_id), lambda _r: None, lambda _e: None)
+            self._cancel(job_id)
+
+    def _cancel(self, job_id: str) -> None:
+        """«Стоп» / ✕ to the hub. Its answer is the job as it is now - one waiting «остановлено» at once, one the
+        hub's restart failed «не вышло» - and is taken (the Studio's audit, А2: it was dropped, and so was any
+        error); what the hub refuses is said; a job it does not know any more is forgotten."""
+
+        def stopped(result: dict[str, Any]) -> None:
+            if self._took((result or {}).get("job") or {}):
+                self.changed.emit()
+
+        def failed(error: Exception) -> None:
+            self.app.show_error(tr("Не остановить: {error}", error=error))
+            if getattr(error, "status", None) == 404:
+                self._forget(job_id)
+
+        self.app._call(lambda: self.app.client.visual_cancel(job_id), stopped, failed)
 
     @Slot(str)
     def remove(self, job_id: str) -> None:
@@ -1118,12 +1231,12 @@ class VisualView(QObject):
                 return
             shown = self._job.get("id") == job_id
             if shown:  # the player lets its file go
-                self._job = {}
+                self._show({})
                 self.changed.emit()
 
             def failed(error: Any) -> None:
                 if shown and not self._job and any(j["id"] == job_id for j in self._recent):
-                    self._job = found
+                    self._show(found)
                     self.changed.emit()
                 self.app.show_error(tr("Не удалено: {error}", error=error))
 
@@ -1133,15 +1246,20 @@ class VisualView(QObject):
 
     def _forget(self, job_id: str) -> None:
         """A job deleted (2026-11-25: here, or `visual.deleted` from the hub): out of the latest, the frame and what
-        the window kept of it."""
+        the window kept of it - and, the sample of «По картинке», no sample any more (the Studio's audit, Б15: it
+        stayed, and «Нарисовать» was refused «нет такой картинки»)."""
+        if self._listing and job_id:  # the list is being read: its answer may still have it
+            self._heard[job_id] = None
         self._recent = [j for j in self._recent if j["id"] != job_id]
         self.provider.pictures.pop(job_id, None)
         self._progress.pop(job_id, None)
         self._clock.pop(job_id, None)
         self._making.discard(job_id)
         self._unplayable.pop(job_id, None)
+        if self._source.get("from_job") == job_id:
+            self._source = {}
         if self._job.get("id") == job_id:
-            self._job = {}
+            self._show({})
         self.changed.emit()
 
     @Slot(str)
@@ -1151,11 +1269,18 @@ class VisualView(QObject):
 
     @Slot(str)
     def pick(self, job_id: str) -> None:
-        """One of the latest pictures to the big frame."""
+        """One of the latest pictures to the big frame. The frame taken by a job going on: said (the Studio's audit,
+        Б17)."""
         found = next((j for j in self._recent if j["id"] == job_id), None)
-        if found and not self.busy:
-            self._job, self._prompt = found, found["prompt"]
-            self.changed.emit()
+        if found is None:
+            return
+        if self.busy:
+            if job_id != self._job.get("id"):
+                self._say_busy()
+            return
+        self._show(found)
+        self._prompt = found.get("prompt", "")
+        self.changed.emit()
 
     @Slot(str)
     def saveAs(self, url: str) -> None:
@@ -1257,20 +1382,8 @@ class VisualView(QObject):
                 self.provider.preview, self._preview = preview, self._preview + 1
             self.changed.emit()
             return
-        job = payload.get("job") or {}
-        if not job.get("id"):
-            return
-        self._keep(job)
-        if job["status"] not in ("queued", "running"):
-            self._progress.pop(job["id"], None)
-            self._clock.pop(job["id"], None)
-        if job["id"] == self._job.get("id"):
-            self._job = job
-            if job["status"] != "running":
-                self._step = (0, 0)
-        if job["status"] == "done" and job.get("kind") != "video":
-            self._fetch(job["id"])
-        self.changed.emit()
+        if self._took(payload.get("job") or {}):
+            self.changed.emit()
 
 
 def _tuning_value(key: str, text: str) -> int | float | str:

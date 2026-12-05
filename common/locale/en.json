@@ -1979,6 +1979,7 @@
  "Сегодня": "Today",
  "Сейчас": "Now",
  "Сейчас в «{project}»": "Now in “{project}”",
+ "Сейчас идёт работа — откроется, когда она закончится или после «Стоп»": "A job is going on — this opens when it ends, or after “Stop”",
  "Сейчас там: {state}.": "Set there now: {state}.",
  "Сейчас — версия %1. Подтверждённая правка станет новой версией; старые остаются.": "Now — version %1. A confirmed edit becomes a new version; the old ones stay.",
  "Сейчас — прежнее «Быстрее»: 8 тыс. контекста. Новое «Быстрее» — 16 тыс.": "Now: the old “Faster”, 8 thousand of context. The new “Faster” is 16 thousand.",

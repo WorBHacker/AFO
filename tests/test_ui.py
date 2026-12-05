@@ -739,8 +739,13 @@ class FakeClient:
         return {"jobs": list(self.visual_jobs_list)}
 
     def visual_cancel(self, job_id):
+        """As the hub answers «Стоп» (`Visual.cancel`): the job's row as it is now - one waiting is «cancelled» at
+        once; one going on stays so until its worker stops; one that ended meanwhile says how."""
         self.visual_calls.append(("cancel", job_id))
-        return {"job": {"id": job_id, "status": "running"}}
+        at = next(i for i, j in enumerate(self.visual_jobs_list) if j["id"] == job_id)
+        if self.visual_jobs_list[at]["status"] == "queued":
+            self.visual_jobs_list[at] = {**self.visual_jobs_list[at], "status": "cancelled"}
+        return {"job": dict(self.visual_jobs_list[at])}
 
     def visual_job(self, job_id):
         return {"job": next(j for j in self.visual_jobs_list if j["id"] == job_id)}
@@ -8604,6 +8609,7 @@ def test_drawing_a_picture_in_the_window(qapp, tmp_path):
         app.on_event({"type": "visual.changed", "payload": {"job": lighter}})
         assert view.statusText == "готово за 12 с — моделью FLUX.2 [klein] 4B"
         client.visual_rungs = {"z-image-turbo": {"instead": "flux2-klein-4b"}, "flux2-klein-4b": {"pixels": 512 * 512}}
+        client.visual_jobs_list[0] = lighter  # the hub's own row of it: the list read anew is the canvas's truth (А2)
         view.load()
         wait_until(lambda: not app.bg.busy and view.modelText.startswith("FLUX"))
         assert view.modelText == "FLUX.2 [klein] 4B · 672 × 384 — Z-Image-Turbo здесь не выходит"
@@ -9469,6 +9475,232 @@ def test_a_picture_or_a_video_that_did_not_come_out_is_asked_again_by_a_click(qa
         click(window, item_named(studio, "visualRetry"))
         wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 4)
         assert client.visual_calls[-1][0] == "video" and client.visual_calls[-1][1]["seed"] == 7
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_canvas_follows_the_hub_after_it_restarted(qapp):
+    """The Studio's audit, А2: the hub restarted while a picture was drawn - it fails such jobs in its base with no
+    event (`Visual.start`) -, and the canvas stayed «рисую…» for ever: only events changed the job on it, the list
+    read anew went to «Последние» alone, and the answer of «Стоп» - the job as it is - was dropped with any error.
+    «Последние» did not open, «Повторить» did not appear; only a restart of the window helped. Now the list read
+    anew and the answer of «Стоп» are the canvas's truth too, what the hub refuses is said, and a job it does not
+    know any more leaves the canvas. Real QML, clicks."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.visual_view
+        view.open("рыжая лиса в снегу")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and view.hasModels)
+        button = item_named(studio, "visualDraw")
+        lost = "хаб перезапускался — картинка не нарисована"
+
+        def drawing():
+            """«Нарисовать» clicked and the picture being drawn, as the hub's events say; the hub's row of it."""
+            calls = len(client.visual_calls)
+            assert button.property("text") == "Нарисовать"
+            click(window, button)
+            wait_until(lambda: not app.bg.busy and len(client.visual_calls) == calls + 1)
+            job = {**client.visual_jobs_list[0], "status": "running", "updated_at": f"2026-12-05T10:0{calls}:01.000Z"}
+            client.visual_jobs_list[0] = job
+            send(app, "visual.changed", {"job": job})
+            send(app, "visual.progress", {"id": job["id"], "step": 2, "steps": 4})
+            assert view.busy and view.statusText == "рисую: шаг 2 из 4" and button.property("text") == "Стоп"
+            return job
+
+        def restarted(job):
+            """The hub restarted: the job is failed in its base, and no event says so."""
+            at = next(i for i, j in enumerate(client.visual_jobs_list) if j["id"] == job["id"])
+            client.visual_jobs_list[at] = {**job, "status": "failed", "error": lost,
+                                           "updated_at": job["updated_at"].replace(":01.", ":30.")}  # fmt: skip
+
+        first = drawing()
+        restarted(first)
+        app.reload_all()  # the window found the hub again
+        wait_until(lambda: not app.bg.busy)
+        assert not view.busy and view.failed  # on the old code: «рисую» for ever
+        assert view.statusText == f"не вышло: {lost}" and view.percent == 0.0 and view.queue == []
+        window.grabWindow()
+        assert item_named(studio, "visualRetry").property("visible") and button.property("text") == "Нарисовать"
+
+        second = drawing()  # the hub restarted again, the window did not notice: «Стоп» is answered with the job
+        restarted(second)
+        click(window, button)
+        wait_until(lambda: not app.bg.busy and client.visual_calls[-1] == ("cancel", second["id"]))
+        assert not view.busy and view.failed and view.statusText == f"не вышло: {lost}"
+
+        third = drawing()  # «Стоп» the hub did not take: said
+
+        def silent(job_id):
+            raise HubError("хаб не отвечает (timed out)")
+
+        client.visual_cancel = silent
+        click(window, button)
+        wait_until(lambda: not app.bg.busy and app.flashText != "")
+        assert app.flashText == "Не остановить: хаб не отвечает (timed out)" and view.busy
+
+        def unknown(job_id):
+            raise HubError("нет такой картинки", status=404)
+
+        client.visual_cancel = unknown  # deleted in the hub meanwhile: it leaves the canvas and the queue
+        click(window, button)
+        wait_until(lambda: not app.bg.busy and not view.busy)
+        assert view.statusText == "" and third["id"] not in [q["id"] for q in view.queue]
+        assert button.property("text") == "Нарисовать" and quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_an_older_answer_does_not_undo_what_an_event_said_of_a_job(app):
+    """The Studio's audit, А2: the hub's answers come to the window after its events may have said more. The answer
+    to «Нарисовать» («в очереди») put over «рисую» that came first; the list of the latest read anew replaced a job
+    that ended meanwhile by its older row, dropped one begun meanwhile and brought back one deleted meanwhile. Now a
+    job is taken only if it is not older than what is known of it (`updated_at`), and what came while the list was
+    on its way stays."""
+    client, view = app.client, app.visual_view
+    view.open("рыжая лиса")
+    wait_until(lambda: not app.bg.busy and view.hasModels)
+    draw = client.visual_draw
+
+    def stamped(spec):
+        made = draw(spec)
+        made["job"]["updated_at"] = "2026-12-05T10:00:00.000Z"
+        return made
+
+    client.visual_draw = stamped
+    view.draw()
+    row = {"id": "v1", "prompt": "рыжая лиса", "model_id": "flux2-klein-4b", "width": 1024, "height": 1024, "seed": 7,
+           "error": "", "seconds": None, "file": ""}  # fmt: skip
+    running = {**row, "status": "running", "updated_at": "2026-12-05T10:00:01.000Z"}
+    send(app, "visual.changed", {"job": running})  # the event outran the answer to the request
+    send(app, "visual.progress", {"id": "v1", "step": 1, "steps": 4})
+    wait_until(lambda: not app.bg.busy and client.visual_calls)
+    assert view.statusText == "рисую: шаг 1 из 4"  # on the old code: «в очереди»
+    assert [(q["id"], q["words"]) for q in view.queue] == [("v1", "рисую: шаг 1 из 4")]
+
+    # the list is asked for (the Studio shown again); meanwhile v1 is done, v9 begins and an older one is deleted
+    client.visual_jobs_list[:] = [dict(running), {**row, "id": "v0", "status": "done", "file": "2026-11/v0.png",
+                                                   "updated_at": "2026-12-05T09:00:00.000Z"}]  # fmt: skip
+    view.load()
+    done = {**row, "status": "done", "seconds": 3.0, "file": "2026-11/v1.png", "updated_at": "2026-12-05T10:00:05.000Z"}
+    send(app, "visual.changed", {"job": done})
+    send(app, "visual.changed", {"job": {**row, "id": "v9", "status": "queued",
+                                         "updated_at": "2026-12-05T10:00:06.000Z"}})  # fmt: skip
+    send(app, "visual.deleted", {"id": "v0"})
+    wait_until(lambda: not app.bg.busy)
+    assert not view.busy and view.statusText == "готово за 3,0 с"
+    assert [q["id"] for q in view.queue] == ["v9"]  # on the old code: v1 again «рисую», v9 gone
+    assert [r["id"] for r in view.recent] == ["v1"]  # on the old code: v0 back among the latest
+
+
+def test_a_new_job_does_not_show_the_previous_pictures_preview(app):
+    """The Studio's audit, Б13: the preview's counter was never put back, and the big frame shows the preview while a
+    job goes on - so the next job showed the previous picture's last preview until its own first one came, and a
+    video, which has none, for the whole filming."""
+    client, view = app.client, app.visual_view
+    client.visual_videos = [{"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832,
+                             "steps": 4, "cfg": 1.0, "modes": ["text"]}]  # fmt: skip
+    view.open("рыжая лиса")
+    wait_until(lambda: not app.bg.busy and view.hasVideo)
+    view.draw()
+    wait_until(lambda: not app.bg.busy and client.visual_calls)
+    job = {**client.visual_jobs_list[0], "status": "running"}
+    send(app, "visual.changed", {"job": job})
+    preview = base64.b64encode(PICTURE).decode()
+    send(app, "visual.progress", {"id": job["id"], "step": 2, "steps": 4, "preview": preview})
+    assert view.pictureSource.startswith("image://pictures/preview/")
+    send(app, "visual.changed", {"job": {**job, "status": "done", "seconds": 4.5, "file": "2026-11/v1.png"}})
+    wait_until(lambda: not app.bg.busy and view.done)
+    view.again()
+    assert view.busy and view.pictureSource == ""  # on the old code: the picture before, as it was half drawn
+    wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 2)
+    assert view.busy and view.pictureSource == "" and view.percent == 0.0
+    send(app, "visual.changed", {"job": {**client.visual_jobs_list[0], "status": "failed", "error": "нет памяти"}})
+    view.setMode("video")
+    view.draw()
+    wait_until(lambda: not app.bg.busy and client.visual_calls[-1][0] == "video")
+    assert view.busy and view.shownVideo and view.pictureSource == ""
+    assert view.provider.requestImage("preview/1", QSize(), QSize()).isNull()  # nothing kept of it
+
+
+def test_a_deleted_picture_is_no_longer_the_sample(app):
+    """The Studio's audit, Б15: a picture chosen as the sample («По этой картинке») and then deleted - here or in
+    another window - stayed the sample: its thumbnail in the left column, and «Нарисовать» refused «нет такой
+    картинки»."""
+    client, view = app.client, app.visual_view
+    view.open("рыжая лиса")
+    wait_until(lambda: not app.bg.busy and view.hasModels)
+    view.draw()
+    wait_until(lambda: not app.bg.busy and client.visual_calls)
+    done = {**client.visual_jobs_list[0], "status": "done", "seconds": 4.5, "file": "2026-11/v1.png"}
+    client.visual_jobs_list[0] = done
+    send(app, "visual.changed", {"job": done})
+    wait_until(lambda: not app.bg.busy and view.done)
+    view.fromThis()
+    assert view.hasSource and view.modelText.endswith("по картинке")
+    send(app, "visual.deleted", {"id": done["id"]})
+    assert not view.hasSource and view.sourceSource == ""  # on the old code: still the sample
+    view.draw()
+    wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 2)
+    assert "from_job" not in client.visual_calls[-1][1] and client.visual_calls[-1][1]["width"] == 1024
+
+
+def test_a_click_on_the_latest_while_a_job_goes_on_says_why_nothing_opens(qapp):
+    """The Studio's audit, Б17: the thumbnails of «Последние» look clickable (a hand cursor), and a click on one while
+    a picture is drawn or a video filmed did nothing and said nothing - the same for a film's improved video opened
+    from «Режиссёр». Now the click says why. Real QML, a click."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False
+        client.visual_jobs_list = [{"id": "old", "prompt": "синяя птица", "model_id": "flux2-klein-4b", "width": 1024,
+                                    "height": 1024, "seed": 7, "error": "", "seconds": 4.0, "status": "done",
+                                    "file": "2026-11/old.png"}]  # fmt: skip
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.visual_view
+        view.open("рыжая лиса в снегу")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and [r["id"] for r in view.recent] == ["old"])
+        view.draw()
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        assert view.busy and app.flashText == ""
+        window.grabWindow()
+        thumb = item_named(studio, "visualDelete_old").parentItem()
+        click(window, thumb)
+        said = "Сейчас идёт работа — откроется, когда она закончится или после «Стоп»"
+        assert app.flashText == said and view.busy and view.prompt == "рыжая лиса в снегу"  # the old code: ""
+        app._set_flash("")
+        app.film_view.openImproved("old")  # «Открыть в «Студии»» of «Режиссёр»: the same words
+        assert app.flashText == said
+        send(app, "visual.changed", {"job": {**client.visual_jobs_list[0], "status": "cancelled"}})
+        app._set_flash("")
+        window.grabWindow()
+        click(window, item_named(studio, "visualDelete_old").parentItem())
+        assert view.prompt == "синяя птица" and view.recent[0]["chosen"] and app.flashText == ""
         assert quick.warnings == []
     finally:
         quick.close()
