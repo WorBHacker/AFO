@@ -2,6 +2,7 @@
 hub over HTTP - with a stand-in CLI (tests/fake_claude.py), never the user's Claude Code."""
 
 import json
+import logging
 import socket
 import sys
 import threading
@@ -488,6 +489,31 @@ def test_a_session_claude_code_no_longer_has_is_begun_anew(hub, monkeypatch):
     assert "--resume" not in moved["argv"] and moved["cwd"] != str(hub.repo)
     assert moved["text"].startswith("<earlier_in_this_chat>\nUser: one\n\nYou (Claude Code): Ответ на: one\n\n")
     assert "You (Claude Code): Ответ на: three\n</earlier_in_this_chat>\n\nfour" in moved["text"]
+
+
+def test_a_session_refused_in_other_words_is_begun_anew_too(hub, monkeypatch, caplog):
+    """ВО106: the refusal to go on with a session was known by the CLI's English words alone; a version that words it
+    otherwise (or in another language) made it an error, and the chat kept the dead id - every message after it
+    failed the same way (as before ВО54). Now a resumed turn that ended before its session began - no `system/init`,
+    no message, a non-zero exit code, not stopped - is a session gone too; what the CLI said then is logged, so its
+    new words are noticed."""
+    cid = chat_with_project(hub)
+    send(hub, cid, "one")
+    hub.wait_idle(cid)
+    old = session_of(hub, cid)["id"]
+    monkeypatch.setenv("FAKE_CLAUDE_GONE", "1")
+    monkeypatch.setenv("FAKE_CLAUDE_GONE_SAYS", "Keine Unterhaltung mit dieser Sitzungs-ID gefunden")
+    with caplog.at_level(logging.WARNING, logger="hub.claude_code"):
+        send(hub, cid, "two")
+        chat = hub.wait_idle(cid)
+    assert chat["messages"][-1]["role"] == "assistant", chat["messages"][-1]
+    assert chat["messages"][-1]["content"][0]["text"].endswith("two")
+    assert "chat.error" not in hub.feed("chat.*")
+    _first, refused, again = runs(hub)
+    assert refused["argv"][refused["argv"].index("--resume") + 1] == old and "--resume" not in again["argv"]
+    new = session_of(hub, cid)["id"]
+    assert new and new != old
+    assert "Keine Unterhaltung mit dieser Sitzungs-ID gefunden" in caplog.text
 
 
 def test_what_other_models_said_meanwhile_reaches_claude_code(hub):

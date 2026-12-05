@@ -484,7 +484,8 @@ def with_earlier(text: str, history: list[store.MessageRow], resumed: bool) -> s
 
 def session_gone(result: dict[str, Any] | None, errors: Any) -> bool:
     """Whether the CLI refused to go on with a session because it no longer has it - said on stderr, or as the
-    turn's error."""
+    turn's error. In other words, a resumed turn that failed before its session began is taken for it (`_turn`,
+    ВО106)."""
     said = error_text(result) if result and result.get("is_error") else "\n".join(errors)
     return NO_SESSION.casefold() in said.casefold()
 
@@ -724,6 +725,7 @@ class ClaudeCodeRunner:
         translator = Translator()
         last_id: int | None = None
         result: dict[str, Any] | None = None
+        began = False  # its session began: `system/init` came (ВО106)
         stopper = asyncio.create_task(cancel.wait())
         try:
             while True:
@@ -745,6 +747,7 @@ class ClaudeCodeRunner:
                     continue
                 for step in translator.feed(event):
                     last_id = await self._apply(turn, model, step) or last_id
+                    began = began or step.kind == "session"
                     if step.kind == "result":
                         result = step.data
                 if result is not None:  # the answer is complete; what it still does in the background is not
@@ -755,8 +758,15 @@ class ClaudeCodeRunner:
             stopper.cancel()
             await asyncio.to_thread(_wind_down, process)
             await asyncio.to_thread(said.join, STDERR_WAIT_S)  # its last words: why it ended (a child may hold them)
-        if resumed and last_id is None and not cancel.is_set() and session_gone(result, errors):
-            raise SessionGone
+        if resumed and last_id is None and not cancel.is_set():
+            if session_gone(result, errors):
+                raise SessionGone
+            if not began and process.returncode:  # ВО106: the same refusal in other words (another version's, or
+                # another language) - a resumed turn that failed before its session began is taken for it too
+                log.warning("claude code failed a resumed turn before its session began (code %s): taken for a "
+                            "session it no longer has; it said: %s", process.returncode,
+                            "\n".join(errors)[-1500:] or "nothing")  # fmt: skip
+                raise SessionGone
         ended = await self._finish(turn.conversation_id, model, result, last_id, cancel.is_set(), errors, client_id,
                                    process.returncode)  # fmt: skip
         return {**ended, "rejected": turn.rejected}
