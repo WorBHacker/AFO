@@ -311,6 +311,53 @@ def test_the_users_api_keys_reach_their_host_only(db):
     assert error and "only over https" in out and len(seen) == 3
 
 
+def test_the_key_the_agent_names_is_the_one_sent(db):
+    """The agents' audit, #11: http_request's `key` - «the name of one of the user's API keys» - was never read: the
+    key sent was the first in the user's list that fits the host. With two keys for one site (a paid one and a free
+    one, two accounts) the request went with the wrong one whatever the agent named, and a key named for another
+    site was sent the site's own instead of a refusal. Now the named key is the one sent - to its own host only; no
+    name and one key of the site - that one, as before; two - the agent is told to name one. Refused before anyone
+    is asked."""
+    from hub.secrets import MemorySecretStore
+
+    seen, asked = [], []
+
+    def api(request):
+        seen.append((request.headers["Host"], request.headers.get("X-Api-Key", "")))
+        return httpx.Response(200, text="ok")
+
+    store = MemorySecretStore({at.KEY_SECRET + "weather": "w-secret-123", at.KEY_SECRET + "weather_pro":
+                               "p-secret-456", at.KEY_SECRET + "maps": "m-secret-789"})  # fmt: skip
+    db.call(lambda c: at.set_setting(c, at.KEYS, at.check_keys([
+        {"name": "Weather", "host": "api.weather.example", "header": "X-Api-Key"},
+        {"name": "Weather pro", "host": "api.weather.example", "header": "X-Api-Key"},
+        {"name": "maps", "host": "maps.example", "header": "X-Api-Key"}])))  # fmt: skip
+    db.call(lambda c: at.set_setting(c, at.DOMAINS, ["maps.example"]))  # the weather's host is asked about
+    toolbox = at.AgentToolbox(db, None, None, db.path.parent / "sandbox", transport=httpx.MockTransport(api),
+                              secrets=store, resolve=lambda host: [ELSEWHERE])  # fmt: skip
+
+    async def ask(tool, data, cover):
+        asked.append(data["url"])
+
+    def call(url, **more):
+        return asyncio.run(toolbox.handle("r1", {"name": "http_request", "input": {"url": url, **more}}, None, ask))
+
+    weather = "https://api.weather.example/today"
+    assert call(weather, key="weather_pro")[1] is False
+    assert call(weather, key="Weather")[1] is False  # named as the user wrote it
+    assert seen == [("api.weather.example", "p-secret-456"), ("api.weather.example", "w-secret-123")]
+    # the old code: the first key of the list both times, and at each call below
+    assert call(weather) == ("not sent: api.weather.example has several of the user's keys (weather, weather_pro) - "
+                             "name one in `key`", True)  # fmt: skip
+    assert call(weather, key="maps") == ("not sent: the key «maps» is for maps.example only, not for "
+                                         "api.weather.example", True)  # fmt: skip
+    assert call(weather, key="nope") == ("not sent: the user has no key «nope»; their keys: weather, weather_pro, "
+                                         "maps", True)  # fmt: skip
+    assert len(seen) == 2 and asked == [weather, weather]  # nothing went out, and nobody was asked about it
+    assert call("https://maps.example/route")[1] is False  # one key of the site, not named: that one
+    assert seen[-1] == ("maps.example", "m-secret-789")
+
+
 def test_keys_through_the_hub(hub):  # noqa: F811
     from tests.test_connections import unlocked
 
