@@ -3780,7 +3780,9 @@ def test_a_config_that_begins_with_the_utf8_mark_is_read_and_keeps_it(installs, 
     assert (big["id"], big["engine"], big["editable"], big["context"]) == ("big", "llama.cpp", True, 32768)
     assert "problem" not in listed.json() and "problem" not in big
     assert lc.server_of(lc.read(config)) == server and lc.read(config) == text and lc.shown(config) == (text, "")
-    chosen = hub.put("/v1/autostart", json={"llama_swap_config": str(config)})  # «Настройки → Запуск» takes it
+    with monkeypatch.context() as here:  # the tests' own variable names the config, and a choice is refused under it
+        here.delenv(lc.CONFIG_ENV)  # (the settings' audit, Н47) - so only for this one choice
+        chosen = hub.put("/v1/autostart", json={"llama_swap_config": str(config)})  # «Настройки → Запуск» takes it
     assert chosen.status_code == 200, chosen.text
     hub.put("/v1/autostart", json={"llama_swap_config": ""})
     seen = hub.get("/v1/setup").json()  # the wizard's look at the file, and the scanner's of what local models need

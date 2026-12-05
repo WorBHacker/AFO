@@ -99,9 +99,10 @@ async def get_autostart(request: Request, client: Annotated[Client, Depends(requ
 async def set_autostart(body: Change, request: Request, client: Annotated[Client, Depends(require_client)]) -> dict:
     _app_only(client)
     state = request.app.state
-    if body.llama_swap_config is not None:  # before anything is changed
+    # before anything is changed; a choice taken back ('') goes: it clears what would take over without the variable
+    if body.llama_swap_config:
         _not_overridden(llama_config.CONFIG_ENV, tr("Конфиг llama-swap"))
-    if body.llama_swap_start is not None:
+    if body.llama_swap_start:
         _not_overridden(autostart.LLAMA_SWAP_START_ENV, tr("Запуск llama-swap"))
     if body.login is not None:
         autostart.set_login(state.run_store, body.login)

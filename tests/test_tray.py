@@ -433,6 +433,8 @@ def test_the_login_switch_says_when_another_afo_copy_starts_at_login(qapp):  # n
             QMetaObject.invokeMethod(sheet, "close")
             wait_until(lambda s=sheet: not s.property("opened"))
 
+        # the hub's word, as the sheet reads it when it opens (the settings' audit, Н49)
+        client.started["login_other_gone"] = True
         app._set_autostart({**app.autostart, "login_other_gone": True})
         app.openUi("settings-tray")
         wait_until(lambda: quick.window.findChild(QObject, "settingsTray").property("opened"))

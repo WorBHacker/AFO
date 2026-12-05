@@ -416,6 +416,8 @@ def test_a_choice_a_variable_overrides_is_refused(hub, tmp_path, monkeypatch):  
                             ("llama_swap_start", start, autostart.LLAMA_SWAP_START_ENV)):  # fmt: skip
         refused = hub.put("/v1/autostart", json={key: str(path)})
         assert refused.status_code == 409 and name in refused.json()["detail"], refused.text  # the old code: 200
+        cleared = hub.put("/v1/autostart", json={key: ""})  # a choice taken back is no choice: it goes
+        assert cleared.status_code == 200, cleared.text
     keys = (lc.CONFIG_SETTING, autostart.START_SETTING)
     saved = hub.app.state.db.call(lambda c: c.execute("SELECT key FROM settings WHERE key IN (?, ?)", keys).fetchall())
     assert saved == []
