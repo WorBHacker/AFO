@@ -386,3 +386,56 @@ def test_a_server_busy_with_a_long_call_is_not_taken_for_a_dead_one(hub, monkeyp
         hub.app.state.bus.unsubscribe(heard)
         hub.delete("/v1/mcp/servers/notes", headers=headers)
         end(server_processes())
+
+
+def test_a_server_reached_by_its_address_is_asked_once_after_a_failed_call(hub, monkeypatch):  # noqa: F811
+    """The internal errors' audit, ВО83 (its side note; the main claim was wrong): a server reached by its address
+    was not looked at at all - one that hung (its connection taken, no answer) stayed «ready», its tools went into
+    every new chat and each call waited out its whole time. (One whose program is gone ends its session itself: the
+    SDK's transport fails.) Not polled now either - a moment without the network would end a session that works
+    again once it is back: after a call that failed or got no answer, the server is asked for its tools once, and
+    a silent one is «unresponsive», its tools out of new chats. The real fake_mcp_server.py over Streamable HTTP,
+    its program suspended."""
+    import subprocess
+    import urllib.error
+    import urllib.request
+
+    from tests.test_entry_points import free_port
+
+    monkeypatch.setattr(mc, "WATCH_S", FAST, raising=False)
+    monkeypatch.setattr(mc, "PROBE_WAIT_S", 1.0, raising=False)
+    monkeypatch.setattr(mc, "CALL_TIMEOUT_S", 1.0, raising=False)
+    port = free_port()
+    program = subprocess.Popen([sys.executable, str(SERVER), "--http", str(port)], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)  # fmt: skip
+    headers = unlocked(hub)
+    mcp = hub.app.state.mcp
+    heard = hub.app.state.bus.subscribe(("mcp.status",))
+    try:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/mcp", timeout=1)
+            except urllib.error.HTTPError:
+                break  # it answers (a GET without a session is refused): it is up
+            except OSError:
+                time.sleep(0.1)
+        new = {"name": "remote", "target": f"http://127.0.0.1:{port}/mcp"}
+        added = hub.post("/v1/mcp/servers", json=new, headers=headers).json()
+        assert added["state"] == "ready" and len(added["tools"]) == 3, added
+        told(hub, heard)
+        hung = [*psutil.Process(program.pid).children(recursive=True), psutil.Process(program.pid)]
+        for process in hung:
+            process.suspend()
+        time.sleep(1.0)  # five watch times of a program's server: one reached by its address is not polled
+        assert mcp.status["remote"]["state"] == "ready" and told(hub, heard) == []
+        output, failed = hub.portal.call(mcp.call, "mcp__remote__list_notes", {})
+        assert failed and "no answer" in output, output
+        states: list[str] = []
+        wait(lambda: states.extend(told(hub, heard)) or "unresponsive" in states, 10.0)  # on the old code: «ready»
+        assert not [d for d in mcp.definitions() if d["name"].startswith("mcp__remote__")], states
+    finally:
+        hub.app.state.bus.unsubscribe(heard)
+        end([psutil.Process(program.pid)] if program.poll() is None else [])
+        program.wait(10)
+        hub.delete("/v1/mcp/servers/remote", headers=headers)

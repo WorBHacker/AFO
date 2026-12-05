@@ -43,4 +43,9 @@ if os.environ.get("NOTES_SLOW"):  # a fourth tool only for the test that asks fo
 
 
 if __name__ == "__main__":
-    server.run()
+    import sys
+
+    if sys.argv[1:2] == ["--http"]:  # a server reached by its address: Streamable HTTP on 127.0.0.1:<port>/mcp
+        server.run("streamable-http", port=int(sys.argv[2]))
+    else:
+        server.run()

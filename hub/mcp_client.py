@@ -18,7 +18,8 @@ is asked for its tools every WATCH_S while no call of the hub's is at work in it
 or got no answer. The program gone (the SDK closes its streams quietly: «Connection closed») or no answer in
 PROBE_WAIT_S - the server is «unresponsive»: its tools leave new chats, the session is closed (a hung program ended),
 and the hub starts it again once, in the server's own queue; a server lost again soon after such a start waits for
-the user's «restart».
+the user's «restart». A server reached by its address is not asked every WATCH_S - only once after a call that
+failed or got no answer (ВО83).
 
 Events: mcp.status {server, state, detail, tools} - not kept in the feed; state: starting | ready | error (it did not
 start) | unresponsive (it was ready; detail - why) | stopped.
@@ -387,14 +388,13 @@ class McpServers:
         a call of the hub's is at work in it: a server of one thread answers nobody meanwhile, and that call's own
         end tells what became of it. '' - the hub closes the session; else why the server is lost: its program
         ended (the SDK's «Connection closed»), or no answer in PROBE_WAIT_S. A server reached by its address is not
-        watched (WATCH_S): its session waits for the hub's «close», as before."""
-        name = server["name"]
-        if server["transport"] != "stdio":
-            await closing.wait()
-            return ""
+        polled (WATCH_S): a moment without the network would end a session that works again once it is back - it is
+        asked once after a call that failed or got no answer (ВО83: a hung one stayed «ready» for good, each call
+        waiting out its whole time)."""
+        name, polled = server["name"], server["transport"] == "stdio"
         while True:
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(look.wait(), WATCH_S)
+                await asyncio.wait_for(look.wait(), WATCH_S if polled else None)
             if closing.is_set():
                 return ""
             look.clear()
