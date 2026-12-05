@@ -11,6 +11,8 @@ card over the view, as in a chat (D38); the whole course of work opens as a chat
 
 from __future__ import annotations
 
+import os
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -72,6 +74,12 @@ BLANK: dict[str, Any] = {"goal": "", "done_when": "", "model_id": "", "planner_m
                          "screen_cloud": None}  # None: as «Папки и сайты для агента» says (22.3)  # fmt: skip
 REFUSAL_SAID = {1: N_("снятие отказов вкл"), 0: N_("снятие отказов выкл")}
 FILES_SHOWN = 10  # of a step's changed files, named on its card
+
+
+def folder_key(path: str) -> str:
+    """A folder as Windows names it whatever way it is written: «D:/Docs» from the folder dialog is the hub's «D:\\Docs»
+    (the settings' audit, Н5: the same folder chosen again was a second entry)."""
+    return os.path.normcase(os.path.normpath(path))
 
 
 def mode_icon(autonomy: str) -> str:
@@ -186,6 +194,10 @@ class AutonomyView(QObject):
     selectionChanged = Signal()
     asked = Signal(str, str)  # an agent's question: a notice outside the window when it is not in front
     goalBack = Signal(str)  # the task did not start: its goal back into the input
+    # «Папки и сайты для агента»: the hub's list read or changed - not every task's event, which redrew the sites over
+    # what was being typed (the settings' audit, Н36)
+    accessChanged = Signal()
+    domainsSaved = Signal()  # the hub took a list of sites: the area shows it as the hub keeps it
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -198,6 +210,12 @@ class AutonomyView(QObject):
         self._draft: dict[str, Any] = {**BLANK, "autonomy": self._level()}
         self._error = ""
         self._access: dict[str, Any] = {"folders": [], "domains": [], "default_domains": []}
+        self._access_loaded = False  # the hub's list read once: until then nothing is changed (Н5)
+        self._access_error = ""  # why it was not read
+        self._access_queue: list[tuple[Callable[[dict[str, Any]], dict[str, Any] | None], str]] = []
+        self._access_saving = False
+        self._access_turn = 0  # each read and change numbered as it starts: an older answer never lands on a newer
+        self._access_shown = 0
 
     # ================= for QML =================
 
@@ -546,62 +564,149 @@ class AutonomyView(QObject):
 
     # ---------- what it may reach beyond projects (9.4) ----------
 
-    @Property(list, notify=changed)
+    @Property(list, notify=accessChanged)
     def accessFolders(self) -> list:
         return list(self._access.get("folders") or [])
 
-    @Property(str, notify=changed)
+    @Property(str, notify=accessChanged)
     def domainsText(self) -> str:
         return "\n".join(self._access.get("domains") or [])
 
+    @Property(bool, notify=accessChanged)
+    def accessLoaded(self) -> bool:
+        """The hub's list was read: only then can it be changed (Н5) - a change is the whole list, made on it."""
+        return self._access_loaded
+
+    @Property(bool, notify=accessChanged)
+    def accessBusy(self) -> bool:
+        """A change on its way to the hub («Сохраняю…», «рядом» 7 of the settings' audit)."""
+        return self._access_saving
+
+    @Property(str, notify=accessChanged)
+    def accessNote(self) -> str:
+        if self._access_loaded:
+            return ""
+        if self._access_error:
+            return tr("Хаб не ответил — папки и сайты не прочитаны, менять их пока нельзя: {error}",
+                      error=self._access_error)  # fmt: skip
+        return tr("Читаю папки и сайты…")
+
+    def _turn(self) -> int:
+        self._access_turn += 1
+        return self._access_turn
+
     @Slot()
     def loadAccess(self) -> None:
-        self.app._call(lambda: self.app.client.agent_access(), self._show_access, lambda _e: None)
+        turn = self._turn()
 
-    def _show_access(self, access: dict[str, Any]) -> None:
-        self._access = access
-        self.changed.emit()
+        def failed(error: Exception) -> None:
+            if not self._access_loaded:  # nothing shown yet: the sheet says why it cannot change anything
+                self._access_error = str(error)
+                self.accessChanged.emit()
 
-    def _save_access(self, **changes: Any) -> None:
-        self.app.call_or_fail(lambda: self.app.client.set_agent_access(**changes), self._show_access,
-                              lambda e: self.app.show_error(tr("Не сохранено: {error}", error=e)))  # fmt: skip
+        self.app.call_or_fail(lambda: self.app.client.agent_access(), lambda a: self._show_access(a, turn), failed)
+
+    def _show_access(self, access: dict[str, Any], turn: int) -> None:
+        if turn < self._access_shown:  # a read begun before a change that has answered since: older than it
+            return
+        self._access_shown = turn
+        self._access, self._access_loaded, self._access_error = access, True, ""
+        self.accessChanged.emit()
+        self.changed.emit()  # a new task's «cloud sees the windows» follows the hub's switch
+
+    def _change(self, make: Callable[[dict[str, Any]], dict[str, Any] | None], said: str = "") -> None:
+        """One change of the list (the settings' audit, Н5). The hub takes whole lists, so `make` builds the change
+        from the hub's latest answer when its turn comes - one at a time: two quick changes made from one copy undid
+        each other; None - nothing to send. Nothing at all while the list was never read: a change made on the empty
+        copy replaced the saved folders and sites."""
+        if not self._access_loaded:
+            return
+        self._access_queue.append((make, said))
+        if not self._access_saving:
+            self._next_change()
+
+    def _next_change(self) -> None:
+        changes, said = None, ""
+        while self._access_queue and changes is None:
+            make, said = self._access_queue.pop(0)
+            changes = make(self._access)
+        if changes is None:
+            self._access_saving = False
+            self.accessChanged.emit()
+            return
+        self._access_saving = True
+        self.accessChanged.emit()
+        turn, sent = self._turn(), changes
+
+        def done(access: dict[str, Any]) -> None:
+            self._show_access(access, turn)
+            if said:  # with the hub's answer, not before it (Н40)
+                self.app.flash(said)
+            if "domains" in sent:
+                self.domainsSaved.emit()
+            self._next_change()
+
+        def failed(error: Exception) -> None:  # what waited was made for a list the hub did not take: dropped
+            self._access_queue.clear()
+            self._access_saving = False
+            self.accessChanged.emit()
+            self.app.show_error(tr("Не сохранено: {error}", error=error))
+            self.loadAccess()
+
+        self.app.call_or_fail(lambda: self.app.client.set_agent_access(**sent), done, failed)
+
+    def _folders(self, change: Callable[[dict[str, Any]], dict[str, Any] | None], path: str) -> None:
+        """Each folder of the list whose path is `path`'s (however written) through `change` (None: it goes)."""
+        wanted = folder_key(path)
+
+        def make(access: dict[str, Any]) -> dict[str, Any]:
+            folders = [change(f) if folder_key(f["path"]) == wanted else f for f in access.get("folders") or []]
+            return {"folders": [f for f in folders if f is not None]}
+
+        self._change(make)
 
     @Slot(str)
     def addFolder(self, url: str) -> None:
         path = QUrl(url).toLocalFile() or url
-        folders = [f for f in self.accessFolders if f["path"] != path]
-        self._save_access(folders=[*folders, {"path": path, "write": False}])
+
+        def make(access: dict[str, Any]) -> dict[str, Any] | None:
+            folders = access.get("folders") or []
+            if any(folder_key(f["path"]) == folder_key(path) for f in folders):
+                self.app.flash(tr("Эта папка уже в списке: {path}", path=path))
+                return None
+            return {"folders": [*folders, {"path": path, "write": False}]}
+
+        self._change(make)
 
     @Slot(str)
     def removeFolder(self, path: str) -> None:
-        self._save_access(folders=[f for f in self.accessFolders if f["path"] != path])
+        self._folders(lambda _f: None, path)
 
     @Slot(str, bool)
     def setFolderWrite(self, path: str, write: bool) -> None:
-        self._save_access(folders=[{**f, "write": write} if f["path"] == path else f for f in self.accessFolders])
+        self._folders(lambda f: {**f, "write": write}, path)
 
     @Slot(str, bool)
     def setFolderCloud(self, path: str, cloud: bool) -> None:
         """A cloud model may read this folder too (D10, D46): by default only local ones do."""
-        self._save_access(folders=[{**f, "cloud": cloud} if f["path"] == path else f for f in self.accessFolders])
+        self._folders(lambda f: {**f, "cloud": cloud}, path)
 
-    @Property(bool, notify=changed)
+    @Property(bool, notify=accessChanged)
     def screenCloud(self) -> bool:
         return bool(self._access.get("screen_cloud"))
 
     @Slot(bool)
     def setScreenCloud(self, on: bool) -> None:
-        self._save_access(screen_cloud=on)
+        self._change(lambda _a: {"screen_cloud": on})
 
     @Slot(str)
     def setDomains(self, text: str) -> None:
         hosts = [h for h in text.replace(",", " ").split() if h]
-        self._save_access(domains=hosts)
-        self.app.flash(tr("Список сайтов сохранён"))
+        self._change(lambda _a: {"domains": hosts}, tr("Список сайтов сохранён"))
 
     @Slot()
     def resetDomains(self) -> None:
-        self._save_access(domains=list(self._access.get("default_domains") or []))
+        self._change(lambda a: {"domains": list(a.get("default_domains") or [])})
 
     @Slot(str)
     def toggleProject(self, project_id: str) -> None:

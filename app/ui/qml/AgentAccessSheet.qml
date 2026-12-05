@@ -22,10 +22,22 @@ Sheet {
         font.pixelSize: 13
         lineHeight: 1.25
     }
+    // the hub's list not read yet (or the hub did not answer): nothing can be changed - a change is the whole list
+    // (the settings' audit, Н5)
+    Text {
+        objectName: "accessNotRead"
+        visible: !Autonomy.accessLoaded
+        width: parent.width
+        wrapMode: Text.Wrap
+        text: Autonomy.accessNote
+        color: Theme.p.warn
+        font.family: Theme.uiFont
+        font.pixelSize: 13
+    }
 
     SectionTitle { text: qsTr("Папки") }
     Text {
-        visible: Autonomy.accessFolders.length === 0
+        visible: Autonomy.accessLoaded && Autonomy.accessFolders.length === 0
         text: qsTr("Пока ни одной.")
         color: Theme.p.faint
         font.family: Theme.uiFont
@@ -84,11 +96,24 @@ Sheet {
             }
         }
     }
-    PlainButton {
-        objectName: "accessAddFolder"
-        iconName: "folder-plus"
-        text: qsTr("Добавить папку…")
-        onClicked: folderDialog.open()
+    Row {
+        spacing: 10
+        PlainButton {
+            objectName: "accessAddFolder"
+            iconName: "folder-plus"
+            text: qsTr("Добавить папку…")
+            enabled: Autonomy.accessLoaded
+            onClicked: folderDialog.open()
+        }
+        Text {  // a change on its way: the next waits for its answer («рядом» 7)
+            objectName: "accessSaving"
+            visible: Autonomy.accessBusy
+            anchors.verticalCenter: parent.verticalCenter
+            text: qsTr("Сохраняю…")
+            color: Theme.p.muted
+            font.family: Theme.uiFont
+            font.pixelSize: 12
+        }
     }
     FolderDialog {
         id: folderDialog
@@ -104,6 +129,7 @@ Sheet {
         implicitHeight: Math.max(30, screenCloudWords.implicitHeight + 12)
         checkable: true
         hoverEnabled: true
+        enabled: Autonomy.accessLoaded
         text: qsTr("Новая задача: облачная модель видит окна разрешённых программ (их надписи и поля текстом; снимки — только локальной). В задаче это можно поменять")
         checked: Autonomy.screenCloud
         onToggled: Autonomy.setScreenCloud(checked)
@@ -149,12 +175,21 @@ Sheet {
         radius: 6
         color: Theme.p.card
         border.color: domains.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
+        // the hub's list is put here when it changes - not over what is being typed (the settings' audit, Н36: it
+        // was redrawn on every start and end of any agent's task); what the hub took after «Сохранить сайты» - always
+        Connections {
+            target: Autonomy
+            function onAccessChanged() { if (domains.text === domains.shown) domains.show() }
+            function onDomainsSaved() { domains.show() }
+        }
         ScrollView {
             anchors.fill: parent
             TextArea {
                 id: domains
                 objectName: "accessDomains"
-                text: Autonomy.domainsText
+                property string shown  // the hub's list as last put here: a text other than it is the person's
+                function show() { shown = Autonomy.domainsText; text = shown }
+                Component.onCompleted: show()
                 wrapMode: TextArea.Wrap
                 selectByMouse: true
                 color: Theme.p.text
@@ -171,9 +206,14 @@ Sheet {
             objectName: "accessSaveDomains"
             kind: "primary"
             iconName: "check"
-            text: qsTr("Сохранить сайты")
+            text: Autonomy.accessBusy ? qsTr("Сохраняю…") : qsTr("Сохранить сайты")
+            enabled: Autonomy.accessLoaded
             onClicked: Autonomy.setDomains(domains.text)
         }
-        PlainButton { text: qsTr("Вернуть список по умолчанию"); onClicked: Autonomy.resetDomains() }
+        PlainButton {
+            text: qsTr("Вернуть список по умолчанию")
+            enabled: Autonomy.accessLoaded
+            onClicked: Autonomy.resetDomains()
+        }
     }
 }

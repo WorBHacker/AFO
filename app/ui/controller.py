@@ -2381,6 +2381,8 @@ class Controller(QObject):
             self.proving_view.on_event(kind, payload)
         elif kind == "agent.keys":
             self.agent_keys.on_event(kind, payload)
+        elif kind == "agent.access":  # the agent's folders and sites changed (another window, an import): read again
+            self.autonomy_view.loadAccess()
         elif kind.startswith("mail."):
             self.mail_view.on_event(kind, payload)
         elif kind.startswith("schedule."):

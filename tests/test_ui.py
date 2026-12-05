@@ -7375,6 +7375,141 @@ def test_folders_and_sites_for_the_agent_in_the_window(qapp, tmp_path):
         quick.close()
 
 
+class SlowAccess(FakeClient):
+    """«Папки и сайты для агента» of a hub that may not answer a read (`down`), may hold a change until `held` is set,
+    may refuse the sites, and keeps a folder's path as the real hub does - with Windows' backslashes."""
+
+    def __init__(self, folder: str):
+        super().__init__()
+        self.access = {"folders": [{"path": folder, "write": False}], "domains": ["pypi.org"],
+                       "default_domains": ["pypi.org"], "screen_cloud": False}  # fmt: skip
+        self.down = False
+        self.held = None  # a threading.Event: a change waits for it
+        self.refuse = ""  # the hub's refusal of a list of sites
+
+    def agent_access(self):
+        if self.down:
+            raise HubError("хаб не отвечает (ConnectError)")
+        return super().agent_access()
+
+    def set_agent_access(self, **changes):
+        if self.held is not None:
+            self.held.wait(5)
+        if "domains" in changes and self.refuse:
+            raise HubError(self.refuse)
+        if "folders" in changes:
+            changes = {"folders": [{**f, "path": os.path.normpath(f["path"])} for f in changes["folders"]]}
+        return super().set_agent_access(**changes)
+
+
+def test_the_agents_folders_change_only_once_read_and_one_at_a_time(qapp, tmp_path):
+    """The settings' audit (Н5, Н40, «рядом» 7): the window sent the whole list from its own copy. Opened while the
+    hub had not answered, «Добавить папку…» replaced the saved folders with one, «Сохранить сайты» with none; two
+    quick changes - the second was built before the answer to the first and undid it; a folder chosen again came as
+    D:/Docs against the hub's D:\\Docs - a second entry; the hub's «agent.access» was not heard. Now nothing changes
+    until the hub's list is read (the sheet says so), changes go one at a time on the hub's latest answer, a folder
+    already there is not sent again, «agent.access» reads the list again, «Список сайтов сохранён» comes with the
+    hub's answer, not before, and the sheet says «Сохраняю…» meanwhile."""
+    import threading
+
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        kept = tmp_path / "kept"
+        kept.mkdir()
+        client = SlowAccess(str(kept))
+        client.down = True
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.autonomy_view
+        sheet = quick.window.findChild(QObject, "agentAccessSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+        view.addFolder((tmp_path / "new").as_uri())  # not read: nothing changes, and the sheet says why
+        view.setDomains("")
+        wait_until(lambda: not app.bg.busy)
+        assert client.access_calls == [] and app.flashText != "Список сайтов сохранён"
+        assert not view.accessLoaded and view.accessNote.startswith("Хаб не ответил — папки и сайты не прочитаны")
+        assert quick.window.findChild(QObject, "accessNotRead").property("visible")
+        assert not quick.window.findChild(QObject, "accessAddFolder").property("enabled")
+
+        client.down = False
+        send(app, "agent.access", {})  # the hub says its list changed: read again
+        wait_until(lambda: view.accessLoaded and view.accessFolders)
+        assert view.accessNote == "" and quick.window.findChild(QObject, "accessAddFolder").property("enabled")
+        view.addFolder(kept.as_uri())  # the same folder, as the dialog gives it: not a second entry
+        wait_until(lambda: not app.bg.busy)
+        assert client.access_calls == [] and len(view.accessFolders) == 1
+
+        client.held = threading.Event()  # two quick changes: the second on the hub's answer to the first
+        path = view.accessFolders[0]["path"]
+        view.setFolderWrite(path, True)
+        view.setFolderCloud(path, True)
+        assert view.accessBusy
+        client.held.set()
+        wait_until(lambda: not app.bg.busy and not view.accessBusy and len(client.access_calls) == 2)
+        assert client.access["folders"] == [{"path": str(kept), "write": True, "cloud": True}]
+
+        client.held = threading.Event()  # the sites: said saved when the hub has them
+        view.setDomains("pypi.org, docs.python.org")
+        assert app.flashText != "Список сайтов сохранён" and view.accessBusy
+        client.held.set()
+        wait_until(lambda: not app.bg.busy and not view.accessBusy)
+        assert app.flashText == "Список сайтов сохранён" and client.access["domains"] == ["pypi.org", "docs.python.org"]
+        client.held, client.refuse = None, "«пример.рф» — не адрес сайта"
+        view.setDomains("пример.рф")
+        wait_until(lambda: not app.bg.busy and app.flashError)
+        assert app.flashText == "Не сохранено: «пример.рф» — не адрес сайта"
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_sites_typed_stay_while_the_agent_works(qapp):
+    """The settings' audit (Н36, the sites): the list of sites was redrawn from the hub's copy on every start and end
+    of any agent's task - what was being typed snapped back. Now only a change of the list itself redraws it, and not
+    over what is being typed; «Сохранить сайты» shows the list as the hub keeps it."""
+    from PySide6.QtCore import Q_ARG, QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.autonomy_view
+        sheet = quick.window.findChild(QObject, "agentAccessSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and view.accessFolders)
+        area = quick.window.findChild(QObject, "accessDomains")
+        assert area.property("text") == "pypi.org"
+        QMetaObject.invokeMethod(area, "insert", Q_ARG(int, 0), Q_ARG(str, "api.x.example\n"))
+        send(app, "run.started", {"run": dict(RUN)})  # any task starts: the hub's lists are read again
+        send(app, "run.finished", {"run": dict(RUN)})
+        wait_until(lambda: not app.bg.busy)
+        for _ in range(10):
+            QApplication.processEvents()
+        assert area.property("text") == "api.x.example\npypi.org"
+        client.access = {**client.access, "folders": []}  # another window took a folder away: the list follows
+        send(app, "agent.access", {})
+        wait_until(lambda: not app.bg.busy and view.accessFolders == [])
+        assert area.property("text") == "api.x.example\npypi.org"  # what is typed stays
+        view.setDomains(area.property("text"))
+        wait_until(lambda: not app.bg.busy and client.access["domains"] == ["api.x.example", "pypi.org"])
+        assert area.property("text") == "api.x.example\npypi.org"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_outside_mcp_servers_in_connections(qapp):
     from PySide6.QtCore import QMetaObject, QObject
 
