@@ -2297,9 +2297,21 @@ def test_a_slow_render_is_rendered_less_often(app, monkeypatch):
     app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
     app._render_live()
     assert app._render_timer.interval() == controller.RENDER_INTERVAL_MS  # a quick render: the usual pace
-    monkeypatch.setattr(app, "_render_live_row", lambda: time.sleep(0.05))
+    took = []
+
+    def slow():  # how long it really took: a sleep of 0.05 s took 0.185 s on GitHub's Mac (M1.7)
+        started = time.perf_counter()
+        time.sleep(0.05)
+        took.append(time.perf_counter() - started)
+
+    monkeypatch.setattr(app, "_render_live_row", slow)
     app._render_live()
-    assert 4 * 50 <= app._render_timer.interval() < 4 * 50 + 100
+
+    def paced(seconds: float) -> int:  # the interval after a render of `seconds`
+        return min(controller.RENDER_INTERVAL_MAX_MS, round(seconds * 1000 * controller.RENDER_SHARE))
+
+    # the window's own measure holds the call too: up to 30 ms more on a busy machine
+    assert paced(took[0]) <= app._render_timer.interval() <= paced(took[0] + 0.03)
     monkeypatch.setattr(app, "_render_live_row", lambda: time.sleep(0.4))
     app._render_live()
     assert app._render_timer.interval() == controller.RENDER_INTERVAL_MAX_MS
@@ -6803,13 +6815,15 @@ def test_a_busy_window_thread_is_written_down(qapp, caplog):
         with caplog.at_level("INFO", logger="app.hitches"):
             QTimer.singleShot(0, slow_thing)
             wait_until(lambda: watch.told, timeout=5)
-        (said,) = watch.told
+        # its own stall; a machine that stops the whole process now and then has its own too - GitHub's Mac
+        # stood 0.6 s in the test's own wait (M1.7): the watch writes them as well, as it should
+        (said,) = [s for s in watch.told if "slow_thing" in s]
         busy = int(said.split("busy ")[1].split(" ms")[0])
-        assert 250 <= busy <= 800 and "slow_thing" in said and said in caplog.text
-        for _ in range(10):  # an idle thread: nothing more is written
+        assert 250 <= busy <= 2000 and said in caplog.text
+        for _ in range(10):  # an idle thread: nothing more is written of it
             QApplication.processEvents()
             time.sleep(0.02)
-        assert len(watch.told) == 1
+        assert sum("slow_thing" in s for s in watch.told) == 1
     finally:
         watch.stop()
 

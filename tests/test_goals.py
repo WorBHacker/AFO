@@ -101,6 +101,18 @@ def started_up(hub):  # noqa: F811
     assert hub.portal.call(hub.app.state.goals.start) == []  # asked after the hub's own: that one has read its list
 
 
+def seen(checks, stored):
+    """What a failed assertion on a goal's checks says: each check's turn, time, fingerprint and what failed, and who
+    answered - GitHub's Mac once checked one turn more than the test had, and the routes alone did not say why
+    (M1.7)."""
+    lines = [f"turn {c['turn']} {c['route']} at {c['created_at']} fingerprint {c['fingerprint']} "
+             f"failing {c['failing']}: "
+             + repr([(r.get("why"), (r.get("tail") or "")[-300:]) for r in c["results"] if r.get("kind") == "command"])
+             + f" missing {c['missing']}" for c in checks]  # fmt: skip
+    answered = [(m["role"], m.get("model_id"), str(m["content"])[:160]) for m in stored]
+    return "\n".join([*lines, *map(repr, answered)])
+
+
 def hub_note(messages):
     """The goal's last word to the worker in these messages."""
     return next(m["content"] for m in reversed(messages)
@@ -1379,8 +1391,9 @@ def test_a_strong_model_takes_the_plan_and_the_hard_places(hub, repo):  # noqa: 
     _pid, conv = chat_with_project(hub, repo, worker)
     assert set_goal(hub, conv, strong_model_id="strong/m")["strong_model_id"] == "strong/m"
     done = settled(hub, conv, "achieved")
-    assert [c["route"] for c in done["checks"]] == ["continue", "investigate", "investigated", "achieved"]
     stored = hub.get(f"/v1/conversations/{conv}").json()["messages"]
+    routes = [c["route"] for c in done["checks"]]
+    assert routes == ["continue", "investigate", "investigated", "achieved"], seen(done["checks"], stored)
     marks = [(m["content"][0]["worker"]["model_id"], m["content"][0]["worker"]["why"]) for m in stored
              if m["role"] == "user" and m["content"][0].get("hub")]  # fmt: skip
     assert marks == [("strong/m", "plan"), ("agent/m", ""), ("strong/m", "investigate"), ("strong/m", "fix")]
