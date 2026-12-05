@@ -5,6 +5,7 @@ The desktop app only."""
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -55,6 +56,15 @@ async def _state(request: Request) -> dict:
     }
 
 
+def _not_overridden(variable: str, what: str) -> None:
+    """(The settings' audit, Н47) a choice an environment variable overrides is refused: it was saved, did nothing,
+    and lay hidden in the settings to take over the day the variable goes."""
+    if os.environ.get(variable):
+        said = tr("{what} задан переменной окружения {name} — выбор здесь не действует, пока она задана", what=what,
+                  name=variable)  # fmt: skip
+        raise HTTPException(status_code=409, detail=said)
+
+
 async def _checked(path: str, kinds: tuple[str, ...], what: str) -> str:
     """A chosen file: it exists and is of its kind, a config parses ('' passes - the default comes back) - as a file
     of settings is checked (hub/portable.py), off the hub's loop."""
@@ -74,6 +84,10 @@ async def get_autostart(request: Request, client: Annotated[Client, Depends(requ
 async def set_autostart(body: Change, request: Request, client: Annotated[Client, Depends(require_client)]) -> dict:
     _app_only(client)
     state = request.app.state
+    if body.llama_swap_config is not None:  # before anything is changed
+        _not_overridden(llama_config.CONFIG_ENV, tr("Конфиг llama-swap"))
+    if body.llama_swap_start is not None:
+        _not_overridden(autostart.LLAMA_SWAP_START_ENV, tr("Запуск llama-swap"))
     if body.login is not None:
         autostart.set_login(state.run_store, body.login)
     if body.llama_swap is not None:

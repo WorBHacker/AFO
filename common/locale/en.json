@@ -422,6 +422,7 @@
  "{value:.1f} с": "{value:.1f} s",
  "{value} по умолчанию": "{value} by default",
  "{what} длиннее {limit} знаков (сейчас {now}) — сократите его": "{what} is longer than {limit} characters (now {now}) — make it shorter",
+ "{what} задан переменной окружения {name} — выбор здесь не действует, пока она задана": "{what} is set by the environment variable {name} — a choice here does nothing while it is set",
  "{what}: Hugging Face не пускает — модель закрыта. Примите её лицензию на странице модели на huggingface.co и добавьте свой токен в «Подключениях»": "{what}: Hugging Face does not let you in — the model is gated. Accept its license on the model's page at huggingface.co and add your token in “Connections”",
  "{what}: Hugging Face ответил {status}": "{what}: Hugging Face answered {status}",
  "{what}: Hugging Face ответил не тем — похоже на страницу входа сети": "{what}: Hugging Face's answer is not what it should be — it looks like a network sign-in page",

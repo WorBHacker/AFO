@@ -396,3 +396,25 @@ def test_a_start_script_in_a_folder_with_signs_in_its_name_starts(tmp_path):
         while not (place / "started.txt").is_file() and time.monotonic() < deadline:
             time.sleep(0.1)
         assert (place / "started.txt").is_file(), (folder, log.read_bytes().decode("cp866", "replace"))
+
+
+def test_a_choice_a_variable_overrides_is_refused(hub, tmp_path, monkeypatch):  # noqa: F811
+    """The settings' audit, Н47: with LOCALCHAT_LLAMA_SWAP_CONFIG (or …_START) set, «Выбрать…» saved the file, the
+    window said «Конфиг llama-swap: <the variable's path>» - nothing changed - and the choice lay hidden in the
+    settings, to take over the day the variable goes. Now the hub refuses it in words while the variable is set."""
+    from hub import llama_config as lc
+
+    config = tmp_path / "my-swap" / "config.yaml"
+    config.parent.mkdir()
+    config.write_text('models:\n  "a":\n    cmd: |\n      llama-server -m a.gguf\n', encoding="utf-8")
+    start = tmp_path / "my-swap" / "llama-swap.exe"
+    start.write_bytes(b"MZ")
+    monkeypatch.setenv(lc.CONFIG_ENV, str(tmp_path / "env.yaml"))
+    monkeypatch.setenv(autostart.LLAMA_SWAP_START_ENV, str(tmp_path / "env.cmd"))
+    for key, path, name in (("llama_swap_config", config, lc.CONFIG_ENV),
+                            ("llama_swap_start", start, autostart.LLAMA_SWAP_START_ENV)):  # fmt: skip
+        refused = hub.put("/v1/autostart", json={key: str(path)})
+        assert refused.status_code == 409 and name in refused.json()["detail"], refused.text  # the old code: 200
+    keys = (lc.CONFIG_SETTING, autostart.START_SETTING)
+    saved = hub.app.state.db.call(lambda c: c.execute("SELECT key FROM settings WHERE key IN (?, ?)", keys).fetchall())
+    assert saved == []
