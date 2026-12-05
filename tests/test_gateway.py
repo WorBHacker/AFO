@@ -87,7 +87,8 @@ class BrokeOff:
     (2026-11-30, portion 8 step 3) - the answer's first piece, then the stream closes cleanly, no [DONE], no
     finish_reason. With `whole`, the same piece ends properly. Its one model is «coder». Each request's body is kept
     (`bodies`); with `no_prefill`, a request ending with an assistant turn is refused, as a server that takes no answer
-    to go on from (portion 9, step 6)."""
+    to go on from (portion 9, step 6). `fail`: that many next requests are answered 500 (a model that did not
+    start)."""
 
     PIECE = "При"
 
@@ -95,6 +96,7 @@ class BrokeOff:
         self.whole = False
         self.piece = BrokeOff.PIECE
         self.no_prefill = False
+        self.fail = 0
         self.bodies: list[dict] = []
         broke = self
 
@@ -115,9 +117,12 @@ class BrokeOff:
             def do_POST(self) -> None:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 broke.bodies.append(body)
-                if broke.no_prefill and body["messages"][-1]["role"] == "assistant":
-                    data = json.dumps({"error": {"message": "Assistant response prefill is not supported"}}).encode()
-                    self.send_response(400)
+                refused = broke.no_prefill and body["messages"][-1]["role"] == "assistant"
+                if refused or broke.fail:
+                    said = "Assistant response prefill is not supported" if refused else "the model did not start"
+                    broke.fail -= 0 if refused else 1
+                    data = json.dumps({"error": {"message": said}}).encode()
+                    self.send_response(400 if refused else 500)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(data)))
                     self.end_headers()

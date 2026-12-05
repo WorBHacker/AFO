@@ -488,20 +488,36 @@ def refusal_vector(meta: dict[str, Any]) -> bool:
 def wire_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The conversation for the chat API. A system message inside the conversation (the hub's context) joins the
     user turn before it: many local chat templates take a system message only at the very start. The joining is
-    deterministic, so the same history gives the same prompt and the server's prompt cache keeps working."""
+    deterministic, so the same history gives the same prompt and the server's prompt cache keeps working.
+
+    User turns in a row go as one, as the Anthropic and Gemini adapters send them (the «Чаты» audit, Ч4): a message
+    whose request failed or was stopped before its first word has no answer after it, and a chat template that wants
+    the turns to alternate (Gemma's raises an exception) refused every later message of such a chat."""
     out: list[dict[str, Any]] = []
     for message in messages:
         if message["role"] == "system" and out:
             text = f"<context>\n{message['content']}\n</context>"
-            if out[-1]["role"] == "user" and isinstance(out[-1]["content"], str):
-                out[-1] = {**out[-1], "content": out[-1]["content"] + "\n\n" + text}
-            elif out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):  # a turn with pictures
-                out[-1] = {**out[-1], "content": [*out[-1]["content"], {"type": "text", "text": text}]}
+            if out[-1]["role"] == "user":
+                out[-1] = {**out[-1], "content": _joined(out[-1]["content"], text)}
             else:
                 out.append({"role": "user", "content": text})
             continue
-        out.append(to_wire(message))
+        wire = to_wire(message)
+        if wire["role"] == "user" and out and out[-1]["role"] == "user":
+            out[-1] = {**out[-1], "content": _joined(out[-1]["content"], wire["content"])}
+            continue
+        out.append(wire)
     return out
+
+
+def _joined(before: str | list[dict[str, Any]], more: str | list[dict[str, Any]]) -> str | list[dict[str, Any]]:
+    """Two contents of one user turn as one: texts with an empty line between them; with pictures in either (a list
+    of parts) - the parts of both in their order, an empty text left out."""
+    if isinstance(before, str) and isinstance(more, str):
+        return "\n\n".join(filter(None, [before, more]))
+    parts = [*(before if isinstance(before, list) else [{"type": "text", "text": before}]),
+             *(more if isinstance(more, list) else [{"type": "text", "text": more}])]  # fmt: skip
+    return [part for part in parts if part.get("type") != "text" or part.get("text")]
 
 
 def data_url(image: dict[str, str]) -> str:

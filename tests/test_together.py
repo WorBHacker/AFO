@@ -534,6 +534,48 @@ def test_a_broken_off_answer_goes_on_in_the_same_answer(served, broke_off, serve
     assert turns == [("user", "Скажи привет"), ("assistant", "Привет!"), ("user", "Ещё")]
 
 
+def test_a_message_after_one_that_got_no_answer_goes_as_one_turn(served, broke_off):  # noqa: F811
+    """The «Чаты» audit, Ч4: a request failed - the person's message is already stored, no answer follows it - and the
+    next request carried two user turns in a row. The Anthropic and Gemini adapters join such turns; the chat API's
+    did not, and a model whose template wants the turns to alternate refuses every later message of the chat. The
+    same after «Стоп» before the first word, and after a local model's call cut off with no text before it (the hub's
+    own note follows an answer that is not sent). Now such turns go as one, their pictures kept."""
+    from hub.gateway.openai_compat import wire_messages
+
+    served.app.state.gateway.register(OpenAICompatProvider("cut", broke_off.url))
+    assert served.http.post("/v1/models/sync").status_code == 200
+    cid = served.http.post("/v1/conversations", json={}).json()["id"]
+    broke_off.whole, broke_off.fail = True, 1
+    token = (data_paths().tokens / "app.token").read_text(encoding="utf-8")
+    with window_listening(served, token) as (events, _links):
+        body = {"content": "Раз", "model_id": "cut/coder"}
+        assert served.http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
+        failed = wait(lambda: of_kind(events, "chat.error"), timeout=10)[-1]["payload"]
+    assert "did not start" in failed["detail"]
+    served.wait_idle(cid, timeout=5)
+    body = {"content": "Два", "model_id": "cut/coder"}
+    assert served.http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
+    saved = served.wait_idle(cid, timeout=10)["messages"]
+    assert [m["role"] for m in saved] == ["user", "user", "assistant"]  # stored as they were sent (D14)
+    turns = [(m["role"], m["content"]) for m in broke_off.bodies[-1]["messages"] if m["role"] != "system"]
+    assert turns == [("user", "Раз\n\nДва")], turns  # on the old code: two user turns in a row
+
+    picture = {"media_type": "image/png", "data": "QUJD"}
+    joined = wire_messages([
+        {"role": "system", "content": "Роль."},
+        {"role": "user", "content": "Что на снимке?", "images": [picture]},
+        {"role": "system", "content": "Projects: none"},
+        {"role": "user", "content": "И ещё вопрос"},
+        {"role": "assistant", "content": "Ответ"},
+        {"role": "user", "content": "Третий"},
+        {"role": "user", "content": "", "images": [picture]},
+    ])  # fmt: skip
+    assert [m["role"] for m in joined] == ["system", "user", "assistant", "user"]
+    assert [p.get("text") or p["type"] for p in joined[1]["content"]] == [
+        "Что на снимке?", "image_url", "<context>\nProjects: none\n</context>", "И ещё вопрос"]  # fmt: skip
+    assert [p.get("text") or p["type"] for p in joined[3]["content"]] == ["Третий", "image_url"]
+
+
 def test_the_last_answer_a_goal_and_a_run_read_is_whole_after_continue(hub):  # noqa: F811
     """Portion 9, step 6: a goal's judge (`judge.last_words`) and an agent run's final answer (`agents._last_answer`)
     read the last assistant message alone - after «Продолжить» that is the tail the model wrote on. Now the answer
