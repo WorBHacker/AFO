@@ -1529,6 +1529,12 @@ class FakeClient:
     def goal(self, cid):  # a chat's goal (D44): none here
         return {"goal": None, "checks": [], "steering": [], "checking": False}
 
+    def claude_code_limits(self):  # Claude Code's subscription limits (20.3): none known
+        return {"limits": []}
+
+    def gpu(self):  # «Видеокарта — моделям» (43.6): nothing said - the view keeps what it has
+        return {}
+
     def send(self, cid, text, model_id, effort, confirm_over_budget=False, files=None):
         if self.over_budget is not None and not (confirm_over_budget and self.over_budget):
             data = {"code": "budget_exceeded", "budgets": [REACHED], "can_confirm": self.over_budget}
@@ -2760,6 +2766,21 @@ def test_a_closed_window_leaves_no_drafts_thread(qapp):
     while drafts() - before and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not drafts() - before, [t.name for t in drafts() - before]
+
+
+def test_the_stand_in_hub_answers_what_a_new_window_asks(qapp, caplog):
+    """«Мельче» of the internal errors' audit (after ВО78): the tests' FakeClient had no `claude_code_limits` nor
+    `gpu`, so every window test logged an AttributeError as a bug of the window's (app/tasks.py) - and a real one did
+    not stand out among them. A window that starts asks nothing the stand-in cannot answer."""
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        quick.controller.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not quick.controller.bg.busy)
+    finally:
+        quick.close()
+    assert [r.getMessage() + ": " + (r.exc_text or "") for r in caplog.records if r.name == "app.tasks"] == []
 
 
 def test_the_composer_holds_the_next_message_while_one_is_on_its_way(qapp):
