@@ -73,7 +73,9 @@ async def add_server(body: NewServer, request: Request, client: Annotated[Client
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if env:
         state.mcp.set_env(server["name"], env)
-    await state.bus.publish("mcp.added", {"server": server["name"], "target": server["target"]})
+    # (the settings' audit, Н42) the feed keeps the command without what may be a key in it; the base keeps it whole
+    shown = mc.target_text(mc.masked(server)[0])
+    await state.bus.publish("mcp.added", {"server": server["name"], "target": shown})
     await state.mcp.connect(server)
     return _view(state, server)
 

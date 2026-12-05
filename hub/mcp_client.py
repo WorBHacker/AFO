@@ -36,11 +36,12 @@ import sqlite3
 import subprocess
 import time
 from typing import Any
+from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 from . import approvals
 from .db import Database, utc_now
 from .events import EventBus
-from .secret_filter import clean
+from .secret_filter import MASK, clean, redact
 
 log = logging.getLogger("hub.mcp_client")
 
@@ -100,6 +101,52 @@ def closed_world(annotations: Any) -> bool:
     return next((hints[k] for k in ("openWorldHint", "open_world_hint") if hints.get(k) is not None), True) is False
 
 
+SECRET_FLAG = re.compile(r"-{1,2}[A-Za-z0-9_.-]*(?:key|token|secret|pass|auth)[A-Za-z0-9_.-]*", re.IGNORECASE)
+LIKE_A_KEY = re.compile(r"(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{16,}")
+
+
+def masked(server: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """The server with what may be a key in its command or address cut out, and how many (the settings' audit, Н60:
+    a file of settings and the feed got the command as it was, and the patterns of keys miss most of what a command
+    holds): the argument after a flag named like a key (`--api-key 9f8a…`, `--token=…`), whatever its letters; in
+    an address - its user and password, every value of its query, a part of its path that mixes letters and digits
+    over 16 characters; and what the patterns of keys find anywhere."""
+    cut = 0
+
+    def hidden(text: str) -> str:
+        nonlocal cut
+        text, found = redact(text)
+        cut += found
+        return text
+
+    if server["transport"] == "http":
+        parts = urlsplit(server["command"])
+        netloc = parts.netloc
+        if "@" in netloc:
+            netloc, cut = f"{MASK}@{netloc.rsplit('@', 1)[1]}", cut + 1
+        path = []
+        for piece in parts.path.split("/"):
+            if LIKE_A_KEY.fullmatch(piece):
+                piece, cut = MASK, cut + 1
+            path.append(piece)
+        query = []
+        for name, value in parse_qsl(parts.query, keep_blank_values=True):
+            query.append(f"{name}={MASK if value else ''}")
+            cut += bool(value)
+        address = urlunsplit((parts.scheme, netloc, "/".join(path), "&".join(query), parts.fragment))
+        return {**server, "command": hidden(address)}, cut
+    args, after_flag = [], False
+    for arg in server["args"]:
+        flag, eq, value = arg.partition("=")
+        if after_flag:
+            arg, cut = MASK, cut + 1
+        elif eq and SECRET_FLAG.fullmatch(flag) and value:
+            arg, cut = f"{flag}={MASK}", cut + 1
+        after_flag = not eq and bool(SECRET_FLAG.fullmatch(arg))
+        args.append(hidden(arg))
+    return {**server, "command": hidden(server["command"]), "args": args}, cut
+
+
 def target_text(server: dict[str, Any]) -> str:
     if server["transport"] == "http":
         return server["command"]
@@ -124,9 +171,14 @@ def get_server(conn: sqlite3.Connection, name: str) -> dict[str, Any] | None:
 
 
 def check_server(data: dict[str, Any]) -> dict[str, Any]:
+    """`target` - the command as one line, or the address; `argv` - the command as its program and arguments (a file
+    of settings, the settings' audit Н70: a line with a quote or a final backslash is not split back the same)."""
     name = str(data.get("name") or "").strip().lower()
     if len(name) > NAME_CHARS or not NAME.fullmatch(name):
         raise McpError(f"the name: latin letters and digits, parted by - or _, up to {NAME_CHARS}")
+    argv = data.get("argv")
+    if isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv) and argv[0].strip():
+        return {"name": name, "transport": "stdio", "command": argv[0], "args": argv[1:]}
     target = str(data.get("target") or "").strip()
     if not target:
         raise McpError("a command that starts the server, or its address")

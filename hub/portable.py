@@ -647,15 +647,25 @@ def _connections_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _L
 
 
 def _mcp_out(conn: sqlite3.Connection, paths: dict[str, str]) -> list[dict[str, Any]]:
-    return [{"name": s["name"], "target": s["target"], "classes": mcp_client.tool_classes(conn, s["name"])}
-            for s in mcp_client.servers(conn)]  # fmt: skip
+    """Each server's command with what may be a key cut out by its shape (the settings' audit, Н60), and - a command
+    - as its program and arguments too (Н70: the one line is not split back the same); `target` stays for the eye
+    and for an older AFO."""
+    out = []
+    for server in mcp_client.servers(conn):
+        shown, _cut = mcp_client.masked(server)
+        entry = {"name": server["name"], "target": mcp_client.target_text(shown)}
+        if server["transport"] == "stdio":
+            entry["argv"] = [shown["command"], *shown["args"]]
+        out.append(entry | {"classes": mcp_client.tool_classes(conn, server["name"])})
+    return out
 
 
 def _mcp_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: _Loading) -> list[dict[str, str]]:
     items = []
     for entry in value:
         name, target = str(entry.get("name") or ""), str(entry.get("target") or "")
-        if MASK in target:
+        argv = entry.get("argv") if isinstance(entry.get("argv"), list) else None
+        if MASK in target or MASK in json.dumps(argv or []):
             items.append(_item(name, "skip", tr("в команде был ключ, в файл он не попал: добавьте сервер сами")))
             continue
         classes = entry.get("classes") or {}
@@ -669,14 +679,15 @@ def _mcp_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: _Loa
             continue
         old = mcp_client.get_server(conn, name.strip().lower())
         if old is not None:
+            same = [old["command"], *old["args"]] == argv if argv else old["target"] == target
             items.append(
                 _item(name, "same", target)
-                if old["target"] == target
+                if same
                 else _item(name, "skip", tr("сервер с таким именем уже есть, с другой командой: оставлен как есть"))
             )
             continue
         try:
-            server = mcp_client.add_server(conn, {"name": name, "target": target})
+            server = mcp_client.add_server(conn, {"name": name, "target": target, "argv": argv})
             mcp_client.set_enabled(conn, server["name"], False)
             for tool, cls in classes.items():
                 mcp_client.set_tool_class(conn, server["name"], str(tool), str(cls))
@@ -733,8 +744,10 @@ def _scrubbed(value: Any) -> tuple[Any, int]:
 
 def export(conn: sqlite3.Connection) -> dict[str, Any]:
     paths = {p.id: p.path for p in list_projects(conn)}
-    parts, redacted = _scrubbed({part.id: part.out(conn, paths) for part in PARTS})
-    return {"kind": KIND, "version": VERSION, "exported_at": utc_now(), "redacted": redacted, **parts}
+    found = {part.id: part.out(conn, paths) for part in PARTS}
+    shaped = json.dumps(found["mcp"]).count(MASK)  # cut out by a command's shape, before the patterns (Н60)
+    parts, redacted = _scrubbed(found)
+    return {"kind": KIND, "version": VERSION, "exported_at": utc_now(), "redacted": redacted + shaped, **parts}
 
 
 def load(conn: sqlite3.Connection, data: Any, *, apply: bool, unlocked: bool, chosen: set[str] | None = None,

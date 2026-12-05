@@ -5,6 +5,7 @@ first and the preview writes nothing; what would start by itself comes in turned
 connections' password load only with it; the same file again changes nothing."""
 
 import json
+import sys
 from datetime import datetime
 
 import pytest
@@ -138,6 +139,7 @@ def test_all_the_settings_go_to_another_computer_without_a_secret(hubs, tmp_path
     assert data["agents"][0]["projects"] == [str(site.resolve())] and "project_ids" not in data["agents"][0]
     assert data["schedules"][0]["goal"]["profile"] == "Ревьюер"  # by name and by folder: ids differ on each hub
     assert data["mcp"] == [{"name": "files", "target": "npx -y @modelcontextprotocol/server-filesystem C:\\w",
+                            "argv": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "C:\\w"],
                             "classes": {"write_file": "write"}}]  # fmt: skip
     gone.rmdir()  # a folder the other computer does not have
 
@@ -370,6 +372,46 @@ def test_what_a_file_loosens_or_sends_elsewhere_is_warned_of(hubs):
         assert any(words in w for w in warned[part]), (part, warned[part])  # the old code: no ⚠ on any
     second.post("/v1/settings/import", json={"data": data}, headers=ticket)
     assert second.app.state.secrets.get(mail.PASSWORD) is None  # the old code: kept, for the file's servers
+
+
+def test_an_mcp_servers_command_goes_whole_and_without_the_key_written_in_it(hubs):
+    """The settings' audit, Н60: «ключей в файле нет» rested on the patterns of keys - a key after `--api-key ` (a
+    space), `--token=` of letters alone, a key in an address's path or in `?key=` went into the file as they were.
+    Н42: the same command went into the event «mcp.added» (the feed) as it was. Н70: a command with a quote or a
+    final backslash did not come back the same - written as one line and split again, its arguments changed, the
+    backslashes doubling on each round."""
+    first, second = hubs
+    key = "9f8a7b6c5d4e3f2a1b0c"
+    servers = {"spaced": f"npx -y srv --api-key {key}", "letters": "npx srv --token=abcdefghijklmnopqrstuv",
+               "path": f"https://mcp.example.com/u/{key}/sse", "query": f"https://mcp.example.com/mcp?key={key}",
+               "quoted": 'npx srv --name=a"b', "folder": 'node "C:\\my dir\\"'}  # fmt: skip
+
+    def add(conn):
+        for name, target in servers.items():
+            mcp_client.add_server(conn, {"name": name, "target": target})
+
+    first.app.state.db.call(add)
+    data = first.get("/v1/settings/export").json()
+    text = json.dumps(data)
+    assert key not in text and "abcdefghijklmnopqrstuv" not in text, text  # the old code: in the file
+    assert data["redacted"] >= 4
+
+    ticket = unlocked(second)
+    report = second.post("/v1/settings/import", json={"data": data}, headers=ticket).json()
+    said = {i["what"]: i["action"] for p in report["parts"] for i in p["items"]}
+    assert said["quoted"] == said["folder"] == "add" and said["spaced"] == said["path"] == "skip"
+    for name in ("quoted", "folder"):
+        here, there = (h.app.state.db.call(lambda c, n=name: mcp_client.get_server(c, n)) for h in (first, second))
+        assert there["args"] == here["args"], name  # the old code: «--name=a\\"b», «C:\\my dir\\\\»
+    again = second.post("/v1/settings/import/preview", json={"data": data}, headers=ticket).json()
+    assert {i["action"] for p in again["parts"] for i in p["items"] if i["what"] in ("quoted", "folder")} == {"same"}
+
+    python = sys.executable
+    added = second.post("/v1/mcp/servers", headers=ticket,
+                        json={"name": "keyed", "target": f'"{python}" -c pass --api-key {key}'})  # fmt: skip
+    assert added.status_code == 201, added.text
+    feed = second.get("/v1/feed").text
+    assert "keyed" in feed and key not in feed  # the old code: the command whole in the feed
 
 
 def test_the_decisions_on_programs_go_without_the_list(hubs, tmp_path):
