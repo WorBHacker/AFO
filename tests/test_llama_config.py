@@ -552,6 +552,66 @@ def test_a_context_said_in_words_reaches_a_chat_as_no_number(hub):
     assert (step_tokens(fast), step_tokens(big)) == (8192, 4096)
 
 
+@contextlib.contextmanager
+def config_on_a_slow_disk(monkeypatch, text, *, after_s=3.0):
+    """llama-swap's config on a disk that answers slowly - a network share, a drive waking up - for real: a named pipe
+    in the file's place; its reader gets the text `after_s` after it opened it (or when `go` is set). Yields (opened,
+    go): the first is set once a reader has opened it."""
+    import _winapi  # Windows' own: the tests that take it run there
+    import ctypes
+    from ctypes import wintypes
+
+    name = rf"\\.\pipe\afo-config-{os.getpid()}-{time.monotonic_ns()}"
+    pipe = _winapi.CreateNamedPipe(name, _winapi.PIPE_ACCESS_DUPLEX, _winapi.PIPE_WAIT, 1, 65536, 65536, 0,
+                                   _winapi.NULL)  # bytes, not messages (PIPE_TYPE_BYTE is 0)  # fmt: skip
+    opened, go = threading.Event(), threading.Event()
+
+    def serve():
+        try:
+            with contextlib.suppress(OSError):  # one already there: ERROR_PIPE_CONNECTED
+                _winapi.ConnectNamedPipe(pipe, False)
+            opened.set()
+            go.wait(after_s)
+            _winapi.WriteFile(pipe, text.encode("utf-8"), False)
+            ctypes.windll.kernel32.FlushFileBuffers(wintypes.HANDLE(pipe))  # the reader has it all
+        finally:
+            _winapi.CloseHandle(pipe)
+
+    server = threading.Thread(target=serve, daemon=True)
+    server.start()
+    monkeypatch.setenv(lc.CONFIG_ENV, name)
+    try:
+        yield opened, go
+    finally:
+        go.set()
+        server.join(10)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a named pipe in a file's place is Windows'")
+def test_the_config_on_a_slow_disk_holds_no_other_request(hub, tmp_path, monkeypatch):
+    """(models step 12d) The launch settings' sheet read llama-swap's config in the hub's own loop - the list, a
+    change, a copy back, the estimate -, and so did an install (the disk's room, the config): a config on a slow disk
+    held every other request of the hub - the chats' too - for as long. Now they are read in a thread. The disk is
+    real: a named pipe in the file's place, its answer held three seconds."""
+    model = gguf(tmp_path / "mine.gguf", {"general.architecture": "x", "x.block_count": 8})
+
+    def asks(method, path, **body):
+        with contextlib.suppress(Exception):  # what comes after the slow read is not this test's: a pipe takes no copy
+            getattr(hub, method)(path, **body)
+
+    for method, path, body in (("put", "/v1/llama/models/big", {"json": {"changes": {"context": 49152}}}),
+                               ("post", "/v1/install/local", {"json": {"path": str(model)}})):  # fmt: skip
+        with config_on_a_slow_disk(monkeypatch, CONFIG) as (opened, _go):
+            asking = threading.Thread(target=asks, args=(method, path), kwargs=body)
+            asking.start()
+            assert opened.wait(10), f"{path} did not read the config"
+            began = time.monotonic()
+            assert hub.get("/v1/install/jobs").status_code == 200
+            took = time.monotonic() - began
+        asking.join(30)
+        assert took < 1.5, f"another request waited {took:.1f} s while {path} read the config"
+
+
 # llama-swap's log of a model (/logs/stream/<id>): its llama-server's own words, as b11899 wrote them on the person's
 # computer (2026-11-14) - a flag the build took away, a cache the model's head does not fit, Ollama's own file format
 LOGS = {

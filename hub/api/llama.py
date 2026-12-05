@@ -81,7 +81,7 @@ def _files(view: dict[str, Any]) -> dict[str, Any]:
 
 async def _listing(request: Request) -> dict[str, Any]:
     path = llama_config.config_path()
-    text, problem = _shown(path)
+    text, problem = await asyncio.to_thread(_shown, path)  # (models step 12d) a file on a slow disk holds no loop
     try:
         ids = list(llama_config.model_blocks(text))
     except llama_config.ConfigError as exc:  # a file in another encoding altogether: that is what is wrong with it
@@ -125,7 +125,7 @@ class Change(BaseModel):
 async def change(request: Request, model_id: str, body: Change, client: Annotated[Client, Depends(require_app)]):
     path = llama_config.config_path()
     async with llama_config.writing():  # 34.4: an install or the tuning does not write in between
-        text = _read(path)
+        text = await asyncio.to_thread(_read, path)
         build = None
         if body.changes.get("moe_cache_mib"):  # 44.5: only for a build that has --moe-cache-mib - its --help says
             build = await asyncio.to_thread(llama_config.server_flags, server_path(text))
@@ -236,7 +236,7 @@ async def _estimate(request: Request, model_id: str) -> dict[str, Any] | None:
     """The window's memory estimate (8.5) of the model's settings as the config has them now; None when there is
     nothing to estimate - not llama.cpp's, its file not read, no video card known."""
     try:
-        view = llama_config.model_view(_read(llama_config.config_path()), model_id)
+        view = llama_config.model_view(await asyncio.to_thread(_read, llama_config.config_path()), model_id)
     except HTTPException, llama_config.ConfigError:
         return None
     view.update(await asyncio.to_thread(_files, view))

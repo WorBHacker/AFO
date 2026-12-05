@@ -1707,13 +1707,13 @@ class Installer:
         root = self._root(spec, found["drives"])  # AFO's own `model` folder by default; too little room - said below
         folder = root / repo.replace("/", os.sep)
         _check_names(folder, files)  # ВО28: before anything is queued or written
-        try:
-            _check_room(folder, total)
+        try:  # (models step 12d) the disk and the config looked at off the loop: a slow disk holds no other request
+            await asyncio.to_thread(_check_room, folder, total)
         except OSError as exc:
             raise InstallError(tr("папка {folder} недоступна: {error}", folder=folder, error=exc.strerror or exc),
                                422) from exc  # fmt: skip
         try:
-            text = config_text()
+            text = await asyncio.to_thread(config_text)
             llama_config.server_command(text)  # no llama.cpp in the config: nothing to install into
         except InstallError, llama_config.ConfigError:
             if not self.engine_coming():
@@ -1991,7 +1991,7 @@ class Installer:
                           "done": True})  # fmt: skip
         stem = split["stem"] if split else path.stem
         quant = hf.quant_of(path.name) or ""
-        text = config_text()
+        text = await asyncio.to_thread(config_text)  # (models step 12d) off the loop
         llama_config.server_command(text)  # no llama.cpp in the config: nothing to add into
         # a blob added as a file, no name from the list: Ollama's own (36.1), else its header's
         ollama = ollama_names().get(os.path.normcase(os.path.normpath(path)), "") if BLOB.fullmatch(stem) else ""
