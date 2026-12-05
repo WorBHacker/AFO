@@ -12,7 +12,7 @@ from starlette.testclient import TestClient
 from common.paths import data_paths
 from hub import model_settings, store
 from hub.auth import create_client
-from hub.db import Database, migrate
+from hub.db import Database, migrate, utc_now
 from hub.gateway.base import Model, ProviderError, StreamEvent
 from hub.gateway.cloud_openai import DeepSeekProvider, OpenRouterProvider
 from hub.gateway.openai_compat import OpenAICompatProvider
@@ -32,7 +32,7 @@ def test_what_is_checked():
                                  "system_prompt": " Отвечай по-русски. "})  # fmt: skip
     assert good["name"] == "Мой кодер" and "hidden" not in good and good["system_prompt"] == "Отвечай по-русски."
     assert good["params"] == {"temperature": 0.3, "top_k": 40, "stop": ["</end>"], "thinking": False}
-    assert good["prices"] == {"input": 1.0, "output": 2.5} and len(good["prices_asof"]) == 10  # dated today
+    assert good["prices"] == {"input": 1.0, "output": 2.5} and "prices_asof" not in good  # dated when saved (Н12)
     for bad, said in (({"params": {"temperature": 3}}, "от 0 до 2"), ({"params": {"top_k": 2.5}}, "целое"),
                       ({"params": {"seed": 1}}, "неизвестный"), ({"params": {"stop": ["a"] * 5}}, "не больше 4"),
                       ({"hidden": "yes"}, "да или нет"), ({"preset": "wild"}, "заготовка"),
@@ -439,6 +439,26 @@ def test_a_prices_date_out_of_shape_is_refused_and_one_kept_before_breaks_no_rea
     assert listed["tune/m"]["capabilities"]["prices_asof"] == ""  # the sheet's subtitle: no date to read
     checked = hub.get("/v1/support/check")
     assert checked.status_code == 200 and "prices" in {line["id"] for line in checked.json()["lines"]}
+
+
+def test_prices_as_they_were_keep_their_date(hub):
+    """The settings' audit (Н12): the window sends no prices' date, and the hub dated the prices today at every save -
+    a new name made prices of months ago «сверены», and the line «старше 30 дней, сверьте» went. Prices as they were
+    keep their date (and the same settings again make no version); changed ones are dated today."""
+
+    def put(**settings):
+        return hub.put("/v1/model_settings", json={"model_id": "tune/m", "settings": settings}).json()
+
+    put(prices={"input": 3.0})
+    hub.app.state.db.call(lambda c: c.execute(
+        "UPDATE model_settings SET settings = json_set(settings, '$.prices_asof', '2026-01-01')"))  # fmt: skip
+    renamed = put(name="Своя", prices={"input": 3.0})
+    assert (renamed["settings"]["prices_asof"], renamed["version"]) == ("2026-01-01", 2)
+    assert put(name="Своя", prices={"input": 3.0})["version"] == 2  # nothing changed: no new version
+    repriced = put(name="Своя", prices={"input": 4.0})
+    assert (repriced["settings"]["prices_asof"], repriced["version"]) == (utc_now()[:10], 3)
+    listed = {m["id"]: m for m in hub.get("/v1/models").json()["models"]}
+    assert listed["tune/m"]["capabilities"]["prices_asof"] == utc_now()[:10]
 
 
 class Vectored(Tunable):

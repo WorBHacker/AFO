@@ -206,9 +206,7 @@ def check(settings: Any) -> dict[str, Any]:
                     out[key] = text
             case _:
                 raise SettingsError(tr("неизвестная настройка «{name}»", name=key))
-    if "prices" in out and "prices_asof" not in out:
-        out["prices_asof"] = utc_now()[:10]
-    return out
+    return out  # prices with no date are dated when saved (`save`; the settings' audit, Н12)
 
 
 def preset_params(preset: str, accepted: Iterable[str]) -> dict[str, Any]:
@@ -251,9 +249,15 @@ def exported(conn: sqlite3.Connection) -> dict[str, Any]:
 
 
 def save(conn: sqlite3.Connection, model_id: str, settings: dict[str, Any], *, by: str) -> int:
-    """A new version (checked first); the same settings again make none."""
+    """A new version (checked first); the same settings again make none. Prices with no date of their own (the
+    window sends none) keep the one they had when they are as they were, and are dated today when they changed (the
+    settings' audit, Н12: every save dated them today - a new name made old prices «сверены», and each day's save of
+    the same settings was a new version)."""
     checked = check(settings)
     version, now = current(conn, model_id)
+    if "prices" in checked and "prices_asof" not in checked:
+        kept = asof_date(now.get("prices_asof")) if now.get("prices") == checked["prices"] else ""
+        checked["prices_asof"] = kept or utc_now()[:10]
     if version and checked == now:
         return version
     conn.execute(
