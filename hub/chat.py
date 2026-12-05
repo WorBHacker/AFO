@@ -989,6 +989,8 @@ class ChatService:
                     if found["locality"] == "cloud":  # the planner may have read a local-only project for it (D10)
                         await self._check_cloud(conversation_id)
                     model = found
+                    if self.agents is not None:  # a cloud model goes on: the card's turn is the next local run's
+                        self.agents.handed_over(conversation_id, local=found["locality"] != "cloud")
                     provider, model_ref, cloud, ctx, system, params, version = await setup(model)
                     await self._bus.publish("chat.fallback", {"conversation_id": conversation_id,
                                                               "model_id": model["id"], "name": model["name"],

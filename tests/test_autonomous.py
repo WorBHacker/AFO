@@ -308,6 +308,40 @@ def test_a_pause_the_users_plan_and_the_planner_handing_over(hub):  # noqa: F811
     assert hub.post("/v1/runs/autonomous", json={"goal": "x"}).status_code == 422  # no model, no profile
 
 
+def test_a_local_planner_waits_its_turn_for_the_video_card(hub):  # noqa: F811
+    """The agents' audit, #13: local runs go one at a time - the video card holds one model - and whether a run is
+    local was read off its own model. A task with a cloud model and a local planner was «cloud»: its planner was
+    asked at once, beside the local run that had the card - two local models at a time, one of them pushed out. Now
+    a run whose planner is local waits its turn like any local run, and gives the turn on when the planner has
+    planned and the cloud model takes over."""
+    use(hub, Scripted("holder", [[PLAN]]))
+    planner = use(hub, Scripted("planner", [[PLAN]]))
+    cloudy = Scripted("cloudy", [[("ask_user", {"question": "Какой файл?"})],
+                                 [("finish", {"summary": "Сделано.", "goal_met": True})]])  # fmt: skip
+    cloudy.models = [Model("cloudy/m", "cloudy", "m", "Cloudy", "cloud", {}, {})]
+    use(hub, cloudy)
+    third = use(hub, Scripted("third", [[PLAN]]))
+
+    first = start(hub, model_id="holder/m", autonomy="plan")
+    wait(lambda: hub.get("/v1/approvals").json()["approvals"])  # its plan waits for the user: it has the card
+    run_id = start(hub, model_id="cloudy/m", planner_model_id="planner/m")
+    time.sleep(0.5)
+    assert planner.prompts == [] and hub.get(f"/v1/runs/{run_id}").json()["status"] == "queued"  # the old code: asked
+    hub.post(f"/v1/runs/{first}/cancel")
+    wait(lambda: [q for q in hub.get(f"/v1/runs/{run_id}/plan").json()["questions"] if q["status"] == "pending"])
+    assert len(planner.prompts) == 1 and len(cloudy.prompts) == 1  # planned in its turn; the cloud model went on
+
+    # the cloud model works now - it waits for the person: the card is the next local run's meanwhile
+    last = start(hub, model_id="third/m", autonomy="plan")
+    wait(lambda: hub.get("/v1/approvals").json()["approvals"])
+    assert len(third.prompts) == 1 and run_id not in hub.app.state.agents._held
+    (question,) = hub.get(f"/v1/runs/{run_id}/plan").json()["questions"]
+    hub.post(f"/v1/runs/{run_id}/questions/{question['id']}", json={"answer": "README.md"})
+    assert ended(hub, run_id)["status"] == "done"
+    hub.post(f"/v1/runs/{last}/cancel")
+    assert ended(hub, last)["status"] == "cancelled"
+
+
 def test_the_plan_comes_before_acting(hub):  # noqa: F811
     agent = use(hub, Scripted("agent", [
         [("run_command", {"project": "x", "command": "echo hi"})],  # acting before a plan: refused

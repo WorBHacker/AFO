@@ -1650,11 +1650,28 @@ class AgentRunner:
     async def _launch(self, run_id: str, *, resume: bool, text: str | None = None) -> None:
         """The run starts (or goes on: `text` - the hub's word for its next round, 16.3)."""
         run = await self._db.acall(lambda conn: get_run(conn, run_id))
-        model = await self._db.acall(lambda conn: store.get_model(conn, run["model_id"]))
-        local = model is not None and model["locality"] == "local"
+
+        def asked(conn) -> list[dict[str, Any] | None]:
+            # (the agents' audit, #13) the models this launch asks: the run's own and - until its plan is made - its
+            # planner. A cloud run with a local planner was «cloud»: the planner was asked beside the local run that
+            # had the card. With either of them local the run waits its turn (`handed_over` gives it on)
+            ids = [run["model_id"]]
+            planner = run.get("planner_model_id") if run.get("kind") == "autonomous" else None
+            if planner and autonomous.current_plan(conn, run_id) is None:
+                ids.append(planner)
+            return [store.get_model(conn, model_id) for model_id in ids]
+
+        local = any(m is not None and m["locality"] == "local" for m in await self._db.acall(asked))
         task = asyncio.create_task(self._go(run, local=local, resume=resume, text=text))
         self._waiting[run_id] = task  # till its chat run is under way, a stop cancels this task
         task.add_done_callback(log_task_exception)
+
+    def handed_over(self, run_id: str, *, local: bool) -> None:
+        """The run's planner has planned and its own model goes on (hub/chat.py `_steps`). A cloud one needs no video
+        card: the turn the run took for its local planner goes to the next local run (#13)."""
+        if not local and run_id in self._held:
+            self._held.discard(run_id)
+            self._gpu.release()
 
     async def _go(self, run: dict[str, Any], *, local: bool, resume: bool, text: str | None = None) -> None:
         """The run begins (`_begin`). Whatever fails before its chat run is under way ends it here, so the GPU it
