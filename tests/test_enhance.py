@@ -475,6 +475,75 @@ def wait_job(hub, job_id, *statuses, timeout=30.0):  # noqa: F811
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_joining_a_film_anew_leaves_its_improved_videos_and_deleting_it_takes_them(stand, monkeypatch):
+    """The Studio's audit, А3: «Собрать заново» removed «the videos joined before» by the mask `film-<id>-*.mp4` -
+    which is also the name of the film's improved videos («Улучшить…», 54.5: kept while the film is) and of the joined
+    video an improvement that waits or goes on is made from. The improved videos were left «готово» with no file,
+    and the improvement going on ended «исходного ролика уже нет». Now a new join leaves both. And a film deleted
+    took its files while the rows of its improved videos stayed in «Последние» with nothing behind them: they go
+    with the film, one going on stopped first."""
+    from hub import director
+
+    hub = stand  # noqa: F811
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: Path(FFMPEG))
+    media, db = hub.app.state.visual.media, hub.app.state.db
+    install(hub, "smooth")
+    scene_job = a_video_job(hub)
+    film_id = db.call(lambda conn: director.new_film(conn, idea="Ролик о лампе", seconds=3, checks=False))["id"]
+    first = f"2026-11/film-{film_id}-joined.mp4"
+    shutil.copyfile(media / f"2026-11/{scene_job}.mp4", media / first)
+
+    def filmed(conn):
+        conn.execute("UPDATE visual_jobs SET file = ? WHERE id = ?", (f"2026-11/{scene_job}.mp4", scene_job))
+        conn.execute("INSERT INTO film_scenes (film_id, n, mode, words, prompt, frames, job_id, status) VALUES "
+                     "(?, 1, 'picture', 'Лампа', 'a lamp', 72, ?, 'done')", (film_id, scene_job))  # fmt: skip
+        director.update_film(conn, film_id, file=first, status="ready", sound=0)
+
+    db.call(filmed)
+
+    def film():
+        return hub.get(f"/v1/films/{film_id}").json()["film"]
+
+    def joined_anew(before):
+        assert hub.post(f"/v1/films/{film_id}/join").status_code == 200
+        deadline = time.monotonic() + 30
+        while (now := film())["status"] != "ready" or now["file"] == before:
+            assert time.monotonic() < deadline and not now["error"], now
+            time.sleep(0.05)
+        return now["file"]
+
+    slow = hub.post("/v1/visual/improve", json={"film": film_id, "motion": "slow2"}).json()["job"]["id"]
+    improved = wait_job(hub, slow, "done", "failed", "cancelled")
+    assert improved["status"] == "done" and (media / improved["file"]).is_file()
+    monkeypatch.setenv("FAKE_ENHANCE_SLOW", "30")  # ... and one more, going on: made from the film as it is joined
+    going = hub.post("/v1/visual/improve", json={"film": film_id, "motion": "fps60"}).json()["job"]["id"]
+    wait_job(hub, going, "running")
+
+    second = joined_anew(first)
+    assert (media / second).is_file()
+    assert (media / improved["file"]).is_file()  # the old code: gone, its row still «done»
+    assert (media / first).is_file()  # the source of the improvement going on; the old code: gone
+    assert hub.get(f"/v1/visual/jobs/{slow}/file").status_code == 200
+
+    assert hub.post(f"/v1/visual/jobs/{going}/cancel").status_code == 200
+    assert wait_job(hub, going, "cancelled", "failed", "done")["status"] == "cancelled"
+    monkeypatch.delenv("FAKE_ENHANCE_SLOW")
+    third = joined_anew(second)
+    assert not (media / first).exists() and not (media / second).exists()  # nobody's source now: joined before
+    assert (media / third).is_file() and (media / improved["file"]).is_file()
+
+    monkeypatch.setenv("FAKE_ENHANCE_SLOW", "30")
+    last = hub.post("/v1/visual/improve", json={"film": film_id, "motion": "fps60"}).json()["job"]["id"]
+    wait_job(hub, last, "running")
+    assert hub.delete(f"/v1/films/{film_id}").status_code == 200
+    assert not list(media.glob(f"*/film-{film_id}-*"))
+    left = db.call(lambda conn: conn.execute("SELECT id FROM visual_jobs WHERE film_id = ?", (film_id,)).fetchall())
+    assert left == []  # the old code: three rows, two of them «done» with no file
+    gone = {p["id"] for kind, p in hub.seen if kind == "visual.deleted"}
+    assert {slow, going, last} <= gone and hub.get(f"/v1/visual/jobs/{scene_job}").status_code == 200
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
 def test_an_improved_video_is_a_job_of_the_studios_queue_beside_its_source(stand, tmp_path, monkeypatch):
     """54.5: «Улучшить ролик» - a job of the Studio's queue, in turn with the rest: the models llama-swap holds leave
     the card, how far it is goes to the window as a video's steps do, its result a new MP4 with a poster beside, the

@@ -224,6 +224,19 @@ def update_scene(conn: sqlite3.Connection, film_id: str, n: int, **fields: Any) 
     conn.execute("UPDATE films SET updated_at = ? WHERE id = ?", (utc_now(), film_id))
 
 
+def improved(conn: sqlite3.Connection, film_id: str) -> tuple[tuple[str, ...], set[str]]:
+    """The film's improved videos («Улучшить…», 54.5), as a new join must leave them (the Studio's audit, А3): how
+    their files' names begin - `film-<film>-<job>`, the video and its poster - and, of those that wait or go on, the
+    names of the joined videos they are made from."""
+    starts, sources = [], set()
+    rows = conn.execute("SELECT id, status, enhance FROM visual_jobs WHERE film_id = ?", (film_id,)).fetchall()
+    for job_id, status, how in rows:
+        starts.append(f"film-{film_id}-{job_id}")
+        if status in visual.LIVE and how:
+            sources.add(str(json.loads(how).get("source") or ""))
+    return tuple(starts), sources
+
+
 def delete_film(conn: sqlite3.Connection, film_id: str) -> None:
     """The film and its scenes gone; its files stay until the cleanup of old pictures comes to them."""
     conn.execute("DELETE FROM films WHERE id = ?", (film_id,))
@@ -525,13 +538,19 @@ class Director:
         path = self.media / name if name else None
         return path if path is not None and path.is_file() else None
 
-    def _unlink(self, film_id: str, pattern: str, keep: Path | None = None) -> None:
-        """The film's own files of this kind gone, but `keep` (blocking). One a player holds open stays - until the
-        next time, or the cleanup of old pictures."""
+    def _unlink(self, film_id: str, pattern: str, keep: Path | None = None,
+                spare: tuple[tuple[str, ...], set[str]] = ((), set())) -> None:  # fmt: skip
+        """The film's own files of this kind gone, but `keep` and what `spare` names (`improved`: names that begin
+        so, and files by their names in data/media) (blocking). One a player holds open stays - until the next
+        time, or the cleanup of old pictures."""
+        starts, names = spare
         for path in self.media.glob(f"*/film-{film_id}-{pattern}"):
-            if path != keep:
-                with contextlib.suppress(OSError):
-                    path.unlink()
+            if path == keep or (starts and path.name.startswith(starts)):
+                continue
+            if path.relative_to(self.media).as_posix() in names:
+                continue
+            with contextlib.suppress(OSError):
+                path.unlink()
 
     async def create(self, spec: dict[str, Any]) -> dict[str, Any]:
         """A film begun (50.8): {idea, seconds, shape, director, model, checks, sound, voice, music, music_words}
@@ -628,8 +647,21 @@ class Director:
         """The film gone, its photo and its joined file with it; its scenes' clips stay videos of the Studio's - the
         cleanup of old pictures comes to them as to any other."""
         await self._film(film_id)
+        # (the Studio's audit, А3) its improved videos are its own files, and their rows went on standing in the
+        # Studio's «Последние» with nothing behind them: they go with the film - one that waits or goes on is
+        # stopped first, so that it writes nothing into a film that is no more
+        jobs = await self._db.acall(lambda conn: [r[0] for r in conn.execute(
+            "SELECT id FROM visual_jobs WHERE film_id = ?", (film_id,))])  # fmt: skip
+        stop = asyncio.Event()
+        stop.set()
+        for job_id in jobs:
+            with contextlib.suppress(visual.VisualError):
+                await self._studio.until_done(job_id, stop)
         await self._db.acall(lambda conn: delete_film(conn, film_id))
         await asyncio.to_thread(self._unlink, film_id, "*")
+        await self._db.acall(lambda conn: conn.execute("DELETE FROM visual_jobs WHERE film_id = ?", (film_id,)))
+        for job_id in jobs:
+            await self._bus.publish("visual.deleted", {"id": job_id}, persist=False)
         await self._bus.publish("film.deleted", {"id": film_id}, persist=False)
 
     async def video_model(self, found: dict[str, Any]) -> dict[str, Any]:
@@ -1387,7 +1419,10 @@ class Director:
             if cut != target:
                 with contextlib.suppress(OSError):
                     await asyncio.to_thread(cut.unlink, True)
-        await asyncio.to_thread(self._unlink, film_id, "*.mp4", target)  # the ones joined before
+        # the ones joined before - not the film's improved videos, nor the joined video one of them is being made
+        # from: the mask is theirs too (the Studio's audit, А3)
+        spare = await self._db.acall(lambda conn: improved(conn, film_id))
+        await asyncio.to_thread(self._unlink, film_id, "*.mp4", target, spare)
         await self._changed(film_id, status="ready", file=name, fade=fade, error=note)
 
     def _unlink_pieces(self, film_id: str, used: set[Path | None]) -> None:
