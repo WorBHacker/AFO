@@ -13,6 +13,7 @@ import struct
 import sys
 import threading
 import time
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import ClassVar
 from urllib.parse import unquote
@@ -729,6 +730,44 @@ def test_a_write_waits_out_a_reader_of_the_file(tmp_path, monkeypatch):
         lc.write(path, new)
     reading.join()
     assert path.read_text(encoding="utf-8") == CONFIG and not path.with_name("config.yaml.part").exists()
+
+
+def test_two_writes_in_one_second_keep_two_copies(tmp_path):
+    """The audit of internal errors, ВО87: a copy was named to the second, and a second write in the same second
+    wrote its copy over the first's - an install's picture model does so (`_configure_pictures`: its old block out,
+    llama-swap's reread, the new block in): llama-swap refusing the new block, «the file as it was» came back without
+    the model's old block. Each write keeps a copy of its own: a name taken already gets `-2`, `-3`…, still in order."""
+    path = tmp_path / "config.yaml"
+    path.write_bytes(CONFIG.encode("utf-8"))
+    second = datetime(2026, 12, 6, 10, 15, 0)
+    without = lc.remove_model(CONFIG, "huge")
+    first = lc.write(path, without, now=second)
+    then = lc.write(path, lc.edit(without, "big", {"context": 8192}), now=second)
+    assert first != then and lc.backups(path) == [first, then], lc.backups(path)
+    assert first.read_bytes() == CONFIG.encode("utf-8") and then.read_bytes() == without.encode("utf-8")
+    lc.restore(path, first)
+    assert path.read_bytes() == CONFIG.encode("utf-8")
+    assert lc.write(path, without, now=second).name == "config.yaml.bak-2026-12-06-101500-3"
+    assert lc.write(path, CONFIG, now=second.replace(second=1)) == lc.backups(path)[-1]  # the next second's: last
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows refuses to delete a file another program has open")
+def test_an_old_copy_held_open_does_not_undo_a_write(tmp_path):
+    """ВО87, the other half: the old copies are cleared after the new text is in place - and one another program held
+    open (an editor, an antivirus) made the write raise PermissionError: its caller took the file for not written
+    (the window's 500 with the file changed, the tuning's «failed»). The copy stays for the next write, said in the
+    log; the write is done. The holder is real: the copy open for reading."""
+    path = tmp_path / "config.yaml"
+    path.write_bytes(CONFIG.encode("utf-8"))
+    for n in range(lc.KEEP_BACKUPS):
+        lc.write(path, lc.edit(CONFIG, "big", {"context": 1024 * (n + 1)}), now=datetime(2026, 12, 6, 10, 0, n))
+    oldest = lc.backups(path)[0]
+    new = lc.edit(CONFIG, "big", {"context": 49152})
+    with oldest.open("rb"):
+        backup = lc.write(path, new, now=datetime(2026, 12, 6, 10, 1, 0))
+    assert path.read_text(encoding="utf-8") == new and backup.exists() and oldest.exists()
+    lc.write(path, CONFIG, now=datetime(2026, 12, 6, 10, 2, 0))  # let go: the next write clears it
+    assert not oldest.exists() and len(lc.backups(path)) == lc.KEEP_BACKUPS
 
 
 # llama-server --help of b11899 (2026-11-13) - its own lines, those of the options a launch with speculative decoding

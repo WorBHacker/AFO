@@ -36,7 +36,6 @@ import sys
 import threading
 import time
 from collections.abc import Awaitable, Callable
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -610,21 +609,22 @@ class Tuner:
         """The config written, its record made first (ВО21; blocking: in a thread, under the writers' lock): from the
         write to the check's verdict the database says what was written and which copy has the file as it was - a hub
         that ends, falls or is killed meanwhile leaves the way back (`_settle`). The copy. A write that failed leaves
-        no record - unless the file has the new text all the same."""
-        now = datetime.now()
-        record = {"model_id": model_id, "copy_id": model_id, "config": str(path),
-                  "backup": f"{path.name}.bak-{now:%Y-%m-%d-%H%M%S}",  # as llama_config.write names the copy of `now`
+        no record - unless the file has the new text all the same. The copy's name is taken before the record names it
+        (ВО87: another write in the same second - its copy under a name the record could have meant)."""
+        backup = llama_config.free_copy(path)
+        record = {"model_id": model_id, "copy_id": model_id, "config": str(path), "backup": backup.name,
                   "left": llama_config.fingerprint(new), "automatic": automatic, "at": utc_now()}  # fmt: skip
-        self._db.call(lambda conn: _put(conn, CHECKING_KEY, record))
         try:
-            backup = llama_config.write(path, new, now=now)
+            self._db.call(lambda conn: _put(conn, CHECKING_KEY, record))
+            llama_config.write(path, new, backup=backup)
         except BaseException:
+            with contextlib.suppress(OSError):  # a name taken and never filled is no copy
+                if backup.stat().st_size == 0:
+                    backup.unlink()
             with contextlib.suppress(Exception):  # not to be read either: the record stays, the way back looks again
                 if llama_config.fingerprint(llama_config.read(path)) != record["left"]:
                     self._db.call(_forget)
             raise
-        if backup.name != record["backup"]:
-            self._db.call(lambda conn: _put(conn, CHECKING_KEY, {**record, "backup": backup.name}))
         return backup
 
     @staticmethod

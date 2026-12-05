@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import hashlib
 import itertools
+import logging
 import os
 import re
 import shutil
@@ -36,6 +37,7 @@ from common.paths import PROJECT_ROOT, engines_home
 
 from . import engines, runtimes
 
+log = logging.getLogger("hub.llama_config")
 CONFIG_ENV = "LOCALCHAT_LLAMA_SWAP_CONFIG"
 CONFIG_SETTING = "llama_swap.config"  # the file chosen in the window (the settings table)
 DEFAULT_CONFIG = PROJECT_ROOT.parent / "llama-swap" / "config.yaml"
@@ -1009,14 +1011,36 @@ def shown(path: Path) -> tuple[str, str]:
         return path.read_text(encoding="utf-8-sig", errors="replace"), str(exc)
 
 
-def write(path: Path, text: str, *, now: datetime | None = None) -> Path:
-    """A copy of the file as it was beside it, then the new text in its place (whole or not at all). A file that
-    began with the mark (MARK) begins with it again (ВО23): `read` gave its text without it, and the program the
-    person saves the file with reads it by that mark; a text that has the mark itself - a copy's, read as it is -
-    gets no second one."""
-    stamp = (now or datetime.now()).strftime("%Y-%m-%d-%H%M%S")
-    backup = path.with_name(f"{path.name}.bak-{stamp}")
-    shutil.copy2(path, backup)
+def free_copy(path: Path, now: datetime | None = None) -> Path:
+    """A name for a copy of the file - `config.yaml.bak-<date-time>`, to the second -, taken by making the file
+    (exclusive create): one taken already gets `-2`, `-3`… (the audit of internal errors, ВО87: two writes in one
+    second shared the name, the second's copy wrote over the first's). The names still go in time order. Empty until
+    `write` fills it."""
+    stamp, n = (now or datetime.now()).strftime("%Y-%m-%d-%H%M%S"), 1
+    while True:
+        backup = path.with_name(f"{path.name}.bak-{stamp}" + (f"-{n}" if n > 1 else ""))
+        try:
+            os.close(os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        except FileExistsError:
+            n += 1
+            continue
+        return backup
+
+
+def write(path: Path, text: str, *, now: datetime | None = None, backup: Path | None = None) -> Path:
+    """A copy of the file as it was beside it - under a name of its own (`free_copy`; `backup` - one taken for it
+    already) -, then the new text in its place (whole or not at all). A file that began with the mark (MARK) begins
+    with it again (ВО23): `read` gave its text without it, and the program the person saves the file with reads it by
+    that mark; a text that has the mark itself - a copy's, read as it is - gets no second one. The copies past the
+    last KEEP_BACKUPS go after it; one another program holds stays for the next write (ВО87: its PermissionError, the
+    new text in place, made the callers take the file for not written)."""
+    backup = backup or free_copy(path, now)
+    try:
+        shutil.copy2(path, backup)
+    except BaseException:
+        with contextlib.suppress(OSError):  # the name let go: an empty copy is none
+            backup.unlink()
+        raise
     with open(backup, "rb") as was:  # the copy just made: the file as this write found it
         marked = was.read(len(MARK)) == MARK
     data = text.encode("utf-8")
@@ -1024,7 +1048,10 @@ def write(path: Path, text: str, *, now: datetime | None = None) -> Path:
     partial.write_bytes(data if data.startswith(MARK) or not marked else MARK + data)
     _replace(partial, path)
     for old in backups(path)[:-KEEP_BACKUPS]:
-        old.unlink(missing_ok=True)
+        try:
+            old.unlink(missing_ok=True)
+        except OSError as exc:
+            log.info("an old copy of the config stays for now: %s", exc)
     return backup
 
 
