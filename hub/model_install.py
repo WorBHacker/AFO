@@ -566,6 +566,16 @@ def _update(conn, job_id: str, **fields: Any) -> None:
     conn.execute(f"UPDATE model_installs SET {names} WHERE id = ?", (*fields.values(), job_id))
 
 
+def _cancelled(conn, job_id: str) -> bool:
+    """An install «cancelled» - only while it is not in the config or gone already: whether it was."""
+    changed = conn.execute(
+        "UPDATE model_installs SET status = 'cancelled', error = '', updated_at = ? WHERE id = ? AND status NOT IN "
+        "('done', 'added', 'cancelled', 'removed')",
+        (utc_now(), job_id),
+    )
+    return changed.rowcount == 1
+
+
 def sound_of(row: dict[str, Any], sets: list[dict[str, Any]]) -> str:
     """What an install's row says of sound (52.4): "on" - a video model with its audio VAE among its files; "add" -
     one installed without, whose family in the catalog has the file now: «Добавить звук»; "" - nothing to say."""
@@ -2129,12 +2139,22 @@ class Installer:
         if job_id in self._cancel:
             self._wanted[job_id] = "cancelled"
             self._cancel[job_id].set()
+            # ВО69: heard at the worker's next point where nothing is half-written (`_going`), and its trial's question
+            # let go now - a picture model's takes minutes (the worker runs one install at a time: the question is its)
+            if self._asking is not None:
+                self._asking.cancel()
             return found
         # not the worker's now, and never from here on (ВО25): it passes over an install that is leaving (`_work`),
         # and takes no row that is not queued - off the queue first, the config and the files take their time
         self._leaving.add(job_id)
         try:
-            await self._db.acall(lambda conn: _update(conn, job_id, status="cancelled", error=""))
+            # only while it is not done (ВО69's neighbour): one the worker finished after the row was read above
+            # was cancelled, its model's block and files taken away
+            if not await self._db.acall(lambda conn: _cancelled(conn, job_id)):
+                now = await self._get(job_id)
+                if now["status"] in IN_CONFIG:
+                    raise InstallError(tr("модель уже установлена — её можно удалить"))
+                return now
             await self._leave(found)
         finally:
             self._leaving.discard(job_id)
@@ -2299,6 +2319,7 @@ class Installer:
                 await self._card(job_id, cancel, chats=pictures, background=job_id in self._quiet)
                 found = await self._get(job_id)
                 trial = self._try_picture if pictures else self._try_strata if engine == runtimes.STRATA else self._try
+                self._going(job_id)
                 await trial(found, True)
                 return
             if engine == runtimes.STRATA:  # (45.2в) Strata downloads and prepares it, then the card for its trial -
@@ -2311,6 +2332,7 @@ class Installer:
                         raise
                     await self._strata_back(await self._get(job_id), str(exc))  # 45.1в: other settings - not these
                     return
+                self._going(job_id)
                 await self._try_strata(await self._get(job_id), reachable)
                 return
             await self._download(found, cancel)
@@ -2318,15 +2340,18 @@ class Installer:
             if not found.get("own_files", 1):  # from the drives (34.5, D57): into the config only, nothing loaded -
                 await self._configure(await self._get(job_id))  # the trial is the person's button
                 await self._sync()
+                self._going(job_id)
                 await self._set(job_id, status="added", error="")
                 return
             await self._card(job_id, cancel, chats=found["plan"].get("engine") == "sd")
             found = await self._get(job_id)
             if found["plan"].get("engine") == "sd":
                 reachable = await self._configure_pictures(found)
+                self._going(job_id)
                 await self._try_picture(await self._get(job_id), reachable)
             else:
                 reachable = await self._configure(found)
+                self._going(job_id)
                 await self._try(await self._get(job_id), reachable)
         except hf.Cancelled:
             wanted = self._wanted.pop(job_id, "paused")
@@ -2403,6 +2428,15 @@ class Installer:
         if (await self._get(job_id))["error"] in (tr(GIVEN_WORDS), self._card_said.pop(job_id, None)):  # the card is
             await self._set(job_id, error="")  # the trial's: no longer waiting
 
+    def _going(self, job_id: str) -> None:
+        """«Отменить» said while the worker wrote the install into llama-swap's config or tried it (the audit of
+        internal errors, ВО69: nobody there looked at it - the install ended «done», the cancel was lost): heard here,
+        where nothing is half-written - the block written, a trial's question answered or let go (`cancel`). `_run`
+        then takes the block out and the files away (`_leave`). A pause is not said there; the hub's stop lets the
+        trial end as before."""
+        if self._wanted.get(job_id) == "cancelled":
+            raise hf.Cancelled()
+
     def _stop_trial(self) -> None:
         """A senior needs the card (48.9в: a chat, the Studio, any local request): the trial going on stops - its
         question let go (a video's job cancelled in the engine), a config being written first written whole."""
@@ -2424,8 +2458,10 @@ class Installer:
             answer = await task
         except asyncio.CancelledError:
             current = asyncio.current_task()
-            if self._deferring and task.cancelled() and not (current is not None and current.cancelling()):
-                raise _Deferred from None
+            if task.cancelled() and not (current is not None and current.cancelling()):
+                if self._deferring:
+                    raise _Deferred from None
+                raise hf.Cancelled() from None  # the question's other one to let it go: «Отменить» (ВО69, `cancel`)
             raise
         except Exception:
             self._unless_played()
@@ -2593,10 +2629,11 @@ class Installer:
                 try:
                     with named(TRIAL):  # its request at the gate is the trial's (48.9а)
                         result = await self._attempt(self.trial(model, client))
-                except _Deferred:
+                except _Deferred, hf.Cancelled:
                     raise
                 except Exception as exc:  # the check's own refusal (HTTPException) or a provider's trouble
                     result = {"ok": False, "error": str(getattr(exc, "detail", "") or exc)}
+            self._going(job_id)  # ВО69: a cancel said meanwhile - not judged, not tried smaller
             if model is not None and not result.get("ok") and RELOADING in (result.get("error") or ""):
                 # (portion 7) llama-swap stopping its models, not these settings failing: 14.11 three models of ten
                 # added from the disk got half their context so. The same settings again; all the while - no verdict
@@ -2623,6 +2660,7 @@ class Installer:
             if self._deferring:  # 48.9в: stopped - not smaller settings for it
                 raise _Deferred
             await self._relaunch(model_id, plan)
+            self._going(job_id)  # ВО69: one said while the smaller settings were written - no question with them
         if result.get("ok"):
             await self._set(job_id, status="done", plan={**found["plan"], **plan}, trial={
                 "seconds": result.get("seconds"), "tok_s": result.get("tok_s"), "ttft_s": result.get("ttft_s"),
@@ -2730,6 +2768,7 @@ class Installer:
             only_picture = "text" not in (found["plan"].get("modes") or ["text"])  # (48.5) its trial: AFO's own frame
             result = await self._attempt(visual.trial_video(self._url, model_id, clip=found["plan"].get("clip"),
                                                             picture=only_picture))  # fmt: skip
+            self._going(job_id)  # ВО69: a cancel said meanwhile
             if result["ok"]:
                 await self._set(job_id, status="done", trial={"seconds": result["seconds"], "frames": result["frames"]})
                 return
@@ -2739,7 +2778,9 @@ class Installer:
                 "удалите", error=result["error"]))  # fmt: skip
             return
         result = await self._attempt(visual.trial(self._url, model_id))
+        self._going(job_id)  # ВО69: a cancel said meanwhile
         on_cpu = await self._attempt(visual.trial(self._url, cpu_id)) if not result["ok"] and cpu_id else None
+        self._going(job_id)
         if result["ok"] or (on_cpu and on_cpu["ok"]):
             # a picture on the card starts the ladder afresh; one only on the processor - pictures begin there
             rules = {model_id: {}} if result["ok"] else {model_id: {"instead": cpu_id}}
@@ -2852,10 +2893,11 @@ class Installer:
                 try:
                     with named(TRIAL):  # its request at the gate is the trial's (48.9а)
                         result = await self._attempt(self.trial(model, client))
-                except _Deferred:
+                except _Deferred, hf.Cancelled:
                     raise
                 except Exception as exc:  # the check's own refusal (HTTPException) or a provider's trouble
                     result = {"ok": False, "error": str(getattr(exc, "detail", "") or exc)}
+            self._going(job_id)  # ВО69: a cancel said meanwhile
         was = found["plan"].get("was")
         if result.get("ok") or "skipped" in result:
             if was:  # 45.1в: the new run config stays; the earlier one, under another name, goes

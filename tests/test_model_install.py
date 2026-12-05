@@ -1585,6 +1585,77 @@ def test_an_install_cancelled_while_its_trial_waits_leaves_the_config_too(hub, m
     assert not _listed(hub, model_id)
 
 
+def test_an_install_cancelled_while_it_is_written_into_the_config_or_tried_goes_whole(hub):
+    """The audit of internal errors, ВО69: «Отменить» while the worker wrote the model into llama-swap's config or
+    tried it only set an event nobody there looked at - the install ended «done», the cancel was lost, its block and
+    files stayed. Now it is honoured at the next point where nothing is half-written - the block written, the trial's
+    question (let go at once) -, and the install goes whole: its block out of the config, its files away."""
+    # «записываю в llama-swap»: the stand-in rereads the file 1.5 s after it changed - the write waits for it
+    FakeLlamaSwap.reread_s, FakeLlamaSwap.read = 1.5, None
+    try:
+        assert not _listed(hub, "tiny-q4_k_m")  # the stand-in has read the file as it is before the install
+        job = hub.post("/v1/install", json=TINY).json()["job"]
+        wait_for(hub, job["id"], "configuring")
+        assert hub.post(f"/v1/install/jobs/{job['id']}/cancel").status_code == 200
+        gone = wait_for(hub, job["id"], "cancelled", "done", "failed")
+    finally:
+        FakeLlamaSwap.reread_s, FakeLlamaSwap.read = 0.0, None
+    assert gone["status"] == "cancelled", gone
+    assert not (Path(gone["folder"]) / "Tiny-Q4_K_M.gguf").exists() and hub.config.read_text(encoding="utf-8") == CONFIG
+
+    # the trial: its question is held by the stand-in until the cancel has been said
+    FakeLlamaSwap.answering = answering = threading.Event()
+    try:
+        job = hub.post("/v1/install", json=TINY).json()["job"]
+        deadline = time.monotonic() + 20
+        while not any(b.get("model") == "tiny-q4_k_m" for b in FakeLlamaSwap.asked):
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        assert wait_for(hub, job["id"], "trial")
+        assert hub.post(f"/v1/install/jobs/{job['id']}/cancel").status_code == 200
+        answering.set()  # the answer comes: on the old code the trial went on with it to «done»
+        gone = wait_for(hub, job["id"], "cancelled", "done", "failed")
+    finally:
+        answering.set()
+        FakeLlamaSwap.answering = None
+    assert gone["status"] == "cancelled", gone
+    assert not (Path(gone["folder"]) / "Tiny-Q4_K_M.gguf").exists() and hub.config.read_text(encoding="utf-8") == CONFIG
+    assert not _listed(hub, gone["model_id"])
+
+
+def test_a_cancel_that_meets_the_install_done_takes_nothing_away(hub):
+    """ВО69's neighbour (the audit's «Мельче»): «Отменить» read the install's row, then wrote «cancelled» whatever
+    the row had become - an install the worker finished between the two was cancelled and its model's block and files
+    taken away. The row is changed only while the install is not done; one done meanwhile is refused, in words. The
+    base's own lock holds the cancel's write while the install becomes «done» by another connection to the file."""
+    import sqlite3
+
+    installer = hub.app.state.installer
+    job = hub.post("/v1/install", json=TINY).json()["job"]
+    done = wait_for(hub, job["id"], "done", "failed")
+    assert done["status"] == "done", done["error"]
+    file = Path(done["folder"]) / "Tiny-Q4_K_M.gguf"
+    hub.app.state.db.call(lambda conn: mi._update(conn, job["id"], status="trial"))  # as the cancel reads it
+    other = sqlite3.connect(hub.app.state.db.path, isolation_level=None)
+    try:
+        other.execute("BEGIN IMMEDIATE")  # the base's writes wait
+        going = hub.portal.start_task_soon(installer.cancel, job["id"])
+        deadline = time.monotonic() + 10
+        while job["id"] not in installer._leaving:  # it has read the row: its write is on its way
+            assert time.monotonic() < deadline and not going.done(), going
+            time.sleep(0.01)
+        time.sleep(0.3)
+        other.execute("UPDATE model_installs SET status = 'done' WHERE id = ?", (job["id"],))  # the worker's «done»
+        other.execute("COMMIT")
+        with contextlib.suppress(mi.InstallError):
+            going.result(timeout=20)
+    finally:
+        other.close()
+    after = wait_for(hub, job["id"], "done", "cancelled")
+    assert after["status"] == "done" and file.exists(), "a model finished meanwhile was cancelled"
+    assert done["model_id"] in lc.model_blocks(hub.config.read_text(encoding="utf-8"))
+
+
 def test_a_failed_install_taken_off_the_list_leaves_the_config_too(hub, monkeypatch):
     """ВО25, «Убрать»: an install that failed after its block was written (here - the trial itself falls, as on a disk
     gone) kept the block when it was taken off the list with its files. And a config llama-swap does not take without
