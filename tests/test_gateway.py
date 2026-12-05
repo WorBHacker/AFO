@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -410,6 +411,67 @@ def test_a_stream_that_went_silent_is_given_up_after_its_read_timeout(stalled, m
     with pytest.raises(ProviderError, match="nothing came"):
         asyncio.run(read())
     assert stalled.closed.wait(5), "the silent connection was kept"
+
+
+def test_a_stop_ends_the_answer_even_when_the_providers_cancel_was_lost(stalled, monkeypatch, caplog):
+    """ВО89: a cancel that lands while httpx (anyio) is busy is now and then taken by anyio for its own and the request
+    goes on (one of 6000 against a real local server). «Стоп» on an answer whose socket went silent said cancel() to
+    the provider's stream once and then waited for its end - for ever, the chat busy, a new message refused. It says
+    it again now until the stream has ended, and leaves one that still goes on behind after STOP_LEFT_S. The provider
+    here is the test's own: a real stream from a server gone silent, deaf to its first cancel as that one was - and
+    then to every cancel, until the test lets it go."""
+    from hub.gateway.base import StreamEvent, until_cancelled
+
+    monkeypatch.setattr("hub.cancelling.AGAIN_S", 0.05, raising=False)
+    monkeypatch.setattr("hub.gateway.base.STOP_LEFT_S", 0.3, raising=False)
+    lost, deaf_to = [], [1]
+
+    async def deaf(heard: asyncio.Event):
+        yield StreamEvent("content", text=Stalled.PIECE)
+        async with httpx.AsyncClient(timeout=None) as client:
+            try:
+                async with client.stream("POST", f"{stalled.url}/v1/chat/completions", content=b"{}") as answer:
+                    async for _piece in answer.aiter_bytes():
+                        heard.set()  # inside the read of a socket that says nothing more: the cancel lands here
+                return
+            except asyncio.CancelledError:
+                lost.append(True)  # taken for anyio's own
+        while True:  # the request goes on
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                if len(lost) >= deaf_to[0]:
+                    raise
+                lost.append(True)
+
+    async def stopped() -> tuple[bool, list[StreamEvent]]:
+        cancel, heard, events = asyncio.Event(), asyncio.Event(), []
+
+        async def read() -> None:
+            async for event in until_cancelled(deaf(heard), cancel, grace=0.05):
+                events.append(event)
+
+        reading = asyncio.create_task(read())
+        await asyncio.wait_for(heard.wait(), 5)
+        cancel.set()
+        done, _ = await asyncio.wait({reading}, timeout=2)
+        deaf_to[0] = 0  # what goes on hears its next cancel: the loop's own end at the latest
+        if not done:  # the stop still waits: the stream is told once more, so that nothing is left behind
+            reading.cancel()
+            await asyncio.wait({reading}, timeout=5)
+        return bool(done), events
+
+    done, events = asyncio.run(stopped())
+    assert done, "the stop waits for the provider's stream that goes on: its cancel was lost"
+    assert lost == [True] and [event.kind for event in events] == ["content", "end"]
+    assert events[-1].usage == {"output_tokens": 1, "estimated": 1}
+
+    lost.clear()
+    deaf_to[0] = 10**6  # deaf to every cancel: left behind, the answer ends without it
+    with caplog.at_level(logging.ERROR, logger="hub.cancelling"):
+        done, events = asyncio.run(stopped())
+    assert done and len(lost) > 1 and [event.kind for event in events] == ["content", "end"]
+    assert any("left behind" in record.getMessage() for record in caplog.records)
 
 
 @pytest.mark.parametrize(

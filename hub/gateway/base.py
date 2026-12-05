@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Protocol
 
+from .. import cancelling
+
 
 class GatewayError(Exception):
     """Base for gateway problems the API turns into a clean error for the client."""
@@ -303,6 +305,7 @@ async def stream_lines(response: Any) -> AsyncIterator[str]:
 
 
 STOP_GRACE_S = 1.0  # after a stop: the time a provider has to see it at its next piece and end with its own count
+STOP_LEFT_S = 5.0  # and a provider still going this long after its cancel is left behind (ВО89)
 
 
 async def until_cancelled(
@@ -314,8 +317,11 @@ async def until_cancelled(
     `grace` to end by itself, with its own end and count; one that does not is cancelled in that task - its HTTP
     stream is closed in the task that opened it - and its end is made here: the pieces that came counted as the
     answer's tokens, an estimate, as llama-swap's count of a stopped stream is. A caller that leaves before the end
-    closes it (`contextlib.aclosing`), and the provider's task goes with it."""
+    closes it (`contextlib.aclosing`), and the provider's task goes with it. The cancel is said again until that task
+    has ended (anyio now and then takes one for its own, ВО89), and after STOP_LEFT_S the task is left behind - named
+    in the log - and the answer ends without it."""
     queue: asyncio.Queue[StreamEvent | None] = asyncio.Queue()
+    left: list[bool] = []
 
     async def pump() -> None:
         try:
@@ -328,7 +334,9 @@ async def until_cancelled(
     async def stop() -> None:
         await cancel.wait()
         await asyncio.wait({reading}, timeout=grace)
-        reading.cancel()
+        if not reading.done() and not await cancelling.ended(reading, limit_s=STOP_LEFT_S):
+            left.append(True)
+            queue.put_nowait(None)  # the answer ends all the same
 
     reading = asyncio.create_task(pump())
     stopping = asyncio.create_task(stop())
@@ -338,12 +346,12 @@ async def until_cancelled(
             pieces += event.kind in ("reasoning", "content")
             ended = ended or event.kind == "end"
             yield event
-        await asyncio.wait({reading})
-        if not reading.cancelled():
+        if not left:
+            await asyncio.wait({reading})
+        if not left and not reading.cancelled():
             reading.result()  # the provider's own error goes on to the caller
         elif not ended:
             yield StreamEvent("end", usage={"output_tokens": pieces, "estimated": 1}, stats={})
     finally:
-        stopping.cancel()
-        reading.cancel()
-        await asyncio.wait({reading, stopping})
+        going = (stopping,) if left else (stopping, reading)
+        await cancelling.ended(*(task for task in going if not task.done()), limit_s=STOP_LEFT_S)

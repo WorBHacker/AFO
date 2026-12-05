@@ -456,3 +456,50 @@ def test_history_carries_each_answers_usage_and_stats(hub):
     assert assistant["usage"]["cancelled"] is False
     totals = hub.get("/v1/usage", headers=auth(hub)).json()
     assert totals["today_requests"] == 1
+
+
+def test_a_stop_while_the_person_is_asked_ends_even_when_the_asks_cancel_was_lost(hub, monkeypatch):
+    """ВО89: «Стоп» while a run waits for the person's «да» cancelled the question once and waited for its end. A
+    cancel can be lost (anyio now and then takes one for its own, one of 6000), and then the run waited for ever. It is
+    said again now until the question has ended, and one that still goes on after a time is left behind. The question
+    here is the real queue's, deaf to its first cancel as that one was: it asks on."""
+    from hub.chat import NOT_RUN
+
+    monkeypatch.setattr("hub.cancelling.AGAIN_S", 0.05, raising=False)
+    conv = hub.post("/v1/conversations", headers=auth(hub), json={}).json()["id"]
+    chat, lost = hub.app.state.chat, []
+    real_ask = chat.approvals.ask
+
+    async def deaf_once(*args, **kwargs):
+        try:
+            return await real_ask(*args, **kwargs)
+        except asyncio.CancelledError:
+            lost.append(True)  # taken for anyio's own: the question goes on
+        while True:
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                if len(lost) >= 1:
+                    raise
+                lost.append(True)
+
+    monkeypatch.setattr(chat.approvals, "ask", deaf_once)
+
+    async def stopped() -> tuple[bool, object]:
+        cancel = asyncio.Event()
+        args = {"url": "https://example.org/"}
+        deciding = asyncio.create_task(chat._decision(conv, "web_fetch", args, None, cancel))
+        async with asyncio.timeout(5):
+            while not await chat.approvals.open_of(conv):  # the question is in the queue: the person is asked
+                await asyncio.sleep(0.02)
+        cancel.set()
+        done, _ = await asyncio.wait({deciding}, timeout=2)
+        if not done:  # the run still waits: the question is told once more, so that nothing is left behind
+            deciding.cancel()
+            await asyncio.wait({deciding}, timeout=5)
+        return bool(done), deciding.result() if done else None
+
+    done, said = hub.portal.call(stopped)
+    assert done, "the run waits for a question that goes on: its cancel was lost"
+    assert said == NOT_RUN and lost == [True]
+    assert not hub.portal.call(chat.approvals.open_of, conv)  # the request closed unanswered

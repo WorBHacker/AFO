@@ -66,6 +66,7 @@ from . import (
     attachments,
     autonomous,
     budgets,
+    cancelling,
     cards,
     changes,
     commands,
@@ -107,7 +108,16 @@ from .db import Database
 from .delegate import TASK_DIFF, models_text, task_models
 from .events import EventBus
 from .gateway import Completion, Gateway, GatewayError, ProviderError, blocks_to_prompt_text
-from .gateway.base import BROKE_OFF, GOES_ON, INVALID_JSON, cost_usd, goes_on, tool_result_block, until_cancelled
+from .gateway.base import (
+    BROKE_OFF,
+    GOES_ON,
+    INVALID_JSON,
+    STOP_LEFT_S,
+    cost_usd,
+    goes_on,
+    tool_result_block,
+    until_cancelled,
+)
 from .gateway.text_calls import from_text
 from .gpu_card import AGENT, ASKER, CHAT, PERSON_WORDS, STOOD, GpuCard, Stood, aside, named, rank
 from .projects import ProjectError, get_project, list_projects, resolve_inside
@@ -1855,9 +1865,7 @@ class ChatService:
         await asyncio.wait({asking, stopping}, return_when=asyncio.FIRST_COMPLETED)
         stopping.cancel()
         if not asking.done():  # the user stopped the run: the request closes unanswered
-            asking.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await asking
+            await cancelling.ended(asking, limit_s=STOP_LEFT_S)  # said again: a lost cancel holds no run (ВО89)
             return NOT_RUN
         decision = asking.result()
         if not decision.allow:
