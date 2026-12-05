@@ -490,6 +490,44 @@ def test_an_answer_the_server_stopped_midway_is_said_to_be_broken_off(served, br
     assert whole["usage"]["stop_reason"] == "stop" and "оборван" not in presenter.answer_meta(whole["usage"])
 
 
+def test_a_connection_that_broke_midway_keeps_what_was_written(served, broke_off):  # noqa: F811
+    """The «Чаты» audit, Ч13: the connection to the model's server broke in the middle of an answer - a network that
+    dropped, a server that fell. Only a stream closed cleanly was «оборван»; a broken one was the provider's error:
+    what the model had written was lost, the chat showed an error under a question with no answer. Now what came is
+    kept as a broken-off answer, and «Продолжить» writes it on. A connection that broke before the first word is the
+    provider's failure as before (the spare model may answer)."""
+    from app import presenter
+
+    served.app.state.gateway.register(OpenAICompatProvider("cut", broke_off.url))
+    assert served.http.post("/v1/models/sync").status_code == 200
+    cid = served.http.post("/v1/conversations", json={}).json()["id"]
+    broke_off.torn = True
+    token = (data_paths().tokens / "app.token").read_text(encoding="utf-8")
+    with window_listening(served, token) as (events, _links):
+        body = {"content": "Скажи привет", "model_id": "cut/coder"}
+        assert served.http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
+        wait(lambda: of_kind(events, "chat.done") or of_kind(events, "chat.error"), timeout=10)
+        assert not of_kind(events, "chat.error"), of_kind(events, "chat.error")[-1]["payload"]["detail"]
+        done = of_kind(events, "chat.done")[-1]["payload"]
+    assert done["stop_reason"] == "broken_off" and not done["cancelled"]
+    saved = served.wait_idle(cid, timeout=5)["messages"][-1]
+    assert [b["text"] for b in saved["content"] if b["type"] == "text"] == [BrokeOff.PIECE]
+    assert "ответ оборван" in presenter.answer_meta(saved["usage"])
+
+    broke_off.torn, broke_off.whole, broke_off.piece = False, True, "вет!"
+    assert served.http.post(f"/v1/conversations/{cid}/continue", json={}).status_code == 202
+    messages = served.wait_idle(cid, timeout=10)["messages"]
+    assert "".join(b["text"] for m in messages[1:] for b in m["content"] if b["type"] == "text") == "Привет!"
+
+    broke_off.torn, broke_off.piece = True, ""  # it broke before a word came
+    other = served.http.post("/v1/conversations", json={}).json()["id"]
+    with window_listening(served, token) as (events, _links):
+        body = {"content": "Ещё", "model_id": "cut/coder"}
+        assert served.http.post(f"/v1/conversations/{other}/messages", json=body).status_code == 202
+        wait(lambda: of_kind(events, "chat.done") or of_kind(events, "chat.error"), timeout=10)
+        assert of_kind(events, "chat.error") and not of_kind(events, "chat.done")
+
+
 @pytest.mark.parametrize("server", ["local", "cloud", "no_prefill"])
 def test_a_broken_off_answer_goes_on_in_the_same_answer(served, broke_off, server):  # noqa: F811
     """Portion 9, step 6 (DirectorIssues, recommendation Э2): an answer the server broke off could only be followed by

@@ -376,7 +376,14 @@ class OpenAICompatProvider:
         except httpx.ReadTimeout as exc:  # the socket went silent: a hung server, a half-open connection
             raise ProviderError(f"{self.name}: nothing came for {self.READ_TIMEOUT_S:g} s") from exc
         except httpx.HTTPError as exc:
-            raise ProviderError(f"{self.name}: {exc}") from exc
+            torn = str(exc) or type(exc).__name__
+            if not written:
+                raise ProviderError(f"{self.name}: {torn}") from exc
+        else:
+            torn = ""
+        if torn:  # the connection broke after the answer had begun (the «Чаты» audit, Ч13): what came is kept, as
+            # of a stream closed midway - it used to be lost with the provider's error
+            log.info("%s: the connection broke midway (%s): what came is kept", model_ref, torn)
         if not ended and finish_reason is None and not cancel.is_set():
             # closed cleanly midway, no [DONE], no reason (llama-swap stopping the model for a new config, seen on the
             # stand 2026-11-30): not an answer that ended - said so, not saved as if it were whole

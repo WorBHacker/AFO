@@ -88,7 +88,9 @@ class BrokeOff:
     finish_reason. With `whole`, the same piece ends properly. Its one model is «coder». Each request's body is kept
     (`bodies`); with `no_prefill`, a request ending with an assistant turn is refused, as a server that takes no answer
     to go on from (portion 9, step 6). `fail`: that many next requests are answered 500 (a model that did not
-    start). `as_is`: the piece's text goes unescaped, as llama.cpp writes it."""
+    start). `as_is`: the piece's text goes unescaped, as llama.cpp writes it. `torn`: the connection breaks after
+    the piece - a chunked answer left without its end, as a network that dropped: an error to the reader, not a clean
+    close."""
 
     PIECE = "При"
 
@@ -98,6 +100,7 @@ class BrokeOff:
         self.no_prefill = False
         self.fail = 0
         self.as_is = False
+        self.torn = False
         self.bodies: list[dict] = []
         broke = self
 
@@ -129,10 +132,21 @@ class BrokeOff:
                     self.end_headers()
                     self.wfile.write(data)
                     return
+                piece = {"choices": [{"index": 0, "delta": {"content": broke.piece}, "finish_reason": None}]}
+                if broke.torn:
+                    self.protocol_version = "HTTP/1.1"  # a chunked body: its end is the last chunk, which never comes
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    data = f"data: {json.dumps(piece)}\n\n".encode()
+                    self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
-                piece = {"choices": [{"index": 0, "delta": {"content": broke.piece}, "finish_reason": None}]}
                 self.wfile.write(f"data: {json.dumps(piece, ensure_ascii=not broke.as_is)}\n\n".encode())
                 if broke.whole:
                     end = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
