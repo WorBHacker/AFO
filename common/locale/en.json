@@ -2494,7 +2494,7 @@
  "Это не звук: подойдут {formats}": "This is not a sound: {formats} will do",
  "Это не конфиг llama-swap: {error}": "This is not a llama-swap config: {error}",
  "Это не установленная программа: её процессы не ищу": "This is not an installed program: its processes are not looked for",
- "Это не файл ключа: он больше 64 КБ": "This is not a key file: it is over 64 KB",
+ "Это не файл ключа: он длиннее 20 000 знаков": "This is not a key file: it is longer than 20,000 characters",
  "Это не файл настроек AFO (настройки моделей загружаются в «Настройке моделей»)": "This is not an AFO settings file (model settings load in “Model settings”)",
  "Это пишет модели хаб, а не вы. Щелчок — показать текст целиком": "The hub writes this to the model, not you. Click — show the whole text",
  "Это правило самой модели — её шаблона чата; что ему не подошло, написано ниже. Если это глубина размышлений (reasoning effort) — выберите другую «Глубину» у поля ввода; если другое — напишите иначе или возьмите другую сборку модели.": "This is a rule of the model itself, of its chat template; what it did not accept is written below. If it is the reasoning effort, choose another “Effort” by the input field; if something else, put it differently or take another build of the model.",

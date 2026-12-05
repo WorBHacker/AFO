@@ -3932,9 +3932,19 @@ def test_a_key_file_goes_to_the_hub_as_it_is(app, tmp_path):
     assert app.client.secret_calls == [("set", "vertex_service_account", '{\n  "type": "service_account"\n}')]
     conns.saveFile("vertex_service_account", (tmp_path / "gone.json").as_uri())
     assert conns.error.startswith("Файл не прочитан") and len(app.client.secret_calls) == 1
+    # the settings' audit (Н32): the window's limit is the hub's - 20 000 characters; past it the hub refused in
+    # pydantic's English, and a file of 20 001-64K went that way
+    (tmp_path / "big.json").write_text("x" * 20_001, encoding="utf-8")
+    conns.saveFile("vertex_service_account", (tmp_path / "big.json").as_uri())
+    assert conns.error == "Это не файл ключа: он длиннее 20 000 знаков" and len(app.client.secret_calls) == 1
     (tmp_path / "big.json").write_text("x" * 70_000, encoding="utf-8")
     conns.saveFile("vertex_service_account", (tmp_path / "big.json").as_uri())
-    assert conns.error == "Это не файл ключа: он больше 64 КБ" and len(app.client.secret_calls) == 1
+    assert conns.error == "Это не файл ключа: он длиннее 20 000 знаков" and len(app.client.secret_calls) == 1
+    (tmp_path / "wide.json").write_text("я" * 20_000 + "\n", encoding="utf-8")  # 40 000 bytes, 20 000 characters
+    wait_until(lambda: not conns.busy)
+    conns.saveFile("vertex_service_account", (tmp_path / "wide.json").as_uri())
+    wait_until(lambda: len(app.client.secret_calls) == 2 and not conns.busy)
+    assert app.client.secret_calls[-1] == ("set", "vertex_service_account", "я" * 20_000)
 
     from hub.gateway.vertex_provider import NO_ROLE
 

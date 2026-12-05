@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 TELEGRAM = "telegram_bot_token"
 SHOWN_CHOICES = 80  # models listed at once in the chooser; the search narrows the rest
-KEY_FILE_MAX = 64 * 1024  # a service account's key file is ~2.4K
+KEY_FILE_MAX = 20_000  # characters, as the hub takes a value (Н32); a service account's key file is ~2.4K
 
 
 def connection_rows(data: dict[str, Any], notes: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
@@ -316,13 +316,17 @@ class Connections(QObject):
     def saveFile(self, name: str, url: str) -> None:
         """A key file chosen on disk goes to the hub as it is: the hub keeps only what signs in."""
         path = Path(QUrl(url).toLocalFile() or url)
+        too_long = tr("Это не файл ключа: он длиннее 20 000 знаков")
         try:
-            if path.stat().st_size > KEY_FILE_MAX:
-                self._say(tr("Это не файл ключа: он больше 64 КБ"))
+            if path.stat().st_size > 4 * KEY_FILE_MAX + 64:  # longer however it is written: not read at all
+                self._say(too_long)
                 return
             text = path.read_text(encoding="utf-8-sig")
         except (OSError, ValueError) as exc:
             self._say(tr("Файл не прочитан: {error}", error=exc))
+            return
+        if len(text.strip()) > KEY_FILE_MAX:  # the hub's own limit - past it, its refusal was in English (Н32)
+            self._say(too_long)
             return
         self.save(name, text)
 
