@@ -586,6 +586,49 @@ def test_the_user_applies_only_the_tasks_files_ticked(hub, repo):  # noqa: F811
     assert (repo / "README.md").read_text(encoding="utf-8") == "# C\n"
 
 
+def test_a_tasks_files_git_does_not_see_are_listed_taken_by_a_tick_and_counted(hub, repo):  # noqa: F811
+    """The audit of internal errors, ВО116: the files git does not see in a coordinator's task copies (what a build
+    left in build/, an .env) were shown nowhere, «Применить всё» never named them, the hub refused one named by its
+    tick (409 «not in the sandbox»), its answer left out how many went with the copies, and a task whose copy held
+    only such files was not listed at all - its copy went and the files with it, nothing said. Now they are listed
+    with the task, a tick takes one, and the answer counts the ones left behind."""
+    from hub import sandbox as sb
+    from hub.projects import Project
+
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-q", "-m", "second")
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    plug(hub, ByTask("fake", "local", {"Сделай": [[batch(("a", "Правщик", "Правь a"))]],
+                                       "Сделай ещё": [[batch(("b", "Правщик", "Правь b"))]]}, pause=0.05,
+                     edits={"Правь a": edit(old="print('hi')", new="print('a')"),
+                            "Правь b": edit(path="README.md", old="# Проект", new="# B")}))  # fmt: skip
+    profile(hub, name="Правщик", tools=["edit_file"], project_ids=[pid])
+    boss = profile(hub, name="Координатор", tools=["delegate_tasks"])
+    project = Project(pid, "proj", str(repo), "", True, "", "")
+
+    def finished_run(task: str, report: str) -> str:
+        run_id = hub.post(f"/v1/agents/{boss['id']}/runs", json={"task": task}).json()["id"]
+        assert ended(hub, run_id)["status"] == "done"
+        (listed,) = hub.get(f"/v1/conversations/{run_id}/sandbox").json()["tasks"]
+        copy = sb.place(hub.app.state.chat.sandboxes, listed["run_id"], project)
+        (copy / "build").mkdir(exist_ok=True)
+        (copy / "build" / "report.txt").write_bytes(report.encode("utf-8"))  # what the task's build left
+        return run_id
+
+    run_id = finished_run("Сделай", "отчёт")
+    (listed,) = hub.get(f"/v1/conversations/{run_id}/sandbox").json()["tasks"]
+    assert [h["path"] for p in listed["projects"] for h in p["hidden"]] == ["build/report.txt"]
+    url = f"/v1/runs/{run_id}/tasks/apply"
+    taken = hub.post(url, json={"files": {"a": {pid: ["src/app.py", "build/report.txt"]}}})
+    assert taken.status_code == 200, taken.text  # the old code: 409 «not in the sandbox: build/report.txt»
+    assert (repo / "build" / "report.txt").read_bytes() == "отчёт".encode()
+
+    run_id = finished_run("Сделай ещё", "отчёт 2")
+    left = hub.post(f"/v1/runs/{run_id}/tasks/apply").json()  # nothing of the hidden ticked: it goes with the copy
+    assert left.get("hidden_lost") == 1, left  # the old code: not said
+    assert (repo / "README.md").read_text(encoding="utf-8") == "# B\n"
+
+
 def test_the_user_applies_a_tasks_hunks_ticked(hub, repo):  # noqa: F811
     """17.4 (D51): at a coordinator too - per task, project and file, the hunks ticked; the rest waits."""
     (repo / "conf.py").write_text("".join("x = 1\n" if n in (1, 20) else f"# {n}\n" for n in range(1, 21)),

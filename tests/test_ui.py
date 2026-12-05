@@ -1186,9 +1186,10 @@ class FakeClient:
         said = ("apply all", run_id) + ((files,) if files is not None or hunks is not None else ())
         self.sandbox_calls.append(said + ((hunks,) if hunks is not None else ()))
         self.task_sandboxes = []
-        return {"applied": [{"task_id": "a", "project": "proj", "files": ["src/app.py"], "conflicts": []},
-                            {"task_id": "b", "project": "proj", "files": ["src/app.py", "x.py"], "conflicts": []}],
-                "kept": ["c"]}  # fmt: skip
+        return getattr(self, "tasks_answer", None) or {
+            "applied": [{"task_id": "a", "project": "proj", "files": ["src/app.py"], "conflicts": []},
+                        {"task_id": "b", "project": "proj", "files": ["src/app.py", "x.py"], "conflicts": []}],
+            "kept": ["c"]}  # fmt: skip
 
     def discard_tasks(self, run_id):
         self.sandbox_calls.append(("discard all", run_id))
@@ -8589,6 +8590,52 @@ def test_a_sandbox_chat_in_the_window(qapp):
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_tasks_files_git_does_not_see_are_shown_and_go_by_their_tick(qapp):
+    """The audit of internal errors, ВО116: the files git does not see in a coordinator's task copies were shown for
+    the chat's own copy only - a task's row had none, «Применить всё» never named them, and an apply that left them
+    behind did not say so. Now a task's row lists them, a tick sends one, and what went with the copies is said."""
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        opened(app)
+        view = app.sandbox_view
+        changed = {"project_id": "p1", "name": "proj", "files": [{"path": "src/app.py", "status": "changed"}],
+                   "hidden": [{"path": "build/report.txt", "replaces": False}], "diff": "", "exists": True}  # fmt: skip
+
+        def listed() -> None:
+            client.task_sandboxes = [{"task_id": "a", "agent": "Правщик", "status": "done", "run_id": "r1",
+                                      "projects": [changed]}]  # fmt: skip
+            app.on_event({"type": "sandbox.changed", "payload": {"conversation_id": "c1"}})
+            wait_until(lambda: not app.bg.busy and view.taskCount == 1)
+
+        listed()
+        (row,) = view.tasks
+        assert [h["label"] for h in row["hidden"]] == ["build/report.txt — скрыт от git"]  # the old code: none
+        assert view.taskApplyText == "Применить всё"
+        view.tick(row["hidden"][0]["key"])
+        assert view.taskApplyText == "Применить выбранные (2 из 2)"
+        client.tasks_answer = {"applied": [{"task_id": "a", "project": "proj", "conflicts": [],
+                                            "files": ["src/app.py", "build/report.txt"]}], "kept": []}  # fmt: skip
+        view.applyAll()
+        wait_until(lambda: not app.bg.busy and view.taskCount == 0)
+        assert client.sandbox_calls[-1] == ("apply all", "c1", {"a": {"p1": ["src/app.py", "build/report.txt"]}})
+
+        listed()  # nothing of it ticked: it goes with the copy, and the line says so
+        client.tasks_answer = {"applied": [{"task_id": "a", "project": "proj", "conflicts": [],
+                                            "files": ["src/app.py"]}], "kept": [], "hidden_lost": 1}  # fmt: skip
+        view.applyAll()
+        wait_until(lambda: not app.bg.busy and view.taskCount == 0)
+        assert client.sandbox_calls[-1] == ("apply all", "c1")
+        assert "Скрытые от git файлы (1) не перенесены и удалены вместе с копией." in app.flashText, app.flashText
     finally:
         quick.close()
 

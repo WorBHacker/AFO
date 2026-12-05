@@ -48,6 +48,12 @@ def applied_text(result: dict[str, Any]) -> str:
         text = tr("Применено к проекту: {count} файлов", count=len(result.get("applied", [])))
     if result.get("kept"):
         text += " " + tr("Остальные файлы ({count}) ждут в песочнице.", count=len(result["kept"]))
+    return text + aside_text(result)
+
+
+def aside_text(result: dict[str, Any]) -> str:
+    """What else an apply did, each sentence after a space: what git does not see, the kept old files, the copy."""
+    text = ""
     if result.get("hidden_lost"):  # ВО34: what git does not see and nobody ticked
         text += " " + tr("Скрытые от git файлы ({count}) не перенесены и удалены вместе с копией.",
                          count=result["hidden_lost"])  # fmt: skip
@@ -108,9 +114,8 @@ def sandbox_rows(projects: list[dict[str, Any]], task: str = "", skipped: frozen
                  skipped_hunks: dict | None = None, taken: frozenset | set = frozenset()) -> list[dict]:  # fmt: skip
     rows = []
     for p in projects:
-        # what git does not see is shown for the chat's own copy; a coordinator's tasks' copies show their diff
-        hidden = [] if task else [hidden_row(h, file_key(task, p["project_id"], h["path"]), taken)
-                                  for h in p.get("hidden") or []]  # fmt: skip
+        # what git does not see - of the chat's own copy and of a coordinator's tasks' copies too (ВО116)
+        hidden = [hidden_row(h, file_key(task, p["project_id"], h["path"]), taken) for h in p.get("hidden") or []]
         if not (p.get("files") or p.get("error") or hidden):
             continue
         files = [file_row(f, file_key(task, p["project_id"], f["path"]), skipped, skipped_hunks or {})
@@ -128,12 +133,12 @@ def sandbox_rows(projects: list[dict[str, Any]], task: str = "", skipped: frozen
     return rows
 
 
-def task_rows(tasks: list[dict[str, Any]], skipped: frozenset | set = frozenset(),
-              skipped_hunks: dict | None = None) -> list[dict[str, Any]]:  # fmt: skip
+def task_rows(tasks: list[dict[str, Any]], skipped: frozenset | set = frozenset(), skipped_hunks: dict | None = None,
+              taken: frozenset | set = frozenset()) -> list[dict[str, Any]]:  # fmt: skip
     """A coordinator's tasks' sandboxes, one row per task and project: «[a] «Писатель» · proj»."""
     return [row | {"name": f"[{t['task_id']}] «{t['agent']}» · {row['name']}"}
             for t in tasks for row in sandbox_rows(t.get("projects", []), t["task_id"], skipped,
-                                                   skipped_hunks)]  # fmt: skip
+                                                   skipped_hunks, taken)]  # fmt: skip
 
 
 def parts(rows: list[dict[str, Any]]) -> dict[str, list[int]]:
@@ -199,7 +204,7 @@ class SandboxView(QObject):
 
     @Property(list, notify=changed)
     def tasks(self) -> list:
-        return task_rows(self._tasks, self._skipped, self._skipped_hunks)
+        return task_rows(self._tasks, self._skipped, self._skipped_hunks, self._taken)
 
     @Property(int, notify=changed)
     def taskTicked(self) -> int:
@@ -207,8 +212,12 @@ class SandboxView(QObject):
 
     @Property(str, notify=changed)
     def taskApplyText(self) -> str:
-        partial = any(row["partial"] for row in self.tasks)
-        return apply_text(self.taskTicked, self.taskCount, tr("Применить всё"), partial)
+        rows = self.tasks
+        took = sum(h["ticked"] for row in rows for h in row["hidden"])
+        if took:  # a file git does not see ticked (ВО116): counted with the rest, as at the chat's own copy
+            return tr("Применить выбранные ({ticked} из {total})", ticked=self.taskTicked,
+                      total=self.taskCount + sum(len(row["hidden"]) for row in rows))  # fmt: skip
+        return apply_text(self.taskTicked, self.taskCount, tr("Применить всё"), any(row["partial"] for row in rows))
 
     @Slot(str)
     def tick(self, key: str) -> None:
@@ -241,7 +250,7 @@ class SandboxView(QObject):
         return {f["key"] for f in self._files()}
 
     def _hidden_keys(self) -> set[str]:
-        return {h["key"] for row in self.projects for h in row["hidden"]}
+        return {h["key"] for row in [*self.projects, *self.tasks] for h in row["hidden"]}
 
     @Property(bool, notify=changed)
     def busy(self) -> bool:
@@ -360,11 +369,13 @@ class SandboxView(QObject):
         if not self.taskTicked:
             return
         files: dict[str, dict[str, list[str]]] | None = None
-        if self.taskTicked < self.taskCount:
+        took = sum(h["ticked"] for row in rows for h in row["hidden"])
+        if self.taskTicked - took < self.taskCount or took:  # what git does not see goes only named (ВО116)
             files = {}
             for t in self._tasks:
-                for row in task_rows([t], self._skipped, self._skipped_hunks):
-                    if ticked := [f["path"] for f in row["files"] if f["ticked"]]:
+                for row in task_rows([t], self._skipped, self._skipped_hunks, self._taken):
+                    ticked = [f["path"] for f in row["files"] if f["ticked"]]
+                    if ticked := ticked + [h["path"] for h in row["hidden"] if h["ticked"]]:
                         files.setdefault(t["task_id"], {})[row["id"]] = ticked
         hunks: dict[str, dict[str, dict[str, list[int]]]] = {}
         for t in self._tasks:
@@ -380,10 +391,13 @@ class SandboxView(QObject):
                                          count=sum(len(x["files"]) for x in applied)))  # fmt: skip
             if result.get("kept"):
                 text += " " + tr("Не применены (подзадача не закончилась): {tasks}", tasks=", ".join(result["kept"]))
-            return text
+            # what git does not see, left or gone with the copies (ВО116), each task's kept old files (ВО117) and
+            # copy not moved on (ВО70): said as for the chat's own copy
+            return text + aside_text(result) + "".join(aside_text(x) for x in applied)
 
         def untick() -> None:
             self._forget([f for row in rows for f in row["files"]])
+            self._taken -= {h["key"] for row in rows for h in row["hidden"]}
 
         self._act(lambda cid: self.app.client.apply_tasks(cid, files, hunks or None), said, untick)
 

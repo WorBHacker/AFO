@@ -438,10 +438,14 @@ def _check_ticked(folder: Path, sandboxed: list[tuple[dict[str, Any], list]], fi
             project = next((p for p in projects if p.id == project_id), None)
             if project is None:
                 raise sandbox.SandboxError(f"task {task_id!r} has no sandbox of project {project_id!r}")
-            there = sandbox.changes(folder, task["run_id"], project)["files"]
+            found = sandbox.changes(folder, task["run_id"], project)
+            there = found["files"]
             only = files.get(task_id, {}).get(project_id) if task_id in files else None
-            sandbox.parts(there if only is None else sandbox.chosen(there, only),
-                          hunks.get(task_id, {}).get(project_id, {}))  # fmt: skip
+            if only is not None:  # a file git does not see goes by its tick too (ВО116), as in a chat's own copy
+                unseen = {h["path"] for h in found["hidden"]}
+                seen = [name for name in only if name not in unseen]
+                there = sandbox.chosen(there, seen) if seen or len(seen) == len(only) else []
+            sandbox.parts(there, hunks.get(task_id, {}).get(project_id, {}))
 
 
 def applying_order(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1553,7 +1557,7 @@ class AgentRunner:
                     sandbox.changes(folder, task["run_id"], p) | {"cloud_ok": p.cloud_ok} for p in projects
                 ]
             )
-            found = [p for p in found if p["files"]]
+            found = [p for p in found if p["files"] or p["hidden"]]  # a copy of files git does not see only (ВО116)
             if found:
                 out.append({"task_id": task["task_id"], "agent": task["agent"], "status": task["status"],
                             "run_id": task["run_id"], "projects": found})  # fmt: skip
@@ -1579,7 +1583,7 @@ class AgentRunner:
         sandboxed = await self._sandboxed_tasks(coordinator)
         if files is not None or hunks:
             await asyncio.to_thread(_check_ticked, folder, sandboxed, files or {}, hunks or {})
-        applied, kept = [], []
+        applied, kept, behind = [], [], {"hidden_lost": 0, "hidden_left": 0}
         for task, projects in sandboxed:
             if task["status"] != "done":
                 kept.append(task["task_id"])
@@ -1590,14 +1594,17 @@ class AgentRunner:
                     continue  # nothing of it ticked
                 parts = (hunks or {}).get(task["task_id"], {}).get(project.id)
                 done = await asyncio.to_thread(sandbox.apply, folder, task["run_id"], project, only, parts)
+                for key in behind:  # what git does not see and nobody ticked, left or gone with the copy (ВО116)
+                    behind[key] += done.get(key, 0)
                 if done["applied"]:
                     applied.append({"task_id": task["task_id"], "agent": task["agent"], "project_id": project.id,
                                     "project": project.name, "files": done["applied"],
-                                    "conflicts": done["conflicts"], "kept": done["kept"]})  # fmt: skip
+                                    "conflicts": done["conflicts"], "kept": done["kept"],
+                                    **{k: done[k] for k in ("replaced", "unfinished") if k in done}})  # fmt: skip
                     await self._bus.publish("sandbox.applied", {"conversation_id": coordinator,
                                                                 "task_id": task["task_id"], "project_id": project.id,
                                                                 **done}, project_id=project.id)  # fmt: skip
-        return {"applied": applied, "kept": kept}
+        return {"applied": applied, "kept": kept, **{k: n for k, n in behind.items() if n}}
 
     async def discard_tasks(self, coordinator: str) -> dict[str, Any]:
         """«Отбросить всё» (16.2): every task's sandboxes go - worktrees, branches, refs; the projects stay as they
