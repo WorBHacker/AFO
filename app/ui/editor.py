@@ -805,7 +805,7 @@ class EditorView(QObject):
                 self._forget_draft(b)
                 continue
             draft = {"project_id": b.project_id, "path": b.path, "text": text, "base": b.base, "cursor": b.cursor}
-            self._disk.submit(self._write, b, self.drafts / draft_name(b.key), draft)
+            self._on_disk(self._write, b, self.drafts / draft_name(b.key), draft)
 
     @staticmethod
     def _write(b: Buffer, path: Path, draft: dict[str, Any]) -> None:
@@ -816,8 +816,21 @@ class EditorView(QObject):
             log.warning("draft of %s not written: %s", b.path, exc)
 
     def settle(self) -> None:
-        """The drafts' disk work done (before the window goes, before drafts are read)."""
-        self._disk.submit(lambda: None).result()
+        """The drafts' disk work done (before drafts are read)."""
+        with contextlib.suppress(RuntimeError):  # its worker ended (close_disk): nothing is on its way
+            self._disk.submit(lambda: None).result()
+
+    def close_disk(self) -> None:
+        """The window goes: the drafts' disk work done, and its worker ended (ВО90: each closed window's thread stayed
+        - more than 100 late in a full run of the tests)."""
+        self._disk.shutdown(wait=True)
+
+    def _on_disk(self, work, *args) -> None:
+        """Drafts' disk work on its one worker, in order; after close_disk (a save that ends after the window): here."""
+        try:
+            self._disk.submit(work, *args)
+        except RuntimeError:  # ended
+            work(*args)
 
     def _edited(self, *_change) -> None:
         if not self._drafts_timer.isActive():
@@ -826,7 +839,7 @@ class EditorView(QObject):
 
     def _forget_draft(self, b: Buffer) -> None:
         b.drafted = -1
-        self._disk.submit(_unlink, self.drafts / draft_name(b.key))
+        self._on_disk(_unlink, self.drafts / draft_name(b.key))
 
     def restore(self, project_id: str) -> None:
         """A project shown: the tabs it had with unsaved edits when the window went without closing them (a crash, a
@@ -860,7 +873,7 @@ class EditorView(QObject):
                 log.warning("draft of %s kept, not restored: %s", path, why_not(data))
                 return
             if data["sha256"] == draft["base"] and data["text"].replace("\r\n", "\n") == draft["text"]:
-                self._disk.submit(_unlink, self.drafts / draft_name(f"{pid}:{path}"))
+                self._on_disk(_unlink, self.drafts / draft_name(f"{pid}:{path}"))
                 return  # nothing was lost: it is on the disk
             b = self._add(pid, path, data, draft)
             if data.get("missing"):

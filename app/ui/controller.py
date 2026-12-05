@@ -1176,7 +1176,7 @@ class Controller(QObject):
         if self._drafts_timer.isActive():
             self._save_drafts()
         self.editor.write_drafts()  # an edit of the last moments: on the disk, for the next start (14.4)
-        self.editor.settle()
+        self.editor.close_disk()  # written, and its worker ended (ВО90)
         if self.events is not None:
             self.events.stop()
         self.terminals.shutdown()

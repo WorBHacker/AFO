@@ -2740,6 +2740,28 @@ def test_the_composer_shows_each_chats_draft(qapp):
         quick.close()
 
 
+def test_a_closed_window_leaves_no_drafts_thread(qapp):
+    """ВО90: late in a full run more than 100 «drafts_0» threads were alive - each closed window's code editor kept
+    its disk worker (the close even made it, waiting for the drafts' work), and faulthandler, which writes at most 100
+    threads, newest first, showed neither the main thread nor the test of a crash. A closed window ends it."""
+    import threading
+
+    from app.ui.main import QuickApp
+
+    def drafts():
+        return {t for t in threading.enumerate() if t.name.startswith("drafts") and t.is_alive()}
+
+    before = drafts()
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    quick.controller.attach(FakeClient(), start_events=False)
+    wait_until(lambda: not quick.controller.bg.busy)
+    quick.close()  # the window object itself is still held here, as whatever kept the closed ones
+    deadline = time.monotonic() + 2
+    while drafts() - before and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not drafts() - before, [t.name for t in drafts() - before]
+
+
 def test_the_composer_holds_the_next_message_while_one_is_on_its_way(qapp):
     """The «Чаты» audit, step 17 (finding Ч11), the input itself: Enter while the message before is on its way keeps the
     words in the input (they were sent, into a second chat), and a refused message's words come back before what was
