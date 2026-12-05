@@ -152,6 +152,14 @@ def about(words: dict[str, str]) -> str:
 
 def system_text(system: dict[str, Any]) -> str:
     space = system.get("space") or {}
+    if space.get("unified") and space.get("vram_total_gib"):
+        # a Mac's chip (M2.2): the less of Metal's limit and the RAM macOS and the programs leave - one memory
+        parts = [tr("{gpu}: моделям можно занять ≈ {size} из {total} общей памяти — остальное оставлено macOS и "
+                    "другим программам", gpu=space.get("gpu") or "Mac", size=gb(space["vram_gib"], of_bytes=False),
+                    total=gb(space.get("ram_total_gib") or 0, of_bytes=False))]  # fmt: skip
+        if (space.get("ram_gib") or 0) >= 0.1:  # a Mac whose RAM is more than Metal lets the graphics have
+            parts.append(tr("ещё ≈ {size} — для слоёв на процессоре", size=gb(space["ram_gib"], of_bytes=False)))
+        return " · ".join(parts + _now(space))
     if space.get("vram_total_gib"):
         # what a model may count on (38.1), said as that (the fix after 0.1.15: «для новой модели ≈ 14,9 ГБ» read as
         # what is free)
@@ -163,18 +171,42 @@ def system_text(system: dict[str, Any]) -> str:
         parts = [tr("Видеокарта NVIDIA не найдена — модели будут работать в ОЗУ, медленно")]
     # the computer's own RAM less Windows' share (38.1), not what is free right now
     parts.append(tr("ОЗУ для модели ≈ {size}", size=gb(space.get("ram_gib") or 0, of_bytes=False)))
+    return " · ".join(parts + _now(space))
+
+
+def _now(space: dict[str, Any]) -> list[str]:
+    """What holds the memory now: the loaded model that unloads, other programs (38.2)."""
+    parts = []
     if space.get("loaded"):
         parts.append(tr("сейчас загружена «{models}» — на время работы новой она выгрузится",
                         models=", ".join(space["loaded"])))  # fmt: skip
     if space.get("busy"):
         parts.append(space["busy"])  # other programs hold the video memory (38.2)
-    return " · ".join(parts)
+    return parts
+
+
+def reserve_words(found: dict[str, Any], *, unified: bool) -> dict[str, Any]:
+    """«Настройки → Модели»: the reserves as the hub keeps them (38.3), as the fields show them; a Mac's chip (M2.2) -
+    the memory's alone: its graphics has no memory of its own to keep a share of."""
+    default = found.get("default") or {}
+    if unified:
+        defaults = tr("по умолчанию: {ram} ГБ", ram=decimal(f"{default.get('ram_gib', 0):g}"))
+    else:
+        defaults = tr("по умолчанию: видеопамять {vram} ГБ, ОЗУ {ram} ГБ",
+                      vram=decimal(f"{default.get('vram_gib', 0):g}"),
+                      ram=decimal(f"{default.get('ram_gib', 0):g}"))  # fmt: skip
+    return {"vram": decimal(f"{found['vram_gib']:g}"), "ram": decimal(f"{found['ram_gib']:g}"),
+            "isDefault": all(found[key] == default.get(key) for key in ("vram_gib", "ram_gib")), "unified": unified,
+            "defaults": defaults}  # fmt: skip
 
 
 def kept_text(computer: dict[str, Any]) -> str:
     """What computer.json says, while the hub starts (35.2, D58); '' - nothing kept."""
     if not computer.get("ram_total_gib"):
         return ""
+    if computer.get("unified"):  # a Mac's chip (M2.2): one memory
+        return tr("{gpu}: {size} общей памяти — хаб запускается…", gpu=computer.get("gpu") or "Mac",
+                  size=gb(computer["ram_total_gib"], of_bytes=False))  # fmt: skip
     memory = tr("ОЗУ {size}", size=gb(computer["ram_total_gib"], of_bytes=False))
     card = (tr("{gpu}: {size} видеопамяти · ", gpu=computer.get("gpu") or tr("Видеокарта"),
                size=gb(computer["vram_total_gib"], of_bytes=False))
@@ -259,8 +291,11 @@ def fits_count(system: dict[str, Any]) -> str:
 
 def size_rows(system: dict[str, Any]) -> list[dict[str, Any]]:
     """The search's sizes; «fits» says where and how much: «Поместится в видеопамять (до 22 млрд)»."""
-    where = tr("Поместится в видеопамять") if (system.get("space") or {}).get("vram_total_gib") else \
-        tr("Поместится в ОЗУ")  # fmt: skip
+    space = system.get("space") or {}
+    if space.get("unified") and space.get("vram_total_gib"):
+        where = tr("Подходит этому Mac")  # a Mac's chip (M2.2)
+    else:
+        where = tr("Поместится в видеопамять") if space.get("vram_total_gib") else tr("Поместится в ОЗУ")
     if most := fits_count(system):
         where = tr("{where} (до {count} млрд)", where=where, count=most)
     return [{"id": sid, "name": where if sid == "fits" else tr(name)} for sid, name in SEARCH_SIZES]
@@ -658,12 +693,7 @@ class InstallView(QObject):
         found = self._system.get("reserve") or {}
         if not found:
             return {}
-        default = found.get("default") or {}
-        return {"vram": decimal(f"{found['vram_gib']:g}"), "ram": decimal(f"{found['ram_gib']:g}"),
-                "isDefault": all(found[key] == default.get(key) for key in ("vram_gib", "ram_gib")),
-                "defaults": tr("по умолчанию: видеопамять {vram} ГБ, ОЗУ {ram} ГБ",
-                               vram=decimal(f"{default.get('vram_gib', 0):g}"),
-                               ram=decimal(f"{default.get('ram_gib', 0):g}"))}  # fmt: skip
+        return reserve_words(found, unified=bool((self._system.get("space") or {}).get("unified")))
 
     @Property(str, notify=changed)
     def systemText(self) -> str:
@@ -1212,10 +1242,17 @@ class InstallView(QObject):
         if advice["kind"] == "none":
             text = tr("Не поместится — выберите модель меньше. {name} ({size}) больше памяти этого компьютера и не "
                       "запустится. Найти модели, которые поместятся?", name=name, size=gb(size))  # fmt: skip
-        elif most := fits_count(self._system):
+        elif (most := fits_count(self._system)) and self._unified():
+            text = tr("{name} ({size}) поместится не вся: часть будет считать процессор — в несколько раз медленнее. "
+                      "Целиком на графику этого Mac помещаются модели примерно до {count} млрд параметров. Найти "
+                      "такие?", name=name, size=gb(size), count=most)  # fmt: skip
+        elif most:
             text = tr("{name} ({size}) поместится не вся: часть ляжет в обычную память — в несколько раз медленнее. "
                       "Целиком в видеокарту этого компьютера помещаются модели примерно до {count} млрд параметров. "
                       "Найти такие?", name=name, size=gb(size), count=most)  # fmt: skip
+        elif self._unified():
+            text = tr("{name} ({size}) поместится не вся: часть будет считать процессор — в несколько раз медленнее. "
+                      "Найти модели, которые поместятся целиком?", name=name, size=gb(size))  # fmt: skip
         else:
             text = tr("{name} ({size}) поместится не вся: часть ляжет в обычную память — в несколько раз медленнее. "
                       "Найти модели, которые поместятся целиком?", name=name, size=gb(size))  # fmt: skip
@@ -1226,7 +1263,15 @@ class InstallView(QObject):
             elif choice:
                 self._find_smaller()
 
-        self.app._ask(tr("Модель не поместится в видеокарту целиком"), text, tr("Найти меньшую"), decide, other=anyway)
+        self.app._ask(self._not_whole(), text, tr("Найти меньшую"), decide, other=anyway)
+
+    def _unified(self) -> bool:
+        """A Mac's chip (M2.2): the questions say its graphics and processor, not a card and the RAM."""
+        return bool((self._system.get("space") or {}).get("unified"))
+
+    def _not_whole(self) -> str:
+        return tr("Модель не поместится на графику чипа целиком") if self._unified() else \
+            tr("Модель не поместится в видеокарту целиком")  # fmt: skip
 
     def _find_smaller(self) -> None:
         """«Найти меньшую»: the search on Hugging Face, size «поместится»."""
@@ -1526,10 +1571,16 @@ class InstallView(QObject):
 
     def _offer_variant(self, chosen: dict[str, Any], better: dict[str, Any]) -> None:
         """A variant that does not fit whole, and the repository's recommended one does (0.1.16 step 11а): which?"""
-        text = tr("{quant} ({size}) поместится не весь: часть ляжет в обычную память — в несколько раз медленнее. "
-                  "Вариант {better} ({better_size}) поместится в видеокарту целиком — быстро. Поставить его?",
-                  quant=chosen["quant"], size=gb(chosen["size"]), better=better["quant"],
-                  better_size=gb(better["size"]))  # fmt: skip
+        if self._unified():  # a Mac's chip (M2.2)
+            text = tr("{quant} ({size}) поместится не весь: часть будет считать процессор — в несколько раз "
+                      "медленнее. Вариант {better} ({better_size}) поместится на графику чипа целиком — быстро. "
+                      "Поставить его?", quant=chosen["quant"], size=gb(chosen["size"]), better=better["quant"],
+                      better_size=gb(better["size"]))  # fmt: skip
+        else:
+            text = tr("{quant} ({size}) поместится не весь: часть ляжет в обычную память — в несколько раз медленнее. "
+                      "Вариант {better} ({better_size}) поместится в видеокарту целиком — быстро. Поставить его?",
+                      quant=chosen["quant"], size=gb(chosen["size"]), better=better["quant"],
+                      better_size=gb(better["size"]))  # fmt: skip
 
         def decide(choice: bool | None) -> None:
             if choice is None:
@@ -1537,8 +1588,7 @@ class InstallView(QObject):
             elif choice:
                 self._install_variant(variant_key(better))
 
-        self.app._ask(tr("Модель не поместится в видеокарту целиком"), text,
-                      tr("Поставить {better}", better=better["quant"]), decide,
+        self.app._ask(self._not_whole(), text, tr("Поставить {better}", better=better["quant"]), decide,
                       other=tr("Всё равно {quant}", quant=chosen["quant"]))  # fmt: skip
 
     @Slot(str, str)

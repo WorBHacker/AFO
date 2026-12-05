@@ -39,15 +39,17 @@ Sheet {
     Flow {
         width: parent.width
         spacing: 8
-        Text { text: qsTr("Видеопамять, ГБ"); color: Theme.p.text_soft; font.family: Theme.uiFont; font.pixelSize: 13; height: 34; verticalAlignment: Text.AlignVCenter }
+        // a Mac's chip (M2.2): its graphics has no memory of its own - the memory's reserve alone
+        Text { visible: !Installer.reserve.unified; text: qsTr("Видеопамять, ГБ"); color: Theme.p.text_soft; font.family: Theme.uiFont; font.pixelSize: 13; height: 34; verticalAlignment: Text.AlignVCenter }
         Field {
             id: reserveVram
             objectName: "reserveVram"
+            visible: !Installer.reserve.unified
             width: 64
             text: Installer.reserve.vram || ""
             onEditingFinished: Installer.setReserve(text, reserveRam.text)
         }
-        Text { text: qsTr("ОЗУ, ГБ"); color: Theme.p.text_soft; font.family: Theme.uiFont; font.pixelSize: 13; height: 34; verticalAlignment: Text.AlignVCenter }
+        Text { text: Installer.reserve.unified ? qsTr("Память, ГБ") : qsTr("ОЗУ, ГБ"); color: Theme.p.text_soft; font.family: Theme.uiFont; font.pixelSize: 13; height: 34; verticalAlignment: Text.AlignVCenter }
         Field {
             id: reserveRam
             objectName: "reserveRam"

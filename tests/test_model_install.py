@@ -517,6 +517,58 @@ def test_this_computer_against_a_model():
     assert steps == [(16384, "all"), (8192, "all"), (4096, "all"), (4096, "auto")]
 
 
+MAC = {
+    "gpu": {"name": "Apple M1 Pro", "vram_total_mib": 12124, "vram_used_mib": 500, "util_pct": 9, "unified": True},
+    "memory": {"ram_total_gib": 16.0, "ram_used_gib": 9.7, "swap_used_gib": 0.0},
+    "local": {"reachable": True, "running": []},
+}  # the author's Mac: Metal lets the graphics have 11,84 GB of the 16
+
+
+def test_a_macs_models_have_one_memory():
+    """M2.2: a Mac's chip computes in the RAM - a model may have the less of Metal's limit and what the RAM leaves once
+    macOS and the person's programs keep their reserve (MAC_RESERVE: 4,5 GB); its layers on the processor take the
+    same RAM, so only what is left of it beside the graphics' share; no experts in RAM - they would not free memory."""
+    assert mi.MAC_RESERVE == {"vram_gib": 0.0, "ram_gib": 4.5} == mi.default_reserve(MAC)
+    assert mi.default_reserve(SPACE) == mi.DEFAULT_RESERVE == {"vram_gib": 1.0, "ram_gib": 3.0}
+    assert mi.room(MAC) == mi.room(MAC, mi.MAC_RESERVE)  # the chip's own defaults
+    space = mi.room(MAC, mi.MAC_RESERVE)
+    assert space["unified"] and (space["vram_gib"], space["ram_gib"]) == (11.5, 0.0)  # 16 − 4,5 < Metal's 11,84
+    assert space["vram_total_gib"] == 11.8 and space["ram_total_gib"] == 16.0
+    # a 64 GB Mac: Metal lets 48 GB, the RAM leaves 59,5 - 11,5 for the processor
+    big = {**MAC, "gpu": {**MAC["gpu"], "vram_total_mib": 48 * 1024}, "memory": {**MAC["memory"], "ram_total_gib": 64}}
+    roomy = mi.room(big, mi.MAC_RESERVE)
+    assert (roomy["vram_gib"], roomy["ram_gib"]) == (48.0, 11.5)
+    assert mi.room(MAC, {"vram_gib": 1.0, "ram_gib": 2.0})["vram_gib"] == 10.8  # Metal's limit less its own reserve
+    info = {"layers": 48, "kv_layers": 48, "kv_heads": 8, "key_length": 128, "value_length": 128,
+            "context_trained": 131072}  # fmt: skip
+    assert mi.verdict(8 * GIB, info, space) == "gpu"
+    assert mi.verdict(11 * GIB, info, space) == "no"  # the RAM beside the graphics' share is the same RAM
+    assert mi.verdict(52 * GIB, info, roomy) == "split"
+    assert mi.verdict(52 * GIB, info, roomy, moe=True) == "split"  # the experts in RAM free nothing on a Mac
+    assert 12e9 < mi.fits_params(space) < 18e9  # the search's «подходит этому Mac»
+    assert mi.verdict_words("gpu", space) == "помещается — быстро, на графике чипа"
+    assert mi.verdict_words("split", roomy) == "часть на процессоре — медленнее"
+    assert mi.verdict_words("gpu", mi.room(SPACE)) == "помещается в видеопамять — быстро"  # a card of its own memory
+    plan = mi.launch_plan(info, 6 * GIB, space)
+    assert (plan["gpu_layers"], plan["where"]) == ("all", "gpu")
+
+    # the window's estimate of a launch judges by the same: what of Metal's limit a model may not count on
+    reserve = llama_memory.card_reserve(MAC, mi.MAC_RESERVE)
+    assert reserve == pytest.approx(12124 / 1024 - 11.5)
+    assert llama_memory.card_reserve(SPACE, mi.DEFAULT_RESERVE) == mi.DEFAULT_RESERVE["vram_gib"]
+    found = llama_memory.estimate(info | {"size_bytes": 6 * GIB}, context=8192, vram_total_mib=12124,
+                                  reserve_gib=reserve, unified=True)  # fmt: skip
+    assert found["verdict"] == "fits" and found["text"].startswith("≈ 8.3 ГБ из 11.8, что Metal даёт графике")
+    assert found["text"].endswith(" — помещается на графику чипа целиком")
+    over = llama_memory.estimate(info | {"size_bytes": 12 * GIB}, context=8192, vram_total_mib=12124,
+                                 reserve_gib=reserve, unified=True)  # fmt: skip
+    assert over["verdict"] == "over" and "не поместится на графику чипа" in over["text"]
+    # free right now: the RAM's - the programs hold it, not the graphics
+    said = "сейчас свободно 6.3 ГБ памяти из 16 — закройте лишние программы, иначе модель будет работать медленно"
+    assert llama_memory.short_now({"vram_gb": 8.0}, MAC) == said
+    assert llama_memory.short_now({"vram_gb": 6.0}, MAC) == ""
+
+
 def test_a_new_models_block_in_the_config_and_out_again():
     assert lc.server_command(CONFIG) == "${llama_server}"
     plain = 'models:\n  "a":\n    cmd: |\n      "D:/llama/llama-server.exe" -m "x.gguf"\n      --port ${PORT}\n'
@@ -1859,6 +1911,18 @@ def test_the_memory_reserves_are_the_users_to_change(hub):
     assert hub.get("/v1/install/system").json()["reserve"]["vram_gib"] == 2.5  # nothing changed by them
     back = hub.put("/v1/install/reserve", json=default).json()
     assert back["space"]["vram_gib"] == 15.0
+
+    # a Mac's chip (M2.2): its own defaults - the memory's for macOS and the programs; the window's estimate takes
+    # Metal's limit over what the RAM leaves; a reserve set by the person is theirs on it too
+    hub.app.state.status.latest = MAC
+    fresh = mi.Installer(db, bus, None, None, llama_swap_url="", status=lambda: MAC)
+    assert fresh.reserve_view() == {**mi.MAC_RESERVE, "default": mi.MAC_RESERVE} and fresh.space()["vram_gib"] == 11.5
+    listing = hub.get("/v1/llama/models").json()
+    assert listing["vram_reserve_gib"] == 1.0  # the person's, set above: 16 GB less 3 leave more than Metal's limit
+    hub.put("/v1/install/reserve", json=mi.MAC_RESERVE)
+    assert hub.get("/v1/llama/models").json()["vram_reserve_gib"] == pytest.approx(12124 / 1024 - (16.0 - 4.5))
+    assert listing["models"] and all(view["unified"] for view in listing["models"])
+    assert hub.get("/v1/install/system").json()["reserve"]["default"] == mi.MAC_RESERVE
 
 
 def test_what_this_computer_is_stays_in_a_file_across_restarts(hub):

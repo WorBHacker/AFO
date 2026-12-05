@@ -381,8 +381,9 @@ def experts_words(view: dict[str, Any]) -> str:
 
 def moe_text(state: dict[str, Any], model_id: str, launch: dict[str, Any]) -> tuple[str, str]:
     """The models view's line about a Mixture-of-Experts model's experts (44.5) and its tone: what the tuning found,
-    while the command keeps them as it left them; else where the command keeps them. ('', '') - no experts."""
-    if not (launch.get("info") or {}).get("experts"):
+    while the command keeps them as it left them; else where the command keeps them. ('', '') - no experts, or a Mac's
+    chip (M2.2): its experts are not kept apart."""
+    if not (launch.get("info") or {}).get("experts") or launch.get("unified"):
         return "", ""
     result = ((state.get("results") or {}).get(model_id) or {}).get("moe") or {}
     where = experts_words(launch)
@@ -441,6 +442,12 @@ VERDICTS = {"fits": (N_("Поместится в видеокарту целик
             "auto": (SLOWER, "warn"),
             "over": (N_("Не поместится: с этими настройками модель больше видеокарты. Выберите „сколько поместится“ "
                         "или модель меньше."), "error")}  # fmt: skip
+# a Mac's chip (M2.2): its graphics and the processor in the same RAM - the «card» is what Metal lets the graphics have
+MAC_SLOWER = N_("Поместится не вся: часть будет считать процессор — в несколько раз медленнее.")
+MAC_OVER = N_("Не поместится: с этими настройками модели мало памяти, что Metal даёт графике. Выберите „сколько "
+              "поместится“ или модель меньше.")  # fmt: skip
+MAC_VERDICTS = {"fits": (N_("Поместится на графику чипа целиком — быстро."), "ok"), "split": (MAC_SLOWER, "warn"),
+                "auto": (MAC_SLOWER, "warn"), "over": (MAC_OVER, "error")}  # fmt: skip
 # a Mixture-of-Experts model whose experts the fields keep in RAM, the rest on the card - the fastest for it (44)
 EXPERTS_FIT = N_("Поместится: часть модели в обычной памяти — так она быстрее всего.")
 # the actions of the tuning part of the sheet: their word goes under its rows (0.1.15 step 8б)
@@ -453,6 +460,13 @@ SPEED_UP_ASKS = {"warn": N_("Поместится не вся: часть ляж
                  "error": N_("Не поместится: с этими настройками модель больше видеокарты. Сначала выберите „сколько "
                              "поместится“ или модель меньше — черновой модели для ускорения тоже нужно место в "
                              "видеокарте. Всё равно ускорить?")}  # fmt: skip
+MAC_SPEED_UP_ASKS = {"warn": N_("Поместится не вся: часть будет считать процессор — в несколько раз медленнее. "
+                                "Черновой модели для ускорения тоже нужно место на графике, поэтому быстрее, скорее "
+                                "всего, не станет, а скачать придётся несколько сотен мегабайт. Надёжнее взять модель "
+                                "меньше. Всё равно ускорить?"),
+                     "error": N_("Не поместится: с этими настройками модели мало памяти, что Metal даёт графике. "
+                                 "Сначала выберите „сколько поместится“ или модель меньше — черновой модели для "
+                                 "ускорения тоже нужно место на графике. Всё равно ускорить?")}  # fmt: skip
 
 
 def _cache_refused(draft: dict[str, str], info: dict[str, Any]) -> bool:
@@ -471,7 +485,8 @@ def _found(draft: dict[str, str], view: dict[str, Any], vram_total_mib: int | No
     return estimate(view["info"], context=int(context), cache_type=draft["cache_type"], gpu_layers=layers,
                     mmproj_bytes=view.get("mmproj_bytes") or 0, mmproj_on_gpu=bool(view.get("mmproj_on_gpu")),
                     vram_total_mib=vram_total_mib, reserve_gib=RESERVE_GIB if reserve_gib is None else reserve_gib,
-                    draft=draft_load(view), moe=moe)  # the draft (42.2), experts in RAM (44.1)  # fmt: skip
+                    draft=draft_load(view), moe=moe,  # the draft (42.2), experts in RAM (44.1)
+                    unified=bool(view.get("unified")))  # a Mac's chip (M2.2)  # fmt: skip
 
 
 def _whole(draft: dict[str, str], view: dict[str, Any], vram_total_mib: int | None, reserve_gib: float | None) -> bool:
@@ -519,7 +534,7 @@ def launch_verdict(draft: dict[str, str], view: dict[str, Any], vram_total_mib: 
         return "", ""
     if found["verdict"] == "fits" and found.get("experts_gb"):
         return tr(EXPERTS_FIT), "ok"
-    text, tone = VERDICTS.get(found["verdict"], ("", ""))
+    text, tone = (MAC_VERDICTS if view.get("unified") else VERDICTS).get(found["verdict"], ("", ""))
     return (tr(text), tone) if text else ("", "")
 
 
@@ -818,8 +833,8 @@ class ModelSetup(QObject):
         view = self._launch
         return {"engine": view.get("engine", ""), "editable": bool(view.get("editable")),
                 "profile": view.get("profile", ""), "file": view.get("file", ""), "mmproj": view.get("mmproj", ""),
-                "problem": launch_problem(view, self._config_problem),
-                "strata": bool(view.get("strata"))} if view else {}  # fmt: skip
+                "problem": launch_problem(view, self._config_problem), "strata": bool(view.get("strata")),
+                "unified": bool(view.get("unified"))} if view else {}  # a Mac's chip (M2.2)  # fmt: skip
 
     @Property("QVariantMap", notify=changed)
     def strataDraft(self) -> dict:
@@ -1047,6 +1062,12 @@ class ModelSetup(QObject):
                 self.changed.emit()
 
         # the line under the presets says «Не поместится» (0.1.15 step 2): written only on the person's «да»
+        if self._launch.get("unified"):  # a Mac's chip (M2.2)
+            self.app._ask(tr("Модель не поместится на графику чипа"),
+                          tr("С этими настройками модели мало памяти, что Metal даёт графике: она будет работать в "
+                             "разы медленнее или не запустится. Надёжнее выбрать „сколько поместится“ или модель "
+                             "меньше. Записать всё равно?"), tr("Записать всё равно"), decide)  # fmt: skip
+            return
         self.app._ask(tr("Модель не поместится в видеокарту"),
                       tr("С этими настройками модель больше видеокарты: она будет работать в разы медленнее или не "
                          "запустится. Надёжнее выбрать „сколько поместится“ или модель меньше. Записать всё равно?"),
@@ -1309,8 +1330,11 @@ class ModelSetup(QObject):
         if tone not in ("warn", "error"):
             go()
             return
-        self.app._ask(tr("Модель не помещается в видеокарту целиком"), tr(SPEED_UP_ASKS[tone]),
-                      tr("Ускорить всё равно"), lambda yes: go() if yes else None)  # fmt: skip
+        if self._launch.get("unified"):  # a Mac's chip (M2.2)
+            title, asks = tr("Модель не помещается на графику чипа целиком"), MAC_SPEED_UP_ASKS
+        else:
+            title, asks = tr("Модель не помещается в видеокарту целиком"), SPEED_UP_ASKS
+        self.app._ask(title, tr(asks[tone]), tr("Ускорить всё равно"), lambda yes: go() if yes else None)
 
     @Slot()
     def speedOff(self) -> None:

@@ -594,7 +594,9 @@ Sheet {
             }
             Note {
                 visible: ModelSetup.launch.editable === true
-                text: qsTr("Быстрее — модель помнит последние ~16 тыс. токенов разговора; Баланс — ~32 тыс.; Качественнее — до ~64 тыс. и кэш без сжатия, но больше видеопамяти. На видеокарту ляжет столько модели, сколько поместится. Ниже — точные настройки и оценка, поместится ли.")
+                // a Mac's chip (M2.2): its graphics, in the shared memory
+                text: ModelSetup.launch.unified ? qsTr("Быстрее — модель помнит последние ~16 тыс. токенов разговора; Баланс — ~32 тыс.; Качественнее — до ~64 тыс. и кэш без сжатия, но больше памяти. На графику чипа ляжет столько модели, сколько поместится. Ниже — точные настройки и оценка, поместится ли.")
+                                                 : qsTr("Быстрее — модель помнит последние ~16 тыс. токенов разговора; Баланс — ~32 тыс.; Качественнее — до ~64 тыс. и кэш без сжатия, но больше видеопамяти. На видеокарту ляжет столько модели, сколько поместится. Ниже — точные настройки и оценка, поместится ли.")
             }
             Flow {
                 visible: ModelSetup.launch.editable === true
@@ -615,7 +617,7 @@ Sheet {
             Row {
                 visible: ModelSetup.launch.editable === true
                 spacing: 10
-                Label { text: qsTr("Слои на видеокарте"); anchors.verticalCenter: parent.verticalCenter }
+                Label { text: ModelSetup.launch.unified ? qsTr("Слои на графике") : qsTr("Слои на видеокарте"); anchors.verticalCenter: parent.verticalCenter }
                 Segmented {
                     objectName: "launchLayers"
                     options: [{ id: "all", name: qsTr("все") }, { id: "auto", name: qsTr("сколько поместится") }, { id: "n", name: qsTr("число") }]
@@ -642,10 +644,11 @@ Sheet {
                 }
             }
             // a Mixture-of-Experts model's experts (44.5): on the card, those of the first N layers in RAM, or all in
-            // RAM with a cache of them on the card
+            // RAM with a cache of them on the card; not on a Mac's chip (M2.2) - the RAM is its graphics' memory too
             Row {
                 objectName: "launchExperts"
                 visible: ModelSetup.launch.editable === true && ModelSetup.launchDraft.moe_mode !== undefined
+                         && !ModelSetup.launch.unified
                 spacing: 10
                 Label { text: qsTr("Эксперты MoE"); anchors.verticalCenter: parent.verticalCenter }
                 Segmented {

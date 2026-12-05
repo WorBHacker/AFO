@@ -96,8 +96,12 @@ async def _listing(request: Request) -> dict[str, Any]:
     for view in views:
         view.update(await asyncio.to_thread(_files, view))
     status = request.app.state.status.latest or {}
+    unified = bool((status.get("gpu") or {}).get("unified"))
+    for view in views:
+        view["unified"] = unified  # a Mac's chip (M2.2): the window's estimate says its graphics and processor
     return {"path": str(path), "models": views, "vram_total_mib": (status.get("gpu") or {}).get("vram_total_mib"),
-            "vram_reserve_gib": request.app.state.installer.reserve["vram_gib"],  # the user's (38.3)
+            # the user's (38.3); on a Mac's chip the RAM's too (M2.2)
+            "vram_reserve_gib": request.app.state.installer.card_reserve(status or None),
             "backups": [p.name for p in llama_config.backups(path)],
             **({"problem": problem} if problem else {})}  # the whole file's: it is shown, and not changed  # fmt: skip
 
@@ -235,14 +239,15 @@ async def _estimate(request: Request, model_id: str) -> dict[str, Any] | None:
     except HTTPException, llama_config.ConfigError:
         return None
     view.update(await asyncio.to_thread(_files, view))
-    total = ((request.app.state.status.latest or {}).get("gpu") or {}).get("vram_total_mib")
+    status = request.app.state.status.latest or {}
+    total = (status.get("gpu") or {}).get("vram_total_mib")
     if not view.get("editable") or not view.get("info") or not total:
         return None
     return estimate(view["info"], context=view.get("context") or 4096, cache_type=view.get("cache_type") or "f16",
                     gpu_layers=view.get("gpu_layers") or "all", mmproj_bytes=view.get("mmproj_bytes") or 0,
                     mmproj_on_gpu=bool(view.get("mmproj_on_gpu")), vram_total_mib=total,
-                    reserve_gib=request.app.state.installer.reserve["vram_gib"], draft=draft_load(view),
-                    moe=moe_load(view))  # fmt: skip
+                    reserve_gib=request.app.state.installer.card_reserve(status), draft=draft_load(view),
+                    moe=moe_load(view), unified=bool(status["gpu"].get("unified")))  # fmt: skip
 
 
 class Restore(BaseModel):

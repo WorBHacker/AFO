@@ -20,6 +20,22 @@ DRAFT_COMPUTE_GIB = 0.3  # a small draft model's (42.2): mostly its logits over 
 # the desktop keep, the RAM Windows 11 keeps
 RESERVE_GIB = 1.0
 RAM_RESERVE_GIB = 3.0
+# a Mac (M2.2): its chip's graphics computes in the RAM - Metal's limit is its «card», and macOS with the person's
+# programs keep this much of the RAM; the desktop's share is in it - the card's own reserve is 0
+MAC_RESERVE_GIB = 0.0
+MAC_RAM_RESERVE_GIB = 4.5
+
+
+def card_reserve(status: dict[str, Any] | None, reserve: dict[str, float]) -> float:
+    """What of the card's memory a model may not count on (38.1, 38.3): the video memory reserve; a Mac's chip (M2.2) -
+    besides, Metal's limit over what the RAM leaves once macOS and the programs have theirs: what models may hold is
+    the less of the two, and the window's estimate judges a launch by «the card less this»."""
+    gpu = (status or {}).get("gpu") or {}
+    total = (gpu.get("vram_total_mib") or 0) / 1024
+    ram = ((status or {}).get("memory") or {}).get("ram_total_gib") or 0.0
+    if not gpu.get("unified") or not total or not ram:
+        return reserve["vram_gib"]
+    return max(reserve["vram_gib"], total - (ram - reserve["ram_gib"]))
 
 
 QUANT_BLOCK = 32  # llama.cpp's quantized KV cache types (q8_0, q4_0, q5_1, ...) keep blocks of 32 values
@@ -50,13 +66,15 @@ def estimate(
     reserve_gib: float = RESERVE_GIB,
     draft: dict[str, Any] | None = None,
     moe: dict[str, Any] | None = None,
+    unified: bool = False,
 ) -> dict[str, Any]:
     """{vram_gb, ram_gb, kv_gb, weights_gb, verdict, text} (+ draft_gb, experts_gb, experts_cache_gb). `gpu_layers`:
     "all", a number, or "auto" (llama.cpp's --fit: it puts on the GPU what fits and the rest in RAM). `reserve_gib` -
     the video memory a model may not count on: the user's (38.3), else the default. `draft` - the draft model guessing
     ahead (42.2, draft_load): its weights and its own KV cache for the whole context, on the graphics card first.
     `moe` - the experts of a Mixture-of-Experts model kept in RAM (44.1, moe_load): what they weigh by the file's table
-    of tensors, and the cache of them on the card."""
+    of tensors, and the cache of them on the card. `unified` - a Mac's chip (M2.2): the words say its graphics and the
+    processor, both in the same RAM; its «card» is Metal's limit, `reserve_gib` - card_reserve()."""
     weights = float(info["size_bytes"])
     kv = kv_bytes(info, context, cache_type)
     held = cache = 0.0  # the experts in RAM, and their cache on the card (GiB)
@@ -101,9 +119,14 @@ def estimate(
     if cache:
         out["experts_cache_gb"] = round(cache, 1)
         parts.append(tr("кэш экспертов {gb} ГБ", gb=out["experts_cache_gb"]))
-    where = tr("≈ {vram} ГБ видеопамяти из {total:g}", vram=out["vram_gb"], total=out["total_gb"]) if total else \
-        tr("≈ {vram} ГБ видеопамяти", vram=out["vram_gb"])  # fmt: skip
-    where += tr(" и {ram} ГБ ОЗУ", ram=out["ram_gb"]) if out["ram_gb"] >= 0.1 else ""
+    if unified:
+        where = tr("≈ {vram} ГБ из {total:g}, что Metal даёт графике", vram=out["vram_gb"], total=out["total_gb"]) \
+            if total else tr("≈ {vram} ГБ для графики", vram=out["vram_gb"])  # fmt: skip
+        where += tr(" и {ram} ГБ для процессора", ram=out["ram_gb"]) if out["ram_gb"] >= 0.1 else ""
+    else:
+        where = tr("≈ {vram} ГБ видеопамяти из {total:g}", vram=out["vram_gb"], total=out["total_gb"]) if total else \
+            tr("≈ {vram} ГБ видеопамяти", vram=out["vram_gb"])  # fmt: skip
+        where += tr(" и {ram} ГБ ОЗУ", ram=out["ram_gb"]) if out["ram_gb"] >= 0.1 else ""
     where += " (" + ", ".join(parts) + ")"
     if total is None:
         out["verdict"] = "unknown"
@@ -113,21 +136,34 @@ def estimate(
         out["verdict"] = "fits" if spill < 0.1 else "split"
     else:
         out["verdict"] = "over"
-    out["text"] = (
-        where
-        + {
-            "fits": tr(" — помещается: эксперты MoE в ОЗУ, остальное на видеокарте")
-            if held
-            else tr(" — помещается в видеопамять целиком"),
-            "split": tr(" — часть слоёв в ОЗУ: работать будет медленнее"),
-            "auto": tr(" — llama.cpp сам положит в видеопамять, что поместится, остальное — в ОЗУ (медленнее)"),
-            "over": tr(
-                " — не поместится в видеопамять: меньше слоёв на видеокарте, меньше контекст или сжатие KV-кэша"
-            ),
-            "unknown": "",
-        }[out["verdict"]]
-    )
+    out["text"] = where + (_mac_words(out["verdict"], bool(held)) if unified else _words(out["verdict"], bool(held)))
     return out
+
+
+def _mac_words(verdict: str, held: bool) -> str:
+    """estimate()'s verdict for a Mac's chip (M2.2): its graphics and the processor, not a card and the RAM."""
+    return {
+        "fits": tr(" — помещается: эксперты MoE на процессоре, остальное на графике чипа")
+        if held
+        else tr(" — помещается на графику чипа целиком"),
+        "split": tr(" — часть слоёв на процессоре: работать будет медленнее"),
+        "auto": tr(" — llama.cpp сам положит на графику, что поместится, остальное — на процессор (медленнее)"),
+        "over": tr(" — не поместится на графику чипа: меньше слоёв на графике, меньше контекст или сжатие KV-кэша"),
+        "unknown": "",
+    }[verdict]
+
+
+def _words(verdict: str, held: bool) -> str:
+    """estimate()'s verdict for a graphics card."""
+    return {
+        "fits": tr(" — помещается: эксперты MoE в ОЗУ, остальное на видеокарте")
+        if held
+        else tr(" — помещается в видеопамять целиком"),
+        "split": tr(" — часть слоёв в ОЗУ: работать будет медленнее"),
+        "auto": tr(" — llama.cpp сам положит в видеопамять, что поместится, остальное — в ОЗУ (медленнее)"),
+        "over": tr(" — не поместится в видеопамять: меньше слоёв на видеокарте, меньше контекст или сжатие KV-кэша"),
+        "unknown": "",
+    }[verdict]
 
 
 def draft_load(view: dict[str, Any]) -> dict[str, Any] | None:
@@ -160,12 +196,20 @@ def short_now(need: dict[str, Any], status: dict[str, Any] | None, own: dict[str
     gpu = (status or {}).get("gpu") or {}
     memory = (status or {}).get("memory") or {}
     parts = []
-    if gpu.get("vram_total_mib") and need.get("vram_gb"):
+    if gpu.get("unified") and gpu.get("vram_total_mib") and memory.get("ram_total_gib"):
+        # a Mac's chip (M2.2): one memory - what Metal has left, and what the programs have left of the RAM
+        total = memory["ram_total_gib"]
+        free = min(gpu["vram_total_mib"] - (gpu.get("vram_used_mib") or 0), (total - memory["ram_used_gib"]) * 1024)
+        free = free / 1024 + own.get("vram_gb", 0.0) + own.get("ram_gb", 0.0)
+        need_gb = need.get("vram_gb", 0.0) + need.get("ram_gb", 0.0)
+        if need_gb > free:
+            parts.append(tr("{free} ГБ памяти из {total:g}", free=round(max(free, 0.0), 1), total=round(total, 1)))
+    elif gpu.get("vram_total_mib") and need.get("vram_gb"):
         total = gpu["vram_total_mib"] / 1024
         free = total - (gpu.get("vram_used_mib") or 0) / 1024 + own.get("vram_gb", 0.0)
         if need["vram_gb"] > free:
             parts.append(tr("{free} ГБ видеопамяти из {total:g}", free=round(max(free, 0.0), 1), total=round(total, 1)))
-    if memory.get("ram_total_gib") and need.get("ram_gb", 0.0) >= 0.1:
+    if not gpu.get("unified") and memory.get("ram_total_gib") and need.get("ram_gb", 0.0) >= 0.1:
         free = memory["ram_total_gib"] - (memory.get("ram_used_gib") or 0.0) + own.get("ram_gb", 0.0)
         if need["ram_gb"] > free:
             parts.append(tr("{free} ГБ ОЗУ", free=round(max(free, 0.0), 1)))

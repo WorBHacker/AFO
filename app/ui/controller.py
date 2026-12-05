@@ -474,7 +474,8 @@ class Controller(QObject):
     @Property(list, notify=modelChanged)
     def pickerItems(self) -> list:
         return rows.picker_items(self.model_list, set(self._status["loaded"]), self._model_id, self._advice,
-                                 subscription=presenter.subscription(self._limits)[0])  # fmt: skip
+                                 subscription=presenter.subscription(self._limits)[0],
+                                 unified=self._status["unified"])  # fmt: skip
 
     @Property(str, notify=subscriptionChanged)
     def subscriptionText(self) -> str:

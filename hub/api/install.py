@@ -231,7 +231,7 @@ async def found(request: Request, client: Annotated[Client, Depends(require_app)
     for model in scanner.models:
         shown = {k: v for k, v in model.items() if k != "info"}
         shown["verdict"] = mi.verdict(model["size"], model.get("info"), space)
-        shown["words"] = tr(mi.VERDICTS[shown["verdict"]])
+        shown["words"] = mi.verdict_words(shown["verdict"], space)
         shown["in_config"] = running.get(os.path.normcase(os.path.normpath(model["path"])), "")
         models.append(shown)
     return {"job": dict(scanner.job), "at": scanner.at, "models": models}

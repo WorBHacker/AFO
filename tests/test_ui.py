@@ -2001,6 +2001,8 @@ def test_picker_lists_local_first_and_marks_what_is_in_vram():
     ]
     assert items[1]["loaded"] and items[1]["note"] == "загружена в видеопамять"
     assert items[3]["selected"] and items[3]["note"] == "$4 / $20 за 1M · контекст 1000K"
+    mac = rows.picker_items(MODELS, {"coder"}, "anthropic/claude-opus-5-5", unified=True)  # a Mac's chip (M2.2)
+    assert (mac[0]["section"], mac[1]["note"]) == ("Локальные · на этом Mac", "загружена в память")
 
 
 # --- the controller ---

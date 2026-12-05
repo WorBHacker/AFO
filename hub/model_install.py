@@ -49,8 +49,11 @@ from common.i18n import N_, decimal, tr
 from common.llama_memory import (
     COMPUTE_GIB,
     GIB,
+    MAC_RAM_RESERVE_GIB,
+    MAC_RESERVE_GIB,
     RAM_RESERVE_GIB,
     RESERVE_GIB,
+    card_reserve,
     draft_load,
     estimate,
     kv_bytes,
@@ -101,7 +104,8 @@ DISK_MARGIN_GIB = 2.0
 BUSY_SLACK_GIB = 0.5  # the desktop holding a little more video memory than its share is not worth a word (38.2)
 # what a model may not count on of the computer's memory (38.1), the user's to change (38.3): hub.db's settings
 RESERVE_SETTING = "install.reserve"
-DEFAULT_RESERVE = {"vram_gib": RESERVE_GIB, "ram_gib": RAM_RESERVE_GIB}
+DEFAULT_RESERVE = {"vram_gib": RESERVE_GIB, "ram_gib": RAM_RESERVE_GIB}  # a card of its own memory, or none
+MAC_RESERVE = {"vram_gib": MAC_RESERVE_GIB, "ram_gib": MAC_RAM_RESERVE_GIB}  # M2.2: macOS and the programs, in the RAM
 RESERVE_BOUNDS = {"vram_gib": (0.0, 8.0), "ram_gib": (0.0, 32.0)}
 SPLIT_TTL_S = 900  # a model partly in RAM unloads after 15 minutes without requests
 # (45.5) llama-swap rereads a Strata model's block only once the Strata running it has ended - its chain takes seconds
@@ -134,6 +138,14 @@ VERDICTS = {
     "split": N_("часть в ОЗУ — медленнее"),
     "split_moe": N_("часть в ОЗУ — у модели из «экспертов» это замедляет немного"),
     "cpu": N_("без видеокарты — в ОЗУ, медленно"),
+    "no": N_("не поместится: не хватает памяти"),
+}
+# a Mac's chip (M2.2): its graphics and the processor work in the same RAM - no card, and no experts kept apart
+MAC_VERDICTS = {
+    "gpu": N_("помещается — быстро, на графике чипа"),
+    "split": N_("часть на процессоре — медленнее"),
+    "split_moe": N_("часть на процессоре — медленнее"),
+    "cpu": N_("без графики чипа — на процессоре, медленно"),
     "no": N_("не поместится: не хватает памяти"),
 }
 # (45.2в) a model of AFO's Strata on this computer (strata.verdict)
@@ -310,12 +322,18 @@ def sd_server(text: str, macro: str = SD_MACRO) -> Path | None:
 # --- this computer against a model ---
 
 
+def default_reserve(status: dict[str, Any] | None) -> dict[str, float]:
+    """What a model may not count on by default (38.1): the desktop's share of a card and Windows' of the RAM; a Mac's
+    chip (M2.2) - macOS and the programs, all in the RAM (MAC_RESERVE)."""
+    return dict(MAC_RESERVE if ((status or {}).get("gpu") or {}).get("unified") else DEFAULT_RESERVE)
+
+
 def reserve_saved(conn) -> dict[str, float]:
-    """The memory reserves as the user set them (38.3), the defaults for what is not set."""
+    """The memory reserves as the user set them (38.3); what is not set is not there - default_reserve() is."""
     row = conn.execute("SELECT value FROM settings WHERE key = ?", (RESERVE_SETTING,)).fetchone()
     saved = json.loads(row["value"]) if row else {}
-    return {key: float(saved[key]) if isinstance(saved.get(key), int | float) and not isinstance(saved[key], bool)
-            else value for key, value in DEFAULT_RESERVE.items()}  # fmt: skip
+    return {key: float(saved[key]) for key in DEFAULT_RESERVE
+            if isinstance(saved.get(key), int | float) and not isinstance(saved[key], bool)}  # fmt: skip
 
 
 def reserve_save(conn, vram_gib: Any, ram_gib: Any) -> dict[str, float]:
@@ -352,22 +370,29 @@ def room(status: dict[str, Any] | None, reserve: dict[str, float] | None = None,
     fit. But a picture or video model's (`picture_gib`, the fix after 0.1.15): sd.cpp's auto-fit places it by what
     the card has free when it starts - the video memory less what the desktop and other programs hold (`others`,
     GiB: Installer._others), not less than the reserve; 48.8: the desktop held 1,3 GB, the reserve said 1, and LTX
-    judged «быстро» went all into RAM."""
-    reserve = reserve or DEFAULT_RESERVE
+    judged «быстро» went all into RAM.
+
+    A Mac's chip (M2.2, `unified`): its graphics computes in the RAM - a model may have the less of Metal's limit and
+    the RAM macOS and the programs leave (card_reserve); its layers on the processor take the same RAM, so `ram_gib`
+    is what is left of it beside the graphics' share."""
+    reserve = reserve or default_reserve(status)
     gpu = (status or {}).get("gpu") or {}
     memory = (status or {}).get("memory") or {}
     loaded = [r.get("model", "") for r in ((status or {}).get("local") or {}).get("running", [])]
     total = (gpu.get("vram_total_mib") or 0) / 1024
-    vram = total - reserve["vram_gib"] if total else 0.0
+    vram = total - card_reserve(status, reserve) if total else 0.0
     ram_total = memory.get("ram_total_gib") or 0.0
     ram = ram_total - reserve["ram_gib"]
+    unified = bool(gpu.get("unified"))
+    if unified:
+        ram -= max(vram, 0.0)  # one memory: what the graphics may hold is the RAM's
     # other programs hold the video memory past the desktop's share, by more than BUSY_SLACK_GIB (38.2): words, not
     # a verdict; while llama-swap holds a model its share is not told from theirs - the window says that one unloads
     busy = short_now({"vram_gb": vram - BUSY_SLACK_GIB}, status) if vram > BUSY_SLACK_GIB and not loaded else ""
-    picture = total - max(reserve["vram_gib"], others or 0.0) if total else 0.0
+    picture = total - max(card_reserve(status, reserve), others or 0.0) if total else 0.0
     return {"gpu": gpu.get("name") or "", "vram_total_gib": round(total, 1), "vram_gib": round(max(vram, 0.0), 1),
             "ram_total_gib": round(ram_total, 1), "ram_gib": round(max(ram, 0.0), 1), "loaded": loaded,
-            "busy": busy, "picture_gib": round(max(picture, 0.0), 1)}  # fmt: skip
+            "busy": busy, "picture_gib": round(max(picture, 0.0), 1), "unified": unified}  # fmt: skip
 
 
 def _kv_gib(info: dict[str, Any] | None, context: int, cache: str = "q8_0") -> float:
@@ -378,7 +403,8 @@ def _kv_gib(info: dict[str, Any] | None, context: int, cache: str = "q8_0") -> f
 
 def verdict(size: int, info: dict[str, Any] | None, space: dict[str, Any], *, context: int = FIT_CONTEXT,
             mmproj: int = 0, moe: bool = False) -> str:  # fmt: skip
-    """gpu (all in the video memory), split (partly in RAM), cpu (no graphics card: all in RAM), no."""
+    """gpu (all in the video memory), split (partly in RAM), cpu (no graphics card: all in RAM), no. A Mac's chip
+    (M2.2): no «split_moe» - its experts on the processor would take the same RAM."""
     need = size / GIB + _kv_gib(info, context) + mmproj / GIB
     if space["vram_gib"] and need + COMPUTE_GIB <= space["vram_gib"]:
         return "gpu"
@@ -387,7 +413,12 @@ def verdict(size: int, info: dict[str, Any] | None, space: dict[str, Any], *, co
         return "no"
     if not space["vram_gib"]:
         return "cpu"
-    return "split_moe" if moe else "split"
+    return "split_moe" if moe and not space.get("unified") else "split"
+
+
+def verdict_words(judged: str, space: dict[str, Any]) -> str:
+    """verdict()'s words for this computer: a card of its own memory, or a Mac's chip (M2.2)."""
+    return tr((MAC_VERDICTS if space.get("unified") else VERDICTS)[judged])
 
 
 def fits_params(space: dict[str, Any]) -> int:
@@ -417,7 +448,7 @@ def search_fit(found: dict[str, Any], space: dict[str, Any]) -> dict[str, Any] |
         return None
     size = int(found["params"] * FIT_BITS / 8)
     judged = verdict(size, None, space, moe=bool(found.get("moe")))
-    return {"gb": round(size / 1e9, 1), "quant": FIT_QUANT, "verdict": judged, "words": tr(VERDICTS[judged])}
+    return {"gb": round(size / 1e9, 1), "quant": FIT_QUANT, "verdict": judged, "words": verdict_words(judged, space)}
 
 
 def recommend(found: list[dict[str, Any]], judged: dict[str, str], *, moe: bool = False) -> str | None:
@@ -627,7 +658,7 @@ class Installer:
         self._secrets = secrets
         self._url = llama_swap_url
         self._status = status
-        self.reserve: dict[str, float] = dict(DEFAULT_RESERVE)  # the user's memory reserves (38.3): start() reads them
+        self._saved: dict[str, float] = {}  # the user's memory reserves (38.3): start() reads them
         self.drives = drives  # the disks a model may go to (common/disks.py; tests give their own)
         # the trial run (the hub's «Проверить», hub/api/model_settings.run_check): set by the server
         self.trial: Callable[[dict[str, Any], Any], Awaitable[dict[str, Any]]] | None = None
@@ -717,16 +748,25 @@ class Installer:
         self._keep(self._quietly(self.keep_room()))  # a video model installed before it kept room on the card
         return left
 
+    @property
+    def reserve(self) -> dict[str, float]:
+        """The memory reserves judged by: the user's (38.3), this computer's defaults for what they did not set - a
+        Mac's chip has its own (M2.2)."""
+        return {**self._default_reserve(), **self._saved}
+
+    def _default_reserve(self) -> dict[str, float]:
+        return default_reserve(self._status() or self._kept_machine())
+
     async def load_reserve(self) -> None:
-        self.reserve = await self._db.acall(reserve_saved)
+        self._saved = await self._db.acall(reserve_saved)
 
     async def set_reserve(self, vram_gib: Any, ram_gib: Any) -> dict[str, Any]:
         """The user's memory reserves (38.3): saved, then judged by from the next look on."""
-        self.reserve = await self._db.acall(lambda conn: reserve_save(conn, vram_gib, ram_gib))
+        self._saved = await self._db.acall(lambda conn: reserve_save(conn, vram_gib, ram_gib))
         return self.reserve_view()
 
     def reserve_view(self) -> dict[str, Any]:
-        return {**self.reserve, "default": dict(DEFAULT_RESERVE)}
+        return {**self.reserve, "default": self._default_reserve()}
 
     async def name_ollama_models(self) -> list[tuple[str, str]]:
         """Models of Ollama's added under the file's name (`sha256-…`; before 34.2, and «Вернуть в llama-swap» brought
@@ -1251,8 +1291,13 @@ class Installer:
         reserve kept; the card or the model's file not known - as if it did (blocking: in a thread)."""
         status = self._status() or self._kept_machine()
         total = ((status or {}).get("gpu") or {}).get("vram_total_mib")
-        found = _estimated(text, model_id, total, self.reserve.get("vram_gib", RESERVE_GIB))
+        found = _estimated(text, model_id, total, self.card_reserve(status))
         return found is None or found["verdict"] in ("fits", "unknown")
+
+    def card_reserve(self, status: dict[str, Any] | None = None) -> float:
+        """What of the card's memory a model may not count on, by the person's reserves (38.3) - on a Mac's chip the
+        RAM's too (M2.2, card_reserve): the window's estimate of a launch judges by it."""
+        return card_reserve(status or self._status() or self._kept_machine(), self.reserve)
 
     def _others(self, status: dict[str, Any] | None) -> float | None:
         """What the desktop and other programs hold of the video memory (the fix after 0.1.15), GiB: measured while
@@ -1288,7 +1333,8 @@ class Installer:
         kept = self._computer
         if not kept.get("ram_total_gib") and not kept.get("vram_total_gib"):
             return None
-        gpu = {"name": kept.get("gpu") or "", "vram_total_mib": (kept.get("vram_total_gib") or 0) * 1024}
+        gpu = {"name": kept.get("gpu") or "", "vram_total_mib": (kept.get("vram_total_gib") or 0) * 1024,
+               "unified": bool(kept.get("unified"))}  # fmt: skip
         return {"gpu": gpu, "memory": {"ram_total_gib": kept.get("ram_total_gib") or 0.0}}
 
     async def memory_now(self, provider: str, model_id: str) -> str:
@@ -1327,6 +1373,8 @@ class Installer:
         what changes by the minute is not kept."""
         space = room(machine)
         known = {key: space[key] for key in ("gpu", "vram_total_gib", "ram_total_gib")}
+        if space["unified"]:  # a Mac's chip (M2.2): its «card» is Metal's limit, in the RAM
+            known["unified"] = True
         if self._computer_file is None or not (known["vram_total_gib"] or known["ram_total_gib"]):
             return  # nothing sampled: what is known stays
         if {key: self._computer.get(key) for key in known} != known:
@@ -1353,7 +1401,8 @@ class Installer:
         ends = extremes(readable, judged)
         judged |= {quant: "foreign" for quant, kind in odd.items() if kind}
         shown = [{**v, "verdict": judged[v["quant"]],
-                  "words": tr(FOREIGN_WORDS[odd[v["quant"]]] if odd[v["quant"]] else VERDICTS[judged[v["quant"]]]),
+                  "words": tr(FOREIGN_WORDS[odd[v["quant"]]]) if odd[v["quant"]] else
+                  verdict_words(judged[v["quant"]], space),
                   "quality": quality_of(v.get("bits")),
                   "gb": round(v["size"] / 1e9, 1), "recommended": v["quant"] == best,
                   "pick": "fast" if v["quant"] == ends["fast"] and ends["fast"] != best else
