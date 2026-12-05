@@ -426,6 +426,46 @@ def test_a_secret_file_is_known_by_its_folder_and_the_profile_whole_is_refused(d
     assert at.check_folders([{"path": str(tmp_path)}])  # a folder inside the programs' data: one chosen, allowed
 
 
+def test_a_big_file_read_by_the_agent_holds_nothing_else(db, tmp_path):
+    """The settings' audit, Н29: the agent's folder_read and folder_list ran under the database's only lock, and
+    folder_read took the whole file into memory to keep its first 512 KB - a film of gigabytes in an allowed folder
+    (or a network folder that does not answer) held every chat, approval and event of the hub while it was read. Now
+    the lock is held for the list of folders only, the file is read in a thread and only as much as is kept."""
+    import subprocess
+    import threading
+
+    folder = tmp_path / "Видео"
+    folder.mkdir()
+    film = folder / "фильм.mp4"
+    subprocess.run(["fsutil", "file", "createnew", str(film), str(2 * 1024**3)], check=True, capture_output=True)
+    (folder / "заметки.txt").write_bytes("Снять заново вторую сцену.".encode())
+    db.call(lambda c: at.set_setting(c, at.FOLDERS, at.check_folders([{"path": str(folder)}])))
+    toolbox = at.AgentToolbox(db, None, None, tmp_path / "sandbox")
+    got = {}
+
+    def read():
+        begun = time.monotonic()
+        got["film"] = asyncio.run(toolbox.handle("r1", {"name": "folder_read", "input": {"path": str(film)}}, None,
+                                                 None))  # fmt: skip
+        got["took"] = time.monotonic() - begun
+
+    reader = threading.Thread(target=read)
+    reader.start()
+    time.sleep(0.05)
+    begun = time.monotonic()
+    db.call(lambda c: c.execute("SELECT 1").fetchone())
+    waited = time.monotonic() - begun
+    reader.join(120)
+    assert got["film"] == ("not read: a binary file", True)
+    assert waited < 0.15 and got["took"] < 1.0, (waited, got["took"])  # the old code: the whole read, both
+    listed, error = asyncio.run(toolbox.handle("r1", {"name": "folder_list", "input": {"path": str(folder)}}, None,
+                                               None))  # fmt: skip
+    assert not error and f"фильм.mp4  ({2 * 1024**3} bytes)" in listed and "заметки.txt" in listed
+    said, error = asyncio.run(toolbox.handle("r1", {"name": "folder_read", "input": {"path": str(folder /
+                                                    "заметки.txt")}}, None, None))  # fmt: skip
+    assert (said, error) == ("Снять заново вторую сцену.", False)
+
+
 def test_a_folder_file_is_written_whole_and_keeps_its_line_ends(tmp_path):
     """The audit (D46): folder_write keeps a Windows file's byte order mark and CRLF, leaves no temporary file."""
     target = tmp_path / "notes.txt"

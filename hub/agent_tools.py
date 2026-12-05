@@ -206,10 +206,16 @@ def check_keys(value: Any) -> list[dict[str, Any]]:
     return list(out.values())
 
 
-def allowed_path(conn: sqlite3.Connection, raw: str, *, write: bool = False, cloud: bool = False) -> Path:
+Allowed = sqlite3.Connection | list[dict[str, Any]]  # the database, or the folders' list read from it
+
+
+def allowed_path(where: Allowed, raw: str, *, write: bool = False, cloud: bool = False) -> Path:
     """The path, if it lies inside an allowed folder (for writing: one allowed for writing; for a cloud model's
     reading: one the user let the cloud see - by default none is, as a project is local-only, D10, D46). Never in the
-    hub's data folder, even inside an allowed one, and never a hard link of a secret file (D46, step 13.12)."""
+    hub's data folder, even inside an allowed one, and never a hard link of a secret file (D46, step 13.12).
+
+    `where`: the database, or the list of folders read from it - the agent's tools read the list under the
+    database's lock and look at the disk without it (the settings' audit, Н29)."""
     if not raw:
         raise AgentToolError("give a path")
     path = Path(raw).expanduser()
@@ -220,7 +226,8 @@ def allowed_path(conn: sqlite3.Connection, raw: str, *, write: bool = False, clo
         raise AgentToolError("not done: the hub's own data (its database, tokens, logs) is not for agents")
     if projects.linked_secret(resolved):  # a hard link (D46, step 13.12)
         raise AgentToolError("not done: this file has another name that is a file of secrets or the hub's own data")
-    inside = [f for f in folders(conn) if resolved.is_relative_to(Path(f["path"]))]
+    rows = folders(where) if isinstance(where, sqlite3.Connection) else where
+    inside = [f for f in rows if resolved.is_relative_to(Path(f["path"]))]
     for folder in inside:
         if (folder["write"] or not write) and (folder.get("cloud") or not cloud):
             return resolved
@@ -231,27 +238,30 @@ def allowed_path(conn: sqlite3.Connection, raw: str, *, write: bool = False, clo
                          + (" for writing" if write else ""))  # fmt: skip
 
 
-def folder_list(conn: sqlite3.Connection, raw: str, *, cloud: bool = False) -> str:
-    path = allowed_path(conn, raw, cloud=cloud)
+def folder_list(where: Allowed, raw: str, *, cloud: bool = False) -> str:
+    path = allowed_path(where, raw, cloud=cloud)
     if not path.is_dir():
         raise AgentToolError("not a folder")
-    entries = sorted(path.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
-    lines = [f"{p.name}/" if p.is_dir() else f"{p.name}  ({p.stat().st_size} bytes)" for p in entries[:LIST_MAX]]
+    with os.scandir(path) as found:  # what a folder says of its entries is read with them (the settings' audit, Н29)
+        entries = sorted(found, key=lambda e: (not e.is_dir(), e.name.lower()))
+    lines = [f"{e.name}/" if e.is_dir() else f"{e.name}  ({e.stat().st_size} bytes)" for e in entries[:LIST_MAX]]
     more = f"\n… {len(entries) - LIST_MAX} more" if len(entries) > LIST_MAX else ""
     return f"{path}:\n" + ("\n".join(lines) or "(empty)") + more
 
 
-def folder_read(conn: sqlite3.Connection, raw: str, *, cloud: bool = False) -> str:
-    path = allowed_path(conn, raw, cloud=cloud)
+def folder_read(where: Allowed, raw: str, *, cloud: bool = False) -> str:
+    path = allowed_path(where, raw, cloud=cloud)
     if not path.is_file():
         raise AgentToolError("not a file")
     if is_secret_file(str(path)):  # the whole path: `.ssh`, `.docker/config.json` (the settings' audit, Н7)
         raise AgentToolError("not read: it looks like a file of secrets")
-    data = path.read_bytes()[:READ_MAX]
+    with path.open("rb") as file:  # (the settings' audit, Н29) only what is kept: a film of gigabytes was read whole
+        data = file.read(READ_MAX)
+        size = os.fstat(file.fileno()).st_size
     if b"\0" in data[:4096]:
         raise AgentToolError("not read: a binary file")
     text = clean(data.decode("utf-8", errors="replace"))
-    return text + (f"\n[cut at {READ_MAX} bytes of {path.stat().st_size}]" if path.stat().st_size > READ_MAX else "")
+    return text + (f"\n[cut at {READ_MAX} bytes of {size}]" if size > READ_MAX else "")
 
 
 def _write_folder_file(path: Path, content: str) -> None:
@@ -389,12 +399,17 @@ class AgentToolbox:
         args = call["input"] if isinstance(call["input"], dict) else {}
         name = call["name"]
         try:
+            # (the settings' audit, Н29) the folders' list under the database's lock, the disk without it: a big file
+            # or a network folder that does not answer held every chat, approval and event of the hub
             if name == "folder_list":
-                return await self._db.acall(lambda c: folder_list(c, str(args.get("path") or ""), cloud=cloud)), False
+                rows = await self._db.acall(folders)
+                return await asyncio.to_thread(folder_list, rows, str(args.get("path") or ""), cloud=cloud), False
             if name == "folder_read":
-                return await self._db.acall(lambda c: folder_read(c, str(args.get("path") or ""), cloud=cloud)), False
+                rows = await self._db.acall(folders)
+                return await asyncio.to_thread(folder_read, rows, str(args.get("path") or ""), cloud=cloud), False
             if name == "folder_write":
-                path = await self._db.acall(lambda conn: allowed_path(conn, str(args.get("path") or ""), write=True))
+                rows = await self._db.acall(folders)
+                path = await asyncio.to_thread(allowed_path, rows, str(args.get("path") or ""), write=True)
                 content = str(args.get("content") or "")
                 refused = await ask("Write", {"file_path": str(path), "content": content}, True)
                 if refused:
