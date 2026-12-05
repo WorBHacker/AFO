@@ -359,6 +359,9 @@ class FakeClient:
         self.symbol_calls = []
         self.log = []
         self.histories = {"ct": TOOL_HISTORY}
+        self.created = 0  # the chats made
+        self.own_ids = False  # each chat made has an id of its own ("c2", "c3"…); else every one is "c2"
+        self.making = None  # a threading.Event: the making of a chat waits for it (a hub that takes its time)
         self.read = []  # each read of a chat's history, by the chat
         self.slow = None  # a threading.Event: a chat's history, once read, is held back until it is set
         self.map_by_default = ["p1"]  # a chat's map with no ticks: its own projects and those linked to them
@@ -1503,7 +1506,11 @@ class FakeClient:
     def create_conversation(self, title="", home_project=None):
         if home_project:  # a project's session (2026-10-28); an ordinary chat's making is not logged
             self.log.append(("create", home_project))
-        return "c2"
+        self.created += 1
+        made = f"c{self.created + 1}" if self.own_ids else "c2"
+        if self.making is not None:
+            self.making.wait(5)
+        return made
 
     def goal(self, cid):  # a chat's goal (D44): none here
         return {"goal": None, "checks": [], "steering": [], "checking": False}
@@ -2514,6 +2521,69 @@ def test_declining_the_budget_restores_the_draft_and_removes_the_new_chat(app):
     assert drafts == ["дорогой вопрос"] and app.client.sent == []
 
 
+def test_a_new_chats_first_message_on_its_way_holds_the_next(app):
+    """The «Чаты» audit, step 17 (finding Ч11): the window had no «is being sent». In a new chat a second Enter before
+    the hub answered the first (with files that is seconds) made a second chat; so did a goal's card asking for the
+    chat meanwhile. Now the chat a message is on its way to holds the next message - its words stay in the input -
+    and whoever needs the new chat meanwhile gets the one being made."""
+    import threading
+
+    client = app.client
+    client.own_ids, client.making = True, threading.Event()
+    restored = []
+    app.draftRestored.connect(restored.append)
+    app.send("первое")
+    wait_until(lambda: client.created == 1)
+    app.send("второе")  # Enter again before the hub answered
+    held, client.making = client.making, None
+    held.set()
+    wait_until(lambda: not app.bg.busy)
+    # the old code: two chats, «второе» sent to the second one
+    assert (client.created, [sent[:2] for sent in client.sent]) == (1, [("c2", "первое")])
+    assert restored == ["второе"] and app.current == "c2" and not app.sendingNow
+
+    app.newChat()  # a goal before any message has the chat made, too: one chat for all that ask meanwhile
+    client.making, got = threading.Event(), []
+    app.ensure_chat(got.append, got.append)
+    assert app.sendingNow
+    app.ensure_chat(got.append, got.append)
+    app.send("и сообщение")
+    held, client.making = client.making, None
+    held.set()
+    wait_until(lambda: not app.bg.busy)
+    assert client.created == 2 and got == ["c3", "c3"] and len(client.sent) == 1
+    assert restored == ["второе", "и сообщение"] and app.current == "c3" and not app.sendingNow
+
+    app.newChat()  # the chat could not be made: all that asked for it hear so, and the new chat is free again
+    client.create_conversation = lambda **_: (_ for _ in ()).throw(HubError("хаб занят"))
+    app.ensure_chat(got.append, got.append)
+    app.ensure_chat(got.append, got.append)
+    wait_until(lambda: not app.bg.busy)
+    assert [str(e) for e in got[2:]] == ["хаб занят", "хаб занят"] and not app.sendingNow and app.current is None
+
+
+def test_a_message_that_did_not_go_out_comes_back_to_its_own_chat(app):
+    """The «Чаты» audit, step 17 (finding Ч11): the text of a message the hub refused came back only into an empty
+    input of whatever chat was open by then - words typed meanwhile cost the message, and after a switch it landed
+    in another chat. It comes back to the chat it was written in, before what was typed there since."""
+    restored = []
+    app.draftRestored.connect(restored.append)
+    opened(app)
+    app.client.over_budget = False  # the hub refuses: a budget's hard limit
+    app.send("вопрос")
+    app.keepDraft("мысль вдогонку")  # typed before the refusal came
+    wait_until(lambda: not app.bg.busy)
+    # the old code: «вопрос» alone, for an input that had to be empty to take it
+    assert restored == ["вопрос\nмысль вдогонку"] and app.draftFor("c1") == "вопрос\nмысль вдогонку"
+    assert not app.sendingNow
+    app.keepDraft("")
+    app.send("другой вопрос")
+    app.openChat("c0")  # the user went to another chat before the refusal came
+    wait_until(lambda: not app.bg.busy)
+    assert len(restored) == 1  # the old code: «другой вопрос» into the input of the other chat
+    assert app.draftFor("c1") == "другой вопрос" and app.draftFor("c0") == ""
+
+
 def test_each_chat_keeps_its_draft_through_switches_and_a_restart(app, tmp_path):
     """The composer's text is the open chat's draft (D46): another chat has its own, a new chat too, and app.ini keeps
     them all - a crash or a restart loses at most the last moment of typing."""
@@ -2557,6 +2627,47 @@ def test_the_composer_shows_each_chats_draft(qapp):
         assert area.property("text") == "начал писать"
         app.openChat("c1")
         assert area.property("text") == "в первом чате"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_composer_holds_the_next_message_while_one_is_on_its_way(qapp):
+    """The «Чаты» audit, step 17 (finding Ч11), the input itself: Enter while the message before is on its way keeps the
+    words in the input (they were sent, into a second chat), and a refused message's words come back before what was
+    typed meanwhile (they came back only into an empty input)."""
+    import threading
+
+    from PySide6.QtCore import QMetaObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client = quick.controller, FakeClient()
+        client.own_ids, client.making = True, threading.Event()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        composer = item_named(quick.window.contentItem(), "composer")
+        area = item_named(composer, "composerInput")
+        area.setProperty("text", "первое")
+        QMetaObject.invokeMethod(composer, "submit")
+        assert area.property("text") == ""
+        wait_until(lambda: client.created == 1)
+        area.setProperty("text", "второе")
+        QMetaObject.invokeMethod(composer, "submit")  # Enter before the hub answered
+        assert area.property("text") == "второе"  # the old code: taken, a second chat made for it
+        held, client.making = client.making, None
+        held.set()
+        wait_until(lambda: not app.bg.busy)
+        assert client.created == 1 and app.current == "c2" and area.property("text") == "второе"
+
+        area.setProperty("text", "вопрос")
+        client.over_budget = False  # the hub refuses this one: a budget's hard limit
+        QMetaObject.invokeMethod(composer, "submit")
+        area.setProperty("text", "мысль вдогонку")
+        wait_until(lambda: not app.bg.busy)
+        assert area.property("text") == "вопрос\nмысль вдогонку"  # the old code: «мысль вдогонку», the question gone
         assert quick.warnings == []
     finally:
         quick.close()

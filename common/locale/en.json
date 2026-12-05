@@ -2089,6 +2089,7 @@
  "Создать заново": "Create again",
  "Сообщение боту": "Message to the bot",
  "Сообщение вашему Telegram-боту (из привязанного чата) запустит задачу; текст агент получит как данные.": "A message to your Telegram bot (from the linked chat) starts the task; the agent gets its text as data.",
+ "Сообщение отправляется…": "The message is being sent…",
  "Составить договор": "Draft the contract",
  "Составить заново": "Draft again",
  "Составить черновик": "Draft a card",

@@ -242,6 +242,10 @@ class Controller(QObject):
         self._flash_timer = self._timer(FLASH_MS, lambda: self._set_flash(""), single=True)
         self._drafts = _read_drafts(settings)  # chat id (NEW_CHAT for one not made yet) -> its unsent text
         self._drafts_timer = self._timer(DRAFT_SAVE_MS, self._save_drafts, single=True)
+        # (Ч11) the chats a message is on its way to the hub from, by the drafts' keys - NEW_CHAT: the chat is being
+        # made, for its first message or for `ensure_chat`; and those who wait for that chat: (done, failed)
+        self._sending: set[str] = set()
+        self._chat_waiters: list[tuple[Callable[[str], None], Callable[[Exception], None]]] = []
         theme.changed.connect(self._restyle)
         self.projects = Projects(self)
         self.terminals = Terminals(self)
@@ -530,6 +534,12 @@ class Controller(QObject):
     @Property(bool, notify=busyChanged)
     def busyNow(self) -> bool:
         return self.current is not None and self.current in self.busy
+
+    @Property(bool, notify=busyChanged)
+    def sendingNow(self) -> bool:
+        """(Ч11) A message of the open chat is on its way to the hub - for a new chat, the chat is being made: the
+        next message waits in the input till the hub has answered."""
+        return (self.current or NEW_CHAT) in self._sending
 
     @Property(str, notify=hubChanged)
     def hubState(self) -> str:
@@ -1560,6 +1570,18 @@ class Controller(QObject):
     def draftFor(self, conversation_id: str) -> str:
         return self._drafts.get(conversation_id or NEW_CHAT, "")
 
+    def restore_draft(self, key: str, text: str) -> None:
+        """(Ч11) A message that did not go out comes back to the chat it was written in (`key`: its id, NEW_CHAT),
+        before what was typed there since: into the input when that chat is the open one, else into its draft, for
+        when it is opened."""
+        if not text:
+            return
+        typed = self._drafts.get(key, "")
+        whole = f"{text}\n{typed}" if typed else text
+        self._set_draft(key, whole)
+        if key == (self.current or NEW_CHAT):
+            self.draftRestored.emit(whole)
+
     def _set_draft(self, key: str, text: str) -> None:
         if self._drafts.get(key, "") == text:
             return
@@ -1760,20 +1782,29 @@ class Controller(QObject):
         if self.busyNow:
             self.stop()
             return
+        here = self.current or NEW_CHAT
+        if self.sendingNow:  # (Ч11) the message before this one is still on its way: these words wait in the input
+            if text.strip() and self._drafts.get(here, "") != text:  # not the input's own (it keeps them itself)
+                self.restore_draft(here, text)
+            return
         text = text.strip()
         if (not text and not self._files) or self.client is None:
-            if text:
-                self.draftRestored.emit(text)
+            self.restore_draft(here, text)
             return
         if self._model_id not in self.models:
             self.show_error(tr("Нет доступной модели"))
-            self.draftRestored.emit(text)
+            self.restore_draft(here, text)
             return
         self._send(text, self._model_id, self._depth(), self.current)
 
     def _send(self, text: str, model_id: str, effort: str, target: str | None, *, confirmed: bool = False,
-              sending: list[dict[str, Any]] | None = None) -> None:  # fmt: skip
+              sending: list[dict[str, Any]] | None = None, origin: str = "") -> None:  # fmt: skip
+        """`origin`: the chat the message was written in, by its draft's key - a new chat's message is sent again,
+        after the budget's question, to the chat already made for it (`target`), and is the new chat's all the same."""
         client = self.client
+        origin = origin or target or NEW_CHAT
+        self._sending.add(origin)
+        self.busyChanged.emit()
         if sending is None:  # the files go with this message; back in the composer if it does not go out
             sending = list(self._files)
             self._set_files([])
@@ -1825,11 +1856,23 @@ class Controller(QObject):
         def give_up(made: str | None) -> None:
             if made:  # the chat made for a message that did not go out stays empty: remove it
                 self.bg.run(lambda: client.delete_conversation(made))
-            self.draftRestored.emit(text)
+            self.restore_draft(origin, text)
             if sending and not self._files:
                 self._set_files(sending)
 
+        def settled(conversation_id: str | None, error: Exception | None = None) -> None:
+            if origin == NEW_CHAT:
+                self._new_chat_settled(conversation_id, error)
+            else:
+                self._sending.discard(origin)
+                self.busyChanged.emit()
+
+        def sent(conversation_id: str) -> None:
+            self._sent(conversation_id)
+            settled(conversation_id)
+
         def failed(error: Exception) -> None:
+            settled(None, error)
             made = getattr(error, "conversation_id", None) if target is None else None
             if getattr(error, "code", None) == "budget_exceeded":
                 over = error.data.get("budgets", [])
@@ -1837,7 +1880,8 @@ class Controller(QObject):
 
                     def decide(yes: bool) -> None:
                         if yes:
-                            self._send(text, model_id, effort, made or target, confirmed=True, sending=sending)
+                            self._send(text, model_id, effort, made or target, confirmed=True, sending=sending,
+                                       origin=origin)  # fmt: skip
                         else:
                             give_up(made)
 
@@ -1849,7 +1893,7 @@ class Controller(QObject):
                 self.show_error(str(error))
             give_up(made)
 
-        self.bg.run(send, self._sent, failed)
+        self.bg.run(send, sent, failed)
 
     def _sent(self, conversation_id: str) -> None:
         self.busy.add(conversation_id)
@@ -1876,6 +1920,11 @@ class Controller(QObject):
         if self.current:
             done(self.current)
             return
+        self._chat_waiters.append((done, failed))
+        if NEW_CHAT in self._sending:  # (Ч11) it is being made - for a message, or for who asked before: that chat
+            return
+        self._sending.add(NEW_CHAT)
+        self.busyChanged.emit()
         client = self.client
         attach = list(self._chat_projects)
         refusal = self._context_settings.get("refusal_vector") or ""
@@ -1894,9 +1943,21 @@ class Controller(QObject):
         def made(conversation_id: str) -> None:
             self._adopt(conversation_id)
             self.chatsChanged.emit()
-            done(conversation_id)
+            self._new_chat_settled(conversation_id)
 
-        self.call_or_fail(make, made, failed)
+        self.call_or_fail(make, made, lambda error: self._new_chat_settled(None, error))
+
+    def _new_chat_settled(self, conversation_id: str | None, error: Exception | None = None) -> None:
+        """(Ч11) The chat that the new chat's first message or `ensure_chat` had made is there, or was not made: the
+        new chat takes messages again, and those who waited for the chat hear of it."""
+        self._sending.discard(NEW_CHAT)
+        waiters, self._chat_waiters = self._chat_waiters, []
+        self.busyChanged.emit()
+        for done, failed in waiters:
+            if conversation_id:
+                done(conversation_id)
+            else:
+                failed(error or HubError(tr(NOT_CONNECTED)))
 
     @Slot()
     def continueAnswer(self) -> None:

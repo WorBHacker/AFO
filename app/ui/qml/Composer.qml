@@ -40,6 +40,7 @@ Item {
         }
         if (!App.busyNow) {
             if (message.trim() === "" && App.attachments.length === 0) return
+            if (App.sendingNow) return  // the message before this one is still on its way: these words wait here
             area.text = ""
         }
         App.send(message)
@@ -47,7 +48,8 @@ Item {
 
     Connections {
         target: App
-        function onDraftRestored(text) { if (area.text === "") area.text = text }
+        // a message that did not go out: its words, and after them what was typed here since - the window joined them
+        function onDraftRestored(text) { area.text = text }
         // each chat has its own draft: another chat opened, its text in the input
         function onCurrentChanged() {
             const kept = App.draftFor(App.currentId)
@@ -421,6 +423,7 @@ Item {
                 wrapMode: TextArea.Wrap
                 placeholderText: Goal.steering ? qsTr("Цель в работе: напишите уточнение — модель прочтёт его в начале следующего хода, не прерывая этот")
                                  : App.busyNow ? qsTr("Пока модель отвечает, можно набирать следующий вопрос…")
+                                 : App.sendingNow ? qsTr("Сообщение отправляется…")
                                  : qsTr("Спросите что-нибудь…  @ — проект или файл, /цель — работать до результата, Enter — отправить")
                 placeholderTextColor: Theme.p.faint
                 color: Theme.p.text
@@ -605,7 +608,8 @@ Item {
                     width: 32
                     height: 32
                     hoverEnabled: true
-                    enabled: send.stops || area.text.trim() !== "" || App.attachments.length > 0
+                    // not while the message before is on its way to the hub: the next one waits in the input
+                    enabled: send.stops || !App.sendingNow && (area.text.trim() !== "" || App.attachments.length > 0)
                     onClicked: composer.submit()
                     background: Rectangle {
                         radius: 6
