@@ -225,6 +225,7 @@ class Slow:
         self.pieces = 100
         self.silent = False
         self.fail = False
+        self.broken = False  # the connection closed after the pieces: no end, no count, no [DONE]
         self.asked: list[dict] = []
         self.began = threading.Event()  # an answer's first piece went out
         self.closed = threading.Event()
@@ -283,6 +284,8 @@ class Slow:
                                 return
                         if self.gone(Slow.PIECE_S):
                             return
+                    if slow.broken:
+                        return
                     self.say({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
                     self.say({"choices": [], "usage": Slow.USAGE})
                     self.wfile.write(b"data: [DONE]\n\n")
@@ -442,6 +445,31 @@ def test_a_chats_answer_stopped_midway_counts_what_was_sent(served, slow):
     assert rows[0]["input_tokens"] >= sent and rows[0]["estimated"] == 1, rows  # on the old code: 0 in, not marked
     assert rows[0]["cost_usd"] >= sent * Paid.PRICES["input"] / 1_000_000
     assert answer["usage"]["input_tokens"] == rows[0]["input_tokens"]  # the window shows the same
+
+
+def test_an_answer_the_provider_broke_off_counts_its_prompt(served, slow):
+    """The internal errors' audit, ВО79, the part left after Ч12: an answer the provider broke off - its connection
+    closed midway, no end, no count - is kept (Ч13), and its row said 0 tokens in, not an estimate: the service took
+    its money for the whole prompt, the spending and the budgets counted a token per piece. Now it is counted as a
+    stopped one is - the prompt by the size of what was sent, marked an estimate -, in a chat and through
+    /v1/openai."""
+    client = paid(served, slow)
+    slow.pieces, slow.broken = 2, True
+    sent = len(LONG[0]["content"]) // 4  # at least: no measure of the hub's counts a token longer than four signs
+    cid = served.http.post("/v1/conversations", json={}).json()["id"]
+    body = {"content": LONG[0]["content"], "model_id": "paid/big"}
+    assert served.http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
+    answer = served.wait_idle(cid, timeout=10)["messages"][-1]
+    assert answer["role"] == "assistant" and answer["content"][0]["text"] == Slow.PIECE * 2, answer
+    asked = "SELECT input_tokens, estimated, meta FROM usage WHERE conversation_id = ?"
+    rows = served.app.state.db.call(lambda c: [dict(r) for r in c.execute(asked, (cid,))])
+    assert len(rows) == 1 and json.loads(rows[0]["meta"])["stop_reason"] == "broken_off", rows
+    assert rows[0]["input_tokens"] >= sent and rows[0]["estimated"] == 1, rows  # on the old code: 0 in, not marked
+    proxied = client.post("/v1/openai/chat/completions", json={"model": "paid/big", "messages": LONG})
+    assert proxied.status_code == 200, proxied.text
+    row = spent(served)[-1]
+    assert row["name"] == "cline" and row["meta"]["stop_reason"] == "broken_off", row
+    assert row["input_tokens"] >= sent and row["estimated"] == 1 and row["meta"]["cancelled"] is False, row
 
 
 def test_a_request_that_ended_leaves_one_row_and_one_the_provider_failed_none(served, slow):

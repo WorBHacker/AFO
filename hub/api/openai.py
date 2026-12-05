@@ -26,7 +26,7 @@ from .. import budgets, fit, model_settings, store
 from ..auth import Client
 from ..claude_code import PROVIDER as CLAUDE_CODE
 from ..gateway import GatewayError
-from ..gateway.base import StreamEvent, cost_usd, until_cancelled
+from ..gateway.base import BROKE_OFF, StreamEvent, cost_usd, until_cancelled
 from ..gpu_card import GIVEN_WORDS, OPENAI, ask_as
 from ..openai_proxy import (
     EFFORTS,
@@ -164,8 +164,8 @@ async def _complete(request: Request, client: Client, body: dict[str, Any]) -> J
             cut = cancel.is_set()
             leaving.cancel()
             usage = (end.usage if end else None) or {}
-            if cut:
-                await record(fit.cut_usage(usage, model, messages, tools, received), end, True)
+            if cut or (end is not None and end.stop_reason == BROKE_OFF):  # (ВО79) broken off: no count came either
+                await record(fit.cut_usage(usage, model, messages, tools, received), end, cut)
             elif end is not None:
                 await record(usage, end, False)
             answer.end = end

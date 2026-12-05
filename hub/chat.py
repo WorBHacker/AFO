@@ -916,7 +916,8 @@ class ChatService:
                 model = spare
                 provider, model_ref, cloud, ctx, system, params, version = await setup(model)
                 continue
-            if completion.cancelled:  # «Стоп»: the service's count comes with the end that never came (Ч12)
+            if completion.cancelled or completion.stop_reason == BROKE_OFF:  # «Стоп», or the provider broke it off
+                # (ВО79): the service's count comes with the end that never came (Ч12)
                 received = len(completion.text) + len(completion.reasoning)
                 completion.usage = fit.cut_usage(completion.usage or {}, model, prompt, tools, received)
             completion.settings_version = version

@@ -95,10 +95,11 @@ def calibrate(actual: int, prompt: list[dict[str, Any]], tools: list[dict] | Non
 
 def cut_usage(usage: dict[str, Any], model: dict[str, Any], messages: list[dict[str, Any]],
               tools: list[dict[str, Any]] | None, received: int) -> dict[str, Any]:  # fmt: skip
-    """The count of an answer cut off before its end - by its client's leaving (/v1/openai, ВО53) or by «Стоп» in a
-    chat (the «Чаты» audit, Ч12) -, an estimate: the provider's own figures where it had them, and where it had not -
-    the chat API's count of the prompt comes with the answer's end, which never came - the size of what was sent and
-    of the `received` characters, by this module's measure. The prompt counts once an answer began or the model is a
+    """The count of an answer cut off before its end - by its client's leaving (/v1/openai, ВО53), by «Стоп» in a
+    chat (the «Чаты» audit, Ч12) or by the provider, its connection closed midway (ВО79) -, an estimate: the
+    provider's own figures where it had them, and where it had not - the chat API's count of the prompt comes with the
+    answer's end, which never came - the size of what was sent and of the `received` characters, by this module's
+    measure. The prompt counts once an answer began or the model is a
     cloud one: a local request may not have reached its model yet (the card's gate, a model loading)."""
     prompt = int(usage.get("input_tokens") or 0)
     answer = max(int(usage.get("output_tokens") or 0), math.ceil(received / CHARS_PER_TOKEN))
