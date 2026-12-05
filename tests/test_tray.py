@@ -186,11 +186,13 @@ HTTPServer((host, int(port)), Handler).serve_forever()
 @pytest.fixture
 def swap(tmp_path):
     """A llama-swap.exe that runs: the venv's launcher under that name (Windows sees llama-swap.exe, its Python runs
-    the stand-in), with its --config and --listen as AFO starts it."""
+    the stand-in), with its --config and --listen as AFO starts it. On a Mac the interpreter's own program under the
+    name llama-swap: a framework build's python (python.org's, Homebrew's - GitHub's Mac, M1.7) starts Python.app's,
+    and the process was «Python», no llama-swap to the hub."""
     folder = tmp_path / "swap"
     (folder / "Scripts").mkdir(parents=True)
-    exe = folder / "Scripts" / "llama-swap.exe"
-    shutil.copy(sys.executable, exe)
+    exe = folder / "Scripts" / autostart.SWAP_PROGRAM
+    shutil.copy(sys.executable if os.name == "nt" else psutil.Process().exe(), exe)
     shutil.copy(Path(sys.prefix) / "pyvenv.cfg", folder / "pyvenv.cfg")
     (folder / "server.py").write_text(SWAP, encoding="utf-8")
     port = free_port()

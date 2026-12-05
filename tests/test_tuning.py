@@ -929,11 +929,13 @@ HTTPServer(("127.0.0.1", int(flag("--port"))), Handler).serve_forever()
 
 
 @pytest.fixture
-def spec_server(setup, tmp_path):
+def spec_server(setup, tmp_path, monkeypatch):
     """The config's llama-server is a stand-in that runs (a .cmd: Windows starts it as a program) with b11899's
-    --help; a draft model's file beside the model's."""
+    --help; a draft model's file beside the model's. One that does not answer fails its test in a minute - not the
+    whole run after the hub's ten (GitHub's Mac, M1.7)."""
     from tests.test_llama_config import HELP
 
+    monkeypatch.setattr(tuning, "SERVE_TIMEOUT_S", 60.0)
     folder = tmp_path / "llama.cpp"
     (folder / "server.py").write_text(SERVER, encoding="utf-8")
     (folder / "help.txt").write_text(HELP, encoding="utf-8")

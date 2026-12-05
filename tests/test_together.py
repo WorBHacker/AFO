@@ -125,7 +125,12 @@ def test_stages_that_go_on_are_not_going_round_in_circles(hub, repo):  # noqa: F
     set_goal(hub, conv, milestones=["Создать a.txt", "Создать b.txt", "Создать done.txt"])
     done = settled(hub, conv, "achieved", "blocked")
     routes = [c["route"] for c in done["checks"]]
-    assert routes == ["continue", "continue", "achieved"], f"routes {routes}, the goal {done['goal']['detail']!r}"
+    # each check as it was: a stage not taken says why (an extra turn on GitHub's Mac once, M1.7)
+    seen = [(c["turn"], c["route"], c["verdict"], c["detail"][:120],
+             [r for r in c["results"] if r.get("kind") in ("stage", "found")]) for c in done["checks"]]  # fmt: skip
+    assert routes == ["continue", "continue", "achieved"], (
+        f"routes {routes}, the goal {done['goal']['detail']!r}, the checks {seen}, {len(worker.prompts)} answers"
+    )
 
 
 def test_the_strong_models_plan_outlives_the_first_stage(hub, repo):  # noqa: F811
@@ -2156,7 +2161,7 @@ def test_the_project_editors_save_button_writes_the_file(hub, repo, qapp):  # no
     project's editor called `Editor.check()` without its tab - the slot has wanted one since 14.4 - and QML threw
     before `Editor.save()`: the file stayed as it was (the user's window, 24.11). Ctrl+S in the editor saved. A
     person's click on the button, through the real hub: the file on the disk is the text typed."""
-    from PySide6.QtCore import QEvent, QObject, Qt
+    from PySide6.QtCore import QEvent, QObject, QPointF, Qt
     from PySide6.QtGui import QGuiApplication, QKeyEvent
 
     pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
@@ -2172,8 +2177,18 @@ def test_the_project_editors_save_button_writes_the_file(hub, repo, qapp):  # no
         app.projects.openProject(pid)
         app.projects.openFile("src/app.py", False)
         wait_until(lambda: app.projects.file.get("path") == "src/app.py", timeout=10)
-        click(window, item_named(window.contentItem(), "editFile"))
-        wait_until(lambda: app.editor.editing and not app.editor.busy, timeout=10)
+        edit = item_named(window.contentItem(), "editFile")
+        click(window, edit)
+        try:
+            wait_until(lambda: app.editor.editing and not app.editor.busy, timeout=10)
+        except AssertionError:  # what the window was at: on GitHub's Windows the file was not taken to edit (M1.7)
+            spot = edit.mapToScene(QPointF(edit.width() / 2, edit.height() / 2))
+            file = {k: app.projects.file.get(k) for k in ("path", "editBlock", "binary", "missing", "diffMode")}
+            raise AssertionError(
+                f"not editing: «Править» visible {edit.property('visible')}, enabled {edit.property('enabled')}, at "
+                f"{spot.x():.0f},{spot.y():.0f} of {window.width()}x{window.height()}; the editor opening "
+                f"{app.editor._opening}, busy {app.editor.busy}; the file {file}; said {quick.warnings}"
+            ) from None
         body = item_named(window.contentItem(), "editorText")
         wait_until(lambda: body.property("text") == before.decode("utf-8"), timeout=10)
         window.requestActivate()
