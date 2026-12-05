@@ -428,6 +428,40 @@ def test_mac_shells():
 
 
 @mac_only
+def test_every_mac_terminal_runs_its_command(tmp_path):
+    """M1.7: the helper's child and the helper both put the child in its own group (setpgid) - a Mac refuses the
+    second of the two now and then (EPERM, though the group is already the child's): the child ended with Python's
+    traceback, its command never ran, and the terminal ended with code 1 - a goal's check took it for a failure of
+    the command, now and then another one (GitHub's Mac). A thousand starts side by side: each runs its command."""
+    import concurrent.futures
+    import time
+
+    from hub.pty_mac import ConsoleError, shell_launch, spawn
+
+    def start(_n):
+        console = spawn(shell_launch("sh", "exit 3"), tmp_path, None, 80, 24)
+        said, deadline = "", time.monotonic() + 30
+        try:
+            while time.monotonic() < deadline:
+                try:
+                    said += console.read()
+                except ConsoleError:
+                    break
+                if not console.alive():
+                    said += console.read()
+                    break
+                time.sleep(0.005)
+            return console.exit_code(), said
+        finally:
+            console.close()
+
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        ended = list(pool.map(start, range(1000)))
+    failed = [(code, said[-300:]) for code, said in ended if code != 3 or said]
+    assert not failed, (len(failed), failed[:2])
+
+
+@mac_only
 def test_a_mac_terminal_is_a_real_pty(db, tmp_path):
     """Rule 3's real console, on a Mac (M1.2): a program run directly in a pseudo-terminal of the system; the login
     shell given a command, with the terminal type the window's emulator speaks; a letter split between two reads

@@ -57,12 +57,23 @@ log = logging.getLogger("hub.terminals")
 TAKE = "import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); os.execv(sys.argv[1], sys.argv[1:])"
 # a command's or a program's: the helper leads the session, the program is its child in front; at its end the helper
 # takes the terminal back (its own group is in front then: its end signals nobody) and ends with the program's code.
-# HUP and TERM it hears and waits on: stopping the terminal ends the program, and its code is the terminal's
+# HUP and TERM it hears and waits on: stopping the terminal ends the program, and its code is the terminal's.
+# The child's own group is made by both, the child and the helper (whichever comes first): a Mac refuses the second
+# of the two now and then - EPERM, though the group is the child's already (1 start in 100-300 side by side): the
+# child died with Python's traceback, its command never ran, and the terminal ended with code 1 (M1.7). A refusal
+# is taken for done when the group is the child's; else it is asked again
 STAY = """import fcntl, os, signal, sys, termios
 fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 pid = os.fork()
 if pid == 0:
-    os.setpgid(0, 0)
+    for tried in range(100):
+        try:
+            os.setpgid(0, 0)
+        except PermissionError:
+            if tried == 99:
+                raise
+        if os.getpgrp() == os.getpid():
+            break
     signal.signal(signal.SIGTTOU, signal.SIG_IGN)
     os.tcsetpgrp(0, os.getpgrp())
     signal.signal(signal.SIGTTOU, signal.SIG_DFL)
