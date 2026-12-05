@@ -1340,8 +1340,11 @@ class Visual:
             if cancel.is_set() and not stopping:
                 stopping = True
                 await self.cancel(job_id)
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(cancel.wait(), STEP_S)
+            if stopping:  # (the Studio's audit, Б18) `cancel.wait()` returns at once from now: it asked the database
+                await asyncio.sleep(STEP_S)  # for the job without a pause until the job had ended
+            else:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(cancel.wait(), STEP_S)
         return done
 
     async def handle_video(self, conversation_id: str, call: dict[str, Any],
@@ -1889,6 +1892,13 @@ class Visual:
             await self.with_ffmpeg(poster, lambda program: ffmpeg.poster(program, target, poster))
         except VisualError as exc:
             log.warning("improved video %s: no poster: %s", job_id, exc)
+        if job_id in self._stopping or cancel.is_set():
+            # (the Studio's audit, Б9) ✕ at the very end - the video being put together of its frames, its poster
+            # made: nothing looked at the stop there, and the job the person had refused ended «готово»
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(unlink_all, [target, poster])
+            await self._set(job_id, status="cancelled", error="", seconds=round(time.monotonic() - start, 1))
+            return
         await self._set(job_id, status="done", error="", file=name, frames=frames,
                         seconds=round(time.monotonic() - start, 1))  # fmt: skip
 

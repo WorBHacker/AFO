@@ -687,6 +687,57 @@ def test_an_improved_video_is_a_job_of_the_studios_queue_beside_its_source(stand
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_a_stop_at_the_very_end_of_an_improvement_is_a_stop_and_waiting_for_it_does_not_spin(stand, monkeypatch):
+    """The Studio's audit, Б9 (the end of «Улучшить») and Б18. ✕ or a film's «Стоп» while the improved video was
+    being put together of its frames, or its poster made: nothing looked at the stop there, and the job ended
+    «готово» - the video the person had just refused lay in «Последние». Now it ends «отменено» with nothing left.
+    And the one waiting for a stopped job to end (`Visual.until_done`: a film's shooting, a chat's tool) asked the
+    database for it without a pause for as long as the job went on ending - thousands of reads a second, each
+    taking the database's lock from the rest of the hub. Now it asks at the usual step."""
+    from hub import visual
+
+    hub = stand  # noqa: F811
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: Path(FFMPEG))
+    install(hub, "smooth")
+    source_id = a_video_job(hub)
+    at, go, put = threading.Event(), threading.Event(), ffmpeg.from_frames
+
+    def held(*args, **kwargs):  # the video is being put together of its frames - the hub's own, a real ffmpeg
+        at.set()
+        go.wait(30)
+        return put(*args, **kwargs)
+
+    monkeypatch.setattr(ffmpeg, "from_frames", held)
+    job_id = hub.post("/v1/visual/improve", json={"from_job": source_id, "motion": "slow2"}).json()["job"]["id"]
+    assert at.wait(30), "the improvement did not come to its end"
+    reads, job_of = [], visual.job
+
+    def counted(conn, wanted):
+        reads.append(wanted)
+        return job_of(conn, wanted)
+
+    monkeypatch.setattr(visual, "job", counted)
+    ended = []
+
+    async def stopped():  # as a film's «Стоп» does: the job is stopped, and waited for
+        stop = asyncio.Event()
+        stop.set()
+        return await hub.app.state.visual.until_done(job_id, stop)
+
+    waiting = threading.Thread(target=lambda: ended.append(hub.portal.call(stopped)))
+    waiting.start()
+    time.sleep(1.0)
+    spun = len(reads)
+    go.set()
+    waiting.join(30)
+    assert ended and ended[0]["status"] == "cancelled" and ended[0]["error"] == ""  # the old code: «done»
+    assert spun < 100, spun  # the old code: thousands in that second
+    media = hub.app.state.visual.media
+    assert not [path.name for path in media.rglob("*") if path.is_file() and path.name.startswith(job_id)]
+    assert (media / f"2026-11/{source_id}.mp4").is_file()
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
 def test_the_windows_client_improves_a_video_through_the_hub(stand, monkeypatch):
     """54.6: what the window asks, as it asks it (app/hub_client.py) - the parts, «Скачать», «Стоп», «Удалить»,
     «Улучшить», the job - against the real hub; what the hub refuses comes as its words; `enhance.*` reaches the
