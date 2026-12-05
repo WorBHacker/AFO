@@ -3928,20 +3928,26 @@ def test_a_key_file_goes_to_the_hub_as_it_is(app, tmp_path):
     key_file = tmp_path / "project-1234-0123456789ab.json"
     key_file.write_text('{\n  "type": "service_account"\n}\n', encoding="utf-8")
     conns.saveFile("vertex_service_account", key_file.as_uri())
-    wait_until(lambda: app.client.secret_calls)
+    wait_until(lambda: app.client.secret_calls and not conns.busy)
     assert app.client.secret_calls == [("set", "vertex_service_account", '{\n  "type": "service_account"\n}')]
-    conns.saveFile("vertex_service_account", (tmp_path / "gone.json").as_uri())
-    assert conns.error.startswith("Файл не прочитан") and len(app.client.secret_calls) == 1
+
+    def refused(file: str) -> str:
+        """The file read off the window's thread (the settings' audit, Н42 b: a key file on a dead network share
+        held the window for the share's time-out): nothing is said yet when saveFile returns; then why not."""
+        conns.saveFile("vertex_service_account", (tmp_path / file).as_uri())
+        assert conns.error == "" and conns.busy
+        wait_until(lambda: not conns.busy)
+        assert len(app.client.secret_calls) == 1
+        return conns.error
+
+    assert refused("gone.json").startswith("Файл не прочитан")
     # the settings' audit (Н32): the window's limit is the hub's - 20 000 characters; past it the hub refused in
     # pydantic's English, and a file of 20 001-64K went that way
     (tmp_path / "big.json").write_text("x" * 20_001, encoding="utf-8")
-    conns.saveFile("vertex_service_account", (tmp_path / "big.json").as_uri())
-    assert conns.error == "Это не файл ключа: он длиннее 20 000 знаков" and len(app.client.secret_calls) == 1
+    assert refused("big.json") == "Это не файл ключа: он длиннее 20 000 знаков"
     (tmp_path / "big.json").write_text("x" * 70_000, encoding="utf-8")
-    conns.saveFile("vertex_service_account", (tmp_path / "big.json").as_uri())
-    assert conns.error == "Это не файл ключа: он длиннее 20 000 знаков" and len(app.client.secret_calls) == 1
+    assert refused("big.json") == "Это не файл ключа: он длиннее 20 000 знаков"
     (tmp_path / "wide.json").write_text("я" * 20_000 + "\n", encoding="utf-8")  # 40 000 bytes, 20 000 characters
-    wait_until(lambda: not conns.busy)
     conns.saveFile("vertex_service_account", (tmp_path / "wide.json").as_uri())
     wait_until(lambda: len(app.client.secret_calls) == 2 and not conns.busy)
     assert app.client.secret_calls[-1] == ("set", "vertex_service_account", "я" * 20_000)

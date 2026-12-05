@@ -314,21 +314,35 @@ class Connections(QObject):
 
     @Slot(str, str)
     def saveFile(self, name: str, url: str) -> None:
-        """A key file chosen on disk goes to the hub as it is: the hub keeps only what signs in."""
+        """A key file chosen on disk goes to the hub as it is: the hub keeps only what signs in. It is read on a pool
+        thread (the settings' audit, Н42 b): one on a dead network share held the window for the share's time-out."""
+        if self._busy:
+            return
         path = Path(QUrl(url).toLocalFile() or url)
         too_long = tr("Это не файл ключа: он длиннее 20 000 знаков")
-        try:
-            if path.stat().st_size > 4 * KEY_FILE_MAX + 64:  # longer however it is written: not read at all
-                self._say(too_long)
-                return
-            text = path.read_text(encoding="utf-8-sig")
-        except (OSError, ValueError) as exc:
-            self._say(tr("Файл не прочитан: {error}", error=exc))
-            return
-        if len(text.strip()) > KEY_FILE_MAX:  # the hub's own limit - past it, its refusal was in English (Н32)
-            self._say(too_long)
-            return
-        self.save(name, text)
+
+        def read() -> tuple[str, str]:
+            """("text", the file's text), ("long", "") - too long to be a key file, ("error", why not read)."""
+            try:
+                if path.stat().st_size > 4 * KEY_FILE_MAX + 64:  # longer however it is written: not read at all
+                    return "long", ""
+                text = path.read_text(encoding="utf-8-sig")
+            except (OSError, ValueError) as exc:  # not there, no right, not UTF-8: said, not a bug of the window's
+                return "error", str(exc)
+            # the hub's own limit: past it, its refusal was in English (Н32)
+            return ("long", "") if len(text.strip()) > KEY_FILE_MAX else ("text", text)
+
+        def done(found: tuple[str, str]) -> None:
+            self._busy = False
+            kind, text = found
+            if kind == "text":
+                self.save(name, text)
+            else:
+                self._say(too_long if kind == "long" else tr("Файл не прочитан: {error}", error=text))
+
+        self._busy, self._error = True, ""
+        self.changed.emit()
+        self.app.bg.run(read, done, lambda error: done(("error", str(error))))
 
     @Slot(str)
     def remove(self, name: str) -> None:
