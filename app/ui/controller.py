@@ -1750,19 +1750,26 @@ class Controller(QObject):
 
     @Slot()
     def stopHub(self) -> None:
+        """«Остановить хаб и выйти»: everything stops, as «Выход» in the tray (43.2) - the hub, the models it loaded
+        and llama-swap AFO starts (one another AFO copy goes through stays); the hub alone left them in the video
+        memory (the settings' audit, Н52)."""
+
         def decide(yes: bool) -> None:
             if not yes:
                 return
 
             def stop() -> None:
                 try:
-                    self.client.shutdown()
+                    self.client.shutdown(everything=True)
                 except HubError as exc:
                     log.warning("shutdown: %s", exc)
 
             self.bg.run(stop, lambda _r: QGuiApplication.quit(), lambda _e: QGuiApplication.quit())
 
-        self._ask(tr("Остановить хаб?"), tr("Идущие ответы прервутся. Окно закроется."), tr("Остановить"), decide)
+        self._ask(tr("Остановить хаб?"),
+                  tr("Остановятся хаб и окно: идущие ответы и работа «Студии» прервутся, загрузки моделей встанут на "
+                     "паузу; модели выгрузятся, llama-swap, который запускает AFO, остановится."),
+                  tr("Остановить"), decide)  # fmt: skip
 
     # ================= sending =================
 

@@ -38,7 +38,13 @@ Sheet {
             text: qsTr("Проверить систему…")
             onClicked: { sheet.close(); App.openUi("check-system") }
         }
-        PlainButton { iconName: "cpu"; text: qsTr("Выгрузить локальную модель"); onClicked: App.unloadLocal() }
+        // asked first, as the sidebar's button (the settings' audit, Н53): an answer going on is cut
+        PlainButton {
+            objectName: "hubUnload"
+            iconName: "cpu"
+            text: qsTr("Выгрузить локальную модель")
+            onClicked: App.askUnloadLocal()
+        }
         PlainButton { kind: "danger"; iconName: "power"; text: qsTr("Остановить хаб и выйти"); onClicked: App.stopHub() }
     }
     // D30: snapshots of changed files, the agent's screen snapshots, terminal logs - a term and a size per kind

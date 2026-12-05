@@ -11701,6 +11701,48 @@ def test_what_the_hub_keeps_in_the_settings(qapp):
         quick.close()
 
 
+def test_unloading_the_local_model_from_the_hub_sheet_is_asked_first(qapp):
+    """The settings' audit, Н53: «Выгрузить локальную модель» in «Настройки → Хаб» unloaded at once - an answer going
+    on was cut with no question, while the sidebar's button asks first. The sheet's asks the same question now."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.status.get("loaded") == ["coder"])
+        sheet = quick.window.findChild(QObject, "settingsHub")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened"))
+        click(quick.window, item_saying(sheet.property("contentItem"), "Выгрузить локальную модель"))
+        QApplication.processEvents()
+        assert app.question.get("title") == "Выгрузить coder?" and app.question["confirm"] == "Выгрузить"
+        assert getattr(client, "unloaded", 0) == 0  # asked, nothing done yet
+        app.answer(True)
+        wait_until(lambda: getattr(client, "unloaded", 0) == 1)
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_stopping_the_hub_from_its_sheet_stops_everything_and_says_what_goes(app):
+    """The settings' audit, Н52: «Остановить хаб и выйти» stopped the hub alone - llama-swap and the loaded model
+    stayed in the video memory - and its question said only that answers would be cut. It stops everything now, as
+    «Выход» in the tray does, and the question says what goes with it."""
+    stops = []
+    app.client.shutdown = lambda everything=False: stops.append(everything)
+    app.stopHub()
+    asked = dict(app.question)
+    app.answer(True)
+    wait_until(lambda: stops and not app.bg.busy)
+    assert stops == [True]
+    assert asked["title"] == "Остановить хаб?" and asked["confirm"] == "Остановить"
+    assert "модели выгрузятся" in asked["text"] and "llama-swap" in asked["text"] and "на паузу" in asked["text"]
+
+
 def test_the_memory_reserves_in_the_models_settings(qapp):
     """38.3 (2026-11-12, the user's word: «запасы для опытных меняются в Настройки → Модели»): the sheet shows what a
     model may not count on of the memory, as the hub keeps it, and changes it; «По умолчанию» brings the hub's
