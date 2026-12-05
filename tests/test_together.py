@@ -1269,6 +1269,59 @@ def test_a_batch_the_hub_stopped_under_goes_on_after_the_restart(served, monkeyp
         after.close()
 
 
+def test_a_task_given_to_one_agent_is_waited_for_after_the_restart(served, monkeypatch, caplog):
+    """The agents' audit, #5: a coordinator's delegate_task - one task for one agent - across a hub's stop. The stop
+    answered the call with «agent «X» running» (an error), and after the restart both runs went on apart: the
+    sub-run finished its work with nobody waiting for it, the coordinator was told «the hub restarted, look where you
+    stopped» and gave the same task again - done twice, paid twice. Now the call stays open at the stop, and after
+    the restart the coordinator waits for its sub-run's end and gets its answer as the call's result. The hub really
+    stops, another starts on the same data."""
+    from tests.test_agents import ByTask, delegate
+
+    provider = ByTask("cloudy", "cloud", {"Сделай дело": [[delegate("Писатель", "долго")]]}, pause=30)
+    the_next_hub_has(monkeypatch, provider)
+    served.app.state.gateway.register(provider)
+    assert served.http.post("/v1/models/sync").status_code == 200
+
+    def profile(name, tools):
+        body = {"name": name, "instructions": "Работаешь.", "model_id": "cloudy/echo", "mode": "ask", "tools": tools,
+                "project_ids": [], "max_steps": 10}  # fmt: skip
+        made = served.http.post("/v1/agents", json=body)
+        assert made.status_code == 201, made.text
+        return made.json()
+
+    profile("Писатель", [])
+    boss = profile("Координатор", ["delegate_task"])
+    run_id = served.http.post(f"/v1/agents/{boss['id']}/runs", json={"task": "Сделай дело"}).json()["id"]
+    wait(lambda: provider.active == 1)  # the sub-run works, the coordinator waits for it
+    with caplog.at_level(logging.ERROR):
+        served.close()
+    assert errors_in(caplog) == []
+    with closing(sqlite3.connect(data_paths().db)) as conn:
+        answered = conn.execute("SELECT COUNT(*) FROM messages WHERE conversation_id = ? AND role = 'tool'",
+                                (run_id,)).fetchone()[0]  # fmt: skip
+        runs = conn.execute("SELECT parent_run IS NOT NULL, status FROM agent_runs ORDER BY created_at").fetchall()
+    assert answered == 0  # the old code: answered «agent «Писатель» running», an error
+    assert runs == [(0, "running"), (1, "running")]
+
+    provider.pause = 0.05
+    after = cc.LiveHub()
+    try:
+        wait(lambda: after.http.get(f"/v1/runs/{run_id}").json()["status"] in ("done", "error", "cancelled"),
+             timeout=30)  # fmt: skip
+        assert after.http.get(f"/v1/runs/{run_id}").json()["status"] == "done"
+        (child,) = [r for r in after.http.get("/v1/runs").json()["runs"] if r["parent_run"] == run_id]
+        assert child["status"] == "done"  # one sub-run: the task was not given again
+        said = [b for m in after.http.get(f"/v1/conversations/{run_id}").json()["messages"] if m["role"] == "tool"
+                for b in m["content"]]  # fmt: skip
+        assert [(b["id"], b["error"], b["output"]) for b in said] == [
+            ("d1", False, "agent «Писатель» finished. Its answer:\nответ: долго")]  # fmt: skip
+        told = [m["content"] for m in provider.calls[-1][1] if m["role"] == "user"][-1]
+        assert "its answer is your delegate_task call's result now" in told
+    finally:
+        after.close()
+
+
 def the_next_hub_has(monkeypatch, *providers):
     """The hub started next in this test has these stand-in models from its start, as it has the real ones: its
     gateway is made inside its start, before `AgentRunner.start` lets the runs go on."""

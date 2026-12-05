@@ -126,6 +126,8 @@ UNCHECKED = "the hub restarted before the task was checked: nobody checks it now
 RESUMED = "[AFO hub] The hub restarted while you worked on this task. Look at where you stopped and go on."
 BATCH_RESUMED = ("[AFO hub] The hub restarted while your batch of tasks ran; the batch went on, and its board is your "
                  "delegate_tasks call's result now. Go on from there.")  # fmt: skip
+TASK_RESUMED = ("[AFO hub] The hub restarted while the agent you gave a task to worked; it went on, and its answer is "
+                "your delegate_task call's result now. Go on from there.")  # fmt: skip
 NOT_KEPT = "the hub restarted during this turn: what this call did, if anything, was not kept"
 FIELDS = ("name", "instructions", "model_id", "tools", "mode", "project_ids", "max_steps", "max_minutes", "budget_usd")
 
@@ -738,6 +740,32 @@ def _answer_batch_call(conn: sqlite3.Connection, coordinator: str, said: str, er
     return store.add_message(conn, coordinator, "tool", results)
 
 
+def _open_task_calls(conn: sqlite3.Connection, coordinator: str) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """The calls the coordinator's last turn left unanswered, and - for its delegate_task calls - the sub-run each had
+    begun: call id -> run id (the agents' audit, #5). A sub-run of that turn is one made for the coordinator after
+    the turn's message, not a batch's task, for the agent and with the task the call names. ([], {}): no sub-run to
+    wait for or to answer with - the run goes on as any other."""
+    messages = store.get_messages(conn, coordinator)
+    answered = {b.get("id") for m in messages if m.role == "tool" for b in m.content}
+    last = next((m for m in reversed(messages) if m.role == "assistant"), None)
+    calls = [b for b in (last.content if last else []) if b.get("type") == "tool_call" and b.get("id") not in answered]
+    if last is None or not any(b.get("name") == DELEGATE["name"] for b in calls):
+        return [], {}
+    left = [dict(r) for r in conn.execute(
+        "SELECT conversation_id, profile_name, task FROM agent_runs WHERE parent_run = ? AND created_at >= ? AND"
+        " conversation_id NOT IN (SELECT run_id FROM delegated_tasks WHERE run_id IS NOT NULL)"
+        " ORDER BY created_at, rowid", (coordinator, last.created_at)).fetchall()]  # fmt: skip
+    runs: dict[str, str] = {}
+    for call in calls:
+        args = call.get("input") if isinstance(call.get("input"), dict) else {}
+        name, task = str(args.get("agent") or "").strip().casefold(), str(args.get("task") or "").strip()
+        found = next((r for r in left if r["profile_name"].casefold() == name and r["task"] == task), None)
+        if call.get("name") == DELEGATE["name"] and found is not None:
+            left.remove(found)
+            runs[call["id"]] = found["conversation_id"]
+    return (calls, runs) if runs else ([], {})
+
+
 def _cloud(conn: sqlite3.Connection, run_id: str) -> bool:
     """Whether the run's model answers in the cloud: it is not shown local-only projects' changes (D10, 61.1)."""
     model = store.get_model(conn, get_run(conn, run_id)["model_id"])
@@ -800,10 +828,17 @@ class AgentRunner:
                 elif row["status"] == "checking" or row["criteria"]:
                     _mark(conn, row["coordinator"], row["task_id"], status="escalated", detail=UNCHECKED,
                           ended_at=utc_now())  # fmt: skip
-            return runs, [(c, b, list_tasks(conn, c, b)) for c, b in going]
+            waited = {c for c, _ in going}
+            singles = {r: found for r in runs if r not in waited and (found := _open_task_calls(conn, r))[1]}
+            return runs, [(c, b, list_tasks(conn, c, b)) for c, b in going], singles
 
-        unfinished, batches = await self._db.acall(unfinished_runs)
-        coordinators = {c for c, _, _ in batches}
+        unfinished, batches, singles = await self._db.acall(unfinished_runs)
+        coordinators = {c for c, _, _ in batches} | set(singles)
+        for coordinator, (_calls, children) in singles.items():  # (#5) each waits for the one task it gave
+            self._resumed[coordinator] = asyncio.Event()
+            for child in children.values():
+                if child in unfinished:
+                    self._ended[child] = asyncio.Event()
         for coordinator, _, tasks in batches:  # set before any run goes on: whoever waits hears each end
             self._resumed[coordinator] = asyncio.Event()
             for task in tasks:
@@ -812,12 +847,51 @@ class AgentRunner:
         for run_id in unfinished:
             if run_id not in coordinators:  # a coordinator goes on once its batch has ended
                 await self._launch(run_id, resume=True)
-        for coordinator, number, tasks in batches:
-            going = asyncio.create_task(self._resume_batch(coordinator, number, tasks))
+        resumed = [self._resume_batch(coordinator, number, tasks) for coordinator, number, tasks in batches]
+        resumed += [self._resume_task(coordinator, calls, children, [c for c in children.values() if c in unfinished])
+                    for coordinator, (calls, children) in singles.items()]  # fmt: skip
+        for going_on in resumed:
+            going = asyncio.create_task(going_on)
             self._resuming.add(going)
             going.add_done_callback(self._resuming.discard)
             going.add_done_callback(log_task_exception)
         return unfinished
+
+    async def _resume_task(self, coordinator: str, calls: list[dict[str, Any]], children: dict[str, str],
+                           under_way: list[str]) -> None:  # fmt: skip
+        """A coordinator the hub stopped under while it waited for the one task it had given (delegate_task; the
+        agents' audit, #5): the sub-run goes on to its end, its answer is the call's result, and the coordinator goes
+        on with it - it used to go on at once, apart from its sub-run, and give the same task again. `children`:
+        call id -> its sub-run (`_open_task_calls`), `under_way`: those of them not ended yet. Stopped meanwhile
+        («Стоп»: `cancel`) - its sub-run is stopped with it."""
+        cancel = self._resumed[coordinator]
+        try:
+            for child in under_way:
+                ended = self._ended[child]
+                await _either(ended, cancel)
+                if not ended.is_set():  # the coordinator was stopped: so is its sub-run
+                    await self.cancel(child)
+                    await ended.wait()
+            if self._chat.stopping:  # the hub stops again: the same after its next start
+                return
+            results = []
+            for call in calls:
+                said, error = NOT_KEPT, True
+                if call["id"] in children:
+                    said, error = await self._sub_answer(coordinator, children[call["id"]])
+                results.append(tool_result_block(call["id"], call.get("name", ""), said, error))
+            answered = await self._db.acall(lambda conn: store.add_message(conn, coordinator, "tool", results))
+            await self._bus.publish("chat.message", {"conversation_id": coordinator, "message": answered.to_json()})
+            if cancel.is_set():
+                await self._finish(coordinator, Outcome(status="cancelled"))
+            else:
+                await self._launch(coordinator, resume=True, text=TASK_RESUMED)
+        except AgentError:  # the coordinator's chat was deleted meanwhile, and its run with it
+            log.info("coordinator %s is gone: its sub-run ended with nobody to tell", coordinator)
+        finally:
+            for child in under_way:
+                self._ended.pop(child, None)
+            self._resumed.pop(coordinator, None)
 
     async def run(self, profile_id: str, task: str, project_ids: list[str] | None = None) -> dict[str, Any]:
         task = task.strip()
@@ -906,6 +980,10 @@ class AgentRunner:
             if gave_up:
                 await self._gpu.acquire()
                 self._held.add(parent_id)
+        return await self._sub_answer(parent_id, child_id)
+
+    async def _sub_answer(self, parent_id: str, child_id: str) -> tuple[str, bool]:
+        """What a coordinator's delegate_task call is answered with: how its sub-run ended, and its answer."""
         try:
             run, answer, names = await self._db.acall(lambda conn: (
                 get_run(conn, child_id), _last_answer(conn, child_id),

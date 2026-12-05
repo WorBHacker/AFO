@@ -1161,6 +1161,48 @@ def _stopped_in_a_batch(hub, boss_profile, writer_profile, *, checked=True):  # 
     return hub.app.state.db.call(interrupted)
 
 
+def test_a_task_whose_answer_the_hub_did_not_store_is_not_given_again(hub, repo):  # noqa: F811
+    """The agents' audit, #5, the other way the same thing happened: the hub was killed (or cut its stop short) after
+    the sub-run had ended and before its answer was stored as the coordinator's call's result. The coordinator went on
+    with «not run: the turn was interrupted» for that call and gave the task again. Now the open call is answered with
+    what its sub-run ended with; and a coordinator stopped while it waits for a sub-run after a restart is stopped
+    with it."""
+    provider = register(hub, ToolProvider([[delegate("Писатель", "Напиши одно слово")]]))
+    profile(hub, name="Писатель", tools=[])
+    boss = profile(hub, name="Координатор", tools=["delegate_task"])
+    run_id = hub.post(f"/v1/agents/{boss['id']}/runs", json={"task": "Сделай дело"}).json()["id"]
+    assert ended(hub, run_id)["status"] == "done"
+    (child,) = [r for r in hub.get("/v1/runs").json()["runs"] if r["parent_run"] == run_id]
+
+    def killed_before_the_answer(conn, child_status="done"):
+        last = conn.execute("SELECT MAX(seq) FROM messages WHERE conversation_id = ? AND role = 'tool'",
+                            (run_id,)).fetchone()[0]  # fmt: skip
+        conn.execute("DELETE FROM messages WHERE conversation_id = ? AND seq >= ?", (run_id, last))
+        conn.execute("UPDATE agent_runs SET status = 'running', ended_at = NULL WHERE conversation_id = ?", (run_id,))
+        conn.execute("UPDATE agent_runs SET status = ? WHERE conversation_id = ?", (child_status, child["id"]))
+
+    hub.app.state.db.call(killed_before_the_answer)
+    asked = len(provider.calls)
+    assert hub.portal.call(hub.app.state.agents.start) == [run_id]
+    assert ended(hub, run_id)["status"] == "done"
+    (said,) = outputs(hub, run_id)
+    assert (said["id"], said["error"]) == ("d1", False)
+    assert said["output"] == "agent «Писатель» finished. Its answer:\nГотово"  # the old code: no stored answer
+    assert len(provider.calls) == asked + 1  # the coordinator alone went on; nothing was given again
+    assert len([r for r in hub.get("/v1/runs").json()["runs"] if r["parent_run"] == run_id]) == 1
+
+    # stopped while it waits for its sub-run after a restart: both end stopped
+    hub.app.state.db.call(lambda conn: killed_before_the_answer(conn, "running"))
+    waiting = register(hub, ByTask("slow", "local", {}, pause=30), name="slow")
+    hub.app.state.db.call(lambda conn: conn.execute(
+        "UPDATE agent_runs SET model_id = 'slow/echo' WHERE conversation_id = ?", (child["id"],)))  # fmt: skip
+    assert set(hub.portal.call(hub.app.state.agents.start)) == {run_id, child["id"]}
+    wait(lambda: waiting.active == 1)
+    assert hub.post(f"/v1/runs/{run_id}/cancel").status_code == 202
+    assert ended(hub, child["id"])["status"] == "cancelled" and ended(hub, run_id)["status"] == "cancelled"
+    assert hub.app.state.agents._resumed == {} and hub.app.state.agents._ended == {}
+
+
 def test_a_batch_goes_on_after_the_hub_restarts(hub):  # noqa: F811
     """61.5: the hub stopped while the coordinator waited for its batch - a task done stays, one running ends as its
     run does, one not begun starts after them with their answers, one being checked is checked again; the board
