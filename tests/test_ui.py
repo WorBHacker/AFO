@@ -4713,6 +4713,36 @@ def test_the_programs_window_part(app):
     assert feed_rows.describe(decided, projects={}, chats={})["title"] == "Программа «Telegram»: запрещена агенту"
 
 
+def test_quick_decisions_about_a_program_reach_the_hub_in_their_order(app):
+    """The settings' audit (Н42 a): «Разрешена», then «Запрещена» quickly - two calls on the window's pool raced, the
+    first could reach the hub last, and the hub kept «allow» while the person's last click was «deny». Now a program
+    has one call at a time; the latest choice goes when the one before has answered."""
+    import threading
+
+    progs, client = app.programs, app.client
+    wait_until(lambda: progs.rows.rows)
+    held, decide = threading.Event(), client.decide_program
+    first = []
+
+    def slow(program_id, decision):
+        if not first:  # the first call is slow to come; a second, sent meanwhile, would overtake it
+            first.append(decision)
+            held.wait(5)
+        return decide(program_id, decision)
+
+    client.decide_program = slow
+    progs.decide("ptg", "allow")
+    progs.decide("ptg", "")
+    progs.decide("ptg", "deny")  # the last click
+    time.sleep(0.2)
+    held.set()
+    wait_until(lambda: not app.bg.busy)
+    calls = [c for c in client.program_calls if c[0] == "decide"]
+    assert calls == [("decide", "ptg", "allow"), ("decide", "ptg", "deny")]  # the one between never mattered
+    assert next(p for p in client.program_list if p["id"] == "ptg")["decision"] == "deny"
+    assert next(r for r in progs.rows.rows if r["id"] == "ptg")["decision"] == "deny"
+
+
 def test_the_program_question_and_list_in_the_window(qapp):
     from PySide6.QtCore import QMetaObject, QObject
 
