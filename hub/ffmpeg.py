@@ -1,9 +1,11 @@
 """ffmpeg for a video's MP4 (stage 29.8в, D55): the engine gives an animated WebP - the window plays it, and so do
 browsers and Telegram - and «Сохранить как…» also offers MP4 (H.264), which any player and messenger opens. ffmpeg is
 fetched the first time an MP4 is asked for, as ripgrep is (hub/ripgrep.py): BtbN's Windows build, pinned by its
-name to the 9.0 branch (its Animated WebP demuxer reads the engine's video; checked on 2026-11-07), the sha256
-GitHub gives checked, only the program, its libraries and its licence kept (<app>/tools/ffmpeg). It is a separate
-program AFO runs, never linked: its GPL build (with x264) is the user's download, as llama.cpp is.
+name to the 9.1 branch (its Animated WebP demuxer reads the engine's video - 9.0's, checked on 2026-11-07; M3.2:
+BtbN took the 9.0 branch away on 2026-12-04), the sha256 GitHub gives checked, only the program, its libraries and
+its licence kept (<app>/tools/ffmpeg). A Mac (M3.2): BtbN builds none - Martin Riedl's static arm64 build of 9.1,
+its address, size and sha256 pinned here (GitHub is not asked), the program alone. It is a separate program AFO
+runs, never linked: its GPL build (with x264) is the user's download, as llama.cpp is.
 
 For the director's film (50.3) the same ffmpeg takes a clip's last frame (the next scene goes on from it), the
 frames asked for by number, and joins scenes into one MP4 - cut to cut or with a cross-fade.
@@ -15,8 +17,10 @@ shot begins - the frames between are not made across it - and puts the frames ba
 from __future__ import annotations
 
 import math
+import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -34,8 +38,14 @@ from .engines import EngineError
 
 REPO = "BtbN/FFmpeg-Builds"
 TAG = "latest"  # BtbN's builds of each branch, renewed daily; the asset's name pins the branch
-ASSET = "ffmpeg-n9.0-latest-win64-gpl-shared-9.0.zip"
-VERSION = "9.0"
+ASSET = "ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip"
+VERSION = "9.1"
+MAC = sys.platform == "darwin"
+PROGRAM = "ffmpeg" if MAC else "ffmpeg.exe"  # this system's
+# a Mac's (M3.2): pinned whole - a static build, nothing beside it to load; checked on 2026-12-05
+MAC_BUILD = {"version": "9.1", "program": "ffmpeg", "asset": {
+    "name": "ffmpeg.zip", "url": "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip",
+    "size": 28_623_086, "sha256": "1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1"}}  # fmt: skip
 CONVERT_TIMEOUT_S = 600.0
 JOIN_TIMEOUT_S = 1800.0  # a film of a minute at 1216x704, every frame a key frame
 # H.264 in yuv420p - any player and messenger - the index at the front, no sound; each frame a key frame (48.12.8)
@@ -54,13 +64,15 @@ def home() -> Path:
 
 
 def pick(release: dict[str, Any]) -> dict[str, Any] | None:
-    """The pinned Windows build of the release: {version, asset}; None when it is not there."""
+    """The pinned Windows build of the release: {version, program, asset}; None when it is not there."""
     asset = next((a for a in release.get("assets") or [] if a["name"] == ASSET), None)
-    return {"version": VERSION, "asset": engines._asset(asset)} if asset else None
+    return {"version": VERSION, "program": "ffmpeg.exe", "asset": engines._asset(asset)} if asset else None
 
 
-async def latest(http: httpx.AsyncClient) -> dict[str, Any]:
-    """The pinned build as GitHub has it now, its sha256 known."""
+async def latest(http: httpx.AsyncClient, *, mac: bool = MAC) -> dict[str, Any]:
+    """The pinned build as GitHub has it now, its sha256 known; a Mac's - pinned here, nothing asked (M3.2)."""
+    if mac:
+        return {**MAC_BUILD, "asset": dict(MAC_BUILD["asset"])}
     found = pick(await engines.github(http, REPO, f"releases/tags/{TAG}"))
     if found is None:
         raise EngineError(tr("в выпуске {repo} нет сборки {asset}", repo=REPO, asset=ASSET))
@@ -69,15 +81,15 @@ async def latest(http: httpx.AsyncClient) -> dict[str, Any]:
     return found
 
 
-def find(into: Path) -> Path | None:
-    program = into / "ffmpeg" / "ffmpeg.exe"
-    return program if program.is_file() else None
+def find(into: Path, program: str = PROGRAM) -> Path | None:
+    found = into / "ffmpeg" / program
+    return found if found.is_file() else None
 
 
 def install(found: dict[str, Any], into: Path, cancel: threading.Event) -> Path:
-    """The build downloaded (sha256 checked) and ffmpeg.exe with its libraries and licence put into `into`/ffmpeg
-    (blocking)."""
-    asset = found["asset"]
+    """The build downloaded (sha256 checked) and its program (ffmpeg.exe; a Mac's ffmpeg, its bit to run set) with
+    its libraries and licence, those it has, put into `into`/ffmpeg (blocking)."""
+    asset, name = found["asset"], found.get("program") or "ffmpeg.exe"
     downloads = into / "downloads"
     downloads.mkdir(parents=True, exist_ok=True)
     archive = downloads / asset["name"]
@@ -86,18 +98,21 @@ def install(found: dict[str, Any], into: Path, cancel: threading.Event) -> Path:
     folder = into / "ffmpeg"
     with tempfile.TemporaryDirectory(dir=downloads) as unpacked:
         engines.unpack(archive, Path(unpacked))
-        program = next(iter(sorted(Path(unpacked).rglob("ffmpeg.exe"), key=lambda p: len(p.parts))), None)
+        program = next(iter(sorted((p for p in Path(unpacked).rglob(name) if p.is_file()),
+                                   key=lambda p: len(p.parts))), None)  # fmt: skip
         if program is None:
-            raise EngineError(tr("в {archive} нет ffmpeg.exe", archive=asset["name"]))
+            raise EngineError(tr("в {archive} нет {program}", archive=asset["name"], program=name))
         folder.mkdir(parents=True, exist_ok=True)
         for library in program.parent.glob("*.dll"):
             shutil.copy2(library, folder / library.name)
         licence = next(iter(sorted(Path(unpacked).rglob("LICENSE.txt"), key=lambda p: len(p.parts))), None)
         if licence is not None:
             shutil.copy2(licence, folder / "LICENSE.txt")
-        shutil.copy2(program, folder / "ffmpeg.exe")  # last: the program there means the rest is too
+        if os.name != "nt":  # a zip need not keep the bit to run (M3.2)
+            program.chmod(program.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        shutil.copy2(program, folder / name)  # last: the program there means the rest is too
     archive.unlink(missing_ok=True)
-    return folder / "ffmpeg.exe"
+    return folder / name
 
 
 def _run(program: Path, args: list[str], failed: str, *, made: Path | None = None,

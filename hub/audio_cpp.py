@@ -4,8 +4,9 @@ program without Python (github.com/0xShug0/audio.cpp, Apache-2.0), run once for 
 
 The build is pinned (`TAG`: checked live on 2026-11-19, 53.1): CUDA for an NVIDIA card (13.3, or 12.4 for an old
 driver - its runtime is a second archive), else the processor's. The Vulkan build is not taken: on the stand it was
-4-6 times slower and its sound effect came out as noise. The sha256 GitHub gives is checked; the build lies in
-<app>/tools/audio.cpp/<tag>-<build>.
+4-6 times slower and its sound effect came out as noise. A Mac's chip (M3.2): the release's macOS arm64 Metal build,
+a tar.gz with its program at the top (`audiocpp_cli`) - audio.cpp calls its Metal support early, which models work
+on it is seen live (M3.4). The sha256 GitHub gives is checked; the build lies in <app>/tools/audio.cpp/<tag>-<build>.
 
 The models are single GGUF files of audio-cpp/audio.cpp-gguf on Hugging Face, pinned by size and sha256 (`PARTS`):
 the voice (Qwen3-TTS 1.7B Base: it reads by a clip of a voice - nine clips lie beside this module, `VOICE_CLIPS`;
@@ -47,11 +48,14 @@ from .engines import EngineError
 REPO = "0xShug0/audio.cpp"
 TAG = "v0.9.5"
 PROGRAM = "audiocpp_cli.exe"
-# the machine's build (common.hardware.build_for) -> the archives of the release: the program, and CUDA's runtime
+MAC_PROGRAM = "audiocpp_cli"  # a Mac's (M3.2)
+# the machine's build (common.hardware.build_for) -> the archives of the release: the program, and CUDA's runtime;
+# Windows' are zip, a Mac's tar.gz
 ARCHIVES = {
     "cuda-13": ("bin-windows-x64-cuda13.3", "cudart-windows-x64-cuda13.3"),
     "cuda-12": ("bin-windows-x64-cuda12.4", "cudart-windows-x64-cuda12.4"),
     "cpu": ("bin-windows-x64-cpu-portable",),
+    "metal": ("bin-macos-arm64-metal",),
 }
 MODELS = "audio-cpp/audio.cpp-gguf"  # the repository on Hugging Face
 REVISION = "32c1ce1fea57a513eb9386aa62408d47b1cf7ab2"  # as it was on 2026-11-19: the files measured in 53.1
@@ -110,13 +114,22 @@ _METRIC = re.compile(r"^metrics\.([a-z_.]+)=([-0-9.eE]+)\s*$", re.M)
 
 
 def build_of(machine: str) -> str:
-    """The engine's build for the machine's (cuda-13 | cuda-12 | vulkan | cpu): Vulkan is not taken (53.1) - the
-    processor's instead."""
-    return machine if machine in ("cuda-13", "cuda-12") else "cpu"
+    """The engine's build for the machine's (cuda-13 | cuda-12 | vulkan | cpu | metal): Vulkan is not taken (53.1) -
+    the processor's instead; a Mac's chip - Metal (M3.2)."""
+    return machine if machine in ("cuda-13", "cuda-12", "metal") else "cpu"
 
 
 def backend_of(build: str) -> str:
-    return "cuda" if build.startswith("cuda") else "cpu"
+    return "cuda" if build.startswith("cuda") else "metal" if build == "metal" else "cpu"
+
+
+def program_of(build: str) -> str:
+    return MAC_PROGRAM if build == "metal" else PROGRAM
+
+
+def system_of(build: str) -> str:
+    """Whose build it is, in words."""
+    return "macOS" if build == "metal" else "Windows"
 
 
 def folder(into: Path, build: str) -> Path:
@@ -124,7 +137,7 @@ def folder(into: Path, build: str) -> Path:
 
 
 def find(into: Path, build: str) -> Path | None:
-    program = folder(into, build) / PROGRAM
+    program = folder(into, build) / program_of(build)
     return program if program.is_file() else None
 
 
@@ -138,7 +151,8 @@ def pick(release: dict[str, Any], build: str) -> dict[str, Any] | None:
     if release.get("tag_name") != TAG or build not in ARCHIVES:
         return None
     named = {a["name"]: a for a in release.get("assets") or []}
-    wanted = [named.get(f"audio-{TAG}-{kind}.zip") for kind in ARCHIVES[build]]
+    suffix = ".tar.gz" if build == "metal" else ".zip"
+    wanted = [named.get(f"audio-{TAG}-{kind}{suffix}") for kind in ARCHIVES[build]]
     if any(a is None for a in wanted):
         return None
     return {"tag": TAG, "build": build, "assets": [engines._asset(a) for a in wanted]}
@@ -148,7 +162,8 @@ async def latest(http: httpx.AsyncClient, build: str) -> dict[str, Any]:
     """The pinned build as GitHub has it now, its sizes and sha256 known."""
     found = pick(await engines.github(http, REPO, f"releases/tags/{TAG}"), build)
     if found is None:
-        raise EngineError(tr("в выпуске audio.cpp {tag} нет сборки {build} для Windows", tag=TAG, build=build))
+        raise EngineError(tr("в выпуске audio.cpp {tag} нет сборки {build} для {system}", tag=TAG, build=build,
+                             system=system_of(build)))  # fmt: skip
     return found
 
 
@@ -161,15 +176,16 @@ def install(found: dict[str, Any], into: Path, cancel: threading.Event,
     engines.remove_tree(part)
     try:
         engines.fetch(found["assets"], downloads, part, report=report, cancel=cancel)
-        if not (part / PROGRAM).is_file():
-            raise EngineError(tr("в сборке audio.cpp нет {program}", program=PROGRAM))
+        program = program_of(found["build"])
+        if not (part / program).is_file():
+            raise EngineError(tr("в сборке audio.cpp нет {program}", program=program))
         engines.remove_tree(target)
         part.replace(target)
     finally:
         engines.remove_tree(part)
         if not cancel.is_set():  # a download stopped goes on from where it was
             engines.remove_tree(downloads)
-    return target / PROGRAM
+    return target / program_of(found["build"])
 
 
 def model_file(models: Path, part: str) -> Path:

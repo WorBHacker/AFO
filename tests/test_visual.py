@@ -1315,8 +1315,8 @@ def test_a_videos_mp4_made_once_with_ffmpeg_fetched_once(hub, monkeypatch, tmp_p
     def install(found, into, cancel):
         fetched.append(into)
         (into / "ffmpeg").mkdir(parents=True, exist_ok=True)
-        (into / "ffmpeg" / "ffmpeg.exe").write_bytes(b"MZ")
-        return into / "ffmpeg" / "ffmpeg.exe"
+        (into / "ffmpeg" / ffmpeg.PROGRAM).write_bytes(b"MZ")
+        return into / "ffmpeg" / ffmpeg.PROGRAM
 
     def to_mp4(program, source, target):
         made.append((program, source.read_bytes()))
@@ -1327,7 +1327,7 @@ def test_a_videos_mp4_made_once_with_ffmpeg_fetched_once(hub, monkeypatch, tmp_p
     monkeypatch.setattr(ffmpeg, "to_mp4", to_mp4)
     mp4 = hub.get(f"/v1/visual/jobs/{video['id']}/mp4")
     assert mp4.status_code == 200 and mp4.headers["content-type"] == "video/mp4" and mp4.content == b"MP4 of RIFF"
-    assert fetched == [tools] and made == [(tools / "ffmpeg" / "ffmpeg.exe", WEBP)]
+    assert fetched == [tools] and made == [(tools / "ffmpeg" / ffmpeg.PROGRAM, WEBP)]
     again = hub.get(f"/v1/visual/jobs/{video['id']}/mp4")
     assert again.content == mp4.content and len(fetched) == 1 and len(made) == 1  # kept beside the WebP
     assert (hub.app.state.visual.media / video["file"]).with_suffix(".mp4").is_file()
@@ -1345,7 +1345,7 @@ def test_a_chats_video_has_its_mp4_as_a_studios_does(hub, monkeypatch, tmp_path)
     made = []
     tools = tmp_path / "tools"
     (tools / "ffmpeg").mkdir(parents=True)
-    (tools / "ffmpeg" / "ffmpeg.exe").write_bytes(b"MZ")
+    (tools / "ffmpeg" / ffmpeg.PROGRAM).write_bytes(b"MZ")
     hub.app.state.visual.tools = tools
 
     def to_mp4(program, source, target):
@@ -1358,7 +1358,7 @@ def test_a_chats_video_has_its_mp4_as_a_studios_does(hub, monkeypatch, tmp_path)
     mp4 = hub.get(f"/v1/visual/pictures/{video}/mp4")
     assert mp4.status_code == 200, mp4.text
     assert mp4.headers["content-type"] == "video/mp4" and mp4.content == b"MP4 of RIFF"
-    assert made == [(tools / "ffmpeg" / "ffmpeg.exe", blobs / video)] and (blobs / f"{video}.mp4").is_file()
+    assert made == [(tools / "ffmpeg" / ffmpeg.PROGRAM, blobs / video)] and (blobs / f"{video}.mp4").is_file()
     assert hub.get(f"/v1/visual/pictures/{video}/mp4").content == mp4.content and len(made) == 1  # kept
     picture = attachments.keep(blobs, PICTURE)
     refused = hub.get(f"/v1/visual/pictures/{picture}/mp4")
@@ -1378,7 +1378,7 @@ def test_a_videos_mp4_is_made_as_it_is_filmed_and_a_chats_card_has_it_at_once(hu
     made = []
     tools = tmp_path / "tools"
     (tools / "ffmpeg").mkdir(parents=True)
-    (tools / "ffmpeg" / "ffmpeg.exe").write_bytes(b"MZ")
+    (tools / "ffmpeg" / ffmpeg.PROGRAM).write_bytes(b"MZ")
     hub.app.state.visual.tools = tools
 
     def to_mp4(program, source, target):

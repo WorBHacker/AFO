@@ -5,11 +5,12 @@ import asyncio
 import hashlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import threading
 import zipfile
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
@@ -79,21 +80,24 @@ def github(monkeypatch):
     server.shutdown()
 
 
-def latest():
+def latest(*, mac=False):
     async def run():
         async with httpx.AsyncClient() as http:
-            return await ffmpeg.latest(http)
+            return await ffmpeg.latest(http, mac=mac)
 
     return asyncio.run(run())
 
 
 def test_ffmpeg_fetched_and_put_in_place(github, tmp_path):
+    """Windows': BtbN's build of the 9.1 branch (M3.2: its 9.0 branch went on 2026-12-04 - an ffmpeg not here yet
+    could not be fetched), the sha256 GitHub gives checked."""
+    assert ffmpeg.ASSET == "ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip"
     found = latest()
-    assert found["version"] == "9.0" and found["asset"]["sha256"] == hashlib.sha256(ARCHIVE).hexdigest()
-    assert ffmpeg.find(tmp_path / "tools") is None
+    assert found["version"] == "9.1" and found["asset"]["sha256"] == hashlib.sha256(ARCHIVE).hexdigest()
+    assert ffmpeg.find(tmp_path / "tools", "ffmpeg.exe") is None
     program = ffmpeg.install(found, tmp_path / "tools", threading.Event())
     folder = tmp_path / "tools" / "ffmpeg"
-    assert program == folder / "ffmpeg.exe" == ffmpeg.find(tmp_path / "tools")
+    assert program == folder / "ffmpeg.exe" == ffmpeg.find(tmp_path / "tools", "ffmpeg.exe")
     # the program, its libraries and its licence: not ffplay, the docs, the headers
     assert sorted(p.name for p in folder.iterdir()) == ["LICENSE.txt", "avcodec-63.dll", "avformat-63.dll",
                                                         "ffmpeg.exe"]  # fmt: skip
@@ -105,6 +109,44 @@ def test_nothing_unchecked_or_missing_is_put_in(github, tmp_path, digest, missin
     github.digest, github.missing = digest, missing
     with pytest.raises(EngineError, match=said):
         latest()
+
+
+def test_a_macs_ffmpeg_is_its_pinned_build_without_github(tmp_path):
+    """M3.2: BtbN builds no ffmpeg for a Mac - a Mac takes Martin Riedl's static arm64 build of 9.1 (GPL, nothing
+    beside it to load), its address, size and sha256 pinned in AFO: GitHub is not asked. The program alone is put in
+    place, its bit to run set whatever the zip kept; a wrong byte - refused, nothing left."""
+    pinned = latest(mac=True)  # no stand-in GitHub: nothing is asked of the internet
+    assert pinned == {"version": "9.1", "program": "ffmpeg", "asset": {
+        "name": "ffmpeg.zip", "url": "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip",
+        "size": 28_623_086, "sha256": "1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1"}}  # fmt: skip
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as zf:
+        zf.writestr("ffmpeg", b"\xcf\xfa\xed\xfe the program")  # a zip that kept no mode: the bit is set anyway
+    archive = data.getvalue()
+    served = tmp_path / "served"
+    served.mkdir()
+    (served / "ffmpeg.zip").write_bytes(archive)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), lambda *a: Files(*a, directory=str(served)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        local = {**pinned["asset"], "url": f"http://127.0.0.1:{server.server_port}/ffmpeg.zip", "size": len(archive),
+                 "sha256": hashlib.sha256(archive).hexdigest()}  # fmt: skip
+        tools = tmp_path / "tools"
+        program = ffmpeg.install({**pinned, "asset": local}, tools, threading.Event())
+        assert program == tools / "ffmpeg" / "ffmpeg" == ffmpeg.find(tools, "ffmpeg")
+        assert [p.name for p in (tools / "ffmpeg").iterdir()] == ["ffmpeg"]
+        assert os.name == "nt" or os.access(program, os.X_OK)
+        other = tmp_path / "other"
+        with pytest.raises(HubError, match="sha256"):
+            ffmpeg.install({**pinned, "asset": {**local, "sha256": "0" * 64}}, other, threading.Event())
+        assert ffmpeg.find(other, "ffmpeg") is None
+    finally:
+        server.shutdown()
+
+
+class Files(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
 
 
 def test_a_wrong_archive_is_refused(github, tmp_path):
