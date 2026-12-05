@@ -137,8 +137,16 @@ class AgentError(Exception):
 # --- profiles ---
 
 
-def _profile(row: sqlite3.Row) -> dict[str, Any]:
-    return dict(row) | {"tools": json.loads(row["tools"]), "project_ids": json.loads(row["project_ids"])}
+def _profile(row: sqlite3.Row, there: set[str]) -> dict[str, Any]:
+    """A profile as it is read. Its projects are a list of ids kept in the row, and a project removed since stays
+    there (the agents' audit, #7): it is left out here - the agent could be neither run («project not found») nor
+    saved («unknown project»), and the window had no box to untick. `there`: the projects that are (`_projects`)."""
+    kept = [pid for pid in json.loads(row["project_ids"]) if pid in there]
+    return dict(row) | {"tools": json.loads(row["tools"]), "project_ids": kept}
+
+
+def _projects(conn: sqlite3.Connection) -> set[str]:
+    return {row[0] for row in conn.execute("SELECT id FROM projects")}
 
 
 def check_profile(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
@@ -218,11 +226,12 @@ def get_profile(conn: sqlite3.Connection, profile_id: str) -> dict[str, Any]:
     row = conn.execute("SELECT * FROM agent_profiles WHERE id = ?", (profile_id,)).fetchone()
     if row is None:
         raise AgentError(f"no such agent: {profile_id}")
-    return _profile(row)
+    return _profile(row, _projects(conn))
 
 
 def list_profiles(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    return [_profile(r) for r in conn.execute("SELECT * FROM agent_profiles ORDER BY name").fetchall()]
+    there = _projects(conn)
+    return [_profile(r, there) for r in conn.execute("SELECT * FROM agent_profiles ORDER BY name").fetchall()]
 
 
 def delete_profile(conn: sqlite3.Connection, profile_id: str) -> bool:

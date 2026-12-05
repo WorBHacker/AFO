@@ -197,6 +197,13 @@ class Agents(QObject):
     def on_event(self, kind: str, payload: dict[str, Any]) -> None:
         if kind == "agents.changed":
             self.load()
+        elif kind == "project.removed":
+            # (the agents' audit, #7) the draft is a copy made when the profile was opened: the project stayed in it
+            # with no box to untick, and «Сохранить» was refused. The hub reads the profiles without it already
+            gone = payload.get("id", "")
+            for held in (self._draft, *self._profiles):
+                held["project_ids"] = [p for p in held.get("project_ids") or [] if p != gone]
+            self.draftChanged.emit()
         elif kind.startswith("run.") or (kind.startswith("approval.") and self._runs):
             self.load_runs()
             if kind == "run.finished":

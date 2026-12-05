@@ -68,6 +68,33 @@ def test_profiles_are_checked_and_versioned(hub, repo):  # noqa: F811
     assert hub.get(f"/v1/agents/{made['id']}").status_code == 404
 
 
+def test_an_agent_outlives_a_project_that_was_removed(hub, repo):  # noqa: F811
+    """The agents' audit, #7: a profile keeps its projects as a list of ids, and removing a project left its id
+    there. The agent could then neither be run («project not found») nor saved («unknown project») - and the window
+    had no box to untick, the project being gone from its list. Now a profile is read without the projects that are
+    no more: it runs with the rest and is saved as it is shown. A project named in the request itself is still
+    checked."""
+    provider = register(hub, ToolProvider([]))
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    made = profile(hub, project_ids=[pid])
+    assert hub.delete(f"/v1/projects/{pid}").status_code == 204
+
+    read = hub.get(f"/v1/agents/{made['id']}").json()
+    assert read["project_ids"] == []  # the old code: [pid]
+    assert hub.get("/v1/agents").json()["agents"][0]["project_ids"] == []
+    started = hub.post(f"/v1/agents/{made['id']}/runs", json={"task": "Скажи привет"})
+    assert started.status_code == 201, started.text  # the old code: 404, «project not found»
+    assert ended(hub, started.json()["id"])["status"] == "done" and len(provider.calls) == 1
+    saved = hub.put(f"/v1/agents/{made['id']}", json={**read, "instructions": "Коротко."})
+    assert saved.status_code == 200 and saved.json()["version"] == 2, saved.text
+    assert hub.post("/v1/runs/autonomous", json={
+        "goal": "Скажи привет", "profile_id": made["id"], "autonomy": "free"}).status_code == 201  # fmt: skip
+
+    # what the request itself names is checked as before
+    assert hub.post(f"/v1/agents/{made['id']}/runs", json={"task": "x", "project_ids": [pid]}).status_code == 404
+    assert hub.put(f"/v1/agents/{made['id']}", json={**read, "project_ids": [pid]}).status_code == 422
+
+
 def test_a_run_works_within_its_profile(hub, repo):  # noqa: F811
     provider = register(hub, ToolProvider([[{"id": "w1", "name": "edit_file", "input": edit()}]]))
     pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]

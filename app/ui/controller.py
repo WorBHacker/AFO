@@ -2220,6 +2220,8 @@ class Controller(QObject):
             self._show_status(payload)
         elif kind.startswith(("project.", "processes.", "card.", "note.", "link", "file.", "rules.", "history.")):
             self.projects.on_event(kind, payload)
+            if kind == "project.removed":
+                self.agents.on_event(kind, payload)  # an agent's draft keeps no project that is gone (#7)
             if kind.startswith(("file.", "history.")):
                 self.history_view.on_event(kind, payload)
         elif kind.startswith("terminal."):

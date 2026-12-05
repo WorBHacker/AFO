@@ -5791,6 +5791,22 @@ def test_the_agents_panel(app):
     assert app.mode == "chats"
 
 
+def test_a_removed_project_leaves_the_agents_draft(app):
+    """The agents' audit, #7, the window's part: the draft is a copy of the profile made when it was opened, and a
+    project removed after that stayed in it with no box to untick - «Сохранить» sent it and the hub refused («unknown
+    project»). Now the removal takes the project out of the draft and of the profiles read before it."""
+    agents, client = app.agents, app.client
+    agents.load()
+    wait_until(lambda: agents.profiles)
+    assert agents.draft["project_ids"] == ["p1"] and agents.draft["saved"]
+    send(app, "project.removed", {"id": "p1", "name": "LocalChat"})
+    assert agents.draft["project_ids"] == [] and agents.draft["saved"]  # nothing of the user's is unsaved by it
+    agents.setField("name", "Ревьюер кода")
+    agents.save()
+    wait_until(lambda: any(e[0] == "save_agent" for e in client.log))
+    assert next(e for e in client.log if e[0] == "save_agent")[2]["project_ids"] == []  # the old code: ["p1"]
+
+
 # --- stage 5.5: notices outside the window ---
 
 
