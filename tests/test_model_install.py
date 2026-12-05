@@ -1496,6 +1496,21 @@ def test_the_hubs_stop_begins_no_next_download(hub):
     assert wait_for(hub, late["id"], "queued", "downloading", "done")["status"] == "queued"
 
 
+def test_a_late_progress_word_leaves_a_finished_installs_bytes_whole(hub):
+    """The audit of internal errors, ВО78: the download's progress goes to the base from a task of its own (`_send` ->
+    `_progress`), and one that reached the base after the install's own last word wrote its smaller count over it - a
+    whole run of the tests saw a Strata model «done» at 80 %. A progress word never takes the count back: here one
+    comes after the install is done, as a late task does."""
+    installer = hub.app.state.installer
+    job = hub.post("/v1/install", json=TINY).json()["job"]
+    done = wait_for(hub, job["id"], "done", "failed")
+    assert done["status"] == "done" and done["percent"] == 100.0, done["error"]
+    total = done["total_bytes"]
+    hub.portal.call(installer._progress, job["id"], int(total * 0.8), total)  # the late task's write
+    after = wait_for(hub, job["id"], "done")
+    assert (after["done_bytes"], after["percent"]) == (total, 100.0)
+
+
 def _listed(hub, model_id):
     """Whether the hub's list of models has llama-swap's `model_id`, read from llama-swap anew."""
     hub.portal.call(hub.app.state.gateway.sync_catalog)

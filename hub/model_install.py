@@ -2460,7 +2460,17 @@ class Installer:
         task.add_done_callback(self._sending.discard)
 
     async def _progress(self, job_id: str, done: int, total: int, words: str = "") -> None:
-        await self._db.acall(lambda conn: _update(conn, job_id, done_bytes=done))
+        """A download's progress into the base and the window. It never takes the count back (the audit of internal
+        errors, ВО78): it comes from a task of its own, and one that reached the base after the install's own word -
+        `_set(done_bytes=…)`, exact - wrote its smaller count over it: «done» at 80 %. The window gets the kept one."""
+
+        def lift(conn) -> int:
+            conn.execute("UPDATE model_installs SET done_bytes = MAX(done_bytes, ?), updated_at = ? WHERE id = ?",
+                         (done, utc_now(), job_id))  # fmt: skip
+            row = conn.execute("SELECT done_bytes FROM model_installs WHERE id = ?", (job_id,)).fetchone()
+            return row["done_bytes"] if row else done
+
+        done = await self._db.acall(lift)
         end = self._engine_end.get(job_id)  # the engine from GitHub on its way: how much of it is left (after 0.1.16)
         shown = {"id": job_id, "done_bytes": done, "total_bytes": total, "speed": round(self.speed.get(job_id, 0.0)),
                  "engine_left": max(end - done, 0) if end is not None else 0,
