@@ -220,7 +220,7 @@ async def delete_conversation(
         await asyncio.to_thread(_drop_sandboxes, chat.sandboxes, conversation_id, attached)
         for project in attached:
             chat.symbols.forget(project.id, sandbox.place(chat.sandboxes, conversation_id, project))
-    for kept in (chat.sandbox_broken, chat.seen_files):  # what the hub held for it in memory
+    for kept in (chat.sandbox_broken, chat.seen_files, chat.scales):  # what the hub held for it in memory
         kept.pop(conversation_id, None)
     chat.outside.discard(conversation_id)
 

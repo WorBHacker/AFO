@@ -288,6 +288,7 @@ class ChatService:
         self.checks: dict[str, dict[str, set[str]]] = {}
         # what each chat's model read: "<project id>:<path>" -> sha256 (D46; tools.ToolContext.seen)
         self.seen_files: dict[str, dict[str, str]] = {}
+        self.scales: dict[str, dict[str, float]] = {}  # chat -> model -> how far hub/fit.py's guess falls short
         # chats whose user answered «Без проекта» in the answer going on: not asked again in it (31.2)
         self._no_project: set[str] = set()
         # what waits for a chat's turn to end, in order: «Применить» in its sandbox asked while the model wrote (19.7)
@@ -789,7 +790,10 @@ class ChatService:
         run = outcome.totals = RunTotals()
         fallback: dict | None = None  # the spare took over (once per run): from which model, and why
         tools = None
-        scale, squeezed = 1.0, 0  # how far the length guess falls short for this model; requests sent shorter again
+        # how far the length guess falls short for this model - kept for the chat between its turns (Ч5: each turn
+        # began from 1.0 again, a request refused as too long first); requests sent shorter again
+        scales = self.scales.setdefault(conversation_id, {})
+        scale, squeezed = scales.get(model["id"], 1.0), 0
         cuts = 0  # its answers cut off in a tool call, said to it (CUT_CALL)
         last_failed: frozenset[tuple[str, str, str]] = frozenset()  # its last tool step's failed calls (Б3, `failures`)
         last_words = 2 if limits.autonomous and self.autonomy is not None else 0  # turns to mark a step and report
@@ -848,7 +852,8 @@ class ChatService:
                 prompt = [{"role": "system", "content": system}, *prompt]
             # a long run outgrows the model's window: the oldest tool results give way in this request (hub/fit.py)
             prompt, shortened = fit.fit(prompt, window=(model.get("capabilities") or {}).get("context"), tools=tools,
-                                        scale=scale, whole=_task_at(prompt, history))  # fmt: skip
+                                        scale=scale, whole=_task_at(prompt, history),
+                                        hard=bool(squeezed))  # fmt: skip
             if shortened:
                 log.info("conversation %s: %d old messages shortened to fit %s's window", conversation_id, shortened,
                          model["id"])  # fmt: skip
@@ -867,7 +872,7 @@ class ChatService:
                 if counted is not None and squeezed < 2 and not cancel.is_set():  # too long after all: shorter again
                     squeezed += 1
                     found = fit.calibrate(counted, prompt, tools) if counted else scale * 1.3
-                    scale = max(scale * 1.15, found * 1.05)
+                    scale = scales[model["id"]] = max(scale * 1.15, found * 1.05)
                     log.info("conversation %s: %s refused the length (%s tokens): shorter again, x%.2f",
                              conversation_id, model["id"], counted or "?", scale)  # fmt: skip
                     continue
@@ -893,7 +898,7 @@ class ChatService:
             used = completion.usage or {}
             counted = sum(int(used.get(k) or 0) for k in ("input_tokens", "cache_read", "cache_write"))
             if counted and not used.get("estimated"):  # the model's own count corrects the guess for the next step
-                scale = fit.calibrate(counted, prompt, tools)
+                scale = scales[model["id"]] = fit.calibrate(counted, prompt, tools)
             if completion.refusal:
                 spare = None if fallback else await self._spare(conversation_id, model)
                 cost = await self._save_refusal(conversation_id, model, completion, client_id, final=spare is None)
