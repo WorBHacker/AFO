@@ -4566,7 +4566,10 @@ def test_terminal_panel(app):
     wait_until(lambda: len(client.inputs) == 3)
     assert [d for _, d in client.inputs] == ["a", "\r", "\x03"]
     terms.setViewSize(50, 6)
-    wait_until(lambda: client.resized == [("t1", 50, 6)])
+    # the hub hears the last size; the one the terminal opened with (40x5) too, where the test took longer than
+    # RESIZE_DELAY_MS from the opening to here - GitHub's Mac (M1.7)
+    wait_until(lambda: client.resized[-1:] == [("t1", 50, 6)])
+    assert set(client.resized) <= {("t1", 40, 5), ("t1", 50, 6)}
 
     # it ends: no more typing, the tab says how
     send(app, "terminal.exited", {"terminal_id": "t1", "exit_code": 0})
@@ -6814,9 +6817,9 @@ def test_a_busy_window_thread_is_written_down(qapp, caplog):
             time.sleep(0.02)
         with caplog.at_level("INFO", logger="app.hitches"):
             QTimer.singleShot(0, slow_thing)
-            wait_until(lambda: watch.told, timeout=5)
+            wait_until(lambda: any("slow_thing" in s for s in watch.told), timeout=5)
         # its own stall; a machine that stops the whole process now and then has its own too - GitHub's Mac
-        # stood 0.6 s in the test's own wait (M1.7): the watch writes them as well, as it should
+        # stood 0.6 s in the test's own wait and lines (M1.7): the watch writes them as well, as it should
         (said,) = [s for s in watch.told if "slow_thing" in s]
         busy = int(said.split("busy ")[1].split(" ms")[0])
         assert 250 <= busy <= 2000 and said in caplog.text
