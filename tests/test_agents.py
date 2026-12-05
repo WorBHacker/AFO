@@ -824,6 +824,45 @@ def test_a_task_goes_round_after_round_until_its_check_passes(hub, repo):  # noq
     assert "[a] «Правщик» — done (checked: цель достигнута: все критерии выполнены)." in said["output"]
 
 
+def test_a_tasks_limits_are_the_whole_tasks_not_each_rounds(hub, repo):  # noqa: F811
+    """The agents' audit, #3: each round of a task's check is a new launch of its run, and each launch got its limits
+    from zero - what the rounds before it spent was counted nowhere. An agent with a budget of $0.02 and a check that
+    never passes spent $0.072 over its three rounds, and so with steps. Now the limits are the task's: a launch gets
+    what the earlier ones spent, and a task whose limit is used up is not given another round - a person looks."""
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-q", "-m", "second")
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    read = {"name": "read_file", "input": {"project": "proj", "path": "README.md"}}
+    tasks = batch(("a", "Дорогой", "Сделай done.txt", [], [{"command": DONE}]))
+    provider = plug(hub, ByTask("paid", "local", {"Сделай": [[tasks]]}, pause=0.02, work={
+        "Сделай done.txt": [read, read, read]}, prices={"input": 1000.0, "output": 1000.0}))  # fmt: skip
+    profile(hub, name="Дорогой", model_id="paid/echo", tools=["read_file"], project_ids=[pid], budget_usd=0.02)
+    boss = profile(hub, name="Координатор", model_id="paid/echo", tools=["delegate_tasks"])
+    run_id = hub.post(f"/v1/agents/{boss['id']}/runs", json={"task": "Сделай"}).json()["id"]
+    allow_checks(hub)
+    assert ended(hub, run_id)["status"] == "done"
+    (a,) = hub.get(f"/v1/runs/{run_id}/tasks").json()["tasks"]
+    asked = [m for m in provider.calls if _first_text(m[1]).startswith("Сделай done.txt")]
+    # a round: a file read, then its answer - 12 tokens each at $0.001 a token; the old code: three rounds, $0.072
+    assert len(asked) == 2 and run_of(hub, a["run_id"])["cost_usd"] == pytest.approx(0.024)
+    assert (a["status"], a["rounds"]) == ("escalated", 1)
+    assert a["detail"] == "the check did not pass, and the task's budget ($0.02) was reached at $0.0240"
+
+    # the same with steps: one step a round, a limit of two - the third round is not begun
+    stepping = plug(hub, ByTask("fake", "local", {"Шагай": [[batch(
+        ("s", "Шагающий", "Сделай done.txt", [], [{"command": DONE}]))]]}, pause=0.02, work={
+            "Сделай done.txt": [read, read, read]}))  # fmt: skip
+    profile(hub, name="Шагающий", tools=["read_file"], project_ids=[pid], max_steps=2)
+    walker = profile(hub, name="Второй координатор", tools=["delegate_tasks"])
+    second = hub.post(f"/v1/agents/{walker['id']}/runs", json={"task": "Шагай"}).json()["id"]
+    allow_checks(hub)
+    assert ended(hub, second)["status"] == "done"
+    (s,) = hub.get(f"/v1/runs/{second}/tasks").json()["tasks"]
+    assert (s["status"], s["rounds"]) == ("escalated", 2)
+    assert s["detail"] == "the check did not pass, and the step limit (2) was reached"
+    assert len([m for m in stepping.calls if _first_text(m[1]).startswith("Сделай done.txt")]) == 4
+
+
 def test_a_projects_own_checks_run_in_a_tasks_copy_unasked(hub, repo):  # noqa: F811
     """61.4: {"checks": true} - the commands the hub found by the project's files (here ruff of its own environment);
     one card for the batch, then the check runs in the copy round after round, and the task's agent runs it there

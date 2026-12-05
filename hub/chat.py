@@ -820,7 +820,8 @@ class ChatService:
             await self._bus.publish("chat.done", {**run.done(conversation_id, message_id, completion),
                                                   "limited": True})  # fmt: skip
 
-        for step in range(limits.max_steps + 2 + last_words):
+        own_steps = max(limits.max_steps - limits.spent_steps, 0)  # this launch's: the task's, less what it used
+        for step in range(own_steps + 2 + last_words):
             if limits.autonomous and self.autonomy is not None:  # paused by the user; what it should hear first
                 await self.autonomy.wait_resumed(conversation_id, cancel)
                 if cancel.is_set():  # stopped while paused, or between steps: the window hears the answer ended
@@ -954,12 +955,12 @@ class ChatService:
                     outcome.status = "cancelled"
                 return
             message_id = await self._save_step(conversation_id, model, completion, client_id, run, on)
-            if step >= limits.max_steps:  # it keeps asking: answer without running, and let it finish (or stop)
+            if step >= own_steps:  # it keeps asking: answer without running, and let it finish (or stop)
                 last = bool(last_words)  # an autonomous run may still mark its step and report
                 await self._answer_tools(conversation_id, completion.tool_calls, ctx, cancel,
                                          refuse=autonomous.LIMIT if last else STEP_LIMIT, counted=last,
                                          let=autonomous.LAST_WORDS if last else frozenset())  # fmt: skip
-                if step > limits.max_steps + last_words:
+                if step > own_steps + last_words:
                     await out_of_turns()
                     return
                 continue
@@ -996,8 +997,9 @@ class ChatService:
                 return
             if limits.deadline is not None and time.monotonic() > limits.deadline:
                 raise GatewayError("the task's time limit was reached; give it more time or a narrower task")
-            if limits.budget_usd is not None and run.cost >= limits.budget_usd:
-                raise GatewayError(f"the task's budget (${limits.budget_usd:g}) was reached at ${run.cost:.4f}")
+            if limits.budget_usd is not None and limits.spent_usd + run.cost >= limits.budget_usd:
+                raise GatewayError(f"the task's budget (${limits.budget_usd:g}) was reached at "
+                                   f"${limits.spent_usd + run.cost:.4f}")  # fmt: skip
         # the turns ran out on a way that goes round once more - a request sent shorter, the spare taking over, a
         # call cut off and said to the model, a nudge: the run ended with neither `chat.done` nor `chat.error`, the
         # window stayed on «ответ идёт…» and a goal heard «done» (the «Чаты» audit, Ч9)
@@ -2029,6 +2031,10 @@ class Limits:
     budget_usd: float | None = None
     autonomous: bool = False  # an autonomous agent's run: nudged on to its report, pausable (D40)
     max_tokens: int | None = None  # a goal's turn: the tokens its goal has left - stopped between two steps (ВО13)
+    # what the task used before this launch of it - its earlier rounds, its launches before the hub restarted: the
+    # limits are the whole task's (the agents' audit, #3, #10; each launch began from zero)
+    spent_steps: int = 0
+    spent_usd: float = 0.0
 
 
 def spent_tokens(usage: dict[str, int]) -> int:

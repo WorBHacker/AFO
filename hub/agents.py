@@ -244,6 +244,22 @@ RUN_SELECT = (
     " AND q.status = 'pending')) AS waiting, (SELECT p.profile_name FROM agent_runs p"
     " WHERE p.conversation_id = r.parent_run) AS parent_name FROM agent_runs r"
 )
+
+
+def used_up(conn: sqlite3.Connection, run: dict[str, Any]) -> tuple[int, str | None]:
+    """The steps the task has made - each of its turns of tools is a message of its chat, so the count holds through
+    its rounds and the hub's restarts - and which of its limits is used up, in the words its end says (None: it may
+    go on). The limits are the whole task's (the agents' audit, #3, #10): every launch of its run - a round of its
+    check, the going on after a restart - used to get them from zero."""
+    steps = conn.execute("SELECT COUNT(*) FROM messages WHERE conversation_id = ? AND role = 'tool'",
+                         (run["conversation_id"],)).fetchone()[0]  # fmt: skip
+    if steps >= run["max_steps"]:
+        return steps, f"the step limit ({run['max_steps']}) was reached"
+    if run["budget_usd"] is not None and run["cost_usd"] >= run["budget_usd"]:
+        return steps, f"the task's budget (${run['budget_usd']:g}) was reached at ${run['cost_usd']:.4f}"
+    return steps, None
+
+
 AUTONOMOUS_PROFILE = "Автономный агент"  # the profile an autonomous run gets when none is chosen  # i18n: keep
 
 
@@ -1276,6 +1292,13 @@ class AgentRunner:
                                                         ended_at=utc_now()))  # fmt: skip
                 await self._told(parent_id)
                 return
+            _steps, used = await self._db.acall(lambda conn: used_up(conn, get_run(conn, child_id)))
+            if used:  # (#3) nothing is left of its limits for another round: a person looks
+                why = f"the check did not pass, and {used}"[:1000]
+                await self._db.acall(lambda conn, why=why: _mark(conn, parent_id, task_id, status="escalated",
+                                                                 ended_at=utc_now(), detail=why))  # fmt: skip
+                await self._told(parent_id)
+                return
             self._ended[child_id] = asyncio.Event()
 
     async def _allow_checks(self, parent_id: str, tasks: list[dict[str, Any]], mode: str,
@@ -1556,8 +1579,12 @@ class AgentRunner:
         auto = run.get("kind") == "autonomous"
         if auto and (rules := autonomous.conditions(run.get("done_when"))):  # refused at the call, as a goal's (25.1)
             self._chat.guards[run_id] = guard.TurnGuard(rules)
+        steps, used = await self._db.acall(lambda conn: used_up(conn, get_run(conn, run_id)))
+        if used:  # (#3, #10) it goes on within what its launches before this one left: here, nothing
+            raise GatewayError(used)
+        spent = (await self._db.acall(lambda conn: get_run(conn, run_id)))["cost_usd"]
         limits = Limits(max_steps=run["max_steps"], deadline=time.monotonic() + run["max_minutes"] * 60,
-                        budget_usd=run["budget_usd"], autonomous=auto)  # fmt: skip
+                        budget_usd=run["budget_usd"], autonomous=auto, spent_steps=steps, spent_usd=spent)  # fmt: skip
         model_id = run["model_id"]
         if auto and run.get("planner_model_id"):  # the planner plans; once the plan is made, the run's model goes on
             planned = await self._db.acall(lambda conn: autonomous.current_plan(conn, run_id) is not None)
@@ -1588,6 +1615,11 @@ class AgentRunner:
             self._held.discard(run_id)
             self._gpu.release()
         if self._chat.stopping:  # the hub stops, not the run: it goes on after the restart as it was left (start)
+            if (spent := outcome.totals) is not None and (spent.steps or spent.cost):
+                # (#10) ... with what it has spent so far written: it went on with its limits from zero
+                await self._db.acall(lambda conn: conn.execute(
+                    "UPDATE agent_runs SET steps = steps + ?, cost_usd = cost_usd + ? WHERE conversation_id = ?",
+                    (spent.steps, spent.cost, run_id)))  # fmt: skip
             return
         if (why := self._why.pop(run_id, None)) and not outcome.detail:
             outcome.detail = why

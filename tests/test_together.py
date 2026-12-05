@@ -39,6 +39,7 @@ from hub.chat import Limits
 from hub.claude_code import ClaudeCodeProvider
 from hub.events import matches
 from hub.gateway import GatewayError
+from hub.gateway.base import Model, StreamEvent
 from hub.gateway.openai_compat import OpenAICompatProvider
 from hub.projects import get_project
 from hub.settings import LLAMA_SWAP_URL_ENV, PORT_ENV
@@ -1218,19 +1219,11 @@ def test_a_batch_the_hub_stopped_under_goes_on_after_the_restart(served, monkeyp
     result now» over the old board. Stage 61.5 promised the opposite; its tests set «the hub stopped» by hand. Here
     the hub really stops and another starts on the same data: the waiting task stays waiting, the call stays open,
     and after the restart the batch goes on to its end - the board that answers the call is the finished one."""
-    from hub import server as hub_server
     from tests.test_agents import ByTask, batch
 
     provider = ByTask("cloudy", "cloud", {"Сделай дело": [[batch(
         ("a", "Писатель", "долго"), ("b", "Ревьюер", "потом", ["a"]))]]}, pause=30)  # fmt: skip
-    build = hub_server.build_default_gateway
-
-    def with_the_models(*args, **kwargs):  # the next hub has its models from the start, as it has the real ones
-        gateway = build(*args, **kwargs)
-        gateway.register(provider)
-        return gateway
-
-    monkeypatch.setattr(hub_server, "build_default_gateway", with_the_models)
+    the_next_hub_has(monkeypatch, provider)
     served.app.state.gateway.register(provider)
     assert served.http.post("/v1/models/sync").status_code == 200
 
@@ -1272,6 +1265,84 @@ def test_a_batch_the_hub_stopped_under_goes_on_after_the_restart(served, monkeyp
                 for b in m["content"]]  # fmt: skip
         assert [(b["id"], b["error"]) for b in said] == [("b1", False)]
         assert said[0]["output"].startswith("2 tasks: 2 done.")
+    finally:
+        after.close()
+
+
+def the_next_hub_has(monkeypatch, *providers):
+    """The hub started next in this test has these stand-in models from its start, as it has the real ones: its
+    gateway is made inside its start, before `AgentRunner.start` lets the runs go on."""
+    from hub import server as hub_server
+
+    build = hub_server.build_default_gateway
+
+    def with_them(*args, **kwargs):
+        gateway = build(*args, **kwargs)
+        for provider in providers:
+            gateway.register(provider)
+        return gateway
+
+    monkeypatch.setattr(hub_server, "build_default_gateway", with_them)
+
+
+def test_a_runs_limits_go_on_counting_after_the_hub_restarts(served, repo, monkeypatch):
+    """The agents' audit, #10: a run the hub stopped in the middle of went on after the restart with its limits from
+    zero, and what it had spent till the stop was written nowhere (`_record_end` left before the write). A run with a
+    limit of four steps, stopped after two, made four more. Now its steps and money till the stop are kept, and it
+    goes on within what is left. The hub really stops, another starts on the same data."""
+
+    class Reading:
+        """Reads a file at every request; at its third it waits - the hub stops there - and then reads on."""
+
+        name = "reader"
+
+        def __init__(self):
+            self.models = [Model("reader/m", "reader", "m", "Reader", "local", {}, {"input": 1000.0,
+                                                                                     "output": 1000.0})]  # fmt: skip
+            self.asked = 0
+            self.waiting = threading.Event()
+            self.hold = True
+
+        async def list_models(self):
+            return self.models
+
+        async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+            self.asked += 1
+            if self.asked == 3 and self.hold:
+                self.waiting.set()
+                while not cancel.is_set():
+                    await asyncio.sleep(0.02)
+                return
+            call = {"id": f"r{self.asked}", "name": "read_file", "input": {"project": "proj", "path": "README.md"}}
+            yield StreamEvent("end", usage={"input_tokens": 10, "output_tokens": 2}, stop_reason="tool_use",
+                              tool_calls=[call])  # fmt: skip
+
+    reader = Reading()
+    the_next_hub_has(monkeypatch, reader)
+    served.app.state.gateway.register(reader)
+    assert served.http.post("/v1/models/sync").status_code == 200
+    pid = served.http.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    body = {"name": "Читатель", "instructions": "Читаешь.", "model_id": "reader/m", "mode": "ask",
+            "tools": ["read_file"], "project_ids": [pid], "max_steps": 4}  # fmt: skip
+    made = served.http.post("/v1/agents", json=body).json()
+    run_id = served.http.post(f"/v1/agents/{made['id']}/runs", json={"task": "читай"}).json()["id"]
+    assert reader.waiting.wait(20)  # two steps made, its third request waits
+    served.close()
+    with closing(sqlite3.connect(data_paths().db)) as conn:
+        kept = conn.execute("SELECT status, steps, cost_usd FROM agent_runs WHERE conversation_id = ?",
+                            (run_id,)).fetchone()  # fmt: skip
+    assert kept[0] == "running" and kept[1] >= 2 and kept[2] == pytest.approx(0.024)  # the old code: 0 and 0.0
+
+    reader.hold = False
+    after = cc.LiveHub()
+    try:
+        wait(lambda: after.http.get(f"/v1/runs/{run_id}").json()["status"] in ("done", "error", "cancelled"),
+             timeout=30)  # fmt: skip
+        run = after.http.get(f"/v1/runs/{run_id}").json()
+        assert (run["status"], run["detail"]) == ("error", "the step limit (4) was reached")
+        steps = [m for m in after.http.get(f"/v1/conversations/{run_id}").json()["messages"] if m["role"] == "tool"]
+        done = [m for m in steps if not m["content"][0]["error"]]
+        assert len(done) == 4  # two before the stop, two after it; the old code: two and four
     finally:
         after.close()
 
