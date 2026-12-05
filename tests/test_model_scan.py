@@ -441,3 +441,29 @@ def test_ollama_models_added_under_their_files_get_their_own_names(hub, tmp_path
     put(library / "qwen3.5" / "2b", manifest_of("sha256:" + "d" * 64))
     job = hub.post("/v1/install/local", json={"path": str(fresh)}).json()["job"]  # «Добавить файл…»: no list's name
     assert (job["model_id"], job["name"]) == ("qwen3.5-2b", "qwen3.5:2b")  # Ollama's, not the header's «Tiny»
+
+
+def test_a_draft_of_an_ollama_model_follows_it_to_its_own_name(hub, tmp_path, monkeypatch):  # noqa: F811
+    """ВО92 (models step 9): a downloaded draft remembers by id the models that wait for it and those it helped; the
+    model given Ollama's own name at the hub's start (36.1) stayed there under its old id - its tuning under the new
+    one found no draft to measure, and the next look at the drafts saw no model of the config wait for one or be
+    helped by it, and deleted both from the disk. Now they follow the model to its new name."""
+    home = tmp_path / ".ollama" / "models"
+    monkeypatch.setenv(model_scan.OLLAMA_ENV, str(home))
+    installer = hub.app.state.installer
+    blob = put(home / "blobs" / ("sha256-" + "a" * 64), tiny_gguf(120_000))
+    put(home / "manifests" / "registry.ollama.ai" / "library" / "gemma4" / "12b", manifest_of("sha256:" + "a" * 64))
+    job = hub.post("/v1/install/local", json={"path": str(blob), "name": blob.name}).json()["job"]
+    assert wait_for(hub, job["id"], "added", "failed")["status"] == "added" and job["model_id"] == blob.name
+    waited = put(tmp_path / "drafts" / "waited.gguf", tiny_gguf(60_000))
+    helper = put(tmp_path / "drafts" / "helper.gguf", tiny_gguf(60_000))
+    installer._drafts = {
+        str(waited): {"repo": "test/Draft", "file": waited.name, "sha256": "", "size": 1, "waiting": [blob.name]},
+        str(helper): {"repo": "test/Draft", "file": helper.name, "sha256": "", "size": 1, "helped": [blob.name]},
+    }
+    assert hub.portal.call(installer.name_ollama_models) == [(blob.name, "gemma4-12b")]
+    assert hub.portal.call(installer.draft_paths, "gemma4-12b", blob) == [waited]  # its tuning measures it
+    hub.portal.call(installer.prune_drafts)
+    assert waited.is_file() and helper.is_file()  # a model of the config waits for one, the other helped it
+    saved = hub.app.state.db.call(lambda c: mi._setting(c, mi.DRAFTS_SETTING))
+    assert (saved[str(waited)]["waiting"], saved[str(helper)]["helped"]) == (["gemma4-12b"], ["gemma4-12b"])

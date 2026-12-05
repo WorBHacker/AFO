@@ -780,6 +780,7 @@ class Installer:
                 store.rename_model_references(conn, f"llama-swap/{row['model_id']}", f"llama-swap/{model_id}")
 
         await self._db.acall(apply)
+        await self._drafts_follow({row["model_id"]: model_id for row, model_id, _name in new_ids})
         for row, model_id, _name in new_ids:
             if self.on_renamed is not None:
                 await self.on_renamed(row["model_id"], model_id)
@@ -1113,6 +1114,19 @@ class Installer:
     async def _save_drafts(self) -> None:
         drafts = json.loads(json.dumps(self._drafts))
         await self._db.acall(lambda conn: _put_setting(conn, DRAFTS_SETTING, drafts))
+
+    async def _drafts_follow(self, renames: dict[str, str]) -> None:
+        """(ВО92) The drafts a renamed model waits for, and those it was helped by, under its new id: else its tuning
+        found no draft to measure, and the next look at the drafts saw no model of the config wait for one or be
+        helped by it - and deleted it from the disk."""
+        changed = False
+        for record in self._drafts.values():
+            for key in ("waiting", "helped"):
+                if any(m in renames for m in record.get(key, [])):
+                    record[key] = sorted({renames.get(m, m) for m in record[key]})
+                    changed = True
+        if changed:
+            await self._save_drafts()
 
     async def draft_paths(self, model_id: str, model_file: Path) -> list[Path]:
         """The drafts downloaded for this model whose tuning has not measured them yet (42.5; 44.8: each one) - the
