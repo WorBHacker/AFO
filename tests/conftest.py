@@ -1,11 +1,14 @@
 import contextlib
 import json
 import logging
+import os
 import sqlite3
 import subprocess
 import sys
 import threading
 import uuid
+from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -21,6 +24,30 @@ from hub.gpu_prefs import MOVED_SETTING
 from hub.hf import BASE_ENV as HF_ENV
 from hub.llama_config import CONFIG_ENV as LLAMA_SWAP_CONFIG_ENV
 from hub.secrets import STORE_ENV
+
+pytest_plugins = ("pytester",)  # the suite's own hooks tried on a real child pytest (test_failures_file.py)
+
+FAILURES_ENV = "LOCALCHAT_TEST_FAILURES"  # the file each failure goes to the moment it happens (ВО104)
+FAILURES_FILE = ".pytest-failures.log"  # else this one, in the run's rootdir
+_failures: dict[str, object] = {}  # this run's file, and the line that begins its part of it (written once)
+
+
+def pytest_configure(config):
+    _failures["path"] = Path(os.environ.get(FAILURES_ENV) or config.rootpath / FAILURES_FILE)
+    args = " ".join(config.invocation_params.args)
+    _failures["head"] = f"=== {datetime.now():%Y-%m-%d %H:%M:%S}, pid {os.getpid()}: pytest {args} ===\n"
+
+
+def pytest_runtest_logreport(report):
+    """Each failure - an ERROR of a setup or a teardown too - written the moment it happens, not only in the summary at
+    the run's end: a run that dies (an access violation, faulthandler's exit after 10 minutes) keeps what failed
+    before it (ВО104: an ERROR whose text was lost so; ВО90, ВО94)."""
+    path = _failures.get("path")
+    if not report.failed or not isinstance(path, Path):
+        return
+    head = _failures.pop("head", "")
+    with contextlib.suppress(OSError), path.open("a", encoding="utf-8") as out:  # closed: on the disk at once
+        out.write(f"{head}FAILED {report.nodeid} ({report.when})\n{report.longreprtext}\n\n")
 
 
 @pytest.fixture(autouse=True)

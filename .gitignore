@@ -9,6 +9,8 @@ dist/
 .venv/
 .pytest_cache/
 .ruff_cache/
+# each failure of a test run, written the moment it happens (tests/conftest.py, ВО104)
+.pytest-failures.log
 
 # Hub data: database, logs, terminal logs, file snapshots (D29)
 data/
