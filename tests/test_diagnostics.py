@@ -115,6 +115,18 @@ models:
     gpu = {line["id"]: line for line in asyncio.run(diagnostics.check(state))}["gpu"]["text"]
     assert gpu.startswith("RTX 4060 (8 ГБ), Radeon RX 7900 XTX (24 ГБ), Intel(R) Graphics (память общая с ОЗУ);")
 
+    # a Mac (M2.1): the chip's graphics in the RAM, macOS for a driver; the RAM and the swap - no page file to set
+    chip = {"name": "Apple M1 Pro", "vendor": "apple", "vram_gib": 11.8, "ram_gib": 16.0, "unified": True,
+            "cores": 16, "driver": "27.2"}  # fmt: skip
+    monkeypatch.setattr(hardware, "adapters", lambda: [chip])
+    monkeypatch.setattr(hardware, "nvidia_driver", lambda: None)
+    monkeypatch.setattr(diagnostics, "memory_sample", lambda: {"ram_total_gib": 16.0, "ram_used_gib": 9.7,
+                                                               "swap_used_gib": 0.5})  # fmt: skip
+    mac = {line["id"]: line for line in asyncio.run(diagnostics.check(state))}
+    assert mac["gpu"]["text"] == "Apple M1 Pro (16 ГБ общей памяти, моделям — до 11,8 ГБ); macOS 27.2"
+    assert mac["memory"] == {**mac["memory"], "ok": True, "text": "ОЗУ 16 ГБ, занято 9,7 ГБ; подкачка 0,5 ГБ",
+                             "advice": ""}  # fmt: skip
+
     paths = state.settings.paths
     (paths.logs / "hub.log").write_text("ERROR key sk-ant-api03-" + "x" * 40 + " refused\n", encoding="utf-8")
     report = diagnostics.report(paths, list(lines.values()))

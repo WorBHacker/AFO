@@ -2015,6 +2015,7 @@ def test_models_chats_status_and_session(app):
         ("Старый", "Ранее", False),
     ]
     assert app.status["vramText"] == "8.0/16.0 ГБ" and app.status["local"] == "coder · готова"
+    assert app.status["vramLabel"] == "VRAM"  # a card of its own memory; a Mac's chip - «GPU» (M2.1)
     assert app.hubState == "up" and app.hubPort == ":8765"
     assert app.sessionText == "Сессия: 0 ток. · $0"
 

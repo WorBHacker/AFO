@@ -4,9 +4,12 @@ The hub samples this every couple of seconds and publishes `system.status` (not 
 every client shows the same picture without polling (D31). Probes are best effort: a missing NVIDIA driver
 or a stopped llama-swap gives `null` / `reachable: false`, never an error.
 
-- GPU: NVML through ctypes (nvml.dll ships with the NVIDIA driver), no extra package and no nvidia-smi process
+- GPU: NVML through ctypes (nvml.dll ships with the NVIDIA driver), no extra package and no nvidia-smi process; on a
+  Mac (M2.1) the chip's graphics - Metal's limit and IOKit's statistics (common/mac_hardware.py), `unified`: its
+  memory is the RAM's
 - memory: GlobalMemoryStatusEx - physical RAM and the commit charge against the commit limit (RAM + page
-  file), which is what large MoE models run into (ARCHITECTURE.md, section 2)
+  file), which is what large MoE models run into (ARCHITECTURE.md, section 2); on a Mac the RAM and the swap - it has
+  no commit limit, its swap grows by itself
 - llama-swap: GET /running; when it does not answer (or what answers is not llama-swap's /running) and another
   program holds its port here, that program (`taken_by`), and once the program lets the port go, the hub starts
   llama-swap (23.4)
@@ -23,6 +26,9 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
+import psutil
+
+from common import mac_hardware
 
 from . import autostart, cancelling
 
@@ -52,12 +58,20 @@ class _NvmlUtilization(ctypes.Structure):
 
 
 class GpuProbe:
-    """The first NVIDIA GPU through NVML. `sample()` is None when there is no driver or no GPU."""
+    """The first NVIDIA GPU through NVML - on a Mac the chip's graphics (M2.1). `sample()` is None when there is no
+    driver or no GPU."""
+
+    _metal: dict[str, Any] | None = None  # a Mac's: Metal's device - its name and the memory it lets the graphics hold
 
     def __init__(self) -> None:
         self._nvml: Any = None
         self._handle = ctypes.c_void_p()
         self.name = ""
+        if sys.platform == "darwin":
+            device = mac_hardware.metal_device() if mac_hardware.here() else None
+            if device and device["unified"] and device["limit"]:
+                self._metal, self.name = device, device["name"]
+            return
         try:
             nvml = ctypes.CDLL("nvml.dll" if os.name == "nt" else "libnvidia-ml.so.1")
             if nvml.nvmlInit_v2() != 0:
@@ -83,6 +97,8 @@ class GpuProbe:
         return older if self._nvml.nvmlDeviceGetMemoryInfo(self._handle, ctypes.byref(older)) == 0 else None
 
     def sample(self) -> dict[str, Any] | None:
+        if self._metal is not None:
+            return self._mac_sample(self._metal)
         if self._nvml is None:
             return None
         memory = self._memory()
@@ -100,6 +116,15 @@ class GpuProbe:
             "temp_c": temperature.value if temp_ok else None,
         }
 
+    def _mac_sample(self, device: dict[str, Any]) -> dict[str, Any] | None:
+        """The chip's graphics now: the memory it holds (IOKit), all Metal lets it hold, how busy it is; no
+        temperature (a Mac says it to root alone). None - its accelerator says nothing (a virtual Mac)."""
+        stats = mac_hardware.gpu_statistics()
+        if stats is None:
+            return None
+        return {"name": self.name, "vram_used_mib": stats["in_use"] // MIB, "vram_total_mib": device["limit"] // MIB,
+                "util_pct": stats["utilization"], "temp_c": None, "unified": True}  # fmt: skip
+
 
 class _MemoryStatusEx(ctypes.Structure):
     _fields_ = [
@@ -116,7 +141,13 @@ class _MemoryStatusEx(ctypes.Structure):
 
 
 def memory_sample() -> dict[str, float] | None:
-    """RAM and commit charge in GiB (Windows only)."""
+    """RAM and commit charge in GiB (Windows); on a Mac (M2.1) the RAM and the swap in use - a Mac has no commit
+    limit (its swap grows by itself): the RAM in use is all but what it has available, as Activity Monitor's
+    «Memory Used» is near; None elsewhere."""
+    if sys.platform == "darwin":
+        ram, swap = psutil.virtual_memory(), psutil.swap_memory()
+        return {"ram_used_gib": round((ram.total - ram.available) / GIB, 1), "ram_total_gib": round(ram.total / GIB, 1),
+                "swap_used_gib": round(swap.used / GIB, 1)}  # fmt: skip
     if sys.platform != "win32":
         return None
     status = _MemoryStatusEx()

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
-from common.i18n import N_, tr
+from common.i18n import N_, decimal, tr
 
 from ..hub_client import HubError
 from .install_view import gb, verdict_of
@@ -34,7 +34,10 @@ OFFERED = "setup/modelOffered"  # the wizard opened at «Первая модел
 def card_rows(cards: list[dict[str, Any]]) -> list[str]:
     out = []
     for c in cards:
-        if c.get("vram_gib"):
+        if c.get("unified"):  # a Mac's chip (M2.1): the RAM is its memory, Metal lets the models have a part of it
+            memory = tr("{ram} ГБ общей памяти, моделям — до {gib} ГБ", ram=decimal(f"{c['ram_gib']:g}"),
+                        gib=decimal(f"{c['vram_gib']:g}"))  # fmt: skip
+        elif c.get("vram_gib"):
             memory = tr("{gib} ГБ видеопамяти", gib=f"{c['vram_gib']:g}".replace(".", ","))
         else:
             memory = tr("память общая с ОЗУ")

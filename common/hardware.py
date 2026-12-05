@@ -45,7 +45,12 @@ def _values(key) -> dict[str, Any]:
 
 def adapters() -> list[dict[str, Any]]:
     """The physical graphics cards: name, vendor (nvidia | amd | intel | other), video memory in GiB, driver - an
-    integrated one's own memory as DXGI says it (with_dxgi), the biggest card first."""
+    integrated one's own memory as DXGI says it (with_dxgi), the biggest card first. On a Mac (M2.1) the chip's
+    graphics: vendor apple, its memory the RAM's (`unified`, common/mac_hardware.py)."""
+    if sys.platform == "darwin":
+        from . import mac_hardware
+
+        return mac_hardware.cards()
     return with_dxgi(_registry_cards(), dxgi_adapters())
 
 
@@ -271,7 +276,12 @@ def cpu_features() -> dict[str, bool]:
 
 
 def build_for(cards: list[dict[str, Any]], nvidia: dict[str, Any] | None) -> dict[str, str]:
-    """The llama.cpp build for this computer: {build: cuda-13 | cuda-12 | vulkan | cpu, card, why}."""
+    """The llama.cpp build for this computer: {build: cuda-13 | cuda-12 | vulkan | metal | cpu, card, why} - metal:
+    Apple Silicon's (M2.1), the models on the chip's graphics, in the memory it shares with the processor."""
+    apple = next((c for c in cards if c["vendor"] == "apple"), None)
+    if apple:
+        return {"build": "metal", "card": apple["name"],
+                "why": tr("Apple Silicon: сборка с Metal — модели на графике чипа, в общей памяти")}  # fmt: skip
     usable = [c for c in cards if c["vram_gib"] >= MIN_VRAM_GIB]
     green = next((c for c in usable if c["vendor"] == "nvidia"), None)
     if green and nvidia and nvidia["cuda"] >= 13000:

@@ -743,6 +743,7 @@ def status_parts(status: dict[str, Any] | None) -> dict[str, Any]:
         "local": presenter.local_model(status) if status else "",
         "vram": vram[0] if vram else 0.0,
         "vramText": vram[1] if vram else "—",
+        "vramLabel": presenter.vram_label(status),  # a Mac's chip: «GPU» - no video memory of its own (M2.1)
         "commit": commit[0] if commit else 0.0,
         "commitText": commit[1] if commit else "—",
         "commitWarn": presenter.commit_is_tight(status),

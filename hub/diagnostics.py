@@ -60,6 +60,17 @@ def _server_program(text: str) -> Path | None:
     return None
 
 
+def _card_words(card: dict[str, Any]) -> str:
+    """A card in the system check's line: its memory - its own, the RAM's (integrated graphics, the fix after 0.1.15),
+    or a Mac chip's: the RAM, of which Metal lets the models have a part (M2.1)."""
+    if card.get("unified"):
+        return tr("{name} ({ram} ГБ общей памяти, моделям — до {gib} ГБ)", name=card["name"], ram=_n(card["ram_gib"]),
+                  gib=_n(card["vram_gib"]))  # fmt: skip
+    if card.get("integrated"):
+        return tr("{name} (память общая с ОЗУ)", name=card["name"])
+    return tr("{name} ({gib} ГБ)", name=card["name"], gib=_n(card["vram_gib"]))
+
+
 def _build_of(program: Path | None) -> str:
     """Which llama.cpp build a llama-server is: by the libraries beside it."""
     if program is None or not program.parent.is_dir():
@@ -192,12 +203,13 @@ async def check(state: Any) -> list[dict[str, Any]]:
     wanted = hardware.build_for(cards, nvidia)
     build = _build_of(program)
     # the card AFO runs on first; integrated graphics has no memory of its own (the fix after 0.1.15)
-    names = ", ".join(tr("{name} (память общая с ОЗУ)", name=c["name"]) if c.get("integrated") else
-                      tr("{name} ({gib} ГБ)", name=c["name"], gib=_n(c["vram_gib"]))
-                      for c in hardware.running_first(cards, wanted["card"]))  # fmt: skip
+    names = ", ".join(_card_words(c) for c in hardware.running_first(cards, wanted["card"]))
     names = names or tr("видеокарта не найдена")
     driver = tr("; драйвер NVIDIA {version}, CUDA {cuda}", version=nvidia["version"],
                 cuda=f"{nvidia['cuda'] // 1000}.{nvidia['cuda'] % 1000 // 10}") if nvidia else ""  # fmt: skip
+    chip = next((c for c in cards if c.get("unified")), None)
+    if chip and chip.get("driver"):  # a Mac's graphics has no driver of its own: macOS is it (M2.1)
+        driver += tr("; macOS {version}", version=chip["driver"])
     mismatch = build == "cpu" and wanted["build"] != "cpu"
     advice = tr("llama.cpp здесь — сборка для процессора, а видеокарта есть: поставьте сборку для неё в «Мастере "
                 "первого запуска» — будет в разы быстрее.") if mismatch else ""  # fmt: skip
@@ -205,7 +217,11 @@ async def check(state: Any) -> list[dict[str, Any]]:
 
     memory = memory_sample()
     page = page_file(memory)
-    if memory:
+    if memory and "commit_limit_gib" not in memory:  # a Mac (M2.1): its swap grows itself - nothing to set
+        said = tr("ОЗУ {total} ГБ, занято {used} ГБ; подкачка {swap} ГБ", total=_n(memory["ram_total_gib"]),
+                  used=_n(memory["ram_used_gib"]), swap=_n(memory.get("swap_used_gib") or 0.0))  # fmt: skip
+        lines.append(_line("memory", tr("Память"), True, said, ""))
+    elif memory:
         said = tr("ОЗУ {total} ГБ, занято {used} ГБ; файл подкачки ≈ {page} ГБ", total=_n(memory["ram_total_gib"]),
                   used=_n(memory["ram_used_gib"]), page=_n(page["gib"]))  # fmt: skip
         lines.append(_line("memory", tr("Память"), None if page["advice"] else True, said, page["advice"]))

@@ -104,6 +104,7 @@ def github(monkeypatch):
     FakeGitHub.port, FakeGitHub.asked, FakeGitHub.limited = server.server_port, [], False
     FakeGitHub.builds = {"b200": B200}
     monkeypatch.setattr(engines, "LLAMA_TAG", "b200", raising=False)  # 12а: the checked build is on GitHub
+    monkeypatch.setattr(setup, "BUILDS", setup.WINDOWS_BUILDS)  # the stand-in's archives are Windows'; a Mac's - M2.3
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{server.server_port}")
     yield server
@@ -114,6 +115,9 @@ def test_the_page_file_and_the_first_models():
     assert setup.page_file({"commit_limit_gib": 95.4, "ram_total_gib": 63.4}) == {"gib": 32.0, "advice": ""}
     small = setup.page_file({"commit_limit_gib": 36.0, "ram_total_gib": 32.0})
     assert small["gib"] == 4.0 and "Виртуальная память" in small["advice"] and setup.page_file(None)["gib"] is None
+    # a Mac (M2.1): no commit limit - its swap grows itself, nothing to set
+    mac = {"ram_used_gib": 9.7, "ram_total_gib": 16.0, "swap_used_gib": 0.0}
+    assert setup.page_file(mac) == {"gib": None, "advice": ""}
 
     def model(mid, purposes, size, verdict):
         return {"id": mid, "purposes": purposes, "recommended": {"size": size, "verdict": verdict}}
@@ -141,6 +145,29 @@ def test_the_wizard_shows_the_card_afo_runs_on_first(hub, monkeypatch):  # noqa:
     assert (state["build"]["build"], state["build"]["card"]) == ("cuda-13", "NVIDIA GeForce RTX 5080")
     assert [(c["name"], c["vram_gib"]) for c in state["cards"]] == [
         ("NVIDIA GeForce RTX 5080", 15.9), ("Radeon RX 7900 XTX", 24.0), ("Intel(R) Graphics", 0.0)]  # fmt: skip
+
+
+def test_the_builds_are_the_systems_own():
+    """M2.1: Windows' builds are for its cards; a Mac's llama.cpp is one program - Metal on the chip's graphics, the
+    processor where there is none (GitHub's virtual Mac) - the build is which of them the models are put on."""
+    assert set(setup.WINDOWS_BUILDS) == {"cuda-13", "cuda-12", "vulkan", "cpu"}
+    assert set(setup.MAC_BUILDS) == {"metal", "cpu"}
+    assert setup.BUILDS is (setup.MAC_BUILDS if sys.platform == "darwin" else setup.WINDOWS_BUILDS)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's own wizard (the macOS plan, M2.1)")
+def test_the_wizard_on_this_mac(hub):  # noqa: F811
+    """The real look of the wizard on this Mac: its build is one of a Mac's, its chip the card (none on a virtual
+    Mac), no page file and no word on one."""
+    state = hub.get("/v1/setup").json()
+    assert state["build"]["build"] in setup.MAC_BUILDS and set(state["builds"]) == set(setup.MAC_BUILDS)
+    assert state["page_file"] == {"gib": None, "advice": ""}
+    assert "commit_limit_gib" not in state["memory"] and state["memory"]["ram_total_gib"] > 0
+    if state["build"]["build"] == "metal":
+        (card,) = state["cards"]
+        assert card["vendor"] == "apple" and card["unified"] and card["name"] == state["build"]["card"]
+    else:
+        assert state["cards"] == []
 
 
 @ENGINES

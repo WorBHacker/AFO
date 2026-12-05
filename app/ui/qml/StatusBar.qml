@@ -198,7 +198,7 @@ Rectangle {
         Small { text: App.status.local; width: Math.min(implicitWidth, bar.width * 0.14); elide: Text.ElideRight }
         Separator { anchors.verticalCenter: parent.verticalCenter }
         Meter {
-            label: "VRAM"
+            label: App.status.vramLabel
             value: App.status.vram
             valueText: App.status.vramText
             anchors.verticalCenter: parent.verticalCenter
