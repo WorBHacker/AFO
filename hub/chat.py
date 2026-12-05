@@ -848,7 +848,7 @@ class ChatService:
                 prompt = [{"role": "system", "content": system}, *prompt]
             # a long run outgrows the model's window: the oldest tool results give way in this request (hub/fit.py)
             prompt, shortened = fit.fit(prompt, window=(model.get("capabilities") or {}).get("context"), tools=tools,
-                                        scale=scale)  # fmt: skip
+                                        scale=scale, whole=_task_at(prompt, history))  # fmt: skip
             if shortened:
                 log.info("conversation %s: %d old messages shortened to fit %s's window", conversation_id, shortened,
                          model["id"])  # fmt: skip
@@ -2257,6 +2257,18 @@ def _to_prompt(history: list[store.MessageRow], *, cloud: bool = False, blobs: P
             entry["provider_raw"] = message.provider_raw
         prompt.append(entry)
     return _answer_open_calls(prompt)
+
+
+def _task_at(prompt: list[dict[str, Any]], history: list[store.MessageRow]) -> int | None:
+    """Where in `prompt` the person's last own message stands - the task the model is at work on, which hub/fit.py
+    does not cut while anything else can give way (the «Чаты» audit, Ч15). Not a word of the hub's between the
+    model's steps: those are user turns too. None when there is none, or it is not in the prompt as it was sent."""
+    own = next((m for m in reversed(history) if m.role == "user" and not any(b.get("hub") for b in m.content)), None)
+    if own is None:
+        return None
+    text = attachments.prompt_text(own.content)
+    return next((at for at in range(len(prompt) - 1, -1, -1)
+                 if prompt[at]["role"] == "user" and prompt[at].get("content") == text), None)  # fmt: skip
 
 
 def _going_on(blocks: list[dict[str, Any]], of: int) -> list[dict[str, Any]]:

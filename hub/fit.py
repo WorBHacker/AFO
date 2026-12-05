@@ -9,6 +9,8 @@ English and code alike) against the window less room for the answer and the tool
    stay paired, as providers require) -, and the long arguments of the oldest calls with them, the text a write_file
    wrote, an edit's strings (portion 6 of «Стабилизация»: the file is on the disk);
 2. then long old texts keep only their beginning and end;
+   - but not the person's last own message, wherever it stands: it is the task the model is at work on, and a long
+   one (a spec sent as a file) lost its middle after four steps of work (the «Чаты» audit, Ч15);
 3. the last messages stay whole while that is enough - the model works from them; a small window takes their tool
    results too, all but the very last;
 4. then the very last result keeps its beginning and end, as much as the window has left (2026-10-28: an agent with
@@ -151,10 +153,11 @@ def filled(usage: dict[str, Any], window: int | None, shortened: int = 0) -> dic
             "estimated": bool(usage.get("estimated"))}  # fmt: skip
 
 
-def fit(prompt: list[dict[str, Any]], *, window: int | None, tools: list[dict] | None = None, scale: float = 1.0
-        ) -> tuple[list[dict[str, Any]], int]:  # fmt: skip
+def fit(prompt: list[dict[str, Any]], *, window: int | None, tools: list[dict] | None = None, scale: float = 1.0,
+        whole: int | None = None) -> tuple[list[dict[str, Any]], int]:  # fmt: skip
     """The prompt with its stale looks as notes and shortened to fit `window` tokens (see the module's text), and how
-    many messages were shortened; `scale` - how much the guess falls short for this model (calibrate)."""
+    many messages were shortened; `scale` - how much the guess falls short for this model (calibrate); `whole` - where
+    in the prompt the person's last own message is: the task at hand, cut only when nothing else is left."""
     out = [dict(entry) for entry in prompt]
     shortened = stale_looks(out)
     if not window:
@@ -194,6 +197,8 @@ def fit(prompt: list[dict[str, Any]], *, window: int | None, tools: list[dict] |
         text = entry.get("content") or ""
         if entry["role"] not in ("user", "assistant") or not isinstance(text, str) or len(text) <= TEXT_MAX:
             continue
+        if i == whole:
+            continue
         before = cost(entry)
         entry["content"] = text[:1200] + "\n[…]\n" + text[-400:]
         entry.pop("provider_raw", None)  # the provider's own blocks would bring the whole text back
@@ -223,4 +228,8 @@ def fit(prompt: list[dict[str, Any]], *, window: int | None, tools: list[dict] |
             head = keep * 2 // 3
             entry["content"] = text[:head] + CUT.format(kept=keep, chars=len(text)) + text[-(keep - head) :]
             shortened += 1
+    task = out[whole].get("content") if whole is not None and whole < end else None
+    if isinstance(task, str) and len(task) > TEXT_MAX and sum(cost(entry) for entry in out) > budget:
+        out[whole]["content"] = task[:1200] + "\n[…]\n" + task[-400:]  # 5. the task itself: nothing else is left
+        shortened += 1
     return out, shortened

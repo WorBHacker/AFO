@@ -101,6 +101,43 @@ def test_a_small_window_cuts_the_last_result_too():
     assert len(starved[-1]["content"]) >= fit.LAST_MIN  # the last result never goes below its minimum
 
 
+def test_the_task_at_hand_is_not_cut_in_its_middle():
+    """The «Чаты» audit, Ч15: the last eight entries of a request stay whole - but each tool result is an entry, so
+    four steps of work push the person's message out of them, and a long task (a spec sent as a file) lost its
+    middle while the model was still at work on it. The person's last own message (`whole`) is passed by; it is cut
+    only when nothing else is left to give way."""
+    task = "Сделай по описанию:\n" + "\n".join(f"{n}. пункт задачи номер {n}" for n in range(300))
+    prompt = [{"role": "system", "content": "Ты агент."}, {"role": "user", "content": task}]
+    for n in range(5):  # five steps: small old results, big recent ones
+        prompt.append({"role": "assistant", "content": "", "tool_calls": [{"id": f"c{n}", "name": "read_file",
+                                                                           "input": {}}]})  # fmt: skip
+        prompt.append({"role": "tool", "tool_call_id": f"c{n}", "name": "read_file",
+                       "content": "x" * (300 if n < 2 else 6000)})  # fmt: skip
+    assert len(task) > fit.TEXT_MAX and fit.estimate(prompt) > fit.room(8192)
+    out, shortened = fit.fit(prompt, window=8192, whole=1)
+    assert shortened and fit.estimate(out) <= fit.room(8192)
+    assert out[1]["content"] == task  # on the old code: its first 1200 and last 400 characters
+    assert out[-1]["content"] == "x" * 6000  # the last result too: the older recent ones gave way
+    cut, _ = fit.fit(prompt, window=8192)  # nobody's task: as before
+    assert "[…]" in cut[1]["content"]
+    huge = [prompt[0], {"role": "user", "content": task * 10}, *prompt[2:]]
+    out, _ = fit.fit(huge, window=8192, whole=1)  # the task alone is past the window: cut at last, the request goes
+    assert "[…]" in out[1]["content"] and fit.estimate(out) <= fit.room(8192)
+
+    # which message that is, as the chat finds it: the person's last own - not the hub's word between two steps
+    from hub.chat import _task_at, _to_prompt
+    from hub.store import MessageRow
+
+    rows = [MessageRow(1, 1, "user", None, [{"type": "text", "text": "первый вопрос"}], ""),
+            MessageRow(2, 2, "assistant", "fake/echo", [{"type": "text", "text": "ответ"}], ""),
+            MessageRow(3, 3, "user", None, [{"type": "text", "text": task}], ""),
+            MessageRow(4, 4, "assistant", "fake/echo", [{"type": "text", "text": "начал"}], ""),
+            MessageRow(5, 5, "user", None, [{"type": "text", "text": "вызов оборван", "hub": True}], "")]  # fmt: skip
+    asked = [{"role": "system", "content": "Роль."}, *_to_prompt(rows)]
+    assert _task_at(asked, rows) == 3 and asked[3]["content"] == task
+    assert _task_at(asked, rows[:0]) is None
+
+
 def test_a_chat_past_its_window_still_asks_the_model(hub):  # noqa: F811
     provider = register_fake(hub, models=[Model("fake/echo", "fake", "echo", "Echo", "local", {"context": 12000}, {})])
     conv = hub.post("/v1/conversations", headers=auth(hub), json={"title": "t"}).json()["id"]
