@@ -64,9 +64,12 @@ Sheet {
             objectName: "quietEnabled"
             options: [{ id: "on", name: qsTr("вкл") }, { id: "off", name: qsTr("выкл") }]
             value: Schedules.quiet.enabled === false ? "off" : "on"
-            onPicked: (id) => Schedules.setQuiet(id === "on", quietFrom.text, quietTo.text)
+            // the saved times, not the fields': a time the hub refused in one held the switch too (Н35)
+            onPicked: (id) => Schedules.setQuiet(id === "on", Schedules.quiet.from || "23:00",
+                                                 Schedules.quiet.to || "08:00")
         }
-    }  // a time is saved when its field is left (the row has no room for a button of its own)
+    }  // a time is saved when its field is left (the row has no room for a button of its own); a refusal puts the
+       // saved one back (Schedules.quietChanged)
     Text {
         width: parent.width
         wrapMode: Text.Wrap

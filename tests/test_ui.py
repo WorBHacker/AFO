@@ -7720,6 +7720,52 @@ def test_schedules_in_the_window(qapp, tmp_path):
         quick.close()
 
 
+def test_a_refused_quiet_hour_does_not_hold_the_rest(qapp):
+    """The settings' audit (Н35, Н36 - the quiet hours): «abc» in «с» was refused and stayed in the field, and every
+    later change - the other field, «вкл/выкл» - sent it again and was refused with the words about «с»; and a
+    schedule's event redrew the fields over what was being typed. Now «вкл/выкл» sends the saved times, a refusal puts
+    the saved time back into the field, and only a change of the quiet hours themselves redraws the fields."""
+    from PySide6.QtCore import Q_ARG, QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        schedules = app.schedules_view
+        sheet = quick.window.findChild(QObject, "settingsAgent")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and schedules.quiet.get("from"))
+        start = quick.window.findChild(QObject, "quietFrom")
+        assert start.property("text") == "23:00"
+
+        def typed(text: str) -> None:  # as typing does: the field's binding stays
+            QMetaObject.invokeMethod(start, "remove", Q_ARG(int, 0), Q_ARG(int, len(start.property("text"))))
+            QMetaObject.invokeMethod(start, "insert", Q_ARG(int, 0), Q_ARG(str, text))
+
+        typed("22:3")
+        send(app, "schedule.started", {"schedule": {"title": "Счета"}})  # a schedule fires meanwhile
+        wait_until(lambda: not app.bg.busy)
+        for _ in range(10):
+            QApplication.processEvents()
+        assert start.property("text") == "22:3"  # what is being typed stays
+        typed("abc")
+        QMetaObject.invokeMethod(start, "editingFinished")  # the field left: refused
+        wait_until(lambda: not app.bg.busy and app.flashError)
+        wait_until(lambda: start.property("text") == "23:00")  # the saved time is back in the field
+        typed("abc")
+        switch = quick.window.findChild(QObject, "quietEnabled")
+        QMetaObject.invokeMethod(switch, "picked", Q_ARG(str, "off"))  # «выкл»: the saved times go, not «abc»
+        wait_until(lambda: not app.bg.busy and schedules.quiet["enabled"] is False)
+        assert client.quiet == {"enabled": False, "from": "23:00", "to": "08:00"}
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_agents_mailbox_in_the_window(qapp):
     from PySide6.QtCore import QMetaObject, QObject
 
