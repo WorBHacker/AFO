@@ -6558,6 +6558,9 @@ MuseTalk. Модели, от которых план 2026-11-18 отказалс
 
 ### Открытое из аудита режима «Чаты» 2026-11-30
 
+**Исправлено 2026-12-05** — все Ч1–Ч21 и оба «замечено рядом»: «План исправлений аудита «Чатов»» ниже, что
+осталось — там же, «Найдено при исправлениях». Текст аудита оставлен, каким был записан.
+
 Слово пользователя: «изучи проект и сделай аудит режим чат», затем «Только запиши». Аудит — только чтением кода:
 хаб (`hub/chat.py`, `hub/api/conversations.py`, `hub/store.py`, `hub/attachments.py`, `hub/events.py`,
 `hub/api/events_ws.py`, `hub/retention.py`), шлюз (`hub/gateway/*`, `hub/fit.py`) и окно (`app/ui/controller.py`,
@@ -8716,33 +8719,160 @@ Code при остановке хаба слышит «the chat was stopped»; �
 Ч20 — из названного не работает только F2, цель, папка и доска перечитываются по своим событиям; «замечено рядом»
 про `send` — git закрыт шагом 1 «Проектов» (`d1a8bfe`), остались `cards.missing_paths` и занятый README.
 
-- Шаг 1 (Ч1). Ответ, чьи вызовы не пошли в работу («Стоп», обрыв, обрезан по длине при исчерпанном `MAX_CUTS`),
-  сохраняется без блоков сервиса (`raw`); при сборе запроса блоки сервиса с вызовом, которого нет среди вызовов
-  записи, не повторяются — это лечит уже сохранённые чаты.
-- Шаг 2 (Ч9). Цикл шагов, кончившийся сам, говорит `chat.done` с `limited` и ставит исход «ошибка».
-- Шаг 3 (Ч4). `wire_messages` склеивает реплики человека, идущие подряд.
-- Шаг 4 (Ч8). Поток SSE делится на строки только по `\n`: один разбор для `openai_compat`, Gemini, Responses и
-  дополнения кода; строка, которая не JSON, — `ProviderError`, а не «internal error».
-- Шаг 5 (Ч13). Обрыв соединения после первых знаков ответа — `BROKE_OFF`, а не `ProviderError`.
-- Шаг 6 (Ч12). «Стоп» у модели с ценой: вход считается оценкой и строка помечается `estimated` (как `_cut_usage` у
-  `/v1/chat/completions`).
-- Шаг 7 (Ч14). Файл с меткой UTF-16 принимается как текст.
-- Шаг 8 (Ч6). `text_calls` сверяет найденное со схемами инструментов.
-- Шаг 9 (Ч15). `fit` не режет последнее собственное сообщение человека.
-- Шаг 10 (Ч5). Обычный чат, не помещающийся в окно, сворачивает старые ходы; поправка счёта живёт между ходами.
-- Шаг 11 (Ч7). Удаление чата стирает его события.
-- Шаг 12 (Ч19). Запрос с картинками собирается вне цикла событий.
-- Шаг 13 («замечено рядом»). `ChatService.start` занимает чат сразу; сбой сбора контекста в `send` — `chat.error`, а
-  не сообщение без ответа.
-- Шаг 14 (Ч2). Ошибка чата видна и в неоткрытом чате, и после его перечитывания.
-- Шаг 15 (Ч3, Ч16, Ч17). «Занят» и строка ответа окна: снимок, опоздавший к событиям, перечитывается; обычный конец
-  ответа снимает отметку оборванного; `chat.done` без сообщения убирает строку «отвечает».
-- Шаг 16 (Ч10). Перечитывание открытого чата не меняет выбранную модель, место ленты и раздел окна.
-- Шаг 17 (Ч11). Состояние «отправляется»: второго чата нет, текст неудавшейся отправки возвращается в свой чат.
-- Шаг 18 (Ч18). «Продолжить»: перечитывание не удваивает оборванную часть, после ошибки кнопка остаётся.
-- Шаг 19 (Ч20). Пустое название не сохраняется; после первого сообщения нового чата окно знает его номер (F2).
-- Шаг 20 (Ч21). Список чатов не прыгает наверх.
-- Шаг 21. Весь pytest, итог сюда и в DirectorIssues.
+- Шаг 1 ✓ (Ч1; `f9c7d4d`). `gateway.base.own_raw(message, provider_name, call_ids)`: сохранённые блоки сервиса
+  повторяются, только когда каждый вызов в них есть среди `tool_calls` записи; им пользуются
+  `anthropic_provider.to_wire`, `gemini_provider.to_wire`, `openai_responses.to_input` — это лечит уже сохранённые
+  чаты. `hub/chat.py` `_drop_calls(completion)` сбрасывает `raw` вместе с вызовами во всех трёх местах, где вызовы не
+  идут в работу. Тест `test_a_stop_during_a_tool_call_does_not_leave_the_call_in_the_next_request`
+  (`tests/test_chat.py`; хаб тестов, три адаптера по очереди); на прежнем коде следующий запрос нёс вызов без
+  результата. В `tests/test_gemini.py::test_history_on_the_wire` запись, сделанная руками, называла один вызов из
+  двух — поправлена.
+- Шаг 2 ✓ (Ч9; `fe3bb48`). В `_steps` — `out_of_turns()`: исход «ошибка» с `limited`, `chat.done` с `limited`; она
+  же зовётся после цикла, кончившегося сам. Тест
+  `test_an_answer_whose_last_turn_goes_round_again_still_ends_with_a_word` (`tests/test_tools.py`); на прежнем коде
+  окну не приходило ни `chat.done`, ни `chat.error`.
+- Шаг 3 ✓ (Ч4; `1a4eba3`). `openai_compat.wire_messages` склеивает реплики человека, идущие подряд (`_joined`). Тест
+  `test_a_message_after_one_that_got_no_answer_goes_as_one_turn` (`tests/test_together.py`; настоящий HTTP-сервер
+  вместо llama-swap, `BrokeOff.fail`); на прежнем коде запрос нёс `user, user`.
+- Шаг 4 ✓ (Ч8; `9cde3c2`). `gateway.base.stream_lines(response)` делит поток только по `\n`; им читают
+  `openai_compat`, `gemini_provider`, `openai_responses` и `completion._infill`. В `openai_compat` строка, которая не
+  JSON, — `ProviderError` «an answer that could not be read; try again», JSON не-объект пропускается.
+  `hub/api/editor.py` пишет строки дополнения кода с экранированием (без `ensure_ascii=False`). Тесты
+  `test_a_line_separator_in_the_answers_text_does_not_break_the_stream` (`tests/test_gateway.py`),
+  `test_a_line_separator_in_the_text_does_not_lose_the_answer` (`tests/test_gemini.py`,
+  `tests/test_openai_responses.py`), `test_a_line_separator_in_the_grey_text_reaches_the_window`
+  (`tests/test_completion.py`); на прежнем коде — «internal error», ответ потерян.
+- Шаг 5 ✓ (Ч13; `00c13e0`). `openai_compat`: `httpx.HTTPError` после первых знаков ответа — `BROKE_OFF`, написанное
+  остаётся ответом «оборван» с «Продолжить». `ReadTimeout` остался `ProviderError`: так закреплено тестом
+  `test_a_stream_that_went_silent_is_given_up_after_its_read_timeout`. Тест
+  `test_a_connection_that_broke_midway_keeps_what_was_written` (`tests/test_together.py`; `BrokeOff.torn` — ответ
+  HTTP/1.1 кусками, оставленный без конца); на прежнем коде — `chat.error`, текста нет.
+- Шаг 6 ✓ (Ч12; `7ac18ac`). `_cut_usage` перенесена из `hub/api/openai.py` в `fit.cut_usage`; `_steps` применяет её
+  к остановленному ответу: вход — оценка, строка расхода помечена `estimated`. Тест
+  `test_a_chats_answer_stopped_midway_counts_what_was_sent` (`tests/test_openai_proxy.py`); на прежнем коде — 0
+  входных токенов.
+- Шаг 7 ✓ (Ч14; `f483899`). `attachments.decode_text` принимает UTF-16 с меткой (`_controls` отсекает то, что
+  текстом не является). Тест `test_a_text_file_in_utf16_is_taken`; на прежнем коде — «не текст и не картинка».
+- Шаг 8 ✓ (Ч6; `d753767`). `text_calls.found(text, names, schemas=None)`: объект с `description`, схема на месте
+  аргументов, нет обязательного аргумента или есть незнакомый — не вызов (`_is_schema`, `_fits`); `openai_compat`
+  передаёт схемы инструментов. `hub/chat.py`: вызов, прочитанный из текста, спрашивается и в «Доверенном» чате
+  (`GUESSED: ContextVar[bool]`, `_mode(settings)` в четырёх местах, где читается доверие; `_calls_as_text` — модель,
+  чья проба инструментов дала «text», доверие сохраняет). Тесты
+  `test_a_tools_description_or_a_call_that_does_not_fit_it_stays_text`,
+  `test_a_call_read_from_text_is_asked_even_in_a_trusted_chat` (`tests/test_text_calls.py`); на прежнем коде
+  описание инструмента выполнялось, в «Доверенном» — без вопроса.
+- Шаг 9 ✓ (Ч15; `baec6c8`). `fit.fit(..., whole=)`: последнее собственное сообщение человека обходится на шаге 2 и
+  режется только последним, когда остальное уже уступило; место сообщения в запросе находит `chat._task_at`. Тест
+  `test_the_task_at_hand_is_not_cut_in_its_middle` (`tests/test_fit.py`).
+- Шаг 10 ✓ (Ч5; `781c585`). `fit._fold`: самые старые обмены целиком уходят из запроса (разрез — перед репликой
+  человека, вызов и его результаты вместе), на их месте заметка хаба `FOLDED` со строкой от каждого из последних
+  (`FOLD_TO` 0,8, `FOLD_STEP` 4, `FOLD_LINES` 8, `FOLD_LINE` 120); сохранённый разговор цел. Последние восемь записей
+  уходят, только когда сервис уже отказал (`hard`). Поправка счёта живёт между ходами (`ChatService.scales`: чат →
+  модель → множитель; забывается с чатом). Тесты
+  `test_a_long_plain_chat_leaves_its_oldest_messages_out_and_goes_on`, `test_what_is_left_out_of_a_long_chat`; на
+  прежнем коде — три одинаковых запроса и «request exceeds the context window». В
+  `test_the_oldest_tool_results_give_way_first` окно последней части — 65536 вместо 20000 (его тексты в 20000 не
+  помещались и раньше).
+- Шаг 11 ✓ (Ч7; `4c3762b`). `store.delete_conversation` в той же транзакции удаляет события, в чьём `payload` есть
+  номер чата; расход и события других чатов остаются. Тест `test_a_deleted_chats_words_leave_the_events_too`
+  (`tests/test_chat.py`); на прежнем коде `chat.titled`, два `chat.message` и `chat.done` удалённого чата оставались.
+- Шаг 12 ✓ (Ч19; `0074a58`). Запрос собирается в рабочем потоке: `chat._request(model, history, cloud, blobs)`
+  через `asyncio.to_thread` в `_steps` и `_upper_cost`. Тест `test_a_chats_pictures_are_read_off_the_hubs_loop`
+  (`tests/test_attachments.py`); на прежнем коде — 3 чтения из 3 в цикле событий.
+- Шаг 13 ✓ («замечено рядом»; `59f4bbb`). `ChatService.start` занимает чат сразу после `_check_free` и отдаёт, если
+  прогон не начался. `send`: сбой `_use_limits` / `_store_context` после сохранения сообщения — `chat.error` под ним
+  (слова `GatewayError` и `ProjectError`, иначе «internal error» и стек в журнале), чат свободен, ответ 202.
+  `context._head` и `context.pinned_file` пропускают и `OSError`; `cards.missing_paths` на сломанном git не называет
+  путей пропавшими. Тесты `test_a_run_and_a_message_at_once_into_one_chat_start_one_answer`,
+  `test_a_message_whose_context_could_not_be_gathered_is_answered_or_told_why` (`tests/test_together.py`; настоящая
+  программа держит README.md без общего доступа).
+- Шаг 14 ✓ (Ч2; `bf2764d`). `GET /v1/conversations/{id}` отдаёт `error` — ошибку, которой кончился последний ответ,
+  пока после неё в чат ничего не записано и ответ не пишется (`store.last_error`: только события `chat.error` от
+  последнего сообщения чата, по индексу типа). Окно ставит её карточку под вопросом при открытии и перечитывании
+  (`_show_conversation`; та же карточка, что нарисовало событие, не вторая; не во время ответа) и говорит строкой
+  «Ошибка в чате «…» — подробности в нём», когда ошибка пришла в неоткрытый чат или сессию проекта (у задачи агента
+  свои слова). Слова карточки — `rows.error_text`. Тесты
+  `test_a_chats_read_says_the_error_its_last_answer_ended_with` (`tests/test_chat.py`),
+  `test_an_error_in_a_chat_that_is_not_open_is_said_and_shown_when_it_is_opened` (`tests/test_ui.py`),
+  `test_an_error_in_a_chat_that_is_not_open_is_said_and_stays_under_its_question` (`tests/test_together.py`; окно на
+  настоящем хабе, сервер модели на порту, который никто не слушает). Не сделано: написанное моделью до ошибки
+  по-прежнему не хранится (кроме обрыва связи, шаг 5).
+- Шаг 15 ✓ (Ч3 `2e76ec9`; Ч16 `6455859`, `45d5e88`; Ч17 `4690203`, `3719736`). `openChat` — переход и `_read_chat`;
+  счётчик `_chat_seen` событий `CHAT_TURNS` открытого чата: снимок, который события обогнали, перечитывается, а
+  снимок «свободен», который никто не обогнал, снимает чат из занятых. `_run_ended` снимает `_stale_runs` и
+  `_interrupted`. `chat.done` без сообщения убирает строку «отвечает» (`_drop_live_row`); ответ, уже показанный
+  чтением, убирает её в `_message_arrived`. Тесты `test_a_chat_read_while_its_answer_ended_is_read_again`,
+  `test_an_answer_that_ended_while_the_link_was_down_is_not_called_cut`,
+  `test_a_run_that_ended_with_no_message_leaves_no_answering_row`,
+  `test_a_chat_read_before_its_answers_events_shows_the_answer_once` (`tests/test_ui.py`).
+- Шаг 16 ✓ (Ч10; `b591270`). `reload_all`, «Стоп» при пустом хабе и отказ «Продолжить» зовут `_read_chat` без
+  перехода; `_show_conversation` отличает чат, на который перешли (строки заново, модель берётся один раз), от
+  перечитанного на месте (`RowModel.sync`, строка ответа и выбранная модель остаются). Тесты
+  `test_the_open_chat_read_anew_keeps_its_model_and_the_windows_mode`,
+  `test_the_open_chat_read_anew_keeps_the_readers_place`.
+- Шаг 17 ✓ (Ч11; `28fbbf4`, тест `15d4b04`). `_sending` по ключу черновика (`NEW_CHAT`, пока чат создаётся),
+  `sendingNow` для поля ввода, очередь `ensure_chat` (`_chat_waiters`, `_new_chat_settled`), `restore_draft(key,
+  text)` — текст возвращается в черновик своего чата. `Composer.qml`, один текст в `common/locale/en.json`. Тесты
+  `test_a_new_chats_first_message_on_its_way_holds_the_next`,
+  `test_a_message_that_did_not_go_out_comes_back_to_its_own_chat`,
+  `test_the_composer_holds_the_next_message_while_one_is_on_its_way`.
+- Шаг 18 ✓ (Ч18; `ca900fa`). Чтение пропускает сохранённую оборванную запись, пока её дописывают; `written_on(row)`
+  делает строку ответа из оборванной; `_run_ended` возвращает её, и `_drop_live_row(went)` ставит на место при
+  ошибке, «Стоп» и конце без сообщения. Тест
+  `test_an_answer_being_written_on_is_shown_once_and_keeps_its_button_after_an_error` (`tests/test_together.py`; окно
+  на настоящем хабе).
+- Шаг 19 ✓ (Ч20; `49c57ec`). `save()` в `RenameDialog.qml` и `renameChat` не берут название из одних пробелов;
+  у `currentId` свой сигнал `currentIdChanged`, его шлёт и `_adopt`. Тесты
+  `test_enter_in_the_rename_dialog_does_not_save_an_empty_title`,
+  `test_f2_renames_a_chat_made_by_its_first_message`.
+- Шаг 20 ✓ (Ч21; `af56118`). `chatModel` и `projectChatModel` — `RowModel` с `CHAT_ROLES`; `RowModel.arrange`
+  меняет строки на месте и двигает, а не ставит список заново; `Sidebar.qml` читает роли. Тест
+  `test_the_chat_list_keeps_its_place_when_an_answer_starts_and_ends` (окно, 80 чатов); на прежнем коде первой в
+  виду становилась «Чат 0» вместо «Чат 15».
+- Шаг 21 ✓ (2026-12-05). Весь pytest (`pytest --ignore=tests/test_computer.py`) на `bf2764d`, 1781 тест выбран, 17
+  не выбраны: 1774 прошли, 6 упали, 1 завис. Прогон шёл двумя частями: первая (1 ч) оборвалась на зависшем тесте по
+  сроку `faulthandler_timeout` 600 с, вторая — всё, до чего первая не дошла (443 теста, 16,5 мин). Все семь — в
+  `tests/test_together.py` и все ждали покоя настоящей видеокарты, а на ней шла игра (`javaw.exe`, загрузка 80–100 %;
+  в отказе хаб сам пишет «жду: на видеокарте игра javaw»):
+  `test_unload_puts_a_trial_off_and_the_persons_unattended_work_waits_for_them`,
+  `test_unload_stops_tuning_and_it_waits_while_the_card_is_the_persons`,
+  `test_continue_gives_the_card_back_and_tuning_goes_on_at_once`,
+  `test_continue_lets_a_trial_put_off_by_unload_go_on_at_once`,
+  `test_a_found_model_clicked_in_the_search_shows_its_variants_to_install`,
+  `test_a_part_closed_on_hugging_face_is_said_before_anything_downloads` и зависший
+  `test_the_time_said_while_the_engine_comes_from_github_is_the_engines` (ждёт события установки без срока).
+  `test_continue_lets_a_trial…` проверен на коде до шага 14 — падает так же; в прогоне «Проектов» днём, при
+  свободной карте, все семь проходили. При свободной карте эти семь не перезапускались. `ruff check` и
+  `ruff format --check` чисты.
+
+Найдено при исправлениях, не чинилось (DirectorIssues — проблема 150):
+
+- (чтение) Написанное моделью до ошибки сервиса (`ProviderError` посреди потока) и до `ReadTimeout` по-прежнему
+  теряется: `BROKE_OFF` даёт только обрыв соединения (шаг 5); `ReadTimeout` закреплён тестом как отказ.
+- (чтение) Ч7: SQLite без `secure_delete` и `VACUUM` — текст удалённого чата лежит в свободных страницах `hub.db`,
+  пока их не перезапишут. Стирание событий — полный просмотр `events` (`instr(payload, id)`), на большой базе
+  удаление чата заметно дольше.
+- (чтение) Ч6: смена режима чата на «Доверенный», пока открыта карточка вопроса о вызове, прочитанном из текста,
+  пропускает этот вызов.
+- (чтение) OpenAI Responses: «Стоп» посреди текста — `raw` повторяется в следующем запросе, а сохранённого текста
+  при нём нет. `hub/chat.py` складывает ключи расхода `cache_read` / `cache_write`, которых шлюз не пишет.
+- (чтение) Дополнение кода в окне читает строки хаба через `iter_lines` httpx; хаб теперь пишет их с экранированием,
+  поэтому разделитель в тексте до окна не доходит (шаг 4), сам разбор в окне прежний.
+- (запуск) Окно, из отчёта по шагам 15–20: `test_folders_and_sites_for_the_agent_in_the_window` неустойчив —
+  `setDomains` и `resetDomains` уходят двумя вызовами подряд (`app/ui/autonomy.py` `_save_access`), тест ждёт, что
+  второй придёт последним; та же гонка в продукте. `FakeClient` не знает `claude_code_limits`, `gpu`,
+  `chat_questions`: каждый тест окна пишет «background call failed».
+- (чтение) Окно: `_sent` ставит чат в занятые по ответу на POST, даже если `chat.error` этого хода уже пришёл; после
+  вопроса о бюджете неудачная повторная отправка не удаляет чат, созданный под сообщение; файлы неудавшейся отправки
+  возвращаются в открытый чат (`_files` не по чатам); перечитывание закрывает раскрытые человеком блоки размышлений
+  и инструментов; точка «занят» в списке следует только за `chatsChanged`; модель, выбранная между открытием чата и
+  его первым чтением, заменяется моделью последнего ответа; ложная «Ответ прервался» может мелькнуть до повтора
+  событий (`app/events.py` не шлёт `connected(True)` на `hub.subscribed`).
+- (запуск) Семь тестов `tests/test_together.py` (названы в шаге 21) падают или виснут, пока настоящая видеокарта
+  занята: хаб тестов читает загрузку и игры настоящей карты (`gpu_card`, `BUSY_PCT` 15) и ждёт её покоя. Один из
+  них ждёт событие установки без срока и роняет весь прогон через 10 минут. Этим этапом не менялось.
+- Не проверено в настоящем окне с настоящим хабом и с настоящими моделями: только тесты (хаб тестов, окно без
+  экрана, серверы-заглушки по HTTP вместо llama-swap и облаков).
 
 ### План: AFO для macOS (2026-12-03)
 
