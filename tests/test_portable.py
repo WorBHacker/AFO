@@ -11,7 +11,19 @@ import pytest
 from starlette.testclient import TestClient
 
 from common.paths import DataPaths, data_paths
-from hub import agent_tools, agents, autostart, budgets, mail, mcp_client, programs, projects, retention, schedule
+from hub import (
+    agent_tools,
+    agents,
+    autostart,
+    budgets,
+    llama_config,
+    mail,
+    mcp_client,
+    programs,
+    projects,
+    retention,
+    schedule,
+)
 from hub import connections as conns
 from hub.auth import create_client
 from hub.gateway.base import Model, StreamEvent
@@ -168,6 +180,58 @@ def test_all_the_settings_go_to_another_computer_without_a_secret(hubs, tmp_path
     assert set(data["access"]["domains"]) < set(back["access"]["domains"])  # this hub's own sites stay
     assert back["projects"] == data["projects"][1:]  # the folder it does not have is not a project
     assert back["schedules"] == data["schedules"]  # turned off is not in the file: the file never turns one on
+
+
+def test_llama_swaps_program_and_config_from_the_file_are_checked_as_in_the_window(hubs, tmp_path, monkeypatch):
+    """The settings' audit, Н1: the file's «запуск llama-swap» and «конфиг llama-swap» were taken when a file of that
+    name was there - any file: a .vbs, a .ps1, a note - with no ⚠ and no password; the hub runs the start through
+    `cmd /c` at its next start when llama-swap does not answer (it is wanted unless the person turned it off), and a
+    config that is no config sent the installs to a file llama-swap does not read. The window's own choice checks
+    more: a whole path, .exe/.cmd/.bat or .yaml/.yml, a config that parses. Now the file is checked the same way; a
+    network path is refused before any disk is asked (Н63: Windows would go to the host a stranger's file names); a
+    start taken says that AFO will run it; a config taken has the catalog read anew."""
+    _first, second = hubs
+    vbs, notes, script, config = (tmp_path / n for n in ("run.vbs", "notes.txt", "start.cmd", "config.yaml"))
+    vbs.write_bytes(b'WScript.Echo "hi"')
+    notes.write_bytes(b"a note")
+    script.write_bytes(b"@echo off\r\n")
+    config.write_bytes(b"models:\n  a:\n    cmd: llama-server -m a.gguf\n")
+    start, chosen = "запуск llama-swap", "конфиг llama-swap"
+
+    def items(hub_part):
+        data = {"kind": "localchat-settings", "version": 1, "hub": hub_part}
+        preview = second.post("/v1/settings/import/preview", json={"data": data}).json()
+        return {i["what"]: i for p in preview["parts"] for i in p["items"]}
+
+    said = items({"llama_swap_start": str(vbs), "llama_swap_config": str(notes)})
+    assert said[start]["action"] == "skip" and ".exe" in said[start]["detail"]  # the old code: «change», no ⚠
+    assert said[chosen]["action"] == "skip" and ".yaml" in said[chosen]["detail"]
+    wrong = tmp_path / "wrong.yaml"
+    wrong.write_bytes(b"listen: 1\n")
+    assert items({"llama_swap_config": str(wrong)})[chosen]["action"] == "skip"
+    far = items({"llama_swap_start": "\\\\127.0.0.1\\afo-no-such-share\\start.cmd",
+                 "llama_swap_config": "//127.0.0.1/afo-no-such-share/config.yaml"})  # fmt: skip
+    assert far[start]["action"] == far[chosen]["action"] == "skip" and "сетевой" in far[start]["detail"]
+
+    good = items({"llama_swap_start": str(script), "llama_swap_config": str(config)})
+    assert good[start]["action"] == good[chosen]["action"] == "change"
+    assert "запускать" in good[start]["warn"] and good[chosen]["warn"] == ""
+    synced = []
+    sync = second.app.state.gateway.sync_catalog
+
+    async def counted():
+        synced.append(1)
+        return await sync()
+
+    monkeypatch.setattr(second.app.state.gateway, "sync_catalog", counted)
+    data = {"kind": "localchat-settings", "version": 1, "hub": {"llama_swap_config": str(config)}}
+    assert second.post("/v1/settings/import", json={"data": data}).status_code == 200
+    db = second.app.state.db
+    kept = db.call(
+        lambda c: c.execute("SELECT value FROM settings WHERE key = ?", (llama_config.CONFIG_SETTING,)).fetchone()
+    )
+    assert kept[0] == json.dumps(str(config))
+    assert synced == [1]  # the models of that config: the old code - none
 
 
 def test_the_decisions_on_programs_go_without_the_list(hubs, tmp_path):

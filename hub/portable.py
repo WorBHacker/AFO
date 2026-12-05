@@ -449,16 +449,18 @@ def _hub_out(conn: sqlite3.Connection, paths: dict[str, str]) -> dict[str, Any]:
 def _hub_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loading) -> list[dict[str, str]]:
     items = []
 
-    def one(what: str, now: Any, new: Any, detail: str, put: Callable[[], Any]) -> None:
+    def one(what: str, now: Any, new: Any, detail: str, put: Callable[[], Any], warn: str = "") -> bool:
+        """The line of one setting; whether it changed."""
         if now == new:
             items.append(_item(what, "same", detail))
-            return
+            return False
         try:
             put()
         except ValueError as exc:
             items.append(_item(what, "skip", str(exc)))
-            return
-        items.append(_item(what, "change", detail))
+            return False
+        items.append(_item(what, "change", detail, warn))
+        return True
 
     if "quiet" in value:
         quiet = schedule.check_quiet(dict(value["quiet"]))
@@ -474,18 +476,24 @@ def _hub_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loading) 
         wanted = bool(value["llama_swap_autostart"])
         one(tr("хаб сам запускает llama-swap"), autostart.llama_swap_wanted(conn), wanted,
             tr("да") if wanted else tr("нет"), lambda: autostart.set_llama_swap_wanted(conn, wanted))  # fmt: skip
-    files = (("llama_swap_start", autostart.START_SETTING, tr("запуск llama-swap")),
-             ("llama_swap_config", llama_config.CONFIG_SETTING, tr("конфиг llama-swap")))  # fmt: skip
-    for key, setting, what in files:
+    files = (("llama_swap_start", autostart.START_SETTING, autostart.START_KINDS, tr("запуск llama-swap")),
+             ("llama_swap_config", llama_config.CONFIG_SETTING, autostart.CONFIG_KINDS,
+              tr("конфиг llama-swap")))  # fmt: skip
+    for key, setting, kinds, what in files:
         chosen = str(value.get(key) or "")
         if not chosen:  # LocalChat's default in the file: this hub's own choice stays
             continue
-        if not Path(chosen).is_file():
-            items.append(_item(what, "skip", tr("файла {path} на этом компьютере нет", path=chosen)))
+        try:  # (the settings' audit, Н1, Н63) as strictly as the window's choice; no network path
+            chosen = autostart.checked_choice(chosen, kinds, what, here_only=True)
+        except autostart.ChoiceError as exc:
+            items.append(_item(what, "skip", str(exc)))
             continue
-        # the hub reads it again after loading (autostart.load_choices)
-        one(what, _setting(conn, setting, ""), chosen, chosen,
-            lambda s=setting, c=chosen: agent_tools.set_setting(conn, s, c))  # fmt: skip
+        warn = tr("AFO будет сам запускать этот файл, когда llama-swap не отвечает: загружайте, только если это ваш "
+                  "llama-swap") if key == "llama_swap_start" else ""  # fmt: skip
+        # the hub reads it again after loading (autostart.load_choices); a config's models - the catalog's
+        changed = one(what, _setting(conn, setting, ""), chosen, chosen,
+                      lambda s=setting, c=chosen: agent_tools.set_setting(conn, s, c), warn)  # fmt: skip
+        loading.catalog = loading.catalog or (changed and key == "llama_swap_config")
     return items
 
 

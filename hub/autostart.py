@@ -36,6 +36,7 @@ from urllib.parse import urlsplit
 import httpx
 import psutil
 
+from common.i18n import tr
 from common.paths import PROJECT_ROOT, engines_home
 
 from . import processes
@@ -55,6 +56,8 @@ configured_start: Path | None = None  # the chosen one, as the hub read it from 
 FOUND_START_SETTING = "llama_swap.found_start"  # the running llama-swap's program, kept
 found_start: Path | None = None
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+START_KINDS = (".exe", ".cmd", ".bat")  # what may start llama-swap
+CONFIG_KINDS = (".yaml", ".yml")
 READY_TIMEOUT_S = 60.0  # llama-swap itself starts in a second; models load only when asked
 PORT_SETTING = "llama_swap.port"  # where AFO's own llama-swap moved when another program held its port (39.2)
 PORTS_TRIED = 20  # the ports after the default one it may move to (llama-swap, the hub)
@@ -325,6 +328,44 @@ def _end_tree(process: psutil.Process) -> None:
         for member in alive:
             with contextlib.suppress(psutil.Error):
                 member.kill()
+
+
+class ChoiceError(ValueError):
+    """The message is fit to show."""
+
+
+def network_path(path: str) -> bool:
+    """A path on another computer - \\\\host\\share, //host/share, \\\\?\\UNC\\…: to ask whether the file is there is to
+    go to that host (a local disk's long form, \\\\?\\C:\\…, is not one)."""
+    p = path.replace("/", "\\")
+    if p.lower().startswith("\\\\?\\") and p[5:6] == ":":
+        return False
+    return p.startswith("\\\\")
+
+
+def checked_choice(path: str, kinds: tuple[str, ...], what: str, *, here_only: bool = False) -> str:
+    """A file chosen to start llama-swap or as its config - in the window, or in a file of settings (the settings'
+    audit, Н1: the file's was taken by its existence alone, a .vbs or a note too): a whole path to a file of its kind
+    that is here, a config that parses. '' passes: the default comes back. `here_only` (a file from someone else,
+    Н63): a network path is refused before any disk is asked - Windows would go to the host it names, with the
+    person's login. Blocking: call it in a thread."""
+    from . import llama_config
+
+    if not path:
+        return ""
+    if here_only and network_path(path):
+        raise ChoiceError(tr("{what}: сетевой путь {path} — выберите файл на этом компьютере", what=what, path=path))
+    found = Path(path).expanduser()
+    if not found.is_absolute() or not found.is_file():
+        raise ChoiceError(tr("{what}: нет такого файла — {path}", what=what, path=path))
+    if found.suffix.lower() not in kinds:
+        raise ChoiceError(tr("{what}: нужен файл {kinds}", what=what, kinds=tr(" или ").join(kinds)))
+    if kinds == CONFIG_KINDS:
+        try:
+            llama_config.model_blocks(llama_config.read(found))
+        except (OSError, UnicodeDecodeError, llama_config.ConfigError) as exc:
+            raise ChoiceError(tr("Это не конфиг llama-swap: {error}", error=exc)) from exc
+    return str(found)
 
 
 def needs_finding() -> bool:

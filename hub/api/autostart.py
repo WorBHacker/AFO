@@ -4,7 +4,7 @@ The desktop app only."""
 
 from __future__ import annotations
 
-from pathlib import Path
+import asyncio
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -55,17 +55,13 @@ async def _state(request: Request) -> dict:
     }
 
 
-def _checked(path: str, kinds: tuple[str, ...], what: str) -> str:
-    """A chosen file: it exists and is of its kind ('' passes - the default comes back)."""
-    if not path:
-        return ""
-    found = Path(path).expanduser()
-    if not found.is_absolute() or not found.is_file():
-        raise HTTPException(status_code=422, detail=tr("{what}: нет такого файла — {path}", what=what, path=path))
-    if found.suffix.lower() not in kinds:
-        raise HTTPException(status_code=422, detail=tr("{what}: нужен файл {kinds}", what=what,
-                                                       kinds=tr(" или ").join(kinds)))  # fmt: skip
-    return str(found)
+async def _checked(path: str, kinds: tuple[str, ...], what: str) -> str:
+    """A chosen file: it exists and is of its kind, a config parses ('' passes - the default comes back) - as a file
+    of settings is checked (hub/portable.py), off the hub's loop."""
+    try:
+        return await asyncio.to_thread(autostart.checked_choice, path, kinds, what)
+    except autostart.ChoiceError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/autostart")
@@ -83,16 +79,11 @@ async def set_autostart(body: Change, request: Request, client: Annotated[Client
     if body.llama_swap is not None:
         await state.db.acall(lambda conn: autostart.set_llama_swap_wanted(conn, body.llama_swap))
     if body.llama_swap_config is not None:
-        chosen = _checked(body.llama_swap_config, (".yaml", ".yml"), tr("Конфиг llama-swap"))
-        if chosen:
-            try:
-                llama_config.model_blocks(llama_config.read(Path(chosen)))
-            except (OSError, UnicodeDecodeError, llama_config.ConfigError) as exc:
-                raise HTTPException(status_code=422, detail=tr("Это не конфиг llama-swap: {error}", error=exc)) from exc
+        chosen = await _checked(body.llama_swap_config, autostart.CONFIG_KINDS, tr("Конфиг llama-swap"))
         await state.db.acall(lambda conn: autostart.set_choice(conn, llama_config.CONFIG_SETTING, chosen))
         await state.gateway.sync_catalog()  # the models of that config
     if body.llama_swap_start is not None:
-        chosen = _checked(body.llama_swap_start, (".exe", ".cmd", ".bat"), tr("Запуск llama-swap"))
+        chosen = await _checked(body.llama_swap_start, autostart.START_KINDS, tr("Запуск llama-swap"))
         await state.db.acall(lambda conn: autostart.set_choice(conn, autostart.START_SETTING, chosen))
     found = await _state(request)
     await state.bus.publish("autostart.changed", {"login": found["login"], "llama_swap": found["llama_swap"]})

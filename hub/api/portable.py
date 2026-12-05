@@ -6,6 +6,7 @@ changes do.
 
 from __future__ import annotations
 
+import logging
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -18,6 +19,7 @@ from .connections import Ticket, _app_only
 from .deps import require_client
 
 router = APIRouter(prefix="/v1/settings")
+log = logging.getLogger(__name__)
 
 
 class Loaded(BaseModel):
@@ -52,7 +54,10 @@ async def import_settings(body: Loaded, request: Request, client: Annotated[Clie
     state.processes.soon()
     await state.db.acall(autostart.load_choices)
     if result.pop("catalog"):
-        await state.bus.publish("models.synced", await state.gateway.sync_catalog())
+        try:  # loaded already (the settings' audit, beside Н1): a sync that fails does not say «не загружено»
+            await state.bus.publish("models.synced", await state.gateway.sync_catalog())
+        except Exception:
+            log.exception("the catalog's sync after a file of settings was loaded failed")
     counts = {a: sum(1 for p in result["parts"] for i in p["items"] if i["action"] == a) for a in ("add", "change")}
     await state.bus.publish("settings.imported", {"parts": [p["id"] for p in result["parts"]], **counts})
     return result
