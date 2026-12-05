@@ -278,6 +278,29 @@ def test_a_film_begun_while_a_picture_is_drawn_has_the_card_closed_to_chats(hub,
     assert seen == [("studio", False, "film")] * 2  # the old code: ('studio', True, 'draw') both times
 
 
+def test_a_seed_too_large_is_refused_in_words_not_by_a_failure_of_the_hub(hub):  # noqa: F811
+    """The Studio's audit, А7: the seed of a picture, of a video and of a film's scene was any whole number. One the
+    database cannot hold (2 to the 63rd) made the hub fail inside - «500» with no words, a video's frames already
+    saved and left nobody's. Now a seed is below 2 to the 31st, as the model's own settings and the window's field
+    have it; none or below 0 is a new one each time, as before."""
+    from tests.test_visual import CLIP_PLAN, _install
+
+    _install(hub)
+    _install(hub, "clip", CLIP_PLAN)
+    film_id = _film_of(hub, [{"mode": "picture", "words": "Лампа", "prompt": "a lamp", "frames": 25}])
+    for seed in (2**63, 2**31):
+        picture = hub.post("/v1/visual/images", json={"prompt": "a fox", "seed": seed})
+        video = hub.post("/v1/visual/videos", json={"prompt": "it runs", "model": "clip", "seconds": 1, "seed": seed})
+        scene = hub.put(f"/v1/films/{film_id}/scenes/1", json={"seed": seed})
+        assert (picture.status_code, video.status_code, scene.status_code) == (422, 422, 422), seed
+    assert hub.get("/v1/visual/jobs").json()["jobs"] == []
+    assert hub.put(f"/v1/films/{film_id}/scenes/1", json={"seed": 2**31 - 1}).json()["film"]["scenes"][0]["seed"] == (
+        2**31 - 1)  # fmt: skip
+    assert hub.put(f"/v1/films/{film_id}/scenes/1", json={"seed": -5}).json()["film"]["scenes"][0]["seed"] is None
+    again = hub.post("/v1/visual/images", json={"prompt": "a fox", "seed": -5}).json()["job"]
+    assert 0 <= again["seed"] < 2**31
+
+
 def test_a_film_stops_at_once_and_a_scene_that_fails_stops_it_with_words(hub, monkeypatch):  # noqa: F811
     """50.7: «Стоп» while a scene is filmed - its job is stopped as the Studio's ✕ stops one (the model unloaded),
     the scene is «not filmed» again, the card is given; «Продолжить» films what is left. A scene that fails says why

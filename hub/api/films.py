@@ -98,7 +98,7 @@ class Scene(BaseModel):
     prompt: str | None = Field(default=None, max_length=4000)
     mode: Literal["text", "picture", "continue", "frames"] | None = None
     seconds: float | None = Field(default=None, ge=d.SCENE_S[0], le=d.SCENE_S[1])
-    seed: int | None = None
+    seed: int | None = Field(default=None, lt=2**31)
     sound_words: str | None = Field(default=None, max_length=2000)  # (52.6) what is heard in the scene
     say: str | None = Field(default=None, max_length=2000)  # (53.3) the narrator's line
     speaks: bool | None = None  # (57.4) the person in the frame says it: «Губы под голос» when the film is joined
