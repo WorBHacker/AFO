@@ -172,6 +172,69 @@ def test_the_watcher_moves_programs_on_the_card_and_says_which_wait(key, hub):  
     assert gpu_prefs.Registry().read(r"C:\Apps\Notes.exe") is None
 
 
+TWO = {"two": True, "power_saving": {"name": "Intel"}, "high_performance": {"name": "RTX", "luid": "x", "vendor": 1}}
+
+
+def watcher_of(hub, look):  # noqa: F811
+    """A watcher of two adapters whose look is the test's (`look(luids)` - the programs on the card)."""
+    db = hub.app.state.db
+    return gpu_prefs.Watcher(db, hub.app.state.bus, gpu_prefs.Prefs(db), interval_s=0, look=look,
+                             facts=lambda: dict(FACTS), choice=lambda: TWO, adapters=lambda: [])  # fmt: skip
+
+
+DYING = """import asyncio, os, sys
+from pathlib import Path
+from hub import gpu_prefs
+from hub.db import Database, migrate
+
+
+class Dying(gpu_prefs.Registry):
+    def write(self, exe, data):
+        super().write(exe, data)
+        os._exit(9)  # the hub killed right after the value was written
+
+
+db = Database(Path(sys.argv[1]))
+db.call(migrate)
+asyncio.run(gpu_prefs.Prefs(db, Dying()).move(sys.argv[2], name="app.exe"))
+"""
+
+
+def test_the_record_comes_before_the_value_and_a_value_not_afos_is_not_shown_as_moved(key, hub, tmp_path):  # noqa: F811
+    """The settings' audit (Н45): the registry and the database are two writes. The value went first - a hub killed
+    between them left `GpuPreference=1` with no record, which the next look took for a Windows choice: AFO could never
+    give it back. The record goes first now. And a moved program the person set to «Высокая производительность» in
+    Windows was still shown «на встроенной графике» and its memory counted as freed: such a record is dropped now."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from hub.db import Database
+
+    exe = r"C:\Apps\killed.exe"
+    died = subprocess.run([sys.executable, "-c", DYING, str(tmp_path / "other.db"), exe],
+                          cwd=Path(__file__).resolve().parents[1], capture_output=True, timeout=60)  # fmt: skip
+    assert died.returncode == 9, died.stderr.decode(errors="replace")
+    other = Database(tmp_path / "other.db")
+    try:
+        assert gpu_prefs.Registry().read(exe) == "GpuPreference=1;"
+        assert exe in other.call(gpu_prefs.load_moved)  # AFO's own: «Вернуть как было» can give it back
+    finally:
+        other.close()
+
+    store = gpu_prefs.Registry()
+    prefs = gpu_prefs.Prefs(hub.app.state.db, store)
+    for moved in (r"C:\Apps\Telegram.exe", r"C:\Apps\Notes.exe"):
+        assert hub.portal.call(lambda m=moved: prefs.move(m, name=m.rsplit("\\", 1)[-1], held_mib=100.0))
+    store.write(r"C:\Apps\Telegram.exe", "GpuPreference=2;")  # the person, in Windows' «Графика»
+    state = hub.portal.call(watcher_of(hub, lambda luids: []).check)
+    rows = {p["exe"]: p for p in state["programs"]}
+    assert r"C:\Apps\Telegram.exe" not in rows and rows[r"C:\Apps\Notes.exe"]["where"] == "moved"
+    assert state["freed_mib"] == 100.0  # Notes' only
+    assert list(hub.app.state.db.call(gpu_prefs.load_moved)) == [r"C:\Apps\Notes.exe"]
+    assert store.read(r"C:\Apps\Telegram.exe") == "GpuPreference=2;"  # the person's, left as it is
+
+
 ORPHAN = """import subprocess, sys
 subprocess.Popen([sys.executable, "-c", sys.argv[1], *sys.argv[2:]], creationflags=subprocess.CREATE_NO_WINDOW)
 """  # starts its argument and ends: what it started is nobody's child here - as a program the person started

@@ -135,8 +135,20 @@ def _save_moved(conn, moved: dict[str, dict[str, Any]]) -> None:
     )
 
 
+def _forget(conn, exes: list[str]) -> None:
+    """These programs' records gone, the others' kept."""
+    moved = load_moved(conn)
+    for exe in exes:
+        moved.pop(exe, None)
+    _save_moved(conn, moved)
+
+
 class Prefs:
-    """Programs moved to the integrated graphics and given back; one writer at a time."""
+    """Programs moved to the integrated graphics and given back; one writer at a time.
+
+    The record is written before the value and goes after it (the settings' audit, Н45): a hub stopped between the two
+    leaves a record whose value is not AFO's - the next look drops it (`forget_changed`) -, never a value of AFO's
+    nobody can give back."""
 
     def __init__(self, db, store: Registry | None = None):
         self._db = db
@@ -151,7 +163,6 @@ class Prefs:
             if preference(before) is not None:
                 return False
             wrote = with_preference(before, POWER_SAVING)
-            await asyncio.to_thread(self.store.write, exe, wrote)
 
             def keep(conn) -> None:
                 moved = load_moved(conn)
@@ -159,8 +170,28 @@ class Prefs:
                 _save_moved(conn, moved)
 
             await self._db.acall(keep)
+            try:
+                await asyncio.to_thread(self.store.write, exe, wrote)
+            except OSError:  # not written: no record of it either
+                await self._db.acall(lambda conn: _forget(conn, [exe]))
+                raise
         log.info("to the integrated graphics: %s", exe)
         return True
+
+    async def forget_changed(self) -> list[str]:
+        """The records whose value is no longer AFO's «Энергосбережение» - the person chose otherwise in Windows since,
+        or a hub was stopped before it wrote the value (Н45): dropped, the value left as it is. Which went."""
+        async with self._lock:
+            moved = await self._db.acall(load_moved)
+            if not moved:
+                return []
+            values = {k.lower(): v for k, v in (await asyncio.to_thread(self.store.all)).items()}
+            gone = [exe for exe in moved if preference(values.get(exe.lower())) != POWER_SAVING]
+            if gone:
+                await self._db.acall(lambda conn: _forget(conn, gone))
+        if gone:
+            log.info("no longer AFO's in Windows' «Графика», records dropped: %s", ", ".join(gone))
+        return gone
 
     async def give_back_one(self, exe: str) -> bool:
         """One program back as it was before AFO - when the value is still AFO's; its record goes either way."""
@@ -190,7 +221,7 @@ class Prefs:
                     back.append(exe)
                 else:
                     left.append(exe)
-            await self._db.acall(lambda conn: _save_moved(conn, {}))
+                await self._db.acall(lambda conn, e=exe: _forget(conn, [e]))  # each after its value (Н45)
         log.info("given back to Windows' choice: %d; left as the person set them: %d", len(back), len(left))
         return {"given_back": back, "left": left}
 
@@ -683,6 +714,7 @@ class Watcher:
             seen = await asyncio.to_thread(self._look, luids) if card and luids else []
             own = await asyncio.to_thread(self._own) if seen else set()  # after the look: what it saw is in it
             facts = await asyncio.to_thread(self._facts)
+            await self.prefs.forget_changed()  # a record whose value is not AFO's: neither moved nor freed (Н45)
             choices = await self._db.acall(lambda conn: _get(conn, CHOICES_SETTING, {}))
             games = set(await self._db.acall(lambda conn: _get(conn, GAMES_SETTING, [])))
             moved = await self._db.acall(load_moved)
