@@ -844,6 +844,11 @@ class AgentRunner:
             for task in tasks:
                 if task["status"] == "running" and task["run_id"]:
                     self._ended[task["run_id"]] = asyncio.Event()
+        if self._chat.autonomy is not None:  # (#8) a task the user had paused is paused still: it waits for them
+            still = "SELECT conversation_id FROM agent_runs WHERE paused = 1 AND status IN ('queued', 'running')"
+            paused = await self._db.acall(lambda conn: [r[0] for r in conn.execute(still)])
+            for run_id in paused:
+                self._chat.autonomy.hold(run_id)
         for run_id in unfinished:
             if run_id not in coordinators:  # a coordinator goes on once its batch has ended
                 await self._launch(run_id, resume=True)
@@ -1735,7 +1740,7 @@ class AgentRunner:
         def write(conn):
             conn.execute(
                 "UPDATE agent_runs SET status = ?, detail = ?, steps = steps + ?, cost_usd = cost_usd + ?,"
-                " seconds = seconds + ?, ended_at = ? WHERE conversation_id = ?",
+                " seconds = seconds + ?, ended_at = ?, paused = 0 WHERE conversation_id = ?",
                 (status, outcome.detail or None, totals.steps if totals else 0, totals.cost if totals else 0.0,
                  max(outcome.seconds - outcome.waited, 0.0), utc_now(), run_id),
             )  # fmt: skip

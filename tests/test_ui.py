@@ -6435,6 +6435,16 @@ def test_all_the_settings_into_a_file_and_back_after_a_look(app, tmp_path):
     assert not transfer.openFile((tmp_path / "models.json").as_uri()) and "Настройке моделей" in app.flashText
 
 
+def test_a_task_paused_before_the_hub_restarted_is_shown_paused(app):
+    """The agents' audit, #8, the window's part: which tasks are paused the window knew from the events it had heard
+    and from a task it had opened - after a restart of the hub, or of the window, a paused task in the list read
+    «идёт». The hub's list says it now."""
+    app.client.run_list = [{**AUTO_RUN, "paused": 1}, {**AUTO_RUN, "id": "auto2"}]
+    app.autonomy_view.load()
+    wait_until(lambda: len(app.autonomy_view.tasks) == 2)
+    assert [(t["id"], t["status"]) for t in app.autonomy_view.tasks] == [("auto1", "paused"), ("auto2", "running")]
+
+
 def test_the_agent_modes_rows():
     from app.ui import autonomy as au
 

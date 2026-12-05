@@ -905,13 +905,24 @@ class Autonomy:
         return resumed is not None and not resumed.is_set()
 
     async def pause(self, run_id: str) -> None:
-        """The run stops before its next model call (what runs now finishes) until resumed."""
-        self._resumed.setdefault(run_id, asyncio.Event()).clear()
+        """The run stops before its next model call (what runs now finishes) until resumed. Kept with the run (the
+        agents' audit, #8): it lived here only, and after a restart of the hub the task went on by itself."""
+        self.hold(run_id)
+        await self._keep_paused(run_id, 1)
         await self._bus.publish("run.paused", {"run_id": run_id})
+
+    def hold(self, run_id: str) -> None:
+        """Paused, with nobody told: a run the user had paused when the hub stopped (`AgentRunner.start`)."""
+        self._resumed.setdefault(run_id, asyncio.Event()).clear()
 
     async def resume(self, run_id: str) -> None:
         self._resumed.setdefault(run_id, asyncio.Event()).set()
+        await self._keep_paused(run_id, 0)
         await self._bus.publish("run.resumed", {"run_id": run_id})
+
+    async def _keep_paused(self, run_id: str, paused: int) -> None:
+        await self._db.acall(lambda conn: conn.execute(
+            "UPDATE agent_runs SET paused = ? WHERE conversation_id = ?", (paused, run_id)))  # fmt: skip
 
     async def edit_plan(self, run_id: str, steps: Any, reason: str, *, by: str) -> dict:
         """The user's own plan: a new version, approved; the agent hears it before its next step."""

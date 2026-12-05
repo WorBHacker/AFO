@@ -441,6 +441,10 @@ class AutonomyView(QObject):
     def load(self) -> None:
         def show(runs: list[dict[str, Any]]) -> None:
             self._runs = runs
+            # (the agents' audit, #8) the hub keeps a task's pause now and says it in its list: after a restart - of
+            # the hub or of this window - a paused task read «идёт» until it was opened
+            self._paused |= {r["id"] for r in runs if r.get("paused")}
+            self._paused -= {r["id"] for r in runs if r.get("status") not in ("queued", "running")}
             self.tasksChanged.emit()
             self.changed.emit()
 

@@ -1322,6 +1322,57 @@ def test_a_task_given_to_one_agent_is_waited_for_after_the_restart(served, monke
         after.close()
 
 
+def test_a_paused_task_is_paused_still_after_the_restart(served, monkeypatch):
+    """The agents' audit, #8: an autonomous task's pause lived in the hub's memory only. The user paused a task and
+    closed AFO (or an update restarted the hub): at the next start the task went on by itself, as any run under way -
+    with nobody having said «Продолжить». Now the pause is kept with the run: after the restart the task waits,
+    is shown paused, and goes on at the user's word. The hub really stops, another starts on the same data."""
+
+    class Waits(Scripted):
+        """Its first request waits - the task is paused and the hub stops there; then it plans and finishes."""
+
+        def __init__(self):
+            super().__init__("agent", [[PLAN], [("finish", {"summary": "Посчитано.", "goal_met": True})]])
+            self.waiting = threading.Event()
+
+        async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+            if not self.prompts:
+                self.prompts.append(messages)
+                self.waiting.set()
+                while not cancel.is_set():
+                    await asyncio.sleep(0.02)
+                return
+            async for event in super().stream_chat(model_ref, messages, effort, cancel, tools):
+                yield event
+
+    agent = Waits()
+    the_next_hub_has(monkeypatch, agent)
+    served.app.state.gateway.register(agent)
+    assert served.http.post("/v1/models/sync").status_code == 200
+    body = {"goal": "Посчитать строки в README", "done_when": "число строк названо", "model_id": "agent/m",
+            "autonomy": "free", "project_ids": []}  # fmt: skip
+    run_id = served.http.post("/v1/runs/autonomous", json=body).json()["id"]
+    assert agent.waiting.wait(20)
+    assert served.http.post(f"/v1/runs/{run_id}/pause").status_code == 202
+    served.close()
+
+    def run(where):
+        return where.http.get(f"/v1/runs/{run_id}").json()
+
+    after = cc.LiveHub()
+    try:
+        wait(lambda: any(e["payload"]["resumed"] and e["payload"]["run"]["id"] == run_id for e in after.http.get(
+            "/v1/feed", params={"types": "run.started"}).json()["events"]))  # fmt: skip
+        time.sleep(1.0)  # under way again; the old code: it has planned and finished by now
+        assert len(agent.prompts) == 1 and (run(after)["status"], run(after)["paused"]) == ("running", 1)
+        assert after.http.get(f"/v1/runs/{run_id}/plan").json()["paused"] is True
+        assert after.http.post(f"/v1/runs/{run_id}/resume").status_code == 202
+        wait(lambda: run(after)["status"] in ("done", "error", "cancelled"), timeout=30)
+        assert (run(after)["status"], run(after)["paused"]) == ("done", 0) and len(agent.prompts) > 1
+    finally:
+        after.close()
+
+
 def the_next_hub_has(monkeypatch, *providers):
     """The hub started next in this test has these stand-in models from its start, as it has the real ones: its
     gateway is made inside its start, before `AgentRunner.start` lets the runs go on."""
