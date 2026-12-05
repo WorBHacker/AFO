@@ -303,10 +303,19 @@ def _tail(text: str) -> str:
 
 
 def host_of(url: str) -> str:
-    parts = urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise AgentToolError("an http(s) address is needed")
-    return parts.hostname.lower()
+    """The host of an address http_request may go to. An address that cannot be one - a bracket not closed, a port
+    that is no number - is refused here in words that name the argument (the agents' audit, #4): it was a ValueError
+    no tool expected, and the common guard told the model «an error inside AFO, not your call's fault»."""
+    from . import web
+    from .tools import ToolError
+
+    if not url.lower().startswith(("http://", "https://")):
+        raise AgentToolError("`url`: an http(s) address is needed")
+    try:
+        host = urlsplit(web.check_url(url)).hostname
+    except ToolError as exc:
+        raise AgentToolError(f"`url`: {exc}") from exc
+    return (host or "").lower()
 
 
 def host_allowed(host: str, allowed: list[str]) -> bool:
@@ -364,7 +373,11 @@ class AgentToolbox:
                 code = str(args.get("code") or "")
                 if not code.strip():
                     raise AgentToolError("give the script (`code`)")
-                timeout = min(max(int(args.get("timeout_s") or PYTHON_TIMEOUT[0]), 1), PYTHON_TIMEOUT[1])
+                try:
+                    timeout = min(max(int(args.get("timeout_s") or PYTHON_TIMEOUT[0]), 1), PYTHON_TIMEOUT[1])
+                except TypeError, ValueError, OverflowError:  # (#4) said in words, not «an error inside AFO»
+                    raise AgentToolError(f"`timeout_s` is a number of seconds (at most {PYTHON_TIMEOUT[1]}), not "
+                                         f"{str(args.get('timeout_s'))[:40]!r}") from None  # fmt: skip
                 network = await self._db.acall(
                     lambda conn: bool(
                         (
@@ -402,7 +415,7 @@ class AgentToolbox:
         from . import web
         from .tools import ToolError
 
-        url = str(args.get("url") or "")
+        url = str(args.get("url") or "").strip()
         method = str(args.get("method") or "GET").upper()
         if method not in ("GET", "POST"):
             raise AgentToolError("GET or POST")

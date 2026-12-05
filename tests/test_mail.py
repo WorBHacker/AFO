@@ -93,13 +93,23 @@ ODD = (b"From: Shop <shop@example.org>\r\nTo: anna@example.com\r\nSubject: Order
        b"Your order \xff\xfe is on its way\r\n")  # fmt: skip
 
 
-def test_a_letter_of_an_unknown_charset_and_a_wrong_address_do_not_end_the_task(hub, servers):  # noqa: F811
+def test_a_letter_of_an_unknown_charset_and_a_wrong_address_do_not_end_the_task(hub, servers, monkeypatch):  # noqa: F811
     """ВО59, ВО63 and the common guard (the audit of internal errors, step 9.1): a letter whose charset Python does
     not know was a LookupError, an address like `http://[::1` a ValueError - neither is an error the tools expected,
     so the whole task ended «internal error», and every run of a schedule «новое письмо» with it. Now the letter is
     read with the unknown characters replaced, a wrong address is said to be wrong, and an error no tool foresaw
-    (here: http_request's own reading of the address) is the tool's result - the model goes on, the stack is in
-    the log."""
+    (here: a tool's own part that breaks) is the tool's result - the model goes on, the stack is in the log.
+
+    The agents' audit, #4: the guard answered a wrong argument of the agent's own tools with «the tool did not work:
+    ValueError … an error inside AFO, not your call's fault» - which is false, the call was at fault, and names no
+    argument, so the model went another way instead of correcting it. Now http_request's address and run_python's
+    seconds are refused in words that name the argument, before anyone is asked."""
+    from hub import agent_tools
+
+    def broken(*_args, **_more):
+        raise RuntimeError("the folders' list is gone")
+
+    monkeypatch.setattr(agent_tools, "allowed_path", broken)
     found = ml.letter_text(ODD)
     assert found["text"].startswith("Your order ") and found["text"].endswith(" is on its way")
     headers = unlocked(hub)
@@ -112,6 +122,10 @@ def test_a_letter_of_an_unknown_charset_and_a_wrong_address_do_not_end_the_task(
         [("web_fetch", {"url": "http://example.org:port/"})],
         [("web_fetch", {"url": "http://" + "я" * 64 + ".example/"})],
         [("http_request", {"url": "http://[::1"})],
+        [("http_request", {"url": "http://example.org:port/"})],
+        [("http_request", {"url": "ftp://example.org/a"})],
+        [("run_python", {"code": "print(1)", "timeout_s": "soon"})],
+        [("folder_read", {"path": "D:/Reports/a.md"})],
         [("finish", {"summary": "Письмо прочитано.", "goal_met": True})],
     ]))  # fmt: skip
     run = ended(hub, start(hub))
@@ -119,7 +133,12 @@ def test_a_letter_of_an_unknown_charset_and_a_wrong_address_do_not_end_the_task(
     said = results(agent)
     assert "Subject: Order" in said[1] and "Your order " in said[1] and " is on its way" in said[1]
     assert all("is not an address" in line for line in said[2:5]), said[2:5]
-    assert said[5].startswith("the tool did not work: ValueError") and "not your call's fault" in said[5]
+    # the old code: «the tool did not work: ValueError: Invalid IPv6 URL - an error inside AFO, not your call's fault»
+    assert all(line.startswith("`url`: ") and "is not an address" in line for line in said[5:7]), said[5:7]
+    assert said[7] == "`url`: an http(s) address is needed"
+    assert said[8] == "`timeout_s` is a number of seconds (at most 600), not 'soon'"
+    # ... and what no tool foresaw is still the tool's result, not the task's end
+    assert said[9].startswith("the tool did not work: RuntimeError") and "not your call's fault" in said[9]
     assert hub.get("/v1/approvals").json()["approvals"] == []  # a wrong address is asked about nowhere
 
 

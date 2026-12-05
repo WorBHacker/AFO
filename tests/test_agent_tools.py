@@ -195,7 +195,7 @@ def test_requests_to_allowed_hosts_and_the_rest_asked(db):
     assert error and out == "not done: the user said no" and len(seen) == 2
     # each went to the address its name was checked at, the name in Host (the agents' audit, #2)
     assert seen == [f"https://{ELSEWHERE}/3/library/json.html", f"https://{ELSEWHERE}/allowed"]
-    assert call("ftp://x.org/a") == ("an http(s) address is needed", True)
+    assert call("ftp://x.org/a") == ("`url`: an http(s) address is needed", True)
     assert at.check_domains(["https://Api.Example.com/", "pypi.org"]) == ["api.example.com", "pypi.org"]
     with pytest.raises(at.AgentToolError):
         at.check_domains(["not a host"])
