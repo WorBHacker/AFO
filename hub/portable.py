@@ -118,6 +118,17 @@ def _rule_said(key: str) -> str:
     return tr("команда «{command}»", command=invisible.reveal(rest))
 
 
+def _kept(text: Any, here: Any) -> tuple[Any, str]:
+    """A text from the file over this hub's (the settings' audit, Н62): the export cut out of it what looks like a key
+    - the same text with the key, here, stays as it is (a file saved and loaded on the same computer wrote
+    «[REDACTED]» over the real one); another text keeps the cut, with a word to look at it."""
+    if not isinstance(text, str) or MASK not in text:
+        return text, ""
+    if isinstance(here, str) and redact(here)[0] == text:
+        return here, ""
+    return text, tr("в тексте вырезано похожее на ключ ({mask}) — проверьте", mask=MASK)
+
+
 def _project_ids(conn: sqlite3.Connection, folders: list[str]) -> tuple[list[str], list[str]]:
     """This hub's projects at these folders, and the folders that are none of its projects."""
     found, missing = [], []
@@ -154,6 +165,9 @@ def _models_out(conn: sqlite3.Connection, paths: dict[str, str]) -> dict[str, An
 
 
 def _models_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loading) -> list[dict[str, str]]:
+    """(the settings' audit, Н61) the file's settings over this hub's - added and changed, never taken away: what the
+    file does not name, or names empty, stays as it is here (a file with no general system prompt erased this one's, a
+    role whose model is not here took this hub's role with it, a model lost the prices the file did not hold)."""
     known = {m["id"] for m in store.list_models(conn, enabled_only=False)}
     general = dict(value.get("general") or {})
     roles = dict(general.get("roles") or {})
@@ -168,8 +182,14 @@ def _models_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loadin
             items.append(_item(what, "skip", tr("такой модели нет в этом хабе")))
             continue
         number, before = model_settings.current(conn, model_id)
+        named = {k: v for k, v in dict(settings).items() if v not in (None, "", [], {})}
+        if isinstance(named.get("roles"), dict):
+            named["roles"] = {**(before.get("roles") or {}), **named["roles"]}
+        cut = ""
+        if "system_prompt" in named:
+            named["system_prompt"], cut = _kept(named["system_prompt"], before.get("system_prompt"))
         try:
-            checked = model_settings.check(settings)
+            checked = model_settings.check({**before, **named})
         except model_settings.SettingsError as exc:
             items.append(_item(what, "skip", str(exc)))
             continue
@@ -177,7 +197,7 @@ def _models_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loadin
             items.append(_item(what, "same"))
             continue
         model_settings.save(conn, model_id, checked, by=loading.by)
-        warn = _hidden(checked.get("system_prompt"))
+        warn = "; ".join(w for w in (_hidden(checked.get("system_prompt")), cut) if w)
         items.append(_item(what, "change" if number else "add", _differs(before, checked), warn))
     return items
 
@@ -243,6 +263,8 @@ def _projects_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading:
         name, description = str(entry.get("name") or root.name), str(entry.get("description") or "")
         cloud = bool(entry.get("cloud_ok"))
         pid = _project_at(conn, str(root))
+        here = get_project(conn, pid).description if pid else None
+        description, cut = _kept(description or here or "", here)  # (Н61) none in the file: this one's stays
         if pid is None:
             try:
                 pid = add_project(conn, str(root), name).id
@@ -267,6 +289,7 @@ def _projects_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading:
         if added and action == "same":
             action, detail = "change", tr("правил: +{count}", count=len(added))
         warns = [tr("содержимое проекта сможет уходить облачным моделям")] if cloud and not was_cloud else []
+        warns += [cut] if cut and action != "same" else []
         if added:
             rules_said = "; ".join(_rule_said(k) for k in added)
             warns.append(tr("разрешено без вопроса в этом проекте: {rules}", rules=rules_said))
@@ -289,6 +312,8 @@ def _agents_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: _
         ids, missing = _project_ids(conn, list(entry.get("projects") or []))
         data = {**{f: entry.get(f) for f in AGENT_FIELDS}, "project_ids": ids}
         what = " ".join(str(data["name"] or "").split())
+        here = have.get(what)
+        data["instructions"], cut = _kept(data["instructions"], here["instructions"] if here else None)
         try:
             checked = agents.check_profile(conn, data)
         except agents.AgentError as exc:
@@ -301,7 +326,7 @@ def _agents_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: _
             continue
         agents.save_profile(conn, checked, old["id"] if old else None)
         trusted = tr("режим «Доверенный»: пишет в своих проектах без вопросов") if checked["mode"] == "trusted" else ""
-        warn = "; ".join(w for w in (trusted, _hidden(checked["instructions"])) if w)
+        warn = "; ".join(w for w in (trusted, _hidden(checked["instructions"]), cut) if w)
         was = {k: old[k] for k in checked} if old else {}
         detail = "; ".join(p for p in (_differs(was, checked) if old else "", notes) if p)
         items.append(_item(what, "change" if old else "add", detail, warn))
@@ -352,6 +377,13 @@ def _schedules_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading
         except schedule.ScheduleError as exc:
             items.append(_item(what, "skip", str(exc)))
             continue
+        cut = ""
+        for s in have:  # (the settings' audit, Н62) the goal with its key cut out is this hub's own schedule's
+            if (s["title"], s["trigger"]) == (checked["title"], checked["trigger"]):
+                for key in ("goal", "done_when"):
+                    if key in checked["goal"]:
+                        checked["goal"][key], said = _kept(checked["goal"][key], s["goal"].get(key))
+                        cut = cut or said
         if any((s["title"], s["goal"], s["trigger"]) == (checked["title"], checked["goal"], checked["trigger"])
                for s in have):  # fmt: skip
             items.append(_item(what, "same", "; ".join(notes)))

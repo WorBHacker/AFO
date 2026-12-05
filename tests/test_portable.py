@@ -19,6 +19,7 @@ from hub import (
     llama_config,
     mail,
     mcp_client,
+    model_settings,
     programs,
     projects,
     retention,
@@ -289,6 +290,51 @@ def test_what_a_file_lets_go_unasked_is_said_in_words(hubs, tmp_path):
     db = second.app.state.db
     assert db.call(lambda c: mcp_client.get_server(c, "bad")) is None  # the old code: there, with class «a»
     assert db.call(lambda c: mcp_client.tool_classes(c, "gh")) == {"delete_repo": "read", "push": "write"}
+
+
+def test_loading_takes_nothing_away_and_writes_no_cut_out_key_over_the_real_one(hubs, tmp_path):
+    """The settings' audit, Н61: loading replaced records whole, though the sheet says it never removes - a file with
+    no general system prompt (any file from a hub that has none) erased this one's, a role whose model is not here was
+    «пропущено» and this hub's role went too, a model's record lost the prices and parameters the file did not name.
+    Н62: what the export cut out as looking like a key came back over the real text - «сохранить → загрузить» on the
+    same computer made the system prompt, an agent's instructions and a project's description «[REDACTED]», and a
+    schedule with such a goal was added a second time."""
+    first, second = hubs
+    second.put("/v1/model_settings", json={"model_id": "", "settings": {"system_prompt": "Свой",
+                                                                         "roles": {"fallback": "two/a"}}})  # fmt: skip
+    second.put("/v1/model_settings", json={"model_id": "two/a", "settings": {"name": "Мой", "params": {
+        "temperature": 0.3}}})  # fmt: skip
+    files = {"general": {"roles": {"fallback": "nope/x"}}, "models": {"two/a": {"name": "Другой"}}}
+    data = {"kind": "localchat-settings", "version": 1, "models": files}
+    second.post("/v1/settings/import", json={"data": data})
+    db = second.app.state.db
+    general = db.call(lambda c: model_settings.current(c, ""))[1]
+    assert general["system_prompt"] == "Свой" and general["roles"] == {"fallback": "two/a"}  # the old code: erased
+    coder = db.call(lambda c: model_settings.current(c, "two/a"))[1]
+    assert coder == {"name": "Другой", "params": {"temperature": 0.3}}
+
+    site, gone = tmp_path / "site", tmp_path / "gone"
+    site.mkdir()
+    gone.mkdir()
+    set_up(first, site, gone)  # its agent's instructions hold a key
+    first.put("/v1/model_settings", json={"model_id": "", "settings": {"system_prompt": f"Пример: ключ {KEY}"}})
+
+    def keyed(conn):
+        projects.update_project(conn, projects.list_projects(conn)[1].id, description=f"Ключ стенда {KEY}")
+        daily = {"kind": "time", "every": "day", "at": "10:00"}
+        schedule.add_schedule(conn, {"title": "Ключ", "goal": {"goal": f"проверь ключ {KEY}"}, "trigger": daily},
+                              datetime.now())  # fmt: skip
+
+    first.app.state.db.call(keyed)
+    data = first.get("/v1/settings/export").json()
+    assert data["redacted"] == 4
+    preview = first.post("/v1/settings/import/preview", json={"data": data}).json()
+    said = {(p["id"], i["what"]): i["action"] for p in preview["parts"] for i in p["items"]}
+    assert said["models", "общие: системный промпт и роли"] == "same"  # the old code: «change» to [REDACTED]
+    assert said["agents", "Ревьюер"] == said["projects", str(site.resolve())] == said["schedules", "Ключ"] == "same"
+    before = tables(first)
+    first.post("/v1/settings/import", json={"data": data})
+    assert tables(first) == before
 
 
 def test_the_decisions_on_programs_go_without_the_list(hubs, tmp_path):

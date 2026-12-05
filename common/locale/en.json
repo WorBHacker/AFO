@@ -2579,6 +2579,7 @@
  "в ролике уже {fps} кадров в секунду": "the video already has {fps} frames a second",
  "в сборке audio.cpp нет {program}": "the audio.cpp build has no {program}",
  "в списке нет модели {model}": "the list has no model {model}",
+ "в тексте вырезано похожее на ключ ({mask}) — проверьте": "something like a key was cut out of the text ({mask}) — check it",
  "в файле есть разделители строк, которые редактор поменял бы (U+2028, U+2029, одиночный CR)": "the file has line separators the editor would change (U+2028, U+2029, a lone CR)",
  "в файле ключа нет проекта, аккаунта или самого ключа — скачайте ключ заново": "the key file has no project, account or key — download the key again",
  "в этом репозитории нет файлов GGUF для llama.cpp": "this repository has no GGUF files for llama.cpp",
