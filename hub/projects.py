@@ -187,14 +187,16 @@ def keep_private(folder: Path) -> None:
 
 def secret_file(root: Path, rel: str) -> bool:
     """A secret file (D10) by the name asked for, or by the file it really is: a link named notes.txt that leads to
-    .env is .env, and so is a hard link of it (`linked_secret`). A path that leads nowhere is not one here - reading
-    it says why."""
+    .env is .env, and so is a hard link of it (`linked_secret`) - and a file in the folder it really is in (ВО75): a
+    folder link `k` to the project's `.kube` made `k/config` an ordinary name. A path that leads nowhere is not one
+    here - reading it says why."""
     if is_secret_file(rel):
         return True
     try:
         target = resolve_inside(root, rel)
-        return is_secret_file(target.name) or linked_secret(target)
-    except ProjectError, OSError:
+        inside = target.relative_to(root.resolve()).as_posix()
+        return is_secret_file(target.name) or is_secret_file(inside) or linked_secret(target)
+    except ProjectError, OSError, ValueError:
         return False
 
 

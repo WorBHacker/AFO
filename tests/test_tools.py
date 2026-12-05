@@ -109,6 +109,28 @@ def test_a_link_to_a_secret_file_is_one(ctx, repo, monkeypatch):
     assert error and "holds secrets" in said
 
 
+@pytest.mark.skipif(os.name != "nt", reason="a junction")
+def test_a_folder_link_to_a_secret_folder_inside_the_project_is_one(ctx, repo):
+    """The internal errors' audit, ВО75: a file was a secret by the name asked for and by its own name - not by the
+    folder it really is in: a folder link inside the project to its `.kube` (`k`), `.docker` (`d`), `.ssh` (`s`) let
+    `k/config` (a cluster's client key, base64 the content filter does not mask), `d/config.json`, `s/known_hosts` be
+    read. Now the path is also judged as it is inside the project's resolved root. Real junctions."""
+    import _winapi
+
+    for folder, name, text in ((".kube", "config", "client-key-data: QUJDREVGR0hJSktMTU5PUA==\n"),
+                               (".docker", "config.json", '{"auths": {"x": {"auth": "dXNlcjpwYXNz"}}}\n'),
+                               (".ssh", "known_hosts", "example.org ssh-ed25519 AAAAC3NzaC1lZDI1\n")):  # fmt: skip
+        (repo / folder).mkdir()
+        (repo / folder / name).write_text(text, encoding="utf-8")
+        _winapi.CreateJunction(str(repo / folder), str(repo / folder[1]))  # k -> .kube, d -> .docker, s -> .ssh
+    root = repo.resolve()
+    for path in ("k/config", "d/config.json", "s/known_hosts"):
+        assert projects.secret_file(root, path), path  # on the old code: False
+        said, error = tool("read_file", {"project": "proj", "path": path}, ctx)
+        assert error and "holds secrets" in said, (path, said)
+    assert not projects.secret_file(root, "README.md")
+
+
 def test_a_hard_link_is_every_file_it_is(ctx, repo, tmp_path, monkeypatch):
     """A hard link has no target to resolve (D46, step 13.12): memo.txt made a hard link of a .env elsewhere is that
     .env, and copy.txt made one of the hub's token file is the token - by any of their names: for reading, searching,
