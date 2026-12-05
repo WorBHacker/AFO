@@ -21,10 +21,13 @@ from hub import (
     mail,
     mcp_client,
     model_settings,
+    notes,
     programs,
     projects,
+    release,
     retention,
     schedule,
+    tuning,
 )
 from hub import connections as conns
 from hub.auth import create_client
@@ -135,7 +138,7 @@ def test_all_the_settings_go_to_another_computer_without_a_secret(hubs, tmp_path
         assert secret not in text
     assert data["redacted"] == 1 and "Ключ [REDACTED] не трогай" in data["agents"][0]["instructions"]
     assert data["projects"][1] == {"path": str(site.resolve()), "name": "Сайт", "description": "Магазин",
-                                   "cloud_ok": True, "rules": ["run_command:pytest -q"]}  # fmt: skip
+                                   "cloud_ok": True, "rules": ["run_command:pytest -q"], "notes": []}  # fmt: skip
     assert data["agents"][0]["projects"] == [str(site.resolve())] and "project_ids" not in data["agents"][0]
     assert data["schedules"][0]["goal"]["profile"] == "Ревьюер"  # by name and by folder: ids differ on each hub
     assert data["mcp"] == [{"name": "files", "target": "npx -y @modelcontextprotocol/server-filesystem C:\\w",
@@ -448,6 +451,44 @@ def test_a_cloud_model_not_here_yet_says_what_brings_it(hubs):
     for line in (("models", "anthropic/claude-x"), ("models", "роль fallback"), ("agents", "Облачный")):
         assert "Anthropic" in said[line] and "ещё раз" in said[line], (line, said[line])  # the old code: no word
     assert said["models", "nobody/m"] == "такой модели нет в этом хабе"
+
+
+def test_the_projects_notes_the_agents_keys_and_the_hubs_switches_go_too(hubs, tmp_path):
+    """The settings' audit, Н58: what the person sets that went nowhere, hub's side - the projects' notes, the agent's
+    API keys as they are described (the site, the header; never the key itself), the update's check by itself and
+    the tuning by itself. A key already here by that name stays as it is: a file does not send its key elsewhere."""
+    first, second = hubs
+    site = tmp_path / "site"
+    site.mkdir()
+
+    def mine(conn):
+        project = projects.add_project(conn, str(site), "Сайт")
+        notes.add_note(conn, project.id, "Тесты гонять через pytest -q")
+        weather = {"name": "weather", "host": "api.weather.example", "header": "X-Key", "prefix": ""}
+        tasks = {"name": "tasks", "host": "api.tasks.example", "header": "Authorization", "prefix": "Bearer "}
+        agent_tools.set_setting(conn, agent_tools.KEYS, [weather, tasks])
+        release.set_auto(conn, False)
+        tuning.set_auto(conn, False)
+
+    first.app.state.db.call(mine)
+    first.app.state.secrets.set("agent_key.weather", "секрет-погоды")
+    second.app.state.db.call(lambda c: agent_tools.set_setting(c, agent_tools.KEYS, [
+        {"name": "tasks", "host": "api.mine.example", "header": "Authorization", "prefix": ""}]))  # fmt: skip
+    data = first.get("/v1/settings/export").json()
+    assert "секрет-погоды" not in json.dumps(data, ensure_ascii=False)
+    report = second.post("/v1/settings/import", json={"data": data}).json()
+    said = {(p["id"], i["what"]): i for p in report["parts"] for i in p["items"]}
+    db = second.app.state.db
+    project = db.call(projects.list_projects)[0]
+    assert [n["text"] for n in db.call(lambda c: notes.list_notes(c, project.id))] == ["Тесты гонять через pytest -q"]
+    assert db.call(agent_tools.keys) == [
+        {"name": "tasks", "host": "api.mine.example", "header": "Authorization", "prefix": ""},
+        {"name": "weather", "host": "api.weather.example", "header": "X-Key", "prefix": ""}]  # fmt: skip
+    assert said["access", "ключ weather"]["action"] == "add" and "впишите" in said["access", "ключ weather"]["warn"]
+    assert said["access", "ключ tasks"]["action"] == "skip"
+    assert db.call(release.auto) is False and db.call(tuning.auto) is False  # the old code: none of these came
+    again = second.post("/v1/settings/import/preview", json={"data": data}).json()
+    assert {i["action"] for p in again["parts"] for i in p["items"]} <= {"same", "skip"}
 
 
 def test_the_decisions_on_programs_go_without_the_list(hubs, tmp_path):

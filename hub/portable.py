@@ -35,10 +35,13 @@ from . import (
     mail,
     mcp_client,
     model_settings,
+    notes,
     programs,
+    release,
     retention,
     schedule,
     store,
+    tuning,
 )
 from . import connections as conns
 from .approvals import CLASS_WORDS
@@ -278,7 +281,8 @@ def _projects_out(conn: sqlite3.Connection, paths: dict[str, str]) -> list[dict[
     for row in conn.execute("SELECT project_id, grant_key FROM permission_rules ORDER BY created_at, id"):
         rules.setdefault(row["project_id"], []).append(row["grant_key"])
     return [{"path": p.path, "name": p.name, "description": p.description, "cloud_ok": p.cloud_ok,
-             "rules": rules.get(p.id, [])} for p in list_projects(conn)]  # fmt: skip
+             "rules": rules.get(p.id, []), "notes": [n["text"] for n in notes.list_notes(conn, p.id)]}
+            for p in list_projects(conn)]  # fmt: skip
 
 
 def _projects_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: _Loading) -> list[dict[str, str]]:
@@ -318,6 +322,23 @@ def _projects_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading:
             (pid, k, loading.by)).rowcount]  # fmt: skip
         if added and action == "same":
             action, detail = "change", tr("правил: +{count}", count=len(added))
+        # (the settings' audit, Н58) the project's notes: one not here yet is added - by its text, the same text with
+        # a key cut out (Н62) is the same note
+        here = [n["text"] for n in notes.list_notes(conn, pid)]
+        noted = 0
+        for text in entry.get("notes") or []:
+            text = " ".join(str(text).split())
+            if not text or text in here or any(redact(h)[0] == text for h in here):
+                continue
+            try:
+                notes.add_note(conn, pid, text)
+            except notes.NoteError:
+                continue
+            here.append(text)
+            noted += 1
+        if noted:
+            action = "change" if action == "same" else action
+            detail = "; ".join(p for p in (detail, tr("заметок: +{count}", count=noted)) if p)
         warns = [tr("содержимое проекта сможет уходить облачным моделям")] if cloud and not was_cloud else []
         warns += [cut] if cut and action != "same" else []
         if added:
@@ -441,7 +462,7 @@ def _schedules_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading
 
 def _access_out(conn: sqlite3.Connection, paths: dict[str, str]) -> dict[str, Any]:
     return {"folders": agent_tools.folders(conn), "domains": agent_tools.domains(conn),
-            "screen_cloud": agent_tools.screen_cloud(conn)}  # fmt: skip
+            "screen_cloud": agent_tools.screen_cloud(conn), "keys": agent_tools.keys(conn)}  # fmt: skip
 
 
 def _access_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loading) -> list[dict[str, str]]:
@@ -483,6 +504,28 @@ def _access_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loadin
             agent_tools.set_setting(conn, agent_tools.DOMAINS, sorted({*have, *new}))
         items.append(_item(tr("сайты без вопроса"), "add" if new else "same", ", ".join(new),
                            tr("агент будет открывать эти сайты без вопроса") if new else ""))  # fmt: skip
+    # (the settings' audit, Н58) the agent's API keys as they are described - the key itself is a secret and stays
+    # behind; a key here by that name stays as it is (the file would send its key to the file's site)
+    kept = agent_tools.keys(conn)
+    names = {k["name"] for k in kept}
+    for entry in value.get("keys") or []:
+        what = tr("ключ {name}", name=str((entry or {}).get("name") or ""))
+        try:
+            key = agent_tools.check_keys([entry])[0]
+        except (agent_tools.AgentToolError, AttributeError) as exc:
+            items.append(_item(what, "skip", str(exc)))
+            continue
+        what = tr("ключ {name}", name=key["name"])
+        if key in kept:
+            items.append(_item(what, "same", key["host"]))
+        elif key["name"] in names:
+            items.append(_item(what, "skip", tr("ключ с таким именем уже есть, для другого сайта: оставлен как есть")))
+        else:
+            kept.append(key)
+            names.add(key["name"])
+            agent_tools.set_setting(conn, agent_tools.KEYS, kept)
+            items.append(_item(what, "add", key["host"], tr("сам ключ в файл не попадает: впишите его в «Папки и "
+                                                            "сайты для агента»")))  # fmt: skip
     if "screen_cloud" in value:
         screen = bool(value["screen_cloud"])
         what, said = tr("окна программ — облачным моделям"), tr("да") if screen else tr("нет")
@@ -540,6 +583,7 @@ def _programs_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading:
 
 def _hub_out(conn: sqlite3.Connection, paths: dict[str, str]) -> dict[str, Any]:
     return {"quiet": schedule.quiet_hours(conn), "retention": retention.current(conn),
+            "release_auto": release.auto(conn), "tune_auto": tuning.auto(conn),
             "llama_swap_autostart": autostart.llama_swap_wanted(conn),
             "llama_swap_start": _setting(conn, autostart.START_SETTING, ""),
             "llama_swap_config": _setting(conn, llama_config.CONFIG_SETTING, "")}  # fmt: skip
@@ -578,6 +622,12 @@ def _hub_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loading) 
             lambda: retention.save(conn, kept.get("days"), kept.get("max_gb")),
             tr("при следующей очистке удалятся копии старше {days} дней или сверх {gb} ГБ", days=kept.get("days"),
                gb=kept.get("max_gb")) if shorter else "")  # fmt: skip  # (the settings' audit, Н67)
+    for key, what, now, put in (("release_auto", tr("проверять обновления AFO сама"), release.auto, release.set_auto),
+                                ("tune_auto", tr("подбирать параметры моделей сама"), tuning.auto,
+                                 tuning.set_auto)):  # fmt: skip  # (the settings' audit, Н58)
+        if key in value:
+            on = bool(value[key])
+            one(what, now(conn), on, tr("да") if on else tr("нет"), lambda p=put, o=on: p(conn, o))
     if "llama_swap_autostart" in value:
         wanted = bool(value["llama_swap_autostart"])
         one(tr("хаб сам запускает llama-swap"), autostart.llama_swap_wanted(conn), wanted,
