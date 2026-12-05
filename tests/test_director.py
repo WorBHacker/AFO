@@ -622,6 +622,47 @@ def test_a_scene_the_look_rejects_is_filmed_anew_by_the_looks_prompt(hub, monkey
         cloud.close()
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_unload_while_the_director_on_this_computer_looks_stops_the_film(hub, monkeypatch):  # noqa: F811
+    """The Studio's audit, Б5: for the look of a director's model that runs on this computer the film lets the card
+    go - its answer comes from the card. «Выгрузить» pressed in that time found nobody holding the card and nobody to
+    stop: the look ended, the film kept the card again and the next scene - the person's own action, as the film was
+    begun by them - took the card back: the film went on filming on the card the person had just asked for. Now the
+    film lent the card, not left it: «Выгрузить» stops it as between two scenes."""
+    from app.hub_client import HubClient
+    from hub import ffmpeg
+    from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    FakeDrawSwap.filmed = animated_webp([_solid(ORANGE), _solid((200, 120, 40)), _solid(GREEN)], 64, 64)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    monkeypatch.setattr(director, "LOOK_TIMEOUT_S", 3.0)
+    state = hub.app.state
+    near = SeeingCloud([])  # the director's model on this computer: it looks, and has said nothing yet
+    try:
+        use(hub, OpenAICompatProvider("studio-near", near.url, locality="local", api_key="k"))
+        roles(hub, director="studio-near/eye")
+        film_id = _film_of(hub, PAIR, checks=True)
+        client = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+        client.shoot_film(film_id)  # the person's own, in the Studio
+        deadline = time.monotonic() + 20
+        while not near.asked:
+            assert time.monotonic() < deadline, "the director was not asked"
+            time.sleep(0.02)
+        assert state.card.holder == ""  # let go for the question
+        assert hub.post("/v1/models/unload").status_code == 200
+        stopped = _until(hub, film_id, lambda f: f["status"] == "ready")
+        assert (stopped["error"], stopped["checking"]) == ("", 0)
+        assert [s["status"] for s in stopped["scenes"]] == ["done", "new"]  # the scene filmed stays filmed
+        assert len(FakeDrawSwap.video) == 1  # the old code: the second scene filmed on the card the person asked for
+        assert state.card.given and state.card.holder == ""
+        assert hub.post("/v1/gpu/continue").status_code == 200
+    finally:
+        near.close()
+
+
 def test_a_films_look_at_its_scenes_is_a_switch_and_a_scene_keeps_what_the_look_said(hub):  # noqa: F811
     """51.1: a film's scenes are looked at once filmed - its own switch, on from the start, set through the hub; a
     scene keeps what the look said of it (the verdict, the reason, how many times it was filmed anew, the guidance

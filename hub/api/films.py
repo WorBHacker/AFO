@@ -188,6 +188,7 @@ async def stop(request: Request, film_id: str, client: Annotated[Client, Depends
 async def join(request: Request, film_id: str, client: Annotated[Client, Depends(require_app)],
                body: Join | None = None) -> dict:  # fmt: skip
     """«Собрать ролик»: the film as it begins to be joined; the file comes with film.changed."""
+    ask_as(STUDIO)  # the person's, in the Studio: its added sound takes the card given away back (48.9г; Б2)
     try:
         return {"film": await _director(request).join(film_id, fade=body.fade if body else None)}
     except d.DirectorError as exc:

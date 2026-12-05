@@ -139,6 +139,7 @@ class Pieces:
             )
 
         await self._db.acall(add)
+        self.sound.persons()  # (the Studio's audit, Б2) the person's own: the card given away is theirs again
         await self._publish(piece_id)
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._work())

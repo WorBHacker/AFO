@@ -804,6 +804,7 @@ class Visual:
         # (50.7) a film is being shot: the card stays the Studio's between its scenes - `keep`; how the film is
         # stopped when the card is taken from it meanwhile («Выгрузить», its model removed)
         self._kept: Callable[[], None] | None = None
+        self._lent: Callable[[], None] | None = None  # a film's «Стоп» while its director is asked (`lend`)
         self.enhance: enhance.Enhance | None = None  # «Улучшить ролик»'s programs (54.5), set by the server
         self._enhancing: asyncio.Event | None = None  # the «Стоп» of the video being improved now
 
@@ -1210,16 +1211,24 @@ class Visual:
         """A film is being shot (50.7): from now the card stays the Studio's between its scenes - given after one,
         a waiting chat's model would load, and the video model again for the next scene. `stop` - how the film is
         stopped when the card is taken from it between two scenes; `words` - what a waiting chat is told."""
-        self._kept = stop
+        self._kept, self._lent = stop, None
         self.card.note = words
 
     def unkeep(self) -> None:
         """The film's shooting is over (50.7): the card is given - by the worker when its job ends, here when none
         goes on."""
-        self._kept = None
+        self._kept = self._lent = None
         if self._running is None:
             self.card.give(STUDIO)
         self.card.note = ""
+
+    def lend(self, stop: Callable[[], None]) -> None:
+        """The film lets the card go for a question to its director's model on this computer - the answer comes from
+        the card (51.3, 53.13) - and will `keep` it again. It is a film being shot still (the Studio's audit, Б5):
+        «Выгрузить» in that time found nobody on the card and stopped nobody - the film took the card back for its
+        next scene. `stop` - how the film is stopped then (`hold`)."""
+        self.unkeep()
+        self._lent = stop
 
     def _give(self) -> None:
         """A job of the Studio's is over: the card goes - unless a film keeps it for its next scene (50.7); the film
@@ -1229,8 +1238,10 @@ class Visual:
 
     def hold(self) -> None:
         """«Выгрузить» (48.9г): the queue does not take the card back by itself - the person's next job here does,
-        or «Продолжить»."""
+        or «Продолжить». A film that lent the card for its director's question is stopped (`lend`)."""
         self._held.clear()
+        if self._lent is not None:
+            self._lent()
         self.card.changed()
 
     def release(self) -> None:

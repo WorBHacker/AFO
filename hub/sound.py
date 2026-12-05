@@ -33,7 +33,7 @@ from common.i18n import decimal, tr
 from . import audio_cpp, hf
 from .engines import EngineError
 from .events import EventBus
-from .gpu_card import SOUND, GpuCard
+from .gpu_card import ASKER, SOUND, GpuCard, rank
 
 log = logging.getLogger(__name__)
 ROOM = 1 << 30  # left free on the disk after a download
@@ -199,6 +199,15 @@ class Sound:
             await self.stop(part)
 
     # --- the pieces ---
+
+    def persons(self) -> None:
+        """A sound the person asked for themselves (the Studio's «Аудио», a film's «Собрать»): the card given away
+        by «Выгрузить» is theirs again (48.9г), as with a picture or a video of the Studio's (`Visual._persons`). It
+        was not (the Studio's audit, Б2): the piece stayed «в очереди» and the film «собирается» until
+        «Продолжить». Said where the work is asked for, not where it takes the card: a piece waiting in the queue
+        does not take the card back by itself after «Выгрузить»."""
+        if rank(ASKER.get()) == 1:
+            self._card.take_back()
 
     async def _unload(self) -> None:
         """The models llama-swap holds leave the card: the engine runs past it and needs the room."""

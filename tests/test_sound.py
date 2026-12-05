@@ -1002,6 +1002,45 @@ def test_a_scene_that_speaks_has_its_narrators_line_said_by_the_person_in_its_fr
         server.shutdown()
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_sound_and_a_films_join_asked_for_after_unload_take_the_card_back(stand, monkeypatch, tmp_path):
+    """The Studio's audit, Б2: after «Выгрузить» the card is the person's until their next action - a picture or a
+    video asked for in the Studio takes it back. A sound asked for in «Аудио» and «Собрать» of a film with added
+    sound did not: the piece stayed «в очереди», the film «собирается», for ever - until «Продолжить», of which
+    nothing said a word. Now they are the person's own actions too."""
+    from app.hub_client import HubClient
+    from hub import ffmpeg
+    from tests.test_director import _film_of, _until
+    from tests.test_ffmpeg import _solid, animated_webp
+    from tests.test_visual import _install
+
+    hub = stand  # noqa: F811
+    card = hub.app.state.card
+    install(hub, "effects")
+    assert hub.post("/v1/models/unload").status_code == 200 and card.given
+    made = hub.post("/v1/sound/pieces", json={"kind": "effect", "words": "rain", "seconds": 2}).json()["piece"]
+    assert _piece(hub, made["id"], "done", "failed", "cancelled", timeout=8)["status"] == "done"  # old: «queued»
+    assert not card.given
+
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    model = tmp_path / "film.gguf"
+    model.write_bytes(b"x")
+    _install(hub, "film", SILENT, [{"role": "diffusion-model", "repo": "test/Film-GGUF", "path": model.name,
+                                    "size": 1, "at": str(model)}])  # fmt: skip
+    FakeDrawSwap.filmed = animated_webp([_solid((20, 40, 30 + 3 * k)) for k in range(73)], 64, 64)
+    film_id = _film_of(hub, [{"mode": "text", "words": "Дождь", "prompt": "rain falls", "frames": 73,
+                              "sound_words": "thunder"}])  # fmt: skip
+    client = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+    client.shoot_film(film_id)
+    _until(hub, film_id, lambda f: f["status"] == "ready" and all(s["status"] == "done" for s in f["scenes"]))
+    assert hub.post("/v1/models/unload").status_code == 200 and card.given
+    client.join_film(film_id)
+    joined = _until(hub, film_id, lambda f: f["status"] == "ready" and (f["file"] or f["error"]), timeout=10)
+    assert joined["error"] == "" and joined["file"] and not card.given  # the old code: «joining» for ever
+    assert [a["text"] for a in hub.asked() if a["family"] == "moss_soundeffect"] == ["rain", "thunder"]
+
+
 def _piece(hub, piece_id, *statuses, timeout=20.0):  # noqa: F811
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

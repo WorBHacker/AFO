@@ -940,7 +940,7 @@ class Director:
             images = [{"media_type": "image/jpeg", "data": base64.b64encode(f).decode("ascii")} for f in frames]
             system, prompt, form = look_question(scene, photo=bool(photo), cfg=room, frames=len(frames))
             if local:  # its answer comes from the card: the film lets it go for the question
-                self._studio.unkeep()
+                self._studio.lend(stop.set)
             try:
                 said = await self._judge.complete(chosen, system, prompt, look_reader(room), conversation_id=None,
                                                   meta={"purpose": "director", "film_id": film_id, "scene": n},
@@ -1033,6 +1033,7 @@ class Director:
         added = await self._added_sound(found, jobs, [seconds for _clip, seconds in clips], fade)
         if added is not None:
             self._stops[film_id] = asyncio.Event()  # «Стоп» of the pieces' making
+            self._sound.persons()  # (the Studio's audit, Б2) the person's own: the card given away is theirs again
         began = await self._changed(film_id, status="joining", error="")
         self._tasks[film_id] = asyncio.create_task(
             self._background(film_id, self._join(film_id, clips, int(jobs[0]["fps"]), fade, added))
@@ -1367,7 +1368,7 @@ class Director:
         system, prompt, form = hearing.question(scene, labels)
         local = bool(hears.get("kept")) and self._judge.local(chosen)
         if local:  # while the film is shot the card is kept for it: let go for the answer, as for a look (51.3)
-            self._studio.unkeep()
+            self._studio.lend(stop.set)
         try:
             said = await self._judge.complete(chosen, system, prompt, hearing.reader(), conversation_id=None,
                                               meta={"purpose": "director", "film_id": found["id"], "scene": scene["n"]},
