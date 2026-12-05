@@ -149,7 +149,8 @@ def test_history_on_the_wire():
         {"role": "user", "content": "что в a.py?"},
         {"role": "system", "content": "Projects: LocalChat"},
         {"role": "assistant", "content": "", "provider": "gemini", "provider_raw": own,
-         "tool_calls": [{"id": "fc-1", "name": "read_file", "input": {}}]},
+         "tool_calls": [{"id": "fc-1", "name": "read_file", "input": {}},
+                        {"id": f"{NO_ID}1", "name": "list_projects", "input": {}}]},  # as the hub keeps them: both
         {"role": "tool", "tool_call_id": "fc-1", "name": "read_file", "content": "print(1)", "is_error": False},
         {"role": "tool", "tool_call_id": f"{NO_ID}1", "name": "list_projects", "content": "нет", "is_error": True},
         {"role": "assistant", "content": "Готово.", "provider": "anthropic", "provider_raw": {"content": []}},

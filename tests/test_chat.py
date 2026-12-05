@@ -236,6 +236,88 @@ def test_provider_raw_is_stored_and_replayed_to_its_provider(hub):
     assert "provider_raw" not in saved[1]  # clients get the hub's own blocks
 
 
+def _wire(prompt, service, provider="fake"):
+    """What a cloud adapter would send for `prompt`, by its own wire function (no network): the calls in it left
+    with no result after them - what the service refuses («tool_use ids were found without tool_result blocks») -
+    and all of it as one string."""
+    import json
+
+    from hub.gateway import anthropic_provider, gemini_provider, openai_responses
+
+    if service == "claude":
+        sent = anthropic_provider.to_wire(prompt, provider)
+        blocks = [(t["role"], b) for t in sent[1] if t["role"] != "system" for b in t["content"]]
+        asked = [b["id"] for role, b in blocks if b["type"] == "tool_use"]
+        told = [b["tool_use_id"] for role, b in blocks if b["type"] == "tool_result"]
+    elif service == "gemini":
+        sent = gemini_provider.to_wire(prompt, provider)
+        parts = [p for t in sent[1] for p in t["parts"]]
+        asked = [p["functionCall"].get("id") for p in parts if "functionCall" in p]
+        told = [p["functionResponse"].get("id") for p in parts if "functionResponse" in p]
+    else:
+        sent = openai_responses.to_input(prompt, provider)
+        asked = [i["call_id"] for i in sent[1] if i.get("type") == "function_call"]
+        told = [i["call_id"] for i in sent[1] if i.get("type") == "function_call_output"]
+    return sorted(set(asked) - set(told)), json.dumps(sent, ensure_ascii=False)
+
+
+def test_a_stop_during_a_tool_call_does_not_leave_the_call_in_the_next_request(hub):
+    """The «Чаты» audit, Ч1: Claude wrote some text and began a tool call, the person pressed «Стоп». The hub dropped
+    the answer's calls but stored the service's own blocks with the call in them; the next request replayed that
+    `tool_use` with no result after it, and the service refused every later message of the chat. The same answer of
+    Gemini and of OpenAI Responses. A chat stored that way before the fix is healed as its request is put together."""
+    call = {"id": "toolu_1", "name": "write_file", "input": {"path": "a.txt"}}
+    raws = {
+        "claude": {"content": [{"type": "text", "text": "Сейчас запишу. "}, {"type": "tool_use", **call}]},
+        "gemini": {"content": {"role": "model", "parts": [
+            {"text": "Сейчас запишу. "}, {"functionCall": {"id": "toolu_1", "name": "write_file", "args": {}}}]}},
+        "openai": {"output": [
+            {"type": "reasoning", "id": "rs_1", "encrypted_content": "x"},
+            {"type": "function_call", "call_id": "toolu_1", "name": "write_file", "arguments": "{}"}]},
+    }  # fmt: skip
+    for name, raw in raws.items():
+        end = StreamEvent("end", usage={"input_tokens": 5, "output_tokens": 3}, raw=raw, tool_calls=[call])
+        provider = register_fake(hub, [StreamEvent("content", "Сейчас запишу. ")], block=True, end=end)
+        conv = hub.post("/v1/conversations", headers=auth(hub), json={}).json()["id"]
+        with hub.websocket_connect("/v1/events", headers={**auth(hub), **WS_HOST}) as ws:
+            ws.receive_json()
+            send(hub, conv, "запиши файл")
+            for _ in range(200):
+                if ws.receive_json().get("type") == "chat.delta":
+                    break
+            assert hub.post(f"/v1/conversations/{conv}/cancel", headers=auth(hub)).json()["cancelled"] is True
+            assert drain_until(ws, "chat.done")[-1]["payload"]["cancelled"] is True
+            provider.block, provider.end = False, StreamEvent("end", usage={"input_tokens": 5, "output_tokens": 3})
+            send(hub, conv, "дальше")
+            drain_until(ws, "chat.done")
+        saved = hub.get(f"/v1/conversations/{conv}", headers=auth(hub)).json()["messages"]
+        assert [b["type"] for b in saved[1]["content"]] == ["text"], name  # the call was not run and is not kept
+        assert [m["role"] for m in provider.last_prompt] == ["user", "assistant", "user"], name
+        assert provider.last_prompt[1]["content"] == "Сейчас запишу. ", name
+        assert _wire(provider.last_prompt, name)[0] == [], name
+
+    # a chat stored by the old hub: the answer has no calls of its own, its raw blocks still hold one
+    from hub import store
+    from hub.gateway.base import text_block
+
+    for name, raw in raws.items():
+        conv = hub.post("/v1/conversations", headers=auth(hub), json={}).json()["id"]
+
+        def old(conn, conv=conv, raw=raw):
+            store.add_message(conn, conv, "user", [text_block("запиши файл")])
+            store.add_message(conn, conv, "assistant", [text_block("Сейчас запишу. ")], model_id="fake/echo",
+                              provider_raw=raw)  # fmt: skip
+
+        hub.app.state.db.call(old)
+        with hub.websocket_connect("/v1/events", headers={**auth(hub), **WS_HOST}) as ws:
+            ws.receive_json()
+            send(hub, conv, "дальше")
+            drain_until(ws, "chat.done")
+        unanswered, sent = _wire(provider.last_prompt, name)
+        assert unanswered == [], name
+        assert "Сейчас запишу." in sent, (name, sent)  # its text still goes back
+
+
 def test_refusal_records_its_cost_but_not_a_message(hub):
     priced = [Model("fake/echo", "fake", "echo", "Echo", "cloud", {}, {"input": 1.0, "output": 2.0})]
     end = StreamEvent(

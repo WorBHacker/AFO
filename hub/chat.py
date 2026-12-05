@@ -886,18 +886,18 @@ class ChatService:
             if completion.stop_reason == BROKE_OFF and not completion.cancelled:  # the server stopped it midway
                 log.info("conversation %s: %s's answer stopped midway: kept as it came, «оборван», its calls not run",
                          conversation_id, model["id"])  # fmt: skip
-                completion.tool_calls = []
+                _drop_calls(completion)
             stopped_short = completion.stop_reason in ("max_tokens", "length")  # a cut-off call must not run
             if stopped_short and completion.tool_calls and not completion.cancelled and cuts < MAX_CUTS:
                 cuts += 1  # its call was cut: said to it, and it goes on - not a turn that did nothing («Стабилизация»)
                 log.info("conversation %s: %s's tool call was cut off (%s): asked again in smaller pieces",
                          conversation_id, model["id"], completion.stop_reason)  # fmt: skip
-                completion.tool_calls, completion.raw = [], None  # the provider's blocks hold the call that never ran
+                _drop_calls(completion)
                 message_id = await self._save_step(conversation_id, model, completion, client_id, run, on)
                 await self._hub_note(conversation_id, CUT_CALL)
                 continue
             if not completion.tool_calls or completion.cancelled or stopped_short:
-                completion.tool_calls = []
+                _drop_calls(completion)
                 nudge = None
                 if limits.autonomous and self.autonomy is not None and not completion.cancelled:
                     nudge = await self.autonomy.nudge(conversation_id)  # it stopped before its report (D40)
@@ -2288,6 +2288,15 @@ def _pictures_for(model: dict, prompt: list[dict[str, Any]]) -> list[dict[str, A
                 filter(None, [text, PICTURES_UNSEEN]))  # fmt: skip
         out.append(entry)
     return out
+
+
+def _drop_calls(completion: Completion) -> None:
+    """An answer's tool calls that will not run - it was stopped, broke off or was cut by its length in them - are
+    not kept, and neither are the provider's own blocks of that answer: they hold the same call, a later request
+    would send it back with no result, and the service would refuse every later message of the chat (the «Чаты»
+    audit, Ч1). An answer with no calls keeps its blocks (Claude's signed thinking)."""
+    if completion.tool_calls:
+        completion.tool_calls, completion.raw = [], None
 
 
 def _answer_open_calls(prompt: list[dict[str, Any]]) -> list[dict[str, Any]]:

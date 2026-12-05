@@ -35,7 +35,7 @@ import httpx
 
 from common.efforts import own_efforts
 
-from .base import INVALID_JSON, Model, ProviderError, StreamEvent, long_tier, scheduled
+from .base import INVALID_JSON, Model, ProviderError, StreamEvent, long_tier, own_raw, scheduled
 
 log = logging.getLogger("hub.gateway.openai")
 
@@ -260,8 +260,8 @@ def to_input(messages: list[dict[str, Any]], provider_name: str) -> tuple[str, l
             items.append({"type": "function_call_output", "call_id": message["tool_call_id"],
                           "output": message["content"] or "(empty)"})  # fmt: skip
         elif role == "assistant":
-            raw = message.get("provider_raw")
-            if raw and message.get("provider") == provider_name and raw.get("output"):
+            raw = own_raw(message, provider_name, _raw_calls)
+            if raw and raw.get("output"):
                 items += [dict(item) for item in raw["output"]]
                 continue
             if message["content"]:
@@ -277,6 +277,11 @@ def to_input(messages: list[dict[str, Any]], provider_name: str) -> tuple[str, l
         elif message["content"]:
             items.append({"role": "user", "content": message["content"]})
     return "\n\n".join(instructions), items
+
+
+def _raw_calls(raw: dict[str, Any]) -> list[str]:
+    return [item.get("call_id") or item.get("id", "") for item in raw.get("output") or []
+            if item.get("type") == "function_call"]  # fmt: skip
 
 
 def _usage(usage: dict[str, Any]) -> dict[str, int]:

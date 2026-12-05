@@ -30,7 +30,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
-from .base import Model, ProviderError, StreamEvent, long_tier
+from .base import Model, ProviderError, StreamEvent, long_tier, own_raw
 
 log = logging.getLogger("hub.gateway.anthropic")
 
@@ -268,8 +268,8 @@ def to_wire(
                     "is_error": bool(message.get("is_error")),
                 }
             ]
-        raw = message.get("provider_raw")
-        if role == "assistant" and raw and message.get("provider") == provider_name:
+        raw = own_raw(message, provider_name, _raw_calls) if role == "assistant" else None
+        if raw:
             blocks = replay_blocks(raw.get("content") or [])
         if not blocks and message["content"]:
             blocks = [{"type": "text", "text": message["content"]}]
@@ -287,6 +287,10 @@ def to_wire(
         else:
             turns.append({"role": role, "content": blocks})
     return "\n\n".join(system_parts), turns
+
+
+def _raw_calls(raw: dict[str, Any]) -> list[str]:
+    return [block.get("id", "") for block in raw.get("content") or [] if block.get("type") == "tool_use"]
 
 
 def replay_blocks(content: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -128,6 +128,19 @@ def blocks_to_prompt_text(blocks: list[dict[str, Any]]) -> str:
     return "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
 
 
+def own_raw(message: dict[str, Any], provider_name: str, call_ids: Any) -> dict[str, Any] | None:
+    """The answer a provider gave, as it goes back to that provider unchanged - or None when the turn goes as its
+    text and its own calls: another provider's turn, or one whose stored answer holds a call the hub did not keep
+    (`call_ids`: the ids of the calls in a raw answer). Such a call never ran - the answer was stopped or broke off
+    in it - and has no result: a service refuses the whole request for it, and so every later message of the chat
+    (the «Чаты» audit, Ч1). The hub stores no such answer any more; chats stored before are read this way."""
+    raw = message.get("provider_raw")
+    if not raw or message.get("provider") != provider_name:
+        return None
+    kept = {call["id"] for call in message.get("tool_calls") or []}
+    return raw if all(found in kept for found in call_ids(raw)) else None
+
+
 # «Продолжить» under an answer the server broke off (portion 9, step 6; Э2): the answer written on is a message of its
 # own - messages are only appended (D14) - whose first text block says which one it goes on from; the model's prompt,
 # the window and whoever reads «the last answer» take the two as one answer
