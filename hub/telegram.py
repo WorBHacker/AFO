@@ -326,7 +326,12 @@ class TelegramBot:
                 if await self._hold(event):
                     continue
                 if event is not None:
-                    await self._send(event.type, event.payload)
+                    try:
+                        await self._send(event.type, event.payload)
+                    except httpx.HTTPError as exc:  # (ВО112) by day too: a passing trouble - the network, a 429 or a
+                        if isinstance(exc, Refused) and exc.lasting:  # 5xx - does not lose it: it joins the held
+                            raise  # list, for the next event or minute; one Telegram refuses for good is dropped
+                        self._wait(event, event.type, exc, held="")
             except (httpx.HTTPError, ValueError, LookupError) as exc:
                 log.warning("telegram: %s not sent: %s", getattr(event, "type", "the night's"), why(exc))
             except Exception:
@@ -365,13 +370,14 @@ class TelegramBot:
         self._trouble = ""
         return False
 
-    def _wait(self, event: Any, kind: str, exc: BaseException) -> bool:
-        """The night's list not sent through: it waits, this event behind it; the same trouble is said once."""
+    def _wait(self, event: Any, kind: str, exc: BaseException, held: str = "the night's ") -> bool:
+        """The held list not sent through - the night's, or a message by day (ВО112): it waits, this event behind it;
+        the same trouble is said once."""
         if event is not None:
             self._held.append((event.type, event.payload))
         if why(exc) != self._trouble:
             self._trouble = why(exc)
-            log.warning("telegram: the night's %s not sent, %s wait for the next try: %s", kind, len(self._held),
+            log.warning("telegram: %s%s not sent, %s wait for the next try: %s", held, kind, len(self._held),
                         self._trouble)  # fmt: skip
         return True
 
@@ -411,7 +417,8 @@ class TelegramBot:
         if kind == "run.finished":
             run = payload.get("run") or {}
             words = {"done": tr("готово"), "error": tr("ошибка"), "cancelled": tr("отменён")}
-            text = tr("Агент «{name}»: {status}", name=html.escape(run.get("profile_name", "")),
+            name = fitted(str(run.get("profile_name") or ""), 200)  # a profile's name has no limit (ВО112, «Мельче»)
+            text = tr("Агент «{name}»: {status}", name=html.escape(name),
                       status=words.get(run.get("status"), run.get("status")))  # fmt: skip
             await self._call("sendMessage", chat_id=chat, text=text, parse_mode="HTML")
             return

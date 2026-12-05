@@ -330,6 +330,75 @@ def test_what_waited_the_night_outlives_a_dropped_connection(bot, caplog):
                     "entities"]  # fmt: skip
 
 
+def test_what_was_not_sent_by_day_waits_for_the_next_try(bot, caplog):
+    """The internal errors' audit, ВО112, the part left after Н37: by day - no quiet hours, nothing held - a message
+    that failed passingly (the network, Telegram's 429 or 5xx) was logged «not sent» and gone; a request for approval
+    with it, and the agent waited for an answer no phone was asked. Now it joins the held list and goes at the next
+    event or minute, before it; a request answered in the window meanwhile is dropped from the list."""
+    tg, api, db, queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+    busy, tries = [2], []
+    answer = api.handler
+
+    def flaky(request):
+        if request.url.path.endswith("/sendMessage"):
+            tries.append(json.loads(request.content)["text"])
+            if busy[0]:
+                busy[0] -= 1
+                return httpx.Response(429, json={"ok": False, "error_code": 429, "parameters": {"retry_after": 1},
+                                                 "description": "Too Many Requests: retry after 1"})  # fmt: skip
+        return answer(request)
+
+    tg._http = httpx.AsyncClient(transport=httpx.MockTransport(flaky))
+
+    async def until(condition):
+        for _ in range(250):
+            if condition():
+                return
+            await asyncio.sleep(0.02)
+
+    async def scenario():
+        following = asyncio.create_task(tg._follow())
+        await asyncio.sleep(0.1)
+        asks = [asyncio.create_task(queue.ask("run_command", {"command": "pytest -q"}, conversation_id="c1",
+                                              project_id="p1"))]  # fmt: skip
+        await until(lambda: len(tries) == 1)  # Telegram: too many requests
+        asks.append(asyncio.create_task(queue.ask("run_command", {"command": "ruff check"}, conversation_id="c1",
+                                                  project_id="p1")))  # fmt: skip
+        await until(lambda: len(tries) == 2)  # the first again, too many again: the second waits behind it
+        second = next(p for p in await queue.pending() if "ruff check" in json.dumps(p))
+        await queue.decide(second["id"], allow=False, by="app")  # answered in the window: never sent
+        await tg._bus.publish("run.notice", {"run_id": "r1", "text": "Сводка готова"})
+        await until(lambda: len(api.sent()) == 2)
+        for pending in await queue.pending():
+            await queue.decide(pending["id"], allow=True, by="app")
+        await asyncio.gather(*asks)
+        following.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await following
+
+    with caplog.at_level("WARNING", logger="hub.telegram"):
+        asyncio.run(scenario())
+    texts = [m["text"] for m in api.sent()]
+    assert len(texts) >= 2 and "pytest -q" in texts[0], texts  # on the old code: the notice only
+    assert texts[1] == "<b>Агент сообщает</b>\nСводка готова"
+    assert not any("ruff check" in text for text in tries[1:]), tries
+    said = [r.getMessage() for r in caplog.records if r.name == "hub.telegram"]
+    assert said[0].startswith("telegram: approval.requested not sent, 1 wait for the next try: Refused"), said
+
+
+def test_a_finished_runs_long_name_is_cut(bot):
+    """The internal errors' audit, «Мельче» beside ВО112: a finished run's profile name went whole - a profile's
+    name has no limit, and Telegram refused the message as too long."""
+    tg, api, db, _queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+    asyncio.run(tg._send("run.finished", {"run": {"profile_name": "Ревьюер " * 1000, "status": "done"}}))
+    assert api.refused == []  # on the old code: refused, «message is too long»
+    (sent,) = api.sent()
+    assert sent["text"].startswith("Агент «Ревьюер Ревьюер") and "полностью — в окне AFO" in sent["text"]
+    assert sent["text"].endswith("»: готово") and seen_length(sent["text"]) < 300
+
+
 def test_a_long_request_reaches_the_phone(bot):
     """ВО64 (the audit of internal errors, step 9.5): a request was cut to 30 lines of any length - 40 lines of 270
     characters made a message of 8000, Telegram refused it («message is too long»), the bot only logged that, and
