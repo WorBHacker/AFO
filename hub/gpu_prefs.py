@@ -155,12 +155,14 @@ class Prefs:
         self.store = store or Registry()
         self._lock = asyncio.Lock()
 
-    async def move(self, exe: str, **meta: Any) -> bool:
+    async def move(self, exe: str, *, force: bool = False, **meta: Any) -> bool:
         """`exe` to the integrated graphics; False - a choice is there already (the person's, Windows', AFO's).
+        `force` - the person's own «Перевести на встроенную» (the settings' audit, Н43): their newer word goes over a
+        choice of «Высокая производительность»; the choice is kept as `before`, so «Вернуть как было» gives it back.
         `meta` is kept beside (its name, the video memory it held)."""
         async with self._lock:
             before = await asyncio.to_thread(self.store.read, exe)
-            if preference(before) is not None:
+            if preference(before) == POWER_SAVING or (preference(before) is not None and not force):
                 return False
             wrote = with_preference(before, POWER_SAVING)
 
@@ -739,6 +741,8 @@ class Watcher:
                                                   held_mib=round(program["mib"], 1)):  # fmt: skip
                     moved_now.append(program)
                     facts["moved"].add(low)
+                elif goes:  # a choice is there (the person's «integrated» over one): never «card» with the switch on
+                    why = "chosen"
                 where = "waits" if low in facts["moved"] else "kept" if why else "card"
                 each = program.get("pid_mib") or {pid: program["mib"] / len(program["pids"]) for pid in program["pids"]}
                 afo = sum(mib for pid, mib in each.items() if pid in own)
@@ -773,7 +777,7 @@ class Watcher:
 
     async def choose(self, exe: str, where: str) -> dict[str, Any]:
         """The person's choice for a program: "card" (a moved one comes back at once), "integrated" (moved now, even
-        a game), "" (AFO decides again)."""
+        a game, over a choice Windows has for it - Н43), "" (AFO decides again)."""
         low = exe.lower()
 
         def keep(conn) -> None:
@@ -788,7 +792,7 @@ class Watcher:
         if where == "card":
             await self.prefs.give_back_one(exe)
         elif where == "integrated" and exe.rsplit("\\", 1)[-1].lower() not in NEVER:  # never VS Code, Claude
-            await self.prefs.move(exe, name=exe.rsplit("\\", 1)[-1])
+            await self.prefs.move(exe, force=True, name=exe.rsplit("\\", 1)[-1])
         return await self.check()
 
     async def give_back(self) -> dict[str, Any]:

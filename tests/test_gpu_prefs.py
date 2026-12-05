@@ -252,6 +252,28 @@ def test_giving_back_looks_at_the_preference_and_keeps_windows_fields(key, hub):
     assert hub.app.state.db.call(gpu_prefs.load_moved) == {}
 
 
+def test_the_persons_integrated_goes_over_a_windows_choice_and_gives_it_back(key, hub):  # noqa: F811
+    """The settings' audit (Н43): «Перевести на встроенную» for a program Windows has a choice for already wrote
+    nothing and said nothing, and the row read «на видеокарте — переключатель выключен» with the switch on. The click
+    is the person's newer word: it goes over that choice, and «Вернуть как было» gives the choice back. The watcher
+    alone never goes over one; a move that still cannot be made is «chosen», never «card»."""
+    telegram, notes = r"C:\Apps\Telegram.exe", r"C:\Apps\Notes.exe"
+    store = gpu_prefs.Registry()
+    store.write(telegram, "GpuPreference=2;")  # «Высокая производительность», set in Windows
+    store.write(notes, "GpuPreference=1;")  # «Энергосбережение», set in Windows by the person
+    watcher = watcher_of(hub, lambda luids: [program(telegram, "Telegram.exe", 34.0), program(notes, "Notes.exe")])
+    rows = {p["exe"]: p for p in hub.portal.call(watcher.check)["programs"]}
+    assert rows[telegram]["why"] == "chosen" and store.read(telegram) == "GpuPreference=2;"
+    hub.portal.call(watcher.choose, notes, "integrated")
+    rows = {p["exe"]: p for p in hub.portal.call(watcher.choose, telegram, "integrated")["programs"]}
+    assert store.read(telegram) == "GpuPreference=1;" and rows[telegram]["where"] == "waits"
+    assert hub.app.state.db.call(gpu_prefs.load_moved)[telegram]["before"] == "GpuPreference=2;"
+    assert (rows[notes]["where"], rows[notes]["why"]) == ("kept", "chosen")  # on the integrated one already
+    back = hub.portal.call(watcher.give_back)
+    assert back["given_back"] == [telegram] and store.read(telegram) == "GpuPreference=2;"
+    assert store.read(notes) == "GpuPreference=1;"  # the person's own, untouched
+
+
 ORPHAN = """import subprocess, sys
 subprocess.Popen([sys.executable, "-c", sys.argv[1], *sys.argv[2:]], creationflags=subprocess.CREATE_NO_WINDOW)
 """  # starts its argument and ends: what it started is nobody's child here - as a program the person started
