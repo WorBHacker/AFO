@@ -6,6 +6,7 @@ changes do.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Annotated, Any
 
@@ -51,6 +52,8 @@ async def import_settings(body: Loaded, request: Request, client: Annotated[Clie
         project = await state.db.acall(lambda conn, p=project_id: get_project(conn, p))
         state.watcher.watch(project)
         await state.bus.publish("project.added", {"project": project.to_json()}, project_id=project.id)
+    for name in result.pop("forget"):  # the mailbox moved (Р1): its password is not sent to the new servers
+        await asyncio.to_thread(state.secrets.delete, name)
     state.processes.soon()
     await state.db.acall(autostart.load_choices)
     if result.pop("catalog"):
@@ -76,5 +79,5 @@ async def _load(request: Request, body: Loaded, client: Client, ticket: str | No
     except portable.PortableError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if not apply:
-        del result["added_projects"], result["catalog"]
+        del result["added_projects"], result["catalog"], result["forget"]
     return result

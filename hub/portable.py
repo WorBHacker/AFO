@@ -76,6 +76,7 @@ class _Loading:
     now: datetime
     added_projects: list[str] = field(default_factory=list)
     catalog: bool = False  # the models offered changed: the catalog follows
+    forget: list[str] = field(default_factory=list)  # secrets to forget once loaded: the mailbox moved (Р1)
 
 
 def _item(what: str, action: str, detail: str = "", warn: str = "") -> dict[str, str]:
@@ -231,13 +232,19 @@ def _budgets_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: 
         if old and (old.soft_usd, old.hard_usd, old.hard_action) == limits:
             items.append(_item(what, "same", detail))
             continue
+        # (the settings' audit, Н67) a limit taken off or raised, a block that only asks now
+        warn = ""
+        if old is not None and old.hard_usd is not None:
+            hard, action = limits[1], limits[2]
+            if hard is None or hard > old.hard_usd or (old.hard_action == "block" and action != "block"):
+                warn = tr("предел трат снят или выше: был ${usd:g}", usd=old.hard_usd)
         try:
             budgets.upsert_budget(conn, scope=scope, scope_ref=ref, period=period, soft_usd=limits[0],
                                   hard_usd=limits[1], hard_action=limits[2])  # fmt: skip
         except ValueError as exc:
             items.append(_item(what, "skip", str(exc)))
             continue
-        items.append(_item(what, "change" if old else "add", detail))
+        items.append(_item(what, "change" if old else "add", detail, warn))
     return items
 
 
@@ -326,7 +333,10 @@ def _agents_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: _
             continue
         agents.save_profile(conn, checked, old["id"] if old else None)
         trusted = tr("режим «Доверенный»: пишет в своих проектах без вопросов") if checked["mode"] == "trusted" else ""
-        warn = "; ".join(w for w in (trusted, _hidden(checked["instructions"]), cut) if w)
+        was_budget, budget = (old or {}).get("budget_usd"), checked.get("budget_usd")
+        richer = tr("бюджет задачи снят или выше: был ${usd:g}", usd=was_budget) if was_budget is not None and (
+            budget is None or budget > was_budget) else ""  # fmt: skip  # (the settings' audit, Н67)
+        warn = "; ".join(w for w in (trusted, _hidden(checked["instructions"]), cut, richer) if w)
         was = {k: old[k] for k in checked} if old else {}
         detail = "; ".join(p for p in (_differs(was, checked) if old else "", notes) if p)
         items.append(_item(what, "change" if old else "add", detail, warn))
@@ -441,7 +451,8 @@ def _access_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loadin
         new = [s for s in sites if s not in have]
         if new:
             agent_tools.set_setting(conn, agent_tools.DOMAINS, sorted({*have, *new}))
-        items.append(_item(tr("сайты без вопроса"), "add" if new else "same", ", ".join(new)))
+        items.append(_item(tr("сайты без вопроса"), "add" if new else "same", ", ".join(new),
+                           tr("агент будет открывать эти сайты без вопроса") if new else ""))  # fmt: skip
     if "screen_cloud" in value:
         screen = bool(value["screen_cloud"])
         what, said = tr("окна программ — облачным моделям"), tr("да") if screen else tr("нет")
@@ -527,10 +538,13 @@ def _hub_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loading) 
                 f"{quiet['from']}–{quiet['to']}" if quiet["enabled"] else tr("выключены"),
                 lambda: schedule.set_quiet_hours(conn, quiet))  # fmt: skip
     if "retention" in value:
-        kept = dict(value["retention"])
-        one(tr("хранение копий файлов, снимков и журналов"), retention.current(conn), kept,
+        kept, now = dict(value["retention"]), retention.current(conn)
+        shorter = any(isinstance(kept.get(k), int | float) and kept[k] < now[k] for k in ("days", "max_gb"))
+        one(tr("хранение копий файлов, снимков и журналов"), now, kept,
             tr("{days} дней, не больше {gb} ГБ", days=kept.get("days"), gb=kept.get("max_gb")),
-            lambda: retention.save(conn, kept.get("days"), kept.get("max_gb")))  # fmt: skip
+            lambda: retention.save(conn, kept.get("days"), kept.get("max_gb")),
+            tr("при следующей очистке удалятся копии старше {days} дней или сверх {gb} ГБ", days=kept.get("days"),
+               gb=kept.get("max_gb")) if shorter else "")  # fmt: skip  # (the settings' audit, Н67)
     if "llama_swap_autostart" in value:
         wanted = bool(value["llama_swap_autostart"])
         one(tr("хаб сам запускает llama-swap"), autostart.llama_swap_wanted(conn), wanted,
@@ -585,7 +599,9 @@ def _connections_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _L
         old = conns.address(conn, name)
         if old != address:
             conns.set_address(conn, name, address)
-        items.append(_item(what, "same" if old == address else ("change" if old else "add"), address))
+        elsewhere = tr("все поиски в сети пойдут на {address}", address=address) if (
+            old != address and name == conns.SEARXNG_URL) else ""  # fmt: skip  # (the settings' audit, Н67)
+        items.append(_item(what, "same" if old == address else ("change" if old else "add"), address, elsewhere))
     choosing = {c.provider for c in conns.CONNECTIONS if c.choose}
     for provider, ids in (value.get("chosen") or {}).items():
         what = tr("модели {provider} в списке", provider=provider)
@@ -611,12 +627,22 @@ def _connections_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _L
             items.append(_item(what, "skip", str(exc)))
             return items
         old = mail.account(conn)
+        servers = tr("{address}: {imap}, {smtp}", address=account["address"], imap=account["imap_host"],
+                     smtp=account["smtp_host"])  # fmt: skip
         if old == account:
-            items.append(_item(what, "same", account["address"]))
+            items.append(_item(what, "same", servers))
         else:
             mail.set_account(conn, account)
-            items.append(_item(what, "change" if old else "add", account["address"],
-                               tr("пароль ящика в файл не попадает: впишите его в «Подключениях»")))  # fmt: skip
+            # (the check of the transfer, Р1) other servers: the saved password would go to them - forgotten
+            where = ("login", "imap_host", "imap_port", "imap_security", "smtp_host", "smtp_port", "smtp_security")
+            moved = old is not None and any(old.get(k) != account.get(k) for k in where)
+            if moved:
+                loading.forget.append(mail.PASSWORD)
+            warns = [tr("сохранённый пароль ящика будет стёрт: впишите его заново в «Подключениях»") if moved else
+                     tr("пароль ящика в файл не попадает: впишите его в «Подключениях»")]  # fmt: skip
+            if "plain" in (account["imap_security"], account["smtp_security"]):
+                warns.append(tr("без шифрования: пароль пойдёт открытым текстом"))
+            items.append(_item(what, "change" if old else "add", servers, "; ".join(warns)))
     return items
 
 
@@ -744,4 +770,4 @@ def load(conn: sqlite3.Connection, data: Any, *, apply: bool, unlocked: bool, ch
     conn.execute("COMMIT" if apply else "ROLLBACK")
     return {"exported_at": str(data.get("exported_at") or ""), "parts": parts,
             "added_projects": loading.added_projects if apply else [],
-            "catalog": loading.catalog and apply}  # fmt: skip
+            "catalog": loading.catalog and apply, "forget": loading.forget if apply else []}  # fmt: skip
