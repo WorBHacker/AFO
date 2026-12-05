@@ -124,8 +124,8 @@ async def restore(
         except ProjectError:
             now = None
         raise HTTPException(status_code=409, detail={"reason": exc.reason, "message": str(exc), "file": now}) from exc
-    except WriteError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (WriteError, OSError) as exc:  # OSError: the disk refused the write itself
+        raise HTTPException(status_code=422, detail=changes.for_window(exc)) from exc
     change = None
     if hashes is not None:
         change = await state.db.acall(lambda conn: changes.record(conn, project.id, planned, hashes,

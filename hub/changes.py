@@ -28,6 +28,7 @@ import hashlib
 import os
 import shutil
 import sqlite3
+import stat
 import tempfile
 import time
 from dataclasses import dataclass
@@ -158,7 +159,26 @@ def _target(root: Path, args: dict[str, Any]) -> tuple[str, Path]:
         raise WriteError(f"{shown} holds secrets (keys, passwords): models may not write it")
     if shown == ".git" or shown.startswith(".git/"):
         raise WriteError("git's own folder is not for writing; use files of the project")
+    _not_read_only(shown, target)
     return shown, target
+
+
+class Unwritable(WriteError):
+    """The file itself stands in the way: another program holds it, or it is marked read-only. The message is what a
+    model reads; `for_user` - the same in the window's language, for the editor, «Вернуть эту версию» and the undo of
+    a change (`for_window`)."""
+
+    def __init__(self, message: str, for_user: str):
+        super().__init__(message)
+        self.for_user = for_user
+
+
+def for_window(exc: Exception) -> str:
+    """A write that was not done, as the window shows it: in the user's language where the hub has the words (a file
+    held or read-only), the system's own words for a disk that refused, else as a model reads it."""
+    if isinstance(exc, OSError):
+        return tr("файл не записан: {why}", why=exc.strerror or str(exc))
+    return getattr(exc, "for_user", "") or str(exc)
 
 
 def _current(target: Path) -> bytes | None:
@@ -172,8 +192,25 @@ def _current(target: Path) -> bytes | None:
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise WriteError(f"could not read {target.name}: {exc.strerror or exc} - another program may hold it; "
-                         "try again later") from exc  # fmt: skip
+        why = exc.strerror or str(exc)
+        raise Unwritable(
+            f"could not read {target.name}: {why} - another program may hold it; try again later",
+            tr("файл {name} сейчас не читается — возможно, его держит другая программа ({why}). Попробуйте чуть позже",
+               name=target.name, why=why),
+        ) from exc  # fmt: skip
+
+
+def _not_read_only(shown: str, target: Path) -> None:
+    """A file marked read-only is not changed, and that is said before anything is written (the «Проекты» audit,
+    finding 4: the swap failed with no words - a 500 for the editor - and left a temporary file beside it at each
+    try). The mark is the user's: the hub does not clear it."""
+    if target.is_file() and not os.access(target, os.W_OK):
+        raise Unwritable(
+            f"{shown} is read-only (the file's own mark): the hub does not change it - tell the user, who may clear "
+            "the mark",
+            tr("файл {name} помечен «только для чтения»: AFO его не меняет. Снимите отметку в свойствах файла и "
+               "повторите", name=target.name),
+        )  # fmt: skip
 
 
 def _text_of(name: str, data: bytes) -> str:
@@ -223,8 +260,11 @@ def write_atomic(target: Path, data: bytes) -> None:
                     raise
                 time.sleep(wait)
     finally:
-        if os.path.exists(temp):
-            os.unlink(temp)
+        if os.path.exists(temp):  # not put in place: nothing of it stays beside the file
+            with contextlib.suppress(OSError):  # it took a read-only file's mark with its mode, and so could not go
+                os.chmod(temp, stat.S_IREAD | stat.S_IWRITE)
+            with contextlib.suppress(OSError):  # the error that brought us here is the one to tell
+                os.unlink(temp)
 
 
 # --- the user's own save, from the window's editor (D47, step 14.1) ---
@@ -299,6 +339,7 @@ def _as_seen(project: Project, rel: str, base: str) -> tuple[str, Path, bytes | 
         raise WriteError(f"{rel} is a folder, not a file")
     if shown == ".git" or shown.startswith(".git/"):
         raise WriteError("git's own folder is not edited here")
+    _not_read_only(shown, target)
     before = _current(target)
     if before is None and base:
         raise Conflict(f"{shown} is gone from the disk since it was opened", "gone")
@@ -318,6 +359,8 @@ def save(planned: Planned, folder: Path) -> tuple[str | None, str] | None:
         return None
     try:
         return apply(planned, folder)
+    except Unwritable:  # held by another program this very moment: not a change of the file
+        raise
     except WriteError as exc:
         raise Conflict(str(exc), "changed") from exc
 
@@ -600,6 +643,7 @@ def revert(change: dict[str, Any], project: Project, folder: Path, *, force: boo
     if change["reverted_at"]:
         raise WriteError("this change is undone already")
     target = resolve_inside(project.root, change["path"])
+    _not_read_only(change["path"], target)
     current = _current(target)
     if not force and (current is None or digest(current) != change["after_hash"]):
         raise WriteError(f"{change['path']} has changed since: undoing would lose those changes")

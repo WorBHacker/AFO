@@ -816,12 +816,50 @@ def test_a_file_another_program_holds_is_said_in_words_and_the_answer_goes_on(hu
         read = hub.get(f"/v1/projects/{pid}/file", params={"path": "src/app.py"})
         assert read.status_code == 400 and read.json()["detail"].startswith("could not read: "), read.text  # old: 500
         saved = hub.put(f"/v1/projects/{pid}/file", json={"path": "src/app.py", "text": "x = 1\n", "base": "0" * 64})
-        assert saved.status_code == 422 and "could not read app.py" in saved.json()["detail"], saved.text  # old: 500
+        assert saved.status_code == 422 and "app.py сейчас не читается" in saved.json()["detail"], saved.text  # 500
     assert file.read_text(encoding="utf-8") == "print('hi')\nprint('new line')\n"
     provider.steps = [[{"id": "w2", "name": "edit_file", "input": edit()}]]  # the program is gone: the same edit works
     ch.say(hub, conv)
     assert ch.finished(hub, conv)[-2]["content"][0]["error"] is False
     assert file.read_text(encoding="utf-8").startswith("print('привет')")
+
+
+def test_a_read_only_file_is_refused_in_words_and_nothing_is_left_beside_it(hub, repo):  # noqa: F811
+    """Finding 4: over a file marked read-only the swap of `write_atomic` failed (four tries), and so did the removal
+    of its temporary file, which had taken the mark with the file's mode: a `.app.py.….localchat` stayed in the
+    project at every try, the editor's save, «Вернуть эту версию» and the undo of a change were a 500 with no words.
+    Now each refuses in words before anything is written - the model in its own, the window in the user's - and a
+    write that fails later leaves nothing beside the file. The mark itself is the user's: the hub does not clear it."""
+    import stat
+
+    from hub import changes
+
+    file = repo / "src" / "app.py"
+    pid, conv, provider = ch.setup_chat(hub, repo, [[{"id": "w1", "name": "edit_file", "input": edit()}]], "trusted")
+    ch.say(hub, conv)
+    assert ch.finished(hub, conv)[-2]["content"][0]["error"] is False  # a change to undo, a version to take back
+    (change,) = hub.get(f"/v1/projects/{pid}/changes").json()["changes"]
+    first = hub.get(f"/v1/projects/{pid}/history", params={"path": "src/app.py"}).json()["versions"][-1]
+    now = file.read_bytes()
+    sha = hashlib.sha256(now).hexdigest()
+    os.chmod(file, stat.S_IREAD)
+    try:
+        provider.steps = [[{"id": "w2", "name": "edit_file", "input": edit(old="print('привет')", new="print('!')")}]]
+        ch.say(hub, conv)
+        result = ch.finished(hub, conv)[-2]["content"][0]
+        assert result["error"] and result["output"].startswith("src/app.py is read-only"), result
+        saved = hub.put(f"/v1/projects/{pid}/file", json={"path": "src/app.py", "text": "x = 1\n", "base": sha})
+        assert saved.status_code == 422 and "app.py помечен «только для чтения»" in saved.json()["detail"], saved.text
+        back = hub.post(f"/v1/history/{first['id']}/restore", json={"base": sha})
+        assert back.status_code == 422 and "только для чтения" in back.json()["detail"], back.text
+        undone = hub.post(f"/v1/changes/{change['id']}/revert", json={})
+        assert undone.status_code == 409 and "только для чтения" in undone.json()["detail"], undone.text
+        with pytest.raises(PermissionError):  # marked read-only between the check and the write
+            changes.write_atomic(file, b"new")
+        assert [p.name for p in file.parent.iterdir()] == ["app.py"] and file.read_bytes() == now
+    finally:
+        os.chmod(file, stat.S_IREAD | stat.S_IWRITE)
+    assert hub.post(f"/v1/changes/{change['id']}/revert", json={}).status_code == 200  # the mark cleared: it works
 
 
 # --- an agent's chat deleted while it waits or works (2026-11-10, the user's word)

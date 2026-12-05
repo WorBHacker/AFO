@@ -167,8 +167,8 @@ async def save_file(
         except ProjectError:
             now = None
         raise HTTPException(status_code=409, detail={"reason": exc.reason, "message": str(exc), "file": now}) from exc
-    except changes.WriteError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (changes.WriteError, OSError) as exc:  # OSError: the disk refused the write itself (finding 4: a 500)
+        raise HTTPException(status_code=422, detail=changes.for_window(exc)) from exc
     change = None
     if hashes is not None:
         change = await state.db.acall(lambda conn: changes.record(conn, project.id, planned, hashes, changes.SAVE_TOOL,
