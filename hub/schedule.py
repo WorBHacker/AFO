@@ -29,6 +29,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from common.i18n import N_, tr
+
 from .db import Database, utc_now
 from .events import EventBus
 
@@ -54,7 +56,7 @@ class ScheduleError(ValueError):
 def _clock(text: Any, what: str) -> str:
     found = CLOCK.fullmatch(str(text or "").strip())
     if not found:
-        raise ScheduleError(f"{what}: a time like 09:30")
+        raise ScheduleError(tr("{what}: нужно время вида 09:30", what=tr(what)))
     return f"{int(found[1]):02d}:{found[2]}"
 
 
@@ -63,30 +65,30 @@ def check_trigger(data: dict[str, Any]) -> dict[str, Any]:
     if kind == "time":
         every = str(data.get("every") or "day")
         if every not in EVERY:
-            raise ScheduleError(f"every: {', '.join(EVERY)}")
+            raise ScheduleError(tr("как часто — одно из {kinds}", kinds=", ".join(EVERY)))
         if every == "hours":
             hours = data.get("hours")
             if not isinstance(hours, int) or not 1 <= hours <= 168:
-                raise ScheduleError("every N hours: 1 to 168")
+                raise ScheduleError(tr("каждые сколько часов — от 1 до 168"))
             return {"kind": kind, "every": every, "hours": hours}
-        out = {"kind": kind, "every": every, "at": _clock(data.get("at"), "at")}
+        out = {"kind": kind, "every": every, "at": _clock(data.get("at"), N_("время запуска"))}
         if every == "weekdays":
             days = sorted({int(d) for d in data.get("days") or [] if str(d).isdigit() and 1 <= int(d) <= 7})
             if not days:
-                raise ScheduleError("days of the week: 1 (Monday) to 7 (Sunday)")
+                raise ScheduleError(tr("дни недели: выберите хотя бы один"))
             out["days"] = days
         return out
     if kind == "file":
         folder = Path(str(data.get("folder") or "")).expanduser()
         if not folder.is_absolute() or not folder.is_dir():
-            raise ScheduleError("a folder that exists, by its full path")
+            raise ScheduleError(tr("нужна папка, которая есть на этом компьютере, — полный путь к ней"))
         pattern = str(data.get("pattern") or "*").strip() or "*"
         return {"kind": kind, "folder": str(folder.resolve()), "pattern": pattern}
     if kind == "telegram":
         return {"kind": kind, "contains": " ".join(str(data.get("contains") or "").split())}
     if kind == "mail":  # a new letter in INBOX (9.4b): optionally with words in its sender or subject
         return {"kind": kind, "words": " ".join(str(data.get("words") or "").split())}
-    raise ScheduleError(f"a trigger: {', '.join(TRIGGERS)}")
+    raise ScheduleError(tr("повод для запуска — одно из {kinds}", kinds=", ".join(TRIGGERS)))
 
 
 def next_time(trigger: dict[str, Any], after: datetime) -> datetime | None:
@@ -105,8 +107,12 @@ def next_time(trigger: dict[str, Any], after: datetime) -> datetime | None:
 
 
 def check_quiet(data: dict[str, Any]) -> dict[str, Any]:
-    return {"enabled": bool(data.get("enabled", True)), "from": _clock(data.get("from"), "quiet from"),
-            "to": _clock(data.get("to"), "quiet to")}  # fmt: skip
+    quiet = {"enabled": bool(data.get("enabled", True)), "from": _clock(data.get("from"), N_("начало тихих часов")),
+             "to": _clock(data.get("to"), N_("конец тихих часов"))}  # fmt: skip
+    if quiet["enabled"] and quiet["from"] == quiet["to"]:  # (the settings' audit, Н35) they held nothing
+        raise ScheduleError(tr("тихие часы: начало и конец совпадают — такие часы ничего не держат; чтобы их не было, "
+                               "выключите их"))  # fmt: skip
+    return quiet
 
 
 def quiet_until(quiet: dict[str, Any], now: datetime) -> datetime | None:
@@ -163,7 +169,7 @@ def get_schedule(conn: sqlite3.Connection, sid: str) -> dict[str, Any] | None:
 def check_schedule(data: dict[str, Any]) -> dict[str, Any]:
     goal = {k: data["goal"][k] for k in GOAL_FIELDS if k in (data.get("goal") or {})}
     if not " ".join(str(goal.get("goal") or "").split()):
-        raise ScheduleError("a schedule needs the goal it starts")
+        raise ScheduleError(tr("у задачи по расписанию должна быть цель"))
     title = " ".join(str(data.get("title") or goal["goal"]).split())[:80]
     return {"title": title, "goal": goal, "trigger": check_trigger(data.get("trigger") or {}),
             "computer": bool(data.get("computer")), "enabled": bool(data.get("enabled", True))}  # fmt: skip

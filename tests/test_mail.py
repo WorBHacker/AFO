@@ -27,8 +27,8 @@ def test_accounts_and_letters():
     assert ml.preset("anna@ya.ru")["imap_host"] == "imap.yandex.ru"
     assert ml.preset("x@hotmail.com")["smtp_security"] == "starttls" and ml.preset("x@example.org") == {}
     assert ml.check_account({"address": "anna@gmail.com"})["smtp_port"] == 465
-    for bad, said in (({"address": "anna"}, "address"), ({"address": "a@example.org"}, "IMAP server"),
-                      ({"address": "a@gmail.com", "imap_security": "tls9"}, "IMAP security")):  # fmt: skip
+    for bad, said in (({"address": "anna"}, "адрес почты"), ({"address": "a@example.org"}, "сервер IMAP"),
+                      ({"address": "a@gmail.com", "imap_security": "tls9"}, "защита IMAP")):  # fmt: skip
         with pytest.raises(ml.MailError, match=said):
             ml.check_account(bad)
     assert ml.html_text("<style>p{}</style><p>Привет,&nbsp;<b>Анна</b></p><script>x()</script>") == "Привет,\xa0Анна"

@@ -38,6 +38,8 @@ import time
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
+from common.i18n import tr
+
 from . import approvals
 from .db import Database, utc_now
 from .events import EventBus
@@ -175,21 +177,22 @@ def check_server(data: dict[str, Any]) -> dict[str, Any]:
     of settings, the settings' audit Н70: a line with a quote or a final backslash is not split back the same)."""
     name = str(data.get("name") or "").strip().lower()
     if len(name) > NAME_CHARS or not NAME.fullmatch(name):
-        raise McpError(f"the name: latin letters and digits, parted by - or _, up to {NAME_CHARS}")
+        raise McpError(tr("имя: латинские буквы и цифры, через «-» или «_», не длиннее {count} знаков",
+                          count=NAME_CHARS))  # fmt: skip
     argv = data.get("argv")
     if isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv) and argv[0].strip():
         return {"name": name, "transport": "stdio", "command": argv[0], "args": argv[1:]}
     target = str(data.get("target") or "").strip()
     if not target:
-        raise McpError("a command that starts the server, or its address")
+        raise McpError(tr("нужна команда, которая запускает сервер, или его адрес"))
     if target.startswith(("http://", "https://")):
         if any(c.isspace() for c in target):
-            raise McpError("an address has no spaces")
+            raise McpError(tr("в адресе не бывает пробелов"))
         return {"name": name, "transport": "http", "command": target, "args": []}
     try:
         parts = shlex.split(target, posix=False)
     except ValueError as exc:
-        raise McpError(f"the command does not parse: {exc}") from exc
+        raise McpError(tr("команду не разобрать: {error}", error=exc)) from exc
     parts = [p[1:-1] if len(p) > 1 and p[0] == p[-1] == '"' else p for p in parts]
     return {"name": name, "transport": "stdio", "command": parts[0], "args": parts[1:]}
 
@@ -204,7 +207,7 @@ def check_env(text: str) -> dict[str, str]:
         key, sep, value = line.partition("=")
         key = key.strip()
         if not sep or not ENV_NAME.fullmatch(key):
-            raise McpError(f"not KEY=value: {key[:40]!r}")
+            raise McpError(tr("строка не вида ИМЯ=значение: «{line}»", line=key[:40]))
         env[key] = value.strip()
     return env
 
@@ -215,7 +218,7 @@ def add_server(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]
         conn.execute("INSERT INTO mcp_servers (name, transport, command, args) VALUES (?, ?, ?, ?)",
                      (server["name"], server["transport"], server["command"], json.dumps(server["args"])))  # fmt: skip
     except sqlite3.IntegrityError as exc:
-        raise McpError(f"a server named «{server['name']}» exists already") from exc
+        raise McpError(tr("сервер «{name}» уже есть", name=server["name"])) from exc
     return get_server(conn, server["name"])
 
 
@@ -236,7 +239,7 @@ def tool_classes(conn: sqlite3.Connection, server: str) -> dict[str, str]:
 
 def set_tool_class(conn: sqlite3.Connection, server: str, tool: str, cls: str) -> None:
     if cls not in CLASSES:
-        raise McpError(f"a class: {', '.join(CLASSES)}")
+        raise McpError(tr("класс — одно из {kinds}", kinds=", ".join(CLASSES)))
     conn.execute(
         "INSERT INTO mcp_tool_classes (server, tool, class, set_at) VALUES (?, ?, ?, ?) ON CONFLICT (server, tool)"
         " DO UPDATE SET class = excluded.class, set_at = excluded.set_at",

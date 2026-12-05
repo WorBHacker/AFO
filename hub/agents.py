@@ -38,7 +38,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from common.i18n import tr
+from common.i18n import N_, tr
 from common.logging_setup import log_task_exception
 
 from . import (
@@ -156,42 +156,43 @@ def check_profile(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, A
     limits within reason."""
     name = " ".join(str(data.get("name") or "").split())
     if not name or len(name) > NAME_CHARS:
-        raise AgentError(f"an agent needs a name of 1 to {NAME_CHARS} characters")
+        raise AgentError(tr("у агента должно быть имя, не длиннее {count} знаков", count=NAME_CHARS))
     instructions = str(data.get("instructions") or "").strip()
     if len(instructions) > INSTRUCTIONS_CHARS:
-        raise AgentError(f"instructions longer than {INSTRUCTIONS_CHARS} characters")
+        raise AgentError(tr("инструкции длиннее {count} знаков", count=INSTRUCTIONS_CHARS))
     model_id = str(data.get("model_id") or "")
     if model_id.startswith(f"{CLAUDE_CODE}/"):
-        raise AgentError("Claude Code is an agent of its own (D16): use a chat with it, not a hub profile")
+        raise AgentError(tr("Claude Code — агент сам по себе: работайте с ним в чате, а не в профиле агента"))
     if store.get_model(conn, model_id) is None:
-        raise AgentError(f"unknown model {model_id!r}")
+        raise AgentError(tr("модели {model} нет в этом хабе", model=model_id or "«»"))
     tools = [str(t) for t in data.get("tools") or []]
     unknown = sorted(set(tools) - set(TOOL_NAMES))
     if unknown:
-        raise AgentError(f"unknown tools: {', '.join(unknown)}; known: {', '.join(TOOL_NAMES)}")
+        raise AgentError(tr("неизвестные инструменты: {tools}; есть такие: {known}", tools=", ".join(unknown),
+                            known=", ".join(TOOL_NAMES)))  # fmt: skip
     mode = data.get("mode") or "ask"
     if mode not in MODES:
-        raise AgentError(f"unknown mode {mode!r}: {', '.join(MODES)}")
+        raise AgentError(tr("неизвестный режим «{mode}»: есть {modes}", mode=mode, modes=", ".join(MODES)))
     project_ids = [str(p) for p in data.get("project_ids") or []]
     for pid in project_ids:
         try:
             get_project(conn, pid)
         except ProjectError as exc:
-            raise AgentError(f"unknown project {pid!r}") from exc
+            raise AgentError(tr("проекта «{project}» нет", project=pid)) from exc
     budget = data.get("budget_usd")
     if budget is not None and (not isinstance(budget, int | float) or budget <= 0):
-        raise AgentError("a budget is a positive number of dollars, or none")
+        raise AgentError(tr("бюджет — положительное число долларов или пусто"))
     return {
         "name": name, "instructions": instructions, "model_id": model_id, "tools": tools, "mode": mode,
         "project_ids": project_ids, "budget_usd": float(budget) if budget is not None else None,
-        "max_steps": _within(data.get("max_steps", 30), STEPS, "max_steps"),
-        "max_minutes": _within(data.get("max_minutes", 30), MINUTES, "max_minutes"),
+        "max_steps": _within(data.get("max_steps", 30), STEPS, N_("шагов не больше")),
+        "max_minutes": _within(data.get("max_minutes", 30), MINUTES, N_("минут не больше")),
     }  # fmt: skip
 
 
 def _within(value: Any, bounds: tuple[int, int], name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not bounds[0] <= value <= bounds[1]:
-        raise AgentError(f"{name} must be a whole number from {bounds[0]} to {bounds[1]}")
+        raise AgentError(tr("{what}: целое число от {low} до {high}", what=tr(name), low=bounds[0], high=bounds[1]))
     return value
 
 
@@ -215,7 +216,7 @@ def save_profile(conn: sqlite3.Connection, data: dict[str, Any], profile_id: str
             if not updated:
                 raise AgentError(f"no such agent: {profile_id}")
     except sqlite3.IntegrityError as exc:
-        raise AgentError(f"an agent named «{fields['name']}» exists already") from exc
+        raise AgentError(tr("агент «{name}» уже есть", name=fields["name"])) from exc
     profile = get_profile(conn, profile_id)
     conn.execute(
         "INSERT INTO agent_profile_versions (profile_id, version, data) VALUES (?, ?, ?)",

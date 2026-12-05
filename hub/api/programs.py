@@ -10,6 +10,8 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
+from common.i18n import tr
+
 from .. import programs
 from ..auth import APP_CLIENT, Client
 from ..db.database import utc_now
@@ -78,7 +80,7 @@ async def add(body: Added, request: Request, response: Response, client: Annotat
     """A program the look does not see (portable, without a shortcut): an .exe the user picked."""
     path = os.path.normpath(body.path)
     if not path.lower().endswith(".exe") or not os.path.isfile(path):
-        raise HTTPException(status_code=422, detail="not a program: pick an .exe file")
+        raise HTTPException(status_code=422, detail=tr("это не программа: выберите файл .exe"))
     name = (await asyncio.to_thread(programs.file_info, path)).get("FileDescription") or os.path.splitext(
         os.path.basename(path)
     )[0]

@@ -8,6 +8,8 @@ from typing import Annotated
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from common.i18n import tr
+
 from .. import model_settings, store, tool_probe
 from ..auth import Client
 from .deps import require_client
@@ -69,7 +71,7 @@ async def unload_local(request: Request, client: Annotated[Client, Depends(requi
                 await asyncio.sleep(0.5)  # its last look answered
                 await http.post(url)
     except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail=f"llama-swap did not unload: {exc}") from exc
+        raise HTTPException(status_code=502, detail=tr("llama-swap не выгрузил модели: {error}", error=exc)) from exc
     await request.app.state.bus.publish("models.unloaded", {"by": client.name})
     await request.app.state.status.sample()  # clients see the freed VRAM right away
     return {"unloaded": True}

@@ -145,13 +145,13 @@ def key_name(raw: Any) -> str:
     return re.sub(r"[^a-z0-9_]", "_", str(raw or "").strip().lower())
 
 
-WHOLE_PROFILE = N_("{path}: это папка пользователя целиком (или папка с ней) - слишком много; выберите папку внутри, "
+WHOLE_PROFILE = N_("{path}: это папка пользователя целиком (или папка с ней) — слишком много; выберите папку внутри, "
                    "например «Документы»")  # fmt: skip
-ALL_PROGRAMS = N_("{path}: здесь данные всех программ сразу - выберите папку одной программы внутри")
-NOT_LATIN = N_("имя ключа «{name}»: только латинские буквы, цифры и «_» - по этому имени агент называет ключ")
+ALL_PROGRAMS = N_("{path}: здесь данные всех программ сразу — выберите папку одной программы внутри")
+NOT_LATIN = N_("имя ключа «{name}»: только латинские буквы, цифры и «_» — по этому имени агент называет ключ")
 
 
-NOT_SITES = N_("не адреса сайтов: {sites} - список не сохранён")
+NOT_SITES = N_("не адреса сайтов: {sites} — список не сохранён")
 
 
 def _same(path: str) -> str:
@@ -181,10 +181,10 @@ def _new_folder(typed: str) -> str:
     """A folder not on the list yet: one this computer has, not a whole drive, not the user's whole folder."""
     path = Path(typed).expanduser()
     if not path.is_absolute() or not path.is_dir():
-        raise AgentToolError(f"«{path}» is not a folder on this computer")
+        raise AgentToolError(tr("«{path}»: такой папки на этом компьютере нет", path=str(path)))
     resolved = path.resolve()
     if resolved == Path(resolved.anchor):
-        raise AgentToolError("a whole drive is too much: choose a folder")
+        raise AgentToolError(tr("весь диск — слишком много: выберите папку"))
     # (the settings' audit, Н7) the user's folder whole is as much as a drive: every program's data and keys
     home = Path.home().resolve()
     if home.is_relative_to(resolved):
@@ -237,9 +237,10 @@ def check_keys(value: Any) -> list[dict[str, Any]]:
         host = site(item.get("host")) or ""  # as a site of the list is kept and an address compared (Н40)
         header = str(item.get("header") or "Authorization").strip()
         if not name or not host:
-            raise AgentToolError("a key needs a name and its host (api.example.com)")
+            raise AgentToolError(tr("у ключа должны быть имя и адрес сайта, например api.example.com"))
         if not re.fullmatch(r"[A-Za-z0-9-]+", header):
-            raise AgentToolError(f"«{header}» is not a header name")
+            raise AgentToolError(tr("«{header}»: это не имя заголовка — только латинские буквы, цифры и «-»",
+                                    header=header[:60]))  # fmt: skip
         out.pop(name, None)
         out[name] = {"name": name, "host": host, "header": header, "prefix": str(item.get("prefix") or "")}
     return list(out.values())

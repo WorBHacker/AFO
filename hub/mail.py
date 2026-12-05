@@ -123,7 +123,7 @@ def preset(address: str) -> dict[str, Any]:
 def check_account(data: dict[str, Any]) -> dict[str, Any]:
     address = str(data.get("address") or "").strip()
     if not ADDRESS.fullmatch(address):
-        raise MailError("the mailbox's address, like name@example.com")
+        raise MailError(tr("адрес почты нужен вида name@example.com"))
     out = {"address": address, "login": str(data.get("login") or address).strip(), **preset(address)}
     for key in ("imap_host", "imap_port", "imap_security", "smtp_host", "smtp_port", "smtp_security"):
         if data.get(key) not in (None, ""):
@@ -131,16 +131,17 @@ def check_account(data: dict[str, Any]) -> dict[str, Any]:
     for side in ("imap", "smtp"):
         host = str(out.get(f"{side}_host") or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9.-]+", host):
-            raise MailError(f"the {side.upper()} server: a host name (the provider's settings say which)")
+            raise MailError(tr("сервер {side}: имя вида {side_lower}.example.com (его называют настройки почтового "
+                               "сервиса)", side=side.upper(), side_lower=side))  # fmt: skip
         try:
             port = int(out.get(f"{side}_port") or 0)
         except TypeError, ValueError:
             port = 0
         if not 1 <= port <= 65535:
-            raise MailError(f"the {side.upper()} port: a number")
+            raise MailError(tr("порт {side}: число от 1 до 65535", side=side.upper()))
         security = str(out.get(f"{side}_security") or "ssl")
         if security not in SECURITY:
-            raise MailError(f"the {side.upper()} security: {', '.join(SECURITY)}")
+            raise MailError(tr("защита {side}: одно из {kinds}", side=side.upper(), kinds=", ".join(SECURITY)))
         out.update({f"{side}_host": host, f"{side}_port": port, f"{side}_security": security})
     return out
 

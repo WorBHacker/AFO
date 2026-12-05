@@ -36,9 +36,9 @@ def test_only_the_folders_the_user_allowed(db, tmp_path):
     inbox = tmp_path / "Входящие"
     inbox.mkdir()
     (tmp_path / "secret.txt").write_text("тайна", "utf-8")
-    with pytest.raises(at.AgentToolError, match="not a folder"):
+    with pytest.raises(at.AgentToolError, match="такой папки"):
         at.check_folders([{"path": str(tmp_path / "nope")}])
-    with pytest.raises(at.AgentToolError, match="whole drive"):
+    with pytest.raises(at.AgentToolError, match="весь диск"):
         at.check_folders([{"path": "C:/"}])
     db.call(lambda c: at.set_setting(c, at.FOLDERS, at.check_folders([{"path": str(reports), "write": True},
                                                                         {"path": str(inbox)}])))  # fmt: skip
@@ -509,6 +509,42 @@ def test_a_site_in_other_letters_is_taken_and_every_wrong_line_is_named(db):
     out, error = asyncio.run(toolbox.handle("r1", {"name": "http_request", "input": {"url": "https://пример.рф/цены"}},
                                             None, ask))  # fmt: skip
     assert not error and asked == [] and seen == ["xn--e1afmkfd.xn--p1ai"], (out, asked, seen)
+
+
+def test_the_hubs_refusals_of_settings_are_said_in_russian(hub, tmp_path):  # noqa: F811
+    """The settings' audit, Н31 and Н35 (the hub's side): the window says «Не сохранено:» and then the hub's reason
+    - in English: «…» is not a folder on this computer, quiet from: a time like 09:30, the name: latin letters…, the
+    mailbox's address, like name@example.com, an agent needs a name… Now the refusals of what the person sets are
+    in Russian; and quiet hours «с 08:00 до 08:00» are refused - they were saved, held nothing, and the window and
+    the tray said they were on."""
+    import re
+
+    from tests.test_connections import unlocked
+
+    headers = unlocked(hub)
+    key = {"host": "api.weather.example", "header": "X-Key", "value": "K"}
+    env = {"name": "ok", "target": "x", "env": "не так"}
+    answers = {
+        "весь диск": hub.put("/v1/agent/access", json={"folders": [{"path": "C:/"}]}),
+        "нет папки": hub.put("/v1/agent/access", json={"folders": [{"path": str(tmp_path / "нет")}]}),
+        "ключ без сайта": hub.put("/v1/agent/keys/weather", json={**key, "host": "не сайт"}, headers=headers),
+        "заголовок": hub.put("/v1/agent/keys/weather", json={**key, "header": "X Key"}, headers=headers),
+        "без ключа": hub.put("/v1/agent/keys/weather", json={**key, "value": ""}, headers=headers),
+        "не программа": hub.post("/v1/programs", json={"path": str(tmp_path / "x.txt")}),
+        "агент без имени": hub.post("/v1/agents", json={"name": " ", "model_id": "fake/echo"}),
+        "шагов": hub.post("/v1/agents", json={"name": "Шаги", "model_id": "fake/echo", "max_steps": 0}),
+        "время": hub.put("/v1/agent/quiet", json={"enabled": True, "from": "25:00", "to": "08:00"}),
+        "одно время": hub.put("/v1/agent/quiet", json={"enabled": True, "from": "08:00", "to": "08:00"}),
+        "имя сервера": hub.post("/v1/mcp/servers", json={"name": "Плохое имя", "target": "x"}, headers=headers),
+        "переменная": hub.post("/v1/mcp/servers", json=env, headers=headers),
+        "почта": hub.put("/v1/mail", json={"address": "не почта"}, headers=headers),
+    }
+    for what, answer in answers.items():
+        detail = answer.json().get("detail")
+        assert answer.status_code == 422 and isinstance(detail, str), (what, answer.status_code, answer.text)
+        assert re.search("[а-яё]{3}", detail, re.I) and not re.search(r"\b(?:is|a|the|an|not|like|must)\b",
+                                                                       detail), (what, detail)  # fmt: skip
+    assert hub.get("/v1/agent/quiet").json()["from"] != hub.get("/v1/agent/quiet").json()["to"]  # nothing saved
 
 
 def test_a_folder_file_is_written_whole_and_keeps_its_line_ends(tmp_path):

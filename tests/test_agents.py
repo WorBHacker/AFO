@@ -51,11 +51,11 @@ def test_profiles_are_checked_and_versioned(hub, repo):  # noqa: F811
     made = profile(hub, project_ids=[pid])
     assert made["version"] == 1 and made["tools"] == ["read_file", "edit_file"] and made["project_ids"] == [pid]
     bad = {"name": "x", "model_id": "fake/echo"}
-    wrong = [({"name": " "}, "needs a name"), ({"model_id": "nope/x"}, "unknown model"),
-             ({"model_id": "claude-code/default"}, "agent of its own"), ({"tools": ["rm"]}, "unknown tools"),
-             ({"mode": "root"}, "unknown mode"), ({"max_steps": 0}, "max_steps"),
-             ({"project_ids": ["ghost"]}, "unknown project 'ghost'"), ({"budget_usd": -1}, "positive"),
-             ({"name": "Правщик"}, "exists already")]  # fmt: skip
+    wrong = [({"name": " "}, "должно быть имя"), ({"model_id": "nope/x"}, "модели nope/x нет"),
+             ({"model_id": "claude-code/default"}, "агент сам по себе"), ({"tools": ["rm"]}, "инструменты: rm"),
+             ({"mode": "root"}, "режим «root»"), ({"max_steps": 0}, "шагов"),
+             ({"project_ids": ["ghost"]}, "проекта «ghost» нет"), ({"budget_usd": -1}, "положительное"),
+             ({"name": "Правщик"}, "уже есть")]  # fmt: skip
     for change, error in wrong:
         response = hub.post("/v1/agents", json={**bad, **change})
         assert response.status_code == 422 and error in response.json()["detail"], (change, response.text)

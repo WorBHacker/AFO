@@ -402,7 +402,7 @@ async def set_agent_key(name: str, body: Key, request: Request, client: Annotate
                                                    "prefix": body.prefix}])  # fmt: skip
         mine = checked[-1]
         if not body.value and not store.get(agent_tools.KEY_SECRET + mine["name"]):
-            raise agent_tools.AgentToolError("the key itself")
+            raise agent_tools.AgentToolError(tr("впишите сам ключ"))
         agent_tools.set_setting(conn, agent_tools.KEYS, checked)
         return mine
 

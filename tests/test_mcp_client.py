@@ -39,10 +39,10 @@ def test_servers_names_and_classes(db):
                      "args": ["-y", "@x/server", "D:/my dir"]}  # fmt: skip
     assert mc.check_server({"name": "web", "target": "https://example.com/mcp"})["transport"] == "http"
     for bad in ("my server", "a__b", "", "x" * 40):
-        with pytest.raises(mc.McpError, match="the name"):
+        with pytest.raises(mc.McpError, match="латинские буквы"):
             mc.check_server({"name": bad, "target": "python"})
     assert mc.check_env("TOKEN=abc=1\n# note\n\n OWNER = Анна ") == {"TOKEN": "abc=1", "OWNER": "Анна"}
-    with pytest.raises(mc.McpError, match="KEY=value"):
+    with pytest.raises(mc.McpError, match="ИМЯ=значение"):
         mc.check_env("just text")
     assert mc.default_class(ToolAnnotations(readOnlyHint=True)) == "read"
     assert mc.default_class(ToolAnnotations(destructiveHint=True)) == "destructive"
@@ -55,9 +55,9 @@ def test_servers_names_and_classes(db):
     assert len(mc.tool_name("notes", "x" * 100)) == 64 and mc.split_name("mcp__notes__add") == ("notes", "add")
     assert mc.split_name("read_file") is None
     db.call(lambda c: mc.add_server(c, {"name": "notes", "target": f'"{sys.executable}" x.py'}))
-    with pytest.raises(mc.McpError, match="exists already"):
+    with pytest.raises(mc.McpError, match="уже есть"):
         db.call(lambda c: mc.add_server(c, {"name": "notes", "target": "python"}))
-    with pytest.raises(mc.McpError, match="a class"):
+    with pytest.raises(mc.McpError, match="класс"):
         db.call(lambda c: mc.set_tool_class(c, "notes", "add_note", "maybe"))
     db.call(lambda c: mc.set_tool_class(c, "notes", "add_note", "send"))
     assert db.call(lambda c: mc.tool_classes(c, "notes")) == {"add_note": "send"}
