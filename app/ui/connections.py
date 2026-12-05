@@ -256,6 +256,8 @@ class Connections(QObject):
 
     @Slot(str, str)
     def createPassword(self, password: str, repeat: str) -> None:
+        if self._busy:  # a second Enter while the first is on its way (Н42 d)
+            return
         if len(password) < MIN_PASSWORD:
             self._say(tr("Пароль — не короче {count} символов", count=MIN_PASSWORD))
         elif password != repeat:
@@ -265,7 +267,7 @@ class Connections(QObject):
 
     @Slot(str)
     def unlock(self, password: str) -> None:
-        if not password:
+        if not password or self._busy:
             return
 
         def opened(ticket: str) -> None:
@@ -284,7 +286,7 @@ class Connections(QObject):
 
     @Slot(str, str)
     def save(self, name: str, value: str) -> None:
-        if not value.strip():
+        if not value.strip() or self._busy:
             return
         ticket = self._ticket
 

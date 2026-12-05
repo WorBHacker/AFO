@@ -189,7 +189,7 @@ Column {
                     width: parent.width - envSave.width - 8
                     echoMode: TextInput.Password
                     placeholderText: qsTr("Ключи заново: KEY=значение; KEY2=значение")
-                    onAccepted: envSave.clicked()
+                    onAccepted: if (envSave.enabled) envSave.clicked()  // clicked() fires past `enabled` (Н42 d)
                 }
                 PlainButton {
                     id: envSave

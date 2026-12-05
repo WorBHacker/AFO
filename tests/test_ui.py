@@ -3563,6 +3563,26 @@ def test_connections_behind_the_password(app):
     assert conns.error == "Подключения закрылись: введите пароль снова"
 
 
+def test_a_second_enter_while_saving_sends_nothing_more(app):
+    """The settings' audit (Н42 d, «рядом» 6): Enter in a field fired the button's `clicked()` past its `enabled` (off
+    while busy), so a second Enter sent a second save, unlock or new password while the first was on its way."""
+    conns = app.connections
+    wait_until(lambda: conns.state == "new")
+    conns.createPassword("секрет-1", "секрет-1")
+    conns.createPassword("секрет-1", "секрет-1")  # Enter again in «Ещё раз»: nothing more
+    wait_until(lambda: conns.state == "open" and not app.bg.busy)
+    conns.save("anthropic_api_key", "sk-ant-1")
+    conns.save("anthropic_api_key", "sk-ant-1")  # Enter again while the first is on its way
+    wait_until(lambda: not conns.busy and not app.bg.busy)
+    assert [c for c in app.client.secret_calls if c[0] == "set"] == [("set", "anthropic_api_key", "sk-ant-1")]
+    conns.lock()
+    wait_until(lambda: ("lock", "ticket-1") in app.client.secret_calls)
+    conns.unlock("секрет-1")
+    conns.unlock("секрет-1")  # Enter again in the password field
+    wait_until(lambda: conns.state == "open" and not app.bg.busy)
+    assert conns.error == ""
+
+
 def test_a_check_that_fails_does_not_stay_checking(app):
     """The settings' audit (Н38): «Проверить» whose call fails (the hub slow, gone) - the row says why, not
     «Проверяю…» until the sheet is opened again."""

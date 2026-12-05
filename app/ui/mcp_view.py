@@ -138,7 +138,7 @@ class McpView(QObject):
                 self.app.flash(tr("Сервер «{name}» добавлен: инструментов — {count}", name=server["name"],
                                   count=len(server.get("tools", []))))  # fmt: skip
 
-        if name and target:
+        if name and target and not self._busy:  # not a second time while the first is on its way (Н42 d)
             self._run(lambda: self.app.client.add_mcp_server(name, target, env, ticket), added)
 
     @Slot(str, bool)
@@ -149,6 +149,8 @@ class McpView(QObject):
     @Slot(str, str)
     def setEnv(self, name: str, env: str) -> None:
         ticket, env = self.app.connections.ticket, env_lines(env)
+        if self._busy:
+            return
         self._run(lambda: self.app.client.set_mcp_server(name, ticket, env=env),
                   lambda _r: self.app.flash(tr("Ключи сервера «{name}» сохранены, сервер перезапущен",
                                                name=name)))  # fmt: skip

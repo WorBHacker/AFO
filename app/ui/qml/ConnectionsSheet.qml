@@ -47,7 +47,7 @@ Sheet {
             width: parent.width
             echoMode: TextInput.Password
             placeholderText: qsTr("Ещё раз")
-            onAccepted: create.clicked()
+            onAccepted: if (create.enabled) create.clicked()  // clicked() itself fires past `enabled` (Н42 d)
         }
         PlainButton {
             id: create
@@ -71,7 +71,7 @@ Sheet {
             width: parent.width - open.width - 8
             echoMode: TextInput.Password
             placeholderText: qsTr("Пароль подключений")
-            onAccepted: open.clicked()
+            onAccepted: if (open.enabled) open.clicked()
         }
         PlainButton {
             id: open
@@ -190,7 +190,7 @@ Sheet {
                     width: parent.width - save.width - 8
                     echoMode: entry.modelData.secret ? TextInput.Password : TextInput.Normal
                     placeholderText: entry.modelData.set ? qsTr("Новое значение, чтобы заменить") : entry.modelData.hint
-                    onAccepted: save.clicked()
+                    onAccepted: if (save.enabled) save.clicked()
                 }
                 PlainButton {
                     id: save
