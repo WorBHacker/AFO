@@ -2199,7 +2199,7 @@ class Installer:
         await self._throw_away(found)
         await self._set(found["id"], status="cancelled", error="")
 
-    async def _out_of_config(self, found: dict[str, Any]) -> list[str]:
+    async def _out_of_config(self, found: dict[str, Any], *, read: bool = False) -> list[str]:
         """This install's own blocks out of llama-swap's config (ВО25: «Отменить» and «Убрать» deleted the files of
         an install whose block was written, and the model stayed in the list, never to start) - those that carry its
         mark (`localchat_install`), a picture model's block on the processor too; a block under its name that is
@@ -2207,13 +2207,16 @@ class Installer:
         tuning and the window's launch settings write it too -, read there anew, a copy kept, llama-swap asked whether
         it read it (the copy back when it did not take it), then the hub's list of models read again. The model let go
         first, as when one is removed: Windows deletes no file a server holds. The blocks taken out; [] - none there.
-        What stops it (a group names the model, the file is not written, llama-swap refuses) - InstallError."""
+        What stops it (a group names the model, the file is not written, llama-swap refuses) - InstallError; `read` -
+        a config not to be read too (an installed model's removal: its block may be there - its files stay)."""
         job_id, path = found["id"], llama_config.config_path()
         async with llama_config.writing():
             try:
                 text = new = await asyncio.to_thread(config_text)
                 mine = _blocks_of(text, job_id)
             except InstallError, llama_config.ConfigError:  # no config, none with models: nothing of this install's
+                if read:
+                    raise
                 return []
             if not mine:
                 return []
@@ -2257,7 +2260,10 @@ class Installer:
         await self._bus.publish("install.forgotten", {"id": job_id})
 
     async def remove(self, model_id: str) -> dict[str, Any]:
-        """An installed model away: unloaded, its block out of the config, its files deleted."""
+        """An installed model away: unloaded, its block out of the config, its files deleted. Its own blocks - those
+        with the install's mark, under whatever name (`_out_of_config`): a block the person wrote under the model's
+        name in place of AFO's is theirs and stays (it was taken out by its name); a file not written is said in
+        words (its OSError was a 500), and then nothing is deleted."""
         mine = await self._db.acall(installed)
         found = next((r for r in mine if r["model_id"] == model_id), None)
         if found is None:
@@ -2269,19 +2275,7 @@ class Installer:
         for each in ids:
             self.card.let_go(each)  # 48.9г: the Studio's job, tuning working with it - stopped as by ✕
             await self._unload(each)
-        path = llama_config.config_path()
-        async with llama_config.writing():
-            text = new = await asyncio.to_thread(config_text)
-            for each in ids:
-                if each in llama_config.model_blocks(new):
-                    new = llama_config.remove_model(new, each)
-            if new != text:
-                backup = await asyncio.to_thread(llama_config.write, path, new)
-                ok, problem = await llama_config.reloaded(self._url, list(llama_config.model_blocks(new)))
-                if not ok and problem != tr(llama_config.NOT_ANSWERING):
-                    await asyncio.to_thread(llama_config.restore, path, backup)
-                    raise InstallError(tr("llama-swap не принял правку ({problem}) — конфиг возвращён",
-                                          problem=problem), 502)  # fmt: skip
+        await self._out_of_config(found, read=True)  # (models step 12b) by its mark, as a cancel takes it out (ВО25)
         await self._throw_away(found)
         await self._set(found["id"], status="removed", error="")
         await self._sync()

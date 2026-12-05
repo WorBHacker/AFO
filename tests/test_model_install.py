@@ -959,6 +959,35 @@ def test_a_model_installed_tried_and_removed(hub):
     assert hub.get("/v1/install/jobs", headers={"Authorization": f"Bearer {other}"}).status_code == 403
 
 
+def test_removing_a_model_takes_only_its_own_block_and_says_a_file_not_written(hub, monkeypatch):
+    """(models step 12b) «Удалить» took the model's block out by its name: one the person wrote in place of AFO's,
+    under the same name, went with it; and config.yaml not written (read-only: another program keeps it so) was a
+    500, nothing said. Now the install's own blocks go - by its mark, as a cancel takes them out (ВО25) -, and a file
+    not written is said in words, the model's files kept."""
+    monkeypatch.setattr(lc, "REPLACE_WAITS_S", (0.05,))
+    job = hub.post("/v1/install", json={"repo": "test/Tiny-GGUF", "quant": "Q4_K_M"}).json()["job"]
+    assert wait_for(hub, job["id"], "done", "failed")["status"] == "done"
+    model = hub.tmp / "localchat-model" / "test" / "Tiny-GGUF" / "Tiny-Q4_K_M.gguf"
+    text = hub.config.read_text(encoding="utf-8")
+    hub.config.chmod(stat.S_IREAD)  # Windows refuses to replace a read-only file
+    try:
+        refused = hub.delete("/v1/install/models/tiny-q4_k_m")
+    finally:
+        hub.config.chmod(stat.S_IREAD | stat.S_IWRITE)
+    assert refused.status_code == 502 and "config.yaml не записан" in refused.json()["detail"], refused.text
+    assert model.exists() and hub.config.read_text(encoding="utf-8") == text
+
+    added = (  # the person's own block, under the model's name
+        '  "tiny-q4_k_m":\n    cmd: |\n      ${llama_server} -m "F:/models/mine.gguf"\n'
+        "      --host 127.0.0.1 --port ${PORT}"
+    )
+    mine = lc.add_model(lc.remove_model(text, "tiny-q4_k_m"), "tiny-q4_k_m", added)
+    hub.config.write_bytes(mine.encode("utf-8"))
+    gone = hub.delete("/v1/install/models/tiny-q4_k_m").json()["job"]
+    assert gone["status"] == "removed" and not model.exists()
+    assert hub.config.read_text(encoding="utf-8") == mine, "the person's block went with AFO's model"
+
+
 DRAW = {"id": "draw", "name": "Draw", "purposes": ["image"], "tier": "main", "license": "apache-2.0",
         "original": "test/Draw", "bases": ["test/Draw"], "size": 1024, "flags": ["--cfg-scale", "1", "--steps", "4"],
         "about": {"ru": "Рисует"},
