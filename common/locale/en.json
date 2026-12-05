@@ -3005,6 +3005,7 @@
  "начало": "base",
  "начало цели": "the goal's start",
  "не git-репозиторий": "not a git repository",
+ "не адреса сайтов: {sites} - список не сохранён": "not addresses of sites: {sites} - the list is not saved",
  "не больше {count} файлов в одном сообщении": "no more than {count} files in one message",
  "не больше, ГБ каждого вида": "at most, GB of each kind",
  "не выбрана": "none chosen",

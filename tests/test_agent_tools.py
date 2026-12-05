@@ -466,6 +466,51 @@ def test_a_big_file_read_by_the_agent_holds_nothing_else(db, tmp_path):
     assert (said, error) == ("Снять заново вторую сцену.", False)
 
 
+def test_a_folder_gone_does_not_block_the_others_and_one_folder_is_one_entry(hub, tmp_path):  # noqa: F811
+    """The settings' audit, Н41 and Н5 (the hub's side): every save of «Папки и сайты для агента» looked for every
+    folder of the list again - one on a drive unplugged (a flash drive, a NAS) refused every change of the others,
+    and only its removal went; and one folder written two ways (`D:/Docs` and `D:\\Docs`) was two entries. Now a
+    folder saved before is taken with its new flags and not looked for, and one folder is one entry."""
+    docs, work = tmp_path / "Docs", tmp_path / "Work"
+    docs.mkdir()
+    work.mkdir()
+    assert hub.put("/v1/agent/access", json={"folders": [{"path": str(docs)}, {"path": str(work)}]}).status_code == 200
+    docs.rmdir()  # the drive is unplugged
+    answer = hub.put("/v1/agent/access", json={"folders": [{"path": str(docs)}, {"path": str(work), "write": True}]})
+    assert answer.status_code == 200, answer.text  # the old code: 422 «…Docs» is not a folder on this computer
+    assert [(Path(f["path"]).name, f["write"]) for f in answer.json()["folders"]] == [("Docs", False), ("Work", True)]
+    twice = [{"path": str(work)}, {"path": str(work).replace("\\", "/").upper(), "write": True}]
+    assert [f["write"] for f in hub.put("/v1/agent/access", json={"folders": twice}).json()["folders"]] == [True]
+    assert hub.put("/v1/agent/access", json={"folders": [{"path": str(tmp_path / "Нет")}]}).status_code == 422
+
+
+def test_a_site_in_other_letters_is_taken_and_every_wrong_line_is_named(db):
+    """The settings' audit, Н40 (the hub's side): «пример.рф» was refused («is not a host name») - and every site of
+    a domain in other letters with it; one wrong line refused the list naming that line only, and a port or a path
+    after the name made it wrong. Now a name in other letters is kept in its xn-- form - the form an address is
+    compared in too - the scheme, the path and the port are dropped, and all the wrong lines are named at once."""
+    assert at.check_domains(["пример.рф", "https://xn--e1afmkfd.xn--p1ai/", "Docs.Python.org:443/3/", " "]) == [
+        "docs.python.org", "xn--e1afmkfd.xn--p1ai"]  # fmt: skip
+    with pytest.raises(at.AgentToolError) as refused:
+        at.check_domains(["docs.python.org", "не сайт", "a..b.example"])
+    assert "«не сайт»" in str(refused.value) and "«a..b.example»" in str(refused.value)
+    seen, asked = [], []
+
+    def site(request):
+        seen.append(request.headers["Host"])
+        return httpx.Response(200, text="ok")
+
+    async def ask(tool, data, cover):
+        asked.append(data["url"])
+
+    db.call(lambda c: at.set_setting(c, at.DOMAINS, at.check_domains(["пример.рф"])))
+    toolbox = at.AgentToolbox(db, None, None, db.path.parent / "sandbox", transport=httpx.MockTransport(site),
+                              resolve=lambda host: [ELSEWHERE])  # fmt: skip
+    out, error = asyncio.run(toolbox.handle("r1", {"name": "http_request", "input": {"url": "https://пример.рф/цены"}},
+                                            None, ask))  # fmt: skip
+    assert not error and asked == [] and seen == ["xn--e1afmkfd.xn--p1ai"], (out, asked, seen)
+
+
 def test_a_folder_file_is_written_whole_and_keeps_its_line_ends(tmp_path):
     """The audit (D46): folder_write keeps a Windows file's byte order mark and CRLF, leaves no temporary file."""
     target = tmp_path / "notes.txt"

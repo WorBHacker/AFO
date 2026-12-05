@@ -151,36 +151,75 @@ ALL_PROGRAMS = N_("{path}: здесь данные всех программ с�
 NOT_LATIN = N_("имя ключа «{name}»: только латинские буквы, цифры и «_» - по этому имени агент называет ключ")
 
 
-def check_folders(value: Any) -> list[dict[str, Any]]:
+NOT_SITES = N_("не адреса сайтов: {sites} - список не сохранён")
+
+
+def _same(path: str) -> str:
+    """A folder as it is compared: `D:/Docs`, `d:\\docs\\` and `D:\\Docs` are one."""
+    return os.path.normcase(os.path.normpath(path))
+
+
+def check_folders(value: Any, kept: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """The folders' list to save. `kept`: the list saved now - a folder of it is taken with its new flags and not
+    looked for again (the settings' audit, Н41: one on a drive unplugged refused every change of the others); one
+    folder is one entry however it is written (Н5), the later one's flags."""
     if not isinstance(value, list):
         raise AgentToolError("folders: a list")
-    out = []
+    known = {_same(f["path"]): f["path"] for f in kept or []}
+    out: dict[str, dict[str, Any]] = {}
     for item in value:
-        path = Path(str((item or {}).get("path") or "")).expanduser()
-        if not path.is_absolute() or not path.is_dir():
-            raise AgentToolError(f"«{path}» is not a folder on this computer")
-        resolved = path.resolve()
-        if resolved == Path(resolved.anchor):
-            raise AgentToolError("a whole drive is too much: choose a folder")
-        # (the settings' audit, Н7) the user's folder whole is as much as a drive: every program's data and keys
-        home = Path.home().resolve()
-        if home.is_relative_to(resolved):
-            raise AgentToolError(tr(WHOLE_PROFILE, path=str(resolved)))
-        if home / "AppData" in (resolved, resolved.parent):
-            raise AgentToolError(tr(ALL_PROGRAMS, path=str(resolved)))
-        out.append({"path": str(resolved), "write": bool(item.get("write")), "cloud": bool(item.get("cloud"))})
-    return out
+        typed = str((item or {}).get("path") or "")
+        here = known.get(_same(typed)) if typed else None
+        if here is None:
+            here = _new_folder(typed)
+        out.pop(_same(here), None)
+        out[_same(here)] = {"path": here, "write": bool(item.get("write")), "cloud": bool(item.get("cloud"))}
+    return list(out.values())
+
+
+def _new_folder(typed: str) -> str:
+    """A folder not on the list yet: one this computer has, not a whole drive, not the user's whole folder."""
+    path = Path(typed).expanduser()
+    if not path.is_absolute() or not path.is_dir():
+        raise AgentToolError(f"«{path}» is not a folder on this computer")
+    resolved = path.resolve()
+    if resolved == Path(resolved.anchor):
+        raise AgentToolError("a whole drive is too much: choose a folder")
+    # (the settings' audit, Н7) the user's folder whole is as much as a drive: every program's data and keys
+    home = Path.home().resolve()
+    if home.is_relative_to(resolved):
+        raise AgentToolError(tr(WHOLE_PROFILE, path=str(resolved)))
+    if home / "AppData" in (resolved, resolved.parent):
+        raise AgentToolError(tr(ALL_PROGRAMS, path=str(resolved)))
+    return str(resolved)
+
+
+def site(text: Any) -> str | None:
+    """A site's name as it is kept and compared: lower case, with no scheme, path or port, and a name in other
+    letters in its xn-- form (the settings' audit, Н40: «пример.рф» was refused); None - not a site's name."""
+    host = re.sub(r"^[a-z][a-z0-9+.-]*://", "", str(text or "").strip().lower())
+    host = re.sub(r":\d*$", "", re.split(r"[/?#]", host, maxsplit=1)[0]).rstrip(".")
+    try:
+        host = host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return None
+    return host if re.fullmatch(r"(?:[a-z0-9-]+\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)", host) else None
 
 
 def check_domains(value: Any) -> list[str]:
     if not isinstance(value, list):
         raise AgentToolError("domains: a list")
-    out = []
-    for host in value:
-        host = str(host).strip().lower().removeprefix("https://").removeprefix("http://").strip("/")
-        if not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", host):
-            raise AgentToolError(f"«{host}» is not a host name")
-        out.append(host)
+    out, wrong = [], []
+    for text in value:
+        if not str(text or "").strip():
+            continue
+        host = site(text)
+        if host is None:
+            wrong.append(f"«{str(text).strip()[:80]}»")
+        else:
+            out.append(host)
+    if wrong:  # all of them at once (the settings' audit, Н40), and the list stays as it was
+        raise AgentToolError(tr(NOT_SITES, sites=", ".join(wrong)))
     return sorted(set(out))
 
 
@@ -195,9 +234,9 @@ def check_keys(value: Any) -> list[dict[str, Any]]:
         # second one's key. A name the agent cannot write exactly is refused, and one name is one record
         if typed and (not name.strip("_") or any(c.isalnum() and not c.isascii() for c in typed)):
             raise AgentToolError(tr(NOT_LATIN, name=typed[:60]))
-        host = str(item.get("host") or "").strip().lower()
+        host = site(item.get("host")) or ""  # as a site of the list is kept and an address compared (Н40)
         header = str(item.get("header") or "Authorization").strip()
-        if not name or not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", host):
+        if not name or not host:
             raise AgentToolError("a key needs a name and its host (api.example.com)")
         if not re.fullmatch(r"[A-Za-z0-9-]+", header):
             raise AgentToolError(f"«{header}» is not a header name")
@@ -357,7 +396,7 @@ def host_of(url: str) -> str:
         host = urlsplit(web.check_url(url)).hostname
     except ToolError as exc:
         raise AgentToolError(f"`url`: {exc}") from exc
-    return (host or "").lower()
+    return site(host) or (host or "").lower()  # a name in other letters as the list keeps it (Н40)
 
 
 def host_allowed(host: str, allowed: list[str]) -> bool:

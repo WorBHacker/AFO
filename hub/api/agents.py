@@ -7,6 +7,7 @@ writes files and runs commands, within its rights - D17). A run is a conversatio
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Annotated, Any
 
@@ -439,19 +440,26 @@ class Access(BaseModel):
 @router.put("/agent/access")
 async def set_agent_access(body: Access, request: Request, client: Annotated[Client, Depends(require_client)]) -> dict:
     _app_only(client)
+    db = request.app.state.db
+    # (the settings' audit, Н41) the folders saved before are not looked for again, and a new one is looked for in
+    # a thread - not under the database's lock: a network folder that does not answer held the whole hub
+    kept = await db.acall(agent_tools.folders)
+    try:
+        folders = None if body.folders is None else await asyncio.to_thread(agent_tools.check_folders, body.folders,
+                                                                            kept)  # fmt: skip
+        domains = None if body.domains is None else agent_tools.check_domains(body.domains)
+    except agent_tools.AgentToolError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     def write(conn):
-        if body.folders is not None:
-            agent_tools.set_setting(conn, agent_tools.FOLDERS, agent_tools.check_folders(body.folders))
-        if body.domains is not None:
-            agent_tools.set_setting(conn, agent_tools.DOMAINS, agent_tools.check_domains(body.domains))
+        if folders is not None:
+            agent_tools.set_setting(conn, agent_tools.FOLDERS, folders)
+        if domains is not None:
+            agent_tools.set_setting(conn, agent_tools.DOMAINS, domains)
         if body.screen_cloud is not None:
             agent_tools.set_setting(conn, agent_tools.SCREEN_CLOUD, body.screen_cloud)
         return _access(conn)
 
-    try:
-        found = await request.app.state.db.acall(write)
-    except agent_tools.AgentToolError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    found = await db.acall(write)
     await request.app.state.bus.publish("agent.access", {"folders": len(found["folders"])})
     return found
