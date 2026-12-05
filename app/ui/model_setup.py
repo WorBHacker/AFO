@@ -722,6 +722,10 @@ class ModelSetup(QObject):
     tuneChanged = Signal()
     pendingChanged = Signal()  # an action asked of the hub (0.1.15 step 8б): its button and its word alone, as above
     draftingChanged = Signal()  # the draft on its way (portion 2, step 5): its line and «Ускорить» alone, as above
+    # the fields' draft alone (the settings' audit, beside Н28): bound to `changed` - a check, a probe, the tuning, the
+    # launch read - each took back a name or a number being typed. `whole`: the draft replaced (another model,
+    # «Отменить», a preset, a version brought back) - the field being typed in takes it too
+    fieldsChanged = Signal(bool)
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -1152,7 +1156,7 @@ class ModelSetup(QObject):
             self._draft = {**self._draft, "roles": {**(self._draft.get("roles") or {}), role: model_id}}
             if not model_id:
                 self._draft["roles"].pop(role, None)
-            self.changed.emit()
+            self._drafted()
 
     @Property(list, notify=changed)
     def budgetFields(self) -> list:
@@ -1384,9 +1388,14 @@ class ModelSetup(QObject):
         own = [{"id": v, "name": label} for v, label in presenter.efforts(presenter.model_efforts(model))]
         return [{"id": "", "name": tr("как в чате")}, *own]
 
-    @Property("QVariantMap", notify=changed)
+    @Property("QVariantMap", notify=fieldsChanged)
     def draft(self) -> dict:
         return self._draft
+
+    def _drafted(self, *, whole: bool = False) -> None:
+        """The draft changed: the sheet redrawn, its fields set (`fieldsChanged`)."""
+        self.changed.emit()
+        self.fieldsChanged.emit(whole)
 
     @Property(bool, notify=changed)
     def dirty(self) -> bool:
@@ -1475,13 +1484,15 @@ class ModelSetup(QObject):
     def _hub_id(self) -> str:
         return "" if self._model == GENERAL else self._model
 
-    def _show(self, info: dict[str, Any]) -> None:
+    def _show(self, info: dict[str, Any], *, whole: bool = True, keep: dict[str, Any] | None = None) -> None:
+        """The hub's settings of the open model as its draft; `keep` - fields changed since they were sent, over them
+        (the settings' audit, Н28); `whole` - see `fieldsChanged`."""
         self._info = info
         self._saved = draft_of(info.get("settings") or {})
-        self._draft = dict(self._saved)
+        self._draft = {**self._saved, **(keep or {})}
         self._error, self._unread = "", ""
         self._loading = False
-        self.changed.emit()
+        self._drafted(whole=whole)
         self.choicesChanged.emit()
 
     @Property(bool, notify=changed)
@@ -1497,7 +1508,8 @@ class ModelSetup(QObject):
         wanted = model_id or self.app.modelId or GENERAL
         if wanted != GENERAL and wanted not in self.app.models:
             wanted = GENERAL
-        if wanted != self._model:
+        another = wanted != self._model  # the same model read again (changed elsewhere): what is typed stays
+        if another:
             self._info, self._saved = {}, draft_of({})
             self._draft = dict(self._saved)
         self._model, self._check, self._check_failed, self._loading = wanted, "", False, True
@@ -1506,11 +1518,11 @@ class ModelSetup(QObject):
         self._load_launch(wanted)
         self._load_tune()
         self._load_drafting()
-        self.changed.emit()
+        self._drafted(whole=another)
 
         def show(info: dict[str, Any]) -> None:
             if self._hub_id() == hub_id:
-                self._show(info)
+                self._show(info, whole=another)
 
         def failed(error: Exception) -> None:
             if self._hub_id() != hub_id:  # another model opened since: its own answer says
@@ -1529,13 +1541,13 @@ class ModelSetup(QObject):
         if name in NUMBERS:
             self._draft["preset"] = ""  # a number of one's own: no longer the preset
         self._error = ""
-        self.changed.emit()
+        self._drafted()
 
     @Slot(str, bool)
     def setFlag(self, name: str, value: bool) -> None:
         if isinstance(BLANK.get(name), bool):
             self._draft = {**self._draft, name: value}
-            self.changed.emit()
+            self._drafted()
 
     @Slot(str)
     def applyPreset(self, preset: str) -> None:
@@ -1544,13 +1556,13 @@ class ModelSetup(QObject):
             return
         taken = set(self._info.get("accepts") or [])
         self._draft = {**self._draft, **{k: shown(v) for k, v in values.items() if k in taken}, "preset": preset}
-        self.changed.emit()
+        self._drafted(whole=True)
 
     @Slot()
     def discard(self) -> None:
         self._draft = dict(self._saved)
         self._error = ""
-        self.changed.emit()
+        self._drafted(whole=True)
 
     @Slot()
     def save(self) -> None:
@@ -1564,11 +1576,14 @@ class ModelSetup(QObject):
             self._error = str(exc)
             self.changed.emit()
             return
-        hub_id = self._hub_id()
+        hub_id, sent = self._hub_id(), dict(self._draft)
 
         def done(info: dict[str, Any]) -> None:
             if self._hub_id() == hub_id:
-                self._show(info)
+                # what was changed while the save went stays, unsaved: the answer put the draft back to what had been
+                # sent (the settings' audit, Н28); a field being typed in keeps its words (`whole` False)
+                later = {key: value for key, value in self._draft.items() if value != sent.get(key)}
+                self._show(info, whole=False, keep=later)
             self.app.flash(tr("Сохранено: «{name}», версия {version}", name=self.title, version=info.get("version")))
             self.app.load_models()  # the picker shows the new name, hides a hidden one; the roles come again
 

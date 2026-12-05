@@ -4125,6 +4125,67 @@ def test_a_model_whose_settings_were_not_read_shows_and_saves_nothing_of_another
     assert not setup.unread and setup.error == ""
 
 
+def test_what_is_typed_in_the_models_sheet_stays_while_the_hub_answers(qapp):
+    """The settings' audit, Н28 and beside it: the answer to «Сохранить» put the draft back to what had been sent - a
+    prompt changed while the save was on its way was gone, not even marked unsaved; and the sheet's fields were bound
+    to the draft through the sheet's common signal - a check, a probe, the tuning, the launch read each took back a
+    name or a number being typed. Now a change made while the save goes is kept, and a field is set when the draft
+    changes - the one being typed in only when the draft is replaced (another model, «Отменить», a preset)."""
+    from PySide6.QtCore import Q_ARG, QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    class Slow(FakeClient):
+        def save_model_settings(self, model_id, settings):
+            time.sleep(1.0)
+            return super().save_model_settings(model_id, settings)
+
+    def visible(name):
+        found = [quick.window.contentItem()]
+        while found:
+            item = found.pop()
+            if item.objectName() == name and item.isVisible():
+                return item
+            found.extend(item.childItems())
+        return None
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = Slow()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.models)
+        setup = app.model_setup
+        sheet = quick.window.findChild(QObject, "modelsSheet")
+        QMetaObject.invokeMethod(sheet, "openFor", Q_ARG("QVariant", "llama-swap/coder"))
+        wait_until(lambda: sheet.property("opened") and setup.modelId == "llama-swap/coder" and not setup.loading)
+        setup.setField("system_prompt", "А")
+        setup.save()
+        setup.setField("system_prompt", "Б")  # while the save is on its way
+        wait_until(lambda: not app.bg.busy and setup.version == 1)
+        assert [c[2] for c in client.model_calls if c[0] == "save"] == [{"system_prompt": "А"}]
+        assert setup.draft["system_prompt"] == "Б" and setup.dirty  # the old code: «А», nothing unsaved
+        assert visible("area_system_prompt").property("text") == "Б"
+
+        name = visible("field_name")
+        click(quick.window, name)
+        typed(quick.window, [SELECT_ALL, Qt.Key.Key_M, Qt.Key.Key_Y])
+        setup.check()  # «Спрашиваю модель…», then its answer: the sheet's common signal twice
+        wait_until(lambda: not app.bg.busy and not setup.checking)
+        assert name.property("text") == "my"  # the old code: «»
+        setup.save()  # the name not given yet, the answer comes while it is typed on
+        typed(quick.window, [Qt.Key.Key_A])
+        wait_until(lambda: not app.bg.busy and setup.version == 2)
+        assert name.property("text") == "mya"
+        typed(quick.window, [Qt.Key.Key_Return])
+        assert setup.draft["name"] == "mya" and setup.dirty
+        setup.discard()  # the draft replaced: the field being typed in takes it too
+        assert name.property("text") == "" and setup.draft["system_prompt"] == "Б"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_number_of_the_models_sheet_refuses_inf_and_nan_in_words(app):
     """The settings' audit, Н25: «inf» (or 1e999) in «Контекст», «Предел ответа» or a budget made `int(inf)` - an
     OverflowError `save` did not catch: «Сохранить» did nothing, not a word; «nan» there - «cannot convert float NaN to

@@ -49,6 +49,20 @@ Sheet {
         font.family: Theme.uiFont
         font.pixelSize: 12
     }
+    // a field of the draft takes it when the draft changes - not the one being typed in, unless the draft was replaced
+    // (another model, «Отменить», a preset): bound to the draft, a field took back what was being typed at every
+    // signal of the sheet - a check, a probe, the tuning (the settings' audit, beside Н28)
+    component DraftText: Connections {
+        required property Item input
+        required property string fieldId
+        function fill(whole) {
+            if (whole || !input.activeFocus)
+                input.text = ModelSetup.draft[fieldId] || ""
+        }
+        target: ModelSetup
+        function onFieldsChanged(whole) { fill(whole) }
+        Component.onCompleted: fill(true)
+    }
     // a text field with its label over it: the label stays when a value is typed
     component Labelled: Column {
         id: labelled
@@ -64,9 +78,9 @@ Sheet {
             objectName: "field_" + labelled.fieldId
             width: parent.width
             placeholderText: labelled.hint
-            text: ModelSetup.draft[labelled.fieldId] || ""
             onEditingFinished: ModelSetup.setField(labelled.fieldId, text)
         }
+        DraftText { input: input; fieldId: labelled.fieldId }
     }
     // a launch setting of llama-swap's config: the same field, its value from the launch draft
     component LaunchField: Column {
@@ -102,7 +116,6 @@ Sheet {
                 objectName: "area_" + prompt.fieldId
                 placeholderText: prompt.hint
                 placeholderTextColor: Theme.p.faint
-                text: ModelSetup.draft[prompt.fieldId] || ""
                 wrapMode: TextArea.Wrap
                 selectByMouse: true
                 color: Theme.p.text
@@ -114,6 +127,7 @@ Sheet {
                 onEditingFinished: ModelSetup.setField(prompt.fieldId, text)
             }
         }
+        DraftText { input: area; fieldId: prompt.fieldId }
     }
 
     // ---------- which model ----------
@@ -259,11 +273,12 @@ Sheet {
                 onPicked: (id) => ModelSetup.setFlag("hidden", id === "hidden")
             }
             Field {
+                id: ownName
                 objectName: "field_name"
                 width: 300
                 placeholderText: qsTr("Своё имя (иначе — как у поставщика)")
-                text: ModelSetup.draft.name || ""
                 onEditingFinished: ModelSetup.setField("name", text)
+                DraftText { input: ownName; fieldId: "name" }
             }
         }
         Row {  // 25.5: the user's word on its Russian - the advice and the cards' writer pass it by
