@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import os
 import re
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -35,6 +36,7 @@ from common.picture_sizes import CPU_PIXELS, GUIDANCE, SHAPES, STEPS, clip_of, f
 
 from ..hub_client import HubError
 from .enhance_view import improvement
+from .models import RowModel
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -44,6 +46,10 @@ QUALITY = [("fast", N_("Быстрее")), ("quality", N_("Качественн�
 STATUS = {"queued": N_("в очереди"), "running": N_("рисую"), "done": N_("готово"), "failed": N_("не вышло"),
           "cancelled": N_("остановлено")}  # fmt: skip
 RECENT = 30  # the Studio's gallery (48.7в) - and its queue: the jobs going on are among the latest
+BLOBS = 16  # the chats' pictures the window keeps as the hub gave them: the last shown
+# the queue's strip and «Последние» row by row (the Studio's audit, Б19); key: the job's id
+QUEUE_ROLES = ["key", "kind", "prompt", "words", "percent", "shown"]
+RECENT_ROLES = ["key", "prompt", "source", "chosen", "video"]
 GALLERY = [("all", N_("Всё")), ("image", N_("Картинки")), ("video", N_("Видео"))]  # 48.7в
 MODES = [("picture", N_("Картинка")), ("video", N_("Видео")), ("audio", N_("Аудио"))]  # 29.8б; (portion 5) «Аудио»
 NO_KIND = {"picture": N_("Модели для картинок ещё нет — щелчок откроет «Установки»"),
@@ -100,22 +106,42 @@ class PictureProvider(QQuickImageProvider):
     def __init__(self):
         super().__init__(QQuickImageProvider.ImageType.Image)
         self.preview = b""
-        self.pictures: dict[str, bytes] = {}
+        self.pictures: dict[str, bytes] = {}  # the Studio's, by the job's id: those it shows (`VisualView._follow`)
+        # the chats' pictures shown last, the latest at the end - no more than BLOBS (the Studio's audit, Б19: every
+        # one ever shown was kept); filled on QML's loading thread, read on the window's - under the lock
         self.blobs: dict[str, bytes] = {}
+        self._lock = threading.Lock()
         self.fetch: Callable[[str], bytes] | None = None  # a chat's picture from the hub
         self.source = b""  # «По картинке»: the source shown (29.6б)
         self.last = b""  # a video's last frame shown (48.7б)
         self.pick = b""  # (56) «Только предмет»: the frame the object is clicked on
 
+    def blob(self, key: str) -> bytes:
+        """A chat's picture, if it is among those kept - the latest shown from now on; b"" - not kept."""
+        with self._lock:
+            data = self.blobs.pop(key, b"")
+            if data:
+                self.blobs[key] = data
+            return data
+
+    def _keep_blob(self, key: str, data: bytes) -> None:
+        with self._lock:
+            self.blobs.pop(key, None)
+            self.blobs[key] = data
+            while len(self.blobs) > BLOBS:
+                del self.blobs[next(iter(self.blobs))]
+
     def requestImage(self, picture_id: str, size: QSize, requested: QSize) -> QImage:
         kind, _, key = picture_id.partition("/")
         if kind == "blob":
-            data = self.blobs.get(key, b"")
+            data = self.blob(key)
             if not data and self.fetch is not None:
                 try:
-                    data = self.blobs[key] = self.fetch(key)
+                    data = self.fetch(key)
                 except HubError:
                     data = b""
+                if data:
+                    self._keep_blob(key, data)
         elif kind in ("source", "last", "pick"):
             data = self.source if kind == "source" else self.last if kind == "last" else self.pick
         else:
@@ -206,8 +232,34 @@ class VisualView(QObject):
         self._making: set[str] = set()  # the videos whose MP4 the hub is making for the player (48.12)
         self._unplayable: dict[str, str] = {}  # those it could not make: why
         self._chat_videos: set[str] = set()  # the videos chats have shown (48.12): their MP4s wanted
+        # (the Studio's audit, Б19) the queue's strip and «Последние», row by row: a list given to its view anew with
+        # every change - each step of a picture - took the view back to its start and read every thumbnail again
+        self.queue_rows = RowModel(self, QUEUE_ROLES)
+        self.recent_rows = RowModel(self, RECENT_ROLES)
+        self.changed.connect(self._follow)
+
+    def _follow(self) -> None:
+        """After every change: the strips' rows as the lists are now, and of the pictures kept - those shown alone
+        (the Studio's audit, Б19: the bytes of every picture ever drawn stayed while the window was open)."""
+        self.queue_rows.arrange([{"key": q["id"], **{k: q[k] for k in QUEUE_ROLES[1:]}} for q in self.queue])
+        self.recent_rows.arrange([{"key": r["id"], **{k: r[k] for k in RECENT_ROLES[1:]}} for r in self.recent])
+        wanted = self._wanted()
+        for job_id in [k for k in self.provider.pictures if k not in wanted]:
+            self.provider.pictures.pop(job_id, None)
+
+    def _wanted(self) -> set[str]:
+        """The jobs whose pictures the window shows: the latest, the one on the canvas, the sample's."""
+        return {j["id"] for j in self._recent} | {self._job.get("id", ""), self._source.get("from_job", "")}
 
     # ================= for QML =================
+
+    @Property(QObject, constant=True)
+    def queueRows(self) -> RowModel:
+        return self.queue_rows
+
+    @Property(QObject, constant=True)
+    def recentRows(self) -> RowModel:
+        return self.recent_rows
 
     @Property(str, notify=changed)
     def prompt(self) -> str:
@@ -535,6 +587,12 @@ class VisualView(QObject):
         if status == "failed":
             return tr("не вышло: {error}", error=self._job.get("error", ""))
         return tr(STATUS[status]) if status in STATUS else status
+
+    @Property(str, notify=changed)
+    def failure(self) -> str:
+        """Why the job on the canvas did not come out, for the canvas's middle - whole and wrapped there (the Studio's
+        audit, Б19: the status line, one line, cut it); "" - it did not fail."""
+        return self.statusText if self._job.get("status") == "failed" else ""
 
     @Property(float, notify=changed)
     def percent(self) -> float:
@@ -967,8 +1025,9 @@ class VisualView(QObject):
 
         def keep(data: bytes) -> None:
             self._fetching.discard(job_id)
-            self.provider.pictures[job_id] = data
-            self.changed.emit()
+            if job_id in self._wanted():  # not one that left the latest meanwhile
+                self.provider.pictures[job_id] = data
+                self.changed.emit()
 
         def failed(_error: Exception) -> None:
             self._fetching.discard(job_id)
@@ -1349,7 +1408,7 @@ class VisualView(QObject):
         def failed(error: Exception) -> None:
             self.app.show_error(tr("Не сохранить: {error}", error=error))
 
-        if data := self.provider.blobs.get(blob):  # shown in the chat: already here
+        if data := self.provider.blob(blob):  # shown in the chat: already here
             keep(data)
         else:
             self.app._call(lambda: self._picture(blob), keep, failed)

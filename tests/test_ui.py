@@ -9853,6 +9853,200 @@ def test_draw_from_a_chat_opens_the_picture_mode_by_hand(qapp):
         quick.close()
 
 
+def test_the_studios_strips_keep_their_place_while_a_job_goes_on(qapp):
+    """The Studio's audit, Б19: the queue's strip and «Последние» were plain lists given to their ListViews anew with
+    every change of the Studio - each step of a picture being drawn - and each time both went back to their start
+    under a person who had scrolled along them (and every thumbnail was read again). They are rows of a model now:
+    a row changes, comes or goes, and the strip stays. Real QML, a click."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False  # the question about a new program would cover the Studio's top
+        row = {"model_id": "flux2-klein-4b", "width": 1024, "height": 1024, "seed": 7, "error": "", "seconds": None,
+               "file": ""}  # fmt: skip
+        going = [{**row, "id": f"q{n}", "prompt": f"в очереди {n}", "status": "queued"} for n in range(8)]
+        made = [{**row, "id": f"d{n}", "prompt": f"готово {n}", "status": "done", "seconds": 4.0,
+                 "file": f"2026-11/d{n}.png"} for n in range(22)]  # fmt: skip
+        client.visual_jobs_list = [*going, *made]
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.visual_view
+        view.open("")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and len(view.recent) == 22)
+        assert len(view.queue) == 8
+        latest, queue = item_named(studio, "visualRecent"), item_named(studio, "visualQueue")
+
+        def settle() -> None:
+            wait_until(lambda: not app.bg.busy)
+            for _ in range(30):
+                QApplication.processEvents()
+                time.sleep(0.002)
+            window.grabWindow()
+
+        def cards(strip, mark: str) -> list:
+            """A strip's cards in sight, left to right: (the job's id - by its ✕'s name -, how far from the left)."""
+            left, out = strip.property("contentX"), []
+            for card in strip.property("contentItem").childItems():
+                named = next((c.objectName() for c in _items(card) if c.objectName().startswith(mark)), "")
+                if named and left < card.x() + card.width() and card.x() < left + strip.width():
+                    out.append((named.removeprefix(mark), card.x() - left))
+            return sorted(out, key=lambda found: found[1])
+
+        def places() -> tuple[list, list]:
+            return cards(latest, "visualDelete_"), cards(queue, "visualCancel_")
+
+        settle()
+        latest.setProperty("contentX", 600)  # the person looks along both strips
+        queue.setProperty("contentX", 500)
+        settle()
+        before = places()
+        assert before[0][0][0] not in ("", "d0") and before[1][0][0] not in ("", "q0")
+        seen = before[1][1][0]  # a job whose card is in sight goes on a step
+        send(app, "visual.changed", {"job": {**next(j for j in going if j["id"] == seen), "status": "running"}})
+        send(app, "visual.progress", {"id": seen, "step": 1, "steps": 4})
+        settle()
+        # on the old code: the queue at its start, q0, at once - «Последние» as soon as one of its rows changed
+        assert places() == before
+        assert item_saying(queue, "рисую: шаг 1 из 4") is not None  # the same card says its step
+        send(app, "visual.progress", {"id": seen, "step": 2, "steps": 4})
+        settle()
+        assert places() == before and item_saying(queue, "рисую: шаг 2 из 4") is not None
+
+        # a job out of sight ends: it leaves the queue and comes into «Последние» before what is in sight
+        send(app, "visual.changed", {"job": {**going[0], "status": "done", "seconds": 5.0, "file": "2026-11/q0.png"}})
+        wait_until(lambda: not app.bg.busy and len(view.recent) == 23)
+        settle()
+        assert [r["id"] for r in view.recent][:2] == ["q0", "d0"] and len(view.queue) == 7
+        assert places()[0] == before[0] and [c[0] for c in places()[1]] == [c[0] for c in before[1]]
+        assert latest.property("count") == 23 and queue.property("count") == 7
+
+        picked = before[0][1][0]  # (the first may be half out of sight) a thumbnail still opens its own picture
+        thumb = next(c for c in _items(latest) if c.objectName() == f"visualDelete_{picked}").parentItem()
+        click(window, thumb)
+        settle()
+        assert [r["id"] for r in view.recent if r["chosen"]] == [picked] and places()[0] == before[0]
+        assert view.pictureSource == f"image://pictures/job/{picked}" and quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_window_keeps_only_the_pictures_it_shows(app):
+    """The Studio's audit, Б19: every picture ever drawn while the window was open stayed in its memory - the list of
+    the latest is cut to 30, the bytes kept for it were not. Now the pictures kept are those of «Последние», the
+    canvas and the sample."""
+    from app.ui import visual_view
+
+    view = app.visual_view
+    view.open("рыжая лиса")
+    wait_until(lambda: not app.bg.busy and view.hasModels)
+    row = {"prompt": "рыжая лиса", "model_id": "flux2-klein-4b", "width": 1024, "height": 1024, "seed": 7,
+           "error": "", "seconds": 4.0, "status": "done"}  # fmt: skip
+    for n in range(visual_view.RECENT + 5):
+        send(app, "visual.changed", {"job": {**row, "id": f"p{n}", "file": f"2026-11/p{n}.png"}})
+        if n == 2:  # an early one on the canvas, and the sample: kept while they are, though out of the latest
+            wait_until(lambda: not app.bg.busy and "p2" in view.provider.pictures)
+            view.pick("p2")
+            view.fromThis()
+            view.pick("p1")
+    wait_until(lambda: not app.bg.busy)
+    kept = view.provider.pictures
+    assert len(view.recent) == visual_view.RECENT and "p34" in kept
+    assert len(kept) <= visual_view.RECENT + 2, len(kept)  # on the old code: all 35
+    assert {"p1", "p2"} <= set(kept) and "p0" not in kept and "p3" not in kept
+    assert view.pictureSource == "image://pictures/job/p1"
+    view.clearSource()
+    view.pick("p34")
+    assert "p1" not in kept and "p2" not in kept and len(kept) == visual_view.RECENT
+
+
+def test_the_window_keeps_the_chats_pictures_shown_last(app):
+    """The Studio's audit, Б19: every chat's picture ever shown stayed in the window's memory as the hub gave it
+    (megabytes each). Now the last sixteen shown are kept; an older one is asked of the hub again when it is shown
+    again."""
+    client, provider = app.client, app.visual_view.provider
+    blobs = [hashlib.sha256(str(n).encode()).hexdigest() for n in range(20)]
+
+    def asked() -> list:
+        return [c[1] for c in client.visual_calls if c[0] == "picture"]
+
+    for blob in blobs[:-1]:
+        assert not provider.requestImage(f"blob/{blob}", QSize(), QSize()).isNull()
+    assert asked() == blobs[:-1]
+    provider.requestImage(f"blob/{blobs[4]}", QSize(), QSize())  # shown again: no request, and it is the latest shown
+    assert asked() == blobs[:-1]
+    provider.requestImage(f"blob/{blobs[-1]}", QSize(), QSize())
+    assert len(provider.blobs) == 16  # on the old code: all twenty
+    assert blobs[4] in provider.blobs and blobs[-1] in provider.blobs and blobs[0] not in provider.blobs
+    assert not provider.requestImage(f"blob/{blobs[0]}", QSize(), QSize()).isNull() and asked()[-1] == blobs[0]
+
+
+def test_why_a_picture_did_not_come_out_is_said_whole(qapp):
+    """The Studio's audit, Б19: why a picture or a video did not come out was said in the status line alone - one
+    line, cut with «…» - so a longer reason (the engine's words, a path) could not be read anywhere. Now the empty
+    canvas says it in its middle, whole, wrapped."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.visual_view
+        view.open("рыжая лиса в снегу")
+        app.openUi("draw")
+        window.resize(1100, 700)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and view.hasModels)
+        view.draw()
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        why = ("движок не запустился: sd-cli.exe вышел с кодом 3221225781 — не найдена библиотека; файл модели "
+               "D:\\AI model\\LocalChat\\data\\models\\pictures\\flux2-klein-4b\\flux-2-klein-4b-Q4_K_M.gguf на месте, "
+               "проверьте «Проверку системы» и поставьте движок заново — конец причины")  # fmt: skip
+        send(app, "visual.changed", {"job": {**client.visual_jobs_list[0], "status": "failed", "error": why}})
+        for _ in range(10):
+            QApplication.processEvents()
+        window.grabWindow()
+
+        def saying(root):
+            """The visible items below `root` whose text holds the reason."""
+            out = []
+            for child in root.childItems():
+                if child.isVisible():
+                    out += [child] if why in str(child.property("text") or "") else []
+                    out += saying(child)
+            return out
+
+        line = item_named(studio, "visualStatus")
+        assert line in saying(studio) and line.property("truncated")  # the line holds it and shows its start alone
+        whole = [item for item in saying(studio) if not item.property("truncated")]
+        assert whole, "the reason is cut wherever it is said"  # on the old code: the cut line alone
+        assert whole[0].property("lineCount") > 1 and whole[0].width() <= item_named(studio, "visualPicture").width()
+        view.setPrompt("другая лиса")  # the next one asked: the canvas says what it does again
+        view.draw()
+        wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 2)
+        window.grabWindow()
+        assert saying(studio) == [] and item_saying(studio, "Загружаю модель…") is not None
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_models_own_settings_are_set_in_the_studio_and_put_back(qapp):
     """«Стабилизация», portion 5 (the user's complaint 13 of 2026-11-27: no settings for picture and video models):
     «Настройки модели» in the Studio unfolds the model's steps, «сила подсказки», negative and seed - empty, what it

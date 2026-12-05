@@ -651,15 +651,24 @@ Item {
                 smooth: true
                 mipmap: true
             }
+            // the empty canvas says what it waits for - or why the job on it did not come out, whole and wrapped (the
+            // Studio's audit, Б19: the status line above is one line and cuts the reason)
             Text {
+                objectName: "visualCanvasText"
                 anchors.centerIn: parent
+                width: Math.min(implicitWidth, parent.width - 48)
                 visible: Visual.pictureSource === "" && Visual.videoFile === ""
-                text: Visual.busy ? (Visual.shownVideo ? qsTr("Снимаю видео — это минута или больше…")
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignHCenter
+                textFormat: Text.PlainText
+                text: Visual.failure !== "" ? Visual.failure
+                      : Visual.busy ? (Visual.shownVideo ? qsTr("Снимаю видео — это минута или больше…")
                                                                : qsTr("Загружаю модель…"))
                                   : (Visual.mode === "video" ? qsTr("Здесь появится видео") : qsTr("Здесь появится картинка"))
-                color: Theme.p.faint
+                color: Visual.failure !== "" ? Theme.p.error : Theme.p.faint
                 font.family: Theme.uiFont
                 font.pixelSize: 13
+                lineHeight: 1.25
             }
         }
         // 48.7г, 48.12: the video's own controls - pause, the time to go to, its time; (52.5) its sound
@@ -735,7 +744,8 @@ Item {
                 onClicked: Visual.remove("")
             }
         }
-        // 48.7в: the jobs going on - each how far it is, ✕ to cancel
+        // 48.7в: the jobs going on - each how far it is, ✕ to cancel. Rows of a model (the Studio's audit, Б19): a
+        // list given anew at each step of a job took the strip back to its start
         ListView {
             id: queueStrip
             objectName: "visualQueue"
@@ -743,32 +753,37 @@ Item {
             anchors.bottom: latest.top
             anchors.bottomMargin: latest.visible ? 10 : 0
             width: parent.width - 40
-            height: Visual.queue.length > 0 ? 56 : 0
-            visible: Visual.queue.length > 0
+            height: count > 0 ? 56 : 0
+            visible: count > 0
             orientation: ListView.Horizontal
             spacing: 8
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            model: Visual.queue
+            model: Visual.queueRows
             delegate: Rectangle {
                 id: queued
-                required property var modelData
+                required property string key  // the job's id
+                required property string kind
+                required property string prompt
+                required property string words
+                required property real percent
+                required property bool shown
                 width: 240
                 height: 56
                 radius: 6
                 color: Theme.p.card
-                border.color: queued.modelData.shown ? Theme.p.accent : Theme.p.hairline
+                border.color: queued.shown ? Theme.p.accent : Theme.p.hairline
                 Icon {
                     x: 10
                     y: 10
-                    name: queued.modelData.kind === "video" ? "play" : "image"
+                    name: queued.kind === "video" ? "play" : "image"
                     size: 14
                 }
                 Text {
                     x: 32
                     y: 8
                     width: parent.width - 32 - 34
-                    text: queued.modelData.prompt
+                    text: queued.prompt
                     elide: Text.ElideRight
                     color: Theme.p.text
                     font.family: Theme.uiFont
@@ -778,7 +793,7 @@ Item {
                     x: 32
                     y: 26
                     width: parent.width - 32 - 34
-                    text: queued.modelData.words
+                    text: queued.words
                     elide: Text.ElideRight
                     color: Theme.p.faint
                     font.family: Theme.uiFont
@@ -793,20 +808,20 @@ Item {
                     radius: 1
                     color: Theme.p.hairline
                     Rectangle {
-                        width: parent.width * queued.modelData.percent / 100
+                        width: parent.width * queued.percent / 100
                         height: parent.height
                         radius: 1
                         color: Theme.p.accent
                     }
                 }
                 IconButton {
-                    objectName: "visualCancel_" + queued.modelData.id
+                    objectName: "visualCancel_" + queued.key
                     anchors.right: parent.right
                     anchors.rightMargin: 6
                     y: 6
                     iconName: "close"
                     tip: qsTr("Отменить")
-                    onClicked: Visual.cancelJob(queued.modelData.id)
+                    onClicked: Visual.cancelJob(queued.key)
                 }
             }
         }
@@ -816,7 +831,7 @@ Item {
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 12
             width: parent.width - 40
-            height: Visual.recent.length > 0 || Visual.gallery !== "all" ? 124 : 0
+            height: recentStrip.count > 0 || Visual.gallery !== "all" ? 124 : 0
             spacing: 6
             visible: height > 0
             Row {
@@ -829,7 +844,8 @@ Item {
                     onPicked: (id) => Visual.setGallery(id)
                 }
             }
-            ListView {
+            ListView {  // rows of a model, as the queue's strip (the Studio's audit, Б19)
+                id: recentStrip
                 objectName: "visualRecent"
                 width: parent.width
                 height: 84
@@ -837,26 +853,30 @@ Item {
                 spacing: 8
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                model: Visual.recent
+                model: Visual.recentRows
                 delegate: Rectangle {
                     id: thumb
-                    required property var modelData
+                    required property string key  // the job's id
+                    required property string prompt
+                    required property string source
+                    required property bool chosen
+                    required property bool video
                     width: 84
                     height: 84
                     radius: 6
                     color: Theme.p.card
-                    border.color: thumb.modelData.chosen ? Theme.p.accent : Theme.p.hairline
+                    border.color: thumb.chosen ? Theme.p.accent : Theme.p.hairline
                     Image {
                         anchors.fill: parent
                         anchors.margins: 3
-                        source: thumb.modelData.source
+                        source: thumb.source
                         sourceSize.width: 160
                         sourceSize.height: 160
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
                     }
                     Rectangle {  // a video: its first frame, marked
-                        visible: thumb.modelData.video
+                        visible: thumb.video
                         x: 6
                         y: 6
                         width: 20
@@ -871,22 +891,22 @@ Item {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: Visual.pick(thumb.modelData.id)
+                        onClicked: Visual.pick(thumb.key)
                     }
                     HoverHandler { id: thumbHover }  // the mouse over the thumbnail or its ✕
                     IconButton {  // (2026-11-25) deleted for good, asked first
-                        objectName: "visualDelete_" + thumb.modelData.id
+                        objectName: "visualDelete_" + thumb.key
                         anchors.right: parent.right
                         anchors.top: parent.top
                         anchors.margins: 3
                         visible: thumbHover.hovered
                         iconName: "close"
                         tip: qsTr("Удалить")
-                        onClicked: Visual.remove(thumb.modelData.id)
+                        onClicked: Visual.remove(thumb.key)
                     }
                     ToolTip.visible: thumbMouse.containsMouse
                     ToolTip.delay: 600
-                    ToolTip.text: thumb.modelData.prompt
+                    ToolTip.text: thumb.prompt
                 }
             }
         }
