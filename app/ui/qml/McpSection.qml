@@ -9,6 +9,10 @@ Column {
     spacing: 8
     readonly property bool unlocked: Services.state === "open"
 
+    // the sheet closed: keys typed and not saved go (Н33) - the new server's and each server's «Ключи заново»
+    signal cleared()
+    function clear() { newEnv.text = ""; cleared() }
+
     component Note: Text {
         width: parent.width
         wrapMode: Text.Wrap
@@ -190,6 +194,7 @@ Column {
                     echoMode: TextInput.Password
                     placeholderText: qsTr("Ключи заново: KEY=значение; KEY2=значение")
                     onAccepted: if (envSave.enabled) envSave.clicked()  // clicked() fires past `enabled` (Н42 d)
+                    Connections { target: section; function onCleared() { envField.text = "" } }
                 }
                 PlainButton {
                     id: envSave

@@ -9,6 +9,8 @@ Column {
     spacing: 8
     readonly property bool unlocked: Services.state === "open"
 
+    function clear() { value.text = "" }  // the sheet closed: a key typed and not saved goes (Н33)
+
     component Note: Text {
         width: parent.width
         wrapMode: Text.Wrap

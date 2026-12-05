@@ -3641,6 +3641,60 @@ def test_connections_say_the_hub_did_not_answer(qapp):
         quick.close()
 
 
+def closed_sheet(quick, sheet) -> None:
+    """Closes a sheet and draws frames until it is gone (offscreen, frames drive its slide-out)."""
+    from PySide6.QtCore import QMetaObject
+
+    QMetaObject.invokeMethod(sheet, "close")
+    for _ in range(150):
+        quick.window.grabWindow()
+        QApplication.processEvents()
+        if not sheet.property("visible"):
+            return
+        time.sleep(0.02)
+    raise AssertionError("the sheet did not close")
+
+
+def test_what_was_typed_goes_with_the_closed_sheet(qapp):
+    """The settings' audit (Н33): a key typed and not saved, a password half typed - the sheet is closed, and they are
+    gone from its fields (they were back at the next opening); the locked list no longer shows a key's last
+    characters («задан · …-123»), only while the sheet is open."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.key = True  # a key saved before
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        conns = app.connections
+        sheet = quick.window.findChild(QObject, "connectionsSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and conns.state == "new")
+        body = sheet.property("contentItem")
+        item_named(body, "newPassword").setProperty("text", "полпаро")
+        closed_sheet(quick, sheet)
+        assert item_named(body, "newPassword").property("text") == ""
+
+        conns.createPassword("секрет-1", "секрет-1")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and conns.state == "open" and not app.bg.busy)
+        wait_until(lambda: conns.items[0]["status"] == "задан · …-123")
+        typed = {"value_anthropic_api_key": "sk-ant-typed", "mcpNewEnv": "TOKEN=t-1", "keyValue": "w-1",
+                 "mailPassword": "app-pass"}  # fmt: skip
+        for name, text in typed.items():
+            item_named(body, name).setProperty("text", text)
+        closed_sheet(quick, sheet)  # not saved: closed
+        assert {name: item_named(body, name).property("text") for name in typed} == dict.fromkeys(typed, "")
+        assert conns.state == "locked" and conns.items[0]["status"] == "задан"  # no «…-123» once locked
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_autostart(app):
     wait_until(lambda: app.autostart.get("llama_swap") is True)
     app.setAutostart("login", True)

@@ -13,7 +13,17 @@ Sheet {
     iconName: "key"
     width: Math.min(600, (parent ? parent.width : 960) * 0.92)
     onAboutToShow: { Services.load(); Mcp.load(); Mail.load(); AgentKeys.load() }
-    onClosed: Services.lock()
+    onClosed: { Services.lock(); clearTyped() }
+
+    // what was typed and not saved goes with the closed sheet (the settings' audit, Н33): the sheet lives on, hidden,
+    // and a key or a password left in a field was back at the next opening
+    signal cleared()
+    function clearTyped() {
+        first.text = ""; again.text = ""; password.text = ""
+        oldPassword.text = ""; newPassword.text = ""; newAgain.text = ""
+        mailSection.clear(); keysSection.clear(); mcpSection.clear()
+        cleared()
+    }
 
     component Note: Text {
         width: parent.width
@@ -191,6 +201,7 @@ Sheet {
                     echoMode: entry.modelData.secret ? TextInput.Password : TextInput.Normal
                     placeholderText: entry.modelData.set ? qsTr("Новое значение, чтобы заменить") : entry.modelData.hint
                     onAccepted: if (save.enabled) save.clicked()
+                    Connections { target: sheet; function onCleared() { value.text = "" } }
                 }
                 PlainButton {
                     id: save
@@ -345,13 +356,13 @@ Sheet {
     }
 
     // ---------- the agent's mailbox (9.4b) ----------
-    MailSection { width: parent.width }
+    MailSection { id: mailSection; width: parent.width }
 
     // ---------- the user's API keys for the agent (9.4b) ----------
-    KeysSection { width: parent.width }
+    KeysSection { id: keysSection; width: parent.width }
 
     // ---------- outside MCP servers (9.5) ----------
-    McpSection { width: parent.width }
+    McpSection { id: mcpSection; width: parent.width }
 
     // ---------- the password itself ----------
     Column {

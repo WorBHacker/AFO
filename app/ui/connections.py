@@ -280,6 +280,9 @@ class Connections(QObject):
     def lock(self) -> None:
         ticket, self._ticket, self._link, self._notes = self._ticket, "", "", {}
         self._error = ""
+        if self._data:  # a key's last characters are shown only while open (Н33): the locked list drops them now
+            listed = [{k: v for k, v in c.items() if k != "tail"} for c in self._data.get("connections", [])]
+            self._data = {**self._data, "unlocked": False, "connections": listed}
         if ticket and self.app.client is not None:
             self.app._call(lambda: self.app.client.lock_connections(ticket), None, lambda _e: None)
         self.changed.emit()

@@ -10,6 +10,8 @@ Column {
     readonly property bool unlocked: Services.state === "open"
     property bool custom: false
 
+    function clear() { password.text = "" }  // the sheet closed: a password typed and not saved goes (Н33)
+
     component Note: Text {
         width: parent.width
         wrapMode: Text.Wrap
