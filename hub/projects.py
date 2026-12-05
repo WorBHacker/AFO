@@ -41,6 +41,18 @@ class ProjectError(Exception):
     """Something about a project or a path in it is wrong; the message is fit to show."""
 
 
+class GitSilent(ProjectError, subprocess.TimeoutExpired):
+    """git did not answer in its time - a hook that hangs, a huge folder with no .gitignore (the «Проекты» audit,
+    finding 1). A ProjectError, so whoever shows a project's errors in words (a model's tool, the window's requests,
+    the chat's context) shows this one too - and still the TimeoutExpired the older callers of `git` catch."""
+
+    def __init__(self, what: str, timeout: float):
+        subprocess.TimeoutExpired.__init__(self, f"git {what}".strip(), timeout)
+
+    def __str__(self) -> str:
+        return f"git did not answer in {self.timeout:g} s ({self.cmd})"
+
+
 @dataclass(frozen=True)
 class Project:
     id: str
@@ -209,22 +221,27 @@ def _rel(root: Path, path: Path) -> str:
 def git(
     root: Path,
     *args: str,
-    timeout: float = GIT_TIMEOUT_S,
+    timeout: float | None = None,
     input: bytes | None = None,
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """The one way the hub runs git (D46): reads never take the index lock, git never asks for a password, its
-    messages are in English, and a path with Cyrillic in it comes back as it is, not as "\\320\\276..."."""
+    messages are in English, and a path with Cyrillic in it comes back as it is, not as "\\320\\276...". A git that
+    does not answer in `timeout` (GIT_TIMEOUT_S when none is given) is GitSilent."""
     env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C.UTF-8", **(env or {})}
-    return subprocess.run(
-        ["git", "-C", str(root), "-c", "core.quotepath=false", *args],
-        input=input,
-        capture_output=True,
-        timeout=timeout,
-        env=env,
-        creationflags=_NO_WINDOW,
-        check=False,
-    )
+    limit = GIT_TIMEOUT_S if timeout is None else timeout
+    try:
+        return subprocess.run(
+            ["git", "-C", str(root), "-c", "core.quotepath=false", *args],
+            input=input,
+            capture_output=True,
+            timeout=limit,
+            env=env,
+            creationflags=_NO_WINDOW,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise GitSilent(args[0] if args else "", limit) from exc
 
 
 def is_repo(root: Path) -> bool:

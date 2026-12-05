@@ -745,6 +745,55 @@ def test_a_local_models_answer_in_a_chat_with_a_project_has_a_limit(served, tmp_
     assert chat.step_tokens(8192) == 2048 and chat.step_tokens(16384) == 4096 and chat.step_tokens(200000) == 8192
 
 
+# --- the audit of the «Проекты» mode (2026-11-30), fixed 2026-12-05
+
+
+def test_a_projects_broken_or_silent_git_does_not_stop_its_chat(hub, repo, monkeypatch):  # noqa: F811
+    """Finding 1: the context a message gets (`_store_context`) asked git with no guard, after the message was kept -
+    a repository git could not read (its index cut short) made every POST …/messages a 500 with the message left in
+    the chat and the model never asked, until git was mended. So did a git that did not answer in its time (a hook
+    that hangs, a huge folder). Now the layers are built without git and say so; a model's own git_status and the
+    window's GET …/git answer in words. Real git both times: a spoilt index, then an fsmonitor hook that sleeps."""
+    from hub import projects
+    from tests.test_tools import run_chat
+
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    index = repo / ".git" / "index"
+    whole = index.read_bytes()
+    index.write_bytes(b"not an index")
+    asks = [{"id": "c1", "name": "git_status", "input": {"project": "proj"}}]
+    provider = ToolProvider([asks])
+    conv, events = run_chat(hub, provider, attach=[pid])  # the old code: ProjectError out of the POST itself
+    assert events[-1]["type"] == "chat.done", events[-1]
+    context = provider.calls[0][0][1]["content"]
+    assert "git: could not be read (git status failed:" in context and "Git: could not be read now" in context
+    told = next(m for m in provider.calls[1][0] if m["role"] == "tool")["content"]
+    assert "git status failed" in told
+    assert [m["role"] for m in hub.get(f"/v1/conversations/{conv}").json()["messages"]] == [
+        "user", "system", "assistant", "tool", "assistant"]  # fmt: skip
+    assert hub.get(f"/v1/projects/{pid}/git").status_code == 400
+
+    index.write_bytes(whole)
+    subprocess.run(["git", "-C", str(repo), "config", "core.fsmonitor", "sleep 2 #"], check=True)
+    monkeypatch.setattr(projects, "GIT_TIMEOUT_S", 1.0)  # rev-parse answers at once; status waits for the hook
+    provider.steps = [asks]
+    before = len(provider.calls)
+    with hub.websocket_connect("/v1/events", headers={**dict(hub.headers), "Host": "127.0.0.1:8765"}) as ws:
+        ws.receive_json()
+        sent = hub.post(f"/v1/conversations/{conv}/messages", json={"content": "а теперь?", "model_id": "fake/echo"})
+        assert sent.status_code == 202, sent.text
+        events = []
+        while not events or events[-1]["type"] not in ("chat.done", "chat.error"):
+            events.append(ws.receive_json())
+    assert events[-1]["type"] == "chat.done", events[-1]
+    live = provider.calls[before][0][-1]["content"]
+    assert "git: could not be read (git did not answer in 1 s" in live, live
+    told = [m for m in provider.calls[-1][0] if m["role"] == "tool"][-1]["content"]
+    assert "git did not answer in 1 s" in told, told  # the old code: TimeoutExpired, «internal error»
+    answer = hub.get(f"/v1/projects/{pid}/git")
+    assert answer.status_code == 400 and "did not answer" in answer.json()["detail"]  # the old code: 500
+
+
 # --- an agent's chat deleted while it waits or works (2026-11-10, the user's word)
 
 
