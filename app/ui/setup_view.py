@@ -341,6 +341,12 @@ class SetupView(QObject):
 
         self.app.call_or_fail(lambda: self.app.client.setup_update(target), done, failed)
 
+    def reserve_changed(self) -> None:
+        """The memory reserve was changed in «Настройки → Модели»: the models recommended were judged with the old
+        one - read again, once they have been read (the settings' audit, Н13: once in the window's life)."""
+        if self._models or self._models_loading:
+            self._load_models()
+
     def _load_models(self) -> None:
         self._models_loading = True
         self.changed.emit()

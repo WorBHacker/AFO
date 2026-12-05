@@ -12054,6 +12054,58 @@ def test_the_reserve_with_no_hub_and_a_word_that_is_no_number(qapp):
         quick.close()
 
 
+def test_a_changed_reserve_reaches_the_wizard_the_search_and_the_open_repository(qapp, tmp_path):
+    """The settings' audit, Н13: after the memory reserve was saved only the curated catalog was read again - the
+    wizard went on recommending a model judged with the old reserve (its models were read once in the window's
+    life), and the found models' «поместится» and the open repository's variants kept their old verdicts until
+    searched or opened again. All of them are asked again now."""
+
+    class Judging(FakeClient):  # each verdict says the reserve it was made with
+        def _judged(self):
+            return f"по запасу {self.reserved['vram_gib']:g} ГБ"
+
+        def setup_models(self):
+            found = super().setup_models()
+            found["models"]["chat"]["recommended"] = {**found["models"]["chat"]["recommended"], "words": self._judged()}
+            return found
+
+        def install_search(self, query, **filters):
+            found = super().install_search(query, **filters)
+            found["models"] = [{**m, "fit": {**m["fit"], "words": self._judged()}} for m in found["models"]]
+            return found
+
+        def install_repo(self, repo):
+            found = super().install_repo(repo)
+            found["variants"] = [{**v, "words": self._judged()} for v in found["variants"]]
+            return found
+
+    settings = QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat)
+    theme = Theme("dark")
+    app = Controller(data_paths().ensure(), settings, theme)
+    try:
+        client = Judging()
+        app.attach(client, start_events=False)
+        wizard, view = app.setup_view, app.install_view
+        view.loadReserve()
+        view.search("tiny")
+        view.openRepo("someone/Tiny-GGUF")
+        wait_until(lambda: not app.bg.busy and wizard.models and view.found and view.variants and view.reserve)
+
+        def said(reserve: str) -> bool:
+            chat = next(r for r in wizard.models if r["id"] == "chat")
+            return (chat["words"] == reserve and all(reserve in m["fit"] for m in view.found)
+                    and all(v["words"] == reserve for v in view.variants))  # fmt: skip
+
+        assert said("по запасу 1 ГБ")
+        view.setReserve("4", "3")
+        wait_until(lambda: not app.bg.busy and ("reserve", 4.0, 3.0) in client.log)
+        wait_until(lambda: not app.bg.busy and said("по запасу 4 ГБ"))  # the old code: «1 ГБ» everywhere
+        assert view.repo["repo"] == "someone/Tiny-GGUF"  # the repository stays open, read again quietly
+    finally:
+        app.shutdown()
+        theme.setMode("dark")
+
+
 def test_how_full_the_models_context_is_under_the_input(qapp):
     """40.2 (2026-11-12, the user's word): under the input, how much of the chosen model's context the chat fills -
     by its last answer, as the hub says it (`fill`). From 80 % - or where hub/fit.py starts shortening, when that is

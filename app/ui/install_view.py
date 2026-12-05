@@ -1080,8 +1080,7 @@ class InstallView(QObject):
             self.changed.emit()
             self.reserveChanged.emit()
             self.app.flash(tr("Запас памяти сохранён"))
-            if self._catalog and not self._catalog_loading:
-                self._load_catalog()  # its recommendations were judged with the old reserve
+            self._judged_again()
             after()
 
         def failed(error: Exception) -> None:
@@ -1094,6 +1093,29 @@ class InstallView(QObject):
 
         self._doing("reserve", tr("Сохраняю запас памяти…"), lambda: self.app.client.install_reserve(*wanted), saved,
                     failed)  # fmt: skip
+
+    def _judged_again(self) -> None:
+        """A new reserve saved: what was judged with the old one is asked again (the settings' audit, Н13: only the
+        curated catalog was) - the catalog and the picture models, the wizard's recommendations, the search shown
+        (as it was sent), the repository open (quietly: its variants stay on the screen meanwhile)."""
+        if self._catalog and not self._catalog_loading:
+            self._load_catalog()
+        if self._pictures and not self._pictures_loading:
+            self._load_pictures()
+        self.app.setup_view.reserve_changed()
+        if self._asked is not None and self._found:
+            self._search(self._asked)
+        repo, client = self._repo_name, self.app.client
+        if repo and self._repo and client is not None:
+
+            def show(data: dict[str, Any]) -> None:
+                if self._repo_name == repo:
+                    self._repo = data
+                    self.changed.emit()
+
+            ask = (lambda: client.install_picture_repo(repo)) if self._repo.get("family") else (
+                lambda: client.install_repo(repo))  # fmt: skip
+            self.app._call(ask, show, lambda _e: None)
 
     @Slot()
     def resetReserve(self) -> None:
@@ -1365,9 +1387,11 @@ class InstallView(QObject):
         elif row.get("page"):
             self.app.openLink(row["page"])
 
-    def _search(self) -> None:
-        more = dict(self._more)
-        asked = self._asked = (self._query, self._task, self._size, self._sort, self._plain, tuple(more.values()))
+    def _search(self, again: tuple | None = None) -> None:
+        """The search by the sheet's words and filters; `again` - a search sent before, as it was (a new reserve)."""
+        more = dict(self._more) if again is None else dict(zip(self._more, again[5], strict=True))
+        asked = self._asked = again or (self._query, self._task, self._size, self._sort, self._plain,
+                                        tuple(more.values()))  # fmt: skip
         self._searching, self._search_error = True, ""
         self.changed.emit()
         query, task, size, sort, plain, _more = asked
