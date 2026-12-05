@@ -46,12 +46,13 @@ class AgentKeys(QObject):
 
         self.app._call(lambda: self.app.client.agent_keys(), show, lambda _e: None)
 
-    def _run(self, fn, said: str, done=None) -> None:
+    def _run(self, fn, said, done=None) -> None:
+        """`said`: the flash's words, or a function of the hub's answer that makes them."""
         self._error = ""
 
         def ok(data: dict[str, Any]) -> None:
             self._keys = data.get("keys", [])
-            self.app.flash(said)
+            self.app.flash(said(data) if callable(said) else said)
             self.changed.emit()
             if done is not None:
                 done()
@@ -73,11 +74,14 @@ class AgentKeys(QObject):
             self._error = tr("Нужны имя ключа и сайт, например weather и api.weather.example")
             self.changed.emit()
             return
-        self._run(
-            lambda: self.app.client.set_agent_key(name, body, ticket),
-            tr("Ключ «{name}» сохранён в хабе", name=name),
-            self.saved.emit,
-        )
+
+        def said(data: dict[str, Any]) -> str:
+            """The name the hub keeps it by - the one the agent must give («weather-api» is kept as «weather_api»):
+            the answer's `name`, else its last key - the hub writes the one just saved last."""
+            listed = data.get("keys") or [{}]
+            return tr("Ключ «{name}» сохранён в хабе", name=data.get("name") or listed[-1].get("name") or name)
+
+        self._run(lambda: self.app.client.set_agent_key(name, body, ticket), said, self.saved.emit)
 
     @Slot(str)
     def remove(self, name: str) -> None:

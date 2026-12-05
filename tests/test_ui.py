@@ -7645,6 +7645,20 @@ def test_the_agents_api_keys_in_the_window(qapp):
         quick.close()
 
 
+def test_a_saved_agent_key_is_named_as_the_hub_keeps_it(app):
+    """The settings' audit («рядом» 3 by Н6): the flash said the name as typed («weather-api»), while the hub keeps
+    it as «weather_api» - the name the agent must give; now it says the hub's."""
+    client, conns, keys = app.client, app.connections, app.agent_keys
+    client.set_agent_key = lambda name, body, ticket: FakeClient.set_agent_key(client, name.replace("-", "_"), body,
+                                                                              ticket)  # fmt: skip
+    wait_until(lambda: conns.state == "new")
+    conns.createPassword("секрет-1", "секрет-1")
+    wait_until(lambda: conns.state == "open" and not app.bg.busy)
+    keys.save("Weather-API", "api.weather.example", "", "", "w-1")
+    wait_until(lambda: keys.items and not app.bg.busy)
+    assert app.flashText == "Ключ «weather_api» сохранён в хабе"
+
+
 def test_a_coordinators_board_in_the_window(qapp):
     """16.4 (D50): the open coordinator's tasks - a bar over the composer, what waits for the user first; the board
     with each task's agent, model, status, time, cost and check; its tasks' requests show on its card."""
