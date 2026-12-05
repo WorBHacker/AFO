@@ -342,7 +342,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.ripgrep = Fetcher(bus, enabled=settings.fetch_ripgrep)
         app.state.programs = ProgramCatalog(bus, db, settings.programs_interval_s)
         app.state.backup = DailyBackup(paths.db, paths.backups, settings.backup_interval_s)
-        app.state.keeper = Keeper(db, paths.root)  # what the hub keeps on disk within D30's limits
+        app.state.keeper = Keeper(db, paths.root, bus)  # what the hub keeps on disk within D30's limits
         app.state.terminals = TerminalManager(bus, db, paths.terminals)
         app.state.chat.terminals, app.state.chat.processes = app.state.terminals, app.state.processes
         app.state.symbols = app.state.chat.symbols  # one index for the window's queries and the models' tools

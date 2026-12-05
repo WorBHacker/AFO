@@ -31,8 +31,9 @@ from typing import Any
 
 from common.i18n import tr
 
-from . import checkpoints, director
+from . import checkpoints, director, visual
 from .db import Database, utc_now
+from .events import EventBus
 from .terminals import prune_logs
 
 log = logging.getLogger("hub.retention")
@@ -235,6 +236,51 @@ def prune_all(db: Database, root: Path, now: float | None = None) -> dict[str, i
     }
 
 
+def lost_records(db: Database, media: Path) -> tuple[int, list[str], list[dict[str, Any]]]:
+    """The Studio's pictures, videos and sounds whose file the pruning took (the Studio's audit, А6): they stayed
+    «готово» in «Последние» with nothing behind them - no preview, «картинки ещё нет» at a click. Such a record goes,
+    with what is left of its files: a video's MP4 and poster are younger than its result, outlive it and take the
+    room, nobody's. Not a film's scene's clip (the film keeps its files and its records), nor the source of an
+    improvement that waits or goes on. How many files went, the jobs' ids and the pieces' rows - for the windows.
+    Blocking; the database's lock only for the rows."""
+    if not media.is_dir():  # nothing to compare the rows with
+        return 0, [], []
+
+    def read(conn: sqlite3.Connection) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        stay = director.kept(conn)
+        for (how,) in conn.execute("SELECT enhance FROM visual_jobs WHERE status IN ('queued', 'running') "
+                                   "AND enhance != ''"):  # fmt: skip
+            with contextlib.suppress(ValueError, AttributeError):
+                stay.add(str(json.loads(how).get("job") or ""))
+        jobs = conn.execute("SELECT * FROM visual_jobs WHERE status = 'done' AND file != ''").fetchall()
+        pieces = conn.execute("SELECT * FROM sound_pieces WHERE status = 'done' AND file != ''").fetchall()
+        return [j for j in map(visual._row, jobs) if j["id"] not in stay], [dict(p) for p in pieces]
+
+    jobs, pieces = db.call(read)
+    files, gone = 0, []
+    for found in jobs:
+        if (media / found["file"]).is_file():
+            continue
+        left = visual.own_files(media, found)
+        try:
+            visual.unlink_all(left)
+        except OSError:  # a player holds one: the next pruning
+            continue
+        files += len(left)
+        gone.append(found["id"])
+    lost = [found for found in pieces if not (media / found["file"]).is_file()]
+
+    def forget(conn: sqlite3.Connection) -> None:
+        conn.executemany("DELETE FROM visual_jobs WHERE id = ? AND status = 'done'", [(job_id,) for job_id in gone])
+        conn.executemany("DELETE FROM sound_pieces WHERE id = ? AND status = 'done'", [(p["id"],) for p in lost])
+
+    if gone or lost:
+        db.call(forget)
+        log.info("the Studio's records without their file removed: %d job(s) with %d file(s) left, %d sound(s)",
+                 len(gone), files, len(lost))  # fmt: skip
+    return files, gone, lost
+
+
 def goals_kept(conn: sqlite3.Connection, now: float | None = None) -> tuple[list[Path], set[str]]:
     """The projects' folders, and the goals whose checkpoints' refs stay (11.6): open ones, and those ended within
     D30's term; the others' refs go - and those of goals gone with their chat."""
@@ -248,9 +294,10 @@ def goals_kept(conn: sqlite3.Connection, now: float | None = None) -> tuple[list
 class Keeper:
     """Prunes at the hub's start and every PRUNE_EVERY_S after."""
 
-    def __init__(self, db: Database, root: Path):
+    def __init__(self, db: Database, root: Path, bus: EventBus | None = None):
         self._db = db
         self._root = root
+        self._bus = bus  # the windows are told of the Studio's records that went (А6)
         self._task: asyncio.Task | None = None
         self._pruning = asyncio.Lock()  # «Очистить сейчас» while the timer's prune runs: one after the other
 
@@ -266,6 +313,13 @@ class Keeper:
     async def prune(self) -> dict[str, int]:
         async with self._pruning:
             removed = await asyncio.to_thread(prune_all, self._db, self._root)
+            files, jobs, pieces = await asyncio.to_thread(lost_records, self._db, self._root / "media")
+            removed["pictures"] += files
+            if self._bus is not None:
+                for job_id in jobs:
+                    await self._bus.publish("visual.deleted", {"id": job_id}, persist=False)
+                for found in pieces:
+                    await self._bus.publish("sound.piece", {"piece": {**found, "status": "removed"}})
             roots, live = await self._db.acall(goals_kept)
             removed["goal_refs"] = await asyncio.to_thread(
                 lambda: sum(len(checkpoints.prune(root, live)) for root in roots))  # fmt: skip

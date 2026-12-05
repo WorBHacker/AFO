@@ -4,6 +4,7 @@ from a real one - stable-diffusion.cpp on Vulkan can answer «success» with a f
 import asyncio
 import base64
 import json
+import os
 import random
 import shutil
 import struct
@@ -1501,6 +1502,64 @@ def test_pictures_a_stopped_hub_left_going_fail(hub):
     assert hub.portal.call(hub.app.state.visual.start) == 1
     left = hub.get("/v1/visual/jobs/left").json()["job"]
     assert left["status"] == "failed" and "перезапускался" in left["error"]
+
+
+def test_a_record_whose_file_the_cleaning_took_goes_with_what_is_left_of_it(hub):
+    """The Studio's audit, А6: the cleaning of old pictures removes files (past the term, or the oldest over the
+    size) and knew nothing of the records. A picture stayed «готово» in «Последние» with no preview and «картинки ещё
+    нет» at a click; a sound the same; and of a video its result went first (the oldest of its files) while its MP4
+    and poster stayed, nobody's, taking the room. Now such a record goes with what is left of its files, and the
+    windows are told. A film's scene's clip is the film's: its files are kept, its record too."""
+    from hub import director
+
+    _install(hub)
+    state = hub.app.state
+    month = state.visual.media / "2026-01"
+    month.mkdir(parents=True, exist_ok=True)
+
+    def aged(name, days):
+        path = month / name
+        path.write_bytes(b"x" * 100)
+        at = time.time() - days * 86400
+        os.utime(path, (at, at))
+        return path
+
+    aged("aaaa00000001.png", 120)  # an old picture
+    aged("aaaa00000002.webp", 120)  # an old video: the engine's result ...
+    left = [aged("aaaa00000002.mp4", 1), aged("aaaa00000002.jpg", 1)]  # ... its MP4 and poster made the other day
+    fresh = aged("aaaa00000003.png", 1)
+    aged("aaaa00000004.wav", 120)  # an old sound
+    kept = aged("aaaa00000005.wav", 1)
+
+    def rows(conn):
+        for job_id, kind, name in (("aaaa00000001", "image", "aaaa00000001.png"),
+                                   ("aaaa00000002", "video", "aaaa00000002.webp"),
+                                   ("aaaa00000003", "image", "aaaa00000003.png"),
+                                   ("aaaa00000006", "video", "aaaa00000006.webp")):  # fmt: skip
+            conn.execute(
+                "INSERT INTO visual_jobs (id, kind, prompt, model_id, width, height, seed, status, file) "
+                "VALUES (?, ?, 'a fox', 'draw', 512, 512, 1, 'done', ?)",
+                (job_id, kind, "2026-01/" + name),
+            )
+        for piece_id in ("aaaa00000004", "aaaa00000005"):
+            conn.execute("INSERT INTO sound_pieces (id, kind, words, status, file) VALUES (?, 'music', 'rain', "
+                         "'done', ?)", (piece_id, f"2026-01/{piece_id}.wav"))  # fmt: skip
+        film_id = director.new_film(conn, idea="Ролик о лампе", seconds=3, checks=False)["id"]
+        conn.execute("INSERT INTO film_scenes (film_id, n, mode, words, prompt, frames, job_id, status) VALUES "
+                     "(?, 1, 'picture', 'Лампа', 'a lamp', 72, 'aaaa00000006', 'done')", (film_id,))  # fmt: skip
+
+    state.db.call(rows)
+    removed = hub.post("/v1/support/retention/prune").json()["removed"]
+    assert removed["pictures"] == 5  # three old files, and the video's two left without it
+    assert not [path for path in left if path.exists()]  # the old code: both stayed, nobody's
+    assert fresh.is_file() and kept.is_file()
+    jobs = {job["id"] for job in hub.get("/v1/visual/jobs").json()["jobs"]}
+    assert jobs == {"aaaa00000003", "aaaa00000006"}  # the old code: all four, two of them «done» with no file
+    assert [piece["id"] for piece in hub.get("/v1/sound/pieces").json()["pieces"]] == ["aaaa00000005"]
+    assert {p["id"] for kind, p in hub.seen if kind == "visual.deleted"} == {"aaaa00000001", "aaaa00000002"}
+    told = [p["piece"] for kind, p in hub.seen if kind == "sound.piece"]
+    assert [(piece["id"], piece["status"]) for piece in told] == [("aaaa00000004", "removed")]
+    assert hub.post("/v1/support/retention/prune").json()["removed"]["pictures"] == 0
 
 
 def test_the_hub_stopping_with_a_queue_begins_nothing_and_says_what_was_left(hub):
