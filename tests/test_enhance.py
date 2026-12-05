@@ -147,6 +147,21 @@ def install(hub, name):  # noqa: F811
     return wait_part(hub, name, "ready", "missing")
 
 
+def test_download_of_an_improving_part_pressed_twice_at_once_is_one_download(stand):
+    """The Studio's audit, Б19 (two «Скачать») - «Улучшить ролик»'s parts, as the sound's: two requests in the same
+    instant both saw «not fetched» and both began - two downloads into one file. Now one."""
+    hub = stand  # noqa: F811
+    service = hub.app.state.enhance
+
+    async def twice():
+        return await asyncio.gather(service.install("smooth"), service.install("smooth"))
+
+    hub.portal.call(twice)
+    assert wait_part(hub, "smooth", "ready", "missing")["state"] == "ready"
+    asked = [p for p in FakeSources.asked if p.endswith("windows.zip")]
+    assert len(asked) == 1, asked  # the old code: 2
+
+
 def files_in(folder):
     return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
 

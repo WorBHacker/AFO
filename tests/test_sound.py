@@ -49,6 +49,7 @@ class FakeSources(BaseHTTPRequestHandler):
 
     port = 0
     slow = 0.0  # seconds a chunk of a model's file
+    late = 0.0  # seconds before an archive of the engine begins to come
     corrupt: ClassVar[set] = set()  # the parts whose file comes with a wrong byte
     asked: ClassVar[list] = []
 
@@ -64,6 +65,8 @@ class FakeSources(BaseHTTPRequestHandler):
             self.send_header("content-range", f"bytes {first}-{first + len(data) - 1}/{whole}")
         self.end_headers()
         try:
+            if self.late and kind == "application/zip":
+                time.sleep(self.late)
             for at in range(0, len(data), 1 << 18):
                 self.wfile.write(data[at : at + (1 << 18)])
                 if self.slow and kind == "application/octet-stream":
@@ -100,6 +103,7 @@ def stand(hub, monkeypatch, tmp_path):  # noqa: F811
     files'; what the program was asked - `stand.asked()`."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeSources)
     FakeSources.port, FakeSources.slow, FakeSources.corrupt, FakeSources.asked = server.server_port, 0.0, set(), []
+    FakeSources.late = 0.0
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{server.server_port}")
     monkeypatch.setenv(hf.BASE_ENV, f"http://127.0.0.1:{server.server_port}")
@@ -388,6 +392,48 @@ def test_a_part_broken_on_the_way_stopped_and_removed(stand):
     assert left.read_bytes() == MODELS["effects"]
     removed = hub.delete("/v1/sound/parts/effects").json()
     assert part(removed, "effects")["state"] == "missing" and removed["engine"]["ready"] and not left.exists()
+
+
+def test_the_stop_of_a_part_that_waits_for_the_engine_answers_at_once(stand):
+    """The Studio's audit, Б8: the engine of sound is one for all its parts and is fetched by one of them at a time.
+    A second part asked for meanwhile waited for the first's archive - and so did its «Стоп»: the button stood, the
+    answer came when the engine had come (and «Удалить» and the hub's end waited with it). Now a part that waits
+    for the engine looks at its own stop."""
+    hub = stand  # noqa: F811
+    FakeSources.late = 3.0  # the engine comes slowly
+    assert hub.post("/v1/sound/parts/voice").status_code == 200
+    deadline = time.monotonic() + 10
+    while not [p for p in FakeSources.asked if p.startswith("/download/")]:
+        assert time.monotonic() < deadline, "the engine was not asked for"
+        time.sleep(0.02)
+    assert hub.post("/v1/sound/parts/music").status_code == 200  # behind «voice»: waits for the engine
+    time.sleep(0.2)
+    began = time.monotonic()
+    stopped = part(hub.post("/v1/sound/parts/music/stop").json(), "music")
+    assert time.monotonic() - began < 1.5  # the old code: when the engine's archives had come
+    assert (stopped["state"], stopped["error"]) == ("missing", "")
+    assert part(hub.get("/v1/sound").json(), "voice")["state"] == "loading"  # the other goes on
+    FakeSources.late = 0.0
+    assert wait_part(hub, "voice", "ready", "missing")["state"] == "ready"
+    assert not [p for p in FakeSources.asked if p.endswith(audio_cpp.PARTS["music"]["path"])]
+
+
+def test_download_pressed_twice_at_once_is_one_download(stand):
+    """The Studio's audit, Б19 (two «Скачать»): whether a part is being fetched was looked at before the disk was
+    asked for its room - two requests in the same instant both saw «not fetched» and both began: two downloads
+    wrote one file, and «Стоп» reached only the second. Now it is looked at again right before the download is
+    begun."""
+    hub = stand  # noqa: F811
+    service = hub.app.state.sound
+
+    async def twice():
+        return await asyncio.gather(service.install("effects"), service.install("effects"))
+
+    hub.portal.call(twice)
+    assert wait_part(hub, "effects", "ready", "missing")["state"] == "ready"
+    asked = [p for p in FakeSources.asked if p.endswith(audio_cpp.PARTS["effects"]["path"])]
+    assert len(asked) == 1, asked  # the old code: 2
+    assert audio_cpp.model_file(service.models, "effects").read_bytes() == MODELS["effects"]
 
 
 BOARD = {"scenes": [

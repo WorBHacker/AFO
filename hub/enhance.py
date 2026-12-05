@@ -696,6 +696,10 @@ class Enhance:
             raise EnhanceError(tr("на диске мало места: нужно {need} ГБ, свободно {free} ГБ",
                                   need=decimal(f"{(needs + ROOM) / 2**30:.1f}"),
                                   free=decimal(f"{free / 2**30:.1f}")), 507)  # fmt: skip
+        # (the Studio's audit, Б19) looked at again, with no `await` before the download is begun: a second «Скачать»
+        # in the same instant saw «not fetched» too - two downloads into one file, «Стоп» reaching only the second
+        if (going := self._loads.get(part)) is not None and going["going"]:
+            return await self.state()
         load = self._loads[part] = {"got": 0, "total": whole, "error": "", "going": True, "cancel": threading.Event()}
         load["task"] = asyncio.create_task(self._install(part, load, runtime))
         return await self._changed()

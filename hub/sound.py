@@ -132,6 +132,10 @@ class Sound:
             raise SoundError(tr("на диске мало места: нужно {need} ГБ, свободно {free} ГБ",
                                 need=decimal(f"{(size + ROOM) / 2**30:.1f}"),
                                 free=decimal(f"{free / 2**30:.1f}")), 507)  # fmt: skip
+        # (the Studio's audit, Б19) looked at again, with no `await` before the download is begun: a second «Скачать»
+        # in the same instant saw «not fetched» too - two downloads into one file, «Стоп» reaching only the second
+        if (going := self._loads.get(part)) is not None and going["going"]:
+            return await self.state()
         load = self._loads[part] = {"got": 0, "total": size, "stage": "engine", "error": "", "going": True,
                                     "cancel": threading.Event()}  # fmt: skip
         load["task"] = asyncio.create_task(self._install(part, load))
@@ -148,6 +152,12 @@ class Sound:
 
     async def _engine_here(self, load: dict[str, Any]) -> None:
         build = await self.build()
+        # (the Studio's audit, Б8) another part fetches the engine: this one's «Стоп» is looked at while it waits -
+        # it answered only when the engine had come. A lock nobody holds is taken with no pause: nothing slips in
+        while self._engine.locked():
+            if load["cancel"].is_set():
+                raise hf.Cancelled()
+            await asyncio.sleep(0.1)
         async with self._engine:
             if await asyncio.to_thread(audio_cpp.find, self.tools, build) is not None:
                 return
