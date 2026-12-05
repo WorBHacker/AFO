@@ -7179,6 +7179,57 @@ def test_a_settings_file_with_a_bom_is_read_a_huge_one_is_not_and_a_failed_write
     wait_until(lambda: not app.bg.busy and app.flashError and app.flashText.startswith("Файл не записан"))
 
 
+def test_the_window_maximized_goes_to_the_file_and_back_as_it_is(qapp, tmp_path):
+    """The settings' audit (Н66): «окно во весь экран» was read from app.ini (the state at the last quit) and loaded
+    only into app.ini - a maximized window went to the file as «нет», and a file's «да» changed nothing, then the
+    quit wrote the real state over it. Now the window's own state goes out and comes in; a window hidden in the tray
+    comes maximized when it is shown."""
+    from PySide6.QtGui import QWindow
+
+    from app.ui.main import QuickApp
+
+    maximized = QWindow.Visibility.Maximized
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        transfer = app.transfer_view
+        quick.window.showMaximized()
+        wait_until(lambda: quick.window.visibility() == maximized)
+        target = tmp_path / "all.json"
+        transfer.exportTo(target.as_uri())
+        wait_until(lambda: not app.bg.busy and target.exists())
+        saved = json.loads(target.read_text(encoding="utf-8"))
+        assert saved["window"]["quick/maximized"] == "true"  # as the window is, not as app.ini had it
+
+        saved["window"] = {"quick/maximized": "false"}
+        target.write_text(json.dumps(saved), encoding="utf-8")
+        assert transfer.openFile(target.as_uri())
+        wait_until(lambda: not app.bg.busy and transfer.parts)
+        window = next(p for p in transfer.parts if p["id"] == "window")
+        assert [(i["what"], i["actionText"]) for i in window["items"]] == [("окно во весь экран", "изменится")]
+        transfer.apply()
+        wait_until(lambda: not app.bg.busy and not transfer.parts)
+        wait_until(lambda: quick.window.visibility() != maximized)
+
+        quick.quit_app = lambda: None  # (a hidden window with no tray quits AFO)
+        app.set_tray(True)  # the offscreen platform has no tray: as on the desktop
+        quick.window.hide()  # in the tray: it comes maximized when shown
+        saved["window"] = {"quick/maximized": "true"}
+        target.write_text(json.dumps(saved), encoding="utf-8")
+        assert transfer.openFile(target.as_uri())
+        wait_until(lambda: not app.bg.busy and transfer.parts)
+        transfer.apply()
+        wait_until(lambda: not app.bg.busy and not transfer.parts)
+        assert not quick.window.isVisible() and quick.maximized()  # shown maximized (show_window; offscreen Qt
+        # draws a shown window normal whatever its state, so that step is Windows' own)
+        quick.close()  # quit from the tray: the state to come is kept, not «not maximized» of a hidden window
+        assert quick.settings.value("quick/maximized") in (True, "true")
+    finally:
+        quick.close()
+
+
 def test_a_late_answer_about_one_file_never_lands_on_the_next(app, tmp_path):
     """The settings' audit (Н64, «рядом» Р3, Р5): file A's look was slow, the sheet closed, file B opened - A's look
     came last and its lines were shown while «Загрузить выбранное» sent B; a password's ticket that came after the

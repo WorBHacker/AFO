@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QPoint, QProcess, QSettings, QTimer
+from PySide6.QtCore import QPoint, QProcess, QSettings, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
@@ -86,8 +86,11 @@ def restore_geometry(window: QWindow, settings: QSettings, *, show: bool = True)
     return maximized
 
 
-def save_geometry(window: QWindow, settings: QSettings) -> None:
-    maximized = window.visibility() == QWindow.Visibility.Maximized
+def save_geometry(window: QWindow, settings: QSettings, maximized: bool | None = None) -> None:
+    """`maximized`: the window's own word when it is hidden in the tray (QuickApp.maximized) - hidden, it is not
+    «Maximized» to Qt, and a maximized window quit from the tray came back normal."""
+    if maximized is None:
+        maximized = window.visibility() == QWindow.Visibility.Maximized
     settings.setValue("quick/maximized", maximized)
     if not maximized:
         g = window.geometry()
@@ -170,6 +173,7 @@ class QuickApp:
         self.snap = snap.install(app, self.window)  # Windows' snapping to edges and corners, Win+arrows
         self.stop_key = install_stop_key(app, self.window, self.controller.computer_view)  # Ctrl+Alt+End (D41)
         self._maximize = restore_geometry(self.window, self.settings, show=not hidden) and hidden
+        self.controller.transfer_view.use_window(self.maximized, self.maximize)  # «окно во весь экран» (Н66)
         # notices outside the window (D21): an agent waits for an answer, or finished, while the window is behind
         # in front: shown and active - a window hidden in the tray (43.2) is not, its notices go to the tray
         self.notifier = Notifier(lambda: self.window is not None and self.window.isVisible() and self.window.isActive(),
@@ -210,6 +214,26 @@ class QuickApp:
         self.window.show()
         self.window.raise_()
         self.window.requestActivate()
+
+    def maximized(self) -> bool:
+        """Whether the window is maximized now - or, hidden in the tray, comes so when shown (the settings' audit,
+        Н66: «Перенос настроек» read app.ini, the state at the last quit)."""
+        if self.window is None:
+            return False
+        if self.window.isVisible():
+            return self.window.visibility() == QWindow.Visibility.Maximized
+        return self._maximize or bool(self.window.windowStates() & Qt.WindowState.WindowMaximized)
+
+    def maximize(self, on: bool) -> None:
+        """The window maximized or not, as a loaded settings file says; hidden in the tray - so when it is shown."""
+        if self.window is None:
+            return
+        if self.window.isVisible():
+            self.window.showMaximized() if on else self.window.showNormal()
+            return
+        self._maximize = on
+        if not on:
+            self.window.setWindowStates(self.window.windowStates() & ~Qt.WindowState.WindowMaximized)
 
     def _shown(self) -> None:
         """The window hidden: in the tray (the cross, 43.2) - AFO goes on; closed - AFO quits: after «Выход» everything
@@ -257,7 +281,7 @@ class QuickApp:
         """Another language (Settings, 10.5): this window goes and a new one opens, its texts made in that language
         as it starts. The hub, its chats and agents go on (D2)."""
         if self.window is not None:
-            save_geometry(self.window, self.settings)  # before the new window reads it
+            save_geometry(self.window, self.settings, self.maximized())  # before the new window reads it
         # the new one is the first AFO: this one's end written down, its lock and its socket let go (Н21)
         hand_over(self.single)
         self.single = None
@@ -272,7 +296,7 @@ class QuickApp:
     def close(self) -> None:
         if self.window is None:
             return
-        save_geometry(self.window, self.settings)
+        save_geometry(self.window, self.settings, self.maximized())
         if self.snap is not None:
             QGuiApplication.instance().removeNativeEventFilter(self.snap)
             self.snap = None

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -129,6 +130,13 @@ class TransferView(QObject):
         # the file open now, numbered: each answer belongs to the file it was asked for, and a late one about a file
         # closed since never lands on the next (the settings' audit, Н64)
         self._turn = 0
+        # the window itself (Н66): whether it is maximized, and maximizing it - QuickApp hands them in; without a
+        # window (the controller alone) app.ini's word stands for it
+        self._maximized: Callable[[], bool] | None = None
+        self._maximize: Callable[[bool], None] | None = None
+
+    def use_window(self, maximized: Callable[[], bool], maximize: Callable[[bool], None]) -> None:
+        self._maximized, self._maximize = maximized, maximize
 
     # ---------------------------------------------------------------- out
 
@@ -141,7 +149,10 @@ class TransferView(QObject):
             "projects/chatsHeight": self.app.projectChatsHeight,
             "terminals/height": terminals.panelHeight,
             "terminals/open": terminals.panelOpen,
-            "quick/maximized": self.app.settings.value("quick/maximized", False),
+            # the window as it is (Н66): app.ini says how it was at the last quit
+            "quick/maximized": self.app.settings.value("quick/maximized", False)
+            if self._maximized is None
+            else self._maximized(),
         }  # as the window has it now
         for key, value in layout.items():
             if (shown := layout_value(key, value)) is not None:
@@ -349,6 +360,8 @@ class TransferView(QObject):
                 self.app.chooseEffort(value)
             elif key == "chat/model":
                 self.app.chooseModel(value)
+            elif key == "quick/maximized" and self._maximize is not None:  # the window itself, not only app.ini (Н66)
+                self._maximize(value == "true")
             else:
                 self.app.settings.setValue(key, value)
 
