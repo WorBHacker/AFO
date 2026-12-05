@@ -2315,8 +2315,10 @@ class Controller(QObject):
         self.busy.discard(conversation_id)
         self.live.pop(conversation_id, None)
         # (Ч16) an answer whose own end came - replayed after a break of the link, too - is not one the hub lost: the
-        # status that says the chat is free would call it cut
+        # status that says the chat is free would call it cut; and when the status came first and did (`_end_dead_run`
+        # marks it after this), the mark goes too - the chat's next read would draw the card again
         self._stale_runs.discard(conversation_id or "")
+        self._interrupted.discard(conversation_id or "")
         went = self._going_on.pop(conversation_id or "", None)
         if conversation_id == self.current and self._chat_ask:
             self._set_chat_question(None)  # the answer ended: its question went with it

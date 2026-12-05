@@ -2260,6 +2260,23 @@ def test_an_answer_that_ended_while_the_link_was_down_is_not_called_cut(app):
     assert [row["key"] for row in app.messages.rows] == ["m1", "m2", "m3"]  # the old code: an error row after them
     assert not app.busyNow and app._stale_runs == set() and app._interrupted == set()
 
+    # the status may come back before the replay does: the card it draws goes when the answer's own end comes
+    on(event("chat.run_started", model_id="llama-swap/coder"))
+    on(event("chat.delta", kind="content", text="половина"))
+    app._render_live()
+    app._on_connected(False)
+    last = {**final, "id": 4}
+    app.client.histories["c1"] = {**HISTORY, "messages": [*HISTORY["messages"], final, last]}
+    app._on_connected(True)
+    app._show_status({**STATUS, "busy": []})  # the chat is free at the hub: the run looks lost
+    assert app.messages.rows[-1]["role"] == "error"
+    on(event("chat.message", message=last))
+    on(event("chat.done", message_id=4, usage={}, stats={}))
+    wait_until(lambda: not app.bg.busy)
+    # the code before: the card again after m4, put back by the chat's read
+    assert [row["key"] for row in app.messages.rows] == ["m1", "m2", "m3", "m4"]
+    assert not app.busyNow and app._stale_runs == set() and app._interrupted == set()
+
 
 def test_a_chat_read_while_its_answer_ended_is_read_again(app):
     """The «Чаты» audit, step 15 (finding Ч3): a chat's history is read on a pool thread, and the answer's last
