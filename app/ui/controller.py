@@ -2329,6 +2329,12 @@ class Controller(QObject):
 
     def _message_arrived(self, message: dict[str, Any], run: LiveRun | None) -> None:
         if self.messages.find(f"m{message['id']}") >= 0:
+            # shown already: a read of the chat brought it before this event did (they come by two ways). The row that
+            # was writing this answer has said its part - left there, it stayed, or ended as a cut copy of the answer
+            live = self.messages.find("live")
+            if message["role"] == "assistant" and live >= 0:
+                self._think_timer.stop()
+                self.messages.remove(live)
             return
         if message["role"] == "tool":  # results join the answers that asked for them
             for index, tools in rows.answered(self.messages.rows, message["content"]).items():

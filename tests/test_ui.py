@@ -2303,6 +2303,29 @@ def test_a_chat_read_while_its_answer_ended_is_read_again(app):
     assert not app.busyNow and app.messages.find("live") == -1  # the old code: busy until «Стоп»
 
 
+def test_a_chat_read_before_its_answers_events_shows_the_answer_once(app):
+    """The «Чаты» audit, step 15 (to findings Ч3 and Ч17), the other order: the chat's read comes back with the answer
+    whole and the chat free, and only then do the answer's message and its end reach the window (the read and the
+    events come by two ways). The message was known by then and left the row that had been writing it alone: that row
+    stayed for good on the old code, and after step 15 it ended as a second, cut copy of the answer. A row whose
+    message is already shown has said its part."""
+    opened(app)
+    on = app.on_event
+    on(event("chat.run_started", model_id="llama-swap/coder"))
+    on(event("chat.delta", kind="content", text="Отв"))
+    app._render_live()
+    said = [{"type": "text", "text": "Ответ"}]
+    final = {"id": 3, "role": "assistant", "model_id": "llama-swap/coder", "content": said}
+    app.client.histories["c1"] = {**HISTORY, "messages": [*HISTORY["messages"], final]}
+    app.openChat("c1")  # a click on it, the link back: the hub has the whole answer already
+    wait_until(lambda: not app.bg.busy)
+    on(event("chat.message", message=final))
+    on(event("chat.done", message_id=3, usage={"output_tokens": 2}, stats={"tok_s": 9.0}, cost_usd=0.0))
+    # step 15's code before this: m1, m2, m3 and «cut1» with «Отв»; the code before step 15: m1, m2, m3, live
+    assert [row["key"] for row in app.messages.rows] == ["m1", "m2", "m3"] and not app.busyNow
+    assert "9.0 т/с" in app.messages.rows[2]["footer"]
+
+
 def test_the_answer_after_a_tool_step_keeps_its_model(app):
     """The step with the tool calls is a message of its own; the answer that follows is the same run's: its
     author is that model, not a nameless cloud one."""
