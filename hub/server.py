@@ -115,7 +115,7 @@ from .ripgrep import Fetcher
 from .sandbox import orphans as sandbox_orphans
 from .schedule import Scheduler
 from .secrets import Masking, SecretStore, default_secret_store
-from .security import LocalOnlyMiddleware
+from .security import BodyLimit, LocalOnlyMiddleware
 from .settings import HubSettings
 from .setup import Setup
 from .sound import Sound
@@ -493,6 +493,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app = FastAPI(
         title="AFO hub", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
     )
+    app.add_middleware(BodyLimit)  # a file of settings of a gigabyte, refused by its length (the settings' audit, Н69)
     app.add_middleware(
         LocalOnlyMiddleware, allowed_hostnames=settings.allowed_hostnames, allowed_origins=settings.allowed_origins
     )

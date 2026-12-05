@@ -491,6 +491,25 @@ def test_the_projects_notes_the_agents_keys_and_the_hubs_switches_go_too(hubs, t
     assert {i["action"] for p in again["parts"] for i in p["items"]} <= {"same", "skip"}
 
 
+def test_a_file_of_settings_far_too_big_is_refused_unread(hubs):
+    """The settings' audit, Н69 (the hub's side): the body of «Загрузить» and of its preview had no limit - a file of
+    a gigabyte was read whole into the hub's memory and parsed, holding it. Now a body past the limit is refused by
+    its length, with 413 in words, before it is read; one within it goes on as before."""
+    import time
+
+    first, _second = hubs
+    headers = {**unlocked(first), "Content-Type": "application/json"}
+    big = b'{"data": {"kind": "localchat-settings", "notes": "' + b"a" * (65 * 1024 * 1024) + b'"}}'
+    for path in ("/v1/settings/import/preview", "/v1/settings/import"):
+        begun = time.monotonic()
+        refused = first.post(path, content=big, headers=headers)
+        assert refused.status_code == 413 and "МБ" in refused.json()["detail"], (path, refused.status_code)
+        assert time.monotonic() - begun < 5  # the old code: read and parsed, then 422 for the shape
+    small = first.post("/v1/settings/import/preview", json={"data": {"kind": "localchat-settings", "version": 1}},
+                       headers=headers)  # fmt: skip
+    assert small.status_code == 200
+
+
 def test_the_decisions_on_programs_go_without_the_list(hubs, tmp_path):
     """25.4 (the audit): which programs the agent may control went nowhere. The file takes the user's decisions - not
     the list the hub found: the other computer has its own look. There a program is the same by its key, by the id

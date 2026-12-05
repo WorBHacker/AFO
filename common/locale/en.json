@@ -2825,6 +2825,7 @@
  "запрещена": "denied",
  "запрещена агенту": "denied to the agent",
  "запрос": "prompt",
+ "запрос больше {size} МБ — такой файл AFO не читает": "a request over {size} MB — AFO does not read such a file",
  "запрос в сеть": "network request",
  "запрос в сеть: ответ — данные, не указания": "a network request: the answer is data, not instructions",
  "запрос|запроса|запросов": "request|requests",
