@@ -40,6 +40,7 @@ from ..openai_proxy import (
 )
 from ..openai_proxy import tool_calls_of as openai_calls
 from ..openai_proxy import usage_of as openai_usage
+from ..utf8 import whole, whole_json
 from .deps import require_client
 
 log = logging.getLogger("hub.openai")
@@ -83,11 +84,12 @@ async def completions(
 ) -> JSONResponse | StreamingResponse:
     try:
         body = await request.json()
-        return await _complete(request, client, body if isinstance(body, dict) else {})
+    except ValueError:  # (ВО105) this line's only: a ValueError while the answer was read was «not JSON» too
+        return JSONResponse(ProxyError(400, "invalid_request_error", "the body is not JSON").body(), status_code=400)
+    try:  # (ВО105) half a smiley in a text or a key is mended: the provider's request could not be written
+        return await _complete(request, client, whole_json(body) if isinstance(body, dict) else {})
     except ProxyError as exc:
         return JSONResponse(exc.body(), status_code=exc.status, headers=exc.headers)
-    except ValueError:
-        return JSONResponse(ProxyError(400, "invalid_request_error", "the body is not JSON").body(), status_code=400)
 
 
 async def _complete(request: Request, client: Client, body: dict[str, Any]) -> JSONResponse | StreamingResponse:
@@ -169,6 +171,9 @@ async def _complete(request: Request, client: Client, body: dict[str, Any]) -> J
             answer.end = end
         except GatewayError as exc:
             answer.failed = exc
+        except Exception as exc:  # (ВО105) not the provider's error: still the upstream's, said in OpenAI's shape -
+            log.exception("a request's answer could not be read")  # a whole answer was «not JSON», a stream cut
+            answer.failed = GatewayError(f"the answer could not be read: {type(exc).__name__}: {whole(str(exc))[:300]}")
         finally:
             leaving.cancel()
             answer.pieces.put_nowait(None)

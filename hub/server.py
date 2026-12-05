@@ -124,6 +124,7 @@ from .system_status import StatusMonitor
 from .telegram import TelegramBot
 from .terminals import TerminalManager
 from .tuning import Tuner
+from .utf8 import whole as _whole
 from .visual import Visual
 from .watch import ProjectWatcher
 
@@ -135,11 +136,6 @@ log = logging.getLogger("hub")
 # part that stops as it should is cut short by STOP_S.
 STOP_S = 30.0  # how long one part may take to stop
 LEFT_S = 5.0  # and how long it is told to stop again after that, before it is left behind
-
-
-def _whole(text: str) -> str:
-    """A text that can be written as UTF-8: half a smiley (a lone surrogate, from JSON's \\ud83d) becomes «?»."""
-    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 MISFITS = {  # (the settings' audit, Н32) what pydantic says of a value that does not fit, in the person's words

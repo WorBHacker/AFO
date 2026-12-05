@@ -474,6 +474,60 @@ def test_a_request_that_ended_leaves_one_row_and_one_the_provider_failed_none(se
     assert at_work(served) == []
 
 
+def test_half_a_smiley_in_a_request_is_mended_and_the_model_answers(served, slow):
+    """The internal errors' audit, ВО105: half a smiley - a lone surrogate, JSON's «\\ud83d», what a JavaScript client
+    sends when it cuts a string between the two halves - passed JSON's reading, and the provider's request could not
+    be written as UTF-8: the request without a stream was answered 400 «the body is not JSON» (any ValueError while
+    the answer was read was taken for that) and a stream was cut with no error line. Now every text of the body, the
+    keys too, is mended («?») as it is read, and the model answers."""
+    client = paid(served, slow)
+    slow.pieces = 1
+    tool = {"type": "function", "function": {"name": "f", "description": "half \ud83d a tool",
+            "parameters": {"type": "object", "properties": {"x\ud83d": {"type": "string"}}}}}  # fmt: skip
+    body = {"model": "paid/big", "messages": [{"role": "user", "content": "half \ud83d smiley"}], "tools": [tool]}
+    raw = json.dumps(body)  # ASCII: the lone half as its escape, as a client sends it
+    assert "\\ud83d" in raw
+    headers = {"Content-Type": "application/json"}
+    whole = client.post("/v1/openai/chat/completions", content=raw, headers=headers)
+    assert whole.status_code == 200, whole.text  # on the old code: 400 «the body is not JSON», the model not asked
+    assert whole.json()["choices"][0]["message"]["content"] == Slow.PIECE
+    asked = slow.asked[0]
+    assert asked["messages"][-1]["content"] == "half ? smiley"
+    assert asked["tools"][0]["function"]["description"] == "half ? a tool"
+    assert list(asked["tools"][0]["function"]["parameters"]["properties"]) == ["x?"]
+    streamed = json.dumps({**body, "stream": True})
+    with client.stream("POST", "/v1/openai/chat/completions", content=streamed, headers=headers) as response:
+        lines = [line.removeprefix("data: ") for line in response.iter_lines() if line.startswith("data: ")]
+    assert lines[-1] == "[DONE]" and len(slow.asked) == 2
+    not_json = client.post("/v1/openai/chat/completions", content=b'{"model": ', headers=headers)
+    assert not_json.status_code == 400 and not_json.json()["error"]["message"] == "the body is not JSON"
+
+
+class Breaking(Scripted):
+    """A provider whose own reading of the answer fails with what no provider's error is: its JSON, a number in it."""
+
+    async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+        self.asked.append({"messages": messages})
+        yield StreamEvent("content", "При")
+        raise ValueError("invalid literal for int() with base 10: 'x'")
+
+
+def test_a_failure_while_the_answer_is_read_is_the_upstreams_error(hub):
+    """The internal errors' audit, ВО105: an error of another kind than the provider's while the answer was read - a
+    ValueError above all - was answered 400 «the body is not JSON» to a request without a stream, and cut a stream
+    with no word. Now both are the upstream's error in OpenAI's shape, 502 or the stream's error line."""
+    provider = use(hub, Breaking(ANSWER))
+    body = {"model": "fake/echo", "messages": USER}
+    whole = hub.post("/v1/openai/chat/completions", json=body)
+    assert whole.status_code == 502, whole.text
+    assert whole.json()["error"]["type"] == "upstream_error" and "ValueError" in whole.json()["error"]["message"]
+    with hub.stream("POST", "/v1/openai/chat/completions", json={**body, "stream": True}) as response:
+        lines = [line.removeprefix("data: ") for line in response.iter_lines() if line.startswith("data: ")]
+    said = [json.loads(line) for line in lines if line != "[DONE]"]
+    assert "[DONE]" not in lines and said[-1]["error"]["type"] == "upstream_error", lines
+    assert len(provider.asked) == 2
+
+
 def budget(served, hard_usd: float) -> None:
     served.app.state.db.call(lambda c: budgets.upsert_budget(c, scope="total", period="month", soft_usd=None,
                                                              hard_usd=hard_usd))  # fmt: skip
