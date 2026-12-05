@@ -59,7 +59,7 @@ from . import (
 )
 from .approvals import trusted_skips
 from .autonomous import NOTE
-from .chat import CHAT_TOOLS, ChatService, Limits, Outcome, _attached
+from .chat import CHAT_TOOLS, TIME_LIMIT, ChatService, Limits, Outcome, _attached
 from .claude_code import PROVIDER as CLAUDE_CODE
 from .db import Database, utc_now
 from .delegate import (
@@ -257,6 +257,8 @@ def used_up(conn: sqlite3.Connection, run: dict[str, Any]) -> tuple[int, str | N
         return steps, f"the step limit ({run['max_steps']}) was reached"
     if run["budget_usd"] is not None and run["cost_usd"] >= run["budget_usd"]:
         return steps, f"the task's budget (${run['budget_usd']:g}) was reached at ${run['cost_usd']:.4f}"
+    if run["seconds"] >= run["max_minutes"] * 60:  # the time it worked, its waits for the person left out (#9)
+        return steps, TIME_LIMIT
     return steps, None
 
 
@@ -1582,9 +1584,10 @@ class AgentRunner:
         steps, used = await self._db.acall(lambda conn: used_up(conn, get_run(conn, run_id)))
         if used:  # (#3, #10) it goes on within what its launches before this one left: here, nothing
             raise GatewayError(used)
-        spent = (await self._db.acall(lambda conn: get_run(conn, run_id)))["cost_usd"]
-        limits = Limits(max_steps=run["max_steps"], deadline=time.monotonic() + run["max_minutes"] * 60,
-                        budget_usd=run["budget_usd"], autonomous=auto, spent_steps=steps, spent_usd=spent)  # fmt: skip
+        now = await self._db.acall(lambda conn: get_run(conn, run_id))
+        left_s = run["max_minutes"] * 60 - now["seconds"]  # the minutes are the task's too: less what it has worked
+        limits = Limits(max_steps=run["max_steps"], deadline=time.monotonic() + left_s, budget_usd=run["budget_usd"],
+                        autonomous=auto, spent_steps=steps, spent_usd=now["cost_usd"])  # fmt: skip
         model_id = run["model_id"]
         if auto and run.get("planner_model_id"):  # the planner plans; once the plan is made, the run's model goes on
             planned = await self._db.acall(lambda conn: autonomous.current_plan(conn, run_id) is not None)
@@ -1615,11 +1618,12 @@ class AgentRunner:
             self._held.discard(run_id)
             self._gpu.release()
         if self._chat.stopping:  # the hub stops, not the run: it goes on after the restart as it was left (start)
-            if (spent := outcome.totals) is not None and (spent.steps or spent.cost):
-                # (#10) ... with what it has spent so far written: it went on with its limits from zero
-                await self._db.acall(lambda conn: conn.execute(
-                    "UPDATE agent_runs SET steps = steps + ?, cost_usd = cost_usd + ? WHERE conversation_id = ?",
-                    (spent.steps, spent.cost, run_id)))  # fmt: skip
+            # (#10) ... with what it has spent so far written: it went on with its limits from zero
+            spent, worked = outcome.totals, max(outcome.seconds - outcome.waited, 0.0)
+            await self._db.acall(lambda conn: conn.execute(
+                "UPDATE agent_runs SET steps = steps + ?, cost_usd = cost_usd + ?, seconds = seconds + ?"
+                " WHERE conversation_id = ?",
+                (spent.steps if spent else 0, spent.cost if spent else 0.0, worked, run_id)))  # fmt: skip
             return
         if (why := self._why.pop(run_id, None)) and not outcome.detail:
             outcome.detail = why
@@ -1639,9 +1643,9 @@ class AgentRunner:
         def write(conn):
             conn.execute(
                 "UPDATE agent_runs SET status = ?, detail = ?, steps = steps + ?, cost_usd = cost_usd + ?,"
-                " ended_at = ? WHERE conversation_id = ?",
+                " seconds = seconds + ?, ended_at = ? WHERE conversation_id = ?",
                 (status, outcome.detail or None, totals.steps if totals else 0, totals.cost if totals else 0.0,
-                 utc_now(), run_id),
+                 max(outcome.seconds - outcome.waited, 0.0), utc_now(), run_id),
             )  # fmt: skip
             conn.execute(  # a batch's task: the board says how it ended (16.1); one with criteria - checked next (16.3)
                 "UPDATE delegated_tasks SET status = CASE WHEN ? = 'done' AND criteria IS NOT NULL THEN 'checking'"

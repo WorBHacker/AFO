@@ -72,6 +72,17 @@ OPENAI = "openai"  # an outside client through /v1/openai
 ASKER: ContextVar[str] = ContextVar("asker", default=AGENT)  # nobody named: a person's unattended work
 # the turn counted on the card in this context (`GpuCard.turn`) - whose, on which card; None - none, or a cloud one
 HELD: ContextVar[tuple[GpuCard, str] | None] = ContextVar("held", default=None)
+
+
+class Stood:
+    """How long a turn has stood aside (`aside`), in seconds: waiting for the person or for its delegated tasks is
+    not its work, and its time limit does not count it (the agents' audit, #9)."""
+
+    def __init__(self) -> None:
+        self.seconds = 0.0
+
+
+STOOD: ContextVar[Stood | None] = ContextVar("stood", default=None)  # the turn's own (hub/chat.py `_run`)
 # what work without the person waiting for their local turn says (portion 6)
 PERSON_WORDS = N_("видеокарта отвечает в вашем чате — продолжу после его ответа")
 QUIET_S = 180.0  # background work waits for the card still this long (48.9б2): time to think of the next message
@@ -322,6 +333,17 @@ def aside() -> Iterator[None]:
     """The turn counted in this context waits here for the person - an approval, a question - or for work without
     them (its delegated tasks): meanwhile it does not hold that work back, or it would wait for itself (portion 6).
     Nested, or with no local turn here - nothing."""
+    stood, began = STOOD.get(), time.monotonic()
+    try:
+        with _aside_on_the_card():
+            yield
+    finally:
+        if stood is not None:  # the same turn's clock, whichever task of it waited
+            stood.seconds += time.monotonic() - began
+
+
+@contextlib.contextmanager
+def _aside_on_the_card() -> Iterator[None]:
     held = HELD.get()
     if held is None:
         yield

@@ -1329,9 +1329,10 @@ def test_a_runs_limits_go_on_counting_after_the_hub_restarts(served, repo, monke
     assert reader.waiting.wait(20)  # two steps made, its third request waits
     served.close()
     with closing(sqlite3.connect(data_paths().db)) as conn:
-        kept = conn.execute("SELECT status, steps, cost_usd FROM agent_runs WHERE conversation_id = ?",
+        kept = conn.execute("SELECT status, steps, cost_usd, seconds FROM agent_runs WHERE conversation_id = ?",
                             (run_id,)).fetchone()  # fmt: skip
     assert kept[0] == "running" and kept[1] >= 2 and kept[2] == pytest.approx(0.024)  # the old code: 0 and 0.0
+    assert kept[3] > 0  # ... and how long it worked (#9: its minutes are the task's too)
 
     reader.hold = False
     after = cc.LiveHub()

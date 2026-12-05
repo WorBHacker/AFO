@@ -107,7 +107,7 @@ from .events import EventBus
 from .gateway import Completion, Gateway, GatewayError, ProviderError, blocks_to_prompt_text
 from .gateway.base import BROKE_OFF, GOES_ON, INVALID_JSON, cost_usd, goes_on, tool_result_block, until_cancelled
 from .gateway.text_calls import from_text
-from .gpu_card import AGENT, ASKER, CHAT, PERSON_WORDS, GpuCard, aside, named, rank
+from .gpu_card import AGENT, ASKER, CHAT, PERSON_WORDS, STOOD, GpuCard, Stood, aside, named, rank
 from .projects import ProjectError, get_project, list_projects, resolve_inside
 from .secret_filter import clean
 from .symbols import SymbolIndex
@@ -660,6 +660,8 @@ class ChatService:
         outcome = outcome or Outcome()
         began = time.monotonic()
         local = model.get("locality") != "cloud"
+        stood = Stood()  # what of its time it waited for the person, or for its tasks (#9)
+        STOOD.set(stood)
         try:
             with named(asker), self.card.turn(asker, local):
                 await self._steps(conversation_id, model, effort, cancel, client_id, limits or Limits(), outcome,
@@ -684,6 +686,7 @@ class ChatService:
                 watch.cancel()
             outcome.limit = self._at_limit.pop(conversation_id, "")
             outcome.seconds = time.monotonic() - began
+            outcome.waited = min(stood.seconds, outcome.seconds)
             await self._after_turn(conversation_id)
             self._runs.pop(conversation_id, None)
             if on_end is not None:
@@ -823,7 +826,8 @@ class ChatService:
         own_steps = max(limits.max_steps - limits.spent_steps, 0)  # this launch's: the task's, less what it used
         for step in range(own_steps + 2 + last_words):
             if limits.autonomous and self.autonomy is not None:  # paused by the user; what it should hear first
-                await self.autonomy.wait_resumed(conversation_id, cancel)
+                with waiting():  # a pause is the person's time, not the task's (#9)
+                    await self.autonomy.wait_resumed(conversation_id, cancel)
                 if cancel.is_set():  # stopped while paused, or between steps: the window hears the answer ended
                     await self._bus.publish("chat.done", run.done(conversation_id, message_id, completion,
                                                                   cancelled=True))  # fmt: skip
@@ -835,7 +839,8 @@ class ChatService:
                 # while their local turn goes on (portion 6): llama-swap would swap the two models at each request
                 await self._bus.publish("chat.loading", {"conversation_id": conversation_id, "text": tr(PERSON_WORDS),
                                                          "memory": ""}, persist=False)  # fmt: skip
-                await self.card.after_person(cancel)
+                with waiting():
+                    await self.card.after_person(cancel)
                 if cancel.is_set():
                     await self._bus.publish("chat.done", run.done(conversation_id, message_id, completion,
                                                                   cancelled=True))  # fmt: skip
@@ -995,8 +1000,11 @@ class ChatService:
                 await self._bus.publish("chat.done", run.done(conversation_id, message_id, completion, cancelled=True))
                 outcome.status = "cancelled"
                 return
-            if limits.deadline is not None and time.monotonic() > limits.deadline:
-                raise GatewayError("the task's time limit was reached; give it more time or a narrower task")
+            # (the agents' audit, #9) the time it waited for the person - a pause, its question, a card - or for its
+            # delegated tasks is not counted: the deadline stood still at the launch, and an answer given an hour
+            # later ended the task at its next step
+            if limits.deadline is not None and time.monotonic() - stood_now() > limits.deadline:
+                raise GatewayError(TIME_LIMIT)
             if limits.budget_usd is not None and limits.spent_usd + run.cost >= limits.budget_usd:
                 raise GatewayError(f"the task's budget (${limits.budget_usd:g}) was reached at "
                                    f"${limits.spent_usd + run.cost:.4f}")  # fmt: skip
@@ -2037,6 +2045,27 @@ class Limits:
     spent_usd: float = 0.0
 
 
+TIME_LIMIT = "the task's time limit was reached; give it more time or a narrower task"
+
+
+def stood_now() -> float:
+    """How long the turn running here has stood aside so far (`gpu_card.aside`, `waiting`)."""
+    stood = STOOD.get()
+    return stood.seconds if stood is not None else 0.0
+
+
+@contextlib.contextmanager
+def waiting():
+    """The turn waits here for the person - its time limit does not count it (#9). Its card and its question wait
+    in `gpu_card.aside`, which keeps the same clock."""
+    stood, began = STOOD.get(), time.monotonic()
+    try:
+        yield
+    finally:
+        if stood is not None:
+            stood.seconds += time.monotonic() - began
+
+
 def spent_tokens(usage: dict[str, int]) -> int:
     """The tokens a run used as a goal counts them: the prompt without what was read from the cache, and the
     answer."""
@@ -2052,6 +2081,7 @@ class Outcome:
     detail: str = ""
     totals: RunTotals | None = None
     seconds: float = 0.0  # how long the run took
+    waited: float = 0.0  # ... and how long of that it waited for the person or for its delegated tasks (#9)
     limited: bool = False  # it ended at its step limit (an error for a chat, a turn's end for a goal)
     subscription: float | None = None  # Claude Code's subscription limit was reached: when it resets (0 - unsaid)
     limit: str = ""  # stopped at a limit of its own, not by the user (`stop_at_limit`): «time» or «tokens» (ВО13)

@@ -126,6 +126,58 @@ def test_the_limits_of_a_run(hub, repo):  # noqa: F811
     assert ends[0].status == "error" and "time limit" in ends[0].detail
 
 
+def test_waiting_for_the_person_is_not_the_tasks_time(hub, repo):  # noqa: F811
+    """The agents' audit, #9: a task's deadline was one moment ahead of its start, looked at after each step - the
+    time it waited for the person moved nothing. The agent asked, the person answered an hour later, and the next
+    step ended the task: «the task's time limit was reached». Now a card, a question and a pause are the person's
+    time: here the card waits longer than the task has left, and the task goes on to its end."""
+    register(hub, ToolProvider([[{"id": "w1", "name": "edit_file", "input": edit()}]]))
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    conv = hub.post("/v1/conversations", json={}).json()["id"]
+    hub.put(f"/v1/conversations/{conv}/projects", json={"project_ids": [pid]})
+    ends = []
+
+    async def go():
+        async def record(outcome):
+            ends.append(outcome)
+
+        await hub.app.state.chat.start(conv, "fake/echo", "правь", limits=Limits(deadline=time.monotonic() + 1.5),
+                                       on_end=record)  # fmt: skip
+
+    hub.portal.call(go)
+    asked = wait(lambda: hub.get("/v1/approvals").json()["approvals"])[0]
+    time.sleep(2.0)  # the person thinks for longer than the task has left
+    assert hub.post(f"/v1/approvals/{asked['id']}", json={"allow": False}).status_code == 200
+    wait(lambda: ends)
+    assert ends[0].status == "done", ends[0].detail  # the old code: error, «the task's time limit was reached»
+    assert ends[0].waited >= 2.0 and ends[0].seconds - ends[0].waited < 1.5
+
+    # an agent's run keeps how long it worked, the wait left out - and its minutes are the whole task's: a run that
+    # has worked its minutes through (its rounds, its launches before a restart) does not begin again
+    worker = register(hub, ToolProvider([[{"id": "w2", "name": "edit_file", "input": edit()}]]), name="worker")
+    made = profile(hub, model_id="worker/echo", project_ids=[pid], max_minutes=1)
+    began = time.monotonic()
+    run_id = hub.post(f"/v1/agents/{made['id']}/runs", json={"task": "правь"}).json()["id"]
+    asked = wait(lambda: hub.get("/v1/approvals").json()["approvals"])[0]
+    time.sleep(1.2)
+    hub.post(f"/v1/approvals/{asked['id']}", json={"allow": False})
+    run = ended(hub, run_id)
+    assert run["status"] == "done" and 0 < run["seconds"] <= time.monotonic() - began - 1.2
+
+    def worked_through(conn):  # as the hub's stop left it: under way, its minute spent
+        again = agents.create_run(conn, agents.get_profile(conn, made["id"]), "ещё", [pid])
+        conn.execute("UPDATE agent_runs SET status = 'running', seconds = 60.5 WHERE conversation_id = ?", (again,))
+        return again
+
+    again = hub.app.state.db.call(worked_through)
+    asked_before = len(worker.calls)
+    assert again in hub.portal.call(hub.app.state.agents.start)
+    run = ended(hub, again)
+    assert (run["status"], run["detail"]) == ("error", "the task's time limit was reached; give it more time or a "
+                                              "narrower task")  # fmt: skip
+    assert len(worker.calls) == asked_before  # nothing was asked of its model
+
+
 def test_local_runs_queue_for_the_gpu_and_can_be_stopped(hub, repo):  # noqa: F811
     register(hub, ToolProvider([[{"id": "w1", "name": "edit_file", "input": edit()}]]))
     pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
