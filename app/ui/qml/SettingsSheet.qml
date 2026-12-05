@@ -126,9 +126,9 @@ Sheet {
         objectName: "settings_tray"
         iconName: "bolt"
         text: qsTr("Трей и видеокарта")
+        // the programs' part in Gpu.line: with the switch off the moved ones stay on the integrated graphics (Н54)
         summary: (App.closeToTray ? qsTr("Крестик — в трей") : qsTr("Крестик закрывает окно"))
-                 + (Gpu.available ? " · " + (Gpu.on ? qsTr("программы — на встроенной графике")
-                                                    : qsTr("программы — на видеокарте")) : "")
+                 + (Gpu.line !== "" ? " · " + Gpu.line : "")
         onClicked: { sheet.close(); App.openUi("settings-tray") }
     }
     Category {

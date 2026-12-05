@@ -354,11 +354,50 @@ def test_the_graphics_card_for_models_in_the_window_and_the_tray(qapp):  # noqa:
             "Видеокарта — моделям",
             "Перезапустите их, чтобы освободить видеопамять для моделей: Code.exe",
         )
-        # one adapter (after 45.5): the hub looks at the card and lists its programs, but nothing moves - no list
+        # one adapter (after 45.5): the hub looks at the card and lists its programs, but nothing moves - no list to
+        # choose in; only the ones moved before stay listed, to be given back (the settings' audit, Н54)
         wait_until(lambda: not app.bg.busy)  # the state asked again after «gpu.moved» has come
         app.on_event({"type": "gpu.prefs", "payload": {"state": {**gpu.state, "available": False}}})
         wait_until(lambda: not gpu.available)
-        assert gpu.programs == [] and gpu.summary.startswith("Встроенной графики рядом с видеокартой нет")
+        assert [p["where"] for p in gpu.programs] == ["waits", "moved"]
+        assert gpu.summary.startswith("Встроенной графики рядом с видеокартой нет")
+    finally:
+        quick.close()
+
+
+def test_the_settings_line_says_where_the_moved_programs_are_and_they_come_back(qapp):  # noqa: F811
+    """The settings' audit (Н54): with the switch off the moved programs stay on the integrated graphics - the
+    settings' line no longer says «программы — на видеокарте» then; with no second adapter (the integrated graphics
+    off in the BIOS) the moved ones are still listed and «Вернуть как было» is there - before, both were hidden while
+    Windows' values and AFO's records stayed."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = OnTheCard()
+        client.gpu_state["on"] = False
+        app.attach(client, start_events=False)
+        gpu = app.gpu_view
+        wait_until(lambda: not app.bg.busy and gpu.available, timeout=10)
+        category = quick.window.findChild(QObject, "settings_tray")
+        assert "программы — на видеокарте" not in category.property("summary")
+        assert gpu.line == "новые не переводятся · переведено раньше: 2" and gpu.movedCount == 2
+        assert category.property("summary").endswith(" · новые не переводятся · переведено раньше: 2")
+
+        client.gpu_state = {**client.gpu_state, "available": False}  # one adapter: nothing moves any more
+        sheet = quick.window.findChild(QObject, "settingsTray")
+        app.openUi("settings-tray")
+        wait_until(lambda: sheet.property("opened") and not gpu.available)
+        assert [p["name"] for p in gpu.programs] == ["Code.exe", "Telegram.exe"]  # the moved ones, no choice
+        wait_until(lambda: shown(quick, "gpuGiveBack") is not None)
+        assert shown(quick, "gpuChoose") is None and shown(quick, "gpuOn") is None
+        assert gpu.line == "переведено раньше: 2 — их можно вернуть"
+        gpu.giveBack()
+        app.answer(True)
+        wait_until(lambda: ("give_back",) in client.gpu_calls)
     finally:
         quick.close()
 

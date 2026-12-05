@@ -17,6 +17,7 @@ WHERE = {
     "kept": N_("на видеокарте"),
     "card": N_("на видеокарте — переключатель выключен"),
 }
+MOVED = ("moved", "waits")  # on the integrated graphics by AFO's hand: «Вернуть как было» gives them back
 WHY = {
     "person": N_("вы так выбрали"),
     "windows": N_("часть Windows"),
@@ -64,8 +65,30 @@ class GpuView(QObject):
 
     @Property(list, notify=changed)
     def programs(self) -> list:
-        """With one adapter the hub looks at the card too (after 45.5), but nothing moves: no list to choose in."""
-        return program_rows(self._state.get("programs") or []) if self.available else []
+        """With one adapter the hub looks at the card too (after 45.5), but nothing moves: no list to choose in -
+        only the programs moved before (the integrated graphics turned off since), so «Вернуть как было» is there
+        for them (the settings' audit, Н54)."""
+        listed = self._state.get("programs") or []
+        return program_rows(listed if self.available else [p for p in listed if p.get("where") in MOVED])
+
+    @Property(int, notify=changed)
+    def movedCount(self) -> int:
+        """The programs AFO moved to the integrated graphics, waiting for their restart or not."""
+        return sum(1 for p in self._state.get("programs") or [] if p.get("where") in MOVED)
+
+    @Property(str, notify=changed)
+    def line(self) -> str:
+        """The settings' line about the programs (Н54): with the switch off the moved ones stay where they are."""
+        if not self._state:
+            return ""
+        moved = self.movedCount
+        if not self.available:
+            return tr("переведено раньше: {n} — их можно вернуть", n=moved) if moved else ""
+        if self.on:
+            return tr("программы — на встроенной графике")
+        if moved:
+            return tr("новые не переводятся · переведено раньше: {n}", n=moved)
+        return tr("программы — на видеокарте")
 
     @Property(str, notify=changed)
     def summary(self) -> str:
@@ -73,8 +96,12 @@ class GpuView(QObject):
         if not self._state:
             return ""
         if not self.available:
-            return tr("Встроенной графики рядом с видеокартой нет — переводить программы некуда.")
-        moved = [p for p in self._state.get("programs") or [] if p.get("where") in ("moved", "waits")]
+            text = tr("Встроенной графики рядом с видеокартой нет — переводить программы некуда.")
+            if self.movedCount:
+                text += " " + tr("Переведённых раньше: {n} — вернуть их можно кнопкой «Вернуть как было».",
+                                 n=self.movedCount)  # fmt: skip
+            return text
+        moved = [p for p in self._state.get("programs") or [] if p.get("where") in MOVED]
         waits = sum(1 for p in moved if p.get("where") == "waits")
         text = tr("Встроенная: {integrated} · видеокарта: {card}", integrated=self._state.get("integrated", ""),
                   card=self._state.get("card", ""))  # fmt: skip
