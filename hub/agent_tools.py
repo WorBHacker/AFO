@@ -331,12 +331,13 @@ def context_note(conn: sqlite3.Connection) -> str:
 class AgentToolbox:
     """Runs the agent's tools beyond projects, asking where it must (hub/chat.py hands them over)."""
 
-    def __init__(self, db, bus, approvals, sandbox_root: Path, transport=None, secrets=None):
+    def __init__(self, db, bus, approvals, sandbox_root: Path, transport=None, secrets=None, resolve=None):
         self._db = db
         self._bus = bus
         self.approvals = approvals
         self._sandbox = sandbox_root
         self._transport = transport  # tests give a stand-in for the network
+        self._resolve = resolve  # ... and for its names: host -> the addresses a request to it may go to
         self._secrets = secrets  # the user's API keys for http_request (9.4b): the model never sees them
 
     async def handle(self, run_id: str, call: dict[str, Any], cancel, ask, *, cloud: bool = False) -> tuple[str, bool]:
@@ -394,13 +395,27 @@ class AgentToolbox:
         return f"unknown tool {name}", True
 
     async def _http(self, run_id: str, args: dict[str, Any], ask) -> tuple[str, bool]:
+        import asyncio
+
         import httpx
+
+        from . import web
+        from .tools import ToolError
 
         url = str(args.get("url") or "")
         method = str(args.get("method") or "GET").upper()
         if method not in ("GET", "POST"):
             raise AgentToolError("GET or POST")
         host = host_of(url)
+        # (the agents' audit, #2) where the address leads is looked at first, as reading a page does it (hub/web.py):
+        # this computer and its local network are refused in every mode, before anyone is asked - in «Полный», where
+        # nothing is asked, a page's or a letter's word sent the agent to llama-swap, the router, a program here.
+        # The request then goes to the address that was checked, not to whatever the name answers next
+        resolve = self._resolve or (lambda name: web.addresses(name, "http_request"))
+        try:
+            found = await asyncio.to_thread(resolve, host)
+        except ToolError as exc:
+            return f"not sent: {exc}", True
         allowed = await self._db.acall(domains)
         if not host_allowed(host, allowed):  # the network: asked every time (D19)
             refused = await ask("http_request", {"method": method, "url": url, "json": args.get("json")}, False)
@@ -419,8 +434,16 @@ class AgentToolbox:
                 headers[key["header"]] = key["prefix"] + secret
         try:
             async with httpx.AsyncClient(timeout=30.0, follow_redirects=False, transport=self._transport) as http:
-                response = await http.request(method, url, json=args.get("json") if method == "POST" else None,
-                                              headers=headers)  # fmt: skip
+                for address in found:
+                    request = web.pinned(http, method, url, address, headers=headers,
+                                         json=args.get("json") if method == "POST" else None)  # fmt: skip
+                    try:
+                        response = await http.send(request)
+                    except httpx.ConnectError:
+                        if address == found[-1]:
+                            raise
+                        continue  # an IPv6 address on a computer without IPv6, say: the next one
+                    break
         except httpx.HTTPError as exc:
             return f"the request failed: {type(exc).__name__}", True
         body = response.text[:HTTP_MAX]

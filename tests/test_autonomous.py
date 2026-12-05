@@ -405,6 +405,69 @@ def test_questions_come_with_answers_to_pick_in_a_task_and_in_a_chat(hub):  # no
     assert results(chat)[0] == "The user answered: README.md"
 
 
+def test_an_agents_request_does_not_reach_this_computer(hub):  # noqa: F811
+    """The agents' audit, #2: `http_request` did not look at where the address leads. Reading a page refuses this
+    computer and its local network, a script in the container cannot reach them - and here, in «Полный», where
+    nothing is asked, a request went to a server of this computer: llama-swap (no password), the router, any program
+    listening here, at the word of a page or a letter the agent had read. Now such an address is refused in every
+    mode, before anyone is asked. A real server on this computer: nothing reaches it."""
+    import http.server
+    import threading
+
+    reached = []
+
+    class Local(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            reached.append((self.command, self.path))
+            body = b'{"unloaded": true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_POST = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Local)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    try:
+        agent = use(hub, Scripted("agent", [
+            [PLAN], [step(1, "running")],
+            [("http_request", {"method": "POST", "url": f"http://127.0.0.1:{port}/api/models/unload"})],
+            [("http_request", {"url": f"http://localhost:{port}/running"})],
+            [("finish", {"summary": "Не вышло.", "goal_met": False})],
+            "Готово.",
+        ]))  # fmt: skip
+        run_id = start(hub, autonomy="full")
+        assert ended(hub, run_id)["status"] == "done"
+        said = results(agent)
+        assert reached == []  # the old code: [("POST", "/api/models/unload"), ("GET", "/running")]
+        for answer, host in ((said[2], "127.0.0.1"), (said[3], "localhost")):
+            assert answer == f"not sent: {host} is this computer or its local network: http_request does not go there"
+        asked = hub.app.state.db.call(lambda c: c.execute(
+            "SELECT COUNT(*) FROM approvals WHERE conversation_id = ? AND tool = 'http_request'",
+            (run_id,)).fetchone()[0])  # fmt: skip
+        assert asked == 0  # refused before the level's own «allowed» is written, or a card shown
+
+        # with a card too («Авто»): the address is refused, nobody is asked
+        asking = use(hub, Scripted("asking", [
+            [PLAN], [step(1, "running")],
+            [("http_request", {"url": f"http://127.0.0.1:{port}/running"})],
+            [("finish", {"summary": "Не вышло.", "goal_met": False})],
+            "Готово.",
+        ]))  # fmt: skip
+        other = start(hub, autonomy="free", model_id="asking/m")
+        assert ended(hub, other)["status"] == "done"
+        assert results(asking)[2].startswith("not sent: 127.0.0.1 is this computer") and reached == []
+        assert hub.get("/v1/approvals").json()["approvals"] == []
+    finally:
+        server.shutdown()
+
+
 def test_full_asks_nothing_and_refuses_what_is_never_done_unasked(hub, repo):  # noqa: F811
     """«Полный» (33.1, D56; the user's word 2026-11-08: «не должен спросить о разрешение даже когда оно пишет или
     что-то делает»): a write, a command, a personal fact - done with no card, each kept in the approvals as allowed by
