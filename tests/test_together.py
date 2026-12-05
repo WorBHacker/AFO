@@ -1210,6 +1210,72 @@ def test_a_claude_code_goal_cut_off_by_the_hub_stopping_goes_on_after_the_restar
         after.close()
 
 
+def test_a_batch_the_hub_stopped_under_goes_on_after_the_restart(served, monkeypatch, caplog):
+    """The agents' audit, #1: the hub's ordinary stop broke a coordinator's batch. The stop sets every answer's
+    «Стоп», the coordinator's flag is its batch's too: a task still waiting for another wrote itself «cancelled», as
+    at a person's stop, and the board of that moment became the answer to the coordinator's call. After the restart
+    the running task was finished, the waiting one never ran, and the coordinator was told «the board is your call's
+    result now» over the old board. Stage 61.5 promised the opposite; its tests set «the hub stopped» by hand. Here
+    the hub really stops and another starts on the same data: the waiting task stays waiting, the call stays open,
+    and after the restart the batch goes on to its end - the board that answers the call is the finished one."""
+    from hub import server as hub_server
+    from tests.test_agents import ByTask, batch
+
+    provider = ByTask("cloudy", "cloud", {"Сделай дело": [[batch(
+        ("a", "Писатель", "долго"), ("b", "Ревьюер", "потом", ["a"]))]]}, pause=30)  # fmt: skip
+    build = hub_server.build_default_gateway
+
+    def with_the_models(*args, **kwargs):  # the next hub has its models from the start, as it has the real ones
+        gateway = build(*args, **kwargs)
+        gateway.register(provider)
+        return gateway
+
+    monkeypatch.setattr(hub_server, "build_default_gateway", with_the_models)
+    served.app.state.gateway.register(provider)
+    assert served.http.post("/v1/models/sync").status_code == 200
+
+    def profile(name, tools):
+        body = {"name": name, "instructions": "Работаешь.", "model_id": "cloudy/echo", "mode": "ask", "tools": tools,
+                "project_ids": [], "max_steps": 10}  # fmt: skip
+        made = served.http.post("/v1/agents", json=body)
+        assert made.status_code == 201, made.text
+        return made.json()
+
+    profile("Писатель", [])
+    profile("Ревьюер", [])
+    boss = profile("Координатор", ["delegate_tasks"])
+    run_id = served.http.post(f"/v1/agents/{boss['id']}/runs", json={"task": "Сделай дело"}).json()["id"]
+    wait(lambda: provider.active == 1)  # task a works, b waits for it
+    with caplog.at_level(logging.ERROR):
+        served.close()  # the hub's own stop: its lifespan, `release_waiting`, `ChatService.stop`
+    assert errors_in(caplog) == []
+    with closing(sqlite3.connect(data_paths().db)) as conn:
+        board = conn.execute("SELECT task_id, status FROM delegated_tasks ORDER BY task_id").fetchall()
+        answered = conn.execute("SELECT COUNT(*) FROM messages WHERE conversation_id = ? AND role = 'tool'",
+                                (run_id,)).fetchone()[0]  # fmt: skip
+        runs = dict(conn.execute("SELECT conversation_id, status FROM agent_runs").fetchall())
+    assert board == [("a", "running"), ("b", "pending")]  # the old code: b «cancelled»
+    assert answered == 0  # the old code: the call answered with «2 tasks: 1 cancelled, 1 running»
+    assert runs[run_id] == "running"
+
+    provider.pause = 0.05
+    after = cc.LiveHub()
+    try:
+        wait(lambda: after.http.get(f"/v1/runs/{run_id}").json()["status"] in ("done", "error", "cancelled"),
+             timeout=30)  # fmt: skip
+        assert after.http.get(f"/v1/runs/{run_id}").json()["status"] == "done"
+        tasks = {t["task_id"]: t for t in after.http.get(f"/v1/runs/{run_id}/tasks").json()["tasks"]}
+        assert {k: t["status"] for k, t in tasks.items()} == {"a": "done", "b": "done"}
+        later = next(task for _, task in provider.started if task.startswith("потом"))
+        assert "[a] «Писатель»:\nответ: долго" in later  # b began after a, with what a found
+        said = [b for m in after.http.get(f"/v1/conversations/{run_id}").json()["messages"] if m["role"] == "tool"
+                for b in m["content"]]  # fmt: skip
+        assert [(b["id"], b["error"]) for b in said] == [("b1", False)]
+        assert said[0]["output"].startswith("2 tasks: 2 done.")
+    finally:
+        after.close()
+
+
 def test_an_agents_run_cut_off_by_the_hub_stopping_is_left_to_go_on(served, caplog):
     """A run the hub was running when it stopped goes on after the restart (AgentRunner.start), so the hub's stop
     must not end it as the user's «Стоп» does. It never ended it only because its end came after the database had

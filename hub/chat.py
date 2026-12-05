@@ -1296,6 +1296,11 @@ class ChatService:
                                 TASK_DIFF["name"]: self.agents.task_diff}[call["name"]]  # fmt: skip
                         with aside():  # its tasks' turns do not wait for this one (portion 6)
                             output, error = await give(conversation_id, args, cancel)
+                        if self.stopping and call["name"] == "delegate_tasks":
+                            # (the agents' audit, #1) the hub stops while the batch goes on: its board of this moment
+                            # is not the call's answer - the call stays open, and the board the batch ends with
+                            # after the restart answers it (agents `_resume_batch`, `_answer_batch_call`)
+                            return results
                 else:
                     output, error = await run_tool(call["name"], call["input"], ctx)
             except Exception as exc:  # none of the tools foresaw it: the model hears of it, the turn goes on

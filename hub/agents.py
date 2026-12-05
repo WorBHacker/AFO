@@ -1141,6 +1141,11 @@ class AgentRunner:
             assert profile is not None
             for waited in [*task["dependencies"], *([before] if before else [])]:
                 await _either(ends[waited], cancel)
+            if self._chat.stopping:
+                # (the agents' audit, #1) the hub stops, not the coordinator: the task stays «pending» and starts
+                # after the restart (`_resume_batch`). The hub's stop sets the coordinator's «Стоп» too, and the task
+                # wrote itself «cancelled», as at a person's stop
+                return
             if cancel.is_set():
                 await self._db.acall(lambda conn: _mark(conn, parent_id, task_id, status="cancelled",
                                                         ended_at=utc_now()))  # fmt: skip
@@ -1189,6 +1194,8 @@ class AgentRunner:
             if cloud is not None:
                 await cloud.acquire()
             try:
+                if self._chat.stopping:  # its turn came as the hub stops: not begun, as above
+                    return
                 child_id = await self._db.acall(start)
                 await self._told(parent_id)
                 if child_id is None:
@@ -1248,11 +1255,21 @@ class AgentRunner:
                     await self.cancel(child_id)
                     await its_end.wait()
                     return
+                if self._chat.stopping:
+                    # (#1) the hub stopped the run, or stops as it ended: no check in the middle of a stop - its
+                    # commands would run while the hub closes. The row is as the run's end left it («running» - the
+                    # run goes on after the restart; «checking» - it is checked then)
+                    return
             under_way = ended = False
             if not task["criteria"]:
                 return
             note = await self._check(parent_id, task, child_id, round_no, bases, since)
             if note is None:
+                return
+            if self._chat.stopping:
+                # (#1) the next round begins after the restart: the row waits as «checking» - its run has ended, and
+                # a row left «running» would wait for that end for ever (`_resumed_task`); the check is made again
+                await self._db.acall(lambda conn: _mark(conn, parent_id, task_id, status="checking"))
                 return
             if cancel.is_set():
                 await self._db.acall(lambda conn: _mark(conn, parent_id, task_id, status="cancelled",
