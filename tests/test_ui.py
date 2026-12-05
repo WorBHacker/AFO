@@ -4093,6 +4093,38 @@ def test_the_models_sheet_in_the_window(qapp):
         quick.close()
 
 
+def test_a_model_whose_settings_were_not_read_shows_and_saves_nothing_of_another(app):
+    """The settings' audit, Н24: a model opened after another and whose settings the hub did not give kept the other
+    model's draft - its name, prompt and prices in the fields -, and an edit and «Сохранить» wrote them into this one
+    as its new version. Now the fields are emptied at the opening, and a model not read saves nothing: it says to open
+    it again."""
+    client, setup = app.client, app.model_setup
+    client.model_saved["llama-swap/coder"] = [{"name": "Кодер", "system_prompt": "Кратко."}]
+    read = client.model_settings
+
+    def model_settings(model_id):
+        if model_id == "anthropic/claude-opus-5-5":
+            client.model_calls.append(("read", model_id))
+            raise HubError("хаб не отвечает (timed out)")
+        return read(model_id)
+
+    client.model_settings = model_settings
+    setup.open("llama-swap/coder")
+    wait_until(lambda: not app.bg.busy and not setup.loading and setup.draft["name"] == "Кодер")
+    setup.open("anthropic/claude-opus-5-5")
+    wait_until(lambda: not app.bg.busy and not setup.loading)
+    assert (setup.draft["name"], setup.draft["system_prompt"]) == ("", "")  # the old code: the coder's
+    assert "Настройки не прочитаны: хаб не отвечает" in setup.error and setup.unread
+    setup.setField("max_tokens", "500")
+    setup.save()
+    wait_until(lambda: not app.bg.busy)
+    assert not [c for c in client.model_calls if c[0] == "save"]
+    assert setup.error.endswith("сохранять нечего, откройте модель снова")
+    setup.open("llama-swap/coder")  # read: saved as before
+    wait_until(lambda: not app.bg.busy and not setup.loading and setup.draft["name"] == "Кодер")
+    assert not setup.unread and setup.error == ""
+
+
 def test_a_number_of_the_models_sheet_refuses_inf_and_nan_in_words(app):
     """The settings' audit, Н25: «inf» (or 1e999) in «Контекст», «Предел ответа» or a budget made `int(inf)` - an
     OverflowError `save` did not catch: «Сохранить» did nothing, not a word; «nan» there - «cannot convert float NaN to

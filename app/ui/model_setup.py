@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from .controller import Controller
 
 GENERAL = "*"  # the general row in the window ('' at the hub)
+UNREAD = N_("Настройки не прочитаны: {error} — сохранять нечего, откройте модель снова")
 # («Стабилизация» portion 9, step 5) what the tools probe found (hub/tool_probe.py), in the model's sheet
 TOOLS_TRIED = {
     "native": N_("Проба: модель вызывает инструменты сама."),
@@ -732,6 +733,7 @@ class ModelSetup(QObject):
         self._draft: dict[str, Any] = dict(BLANK)
         self._saved: dict[str, Any] = dict(BLANK)
         self._error = ""
+        self._unread = ""  # why the open model's settings were not read (Н24): nothing is saved then
         self._check = ""
         self._check_failed = False  # the check said no: the sheet shows it red
         self._checking = False
@@ -1477,18 +1479,29 @@ class ModelSetup(QObject):
         self._info = info
         self._saved = draft_of(info.get("settings") or {})
         self._draft = dict(self._saved)
-        self._error = ""
+        self._error, self._unread = "", ""
         self._loading = False
         self.changed.emit()
         self.choicesChanged.emit()
 
+    @Property(bool, notify=changed)
+    def unread(self) -> bool:
+        """The open model's settings were not read: nothing to save (the settings' audit, Н24)."""
+        return bool(self._unread)
+
     @Slot(str)
     def open(self, model_id: str) -> None:
-        """A model's settings (GENERAL: the general row; '': the chat's model)."""
+        """A model's settings (GENERAL: the general row; '': the chat's model). Another model than the one shown: its
+        fields are emptied at once - the other's draft stayed when the hub did not answer, and «Сохранить» wrote it
+        into this model (the settings' audit, Н24)."""
         wanted = model_id or self.app.modelId or GENERAL
         if wanted != GENERAL and wanted not in self.app.models:
             wanted = GENERAL
+        if wanted != self._model:
+            self._info, self._saved = {}, draft_of({})
+            self._draft = dict(self._saved)
         self._model, self._check, self._check_failed, self._loading = wanted, "", False, True
+        self._unread = ""
         hub_id = self._hub_id()
         self._load_launch(wanted)
         self._load_tune()
@@ -1500,8 +1513,10 @@ class ModelSetup(QObject):
                 self._show(info)
 
         def failed(error: Exception) -> None:
-            self._loading = False
-            self._error = tr("Настройки не прочитаны: {error}", error=error)
+            if self._hub_id() != hub_id:  # another model opened since: its own answer says
+                return
+            self._loading, self._unread = False, str(error)
+            self._error = tr(UNREAD, error=error)
             self.changed.emit()
 
         self.app.call_or_fail(lambda: self.app.client.model_settings(hub_id), show, failed)
@@ -1539,6 +1554,10 @@ class ModelSetup(QObject):
 
     @Slot()
     def save(self) -> None:
+        if self._unread:  # what the fields hold is not this model's settings: nothing is written over them (Н24)
+            self._error = tr(UNREAD, error=self._unread)
+            self.changed.emit()
+            return
         try:
             settings = settings_of(self._draft, self.accepts, general=self._model == GENERAL)
         except (ValueError, OverflowError) as exc:  # a number too big for an integer is a refusal too, not silence

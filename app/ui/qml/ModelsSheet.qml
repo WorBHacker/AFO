@@ -835,7 +835,8 @@ Sheet {
             objectName: "saveModelSettings"
             kind: "primary"
             iconName: "check"
-            enabled: ModelSetup.dirty && !ModelSetup.loading && !ModelSetup.pending.save
+            // not read: the fields are not this model's settings (the settings' audit, Н24)
+            enabled: ModelSetup.dirty && !ModelSetup.loading && !ModelSetup.pending.save && !ModelSetup.unread
             text: qsTr("Сохранить")
             onClicked: ModelSetup.save()
         }

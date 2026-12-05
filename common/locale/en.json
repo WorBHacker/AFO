@@ -1266,7 +1266,7 @@
  "Настройки модели": "Model settings",
  "Настройки модели не сохранены: {error}": "Model settings not saved: {error}",
  "Настройки модели: свои": "Model settings: your own",
- "Настройки не прочитаны: {error}": "Settings not read: {error}",
+ "Настройки не прочитаны: {error} — сохранять нечего, откройте модель снова": "Settings not read: {error} — nothing to save, open the model again",
  "Настройки проекта сохранены": "Project settings saved",
  "Настройки проекта: описание, облачные модели": "Project settings: description, cloud models",
  "Настройки…": "Settings…",
