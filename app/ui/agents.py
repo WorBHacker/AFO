@@ -46,7 +46,11 @@ TOOL_LABELS = {
     "generate_image": N_("рисовать картинки"),  # 29.6
     "generate_video": N_("снимать видео"),  # 29.8б
     "page_check": N_("проверять свои страницы в браузере"),  # «Стабилизация», portion 5
+    "git_log": N_("git: история"),  # the agents' audit, #12: these three were shown by their code names
+    "web_search": N_("искать в сети"),
+    "ask_user": N_("задавать вопросы пользователю"),
 }
+BOUNDS = {"max_steps": (N_("Шагов"), 1, 200), "max_minutes": (N_("Минут"), 1, 1440)}
 BLANK = {"id": "", "name": "", "instructions": "", "model_id": "", "tools": [], "mode": "ask", "project_ids": [],
          "max_steps": 30, "max_minutes": 30, "budget_usd": None}  # fmt: skip
 
@@ -238,15 +242,20 @@ class Agents(QObject):
             self._draft["mode"] = value
         elif name == "model_id":
             self._draft["model_id"] = value
-        elif name == "max_steps" and (n := number(value, 1, 200)) is not None:
-            self._draft["max_steps"] = n
-        elif name == "max_minutes" and (n := number(value, 1, 1440)) is not None:
-            self._draft["max_minutes"] = n
+        elif name in BOUNDS:
+            label, low, high = BOUNDS[name]
+            if (n := number(value, low, high)) is None:
+                # (the agents' audit, #12) said, and the field drawn again with the number that is kept: it went on
+                # showing «500» in silence, and «Сохранить» saved the old 30
+                self.app.flash(tr("{label}: целое число от {low} до {high}", label=tr(label), low=low, high=high),
+                               error=True)  # fmt: skip
+            else:
+                self._draft[name] = n
         elif name == "budget":
             try:
                 self._draft["budget_usd"] = float(value.replace(",", ".")) if value.strip() else None
             except ValueError:
-                return
+                self.app.flash(tr("Бюджет: нужно число, например 0,5"), error=True)
         else:
             return
         self.draftChanged.emit()
@@ -296,11 +305,20 @@ class Agents(QObject):
 
     # ================= runs =================
 
-    @Slot(str)
-    def startRun(self, task: str) -> None:
+    @Slot(str, result=bool)
+    def startRun(self, task: str) -> bool:
+        """The task goes to the agent of the form. False: not given - the form keeps it."""
         profile_id = self._draft["id"]
         if not profile_id or not task.strip():
-            return
+            return False
+        saved = next((p for p in self._profiles if p["id"] == profile_id), None)
+        if saved is not None and any(self._draft[k] != saved.get(k) for k in BLANK if k != "id"):
+            # (the agents' audit, #12) the hub runs the agent as it is saved; the form showed the unsaved one - a
+            # task «для «…»» went with another name, model or rights than the user saw
+            said = tr("Сначала сохраните агента «{name}»: в нём есть несохранённые правки, задача пошла бы по "
+                      "сохранённой версии", name=self._draft["name"] or saved["name"])  # fmt: skip
+            self.app.flash(said, error=True)
+            return False
 
         def done(run: dict[str, Any]) -> None:
             self.app.flash(tr("Задача отдана агенту «{name}»", name=run["profile_name"]))
@@ -311,6 +329,7 @@ class Agents(QObject):
             self.app.show_error(tr("Прогон не начался: {error}", error=error))
 
         self.app._call(lambda: self.app.client.start_run(profile_id, task), done, failed)
+        return True
 
     @Slot(str)
     def cancelRun(self, run_id: str) -> None:

@@ -3552,6 +3552,28 @@ def test_the_palette_sheets_and_rename_dialog_open_without_warnings(qapp):
                 wait_until(lambda: app.agents.runs)
                 assert quick.window.findChild(QQuickItem, "agentName").property("text") == "Ревьюер"
                 assert item_named(quick.window.findChild(QQuickItem, "agentRuns"), "") is not None
+                # (the agents' audit, #12) a number out of its bounds: the field returns to the one that is kept
+                from PySide6.QtTest import QTest
+
+                steps = quick.window.findChild(QQuickItem, "profileSteps")
+                click(quick.window, steps)
+                QTest.keyClick(quick.window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+                for key in (Qt.Key.Key_5, Qt.Key.Key_0, Qt.Key.Key_0):
+                    QTest.keyClick(quick.window, key)
+                assert steps.property("text") == "500"
+                QTest.keyClick(quick.window, Qt.Key.Key_Return)
+                wait_until(lambda field=steps: field.property("text") == "20")  # the old code: «500» stayed
+                assert app.flashText == "Шагов: целое число от 1 до 200"
+                # ... and a task not given - the agent has unsaved edits - stays in its field
+                app.agents.setField("mode", "trusted")
+                task = quick.window.findChild(QQuickItem, "profileTask")
+                click(quick.window, task)
+                for key in (Qt.Key.Key_G, Qt.Key.Key_O):
+                    QTest.keyClick(quick.window, key)
+                QTest.keyClick(quick.window, Qt.Key.Key_Return)
+                wait_until(lambda: "сохраните" in app.flashText)
+                assert task.property("text") == "go" and not any(e[0] == "run" for e in app.client.log)
+                app.agents.editProfile("a1")
             QMetaObject.invokeMethod(popup, "close")
             for _ in range(20):
                 QApplication.processEvents()
@@ -4537,6 +4559,10 @@ def test_tool_rows():
     from app.ui import agents as agent_view
 
     assert agent_view.TOOL_LABELS["delegate_tasks"] == "давать задачи пачкой, параллельно (координатор)"
+    # (the agents' audit, #12) every tool an agent may be given has its words: three were shown by their code names
+    from hub.agents import TOOL_NAMES
+
+    assert sorted(set(TOOL_NAMES) - set(agent_view.TOOL_LABELS)) == []  # the old code: ask_user, git_log, web_search
     assert agent_view.TOOL_LABELS["generate_image"] == "рисовать картинки"
     call = {"id": "g1", "name": "generate_image", "input": {"prompt": "лиса"}, "state": "running"}
     drawn = {"type": "tool_result", "id": "g1", "name": "generate_image", "output": "Drawn: 640×384", "error": False,
@@ -5764,7 +5790,18 @@ def test_the_agents_panel(app):
 
     agents.toggleTool("run_command")
     agents.toggleProject("p1")
+    redrawn = []
+    agents.draftChanged.connect(lambda: redrawn.append(1))
     agents.setField("max_steps", "500")  # out of range: kept as it was
+    # (the agents' audit, #12) ... and said: the field went on showing «500» in silence while the agent kept 20 -
+    # «Сохранить» saved 20. Now the words say the bounds, and the field is drawn again with the number that is kept
+    assert app.flashError and app.flashText == "Шагов: целое число от 1 до 200" and redrawn == [1]
+    assert agents.draft["max_steps"] == 20
+    agents.setField("max_minutes", "много")
+    assert app.flashText == "Минут: целое число от 1 до 1440" and agents.draft["max_minutes"] == 15
+    agents.setField("budget", "дёшево")
+    assert app.flashText == "Бюджет: нужно число, например 0,5" and agents.draft["budget_usd"] is None
+    assert len(redrawn) == 3
     agents.setField("max_steps", "40")
     agents.setField("budget", "0,5")
     agents.save()
@@ -5780,7 +5817,13 @@ def test_the_agents_panel(app):
     wait_until(lambda: "Агент не сохранён" in app.flashText)
 
     agents.editProfile("a1")
-    agents.startRun("Проверь README")
+    # (#12) a task goes to the agent as it is saved, and the form showed the unsaved one: «Задача для «…»» with a
+    # name, a model and rights the task would not have. Now the unsaved edits are said first, the task is kept
+    agents.setField("mode", "trusted")
+    assert agents.startRun("Проверь README") is False and "сохраните" in app.flashText and app.flashError
+    assert not any(e[0] == "run" for e in client.log)
+    agents.editProfile("a1")
+    assert agents.startRun("Проверь README") is True
     wait_until(lambda: ("run", "a1", "Проверь README") in client.log)
     wait_until(lambda: agents.runs[0]["task"] == "Проверь README" and agents.runs[0]["status"] == "в очереди")
     agents.cancelRun("r2")

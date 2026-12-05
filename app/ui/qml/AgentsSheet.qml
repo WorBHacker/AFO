@@ -160,6 +160,7 @@ Sheet {
     Row {
         spacing: 8
         Field {
+            objectName: "profileSteps"
             width: 150
             placeholderText: qsTr("Шагов (1–200)")
             text: Agents.draft.max_steps !== undefined ? String(Agents.draft.max_steps) : ""
@@ -207,11 +208,11 @@ Sheet {
         spacing: 8
         Field {
             id: task
-            objectName: "agentTask"
+            objectName: "profileTask"
             enabled: Agents.draft.saved
             width: parent.width - go.width - 8
             placeholderText: qsTr("Что сделать — Enter")
-            onAccepted: { Agents.startRun(text); text = "" }
+            onAccepted: { if (Agents.startRun(text)) text = "" }  // not given (unsaved edits): the task stays
         }
         PlainButton {
             id: go
@@ -219,7 +220,7 @@ Sheet {
             iconName: "send"
             text: qsTr("Запустить")
             enabled: Agents.draft.saved && task.text.trim() !== ""
-            onClicked: { Agents.startRun(task.text); task.text = "" }
+            onClicked: { if (Agents.startRun(task.text)) task.text = "" }
         }
     }
 
