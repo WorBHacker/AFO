@@ -13,7 +13,10 @@ from tests.test_tools import hub  # noqa: F401 - the hub fixture
 if sys.platform == "win32":
     import winreg
 
-pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows' «Графика» and registry; a Mac's - M2.1")
+pytestmark = pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Windows' «Графика» and registry; a Mac has no such switch - test_a_mac_has_no_card_to_give_models",
+)
 
 
 @pytest.fixture

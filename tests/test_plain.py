@@ -22,7 +22,7 @@ def test_an_error_card_says_what_to_do():
     assert "IAM" in role["hint"]
 
 
-def test_why_a_local_model_did_not_start_in_plain_words():
+def test_why_a_local_model_did_not_start_in_plain_words(monkeypatch):
     """0.1.12: with llama.cpp's own words beside llama-swap's «exited prematurely», the person reads what to do -
     not «the file is damaged, too new or too big» for each of them."""
     from common import plain_errors
@@ -41,8 +41,15 @@ def test_why_a_local_model_did_not_start_in_plain_words():
         # 0.1.16 step 12д (the user's word): the newest build is what helps - and its button is named
         assert found[1].startswith("Этой модели нужна сборка новее проверенной: нажмите «Поставить самую новую» в "
                                    "«Первом запуске».")  # fmt: skip
+    monkeypatch.setattr(plain_errors, "MAC", False)  # Windows' words, on each system
     memory = plain_errors.explain(said + "ggml_backend_cuda_buffer_type_alloc_buffer: cudaMalloc failed: out of memory")
-    assert memory[0] == "Не хватает памяти"
+    assert memory[0] == "Не хватает памяти" and "видеопамяти или ОЗУ" in memory[1]
+    # M2.3: a Mac has no memory of its graphics' own - its words say the one memory, Metal's too
+    metal = said + "error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)"
+    monkeypatch.setattr(plain_errors, "MAC", True)
+    title, hint = plain_errors.explain(metal)
+    assert title == "Не хватает памяти" and "видеопамят" not in hint and "общей памяти Mac" in hint
+    assert hint.endswith("«Настройке моделей → Запуск в llama-swap».")
     no_words = plain_errors.explain("llama-swap: HTTP 502: upstream command exited prematurely")
     assert no_words[0] == "Модель не запустилась"  # llama.cpp's own words not found: the old guess
 

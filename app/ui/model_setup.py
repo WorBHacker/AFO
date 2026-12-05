@@ -684,16 +684,20 @@ def measuring_words(job: dict[str, Any]) -> str:
     return line + ". " + tr("Сначала модель загружается в память — первый результат бывает через несколько минут…")
 
 
-def tune_text(state: dict[str, Any], model_id: str) -> str:
-    """The models view's line about the tuning of this model: going on, waiting, or what it found."""
+def tune_text(state: dict[str, Any], model_id: str, *, unified: bool = False) -> str:
+    """The models view's line about the tuning of this model: going on, waiting, or what it found. `unified` - a
+    Mac's chip (M2.3): its graphics, not a card, waited for."""
     job = state.get("job") or {}
     mine = job.get("model_id") == model_id
     if mine and job.get("status") == "measuring":  # under it, the user's word: the models come back by themselves
-        return measuring_words(job) + "\n" + tr("Модели на это время выгружены из видеопамяти, после замера вернутся "
-                                                "сами.")  # fmt: skip
+        unloaded = tr("Модели на это время выгружены из памяти, после замера вернутся сами.") if unified else tr(
+            "Модели на это время выгружены из видеопамяти, после замера вернутся сами.")  # fmt: skip
+        return measuring_words(job) + "\n" + unloaded
     if mine and job.get("status") == "checking":
         return tr("Проверяю, встаёт ли модель с новыми настройками и всем контекстом…")
     if mine and job.get("status") == "waiting" and job.get("why") == "given":  # 48.9д
+        if unified:
+            return tr("Жду: графика отдана вам после «Выгрузить» — „Продолжить“ в строке состояния.")
         return tr("Жду: видеокарта отдана вам после «Выгрузить» — „Продолжить“ в строке состояния.")
     held = job.get("card") or {}  # what holds the card, by name: a game, another program's model (after 45.5)
     if mine and job.get("status") == "waiting" and held.get("kind") == "game":
@@ -702,8 +706,12 @@ def tune_text(state: dict[str, Any], model_id: str) -> str:
         return tr("Жду: видеокарту занимает {name} ({gib} ГБ) — замер начнётся, когда она её отпустит.",
                   name=held.get("name") or "", gib=decimal(f"{held.get('gib') or 0:g}"))  # fmt: skip
     if mine and job.get("status") == "waiting" and job.get("why") == "quiet":
+        if unified:
+            return tr("Жду тишины на графике чипа: три минуты без разговоров, Студии и игры.")
         return tr("Жду тишины на видеокарте: три минуты без разговоров, Студии и игры.")
     if mine and job.get("status") == "waiting":
+        if unified:
+            return tr("Жду, пока графика чипа освободится: идёт разговор, Студия или другая программа.")
         return tr("Жду, пока видеокарта освободится: идёт разговор, Студия или другая программа.")
     if model_id in (job.get("queue") or []):
         return tr("В очереди на замер.")
@@ -1252,7 +1260,7 @@ class ModelSetup(QObject):
 
     @Property(str, notify=tuneChanged)
     def tuneText(self) -> str:
-        return tune_text(self._tune, self._tune_id())
+        return tune_text(self._tune, self._tune_id(), unified=bool(self.app.status.get("unified")))
 
     @Property(str, notify=changed)
     def tuneTone(self) -> str:

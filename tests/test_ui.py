@@ -9879,8 +9879,15 @@ def test_the_card_given_shows_in_the_status_bar_and_continue_gives_it_back(qapp)
             QApplication.processEvents()
         line = quick.window.findChild(QObject, "statusCard")
         assert line is not None and line.property("visible")
-        assert "отдана" in quick.window.findChild(QObject, "statusCardText").property("text")
+        said = quick.window.findChild(QObject, "statusCardText")
+        assert said.property("text") == "Видеокарта отдана"
         assert quick.window.findChild(QObject, "statusContinue").property("visible")
+        chip = {**STATUS["gpu"], "name": "Apple M1 Pro", "unified": True}  # a Mac's (M2.3): its chip's graphics
+        given = {"given": True, "studio_held": True}
+        app.on_event({"type": "system.status", "payload": {**STATUS, "gpu": chip, "card": given}})
+        for _ in range(10):
+            QApplication.processEvents()
+        assert said.property("text") == "Графика отдана"
         app.continueCard()
         wait_until(lambda: ("gpu_continue",) in client.log)
         app.on_event({"type": "system.status", "payload": {**STATUS, "card": {"given": False, "studio_held": False}}})
@@ -9890,6 +9897,16 @@ def test_the_card_given_shows_in_the_status_bar_and_continue_gives_it_back(qapp)
         waiting = {"status": "waiting", "model_id": "big", "why": "given"}
         assert "Продолжить" in ms.tune_text({"results": {}, "job": waiting}, "big")
         assert "тишины" in ms.tune_text({"results": {}, "job": {**waiting, "why": "quiet"}}, "big")
+        # a Mac's chip (M2.3): its graphics waited for, not a card
+        assert ms.tune_text({"results": {}, "job": waiting}, "big", unified=True).startswith("Жду: графика отдана")
+        busy = {"results": {}, "job": {**waiting, "why": ""}}
+        assert (
+            ms.tune_text(busy, "big") == "Жду, пока видеокарта освободится: идёт разговор, Студия или другая программа."
+        )
+        assert ms.tune_text(busy, "big", unified=True) == ("Жду, пока графика чипа освободится: идёт разговор, Студия "
+                                                           "или другая программа.")  # fmt: skip
+        quiet = ms.tune_text({"results": {}, "job": {**waiting, "why": "quiet"}}, "big", unified=True)
+        assert quiet.startswith("Жду тишины на графике чипа")
         assert quick.warnings == []
     finally:
         quick.close()

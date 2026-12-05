@@ -4,11 +4,12 @@ import QtQuick.Controls.Basic
 // Settings → «Трей и видеокарта» (43.7, the user's word 2026-11-13): what the window's cross does, AFO at Windows'
 // sign-in, the tray menu's items; and «Видеокарта — моделям» - programs that are not games go to the integrated
 // graphics through Windows' own «Графика» setting (from their next start), each program's place and why, the person's
-// choice for one, «Вернуть как было» - the only way back: the programs stay there after «Выход» too.
+// choice for one, «Вернуть как было» - the only way back: the programs stay there after «Выход» too. A Mac (M2.3):
+// its chip's graphics is the only one and there is no «Графика» - the sheet is «Трей», without the card's section.
 Sheet {
     id: sheet
     objectName: "settingsTray"
-    title: qsTr("Трей и видеокарта")
+    title: Gpu.possible ? qsTr("Трей и видеокарта") : qsTr("Трей")
     iconName: "bolt"
     onOpened: Gpu.load()
 
@@ -54,7 +55,7 @@ Sheet {
                     { id: "model", name: qsTr("Загруженная модель") },
                     { id: "quiet", name: qsTr("Тихие часы") },
                     { id: "gpu", name: qsTr("Видеокарта — моделям") }
-                ]
+                ].filter(item => item.id !== "gpu" || Gpu.possible)
                 delegate: OnOff {
                     required property var modelData
                     objectName: "trayItem_" + modelData.id
@@ -65,8 +66,13 @@ Sheet {
             }
         }
 
-        SectionTitle { text: qsTr("Видеокарта — моделям") }
-        Note { objectName: "gpuSummary"; text: Gpu.summary; color: Gpu.available ? Theme.p.text_soft : Theme.p.muted }
+        SectionTitle { objectName: "gpuTitle"; visible: Gpu.possible; text: qsTr("Видеокарта — моделям") }
+        Note {
+            objectName: "gpuSummary"
+            visible: Gpu.possible
+            text: Gpu.summary
+            color: Gpu.available ? Theme.p.text_soft : Theme.p.muted
+        }
         OnOff {
             objectName: "gpuOn"
             visible: Gpu.available

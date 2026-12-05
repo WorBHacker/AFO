@@ -63,7 +63,10 @@ from tests.test_ui import click, item_named, item_saying, qapp, wait_until  # no
 from tests.test_web import fetch_call, site  # noqa: F401 - the site fixture
 
 A_TXT = tc.shell("if (Test-Path a.txt) { exit 0 } else { exit 1 }", "test -f a.txt")  # the terminal's shell (M1.7)
-GRAPHICS = pytest.mark.skipif(sys.platform != "win32", reason="Windows' «Графика» and registry; a Mac's - M2.1")
+GRAPHICS = pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Windows' «Графика» and registry; a Mac has no such switch - test_a_mac_has_no_card_to_give_models",
+)
 
 
 def written(path, content):

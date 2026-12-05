@@ -285,9 +285,7 @@ class Setup:
             await asyncio.to_thread(self._fetch, swap["assets"], downloads, swap_folder,
                                     sum(a["size"] for a in cpp["assets"]), report)  # fmt: skip
             server = engines.server_in(cpp_folder)
-            exe = swap_folder / "llama-swap.exe"
-            if not exe.is_file():
-                raise engines.EngineError(tr("в архиве llama-swap нет llama-swap.exe ({folder})", folder=swap_folder))
+            exe = engines.swap_in(swap_folder)  # llama-swap.exe; a Mac's without `.exe` (M2.3)
             config = swap_folder / "config.yaml"
             async with llama_config.writing():  # 39.1: as every write of the config - an install does not meet it
                 if not config.exists():

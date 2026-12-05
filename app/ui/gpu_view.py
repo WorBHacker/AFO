@@ -5,6 +5,7 @@ restart, or kept there and why - the person's choice for one, «Вернуть �
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
@@ -59,6 +60,12 @@ class GpuView(QObject):
         return bool(self._state.get("available"))
 
     @Property(bool, notify=changed)
+    def possible(self) -> bool:
+        """Whether «Видеокарта — моделям» is there at all: Windows' «Графика»; a Mac's chip has no card of its own to
+        give the models and no setting to move programs (M2.3) - the hub says so; until it has, the system does."""
+        return bool(self._state.get("possible", sys.platform != "darwin"))
+
+    @Property(bool, notify=changed)
     def on(self) -> bool:
         return bool(self._state.get("on"))
 
@@ -70,7 +77,7 @@ class GpuView(QObject):
     @Property(str, notify=changed)
     def summary(self) -> str:
         """One line: what goes where, and what it freed."""
-        if not self._state:
+        if not self._state or not self.possible:
             return ""
         if not self.available:
             return tr("Встроенной графики рядом с видеокартой нет — переводить программы некуда.")

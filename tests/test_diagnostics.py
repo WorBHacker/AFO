@@ -124,6 +124,10 @@ models:
                                                                "swap_used_gib": 0.5})  # fmt: skip
     mac = {line["id"]: line for line in asyncio.run(diagnostics.check(state))}
     assert mac["gpu"]["text"] == "Apple M1 Pro (16 ГБ общей памяти, моделям — до 11,8 ГБ); macOS 27.2"
+    assert mac["gpu"]["title"] == "Графика чипа" and mac["gpu"]["ok"] is None  # a build for the processor alone
+    (server.parent / "libggml-metal.0.dylib").write_bytes(b"\xcf\xfa\xed\xfe")  # M2.3: a Mac's build, with Metal
+    metal = {line["id"]: line for line in asyncio.run(diagnostics.check(state))}["gpu"]
+    assert (metal["ok"], metal["advice"]) == (True, "")
     assert mac["memory"] == {**mac["memory"], "ok": True, "text": "ОЗУ 16 ГБ, занято 9,7 ГБ; подкачка 0,5 ГБ",
                              "advice": ""}  # fmt: skip
 

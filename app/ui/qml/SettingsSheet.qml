@@ -126,7 +126,7 @@ Sheet {
     Category {
         objectName: "settings_tray"
         iconName: "bolt"
-        text: qsTr("Трей и видеокарта")
+        text: Gpu.possible ? qsTr("Трей и видеокарта") : qsTr("Трей")  // a Mac has no card to give (M2.3)
         summary: (App.closeToTray ? qsTr("Крестик — в трей") : qsTr("Крестик закрывает окно"))
                  + (Gpu.available ? " · " + (Gpu.on ? qsTr("программы — на встроенной графике")
                                                     : qsTr("программы — на видеокарте")) : "")

@@ -154,6 +154,15 @@ STRATA_VERDICTS = {
     "slower": N_("медленнее: эксперты не помещаются в ОЗУ, Strata читает часть с диска"),
     "no": N_("Strata работает на видеокарте NVIDIA от 8 ГБ"),
 }
+# a Mac's (M2.3): AFO's Strata is Windows' - its package's Python is python.exe, the engine it fetches CUDA's
+STRATA_ON_A_MAC = N_("на Mac — нет: Strata в AFO — для Windows с видеокартой NVIDIA, и её модели — от 32 ГБ памяти")
+
+
+def strata_words(verdict: str, build: str) -> str:
+    """A Strata model's verdict in words; «no» on a Mac's chip says why it is never put in there."""
+    return tr(STRATA_ON_A_MAC if verdict == "no" and build == "metal" else STRATA_VERDICTS[verdict])
+
+
 # a picture or video model's verdict (the fix after 0.1.15): beside it the window says how much goes on the card and
 # how much into the computer's memory - picture_place
 PICTURE_VERDICTS = {
@@ -1912,7 +1921,7 @@ class Installer:
             models.append({"id": key, "name": entry["name"], "purposes": entry["purposes"],
                            "purpose_words": [tr(PURPOSES[p]) for p in entry["purposes"] if p in PURPOSES],
                            "ram_gib": entry["ram_gib"], "download_gb": entry["download_gb"], "verdict": verdict,
-                           "words": tr(STRATA_VERDICTS[verdict]),
+                           "words": strata_words(verdict, build),
                            "installed": [done[key]] if key in done else []})  # fmt: skip
         return {"ready": bool(ready), "models": models}
 
@@ -1926,9 +1935,11 @@ class Installer:
         entry = strata.MODELS.get(key)
         if entry is None:
             raise InstallError(tr("в списке нет модели {model}", model=key), 404)
+        build, vram, ram = await asyncio.to_thread(strata.computer)
+        if build == "metal":  # a Mac (M2.3): never put in there - said so, not «not put in yet»
+            raise InstallError(tr("{name}: {words}", name=entry["name"], words=strata_words("no", build)))
         if not await asyncio.to_thread(strata.installed, strata.home()):
             raise InstallError(tr("Strata ещё не установлена: AFO ставит её сам там, где её модели помещаются"))
-        build, vram, ram = await asyncio.to_thread(strata.computer)
         if strata.verdict(key, build, vram, ram) == "no":
             raise InstallError(tr("{name}: {words}", name=entry["name"], words=tr(STRATA_VERDICTS["no"])))
         rows = await self._db.acall(jobs)

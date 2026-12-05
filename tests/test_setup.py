@@ -7,7 +7,9 @@ import functools
 import hashlib
 import io
 import json
+import os
 import sys
+import tarfile
 import threading
 import time
 import zipfile
@@ -27,7 +29,11 @@ from tests.test_engines import yaml_reads
 from tests.test_llama_config import HELP
 from tests.test_tools import BASE, hub  # noqa: F401 - the hub fixture
 
-ENGINES = pytest.mark.skipif(sys.platform != "win32", reason="llama-swap's program for Windows (.exe); a Mac's - M2.3")
+ENGINES = pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="llama-swap.exe started as Windows starts it; a Mac's own engine - test_a_macs_engine_from_its_own_archives",
+)
+MAC = pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's own engine: its tar.gz, its programs' bit to run")
 
 
 def archive(*names):
@@ -49,6 +55,38 @@ FILES = {
 }
 B200 = ["llama-b200-bin-win-vulkan-x64.zip", "llama-b200-bin-win-cuda-13.4-x64.zip",
         "cudart-llama-bin-win-cuda-13.4-x64.zip"]  # fmt: skip
+
+
+def tar_archive(top, programs, files=(), links=()):
+    """A Mac's tar.gz as llama.cpp's and llama-swap's release jobs pack it (M2.3): its files under `top` ('' - at
+    the archive's top), programs with their bit to run, libraries behind links."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:gz") as tf:
+        if top:
+            folder = tarfile.TarInfo(top)
+            folder.type, folder.mode = tarfile.DIRTYPE, 0o755
+            tf.addfile(folder)
+        for name, mode in [*((n, 0o755) for n in programs), *((n, 0o644) for n in files)]:
+            body = b"\xcf\xfa\xed\xfe" + name.encode()
+            info = tarfile.TarInfo(f"{top}/{name}" if top else name)
+            info.size, info.mode = len(body), mode
+            tf.addfile(info, io.BytesIO(body))
+        for name, target in links:
+            info = tarfile.TarInfo(f"{top}/{name}" if top else name)
+            info.type, info.linkname, info.mode = tarfile.SYMTYPE, target, 0o755
+            tf.addfile(info)
+    return data.getvalue()
+
+
+FILES |= {
+    "llama-b200-bin-macos-arm64.tar.gz": tar_archive("llama-b200", ["llama-server"], ["libggml-metal.0.dylib"],
+                                                     [("libggml-metal.dylib", "libggml-metal.0.dylib")]),
+    "llama-b200-bin-macos-x64.tar.gz": tar_archive("llama-b200", ["llama-server"]),  # an Intel Mac's: not taken
+    "llama-swap_300_darwin_arm64.tar.gz": tar_archive("", ["llama-swap"], ["LICENSE.md"]),
+    "llama-swap_300_darwin_amd64.tar.gz": tar_archive("", ["llama-swap"]),
+}  # fmt: skip
+SWAP_ARCHIVES = ["llama-swap_300_darwin_amd64.tar.gz", "llama-swap_300_darwin_arm64.tar.gz",
+                 "llama-swap_300_windows_amd64.zip"]  # fmt: skip
 
 
 class FakeGitHub(BaseHTTPRequestHandler):
@@ -90,12 +128,32 @@ class FakeGitHub(BaseHTTPRequestHandler):
             found = [{"tag_name": t, "assets": self._assets(*names)} for t, names in self.builds.items()]
             self._send([{"tag_name": "v0.7.0", "assets": []}, *found])
         elif self.path == "/repos/mostlygeek/llama-swap/releases/latest":
-            self._send({"tag_name": "v300", "assets": self._assets("llama-swap_300_windows_amd64.zip")})
+            self._send({"tag_name": "v300", "assets": self._assets(*SWAP_ARCHIVES)})
         elif self.path.startswith("/download/"):
             self._send(FILES[self.path.removeprefix("/download/")], "application/zip")
         else:
             self.send_response(404)
             self.end_headers()
+
+
+def windows_engines(monkeypatch):
+    """The wizard as on Windows - its builds, its archives, its programs' names (on a Mac too: the same steps)."""
+    monkeypatch.setattr(setup, "BUILDS", setup.WINDOWS_BUILDS)
+    for name, value in (("SYSTEM", "windows"), ("SYSTEM_NAME", "Windows"), ("SERVER", "llama-server.exe"),
+                        ("SWAP", "llama-swap.exe")):  # fmt: skip
+        monkeypatch.setattr(engines, name, value)
+
+
+@pytest.fixture
+def mac_engines(github, monkeypatch):
+    """The wizard as on a Mac (M2.3): its builds, llama.cpp's macOS arm64 archive, its programs without `.exe`."""
+    monkeypatch.setattr(setup, "BUILDS", setup.MAC_BUILDS)
+    for name, value in (("SYSTEM", "mac"), ("SYSTEM_NAME", "macOS"), ("SERVER", "llama-server"),
+                        ("SWAP", "llama-swap")):  # fmt: skip
+        monkeypatch.setattr(engines, name, value)
+    FakeGitHub.builds = {"b200": ["llama-b200-bin-macos-x64.tar.gz", "llama-b200-bin-macos-arm64.tar.gz",
+                                  *B200]}  # fmt: skip
+    return github
 
 
 @pytest.fixture
@@ -104,7 +162,7 @@ def github(monkeypatch):
     FakeGitHub.port, FakeGitHub.asked, FakeGitHub.limited = server.server_port, [], False
     FakeGitHub.builds = {"b200": B200}
     monkeypatch.setattr(engines, "LLAMA_TAG", "b200", raising=False)  # 12а: the checked build is on GitHub
-    monkeypatch.setattr(setup, "BUILDS", setup.WINDOWS_BUILDS)  # the stand-in's archives are Windows'; a Mac's - M2.3
+    windows_engines(monkeypatch)  # the stand-in's builds are Windows' on each system; a Mac's - mac_engines
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{server.server_port}")
     yield server
@@ -228,6 +286,57 @@ def test_the_engine_for_a_computer_that_has_none(hub, github, monkeypatch, tmp_p
         time.sleep(0.05)
     failed = hub.get("/v1/setup").json()["job"]
     assert failed["status"] == "failed" and "порт 8080 занят: strata.exe (pid 4242)" in failed["error"]
+
+
+@MAC
+def test_a_macs_engine_from_its_own_archives(hub, mac_engines, monkeypatch, tmp_path):  # noqa: F811
+    """M2.3: the wizard on a Mac puts llama.cpp's macOS arm64 build (Metal and the processor, one program) and
+    llama-swap's darwin arm64 one - tar.gz, unpacked with their bit to run and the libraries' links - and starts
+    llama-swap by its own name, without `.exe`; a Windows build is none of a Mac's."""
+    monkeypatch.setattr(hardware, "adapters", lambda: [{"name": "Apple M1 Pro", "vendor": "apple", "vram_gib": 11.8,
+                                                        "ram_gib": 16.0, "unified": True, "cores": 16,
+                                                        "driver": "26.2"}])  # fmt: skip
+    started = []
+
+    async def fake_start(url, script, wanted, log_file, **kwargs):
+        started.append((script, autostart.start_command(script, url)))
+        return "started"
+
+    monkeypatch.setattr(autostart, "ensure_llama_swap", fake_start)
+    first = hub.get("/v1/setup").json()
+    assert first["needed"] and first["build"]["build"] == "metal" and set(first["builds"]) == {"metal", "cpu"}
+    assert hub.post("/v1/setup/engine", json={"build": "vulkan"}).status_code == 422
+
+    job = hub.post("/v1/setup/engine", json={}).json()["job"]
+    assert job["build"] == "metal"
+    deadline = time.monotonic() + 20
+    while hub.get("/v1/setup").json()["job"]["status"] in ("downloading", "starting"):
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    done = hub.get("/v1/setup").json()["job"]
+    assert done["status"] == "done", done
+    home = tmp_path / "localchat-home" / "engines"
+    server = home / "llama.cpp" / "b200-metal" / "llama-b200" / "llama-server"  # one folder down, as packed
+    swap = home / "llama-swap" / "llama-swap"
+    assert os.access(server, os.X_OK) and os.access(swap, os.X_OK)
+    link = server.parent / "libggml-metal.dylib"
+    assert link.is_symlink() and os.readlink(link) == "libggml-metal.0.dylib"
+    assert not (home / "llama-swap" / "llama-swap.exe").exists()
+    assert engines.running_build(server) == {"tag": "b200", "build": "metal"}
+    text = (home / "llama-swap" / "config.yaml").read_text(encoding="utf-8")
+    assert lc.macros(text)["llama_server"] == f'"{server}"'
+    assert autostart.configured_start == swap
+    script, command = started[0]
+    assert script == swap and command[:3] == [str(swap), "--config", str(lc.config_path())]
+    assert "/download/llama-b200-bin-macos-arm64.tar.gz" in FakeGitHub.asked
+    assert not any(a.endswith(("x64.tar.gz", "amd64.tar.gz", ".zip")) for a in FakeGitHub.asked)
+
+    FakeGitHub.builds = {"b200": ["llama-b200-bin-win-vulkan-x64.zip"]}  # GitHub has no Mac archive of the build
+    hub.post("/v1/setup/engine", json={"build": "cpu"})
+    while hub.get("/v1/setup").json()["job"]["status"] in ("downloading", "starting"):
+        time.sleep(0.05)
+    failed = hub.get("/v1/setup").json()["job"]
+    assert failed["status"] == "failed" and failed["error"] == "в последних выпусках llama.cpp нет сборки cpu для macOS"
 
 
 class Tomcat(BaseHTTPRequestHandler):

@@ -72,7 +72,7 @@ def _card_words(card: dict[str, Any]) -> str:
 
 
 def _build_of(program: Path | None) -> str:
-    """Which llama.cpp build a llama-server is: by the libraries beside it."""
+    """Which llama.cpp build a llama-server is: by the libraries beside it (a Mac's: Metal's, M2.3)."""
     if program is None or not program.parent.is_dir():
         return ""
     names = {p.name.lower() for p in program.parent.iterdir()}
@@ -80,6 +80,8 @@ def _build_of(program: Path | None) -> str:
         return "cuda"
     if any(n.startswith("ggml-vulkan") for n in names):
         return "vulkan"
+    if any(n.startswith("libggml-metal") for n in names):
+        return "metal"
     return "cpu" if names else ""
 
 
@@ -213,7 +215,8 @@ async def check(state: Any) -> list[dict[str, Any]]:
     mismatch = build == "cpu" and wanted["build"] != "cpu"
     advice = tr("llama.cpp здесь — сборка для процессора, а видеокарта есть: поставьте сборку для неё в «Мастере "
                 "первого запуска» — будет в разы быстрее.") if mismatch else ""  # fmt: skip
-    lines.append(_line("gpu", tr("Видеокарта"), None if mismatch else True, names + driver, advice))
+    title = tr("Графика чипа") if chip else tr("Видеокарта")  # a Mac has no card: its chip's graphics (M2.3)
+    lines.append(_line("gpu", title, None if mismatch else True, names + driver, advice))
 
     memory = memory_sample()
     page = page_file(memory)

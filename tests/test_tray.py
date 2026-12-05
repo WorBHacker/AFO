@@ -276,8 +276,8 @@ def test_quitting_leaves_llama_swap_alone_while_another_afo_copy_goes_through_it
             stop_tree(other)
 
 
-GPU_STATE = {"available": True, "on": True, "integrated": "Intel(R) Graphics", "card": "NVIDIA GeForce RTX 5080",
-             "freed_mib": 126.0, "programs": [
+GPU_STATE = {"available": True, "possible": True, "on": True, "integrated": "Intel(R) Graphics",
+             "card": "NVIDIA GeForce RTX 5080", "freed_mib": 126.0, "programs": [
                  {"exe": r"C:\Apps\Code.exe", "name": "Code.exe", "mib": 115.0, "where": "waits", "why": ""},
                  {"exe": r"C:\Apps\Telegram.exe", "name": "Telegram.exe", "mib": 126.0, "where": "moved", "why": ""},
                  {"exe": r"E:\Games\x.exe", "name": "x.exe", "mib": 900.0, "where": "kept", "why": "game"},
@@ -307,6 +307,56 @@ class OnTheCard(Quitting):
         self.gpu_calls.append(("give_back",))
         self.gpu_state["on"] = False
         return {"given_back": [r"C:\Apps\Telegram.exe"], "left": [], "state": self.gpu()}
+
+
+class OnAMac(Quitting):
+    """A Mac's hub: «Видеокарта — моделям» is not possible there (M2.3)."""
+
+    def gpu(self):
+        return {"available": False, "possible": False, "on": True, "integrated": "", "card": "", "programs": [],
+                "freed_mib": 0.0}  # fmt: skip
+
+
+def test_a_mac_has_no_card_to_give_models(qapp, tmp_path):  # noqa: F811
+    """M2.3: Apple Silicon has one graphics, in the chip, and no Windows' «Графика» to move programs off it: the hub
+    says the switch is not possible here and looks at nothing; the window shows neither its section nor its tray
+    item - and the sheet is «Трей»; the tray menu has no item for it."""
+    if sys.platform != "win32":  # the hub's own answer on this Mac: Windows' looks are never made
+        from hub import gpu_prefs
+
+        settings = HubSettings(paths=data_paths(), llama_swap_url="http://127.0.0.1:9", status_interval_s=0,
+                               process_interval_s=0)  # fmt: skip
+        with TestClient(create_app(settings), base_url="http://127.0.0.1") as hub:
+            token = {"Authorization": "Bearer " + (data_paths().tokens / "app.token").read_text(encoding="utf-8")}
+            state = hub.get("/v1/gpu", headers=token).json()
+        assert state["possible"] is False and state["available"] is False and state["programs"] == []
+        assert gpu_prefs.POSSIBLE is False
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(OnAMac(), start_events=False)
+        app.set_tray(True)
+        gpu = app.gpu_view
+        wait_until(lambda: not app.bg.busy and gpu.state)
+        assert not gpu.possible and gpu.summary == "" and gpu.programs == []
+        menu = quick.tray_menu
+        app.setTrayItem("gpu", True)
+        menu.refresh()
+        assert "trayGpu" not in menu.shown()
+        sheet = quick.window.findChild(QObject, "settingsTray")
+        app.openUi("settings-tray")
+        wait_until(lambda: sheet.property("opened"))
+        assert sheet.property("title") == "Трей"
+        assert shown(quick, "closeToTray") is not None and shown(quick, "trayItem_projects") is not None
+        for name in ("trayItem_gpu", "gpuSummary", "gpuOn", "gpuTitle"):
+            assert shown(quick, name) is None, name
+        QMetaObject.invokeMethod(sheet, "close")
+    finally:
+        quick.close()
 
 
 def test_the_graphics_card_for_models_in_the_window_and_the_tray(qapp):  # noqa: F811
