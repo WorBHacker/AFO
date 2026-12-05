@@ -1106,6 +1106,74 @@ def test_a_films_stop_while_its_scenes_are_joined_stops_the_join(stand, monkeypa
     assert joined["error"] == "" and (media / joined["file"]).is_file() and len(hub.asked()) == before
 
 
+def test_the_same_words_again_are_another_reading_and_never_the_one_made_before(stand):
+    """The Studio's audit, Б7. «Прочитать» the same text by the same voice once more gave the same reading to the
+    last sample: the piece's number of its making was kept and never given to the voice's engine. And that number
+    was how many such pieces there are - with one of three deleted, the fourth got the third's number: the very
+    sound that lies beside it. Now a voice is read by its number too, and the number is the largest so far plus
+    one."""
+    hub = stand  # noqa: F811
+    install(hub, "voice", "music")
+
+    def made(spec):
+        piece = hub.post("/v1/sound/pieces", json=spec).json()["piece"]
+        assert _piece(hub, piece["id"], "done", "failed")["status"] == "done"
+        return piece["id"], hub.asked()[-1]["seed"]
+
+    line = {"kind": "voice", "words": "Привет, это проверка.", "voice": "serena"}
+    (_first, one), (_second, two) = made(line), made(line)
+    assert one == "7" and two != one  # the old code: «7» both times
+    assert made({**line, "voice": "ryan"})[1] == "7"  # another voice: its own count
+    tune = {"kind": "music", "words": "calm piano", "seconds": 6}
+    (first, a), (_id, b), (_id, c) = made(tune), made(tune), made(tune)
+    assert [a, b, c] == ["7", "8", "9"]
+    assert hub.delete(f"/v1/sound/pieces/{first}").status_code == 200
+    assert made(tune)[1] == "10"  # the old code: «9» - the third one's sound, which is still here
+
+
+def test_a_stop_in_the_instant_the_worker_takes_a_piece_is_a_stop(stand, monkeypatch):
+    """The Studio's audit, Б19 (✕ and «Удалить» against the worker): the worker reads the oldest waiting piece, and
+    only then says it is its own. ✕ pressed in between saw a piece nobody had taken, wrote «отменено» - and the
+    worker wrote «идёт» over it and made the sound; «Удалить» removed the record, and the sound was made into a
+    file no record names. Now a stop is remembered (as the Studio's pictures do it), and the worker looks before
+    it begins."""
+    hub = stand  # noqa: F811
+    install(hub, "effects")
+    state = hub.app.state
+    taken, go, acall = threading.Event(), threading.Event(), state.db.acall
+
+    async def held(fn, *args, **kwargs):  # the worker has read the piece it will take - and has not said so yet
+        got = await acall(fn, *args, **kwargs)
+        if getattr(fn, "__name__", "") == "oldest" and got is not None:
+            taken.set()
+            while not go.is_set():
+                await asyncio.sleep(0.01)
+        return got
+
+    monkeypatch.setattr(state.db, "acall", held)
+    for how in ("cancel", "delete"):
+        taken.clear()
+        go.clear()
+        words = f"wind, {how}"
+        made = hub.post("/v1/sound/pieces", json={"kind": "effect", "words": words, "seconds": 1}).json()["piece"]
+        assert taken.wait(10), "the worker did not take it"
+        if how == "cancel":
+            said = hub.post(f"/v1/sound/pieces/{made['id']}/cancel")
+            assert said.json()["piece"]["status"] == "cancelled"
+        else:
+            assert hub.delete(f"/v1/sound/pieces/{made['id']}").status_code == 200
+        go.set()
+        deadline = time.monotonic() + 15
+        while not state.pieces._task.done():  # the worker goes on, finds nothing more and ends
+            assert time.monotonic() < deadline, "the worker did not end"
+            time.sleep(0.05)
+        assert not [a for a in hub.asked() if a.get("text") == words], how  # the old code: made all the same
+        assert not list(state.pieces.media.rglob(f"{made['id']}*")), how
+        listed = {p["id"]: p["status"] for p in hub.get("/v1/sound/pieces").json()["pieces"]}
+        assert listed.get(made["id"]) == ("cancelled" if how == "cancel" else None), how
+    assert state.card.holder == ""
+
+
 def _piece(hub, piece_id, *statuses, timeout=20.0):  # noqa: F811
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

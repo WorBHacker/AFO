@@ -278,15 +278,18 @@ class Sound:
         args = audio_cpp.listen_args(self.models, audio=path)
         return await self._run("listener", cancel, lambda program, _backend, halt: audio_cpp.hear(program, args, halt))
 
-    async def speak(self, target: Path, cancel: asyncio.Event, *, text: str, voice: str) -> Path:
+    async def speak(self, target: Path, cancel: asyncio.Event, *, text: str, voice: str, take: int = 0) -> Path:
         """A line read by a voice into `target` (WAV). Inside `working`. (53.8) A reading that came in another
         voice than the clip's, or did not end by itself, is not the line: it is read again by the next seed,
-        `SAY_TAKES` times at most - the nearest to the voice is kept."""
+        `SAY_TAKES` times at most - the nearest to the voice is kept. `take` - which reading of these words by this
+        voice it is (the Studio's audit, Б7: «Прочитать» once more gave the same reading): its seeds are its own,
+        `SAY_TAKES` of them, shared with no other reading."""
         takes: list[tuple[float, Path]] = []
+        seeds = take * audio_cpp.SAY_TAKES  # this reading's first: `take` below is a try's file
         try:
             for n in range(audio_cpp.SAY_TAKES):
                 take = target.with_name(f"{target.stem}.take{n}{target.suffix}")
-                args = lambda b, n=n: audio_cpp.speak_args(self.models, b, text=text, voice=voice, take=n)  # noqa: E731
+                args = lambda b, s=seeds + n: audio_cpp.speak_args(self.models, b, text=text, voice=voice, take=s)  # noqa: E731
                 await self._make("voice", take, cancel, args)
                 takes.append((await asyncio.to_thread(audio_cpp.amiss, take, text=text, voice=voice), take))
                 if takes[-1][0] <= audio_cpp.PITCH_OFF:

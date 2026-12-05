@@ -76,6 +76,7 @@ class Pieces:
         self._task: asyncio.Task | None = None
         self._running: str | None = None  # the piece going on
         self._stop: asyncio.Event | None = None  # its «Стоп»
+        self._stopping: set[str] = set()  # pieces ✕ was pressed for: the worker looks before it begins one
         self._closing = False
 
     async def start(self) -> int:
@@ -130,8 +131,10 @@ class Pieces:
         piece_id = uuid.uuid4().hex[:12]
 
         def add(conn) -> None:
-            take = conn.execute("SELECT COUNT(*) FROM sound_pieces WHERE kind = ? AND words = ? AND voice = ?",
-                                (kind, words, voice)).fetchone()[0]  # fmt: skip
+            # (the Studio's audit, Б7) the largest so far and one: by their count, the piece after a deleted one
+            # got the number - the very sound - of one that is still here
+            take = conn.execute("SELECT COALESCE(MAX(take), -1) + 1 FROM sound_pieces WHERE kind = ? AND words = ? "
+                                "AND voice = ?", (kind, words, voice)).fetchone()[0]  # fmt: skip
             conn.execute(
                 "INSERT INTO sound_pieces (id, kind, words, voice, seconds, take, status, client) VALUES "
                 "(?, ?, ?, ?, ?, ?, 'queued', ?)",
@@ -146,10 +149,14 @@ class Pieces:
         return await self._db.acall(lambda conn: piece(conn, piece_id))
 
     async def cancel(self, piece_id: str) -> dict[str, Any]:
-        """✕: one waiting - out of the queue; the one going on - stopped (nothing of it stays)."""
+        """✕: one waiting - out of the queue; the one going on - stopped (nothing of it stays). (The Studio's audit,
+        Б19) The worker may have read a waiting piece and not said yet that it is its own: «отменено» was written,
+        «идёт» over it, and the sound was made. The stop is remembered - the worker looks before it begins."""
         found = await self._db.acall(lambda conn: piece(conn, piece_id))
         if found is None:
             raise PieceError(tr("нет такого звука"), 404)
+        if found["status"] in ("queued", "running"):
+            self._stopping.add(piece_id)
         if self._running == piece_id and self._stop is not None:  # going on - or the worker's, waiting for the card
             self._stop.set()
         if found["status"] == "queued":
@@ -166,6 +173,8 @@ class Pieces:
             if self._running == piece_id and self._task is not None:  # its program killed, its file not yet written
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self._ended(piece_id), 15.0)
+            # (Б19) as it is now: it may have been made meanwhile - its file is named in the row, not in what was read
+            found = await self._db.acall(lambda conn: piece(conn, piece_id)) or found
         if found["file"]:
             await self._unlink(self.media / found["file"])
         await self._db.acall(lambda conn: conn.execute("DELETE FROM sound_pieces WHERE id = ?", (piece_id,)))
@@ -212,9 +221,15 @@ class Pieces:
 
             found = await self._db.acall(oldest)
             if found is None:
+                self._stopping.clear()  # ✕ said in the queue: those are «отменено», nothing goes on
                 return
             try:
                 self._running, self._stop = found["id"], asyncio.Event()
+                # (the Studio's audit, Б19) ✕ or «Удалить» since it was read: not begun
+                now = None if found["id"] in self._stopping else await self._db.acall(
+                    lambda conn, piece_id=found["id"]: piece(conn, piece_id))  # fmt: skip
+                if now is None or now["status"] != "queued" or found["id"] in self._stopping:
+                    continue
                 await self._run(found, self._stop)
             except Exception:  # one piece's trouble must not stop the rest
                 log.exception("sound piece %s", found["id"])
@@ -222,6 +237,7 @@ class Pieces:
                                 error=tr("внутренняя ошибка хаба — подробности в журнале"))  # fmt: skip
             finally:
                 self._running = self._stop = None
+                self._stopping.discard(found["id"])
 
     async def _run(self, found: dict[str, Any], stop: asyncio.Event) -> None:
         piece_id, kind = found["id"], found["kind"]
@@ -235,7 +251,8 @@ class Pieces:
                     raise SoundError(tr("остановлено"))
                 await self._set(piece_id, status="running", error="")
                 if kind == "voice":
-                    await self.sound.speak(target, stop, text=found["words"], voice=found["voice"])
+                    await self.sound.speak(target, stop, text=found["words"], voice=found["voice"],
+                                           take=found["take"])  # fmt: skip
                 elif kind == "music":
                     await self.sound.music(target, stop, words=found["words"], seconds=found["seconds"],
                                            take=found["take"])  # fmt: skip
