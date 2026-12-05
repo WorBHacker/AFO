@@ -598,9 +598,9 @@ class ChatService:
     ) -> None:
         """A turn the hub starts itself in a chat - a goal's next one (D44): its word to the model (a hub note, not
         the user's; `mark` - who works the turn and why, when the goal has two models, 11.7), then the chat's loop -
-        or Claude Code's turn, within `limits.max_steps` of its own (11.7); the goal hears how the turn ended, like
-        any turn of that chat. Raises GatewayError when it cannot start (busy, the model gone, the cloud or a budget
-        says no)."""
+        or Claude Code's turn, within `limits.max_steps` of its own (11.7) and `limits.max_tokens` (ВО99); the goal
+        hears how the turn ended, like any turn of that chat. Raises GatewayError when it cannot start (busy, the
+        model gone, the cloud or a budget says no)."""
         self._check_free(conversation_id)
         cancel = self._runs[conversation_id] = asyncio.Event()  # taken at once: nothing starts in between
         try:
@@ -625,7 +625,8 @@ class ChatService:
             raise
         if agent:
             self._launch(conversation_id, self._run_agent(conversation_id, model, note, cancel, client_id,
-                                                          max_turns=limits.max_steps, effort=effort))  # fmt: skip
+                                                          max_turns=limits.max_steps, effort=effort,
+                                                          max_tokens=limits.max_tokens))  # fmt: skip
         else:
             self._launch(conversation_id, self._run(conversation_id, model, effort, cancel, client_id, limits=limits))
 
@@ -713,10 +714,12 @@ class ChatService:
                     log.exception("what waited for the turn of %s failed", conversation_id)
 
     async def _run_agent(self, conversation_id: str, model: dict, text: str, cancel: asyncio.Event, client_id, *,
-                         max_turns: int | None = None, effort: str | None = None):  # fmt: skip
+                         max_turns: int | None = None, effort: str | None = None,
+                         max_tokens: int | None = None):  # fmt: skip
         """A turn of Claude Code in the chat's projects - those a cloud model may reach (D10) - or, with none
-        attached, in a folder of the chat's own; a goal's turn within `max_turns` of its own; at the chat's depth
-        (`effort`, 21.2). Its end goes to the chat's goal as any turn's (11.7)."""
+        attached, in a folder of the chat's own; a goal's turn within `max_turns` of its own and the tokens its goal
+        has left (`max_tokens`: reached, the turn is stopped where it is, as the goal's minutes stop it - ВО99); at
+        the chat's depth (`effort`, 21.2). Its end goes to the chat's goal as any turn's (11.7)."""
         outcome = Outcome()
         began = time.monotonic()
         try:
@@ -733,8 +736,10 @@ class ChatService:
             await self._bus.publish(
                 "chat.run_started", {"conversation_id": conversation_id, "model_id": model["id"]}, persist=False
             )
-            ended = await self.claude_code.run(conversation_id, model, text, usable, cancel, client_id,
-                                               max_turns=max_turns, effort=effort)  # fmt: skip
+            ended = await self.claude_code.run(
+                conversation_id, model, text, usable, cancel, client_id, max_turns=max_turns, effort=effort,
+                max_tokens=max_tokens, at_limit=lambda: self.stop_at_limit(conversation_id, "tokens"),
+            )  # fmt: skip
             outcome.totals = RunTotals()
             outcome.totals.add(ended["usage"], 0.0)  # the subscription pays (D12)
             outcome.status = "cancelled" if ended["cancelled"] else "error" if ended["error"] else "done"

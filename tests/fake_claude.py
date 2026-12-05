@@ -8,9 +8,11 @@ as the rest of the message says; "agent" - a subagent reads a file (its texts wi
 `--version` says $FAKE_CLAUDE_VERSION (2.1.300 by default); with $FAKE_CLAUDE_WRITE ({path: content}) it writes
 those files (Write, asked through the same tool) whatever the message;
 "limit" - hits a subscription limit; "nearly" - is told a limit is near, and answers; "hang" - waits until stopped;
-anything else - one answer. With $FAKE_CLAUDE_GONE it has none of the sessions it is asked to go on with (--resume):
-it says so as the real CLI does (2.1.334: the words on stderr, code 1, no answer) - in $FAKE_CLAUDE_GONE_SAYS's
-words, when set (another version's, or another language).
+"spend" - SPEND messages of its model a second apart, each of two blocks that carry the message's usage (as the real
+CLI repeats it), and after each one how many there were in spent.txt of its folder; anything else - one answer.
+With $FAKE_CLAUDE_GONE it has none of the sessions it is asked to go on with (--resume): it says so as the real CLI
+does (2.1.334: the words on stderr, code 1, no answer) - in $FAKE_CLAUDE_GONE_SAYS's words, when set (another
+version's, or another language).
 It writes what it was started with (arguments, environment, input, folder) to $FAKE_CLAUDE_LOG, a line per run.
 """
 
@@ -22,6 +24,9 @@ import uuid
 from pathlib import Path
 
 import httpx
+
+SPEND = 5  # the messages of a "spend" turn
+SPENT = {"input_tokens": 100, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 0, "output_tokens": 300}
 
 
 def emit(event: dict) -> None:
@@ -120,7 +125,16 @@ def main() -> int:
         emit({"type": "user", "parent_tool_use_id": None,
               "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_0",
                                                        "content": content}]}})  # fmt: skip
-    if writes := os.environ.get("FAKE_CLAUDE_WRITE"):  # {path: content}: written through Write, asked as the CLI asks
+    if "spend" in text:  # its model's messages with their usage, a second apart: a goal's tokens may stop it between
+        for n in range(1, SPEND + 1):
+            for part in ("Считаю", f" шаг {n}."):
+                emit({"type": "assistant", "parent_tool_use_id": None, "session_id": session,
+                      "message": {"id": f"spend{n}", "content": [{"type": "text", "text": part}],
+                                  "usage": SPENT}})  # fmt: skip
+            Path("spent.txt").write_text(str(n), encoding="utf-8")
+            time.sleep(1.0)
+        usage, turns = {k: v * SPEND for k, v in SPENT.items()}, SPEND
+    elif writes := os.environ.get("FAKE_CLAUDE_WRITE"):  # {path: content}: written through Write, asked as the CLI asks
         said = []
         for name, content in json.loads(writes).items():
             data = {"file_path": name, "content": content}

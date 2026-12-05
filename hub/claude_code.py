@@ -355,6 +355,23 @@ def usage_of(result: dict[str, Any]) -> dict[str, int]:
     }
 
 
+def _spent(event: dict[str, Any], used: dict[Any, dict[str, int]]) -> int | None:
+    """An `assistant` event's usage - its message's, which the CLI repeats on each of the message's blocks - kept in
+    `used` once a message (ВО99); then the tokens of all its messages so far as a goal counts them (`goals._count`:
+    the cache read left out). None: the event says no usage."""
+    message = event.get("message") if event.get("type") == "assistant" else None
+    if not isinstance(message, dict) or not isinstance(message.get("usage"), dict):
+        return None
+    used[message.get("id")] = usage_of(message)
+    return sum(max(u["input_tokens"] - u["cached_input_tokens"], 0) + u["output_tokens"] for u in used.values())
+
+
+def _summed(used: dict[Any, dict[str, int]]) -> dict[str, int]:
+    """What the messages in `used` took together, in the hub's terms ({} - none said)."""
+    keys = ("input_tokens", "cached_input_tokens", "cache_write_tokens", "output_tokens")
+    return {k: sum(u[k] for u in used.values()) for k in keys} | {"estimated": 1} if used else {}
+
+
 def user_line(text: str) -> bytes:
     """One user message for `--input-format stream-json`: a single newline-terminated JSON line."""
     message = {"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None}
@@ -682,10 +699,13 @@ class ClaudeCodeRunner:
         *,
         max_turns: int | None = None,
         effort: str | None = None,
+        max_tokens: int | None = None,
+        at_limit: Callable[[], Any] | None = None,
     ) -> dict[str, Any]:
         """One turn at the chat's depth (`effort`); how it ended: {usage, error ("" - none), limited (it stopped at
         `max_turns`), cancelled, rejected (the subscription's limit was reached: when it resets, 0 - not said; else
-        None)}."""
+        None)}. `max_tokens`: what a goal's turn may use - its messages' usage is added up as they come, and when
+        it is reached `at_limit` stops the turn where it is (ВО99; no `at_limit` - stopped as by «Стоп»)."""
         project = projects[0] if projects else None
         folder = project.root if project else self.chat_folder(conversation_id)
         session, history, sent = await self._db.acall(lambda conn: _session_and_history(conn, conversation_id))
@@ -699,7 +719,8 @@ class ClaudeCodeRunner:
                                            extra_dirs=[p.root for p in projects[1:]], project=project is not None,
                                            max_turns=max_turns, effort=effort, root=folder)  # fmt: skip
             said = with_earlier(text, history, bool(session_id), session.get("heard"))
-            return await self._turn(turn, argv, model, said, cancel, client_id, resumed=bool(session_id))
+            return await self._turn(turn, argv, model, said, cancel, client_id, resumed=bool(session_id),
+                                    max_tokens=max_tokens, at_limit=at_limit)  # fmt: skip
 
         self.turns[conversation_id] = turn
         try:
@@ -726,7 +747,8 @@ class ClaudeCodeRunner:
         """The chat's folder, made or not (31.7: the window shows what is in it)."""
         return self._paths.root / "claude-code" / "chats" / conversation_id
 
-    async def _turn(self, turn, argv, model, text, cancel, client_id, *, resumed: bool = False) -> dict[str, Any]:
+    async def _turn(self, turn, argv, model, text, cancel, client_id, *, resumed: bool = False,
+                    max_tokens: int | None = None, at_limit: Callable[[], Any] | None = None) -> dict:  # fmt: skip
         loop = asyncio.get_running_loop()
         lines: asyncio.Queue[bytes | None] = asyncio.Queue()
         errors: collections.deque[str] = collections.deque(maxlen=STDERR_LINES)
@@ -745,6 +767,7 @@ class ClaudeCodeRunner:
         last_id: int | None = None
         result: dict[str, Any] | None = None
         began = False  # its session began: `system/init` came (ВО106)
+        used: dict[Any, dict[str, int]] = {}  # what each message of its model used, by the message's id (ВО99)
         stopper = asyncio.create_task(cancel.wait())
         try:
             while True:
@@ -771,6 +794,11 @@ class ClaudeCodeRunner:
                         result = step.data
                 if result is not None:  # the answer is complete; what it still does in the background is not
                     break
+                spent = _spent(event, used)
+                if max_tokens is not None and spent is not None and spent >= max_tokens and not cancel.is_set():
+                    log.info("claude code's turn for %s used %d tokens, its goal had %d left: stopped",
+                             turn.conversation_id, spent, max_tokens)  # fmt: skip
+                    (at_limit or cancel.set)()  # the goal's tokens ran out in the middle of the turn (ВО99)
             for step in translator.flush():  # a message cut off by a stop
                 last_id = await self._apply(turn, model, step) or last_id
         finally:
@@ -787,7 +815,7 @@ class ClaudeCodeRunner:
                             "\n".join(errors)[-1500:] or "nothing")  # fmt: skip
                 raise SessionGone
         ended = await self._finish(turn.conversation_id, model, result, last_id, cancel.is_set(), errors, client_id,
-                                   process.returncode)  # fmt: skip
+                                   process.returncode, _summed(used))  # fmt: skip
         return {**ended, "rejected": turn.rejected}
 
     async def _apply(self, turn: Turn, model: dict, step: Step) -> int | None:
@@ -840,11 +868,14 @@ class ClaudeCodeRunner:
                  if s["status"] == "rejected"]  # fmt: skip
         return max(found) if found else None
 
-    async def _finish(self, conversation_id, model, result, last_id, cancelled, errors, client_id, code) -> dict:
+    async def _finish(self, conversation_id, model, result, last_id, cancelled, errors, client_id, code,
+                      cut: dict[str, int] | None = None) -> dict:  # fmt: skip
+        """`cut`: what its messages used, added up as they came - the usage of a turn stopped before its result
+        (ВО99: a goal counts it)."""
         if result is None and not cancelled:
             detail = "\n".join(errors) or f"Claude Code ended (code {code}) without an answer"
             raise GatewayError(f"Claude Code: {detail[-1500:]}")
-        usage = usage_of(result) if result else {}
+        usage = usage_of(result) if result else cut or {}
         stats = {}
         if result:
             stats = {"duration_s": round((result.get("duration_ms") or 0) / 1000, 1), "turns": result.get("num_turns"),

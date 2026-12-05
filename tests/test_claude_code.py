@@ -968,6 +968,29 @@ def test_claude_code_works_on_a_goal(hub):
     assert (hub.repo / "conf.py").read_text(encoding="utf-8") == "x = 2\n"
 
 
+def test_a_goals_tokens_stop_claude_codes_turn_in_the_middle(hub):
+    """ВО99 (the user's word to ВО13: «Останавливать»): a goal's tokens stop its turn where it is, but Claude Code's
+    turn was given its steps alone (--max-turns) - what it used was known at its end, so one long turn went far past
+    the tokens the goal had left. Now the hub adds up what each message of its model used as the messages come (once
+    a message: the CLI repeats it on each of the message's blocks; the cache read left out, as the goal counts), and
+    when the goal's tokens run out the turn is stopped as the goal's minutes stop it; the goal stands at its limit
+    with what the cut turn used."""
+    (hub.repo / "conf.py").write_text("x = 1\n", encoding="utf-8", newline="\n")
+    cid = chat_with_project(hub)
+    set_goal(hub, cid, objective="spend the tokens", limits={"max_tokens": 1000})
+    parked = goal_settled(hub, cid, "budget")
+    assert (hub.repo / "spent.txt").read_text(encoding="utf-8") == "3"  # 400 a message: the third reached 1000
+    assert parked["goal"]["tokens_used"] == 1200 and parked["goal"]["turns_used"] == 1
+    assert parked["goal"]["detail"] == "предел: токенов 1200 из 1000 — ход остановлен"
+    assert [c["route"] for c in parked["checks"]] == ["budget"]  # a turn cut in the middle is not checked
+    (done,) = hub.http.get("/v1/feed", params={"types": "chat.done"}).json()["events"]
+    assert done["payload"]["cancelled"] is True
+    texts = ["".join(b["text"] for b in m["content"]) for m in
+             hub.http.get(f"/v1/conversations/{cid}").json()["messages"] if m["role"] == "assistant"]  # fmt: skip
+    assert texts[:2] == ["Считаю шаг 1.", "Считаю шаг 2."]  # what it said before the stop is kept
+    assert texts[2:] in (["Считаю"], ["Считаю шаг 3."])  # stopped at the third's first block, or right after it
+
+
 def test_a_goals_constraints_and_its_investigation_hold_for_claude_code(hub):
     """11.7: Claude Code asks for its edits and commands through the hub's permission tool, and in a goal's turn the
     hub refuses there what a constraint forbids - in «Доверенном» too, before anything is asked; an investigation
