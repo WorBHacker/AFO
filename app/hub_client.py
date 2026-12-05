@@ -28,12 +28,15 @@ LONG_S = 30.0  # a request given more than the usual 30 s is a long wait (0.1.16
 
 class HubError(Exception):
     """A hub call failed; the message is fit to show to the user. `code` and `data` come with errors the app
-    acts on (e.g. code "budget_exceeded" with the budgets and whether the user may still send)."""
+    acts on (e.g. code "budget_exceeded" with the budgets and whether the user may still send); `status` - the HTTP
+    status, when the hub answered at all."""
 
-    def __init__(self, message: str, *, code: str | None = None, data: dict | None = None):
+    def __init__(self, message: str, *, code: str | None = None, data: dict | None = None,
+                 status: int | None = None):  # fmt: skip
         super().__init__(message)
         self.code = code
         self.data = data or {}
+        self.status = status
 
 
 def _unlock(ticket: str) -> dict[str, str]:
@@ -81,9 +84,11 @@ class HubClient:
                 detail = response.json().get("detail")
             except ValueError:
                 detail = response.text[:300]
+            status = response.status_code
             if isinstance(detail, dict):
-                raise HubError(str(detail.get("message") or detail), code=detail.get("code"), data=detail)
-            raise HubError(str(detail or f"HTTP {response.status_code}"))
+                raise HubError(str(detail.get("message") or detail), code=detail.get("code"), data=detail,
+                               status=status)  # fmt: skip
+            raise HubError(str(detail or f"HTTP {status}"), status=status)
         return response.json() if response.content else None
 
     def _raw(self, method: str, path: str, timeout: float | None = None) -> bytes:
@@ -786,6 +791,11 @@ class HubClient:
 
     def tree(self, project_id: str, path: str = "") -> list[dict]:
         return self._call("GET", f"/v1/projects/{project_id}/tree", params={"path": path})["entries"]
+
+    def trees(self, project_id: str, paths: list[str]) -> dict[str, list[dict]]:
+        """Several folders of the tree in one request ("" - the project's own): the hub asks git once for them all.
+        A folder that is not there any more is left out."""
+        return self._call("GET", f"/v1/projects/{project_id}/trees", params={"path": paths})["folders"]
 
     def file(self, project_id: str, path: str) -> dict:
         return self._call("GET", f"/v1/projects/{project_id}/file", params={"path": path})

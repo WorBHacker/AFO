@@ -338,9 +338,10 @@ class FakeClient:
         self.ticket = ""
         self.chosen = []
         self.project_list = [dict(PROJECT)]
-        self.trees = copy.deepcopy(TREE)
+        self.tree_data = copy.deepcopy(TREE)
         self.files = dict(FILES)
-        self.tree_calls = []
+        self.tree_calls = []  # a folder's path for GET …/tree, a tuple of them for GET …/trees
+        self.old_hub = False
         self.stopped = []
         self.term_list = [dict(TERMINAL)]
         self.term_text = TAIL  # all a terminal printed; the hub's memory keeps the last `term_kept` characters of it
@@ -1541,7 +1542,13 @@ class FakeClient:
 
     def tree(self, pid, path=""):
         self.tree_calls.append(path)
-        return self.trees[path]
+        return self.tree_data[path]
+
+    def trees(self, pid, paths):
+        if self.old_hub:  # a hub from before GET …/trees: the route is not there
+            raise HubError("Not Found", status=404)
+        self.tree_calls.append(tuple(paths))
+        return {path: self.tree_data[path] for path in paths if path in self.tree_data}
 
     def card(self, pid):
         return dict(self.card_state)
@@ -3816,13 +3823,24 @@ def test_projects_follow_the_hubs_events(app):
     wait_until(lambda: projects.file.get("path") == "src/app.py")
 
     # a new file in an open folder, and the open file changed on disk
-    client.trees["src"].append({"name": "new.py", "path": "src/new.py", "dir": False, "size": 3})
+    client.tree_data["src"].append({"name": "new.py", "path": "src/new.py", "dir": False, "size": 3})
     client.files["src/app.py"] = "print('changed')\n"
     send(app, "project.files", {"project_id": "p1", "changed": ["src/new.py", "src/app.py"],
                                         "folders": ["src"], "more": False})  # fmt: skip
     wait_until(lambda: any(r["path"] == "src/new.py" for r in projects.tree.rows))
     wait_until(lambda: "changed" in projects.fileShown["text"])
     assert projects.file["linesText"] == "1 строка"
+    # the «Проекты» audit, finding 10: the tree is read again in one request - the hub asks git once for all the
+    # open folders; it was a request, and git asked anew, for each of them
+    assert client.tree_calls[-1] == ("", "src"), client.tree_calls
+
+    # a hub older than the window (it lives on while a checkout is updated) has no such request: folder by folder
+    client.old_hub = True
+    client.tree_data["src"].append({"name": "newer.py", "path": "src/newer.py", "dir": False, "size": 3})
+    send(app, "project.files", {"project_id": "p1", "changed": ["src/newer.py"], "folders": ["src"], "more": False})
+    wait_until(lambda: any(r["path"] == "src/newer.py" for r in projects.tree.rows))
+    assert sorted(client.tree_calls[-2:]) == ["", "src"]
+    client.old_hub = False
 
     # a change in a closed folder or in another project costs nothing
     calls = len(client.tree_calls)

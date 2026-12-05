@@ -8,6 +8,7 @@ import time
 import pytest
 from starlette.testclient import TestClient
 
+from app.hub_client import HubClient, HubError
 from common.paths import data_paths
 from hub import cards, projects
 from hub.auth import create_client
@@ -245,6 +246,11 @@ def test_a_deep_listing_asks_git_once(api, repo, monkeypatch):
     assert several.status_code == 200 and several.json()["folders"] == one  # a folder gone meanwhile is left out
     assert asked.count("ls-files") == 1, asked
     assert api.get(f"/v1/projects/{pid}/trees", params={"path": ["../.."]}).json()["folders"] == {}
+    window = HubClient(BASE, api.headers["Authorization"].removeprefix("Bearer "), http=api)  # the window's own client
+    assert window.trees(pid, ["", "pkg0/sub1", "gone"]) == {"": one[""], "pkg0/sub1": one["pkg0/sub1"]}
+    with pytest.raises(HubError) as missing:
+        window.trees("nope", [""])
+    assert missing.value.status == 404
     cline = api.app.state.db.call(lambda c: create_client(c, "cline"))
     refused = api.get(f"/v1/projects/{pid}/trees", params={"path": [""]}, headers={"Authorization": f"Bearer {cline}"})
     assert refused.status_code == 403  # the window's own

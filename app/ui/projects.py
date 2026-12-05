@@ -386,12 +386,19 @@ class Projects(QObject):
         generation = self._tree_gen
 
         def fetch() -> dict[str, list[dict[str, Any]]]:
-            folders = {"": self.app.client.tree(pid, "")}
-            for path in opened:
-                try:
-                    folders[path] = self.app.client.tree(pid, path)
-                except HubError:  # the folder went away meanwhile
-                    continue
+            try:  # one request for the tree and its open folders: the hub asks git once (the audit's finding 10)
+                folders = self.app.client.trees(pid, ["", *opened])  # a folder gone meanwhile is left out
+            except HubError as exc:
+                if exc.status != 404:
+                    raise
+                folders = {}  # a hub older than this window (it lives on while a checkout is updated)
+                for path in opened:
+                    try:
+                        folders[path] = self.app.client.tree(pid, path)
+                    except HubError:
+                        continue
+            if "" not in folders:  # the project's own folder: the hub says in its words why it is not read
+                folders[""] = self.app.client.tree(pid, "")
             return folders
 
         def show(folders: dict[str, list[dict[str, Any]]]) -> None:
