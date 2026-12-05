@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -27,13 +28,20 @@ FFMPEG = shutil.which("ffmpeg")
 
 FAKE = Path(__file__).with_name("fake_enhance.py")
 RIFE_ROOT = "rife-ncnn-vulkan-refs/heads/master-windows/"  # as TNTwise's archive nests it (54.1)
+MAC = sys.platform == "darwin"
+RIFE, SHARP = enhance.PARTS["smooth"]["program"], enhance.PARTS["sharp"]["program"]  # (M3.3) a Mac's: no «.exe»
+RUNTIME = [] if MAC else ["vcomp140.dll"]  # what a Windows program needs beside it
 
 
-def archive(files):
+def archive(files, programs=()):
+    """A zip; `programs` - made on Unix with the bit to run (TNTwise's for a Mac, M3.3); the others without it, as a
+    zip made on Windows (Real-ESRGAN's for a Mac too)."""
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as zf:
         for name in files:
-            zf.writestr(name, b"MZ" + name.encode())
+            entry = zipfile.ZipInfo(name)
+            entry.create_system, entry.external_attr = (3, 0o100755 << 16) if name in programs else (0, 0)
+            zf.writestr(entry, b"MZ" + name.encode())
     return data.getvalue()
 
 
@@ -45,6 +53,13 @@ ARCHIVES = {  # name -> (its repo and tag, its bytes, whether GitHub gives its s
         False),
     "realesrgan-ncnn-vulkan-20220424-windows.zip": ("xinntao/Real-ESRGAN", "v0.2.5.0", archive(
         ["realesrgan-ncnn-vulkan.exe", "vcomp140.dll", "input.jpg", "models/realesrgan-x4plus.param",
+         "models/realesrgan-x4plus.bin", "models/realesr-animevideov3-x2.bin"]), False),
+    # (M3.3) a Mac's: RIFE's in its folder `macos/`, its program with the bit to run; Real-ESRGAN's flat, without it
+    "macos.zip": ("TNTwise/rife-ncnn-vulkan", "20250112", archive(
+        ["macos/" + n for n in ("rife-ncnn-vulkan", "LICENSE", "rife-v4.26/flownet.param", "rife-v4.26/flownet.bin",
+                                "rife-v4.25/flownet.bin")], programs=("macos/rife-ncnn-vulkan",)), False),
+    "realesrgan-ncnn-vulkan-20220424-macos.zip": ("xinntao/Real-ESRGAN", "v0.2.5.0", archive(
+        ["realesrgan-ncnn-vulkan", "input.jpg", "README_macos.md", "models/realesrgan-x4plus.param",
          "models/realesrgan-x4plus.bin", "models/realesr-animevideov3-x2.bin"]), False),
     SD_ARCHIVE: (engines.SD_CPP, enhance.SD_TAG, archive(["sd-cli.exe", "sd-server.exe", "ggml-cuda.dll"]), True),
     engines.SD_RUNTIME: (engines.SD_CPP, enhance.SD_TAG, archive(enhance.RUNTIME_DLLS), True),
@@ -160,30 +175,31 @@ def test_the_programs_that_improve_a_video_are_fetched_as_parts_and_keep_only_wh
     sizes = {name: len(data) for name, (_r, _t, data, _s) in ARCHIVES.items()}
     weights = sum(len(w) for w in WEIGHTS.values())
     assert [(p["id"], p["state"], p["size"]) for p in was["parts"][:3]] == [
-        ("smooth", "missing", sizes["windows.zip"]),
-        ("sharp", "missing", sizes["realesrgan-ncnn-vulkan-20220424-windows.zip"]),
+        ("smooth", "missing", sizes[enhance.PARTS["smooth"]["files"][0]["name"]]),
+        ("sharp", "missing", sizes[enhance.PARTS["sharp"]["files"][0]["name"]]),
         ("detail", "missing", sizes[SD_ARCHIVE] + sizes[engines.SD_RUNTIME] + weights)]  # fmt: skip
     # (56, 58, 59, 57) the engines on PyTorch after them
     assert [p["id"] for p in was["parts"][3:]] == ["select", "replace", "depth", "camera", "lips"]
     assert hub.post("/v1/enhance/parts/sparkle").status_code == 404
 
-    FakeSources.corrupt = {"windows.zip"}
+    FakeSources.corrupt = {enhance.PARTS["smooth"]["files"][0]["name"]}
     broken = install(hub, "smooth")
     assert broken["state"] == "missing" and "sha256" in broken["error"]
     assert enhance.find(service.tools, "smooth") is None and not (service.tools / "enhance" / "smooth.part").exists()
     FakeSources.corrupt = set()
     assert install(hub, "smooth")["state"] == "ready"
-    assert files_in(enhance.folder(service.tools, "smooth")) == [
-        "LICENSE", "rife-ncnn-vulkan.exe", "rife-v4.26/flownet.bin", "rife-v4.26/flownet.param", "vcomp140.dll"
-    ]  # fmt: skip
+    assert files_in(enhance.folder(service.tools, "smooth")) == sorted(
+        ["LICENSE", RIFE, "rife-v4.26/flownet.bin", "rife-v4.26/flownet.param", *RUNTIME])  # fmt: skip
     assert not (service.tools / "downloads" / "enhance" / "smooth").exists()
     told = [payload for kind, payload in hub.seen if kind == "enhance.changed"]
     assert any(part(p, "smooth")["state"] == "loading" for p in told) and part(told[-1], "smooth")["state"] == "ready"
 
     assert install(hub, "sharp")["state"] == "ready"
-    assert files_in(enhance.folder(service.tools, "sharp")) == [
-        "models/realesrgan-x4plus.bin", "models/realesrgan-x4plus.param", "realesrgan-ncnn-vulkan.exe",
-        "vcomp140.dll"]  # fmt: skip
+    assert files_in(enhance.folder(service.tools, "sharp")) == sorted(
+        ["models/realesrgan-x4plus.bin", "models/realesrgan-x4plus.param", SHARP, *RUNTIME])  # fmt: skip
+    if os.name != "nt":  # (M3.3) each program ready to run - Real-ESRGAN's zip for a Mac gives it no bit to run
+        for name, program in (("smooth", RIFE), ("sharp", SHARP)):
+            assert os.access(enhance.folder(service.tools, name) / program, os.X_OK), name
 
     filming = engines_home() / "stable-diffusion.cpp" / f"{engines.SD_TAG}-cuda12"  # the filming build's libraries
     filming.mkdir(parents=True)
@@ -213,6 +229,45 @@ def test_the_programs_that_improve_a_video_are_fetched_as_parts_and_keep_only_wh
     assert small["state"] == "unavailable" and "NVIDIA" in small["why"]
     refused = hub.post("/v1/enhance/parts/detail")
     assert refused.status_code == 422 and "NVIDIA" in refused.json()["detail"]
+
+
+@pytest.mark.skipif(not MAC, reason="a Mac's builds of the programs")
+def test_a_macs_programs_are_the_same_releases_builds_for_macos():
+    """M3.3: on a Mac «Плавность» and «Быстрое увеличение» are the same releases' builds for macOS, pinned by size and
+    sha256 (taken 2026-12-05, GitHub gives no sum for them: universal programs - arm64 among them, not through
+    Rosetta -, MoltenVK built in, only the system's frameworks); the programs without «.exe», no Windows library
+    beside; what is kept - the program and the model it runs."""
+    smooth, sharp = enhance.PARTS["smooth"], enhance.PARTS["sharp"]
+    assert smooth["program"] == "rife-ncnn-vulkan" and sharp["program"] == "realesrgan-ncnn-vulkan"
+    assert smooth["keep"] == ("rife-ncnn-vulkan", "LICENSE", f"{enhance.RIFE_MODEL}/*")
+    assert sharp["keep"] == ("realesrgan-ncnn-vulkan", f"models/{enhance.SHARP_MODEL}.*")
+    rife = {"repo": "TNTwise/rife-ncnn-vulkan", "tag": "20250112", "name": "macos.zip", "size": 830643776,
+            "sha256": "543bf845a6160d8ad29a10c2b7a0713e78781dc2505c62185f7d14c3265bb4c0"}  # fmt: skip
+    esrgan = {"repo": "xinntao/Real-ESRGAN", "tag": "v0.2.5.0", "size": 51817124,
+              "name": "realesrgan-ncnn-vulkan-20220424-macos.zip",
+              "sha256": "e0ad05580abfeb25f8d8fb55aaf7bedf552c375b5b4d9bd3c8d59764d2cc333a"}  # fmt: skip
+    assert smooth["files"] == (rife,) and sharp["files"] == (esrgan,)
+
+
+def test_a_macs_chip_is_refused_in_words_what_wants_an_nvidia_card_before_its_licence_is_asked(stand):
+    """M3.3: a Mac's chip (`unified`, the installer's look) runs RIFE and Real-ESRGAN (Vulkan through MoltenVK) and
+    SAM 2.1 (PyTorch on MPS) - from 8 GB of the chip's memory; RelayVSR and the other engines on PyTorch want CUDA:
+    they are «unavailable» in words, and their «Скачать» is refused in them before anything is fetched - MuseTalk's
+    licence (62) not asked first: a part that cannot work here is no question of the person's."""
+    hub = stand  # noqa: F811
+    service = hub.app.state.enhance
+    service.machine = lambda: {"build": "metal", "memory_gib": 10.7, "unified": True, "card": "Apple M4"}
+    parts = {p["id"]: p for p in hub.get("/v1/enhance").json()["parts"]}
+    assert {k for k, p in parts.items() if p["state"] == "missing"} == {"smooth", "sharp", "select"}
+    for name in ("detail", "replace", "depth", "camera", "lips"):
+        assert parts[name]["state"] == "unavailable" and "на Mac — нет" in parts[name]["why"], name
+        refused = hub.post(f"/v1/enhance/parts/{name}")
+        assert refused.status_code == 422 and "на Mac — нет" in refused.json()["detail"], name
+    assert not FakeSources.asked
+    service.machine = lambda: {"build": "metal", "memory_gib": 5.3, "unified": True, "card": "Apple M2"}
+    small = part(hub.get("/v1/enhance").json(), "select")
+    assert small["state"] == "unavailable" and "8 ГБ" in small["why"] and "NVIDIA" not in small["why"]
+    assert part(hub.get("/v1/enhance").json(), "smooth")["state"] == "missing"
 
 
 def test_a_parts_download_tells_its_speed(stand):
@@ -287,7 +342,7 @@ def test_a_part_runs_its_program_in_its_folder_and_stop_kills_it(stand, tmp_path
     # (58) frame k is at k × 3 / 7 of the inputs - where the real RIFE puts them
     assert [f.read_bytes() for f in sorted(target.iterdir())] == [b"frame %d" % n for n in (1, 1, 1, 2, 2, 3, 3)]
     asked = hub.asked()[-1]
-    assert asked["program"] == "rife-ncnn-vulkan.exe" and Path(asked["cwd"]) == enhance.folder(service.tools, "smooth")
+    assert asked["program"] == RIFE and Path(asked["cwd"]) == enhance.folder(service.tools, "smooth")
     assert asked["args"][asked["args"].index("-m") + 1] == enhance.RIFE_MODEL
 
     monkeypatch.setenv("FAKE_ENHANCE_SLOW", "30")
@@ -381,7 +436,7 @@ def test_a_video_is_made_smoother_or_slower_shot_by_shot_and_keeps_its_sound(sta
 
     smooth = tmp_path / "smooth.mp4"
     assert make(hub, source, smooth, fps=24, motion="fps60") == [0.5, 1.0]  # told after each shot
-    asked = [a["args"] for a in hub.asked() if a["program"] == "rife-ncnn-vulkan.exe"]
+    asked = [a["args"] for a in hub.asked() if a["program"] == RIFE]
     assert [a[a.index("-n") + 1] for a in asked] == ["120", "60"]  # 48 frames → 2 s at 60; 24 → 1 s
     shown = described(smooth)
     assert shown["fps"] == 60 and shown["sound"] and abs(shown["seconds"] - 3.0) < 0.1
@@ -423,7 +478,7 @@ def test_a_video_is_made_twice_as_large_piece_by_piece_then_smoother(stand, tmp_
     shares = make(hub, source, both, fps=24, size="sharp", motion="fps60")
     assert shares == [0.25, 0.5, 0.75, 1.0]  # two pieces enlarged, two shots made smoother
     asked = hub.asked()
-    assert [a["program"] for a in asked] == ["realesrgan-ncnn-vulkan.exe"] * 2 + ["rife-ncnn-vulkan.exe"] * 2
+    assert [a["program"] for a in asked] == [SHARP] * 2 + [RIFE] * 2
     assert [a["args"][a["args"].index("-s") + 1] for a in asked[:2]] == ["4", "4"]
     shown = described(both)
     assert shown["size"] == (128, 128) and shown["fps"] == 60 and shown["sound"]

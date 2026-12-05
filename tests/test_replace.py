@@ -20,10 +20,6 @@ from tests.test_enhance import FFMPEG, a_video_job, described, frames_of, make, 
 from tests.test_torch_engines import REPLACE, UV_ZIP, FakeFiles, stand, wait_state  # noqa: F401 - the engines' stand
 from tests.test_visual import hub  # noqa: F401 - the Studio's stand
 
-TORCH = pytest.mark.skipif(
-    sys.platform != "win32", reason="VACE on PyTorch in a Windows job; on a Mac it is refused in words - M3.3"
-)
-
 
 def test_what_vace_draws_is_planned_in_windows_that_keep_the_seam():
     """58.3: the windows of 81 moments, each after the first beginning with the last 9 of the one before; «Быстрее»
@@ -92,7 +88,6 @@ def test_each_window_goes_on_from_what_the_window_before_drew():
     assert [k for k, _drawn in saved] == [*range(81), *range(144, 163)]
 
 
-@TORCH
 def test_the_replace_engine_is_put_in_beside_another_and_takes_what_afo_has(stand, tmp_path, monkeypatch):  # noqa: F811
     """58.2: «Замена и дорисовка» - no code archive: its libraries by their pins in uv's second call; its weights in
     folders, as the repository has them; umT5's GGUF that AFO's Wan2.2 keeps - linked, not fetched, not counted. Two
@@ -164,7 +159,7 @@ def drawn(stand, monkeypatch, tmp_path):  # noqa: F811
             time.sleep(0.05)
     smooth = enhance.folder(hub.app.state.enhance.tools, "smooth")
     (smooth / enhance.RIFE_MODEL).mkdir(parents=True)
-    (smooth / "rife-ncnn-vulkan.exe").write_bytes(b"MZ rife")
+    (smooth / enhance.PARTS["smooth"]["program"]).write_bytes(b"MZ rife")
     monkeypatch.setattr(enhance, "command", lambda program: [sys.executable, str(FAKE_PROGRAMS), program.name])
     monkeypatch.setenv("FAKE_ENHANCE_LOG", str(tmp_path / "programs.jsonl"))
 
@@ -235,6 +230,7 @@ def test_an_object_is_drawn_anew_shot_by_shot_and_faster_at_16_a_second(drawn, t
     assert hub.rife() == [96, 48, 99, 51]  # every frame drawn: RIFE not asked
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="Windows' engines put in before 59.2; a Mac's PyTorch is another")
 def test_the_engines_put_in_before_stay_put_in_beside_the_depth():
     """59.2: «Глубина кадра» is a part of its own, on the libraries of «Замена и дорисовка»: the engines put in
     before keep their fingerprints (taken on the code of 57.5) - not taken for missing, their gigabytes not fetched

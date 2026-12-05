@@ -1,11 +1,17 @@
-"""Engines on PyTorch (stage 56): put in by uv in AFO's own folder, run in a Windows job. A real hub, a stand-in of
-the files' sources (uv's archive, Hugging Face), a stand-in of uv (tests/fake_uv.py) and of the engine's script
-(tests/fake_torch_engine.py) - real processes; the environment uv makes is a real one, of this Python."""
+"""Engines on PyTorch (stage 56): put in by uv in AFO's own folder, run in a Windows job - on a Mac (M3.3) in a
+session of their own. A real hub, a stand-in of the files' sources (uv's archive, Hugging Face), a stand-in of uv
+(tests/fake_uv.py) and of the engine's script (tests/fake_torch_engine.py) - real processes; the environment uv makes
+is a real one, of this Python. What a Mac's engines are told by the machine's data (`unified`), the files by the
+system: these run on both."""
 
 import hashlib
+import importlib.util
 import io
 import json
+import os
+import subprocess
 import sys
+import tarfile
 import threading
 import time
 import zipfile
@@ -17,23 +23,29 @@ import psutil
 import pytest
 
 from common.paths import models_home
-from hub import enhance, ffmpeg, hf, torch_engines
+from hub import enhance, ffmpeg, hf, torch_engines, winjob
 from tests.test_enhance import FFMPEG, a_video_job, described, wait_job
 from tests.test_visual import hub  # noqa: F401 - the Studio's stand
 
-TORCH = pytest.mark.skipif(
-    sys.platform != "win32", reason="the engines on PyTorch in a Windows job; a Mac's (uv, wheels, MPS) - M3.3"
-)
-
+MAC = sys.platform == "darwin"
 FAKE_UV = Path(__file__).with_name("fake_uv.py")
 FAKE_ENGINE = Path(__file__).with_name("fake_torch_engine.py")
 
 
 def uv_archive():
+    """uv's archive as its release has it: Windows' - a zip, flat; (M3.3) a Mac's - a tar.gz, in its own folder."""
     data = io.BytesIO()
-    with zipfile.ZipFile(data, "w") as zf:
-        for name in ("uv.exe", "uvw.exe", "uvx.exe"):
-            zf.writestr(name, b"MZ" + name.encode())
+    if not MAC:
+        with zipfile.ZipFile(data, "w") as zf:
+            for name in ("uv.exe", "uvw.exe", "uvx.exe"):
+                zf.writestr(name, b"MZ" + name.encode())
+        return data.getvalue()
+    with tarfile.open(fileobj=data, mode="w:gz") as tf:
+        for name in ("uv", "uvx"):
+            body = b"\xcf\xfa\xed\xfe" + name.encode()
+            entry = tarfile.TarInfo(f"uv-aarch64-apple-darwin/{name}")
+            entry.size, entry.mode = len(body), 0o755
+            tf.addfile(entry, io.BytesIO(body))
     return data.getvalue()
 
 
@@ -182,7 +194,6 @@ def inside(path, folder):
     return Path(path).resolve().is_relative_to(Path(folder).resolve())
 
 
-@TORCH
 def test_an_engine_on_pytorch_is_put_in_by_uv_in_afos_folder_and_nothing_of_it_is_left_outside(stand, tmp_path):
     """56.2-56.3: «Скачать» of «Выделение предмета» - uv's archive (sha256), its own Python, an environment: PyTorch by
     its URL and sha256, the libraries by their pins, SAM 2.1's code built without its CUDA extension, the weights
@@ -233,7 +244,8 @@ def test_an_engine_on_pytorch_is_put_in_by_uv_in_afos_folder_and_nothing_of_it_i
 
     looked = hub.engine()[-1]  # the look: the engine's Python, isolated, in its folder, its caches there, offline
     assert looked["args"] == ["--check"] and looked["isolated"]
-    assert Path(looked["python"]).resolve().is_relative_to((base / "select" / "env").resolve())
+    assert Path(looked["python"]).parent.resolve().is_relative_to((base / "select" / "env").resolve())
+    assert looked["env"]["PYTORCH_ENABLE_MPS_FALLBACK"] == ("1" if MAC else None)  # (M3.3) what MPS lacks - on the CPU
     assert Path(looked["cwd"]) == base / "select" / "home"
     assert all(inside(looked["env"][k], base / "select" / "home") for k in ("HF_HOME", "TORCH_HOME", "MPLCONFIGDIR"))
     assert looked["env"]["HF_HUB_OFFLINE"] == "1" and looked["env"]["VIRTUAL_ENV"] is None
@@ -246,7 +258,9 @@ def test_an_engine_on_pytorch_is_put_in_by_uv_in_afos_folder_and_nothing_of_it_i
     shared = torch_engines.size("select")  # uv, its Python and PyTorch are here: another engine would not fetch them
     assert shared == torch_engines.LIBRARIES_SIZE + spec["code"]["size"] + len(WEIGHTS)
     assert state(hub)["size"] == shared - len(WEIGHTS)  # (56.6) nor its weights, whole here: not counted
-    env_files = sum(f.stat().st_size for f in (base / "select" / "env").rglob("*") if f.is_file())
+    # (M3.3) a Mac's environment links its Python: what the disk holds of it are its own files
+    env_files = sum(f.stat().st_size for f in (base / "select" / "env").rglob("*")
+                    if f.is_file() and not f.is_symlink())  # fmt: skip
     assert state(hub)["disk"] >= env_files + len(WEIGHTS) and state(hub)["disk"] != before["disk"]  # as measured
     began = [p for kind, p in hub.seen if kind == "enhance.changed"]
     weight_kept = weight.read_bytes()
@@ -292,7 +306,6 @@ def test_an_engine_on_pytorch_is_put_in_by_uv_in_afos_folder_and_nothing_of_it_i
     assert refused.status_code == 422 and "NVIDIA" in refused.json()["detail"]
 
 
-@TORCH
 def test_the_lips_engine_is_asked_first_and_put_in_with_its_own_pins_its_code_unpacked(stand, tmp_path):
     """57.1: «Губы под голос» (MuseTalk 1.5) - its weights are not for commercial use: without the person's word -
     409 and nothing fetched (62). With it: PyTorch put in with numpy before 2, setuptools before 70 and pip - its own
@@ -496,7 +509,7 @@ def test_a_video_keeps_only_the_object_clicked_and_the_engine_runs_in_its_folder
     weight = torch_engines.weight_file(models_home(), "select", torch_engines.ENGINES["select"]["weights"][0])
     assert value(run["args"], "--weights") == str(weight) and run["isolated"]
     assert Path(run["cwd"]) == base / "select" / "home"
-    assert Path(run["python"]).resolve().is_relative_to((base / "select" / "env").resolve())
+    assert Path(run["python"]).parent.resolve().is_relative_to((base / "select" / "env").resolve())
     assert inside(run["env"]["TEMP"], base / "select" / "tmp") and not Path(run["env"]["TEMP"]).exists()
     shown = described(media / done["file"])
     assert shown["size"] == (64, 64) and shown["fps"] == 24 and shown["sound"] and abs(shown["seconds"] - 3) < 0.1
@@ -531,3 +544,114 @@ def test_a_video_keeps_only_the_object_clicked_and_the_engine_runs_in_its_folder
     broken = hub.post("/v1/visual/improve", json={"from_job": source_id, "select": clicked}).json()["job"]["id"]
     failed = wait_job(hub, broken, "failed", "done", "cancelled")
     assert "No module named 'sam2'" in failed["error"] and "Выделение предмета" in failed["error"]
+
+
+def test_a_program_of_the_engines_runs_in_a_job_of_its_own_and_tells_a_chip_too_small(tmp_path):
+    """M3.3, found on a Mac: uv and an engine's Python were started in the hub's own session - a Mac's job takes only
+    a process that leads a session of its own (ending it ends all in it): it refused them and the hub said «внутренняя
+    ошибка». Each starts in a session of its own now (Windows: its job, as before) - one that ends at once too. A Mac's
+    PyTorch out of the chip's memory (MPS) is said as a card's is - in the chip's words on a Mac."""
+
+    def started(*args, env=None):
+        return torch_engines._started([sys.executable, str(FAKE_ENGINE), *args], env=os.environ | (env or {}),
+                                      cwd=tmp_path, cancel=threading.Event(), timeout=60,
+                                      failed="«{name}» не справилось: {said}", name="test",
+                                      short=torch_engines.OUT_OF_CARD, scratch=tmp_path / "tmp")  # fmt: skip
+
+    assert json.loads(started("--check").splitlines()[-1])["cuda"]
+    for _ in range(5):  # one ended before it joined the job
+        assert torch_engines._started([sys.executable, "-c", "pass"], env=dict(os.environ), cwd=tmp_path,
+                                      cancel=threading.Event(), timeout=60, failed="{name}: {said}", name="test",
+                                      scratch=tmp_path / "tmp") == ""  # fmt: skip
+    mps = ("RuntimeError: MPS backend out of memory (MPS allocated: 9.10 GB, other allocations: 1.20 GB, max allowed: "
+           "10.70 GB). Tried to allocate 512.00 MB on private pool.")  # fmt: skip
+    for words in ("oom", mps):
+        with pytest.raises(torch_engines.EngineError) as short:
+            started("--frames", str(tmp_path), env={"FAKE_ENGINE_FAIL": words})
+        assert ("памяти графике чипа" if MAC else "памяти видеокарты") in str(short.value), words
+
+
+def going(pid):
+    """The process still runs - an end not yet collected (a zombie) is an end."""
+    try:
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a Mac's job: a session")
+def test_a_process_that_has_ended_before_it_joins_a_macs_job_is_held_by_its_sessions_number(tmp_path):
+    """M3.3: a Mac gives no session for a process that has ended and is not yet waited for (os.getsid: ESRCH) - the
+    job took that for one that leads none and refused it. Its session is held by its number now: what it started and
+    left in it goes with the job. One in the hub's own session is still refused."""
+    pid_file = tmp_path / "child.pid"
+    leaves = ("import subprocess, sys; child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])"
+              f"; open({str(pid_file)!r}, 'w').write(str(child.pid))")  # fmt: skip
+    process = subprocess.Popen([sys.executable, "-c", leaves], start_new_session=True)
+    deadline = time.monotonic() + 30
+    while psutil.Process(process.pid).status() != psutil.STATUS_ZOMBIE:
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    child = int(pid_file.read_text())
+    with winjob.Job(None) as job:
+        job.add(process)
+        assert job.active() == 1
+        job.kill()
+        deadline = time.monotonic() + 15
+        while going(child):
+            assert time.monotonic() < deadline, "what the ended process started is still going"
+            time.sleep(0.02)
+    process.wait()
+    within = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        with winjob.Job(None) as job, pytest.raises(OSError):
+            job.add(within)
+    finally:
+        within.kill()
+        within.wait()
+
+
+@pytest.mark.skipif(not MAC, reason="a Mac's uv, Python and PyTorch")
+def test_a_macs_engines_are_put_in_with_its_own_uv_python_and_pytorch():
+    """M3.3: on a Mac uv is its release's build for macOS arm64 (a tar.gz, pinned by size and sha256), its Python
+    python-build-standalone's for macOS (bin/python3), an environment's Python in bin/; PyTorch and torchvision are
+    PyPI's wheels for macOS arm64 - the same versions as Windows' CUDA ones, pinned by address, size and sha256."""
+    assert torch_engines.UV == {
+        "url": "https://github.com/astral-sh/uv/releases/download/0.13.9/uv-aarch64-apple-darwin.tar.gz",
+        "name": "uv-aarch64-apple-darwin.tar.gz", "size": 14554974,
+        "sha256": "5aeca67f2283f75235de40d0bd9c0a5bbc5fce23b6d48b3bf9fa1b2db08382ca"}  # fmt: skip
+    base = Path("/afo/torch")
+    assert torch_engines.uv_exe(base) == base / "uv" / "uv"
+    assert torch_engines.python_of(base, "select") == base / "select" / "env" / "bin" / "python"
+    assert torch_engines.PYTHON_SIZE == 25748717
+    assert [(t["name"], t["size"], t["sha256"]) for t in torch_engines.TORCH] == [
+        ("torch", 73611154, "a3f16a58a9a800f589b26d47ee15aca3acf065546137fc2af039876135f4c760"),
+        ("torchvision", 1856885, "7266871daca00ad46d1c073e55d972179d12a58fa5c9adec9a3db9bbed71284a")]  # fmt: skip
+    assert all(t["url"].startswith("https://files.pythonhosted.org/packages/") and t["url"].endswith(
+        "macosx_11_0_arm64.whl") for t in torch_engines.TORCH)  # fmt: skip
+    assert "2.8.0" in torch_engines.TORCH[0]["url"] and "0.23.0" in torch_engines.TORCH[1]["url"]
+
+
+class Backend:
+    """What select.py asks of PyTorch's devices - a card's CUDA, a Mac's MPS."""
+
+    def __init__(self, available):
+        self.available = available
+
+    def is_available(self):
+        return self.available
+
+
+def test_sam_follows_the_object_on_a_cards_cuda_or_a_macs_mps():
+    """M3.3: SAM 2.1 runs where PyTorch sees a device: an NVIDIA card (CUDA, in bfloat16), else a Mac's chip (MPS, in
+    float32 - SAM's own way there: its autocast is CUDA's); neither - the look says so (exit 3)."""
+    spec = importlib.util.spec_from_file_location("select_script", torch_engines.SCRIPTS / "select.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+
+    def torch(cuda, mps):
+        return type("Torch", (), {"cuda": Backend(cuda), "backends": type("B", (), {"mps": Backend(mps)})})
+
+    assert script.device(torch(True, False)) == "cuda" and script.device(torch(True, True)) == "cuda"
+    assert script.device(torch(False, True)) == "mps"
+    assert script.device(torch(False, False)) == ""
