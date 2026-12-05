@@ -57,9 +57,25 @@ class ReleaseView(QObject):
 
     @Property(str, notify=changed)
     def note(self) -> str:
+        """A checkout told to update with git; and the window and the hub of two AFO versions (the settings' audit,
+        Н22: after `git pull` and a restart of the window alone the sheet's top line was the window's version, the
+        update state under it the hub's)."""
+        from common import __version__
+
+        notes = []
+        hub = self._state.get("current", "")
+        if hub and hub != __version__:
+            notes.append(tr("Окно — AFO {window}, хаб — AFO {hub}: остановите хаб («Хаб → Остановить хаб и выйти») и "
+                            "запустите AFO снова, чтобы версии совпали.", window=__version__, hub=hub))  # fmt: skip
         if self._state.get("newer") and self._state.get("installed") is False:
-            return tr("Это рабочая копия AFO: обновите её через git pull.")
-        return ""
+            notes.append(tr("Это рабочая копия AFO: обновите её через git pull."))
+        return " ".join(notes)
+
+    @Property(bool, notify=changed)
+    def known(self) -> bool:
+        """The hub has said its update state: before it the auto-check shows neither choice (the settings' audit,
+        Н18)."""
+        return bool(self._state)
 
     @Property(str, notify=changed)
     def latest(self) -> str:
@@ -117,10 +133,8 @@ class ReleaseView(QObject):
             self.app.flash(tr("Есть AFO {version} — «Настройки → О программе»", version=state.get("latest", "")))
 
     def _ask_hub(self, call) -> None:
-        if self.app.client is not None:
-            self.app.call_or_fail(
-                call, self._set, lambda e: self.app.show_error(tr("Обновление AFO: {error}", error=e))
-            )
+        """No hub: said, as every button of the window says it (the settings' audit, Н18: nothing happened)."""
+        self.app.call_or_fail(call, self._set, lambda e: self.app.show_error(tr("Обновление AFO: {error}", error=e)))
 
     @Slot()
     def load(self) -> None:

@@ -1436,6 +1436,7 @@
  "Окна программ": "Program windows",
  "Окно закрывается. Если не сохранить, правки пропадут.": "The window is closing. If you don't save, the edits will be lost.",
  "Окно откроется заново на выбранном языке; разговоры и агенты в хабе продолжат работу.": "The window reopens in the chosen language; chats and agents in the hub keep running.",
+ "Окно — AFO {window}, хаб — AFO {hub}: остановите хаб («Хаб → Остановить хаб и выйти») и запустите AFO снова, чтобы версии совпали.": "The window is AFO {window}, the hub is AFO {hub}: stop the hub («Hub → Stop the hub and quit») and start AFO again so the versions match.",
  "Окно: тема, раскладка и что выбрано для новых чатов": "Window: theme, layout and what new chats start with",
  "Около 1,5 мин на секунду ролика быстрее, около 3 мин — тщательнее.": "About 1.5 min per second of video faster, about 3 min more carefully.",
  "Около {minutes} мин.": "About {minutes} min.",

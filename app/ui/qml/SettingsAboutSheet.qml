@@ -89,10 +89,12 @@ Sheet {
             font.pixelSize: 13
             anchors.verticalCenter: parent.verticalCenter
         }
+        // neither choice until the hub has said (the settings' audit, Н18: «вкл» shown with no hub)
         Segmented {
             objectName: "releaseAuto"
+            enabled: Release.known
             options: [{ id: "on", name: qsTr("вкл") }, { id: "off", name: qsTr("выкл") }]
-            value: Release.auto ? "on" : "off"
+            value: Release.known ? (Release.auto ? "on" : "off") : ""
             onPicked: (id) => Release.setAuto(id === "on")
         }
     }

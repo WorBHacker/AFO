@@ -2871,6 +2871,47 @@ def test_afos_own_update_from_the_settings(app):
     assert not view.canDownload
 
 
+def test_the_about_sheet_with_no_hub_says_so_and_shows_no_auto_check(qapp):
+    """The settings' audit, Н18: with no hub, «Проверить обновления» (and the other buttons of «О программе») did
+    nothing - not a word - and «Проверять обновления сами» showed «вкл», a state the hub had not said. Now a button
+    says the hub is not connected, and the switch shows neither choice and takes no click until the hub has said."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, view = quick.controller, quick.controller.release_view
+        sheet = quick.window.findChild(QObject, "settingsAbout")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened"))
+        view.check()
+        assert app.flashError and "Хаб ещё не подключён" in app.flashText
+        auto = quick.window.findChild(QObject, "releaseAuto")
+        assert auto.property("value") == "" and not auto.property("enabled")
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy and auto.property("value") == "on")
+        assert auto.property("enabled") and view.known
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_about_sheet_says_when_the_window_and_the_hub_are_not_the_same_afo(app):
+    """The settings' audit, Н22: «О программе» showed the window's version on top and the hub's update state under it -
+    after `git pull` and a restart of the window alone: «AFO 0.1.19 …» and «Есть AFO 0.1.19 — у вас 0.1.18». Now,
+    when the two differ, the sheet says both and what to do."""
+    from common import __version__
+
+    view = app.release_view
+    wait_until(lambda: view.text)
+    assert app.client.release_state["current"] == "0.1.0" != __version__  # the hub is another AFO than the window
+    assert f"Окно — AFO {__version__}, хаб — AFO 0.1.0" in view.note and "остановите хаб" in view.note
+    app.client.release_state["current"] = __version__
+    view.load()
+    wait_until(lambda: not app.bg.busy and view.note == "")
+
+
 def test_theme_switch_rerenders_the_html(app):
     """A row's HTML is rendered again in the new theme when the chat view asks for it - a row in sight (24.3)."""
     opened(app)
