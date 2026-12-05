@@ -553,6 +553,62 @@ def test_a_film_gets_its_narrator_music_and_silent_scenes_sounds_when_it_is_join
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_two_scenes_with_the_same_sound_each_get_their_own(stand, monkeypatch, tmp_path):
+    """The Studio's audit, Б1: a scene's made sound was named by its words and its length alone. Two scenes of one
+    length with the same «что слышно» («rain» and «rain») had one file between them: it was made twice into one
+    place, the first scene took it, the second found nothing - and the joining ended «внутренняя ошибка хаба», the
+    film not joined. Now the scene's number is in the name: each has its own."""
+    from app.hub_client import HubClient
+    from hub import ffmpeg
+    from hub.gateway.openai_compat import OpenAICompatProvider
+    from tests.test_autonomous import use
+    from tests.test_director import _until
+    from tests.test_ffmpeg import _band, _solid, animated_webp
+    from tests.test_judge import SeeingCloud, roles
+    from tests.test_visual import _install
+
+    hub = stand  # noqa: F811
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    model = tmp_path / "film.gguf"
+    model.write_bytes(b"x")
+    _install(hub, "film", SILENT, [{"role": "diffusion-model", "repo": "test/Film-GGUF", "path": model.name,
+                                    "size": 1, "at": str(model)}])  # fmt: skip
+    FakeDrawSwap.filmed = animated_webp([_solid((20, 40, 30 + 3 * k)) for k in range(73)], 64, 64)
+    board = {
+        "scenes": [
+            {"mode": "text", "seconds": 3, "words": "Дождь", "prompt": "rain falls", "sound": "rain"},
+            {"mode": "text", "seconds": 3, "words": "Крыша", "prompt": "a roof", "sound": "rain"},
+        ]
+    }
+    cloud = SeeingCloud([json.dumps(board, ensure_ascii=False)])
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        roles(hub, director="studio-cloud/eye")
+        client = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+        media = hub.app.state.visual.media
+        film_id = client.new_film({"idea": "Дождь", "seconds": 6, "checks": False})["film"]["id"]
+        install(hub, "effects")
+        client.write_film(film_id)
+        _until(hub, film_id, lambda f: f["status"] == "ready")
+        client.shoot_film(film_id)
+        _until(hub, film_id, lambda f: f["status"] == "ready" and all(s["status"] == "done" for s in f["scenes"]))
+        client.join_film(film_id)
+        joined = _until(hub, film_id, lambda f: f["status"] == "ready" and (f["file"] or f["error"]))
+        assert joined["error"] == "" and joined["file"]  # the old code: «внутренняя ошибка хаба», no film
+        assert len(list(media.glob(f"*/film-{film_id}-fx-*.wav"))) == 2 and not list(media.glob("*/*.take*"))
+        assert [a["text"] for a in hub.asked() if a["family"] == "moss_soundeffect"] == ["rain", "rain"]
+        film = media / joined["file"]
+        assert _band(program, film, 1760, 0.5, 2.0) > -45 and _band(program, film, 1760, 3.5, 2.0) > -45
+        before = len(hub.asked())
+        client.join_film(film_id)  # joined again: neither is made twice
+        _until(hub, film_id, lambda f: f["status"] == "ready" and f["file"] and f["file"] != joined["file"])
+        assert len(hub.asked()) == before
+    finally:
+        cloud.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_scenes_made_sound_is_heard_and_made_again_until_it_is_right(stand, monkeypatch, tmp_path):
     """53.13: with the listener installed a scene's made sound is heard before it goes into the film - the listener
     (a real process) names what sounds, a real ffmpeg measures where its energy lies, the director's model says

@@ -1169,7 +1169,9 @@ class Director:
         said = [(place("say", lambda p, t=text: self._sound.speak(p, stop, text=t, voice=plan["voice"]),
                        "clip", plan["voice"], text), at) for at, text in plan["lines"]]  # fmt: skip
         sounds = [{"scene": scene, "at": at, "seconds": length, "takes": [],
-                   "path": self._piece(film_id, "fx", scene["sound_words"], round(length, 2))}
+                   # (the Studio's audit, Б1) the scene's number: two scenes of one length with the same words had
+                   # one file between them, and the joining failed at the second
+                   "path": self._piece(film_id, "fx", scene["n"], scene["sound_words"], round(length, 2))}
                   for at, scene, length in plan["effects"]]  # fmt: skip
         music = plan["music"]
         if isinstance(music, str):
