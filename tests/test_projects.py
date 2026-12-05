@@ -191,6 +191,30 @@ def test_only_the_app_changes_the_list(api, repo):
     assert removed["payload"] == {"id": pid, "name": "proj"}  # the log keeps what it was called
 
 
+def test_the_hubs_data_folder_is_not_added_as_a_project(api, isolated_data_dir, tmp_path):
+    """The «Проекты» audit (2026-11-30), finding 7: the hub's data folder, or a folder in it, could be added as a
+    project - and for such a root nothing is «the hub's own» (so it is meant for the proving ground's copies, which
+    live there): a model read the log and listed `tokens/app.token` and `hub.db`. Now the window's request and a
+    settings file are refused in words; the folder that holds the data folder is a project as before, with the data
+    closed; the hub's own copies go in by their own way."""
+    data = isolated_data_dir
+    for folder in (data, data / "logs", data / "tokens"):
+        refused = api.post("/v1/projects", json={"path": str(folder)})  # the old code: 201, and its files were read
+        assert refused.status_code == 422 and "папка данных AFO" in refused.json()["detail"], refused.text
+    assert api.get("/v1/projects").json()["projects"] == []
+    around = api.post("/v1/projects", json={"path": str(tmp_path)})  # the checkout that holds `data`: as it was
+    assert around.status_code == 201
+    pid = around.json()["id"]
+    assert "data" not in [e["name"] for e in api.get(f"/v1/projects/{pid}/tree").json()["entries"]]
+    assert api.get(f"/v1/projects/{pid}/file", params={"path": "data/logs/hub.log"}).status_code == 400
+    copy = data / "proving" / "run-1"
+    copy.mkdir(parents=True)
+    with pytest.raises(ProjectError):
+        api.app.state.db.call(lambda conn: projects.add_project(conn, str(copy)))
+    own = api.app.state.db.call(lambda conn: projects.add_project(conn, str(copy), own=True))
+    assert own.path == str(copy.resolve())
+
+
 def test_a_models_search_and_diff_leave_the_hub_free(api, tmp_path):
     """Audit #11: what a model may see of a search or a diff - each file asked whether it is a secret one, by its
     real file and its other names - was asked in the hub's event loop: thousands of files held every other request

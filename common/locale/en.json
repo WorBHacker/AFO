@@ -3143,6 +3143,7 @@
  "память общая с ОЗУ": "memory shared with RAM",
  "панель терминалов открыта": "terminals panel open",
  "папка {folder} недоступна: {error}": "folder {folder} is not accessible: {error}",
+ "папка данных AFO и папки внутри неё не добавляются проектом: в них база, ключи и журналы самой AFO": "AFO's data folder and the folders in it are not added as a project: they hold AFO's own database, keys and logs",
  "папка для моделей — полный путь": "the models folder must be a full path",
  "папки {folder} на этом компьютере нет": "this computer has no folder {folder}",
  "параметры": "parameters",

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from common import hardlinks
+from common.i18n import tr
 
 from .db import utc_now
 from .secret_filter import is_secret_file
@@ -98,8 +99,14 @@ def normalize_root(path: str) -> Path:
     return root
 
 
-def add_project(conn: sqlite3.Connection, path: str, name: str = "") -> Project:
+def add_project(conn: sqlite3.Connection, path: str, name: str = "", *, own: bool = False) -> Project:
+    """A folder becomes a project. Never the hub's data folder or a folder in it (the «Проекты» audit, finding 7): a
+    project rooted there has nothing closed in it (`private`) - a model would read the log and list the tokens.
+    `own`: the hub's own copy that lives there (the proving ground's), a project of its own by design."""
     root = normalize_root(path)
+    if not own and HUB_DATA is not None and root.is_relative_to(HUB_DATA):
+        raise ProjectError(tr("папка данных AFO и папки внутри неё не добавляются проектом: в них база, ключи и "
+                              "журналы самой AFO"))  # fmt: skip
     if conn.execute("SELECT 1 FROM projects WHERE path = ? COLLATE NOCASE", (str(root),)).fetchone():
         raise ProjectError(f"already a project: {root}")
     project_id = uuid.uuid4().hex[:12]
