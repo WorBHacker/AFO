@@ -51,7 +51,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -92,6 +92,7 @@ from . import (
 )
 from .approvals import (
     COMMAND_TOOLS,
+    HUB_WRITES,
     TRUSTED_NEVER,
     TRUSTED_NOT_YET,
     WRITE_TOOLS,
@@ -99,6 +100,7 @@ from .approvals import (
     beyond_full,
     destructive,
     trusted_refuses,
+    trusted_write,
 )
 from .claude_code import PROVIDER as CLAUDE_CODE
 from .db import Database
@@ -1274,7 +1276,9 @@ class ChatService:
                 elif call["name"] in agent_tools.TOOL_NAMES and self.toolbox is not None:  # beyond projects (9.4)
 
                     async def ask(tool, data, cover, call=call):
-                        allowed, said = await self._ask_user(conversation_id, tool, data, None, cancel, cover=cover)
+                        # its writes are kept in the folders the person let agents write to (allowed_path)
+                        allowed, said = await self._ask_user(conversation_id, tool, data, None, cancel, cover=cover,
+                                                             confined=True)  # fmt: skip
                         return None if allowed else said
 
                     output, error = await self.toolbox.handle(conversation_id, call, cancel, ask, cloud=cloud)
@@ -1726,7 +1730,8 @@ class ChatService:
         return let_go
 
     async def trusted_verdict(self, conversation_id: str, tool: str, args: dict, root: Path | None,
-                              project_id: str | None, *, wipes: bool | None = None) -> str | None:  # fmt: skip
+                              project_id: str | None, *, wipes: bool | None = None,
+                              others: Sequence[Path] = ()) -> str | None:  # fmt: skip
         """A trusted chat's command, or an outside tool, by the rules (the user's word 2026-11-18, «как auto» -
         approvals.trusted_refuses): None - done unasked; a text - refused, what the model reads, kept in the queue
         as the rules' refusal; '' - the second risky one in a row: the user is asked. A refusal the user let
@@ -1735,7 +1740,11 @@ class ChatService:
         again = conversation_id in self.refused
         if conversation_id in self.proving or await self._level(conversation_id) == autonomous.FULL:
             again = True
-        said = trusted_refuses(tool, args, root, wipes=wipes, again=again)
+        said = None
+        if tool in WRITE_TOOLS and tool not in HUB_WRITES:  # Claude Code's own write (ВО72): where it lands
+            said = await asyncio.to_thread(trusted_write, tool, args, root, others)
+        if said is None:
+            said = trusted_refuses(tool, args, root, wipes=wipes, again=again)
         passes = said is not None and said != TRUSTED_NEVER and self.approvals is not None
         # «Разрешить» in «Недавно заблокировано»: the user let this very request through, once
         if passes and await self.approvals.take_pass(conversation_id, tool, args):
@@ -1815,19 +1824,18 @@ class ChatService:
         return (f"not done: the user did not allow «{name}» (they answered: {answer.strip()[:300]}) - do the task "
                 "without it, or finish with an honest report")  # fmt: skip
 
-    async def _ask_user(
-        self, conversation_id: str, tool: str, args: dict, project, cancel, *, cover: bool = True
-    ) -> tuple[bool, str | None]:
+    async def _ask_user(self, conversation_id: str, tool: str, args: dict, project, cancel, *, cover: bool = True,
+                         confined: bool = False) -> tuple[bool, str | None]:  # fmt: skip
         """Asks in the approval queue and waits - or stops waiting when the user stops the run. (True, approval id)
-        when allowed; (False, what the model should read) otherwise."""
-        decision = await self._decision(conversation_id, tool, args, project, cancel, cover=cover)
+        when allowed; (False, what the model should read) otherwise. `confined`: the hub keeps the write where the
+        person let it write (ApprovalQueue.ask)."""
+        decision = await self._decision(conversation_id, tool, args, project, cancel, cover=cover, confined=confined)
         if isinstance(decision, str):
             return False, decision
         return True, decision.approval_id
 
-    async def _decision(
-        self, conversation_id: str, tool: str, args: dict, project, cancel, *, cover: bool = True
-    ) -> Decision | str:
+    async def _decision(self, conversation_id: str, tool: str, args: dict, project, cancel, *, cover: bool = True,
+                        confined: bool = False) -> Decision | str:  # fmt: skip
         """_ask_user's answer as it is - a write may be allowed in part (17.2): the hunks chosen, and the user's
         word with them; or what the model should read when there is no «yes». An autonomous run in «Полный» (D56)
         asks nothing: done, and kept as allowed by the level - or refused, what it never does unasked."""
@@ -1841,7 +1849,7 @@ class ChatService:
             return never
         asking = asyncio.create_task(self.approvals.ask(
             tool, args, conversation_id=conversation_id, project_id=project.id if project else None, root=root,
-            cover=cover, unasked=unasked))  # fmt: skip
+            confined=confined, cover=cover, unasked=unasked))  # fmt: skip
         stopping = asyncio.create_task(cancel.wait())
         await asyncio.wait({asking, stopping}, return_when=asyncio.FIRST_COMPLETED)
         stopping.cancel()

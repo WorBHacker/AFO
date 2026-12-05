@@ -311,7 +311,8 @@ def build(app: Any) -> tuple[MCPServer, ASGIApp]:
         # asked when it calls for destruction again
         if mode == "trusted" and not unsaved and turn is not None:
             said = await app.state.chat.trusted_verdict(turn.conversation_id, tool_name, input, root,
-                                                        turn.project.id if turn.project else None)  # fmt: skip
+                                                        turn.project.id if turn.project else None,
+                                                        others=turn.others)  # fmt: skip
             if said is None:
                 return json.dumps({"behavior": "allow", "updatedInput": input}, ensure_ascii=False)
             if said:
@@ -323,6 +324,7 @@ def build(app: Any) -> tuple[MCPServer, ASGIApp]:
             project_id=turn.project.id if turn and turn.project else None,
             client_id=client.id or None,
             root=root,
+            others=turn.others if turn else (),
         )
         if decision.allow and decision.hunks is not None and turn is not None and turn.project is not None:
             # a part (17.3): its own tool would put all of it - the hub writes the part, and Claude Code reads so

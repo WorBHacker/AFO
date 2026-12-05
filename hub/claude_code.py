@@ -543,6 +543,7 @@ class Turn:
     effort: bool = False  # the hub gives the depth (21.2)
     rejected: float | None = None  # the subscription's limit was reached: when it resets (0 - not said), 20.3
     heard: int | None = None  # the message it is given: kept with its session (ВО108)
+    others: tuple[Path, ...] = ()  # the chat's other projects (--add-dir): an answer for the chat covers writes there
 
 
 class ClaudeCodeRunner:
@@ -712,7 +713,8 @@ class ClaudeCodeRunner:
         resume = session.get("id") if session.get("cwd") == str(folder) else None  # a session lives in its folder
         effort = effort_for(effort, session.get("model"))
         config = await asyncio.to_thread(self.mcp_config, conversation_id, conversation_id)
-        turn = Turn(conversation_id, project, folder, effort=effort is not None, heard=sent)
+        turn = Turn(conversation_id, project, folder, effort=effort is not None, heard=sent,
+                    others=tuple(p.root for p in projects[1:]))  # fmt: skip
 
         async def attempt(session_id: str | None) -> dict[str, Any]:
             argv = await asyncio.to_thread(self.command, model["model_ref"], config, resume=session_id,

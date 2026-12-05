@@ -225,7 +225,7 @@ def test_a_request_waits_for_the_answer(queue):
     assert [e.type for e in drain(seen)] == ["approval.requested", "approval.decided"]
 
 
-def test_an_answer_for_the_chat_covers_the_same_kind_later(queue):
+def test_an_answer_for_the_chat_covers_the_same_kind_later(queue, tmp_path):
     approvals, _seen, db = queue
 
     async def answer_next(**kwargs):
@@ -234,10 +234,12 @@ def test_an_answer_for_the_chat_covers_the_same_kind_later(queue):
         await approvals.decide(waiting[0]["id"], by="app", **kwargs)
 
     async def scenario():
-        edit = {"file_path": "a.py", "old_string": "x", "new_string": "y"}
-        first = asyncio.gather(approvals.ask("Edit", edit, conversation_id="c1"), answer_next(allow=True, scope="chat"))
+        edit = {"file_path": "a.py", "old_string": "x", "new_string": "y"}  # in the chat's folder (ВО72)
+        first = asyncio.gather(approvals.ask("Edit", edit, conversation_id="c1", root=tmp_path),
+                               answer_next(allow=True, scope="chat"))  # fmt: skip
         decisions = [(await first)[0]]
-        decisions.append(await approvals.ask("Edit", {**edit, "file_path": "b.py"}, conversation_id="c1"))  # covered
+        decisions.append(await approvals.ask("Edit", {**edit, "file_path": "b.py"}, conversation_id="c1",
+                                             root=tmp_path))  # covered  # fmt: skip
         other = asyncio.gather(approvals.ask("Bash", {"command": "ls"}, conversation_id="c1"), answer_next(allow=True))
         decisions.append((await other)[0])  # a command is not covered by an answer about edits
         push = {"command": "git push"}
@@ -522,6 +524,89 @@ def test_a_write_outside_the_project_is_not_offered_the_projects_rule(queue, tmp
     rows = approval_rows(cards, projects={pid: {"name": "proj", "path": str(root)}}, chats={})
     assert [r["projectScope"] for r in rows] == ["все правки файлов в «proj»", ""]
     assert [c["outside"] for c in cards] == [False, True]
+
+
+def test_an_answer_for_the_chat_covers_no_write_outside_its_projects(queue, tmp_path):
+    """The audit of internal errors, ВО72 (a): «Разрешить: все Edit в чате» kept the bare tool's name, and that
+    answer covered every later edit of the chat wherever the file - Claude Code's paths are full ones, so it wrote
+    anywhere on the disk unasked, in a chat with no project too. The answer covers a write inside the chat's projects
+    (or its own folder, when it has none); one outside is asked every time, and its card offers neither the chat nor
+    the project - it says why."""
+    from app.ui.approvals import approval_rows
+
+    approvals, seen, db = queue
+    root, second, outside, own = (tmp_path / name for name in ("proj", "second", "outside", "chat"))
+    for folder in (root, second, outside, own):
+        folder.mkdir()
+    pid = db.call(lambda conn: projects.add_project(conn, str(root))).id
+
+    def edit(path):
+        return {"file_path": str(path), "old_string": "a", "new_string": "b"}
+
+    async def verdict(path, *, where=root, project=pid, others=()):
+        """'auto' - the chat's answer covered it; 'asked' - the person was (and said no)."""
+        asking = asyncio.create_task(approvals.ask("Edit", edit(path), conversation_id="c1", project_id=project,
+                                                   root=where, others=others))  # fmt: skip
+        while not asking.done():
+            if waiting := await approvals.pending():
+                await approvals.decide(waiting[0]["id"], allow=False, by="app")
+                await asking
+                return "asked"
+            await asyncio.sleep(0.01)
+        return "auto" if (await asking).allow else "refused"
+
+    async def scenario():
+        first = asyncio.create_task(approvals.ask("Edit", edit(root / "a.txt"), conversation_id="c1",
+                                                  project_id=pid, root=root))  # fmt: skip
+        while not (waiting := await approvals.pending()):
+            await asyncio.sleep(0.01)
+        await approvals.decide(waiting[0]["id"], allow=True, scope="chat", by="app")  # «Разрешить: все Edit в чате»
+        await first
+        drain(seen)
+        return [
+            await verdict(root / "b.txt"),  # inside the project: covered
+            await verdict(second / "b.txt", others=(second,)),  # inside the chat's other project: covered
+            await verdict(own / "b.txt", where=own, project=None),  # a chat with no project: its own folder
+            await verdict(outside / "b.txt"),  # elsewhere on the disk: asked
+            await verdict(second / "b.txt"),  # a folder that is no project of the chat: asked
+            await verdict(outside / "b.txt", where=None, project=None),  # nothing to count from: asked
+        ]
+
+    said = asyncio.run(scenario())
+    assert said == ["auto", "auto", "auto", "asked", "asked", "asked"]  # the old code: all "auto"
+    requested = [e.payload["approval"] for e in drain(seen) if e.type == "approval.requested"]
+    assert [a["outside"] for a in requested] == [True, True, True]  # the old code: not said with the request
+    rows = approval_rows(requested, projects={pid: {"name": "proj", "path": str(root)}}, chats={"c1": "чат"})
+    assert {(r["alwaysAsk"], r["projectScope"]) for r in rows} == {("elsewhere", "")}
+
+
+def test_a_trusted_chat_asks_for_claude_codes_write_outside_its_projects(hub, tmp_path, monkeypatch):  # noqa: F811
+    """ВО72 (b): «Доверенный» let Claude Code write anywhere unasked - outside the chat's projects, and into the
+    hub's own data folder (its tokens, its database), which only the CLI's own --disallowedTools kept. The hub
+    itself now refuses a write into its data folder every time, and asks about one outside the chat's projects; a
+    write inside them goes unasked, as ever."""
+    outside = tmp_path / "outside" / "x.txt"
+    data = data_paths().root / "notes.txt"  # the hub's own data folder (the stand-in CLI has no --disallowedTools)
+    monkeypatch.setenv("FAKE_CLAUDE_WRITE", json.dumps({"docs/in.md": "x\n", str(data): "y\n", str(outside): "z\n"}))
+    cid = chat_with_project(hub)
+    assert hub.http.put(f"/v1/conversations/{cid}/context", json={"mode": "trusted"}).status_code == 200
+    send(hub, cid, "write them")
+    deadline = time.monotonic() + 60
+    while not (pending := hub.http.get("/v1/approvals").json()["approvals"]):
+        if not hub.http.get(f"/v1/conversations/{cid}").json()["busy"]:
+            break
+        assert time.monotonic() < deadline, "neither a request nor the turn's end"
+        time.sleep(0.05)
+    assert pending, f"the write outside was not asked; written: {outside.exists()}, the data's: {data.exists()}"
+    (asked,) = pending
+    assert asked["input"]["file_path"] == str(outside) and asked["outside"] is True
+    assert hub.http.post(f"/v1/approvals/{asked['id']}", json={"allow": False}).status_code == 200
+    chat = hub.wait_idle(cid)
+    assert chat["messages"][-1]["content"][0]["text"] == f"docs/in.md: allow; {data}: deny; {outside}: deny"
+    assert (hub.repo / "docs" / "in.md").read_text(encoding="utf-8") == "x\n"
+    assert not data.exists() and not outside.exists()
+    blocked = hub.http.get("/v1/approvals/blocked").json()["blocked"]  # «Недавно заблокировано»: the rules' refusal
+    assert [b["input"]["file_path"] for b in blocked] == [str(data)]
 
 
 def test_always_in_the_project_does_not_let_claude_code_write_outside_it(hub, tmp_path, monkeypatch):  # noqa: F811

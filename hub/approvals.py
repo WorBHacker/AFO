@@ -28,7 +28,7 @@ import os
 import re
 import sqlite3
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -336,8 +336,10 @@ def _named(tool: str, data: dict[str, Any]) -> str:
     return name if isinstance(name, str) and name.strip() else ""
 
 
-def in_project(tool: str, data: dict[str, Any], root: Path | None) -> bool:
-    """Does this write land inside the project at `root`? Only then a rule of the project answers for it (the audit
+def in_project(tool: str, data: dict[str, Any], root: Path | None, others: Sequence[Path] = ()) -> bool:
+    """Does this write land inside the project at `root` - or, given the chat's `others` projects, inside one of
+    them (an answer for the chat covers those, ВО72; a path is still counted from `root`, Claude Code's folder)? Only
+    then a rule of the project answers for it (the audit
     of internal errors, ВО46: «Всегда в проекте» on an edit let Claude Code write anywhere on the disk - its paths are
     full ones). The path is read as the write itself reads it: the hub's own tools' as they resolve it
     (projects.resolve_inside); Claude Code's - full, or counted from the project - by the real file it leads to, so
@@ -353,12 +355,35 @@ def in_project(tool: str, data: dict[str, Any], root: Path | None) -> bool:
         if tool in HUB_WRITES:
             projects.resolve_inside(root, name)
             return True
-        if ntpath.isreserved(name) or path.drive.casefold() != root.drive.casefold():
+        if ntpath.isreserved(name):
             return False
-        real, home = path.resolve(), root.resolve()
-        return real.is_relative_to(home) and not projects.private(home, real)
+        real = None
+        for folder in (root, *others):
+            if path.drive.casefold() != folder.drive.casefold():
+                continue  # another drive or a share: not looked at
+            real, home = real or path.resolve(), folder.resolve()
+            if real.is_relative_to(home) and not projects.private(home, real):
+                return True
+        return False
     except projects.ProjectError, OSError, ValueError:
         return False
+
+
+def trusted_write(tool: str, data: dict[str, Any], root: Path | None, others: Sequence[Path] = ()) -> str | None:
+    """«Доверенный» and a write of Claude Code's own (the audit of internal errors, ВО72; the trusted chat was agreed
+    as «как auto» for its projects, not for the whole disk): what lands in the hub's data folder is refused every time
+    (TRUSTED_NEVER - its tokens, its database; the CLI's own --disallowedTools is not all there is), what lands outside
+    the chat's projects is asked ('') - a path the hub cannot judge too; None: inside them, by the rules as ever. Reads
+    the disk: not for the event loop."""
+    if in_project(tool, data, root, others):
+        return None
+    path, folder = written(tool, data, root), projects.HUB_DATA
+    try:
+        if path is not None and folder is not None and path.resolve().is_relative_to(folder.resolve()):
+            return TRUSTED_NEVER
+    except OSError, ValueError:
+        pass
+    return ""
 
 
 class Unsaved:
@@ -382,6 +407,14 @@ class Unsaved:
             return any(_same(Path(p)) in self._paths for p in paths if isinstance(p, str) and p)
         path = written(tool, data, root)
         return path is not None and _same(path) in self._paths
+
+
+def _lands(tool: str, data: dict[str, Any], root: Path | None, others: Sequence[Path]) -> tuple[bool, bool]:
+    """(inside the project at `root`, inside one of the chat's projects) for a write; (False, False) for the rest."""
+    if tool not in WRITE_TOOLS:
+        return False, False
+    here = in_project(tool, data, root)
+    return here, here or (bool(others) and in_project(tool, data, root, others))
 
 
 def _same(path: Path) -> str:
@@ -632,6 +665,7 @@ class ApprovalQueue:
         self._db = db
         self._bus = bus
         self._waiting: dict[str, asyncio.Future[Decision]] = {}
+        self._outside: dict[str, bool] = {}  # a waiting write: does it land outside the chat's projects (ВО72)
         self._stopping = False  # the hub stops (release): nobody will answer, so nothing waits for an answer
         self.unsaved = Unsaved()  # the window's editor's (PUT /v1/editor/dirty)
         # set by the server: has this chat read what others wrote - a page, a search, a letter (ChatService's, D19)
@@ -661,12 +695,16 @@ class ApprovalQueue:
         project_id: str | None = None,
         client_id: str | None = None,
         root: Path | None = None,
+        others: Sequence[Path] = (),
+        confined: bool = False,
         cover: bool = True,
         unasked: bool = False,
     ) -> Decision:
         """Queues the request and waits for the user's answer - or answers at once when an earlier answer "for this
         chat", or a rule of the project, covers it (unless `cover` is off: the coordinator's check commands; nor over
-        the user's unsaved edits, D47; a rule covers a write only inside the project, in_project). A chat that has
+        the user's unsaved edits, D47; a rule covers a write only inside the project, in_project; an answer for the
+        chat - only inside the chat's projects, `root` and its `others`, or its own folder, ВО72 - or one the hub
+        itself keeps where the person let it write, `confined`: an agent's in its allowed folders). A chat that has
         read the web is covered too since 0.1.17: its cards say it (`tainted`). `unasked`: an autonomous run in
         «Полный» (D56) - kept as allowed by the level, nobody waits; what it may not do unasked the caller refused
         before (beyond_full)."""
@@ -677,15 +715,16 @@ class ApprovalQueue:
         shown = await asyncio.to_thread(preview, tool, data, root)
         if project_id is None:  # a part is kept as a change of a project (17.3): no project, no choosing
             shown.pop("hunks", None)
-        # a project's rule answers for a write only inside the project (in_project): looked up on the disk, off the loop
-        ruled = tool not in WRITE_TOOLS or (
-            key is not None and project_id is not None and await asyncio.to_thread(in_project, tool, data, root)
-        )
+        # a project's rule answers for a write only inside the project (in_project, ВО46), an answer for the chat only
+        # inside the chat's projects (ВО72): looked up on the disk, off the loop
+        here, inside = await asyncio.to_thread(_lands, tool, data, root, others)
+        ruled = tool not in WRITE_TOOLS or (key is not None and project_id is not None and here)
+        outside = tool in WRITE_TOOLS and not (inside or confined)
 
         def write(conn: sqlite3.Connection) -> sqlite3.Row:
             covered = key is not None and (
                 key in SAFE_COMMANDS
-                or _chat_allows(conn, conversation_id, key)
+                or (not outside and _chat_allows(conn, conversation_id, key))
                 or (
                     ruled
                     and (
@@ -709,9 +748,10 @@ class ApprovalQueue:
         # mode closes its open requests (settle) - and one set on nobody left the asker waiting for ever (0.1.17)
         future: asyncio.Future[Decision] = asyncio.get_running_loop().create_future()
         self._waiting[approval_id] = future
+        self._outside[approval_id] = outside  # the lists say it while it waits: they do not know the chat's projects
         try:
             row = _row(await self._db.acall(write)) | {"preview": shown, "hub_data": hub_data(tool, data, root),
-                                                       "unsaved": unsaved,
+                                                       "unsaved": unsaved, "outside": outside,
                                                        "tainted": await self._tainted(conversation_id)}  # fmt: skip
             if row["status"] == "allowed":
                 await self._bus.publish("approval.decided", {"approval": row}, project_id=project_id, persist=False)
@@ -729,6 +769,7 @@ class ApprovalQueue:
             raise
         finally:
             self._waiting.pop(approval_id, None)
+            self._outside.pop(approval_id, None)
 
     async def open_of(self, conversation_id: str) -> list[dict]:
         """This chat's requests nobody has answered yet, oldest first: the tool, its input, the project's folder."""
@@ -906,9 +947,12 @@ class ApprovalQueue:
                 lambda conn: conn.execute("SELECT path FROM projects WHERE id = ?", (row["project_id"],)).fetchone()
             )
             root = Path(found["path"]) if found else None
-        # a write that lands outside its project (ВО46): no rule of the project answers for it, so its card offers none
-        outside = (row["tool"] in WRITE_TOOLS and root is not None
-                   and not await asyncio.to_thread(in_project, row["tool"], row["input"], root))  # fmt: skip
+        # a write that lands outside its project (ВО46) - outside the chat's projects, as `ask` found it while it waits
+        # (ВО72): no answer for the chat or rule of the project covers it, so its card offers neither
+        outside = self._outside.get(row["id"])
+        if outside is None:
+            outside = (row["tool"] in WRITE_TOOLS and root is not None
+                       and not await asyncio.to_thread(in_project, row["tool"], row["input"], root))  # fmt: skip
         return row | {"preview": await asyncio.to_thread(preview, row["tool"], row["input"], root),
                       "outside": outside,
                       "hub_data": hub_data(row["tool"], row["input"], root),

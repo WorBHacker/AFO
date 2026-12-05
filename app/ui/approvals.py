@@ -149,7 +149,8 @@ def approval_rows(
                   else "destructive" if a.get("destructive") else "hub" if a.get("hub_data") else "send" if sends
                   else "outside" if cls == "network" else "network" if a.get("network")
                   or a.get("tool") == "http_request" else "personal" if a.get("tool") == "remember"
-                  else "script" if a.get("tool") == "run_python" else "")  # fmt: skip
+                  else "script" if a.get("tool") == "run_python"
+                  else "elsewhere" if a.get("outside") else "")  # fmt: skip  # a write off the chat's projects (ВО72)
         hunks = hunk_rows(preview, (skipped or {}).get(a["id"], set()))
         ticked = sum(h["ticked"] for h in hunks)
         rows.append({

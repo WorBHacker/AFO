@@ -907,6 +907,7 @@
  "Записать карточку в проект": "Write the card into a project",
  "Записать сейчас": "Write now",
  "Записываю в config.yaml и жду, что llama-swap его перечитает…": "Writing to config.yaml and waiting for llama-swap to reread it…",
+ "Запись вне проектов чата: спрашивается каждый раз, разрешить можно только этот раз.": "A write outside the chat's projects: asked every time, it can be allowed this once only.",
  "Запись кэша": "Cache write",
  "Запланировано: {trigger}": "Scheduled: {trigger}",
  "Запланировать (Enter)": "Schedule (Enter)",
