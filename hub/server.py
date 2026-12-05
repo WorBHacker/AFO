@@ -239,6 +239,12 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         db.call(lambda conn: secrets_store.load(kept_secrets(conn)))
         gateway = build_default_gateway(db, settings.llama_swap_url, secrets_store)
         app.state.settings = settings
+        # llama-swap while the hub runs - brought up when gone, started again with a new config (the settings'
+        # audit, Н46, Н10); its lock is the hub's start's and the wizard's
+        swap_log = paths.logs / "llama-swap.out.log"
+        app.state.swap_keeper = autostart.SwapKeeper(settings.llama_swap_url, db, bus, swap_log,
+                                                     catalog=gateway.sync_catalog,
+                                                     manage=settings.manage_llama_swap)  # fmt: skip
         app.state.secrets = secrets_store
         app.state.lock = ConnectionLock(secrets_store)  # the connections' password (D13)
         app.state.run_store = autostart.default_run_store()  # the hub at Windows login (Q8)
@@ -335,7 +341,13 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.installer.card = app.state.card
         app.state.releases = Releases(db, bus, paths.root / "updates")  # AFO's own updates (10.4d)
         app.state.setup = Setup(
-            db, bus, gateway, app.state.installer, llama_swap_url=settings.llama_swap_url, logs=paths.logs
+            db,
+            bus,
+            gateway,
+            app.state.installer,
+            llama_swap_url=settings.llama_swap_url,
+            logs=paths.logs,
+            starting=app.state.swap_keeper.lock,
         )  # the first-run wizard (10.2)
         app.state.setup.on_updated = lambda: app.state.tuner.request_all(auto=True)  # a newer llama.cpp: measured anew
         app.state.installer.engine_coming = lambda: app.state.setup.job.get("status") in FETCHING  # 39.3
@@ -368,6 +380,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             swap.gate_words = app.state.card.words
             swap.asking = app.state.card.asking  # each request counted on the card, with who asks (48.9а)
             swap.answering = app.state.card.answering  # and its answer going on, past the gate (the Studio's audit)
+            swap.unreachable = lambda: app.state.swap_keeper.soon("a local request did not reach it")  # (Н46)
         app.state.started_monotonic = time.monotonic()
         app.state.card_drafts = set()  # projects whose card a model is drafting now
         # the hub's own data may sit inside a project (this repository): its writes are not project changes
@@ -597,9 +610,11 @@ async def _initial_sync(app: FastAPI) -> None:
         log.exception("looking at the local models' programs failed")
     if settings.manage_llama_swap:  # llama-swap down: the hub starts it first (Q8), then reads its models
         try:
-            wanted = await app.state.db.acall(autostart.llama_swap_wanted)
-            started = await autostart.ensure_llama_swap(settings.llama_swap_url, autostart.llama_swap_script(), wanted,
-                                                        settings.paths.logs / "llama-swap.out.log")  # fmt: skip
+            async with app.state.swap_keeper.lock:  # one start at a time (the settings' audit, Н46)
+                wanted = await app.state.db.acall(autostart.llama_swap_wanted)
+                swap_log = settings.paths.logs / "llama-swap.out.log"
+                started = await autostart.ensure_llama_swap(settings.llama_swap_url, autostart.llama_swap_script(),
+                                                            wanted, swap_log)  # fmt: skip
             log.info("llama-swap: %s", started)
             if started in ("started", "slow"):
                 await app.state.bus.publish("llama_swap.started", {"ready": started == "started"})

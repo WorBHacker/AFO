@@ -29,6 +29,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -616,3 +617,84 @@ async def ensure_llama_swap(url: str, script: Path, wanted: bool, log_file: Path
         if await answers(url, transport):
             return "started"
     return "slow"
+
+
+KEEP_AGAIN_S = 60.0  # llama-swap brought up again at most once in this time (the settings' audit, Н46)
+
+
+class SwapKeeper:
+    """llama-swap while the hub runs (the settings' audit, Н46, Н10): brought up when it is gone - the switch turned
+    on, a local request that did not reach it - not only at the hub's start; and started again with the config
+    chosen since. One start at a time (the hub's start and the wizard's take the same lock); a llama-swap another
+    AFO hub goes through is never stopped."""
+
+    def __init__(self, url: str, db, bus, log_file: Path, *, manage: bool, catalog=None) -> None:
+        self.url = url
+        self.lock = asyncio.Lock()
+        self.again_s = KEEP_AGAIN_S
+        self._db, self._bus, self._log_file, self._manage, self._catalog = db, bus, log_file, manage, catalog
+        self._tried = -1e18
+        self._tasks: set[asyncio.Task] = set()
+
+    def soon(self, why: str) -> None:
+        """`bring_up` in the background: a request that failed is not kept waiting for it."""
+        task = asyncio.get_running_loop().create_task(self.bring_up(why))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def bring_up(self, why: str) -> str:
+        """llama-swap started when it does not answer and AFO starts it (the switch) - not more than once in
+        `again_s`: one that falls at once is not started over and over."""
+        if not self._manage:
+            return "off"
+        async with self.lock:  # a start going on is waited for: then it answers, or it is started here
+            if time.monotonic() - self._tried < self.again_s:
+                return "soon"
+            self._tried = time.monotonic()
+            wanted = await self._db.acall(llama_swap_wanted)
+            started = await ensure_llama_swap(self.url, llama_swap_script(), wanted, self._log_file)
+        log.info("llama-swap (%s): %s", why, started)
+        await self._started(started)
+        return started
+
+    async def _started(self, started: str) -> None:
+        if started in ("started", "slow"):
+            await self._bus.publish("llama_swap.started", {"ready": started == "started"})
+            if self._catalog is not None:
+                with contextlib.suppress(Exception):
+                    await self._catalog()
+
+    async def not_restartable(self) -> str:
+        """'' when AFO may start llama-swap again with the config chosen (Н10); else why not, in words."""
+        if not self._manage:
+            return tr("этот хаб не запускает llama-swap сам")
+        if local_port(self.url) is None:
+            return tr("llama-swap работает на другом компьютере")
+        if not await self._db.acall(llama_swap_wanted):
+            return tr("выключено «Хаб сам запускает llama-swap»")
+        script = llama_swap_script()
+        if script.suffix.lower() != ".exe":
+            return tr("llama-swap запускает скрипт {script} — перезапустите llama-swap сами", script=script)
+        if sharing := await hubs_sharing(self.url):
+            return tr("через этот llama-swap работает другой хаб AFO (порт {port}) — его не трогаю",
+                      port=sharing[0]["port"])  # fmt: skip
+        return ""
+
+    async def restart(self) -> str:
+        """llama-swap stopped with what it runs and started again - with the config chosen now (Н10). ChoiceError
+        when it may not, or did not start."""
+        async with self.lock:
+            if why := await self.not_restartable():
+                raise ChoiceError(why)
+            process = await asyncio.to_thread(llama_swap_process, self.url)
+            if process is not None:
+                await asyncio.to_thread(_end_tree, process)
+                log.info("llama-swap (pid %s) stopped, to start again with the config chosen", process.pid)
+            started = await ensure_llama_swap(self.url, llama_swap_script(), True, self._log_file)
+            self._tried = time.monotonic()
+        if started == "missing":
+            raise ChoiceError(tr("нет программы llama-swap: {path}", path=llama_swap_script()))
+        if started == "taken":
+            raise ChoiceError(tr("порт llama-swap занят другой программой"))
+        await self._started("started" if started == "running" else started)
+        return started

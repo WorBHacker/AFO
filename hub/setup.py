@@ -69,13 +69,15 @@ def suggestions(models: list[dict[str, Any]]) -> dict[str, dict[str, Any] | None
 class Setup:
     """The first-run wizard's hub side: what this computer has, and the engine's download and start."""
 
-    def __init__(self, db, bus, gateway, installer, *, llama_swap_url: str, logs: Path):
+    def __init__(self, db, bus, gateway, installer, *, llama_swap_url: str, logs: Path,
+                 starting: asyncio.Lock | None = None):  # fmt: skip
         self._db = db
         self._bus = bus
         self._gateway = gateway
         self._installer = installer
         self._url = llama_swap_url
         self._logs = logs
+        self._starting = starting  # the hub's lock on starting llama-swap (the settings' audit, Н46)
         self._task: asyncio.Task | None = None
         self._cancel = threading.Event()
         self.job: dict[str, Any] = {"status": "idle"}  # idle | downloading | starting | done | failed | cancelled
@@ -294,7 +296,8 @@ class Setup:
                 autostart.set_llama_swap_wanted(conn, True)
 
             await self._db.acall(choose)
-            started = await autostart.ensure_llama_swap(self._url, exe, True, self._logs / "llama-swap.out.log")
+            async with self._starting or contextlib.nullcontext():
+                started = await autostart.ensure_llama_swap(self._url, exe, True, self._logs / "llama-swap.out.log")
             with contextlib.suppress(Exception):
                 await self._gateway.sync_catalog()
             if started in ("running", "started", "slow"):

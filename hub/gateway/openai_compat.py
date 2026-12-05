@@ -196,6 +196,8 @@ class OpenAICompatProvider:
         # llama-swap's: an answer going on at it, past the gate (the Studio's audit, Б11) - one who unloads every
         # model waits for it (`GpuCard.after_answers`)
         self.answering: Callable[[], contextlib.AbstractContextManager[None]] | None = None
+        # llama-swap's: told when a request did not reach it - the hub brings it up (the settings' audit, Н46)
+        self.unreachable: Callable[[], None] | None = None
         # llama-swap's on this computer (0.1.13): each model's reasoning depths, as its chat template names them
         # (hub/llama_config.model_efforts) - in the catalog for the window, and a request asks one the model takes
         self.efforts: Callable[[], Awaitable[dict[str, list[str]]]] | None = None
@@ -383,6 +385,8 @@ class OpenAICompatProvider:
             raise ProviderError(f"{self.name}: nothing came for {self.READ_TIMEOUT_S:g} s") from exc
         except httpx.HTTPError as exc:
             torn = str(exc) or type(exc).__name__
+            if isinstance(exc, httpx.ConnectError) and self.unreachable is not None:
+                self.unreachable()  # nobody listens there: llama-swap gone midway (Н46)
             if not written:
                 raise ProviderError(f"{self.name}: {torn}") from exc
         else:
