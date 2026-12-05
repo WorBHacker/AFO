@@ -3402,6 +3402,7 @@
  "следующий ход не начался: {error}": "the next turn did not start: {error}",
  "следующий ход — поиск причины, без записи": "the next turn looks for the cause, without writing",
  "слишком длинно: не больше {count} знаков": "too long: {count} characters at most",
+ "слишком много копий config.yaml за одну секунду": "too many copies of config.yaml in one second",
  "слишком много неверных паролей: следующая попытка через {wait} с": "too many wrong passwords: the next try in {wait} s",
  "словами: %1": "in words: %1",
  "слово": "word",
