@@ -862,6 +862,26 @@ def test_a_read_only_file_is_refused_in_words_and_nothing_is_left_beside_it(hub,
     assert hub.post(f"/v1/changes/{change['id']}/revert", json={}).status_code == 200  # the mark cleared: it works
 
 
+@pytest.mark.parametrize(("encoding", "written"), [("cp1251", "cp1251"), ("utf-16", "utf-16")])
+def test_a_change_of_a_file_not_in_utf8_reads_in_the_changes_as_in_its_history(hub, repo, encoding, written):  # noqa: F811
+    """Finding 6: «Изменения» showed a change of a cp1251 file as «-���» / «+����» - `GET /v1/changes/{id}` read both
+    versions as UTF-8, while «История файла» turned them into text first. The file itself was saved right. Now both
+    show a change the same way. The editor's own save of a real file in each encoding."""
+    file = repo / "win.txt"
+    file.write_bytes("привет, мир\r\n".encode(written))  # utf-16: Python writes its byte order mark
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    opened = hub.get(f"/v1/projects/{pid}/file", params={"path": "win.txt"}).json()
+    assert opened["encoding"] == encoding and opened["text"] == "привет, мир\r\n"
+    saved = hub.put(f"/v1/projects/{pid}/file", json={"path": "win.txt", "text": "привет, всем\r\n",
+                                                      "encoding": encoding, "base": opened["sha256"]})  # fmt: skip
+    assert saved.status_code == 200, saved.text
+    assert file.read_bytes().decode(written) == "привет, всем\r\n"
+    shown = hub.get(f"/v1/changes/{saved.json()['change']['id']}").json()["diff"]
+    assert "-привет, мир" in shown and "+привет, всем" in shown and "�" not in shown, shown
+    version = hub.get(f"/v1/projects/{pid}/history", params={"path": "win.txt"}).json()["versions"][0]
+    assert "+привет, всем" in hub.get(f"/v1/history/{version['id']}").json()["diff"]
+
+
 # --- an agent's chat deleted while it waits or works (2026-11-10, the user's word)
 
 
