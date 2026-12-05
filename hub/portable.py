@@ -180,7 +180,11 @@ def _budgets_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: 
         scope, ref, period = entry.get("scope"), str(entry.get("scope_ref") or ""), entry.get("period")
         whose = tr("все платные модели") if scope == "total" else ref
         what = f"{whose}, {tr(PERIODS[period]) if period in PERIODS else period}"
-        limits = (usd(entry.get("soft_usd")), usd(entry.get("hard_usd")), entry.get("hard_action") or "ask")
+        try:  # (the settings' audit) an amount that is no number skips its own budget, not every one
+            limits = (usd(entry.get("soft_usd")), usd(entry.get("hard_usd")), entry.get("hard_action") or "ask")
+        except TypeError, ValueError:
+            items.append(_item(what, "skip", tr("сумма — не число")))
+            continue
         detail = ", ".join(p for p in (tr("предупреждение ${usd:g}", usd=limits[0]) if limits[0] is not None else "",
                                        tr("предел ${usd:g}", usd=limits[1]) if limits[1] is not None else "")
                            if p)  # fmt: skip
@@ -463,10 +467,14 @@ def _hub_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loading) 
         return True
 
     if "quiet" in value:
-        quiet = schedule.check_quiet(dict(value["quiet"]))
-        one(tr("тихие часы"), schedule.quiet_hours(conn), quiet,
-            f"{quiet['from']}–{quiet['to']}" if quiet["enabled"] else tr("выключены"),
-            lambda: schedule.set_quiet_hours(conn, quiet))  # fmt: skip
+        try:  # (the settings' audit) wrong quiet hours skip their own line, not the rest of the part
+            quiet = schedule.check_quiet(dict(value["quiet"]))
+        except (TypeError, ValueError) as exc:
+            items.append(_item(tr("тихие часы"), "skip", str(exc)))
+        else:
+            one(tr("тихие часы"), schedule.quiet_hours(conn), quiet,
+                f"{quiet['from']}–{quiet['to']}" if quiet["enabled"] else tr("выключены"),
+                lambda: schedule.set_quiet_hours(conn, quiet))  # fmt: skip
     if "retention" in value:
         kept = dict(value["retention"])
         one(tr("хранение копий файлов, снимков и журналов"), retention.current(conn), kept,
@@ -527,13 +535,22 @@ def _connections_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _L
         if old != address:
             conns.set_address(conn, name, address)
         items.append(_item(what, "same" if old == address else ("change" if old else "add"), address))
+    choosing = {c.provider for c in conns.CONNECTIONS if c.choose}
     for provider, ids in (value.get("chosen") or {}).items():
+        what = tr("модели {provider} в списке", provider=provider)
+        # (the settings' audit, Н3) a provider whose models AFO lets the person choose, and a list: any other name
+        # was written to "models." + name - `tool_probe` wrote over the models' probes and broke the models' list
+        if provider not in choosing:
+            items.append(_item(what, "skip", tr("AFO не выбирает модели у «{provider}»", provider=provider)))
+            continue
+        if not isinstance(ids, list):
+            items.append(_item(what, "skip", tr("здесь нужен список моделей")))
+            continue
         have = conns.chosen_models(conn, provider)
         new = sorted({str(i) for i in ids} - set(have))
         if new:
             conns.set_chosen_models(conn, provider, [*have, *new])
             loading.catalog = True
-        what = tr("модели {provider} в списке", provider=provider)
         items.append(_item(what, "add" if new else "same", f"+{len(new)}" if new else ""))
     if value.get("mail"):
         what = tr("почтовый ящик")

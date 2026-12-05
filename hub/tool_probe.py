@@ -32,7 +32,8 @@ ASK = "What time is it on my computer right now? Call the get_time tool to find 
 
 def results(conn: sqlite3.Connection) -> dict[str, dict[str, str]]:
     row = conn.execute("SELECT value FROM settings WHERE key = ?", (SETTING,)).fetchone()
-    return json.loads(row["value"]) if row else {}
+    found = json.loads(row["value"]) if row else {}
+    return found if isinstance(found, dict) else {}  # a row written over by something else (the settings' audit, Н3)
 
 
 def keep(conn: sqlite3.Connection, model_id: str, result: str) -> dict[str, str]:

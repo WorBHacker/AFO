@@ -234,6 +234,34 @@ def test_llama_swaps_program_and_config_from_the_file_are_checked_as_in_the_wind
     assert synced == [1]  # the models of that config: the old code - none
 
 
+def test_a_wrong_value_in_the_file_skips_its_own_line_and_breaks_nothing(hubs):
+    """The settings' audit, Н3: `connections.chosen` took any name as a provider's, and its list was written to
+    `"models." + name` - `{"tool_probe": [...]}` wrote over the models' probes, and every `GET /v1/models` answered
+    500 until the row was mended by hand; a list that was a string was taken letter by letter. Beside it (the check of
+    the transfer): one wrong value lost its whole part - a quiet hour that is no time took the retention and llama-swap
+    of the same part with it, a budget whose amount is no number took every budget."""
+    _first, second = hubs
+    ticket = unlocked(second)
+    data = {"kind": "localchat-settings", "version": 1,
+            "connections": {"chosen": {"tool_probe": ["x/y"], "found": ["a"], "openrouter": "abc"}},
+            "hub": {"quiet": {"enabled": True, "from": "поздно", "to": "07:00"},
+                    "retention": {"days": 40, "max_gb": 2}},
+            "budgets": [{"scope": "total", "period": "day", "soft_usd": "много"},
+                        {"scope": "total", "period": "month", "soft_usd": 3}]}  # fmt: skip
+    preview = second.post("/v1/settings/import/preview", json={"data": data}, headers=ticket).json()
+    said = {(p["id"], i["what"]): i for p in preview["parts"] for i in p["items"]}
+    chosen = {what: i["action"] for (part, what), i in said.items() if part == "connections"}
+    assert set(chosen.values()) == {"skip"} and len(chosen) == 3, chosen  # the old code: three «add»
+    hub = {what: i["action"] for (part, what), i in said.items() if part == "hub"}
+    assert hub == {"тихие часы": "skip", "хранение копий файлов, снимков и журналов": "change"}, hub
+    assert sorted(i["action"] for (part, _w), i in said.items() if part == "budgets") == ["add", "skip"]
+
+    assert second.post("/v1/settings/import", json={"data": data}, headers=ticket).status_code == 200
+    assert second.get("/v1/models").status_code == 200  # the old code: 500
+    db = second.app.state.db
+    assert db.call(retention.current) == {"days": 40, "max_gb": 2.0} and len(db.call(budgets.list_budgets)) == 1
+
+
 def test_the_decisions_on_programs_go_without_the_list(hubs, tmp_path):
     """25.4 (the audit): which programs the agent may control went nowhere. The file takes the user's decisions - not
     the list the hub found: the other computer has its own look. There a program is the same by its key, by the id
