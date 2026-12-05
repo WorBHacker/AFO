@@ -155,23 +155,20 @@ def model_files(text: str) -> list[Path]:
     return out
 
 
-async def check(state: Any) -> list[dict[str, Any]]:
-    """The lines of «Проверить систему»."""
+def _local_lines(paths: Any, url: str, answering: bool, taken: dict[str, Any] | None, lost: str,
+                 trouble: str) -> list[dict[str, Any]]:  # fmt: skip
+    """`check`'s lines that read this computer, in their order (blocking: in a thread)."""
     lines = []
-    paths = state.settings.paths
-    url = state.settings.llama_swap_url
     lines.append(_line("hub", tr("Хаб"), True, tr("AFO {version} работает, данные в {folder}", version=__version__,
                                                   folder=paths.root)))  # fmt: skip
     lines.append(crashes_line(paths.logs, datetime.now()))
-    lost = unkept(state.secrets)
     if lost:  # ВО48: said in the hub's log only, the keys were gone after a restart with no word why
         advice = tr("Ключи и пароли работают только до перезапуска AFO — потом их придётся ввести снова. Проверьте, "
                     "что служба Windows «Диспетчер учётных данных» работает, и перезапустите AFO.")  # fmt: skip
         lines.append(_line("secrets", tr("Хранилище ключей"), False,
                            tr("хранилище паролей Windows недоступно: {detail}", detail=lost), advice))  # fmt: skip
 
-    taken = await asyncio.to_thread(autostart.port_taken, url)
-    lines.append(llama_swap_line(url, taken is None and await autostart.answers(url), taken))
+    lines.append(llama_swap_line(url, answering, taken))
 
     config = llama_config.config_path()
     text = ""
@@ -238,13 +235,26 @@ async def check(state: Any) -> list[dict[str, Any]]:
         lines.append(_line("files", tr("Файлы моделей"), False, said, advice))
 
     rg = search.ripgrep()
-    trouble = getattr(getattr(state, "ripgrep", None), "error", "")  # the hub's last try to fetch it (hub/ripgrep.py)
     advice = ""
     if not rg:
         advice = tr("Хаб скачает ripgrep с GitHub сам, когда будет связь (сейчас: {trouble}).", trouble=trouble) \
             if trouble else tr("Хаб скачает ripgrep с GitHub сам, когда будет связь.")  # fmt: skip
     said = f"ripgrep: {rg}" if rg else tr("ripgrep нет — поиск идёт медленнее, обходом файлов")
     lines.append(_line("ripgrep", tr("Поиск по проектам"), True if rg else None, said, advice))
+    return lines
+
+
+async def check(state: Any) -> list[dict[str, Any]]:
+    """The lines of «Проверить систему». What reads the computer - the logs, llama-swap's config, the disks, the
+    registry, the card's driver, the model files - goes in a thread (the settings' audit, Н57: a sleeping hard disk
+    took seconds to wake, and the whole hub stood meanwhile); on the hub's loop only its own questions (does
+    llama-swap answer, the database) and the internet's."""
+    paths = state.settings.paths
+    url = state.settings.llama_swap_url
+    taken = await asyncio.to_thread(autostart.port_taken, url)
+    answering = taken is None and await autostart.answers(url)
+    trouble = getattr(getattr(state, "ripgrep", None), "error", "")  # the hub's last try to fetch it (hub/ripgrep.py)
+    lines = await asyncio.to_thread(_local_lines, paths, url, answering, taken, unkept(state.secrets), trouble)
     if getattr(state, "db", None) is not None:
         prices = prices_line(await state.db.acall(store.list_models), date.today())
         if prices is not None:
