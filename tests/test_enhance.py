@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -448,6 +449,53 @@ def test_a_video_is_made_twice_as_large_piece_by_piece_then_smoother(stand, tmp_
     assert refused.value.status == 422 and not list(tmp_path.glob(".*.work"))
     with pytest.raises(enhance.EnhanceError, match="выберите"):
         make(hub, source, tmp_path / "nothing.mp4", fps=24)
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_cleaning_old_pictures_leaves_the_folders_of_a_video_being_improved(stand, tmp_path, monkeypatch):
+    """The Studio's audit, А5: the cleaning of old pictures (at the hub's start, every six hours, «Очистить сейчас»)
+    removed every empty folder of data/media it met. «Улучшить» makes its folders before it fills them - the frames
+    of a shot go into `.<video>.work/piece-out` only when RIFE has made them - so a cleaning in that time took the
+    folder from under the program and the improvement failed; the same with a month's folder made before its first
+    picture. Now the cleaning removes only the folders it emptied itself."""
+    from hub import retention
+
+    hub = stand  # noqa: F811
+    source = tmp_path / "two-shots.mp4"
+    two_shots(source)
+    install(hub, "smooth")
+    media = tmp_path / "media"
+    target = media / "2026-12" / "improved.mp4"
+    target.parent.mkdir(parents=True)
+    old = media / "2026-01" / "old.png"
+    old.parent.mkdir()
+    old.write_bytes(b"x" * 100)
+    long_ago = time.time() - 120 * 86400
+    os.utime(old, (long_ago, long_ago))
+    (media / "2027-01").mkdir()  # a month's folder just made: its first picture is on its way
+    monkeypatch.setenv("FAKE_ENHANCE_SLOW", "2")
+    ended = []
+
+    def improve():
+        try:
+            ended.append(make(hub, source, target, fps=24, motion="fps60"))
+        except Exception as exc:  # said below, in the test's own thread
+            ended.append(exc)
+
+    going = threading.Thread(target=improve)
+    going.start()
+    work = media / "2026-12" / ".improved.work"
+    deadline = time.monotonic() + 30
+    while not (work / "piece-out").is_dir():  # RIFE is at the first shot: nothing in its folder yet
+        assert time.monotonic() < deadline and not ended, ended
+        time.sleep(0.02)
+    assert retention.prune_copies(media, "*/*", days=90, max_bytes=10**12) == 1
+    assert not old.parent.exists()  # the month it emptied goes, as before
+    assert (work / "piece-out").is_dir() and (work / "smooth").is_dir()  # the old code: both gone
+    assert (media / "2027-01").is_dir()
+    going.join(60)
+    assert ended == [[0.5, 1.0]], ended  # the old code: the improvement failed
+    assert described(target)["fps"] == 60 and not work.exists()
 
 
 def a_video_job(hub, *, side=64):  # noqa: F811

@@ -84,9 +84,11 @@ def _files(folder: Path, pattern: str) -> list[tuple[Path, int, float]]:
     return out
 
 
-def _thin(found: list[tuple[Path, int, float]], cutoff: float, max_bytes: int, still=None) -> int:
+def _thin(found: list[tuple[Path, int, float]], cutoff: float, max_bytes: int, still=None,
+          gone: list[Path] | None = None) -> int:  # fmt: skip
     """Those older than `cutoff` (seconds), then the oldest until the rest fit `max_bytes`: `found` is (path, size,
-    last used), any order. `still(path)`: asked just before each goes - False keeps it (used again meanwhile)."""
+    last used), any order. `still(path)`: asked just before each goes - False keeps it (used again meanwhile).
+    `gone` - a list to put the removed ones in."""
     removed = 0
     total = sum(size for _path, size, _at in found)
     for path, size, at in sorted(found, key=lambda f: f[2]):
@@ -98,6 +100,8 @@ def _thin(found: list[tuple[Path, int, float]], cutoff: float, max_bytes: int, s
             path.unlink()
             removed += 1
             total -= size
+            if gone is not None:
+                gone.append(path)
     return removed
 
 
@@ -177,16 +181,23 @@ def owner(name: str) -> str:
 def prune_copies(folder: Path, pattern: str, *, days: int, max_bytes: int, now: float | None = None,
                  keep: set[str] | None = None) -> int:  # fmt: skip
     """Working copies of sent files - Claude Code's (data/attachments/<chat>/<message>/...), the window's pasted
-    pictures (data/pasted): kept `days` and within `max_bytes`; empty folders go too. `keep` - the owners (`owner`)
-    whose files stay whatever their age, and take none of the room: a film's (50.5)."""
+    pictures (data/pasted): kept `days` and within `max_bytes`; the folders it emptied go too. `keep` - the owners
+    (`owner`) whose files stay whatever their age, and take none of the room: a film's (50.5)."""
     now = time.time() if now is None else now
     found = [f for f in _files(folder, pattern) if not keep or owner(f[0].name) not in keep]
-    removed = _thin(found, now - days * 86400, max_bytes)
-    if folder.is_dir():
-        for path in sorted(folder.rglob("*"), key=lambda p: len(p.parts), reverse=True):
-            with contextlib.suppress(OSError):
-                if path.is_dir() and not any(path.iterdir()):
-                    path.rmdir()
+    gone: list[Path] = []
+    removed = _thin(found, now - days * 86400, max_bytes, gone=gone)
+    # (the Studio's audit, А5) only the folders this pruning emptied, up to `folder`. It removed every empty folder it
+    # met - and a work going on makes its folders before it fills them: «Улучшить» its `.<video>.work` with the
+    # frames' folders, a picture its month's folder, a message its own before the file. The folder went from under
+    # the work, and the work failed
+    for parent in sorted({path.parent for path in gone}, key=lambda p: len(p.parts), reverse=True):
+        while parent != folder and folder in parent.parents:
+            try:
+                parent.rmdir()  # refuses a folder that is not empty
+            except OSError:
+                break
+            parent = parent.parent
     return removed
 
 
