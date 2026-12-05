@@ -910,7 +910,8 @@ class Controller(QObject):
         self._call(lambda: self.client.claude_code(), self._set_claude_code, lambda _e: None)
         self._call(lambda: self.client.autostart(), self._set_autostart, lambda _e: None)
         if self.current:
-            self.openChat(self.current)
+            # read anew, not opened (Ч10): `openChat` is the way to a chat - from «Проекты» it leads to «Чаты»
+            self._read_chat(self.current)
             self.goal_view.load()  # the same chat again is no change of it: its goal is read anew here
 
     # ---------- what the hub keeps on disk (D30, 2026-10-28) ----------
@@ -1446,9 +1447,10 @@ class Controller(QObject):
         # (they have those events in them) stay as they are till then, and a chat only now opened shows what came,
         # with the window's own word on whether it answers
         late = seen is not None and seen != self._chat_seen
+        first = self._shown != conversation_id  # the chat was switched to; else it is read anew, in its place
         if late:
             self._read_chat(conversation_id)
-            if self._shown == conversation_id:
+            if not first:
                 return
         answering = conversation_id in self.busy if late else bool(data.get("busy"))
         if answering:
@@ -1457,11 +1459,22 @@ class Controller(QObject):
             self._set_chat_question(None)
         if made is None or theme != palette.current().name:  # a theme switched meanwhile: made in its colours
             made = rows.rows_for(data["messages"], self.models)
-        self.messages.reset(made)
-        self._shown = conversation_id
-        if not late:  # an older history says nothing of a run the hub lost: the next read does
-            if conversation_id in self._stale_runs and not answering:
-                self._end_dead_run(conversation_id)  # read before the hub's status came: this says the same
+        # a run the hub lost (read before the hub's status came: this says the same); an older history says nothing
+        # of it, the next read does
+        dead = not late and not answering and conversation_id in self._stale_runs
+        if first:
+            self.messages.reset(made)
+        else:
+            # (Ч10) the open chat read anew - the link came back, a click on it in the list, «Стоп» with nothing at
+            # the hub: the rows change only where the history does, and a reader who scrolled up keeps the place (a
+            # reset took the view to the chat's start); the answer being written keeps its row
+            live = self.messages.find("live")
+            going = live >= 0 and not dead and (answering or conversation_id in self.live)
+            self.messages.sync([*made, *([self.messages.rows[live]] if going else [])])
+        if not late:
+            self._shown = conversation_id
+            if dead:
+                self._end_dead_run(conversation_id)
             elif conversation_id in self._interrupted and not answering:
                 self._mark_interrupted()  # the history has no trace of the cut answer: say what happened
             self._interrupted.discard(conversation_id)
@@ -1483,7 +1496,9 @@ class Controller(QObject):
         if conversation_id in self.live or answering:
             self._ensure_live_row()
             self._render_live()
-        if last_model:
+        if last_model and first and not late:
+            # the chat goes on with its model - once, as it is opened: read anew, it keeps the model chosen in it since
+            # (Ч10: a reconnect put the last answer's model back, and the next message went to it)
             self.chooseModel(last_model)
         self.busyChanged.emit()
 
@@ -1900,7 +1915,7 @@ class Controller(QObject):
             self._going_on.pop(conversation_id, None)
             self.show_error(str(error))
             if conversation_id == self.current:
-                self.openChat(conversation_id)  # its row as it was
+                self._read_chat(conversation_id)  # its row as it was
 
         self.bg.run(lambda: client.continue_answer(conversation_id, effort), lambda _: self._sent(conversation_id),
                     failed)  # fmt: skip
@@ -1917,7 +1932,7 @@ class Controller(QObject):
                     self._run_ended(conversation_id)
                     if conversation_id == self.current:
                         self._drop_live_row()
-                        self.openChat(conversation_id)
+                        self._read_chat(conversation_id)
 
             self._call(lambda: self.client.cancel(conversation_id), stopped)
 

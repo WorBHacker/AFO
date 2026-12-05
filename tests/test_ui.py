@@ -2080,6 +2080,39 @@ def test_history_title_meta_and_the_chats_model(app):
     assert app.messages.rows[1]["thinking"]["open"] is True
 
 
+def test_the_open_chat_read_anew_keeps_its_model_and_the_windows_mode(app):
+    """The «Чаты» audit, step 16 (finding Ч10): every new read of the open chat - a click on it in the list, the link
+    to the hub back, «Стоп» with nothing at the hub - put the model of its last answer back in place of the one chosen
+    since (the next message could go to a paid model), and a reconnect took the window from «Проекты» to «Чаты». A
+    chat takes its model once, as it is opened; read anew, it is not opened."""
+    opened(app)
+    assert app.modelId == "anthropic/claude-opus-5-5"
+    app.chooseModel("llama-swap/coder")  # the next message is for the local one
+    app.openChat("c1")  # a click on the same chat
+    wait_until(lambda: not app.bg.busy)
+    assert app.modelId == "llama-swap/coder"  # the old code: Claude Opus again
+    app._on_connected(False)
+    app._on_connected(True)
+    wait_until(lambda: not app.bg.busy)
+    assert app.modelId == "llama-swap/coder"
+    app.busy.add("c1")  # an answer whose end did not reach the window: «Стоп» finds nothing at the hub
+    app.client.cancel = lambda cid: False
+    app.stop()
+    wait_until(lambda: not app.bg.busy)
+    assert not app.busyNow and app.modelId == "llama-swap/coder" and len(app.messages.rows) == 2
+
+    app.setMode("projects")  # the chat stays behind «Проекты»
+    app._on_connected(False)
+    app._on_connected(True)
+    wait_until(lambda: not app.bg.busy)
+    assert app.mode == "projects"  # the old code: «Чаты»
+
+    app.setMode("chats")
+    app.openChat("c0")  # another chat: it goes on with its model, as before
+    wait_until(lambda: not app.bg.busy)
+    assert app.modelId == "anthropic/claude-opus-5-5"
+
+
 def test_a_streamed_answer(app):
     opened(app)
     on = app.on_event
@@ -2944,6 +2977,53 @@ def test_a_long_chat_with_tools_rests_at_its_end(qapp):
         after = texts()
         assert sum(output in text for text in after) == 1
         assert after[labels[0]] == before[labels[0]]  # the first call's line is the same item
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_open_chat_read_anew_keeps_the_readers_place(qapp):
+    """The «Чаты» audit, step 16 (finding Ч10): a new read of the open chat put its rows anew (a model reset), and the
+    view of a reader who had scrolled up went to the chat's start. The rows change only where the history does now: the
+    place stays - after a click on the chat in the list, after the link's coming back, and while its answer goes on."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.histories["c1"] = long_chat_with_tools()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.openChat("c1")
+        wait_until(lambda: len(app.messages.rows) > 10)
+        view = next(o for o in quick.window.findChildren(QObject) if o.metaObject().className().startswith("ChatView"))
+
+        def settle() -> float:
+            wait_until(lambda: not app.bg.busy)
+            for _ in range(50):
+                QApplication.processEvents()
+                time.sleep(0.002)
+            return view.property("contentY")
+
+        end = settle()
+        view.setProperty("contentY", end - 1500)  # the reader goes up to read
+        place = settle()
+        assert place == end - 1500 and not view.property("follow")
+        app.openChat("c1")  # a click on the same chat
+        assert abs(settle() - place) < 1  # the old code: the chat's start
+        app._on_connected(False)
+        app._on_connected(True)
+        assert abs(settle() - place) < 1
+        app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
+        app.on_event(event("chat.delta", kind="content", text="Ответ идёт"))
+        app._render_live()
+        client.histories["c1"] = {**client.histories["c1"], "busy": True}
+        app.openChat("c1")
+        assert abs(settle() - place) < 1
+        assert app.messages.rows[-1]["markdown"] == "Ответ идёт"  # the answer being written keeps its row
         assert quick.warnings == []
     finally:
         quick.close()
