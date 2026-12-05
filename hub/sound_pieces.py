@@ -79,14 +79,19 @@ class Pieces:
         self._closing = False
 
     async def start(self) -> int:
-        """Pieces a stopped hub left going or waiting are failed: the engine went with it."""
+        """Pieces a stopped hub left going or waiting are failed: the engine went with it. Each is told (the Studio's
+        audit, А2): a window that outlived the hub showed it going on. How many."""
 
-        def fail(conn) -> int:
-            return conn.execute("UPDATE sound_pieces SET status = 'failed', error = ?, updated_at = ? WHERE status IN "
-                                "('queued', 'running')",
-                                (tr("хаб перезапускался — звук не сделан"), utc_now())).rowcount  # fmt: skip
+        def fail(conn) -> list[str]:
+            left = [row[0] for row in conn.execute("SELECT id FROM sound_pieces WHERE status IN ('queued', 'running')")]
+            conn.execute("UPDATE sound_pieces SET status = 'failed', error = ?, updated_at = ? WHERE status IN "
+                         "('queued', 'running')", (tr("хаб перезапускался — звук не сделан"), utc_now()))  # fmt: skip
+            return left
 
-        return await self._db.acall(fail)
+        left = await self._db.acall(fail)
+        for piece_id in left:
+            await self._publish(piece_id)
+        return len(left)
 
     async def stop(self) -> None:
         """The hub stops: no next piece; the one going on stops; those waiting are failed when it starts again."""

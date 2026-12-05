@@ -809,20 +809,32 @@ class Visual:
 
     async def start(self) -> int:
         """Pictures and videos a stopped hub left going or waiting are failed: llama-swap let them go with it - each in
-        its own words (48.10г: a video «не снято», not «картинка не нарисована»)."""
+        its own words (48.10г: a video «не снято», not «картинка не нарисована»). Each is told (the Studio's audit,
+        А2): a window that outlived the hub - an update restarts the hub alone - showed it going on, its «Стоп» doing
+        nothing. And the frames of a video that was being improved (`.<video>.work`, gigabytes) go (Б10): nothing
+        else counts or removes them. How many were failed."""
 
-        def fail(conn) -> int:
-            failed = conn.execute("UPDATE visual_jobs SET status = 'failed', error = ?, updated_at = ? WHERE status "
-                                  "IN ('queued', 'running') AND enhance != ''",
-                                  (tr("хаб перезапускался — ролик не улучшен"), utc_now())).rowcount  # fmt: skip
+        def fail(conn) -> list[str]:
+            left = [row[0] for row in conn.execute("SELECT id FROM visual_jobs WHERE status IN ('queued', 'running')")]
+            conn.execute("UPDATE visual_jobs SET status = 'failed', error = ?, updated_at = ? WHERE status "
+                         "IN ('queued', 'running') AND enhance != ''",
+                         (tr("хаб перезапускался — ролик не улучшен"), utc_now()))  # fmt: skip
             for kind, words in (("image", N_("хаб перезапускался — картинка не нарисована")),
                                 ("video", N_("хаб перезапускался — видео не снято"))):  # fmt: skip
-                failed += conn.execute("UPDATE visual_jobs SET status = 'failed', error = ?, updated_at = ? WHERE "
-                                       "status IN ('queued', 'running') AND kind = ?",
-                                       (tr(words), utc_now(), kind)).rowcount  # fmt: skip
-            return failed
+                conn.execute("UPDATE visual_jobs SET status = 'failed', error = ?, updated_at = ? WHERE "
+                             "status IN ('queued', 'running') AND kind = ?", (tr(words), utc_now(), kind))  # fmt: skip
+            return left
 
-        return await self._db.acall(fail)
+        def frames_gone() -> None:
+            for work in self.media.glob("*/.*.work"):
+                if work.is_dir():
+                    shutil.rmtree(work, ignore_errors=True)
+
+        left = await self._db.acall(fail)
+        for job_id in left:
+            await self._publish(job_id)
+        await asyncio.to_thread(frames_gone)
+        return len(left)
 
     async def stop(self) -> None:
         """The hub stops (48.10г, the review's finding 11): the queue is closed first - the worker took the next job

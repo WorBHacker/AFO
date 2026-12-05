@@ -1562,6 +1562,36 @@ def test_a_record_whose_file_the_cleaning_took_goes_with_what_is_left_of_it(hub)
     assert hub.post("/v1/support/retention/prune").json()["removed"]["pictures"] == 0
 
 
+def test_what_a_stopped_hub_left_is_told_to_the_windows_and_its_frames_are_gone(hub):
+    """The Studio's audit, А2 (the hub's part) and Б10 (the folders): a hub that starts failed the pictures, videos
+    and sounds the one before left going - in the database only. A window that outlived the hub (an update restarts
+    the hub alone) went on showing «рисуется» with a «Стоп» that did nothing: no event said the job had ended. And
+    the frames of a video that was being improved - gigabytes in `.<video>.work` - stayed for good: nothing counts
+    them, nothing removes them. Now each failed job and piece is told, and the frames' folders go."""
+    _install(hub)
+    state = hub.app.state
+
+    def left(conn):
+        conn.execute("INSERT INTO visual_jobs (id, prompt, model_id, width, height, seed, status) VALUES "
+                     "('left', 'a fox', 'draw', 512, 512, 1, 'running')")  # fmt: skip
+        conn.execute("INSERT INTO visual_jobs (id, prompt, model_id, width, height, seed, status) VALUES "
+                     "('waited', 'a fox', 'draw', 512, 512, 1, 'queued')")  # fmt: skip
+        conn.execute("INSERT INTO sound_pieces (id, kind, words, status) VALUES ('heard', 'music', 'x', 'running')")
+
+    state.db.call(left)
+    frames = state.visual.media / "2026-12" / ".improved.work" / "in"
+    frames.mkdir(parents=True)
+    (frames / "000001.png").write_bytes(PICTURE)
+    beside = state.visual.media / "2026-12" / "kept.png"
+    beside.write_bytes(PICTURE)
+    assert hub.portal.call(state.visual.start) == 2 and hub.portal.call(state.pieces.start) == 1
+    told = {p["job"]["id"]: p["job"]["status"] for kind, p in hub.seen if kind == "visual.changed"}
+    assert told == {"left": "failed", "waited": "failed"}  # the old code: nothing told
+    heard = [(p["piece"]["id"], p["piece"]["status"]) for kind, p in hub.seen if kind == "sound.piece"]
+    assert heard == [("heard", "failed")]
+    assert not frames.parent.exists() and beside.is_file()  # the old code: the frames stayed
+
+
 def test_the_hub_stopping_with_a_queue_begins_nothing_and_says_what_was_left(hub):
     """48.10г (stage 48's review, finding 11): the hub stopping stopped the job going on and waited for the worker -
     which took the next one from the queue meanwhile and loaded its model while the hub was going away. The queue is
