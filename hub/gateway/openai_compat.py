@@ -244,7 +244,7 @@ class OpenAICompatProvider:
                     locality=self.locality,
                     capabilities={
                         "vision": bool(meta.get("vision")),
-                        "context": meta.get("context"),
+                        "context": _window(meta.get("context")),
                         "description": item.get("description", ""),
                         **({"refusal_vector": True} if refusal_vector(meta) else {}),
                         **({"efforts": known[ref]} if known.get(ref) else {}),  # 0.1.13: the depths it takes
@@ -508,6 +508,19 @@ def refusal_vector(meta: dict[str, Any]) -> bool:
     if meta.get("refusal_vector") is True:
         return True
     return str(meta.get("engine", "")).lower() == "strata" and "runtime" in str(meta.get("abliteration", "")).lower()
+
+
+def _window(value: Any) -> int | None:
+    """A model's context as a whole number of tokens, or None. llama-swap tells a block's `metadata:` as written, and a
+    person's block may say it in words («context: много», «context: 32k») or quoted («"32768"»): a word went on to
+    the chat, which counts a quarter of the window for one answer, and stopped it with a TypeError."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, str) and value.strip().isascii() and value.strip().isdigit():
+        value = int(value.strip())
+    return value if isinstance(value, int) and value > 0 else None
 
 
 def wire_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:

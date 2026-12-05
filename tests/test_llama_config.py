@@ -30,6 +30,7 @@ from hub import llama_config as lc
 from hub import model_install as mi
 from hub.api.llama import _files as lc_files
 from hub.auth import create_client
+from hub.chat import step_tokens
 from hub.server import create_app
 from hub.settings import HubSettings
 from tests.test_visual import png
@@ -534,6 +535,21 @@ def test_the_api_writes_with_a_copy_and_checks_llama_swap_read_it(hub):
 
     other = hub.app.state.db.call(lambda c: create_client(c, "cline"))
     assert hub.get("/v1/llama/models", headers={"Authorization": f"Bearer {other}"}).status_code == 403
+
+
+def test_a_context_said_in_words_reaches_a_chat_as_no_number(hub):
+    """(models step 12a) llama-swap tells a block's `metadata:` as written, and the hub passed its `context:` on to
+    the model's capabilities as it came: a person's block with «context: много», or a quoted number, gave the chat a
+    word, and a chat with a project, counting a quarter of the window for one answer, stopped with a TypeError. Now
+    the context is a whole number of tokens, or none - and the chat takes its usual window."""
+    text = CONFIG.replace("      context: 65536\n", '      context: "65536"\n')
+    text = text.replace("      context: 32768   # what the window shows\n", "      context: много\n")
+    hub.config.write_bytes(text.encode())
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    models = {m["id"]: m["capabilities"] for m in hub.get("/v1/models").json()["models"]}
+    fast, big = models["llama-swap/fast"]["context"], models["llama-swap/big"]["context"]
+    assert (fast, big) == (65536, None)
+    assert (step_tokens(fast), step_tokens(big)) == (8192, 4096)
 
 
 # llama-swap's log of a model (/logs/stream/<id>): its llama-server's own words, as b11899 wrote them on the person's
