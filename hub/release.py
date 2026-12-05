@@ -47,6 +47,7 @@ FIRST_CHECK_S = 60.0  # after the hub starts: the window and the models first
 CHECK_EVERY_S = 12 * 3600.0
 CHECK_LIMIT_S = 20.0  # a check's longest, all its requests together: below the window's 30 s (the settings' audit, Н17)
 PROGRESS_S = 1.0
+INSTALLER_POLL_S = 1.0  # how often the started installer is looked at while the hub lives (Н19)
 NOTES_CHARS = 4000
 DETACHED = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP: it outlives the hub
 BREAKAWAY = 0x01000000  # CREATE_BREAKAWAY_FROM_JOB: out of a job the hub may be in, when the job lets it
@@ -189,6 +190,7 @@ class Releases:
         self._task: asyncio.Task | None = None
         self._watch_task: asyncio.Task | None = None
         self._checking: asyncio.Task | None = None  # the check going on: a second caller waits for it (Н17)
+        self._installer: asyncio.Task | None = None  # the installer started, watched while the hub lives (Н19)
         self._cancel = threading.Event()
         self._shown = 0.0
 
@@ -198,7 +200,7 @@ class Releases:
 
     async def stop(self) -> None:
         self._cancel.set()
-        for task in (self._watch_task, self._task, self._checking):
+        for task in (self._watch_task, self._task, self._checking, self._installer):
             if task is not None:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -296,26 +298,61 @@ class Releases:
         self._cancel.set()
         return dict(self.job)
 
-    def install(self) -> dict[str, Any]:
+    async def install(self) -> dict[str, Any]:
+        """The installer started over the installed program, and watched (the settings' audit, Н19): it stops this hub
+        before it writes anything (installer/afo.iss, LetGo), so one that ends while the hub lives did not put AFO in
+        - the job is «failed» in words, not «Ставится AFO…» with no button till the hub's restart. The disk and the
+        start go off the hub's loop («рядом» 5 of its check); two clicks start one installer."""
+        if self.job.get("status") != "ready":
+            raise ReleaseError(tr("сначала скачайте новую версию"))
+        self.job.update(status="installing")  # before any await: a second click finds it so
+        try:
+            process, log_file = await asyncio.to_thread(self._start_installer, Path(self.job.get("file", "")),
+                                                        self.job["version"])  # fmt: skip
+        except ReleaseError:
+            self.job.update(status="ready")
+            raise
+        log.info("installing AFO %s over %s", self.job["version"], __version__)
+        self._installer = asyncio.create_task(self._installer_ended(process, self.job["version"], log_file))
+        return dict(self.job)
+
+    def _start_installer(self, setup: Path, version: str) -> tuple[subprocess.Popen, Path]:
+        """In a thread: the installer started; the note for the hub after it written once it runs."""
         if program_folder() is None:
             raise ReleaseError(tr("Это рабочая копия AFO: её обновляют через git (git pull), а установщик поставил бы "
                                   "рядом отдельную программу."))  # fmt: skip
-        if self.job.get("status") != "ready" or not Path(self.job.get("file", "")).is_file():
+        if not setup.is_file():
             raise ReleaseError(tr("сначала скачайте новую версию"))
-        setup = Path(self.job["file"])
         log_file = self.folder / "install.log"
-        note = {"from": __version__, "to": self.job["version"], "log": str(log_file)}
-        (self.folder / PENDING).write_bytes(json.dumps(note).encode("utf-8"))
+        log_file.unlink(missing_ok=True)  # what it says is this run's, not an earlier one's
         command = install_command(setup, log_file)
         options = {"cwd": str(self.folder), "close_fds": True, "stdin": subprocess.DEVNULL,
                    "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}  # fmt: skip
         try:
-            subprocess.Popen(command, creationflags=DETACHED | BREAKAWAY, **options)
-        except OSError:  # the hub's job does not let its children out: the installer still outlives the hub
-            subprocess.Popen(command, creationflags=DETACHED, **options)
-        log.info("installing AFO %s over %s", self.job["version"], __version__)
-        self.job.update(status="installing")
-        return dict(self.job)
+            try:
+                process = subprocess.Popen(command, creationflags=DETACHED | BREAKAWAY, **options)
+            except OSError:  # the hub's job does not let its children out: the installer still outlives the hub
+                process = subprocess.Popen(command, creationflags=DETACHED, **options)
+        except OSError as exc:  # no note left: the next hub would say «не установилась» of what never ran
+            raise ReleaseError(tr("установщик не запустился: {error}", error=exc)) from exc
+        note = {"from": __version__, "to": version, "log": str(log_file)}
+        try:
+            (self.folder / PENDING).write_bytes(json.dumps(note).encode("utf-8"))
+        except OSError as exc:  # it runs all the same; the hub after it will not say how it went
+            log.warning("the note for the hub after the installer was not written: %s", exc)
+        return process, log_file
+
+    async def _installer_ended(self, process: subprocess.Popen, version: str, log_file: Path) -> None:
+        """Waits for the installer while the hub lives (a look each INSTALLER_POLL_S - no thread held, the hub's
+        own end is not kept waiting); ended - it did not put AFO in: its note gone, the job «failed» with its words."""
+        while (code := process.poll()) is None:
+            await asyncio.sleep(INSTALLER_POLL_S)
+        await asyncio.to_thread((self.folder / PENDING).unlink, missing_ok=True)
+        why = await asyncio.to_thread(_said, str(log_file)) or tr("код выхода {code}", code=code)
+        error = tr("Установщик закрылся, не поставив AFO {version}: {why}", version=version, why=why)
+        self.job = {"status": "failed", "version": version, "error": error}
+        log.warning("the installer of AFO %s ended while the hub lives (code %s): %s", version, code, why)
+        await self._publish()
 
     async def after_update(self) -> None:
         """The hub after the installer: the note left before it says which version was to come."""

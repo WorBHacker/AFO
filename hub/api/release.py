@@ -58,7 +58,7 @@ async def install(request: Request, client: Annotated[Client, Depends(require_ap
     """The installer runs on its own: it stops this hub and the window, and opens the window again when done."""
     releases = request.app.state.releases
     try:
-        releases.install()
+        await releases.install()
     except ReleaseError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return await releases.state()

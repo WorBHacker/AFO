@@ -5,6 +5,7 @@ program at the person's word - never over a checkout of the code. GitHub is a st
 import asyncio
 import hashlib
 import json
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -193,6 +194,9 @@ def test_the_installer_runs_over_the_installed_program_only(hub, github, monkeyp
         def __init__(self, command, **options):
             started.append((command, options))
 
+        def poll(self):  # still running: it stops the hub, as the real one does (Н19's watch waits)
+            return None
+
     monkeypatch.setattr(release, "program_folder", lambda: program)
     monkeypatch.setattr(release.subprocess, "Popen", Started)
     assert hub.get("/v1/release").json()["installed"] is True
@@ -206,6 +210,31 @@ def test_the_installer_runs_over_the_installed_program_only(hub, github, monkeyp
     assert log.parent == setup.parent and options.get("creationflags")  # on its own: the hub is stopped by it
     pending = json.loads((setup.parent / release.PENDING).read_text(encoding="utf-8"))
     assert pending == {"from": __version__, "to": "0.2.0", "log": str(log)}
+
+
+def test_an_installer_that_did_not_start_or_ended_while_the_hub_lives_is_said(hub, github, monkeypatch, tmp_path):  # noqa: F811
+    """The settings' audit (Н19, and «рядом» 5 of its check): nobody watched the installer - one that ended before it
+    stopped the hub (a refusal of its own, a file held) left the sheet at «Ставится AFO…» with no button till the hub
+    restarted; and one that did not start at all was the hub's 500 with `pending.json` left behind («не установилась»
+    at the next start). A start that fails is said, the download kept; an installer that ends while the hub lives
+    makes the job «failed» in words, its note gone. The start runs off the hub's loop."""
+    published()
+    hub.post("/v1/release/check")
+    hub.post("/v1/release/download")
+    wait_for(hub, "ready")
+    pending = hub.app.state.releases.folder / release.PENDING
+    monkeypatch.setattr(release, "program_folder", lambda: tmp_path / "Programs" / "AFO")
+    monkeypatch.setattr(release, "install_command", lambda setup, log: [str(tmp_path / "нет такого.exe")])
+    refused = hub.post("/v1/release/install")
+    assert refused.status_code == 409 and "установщик не запустился" in refused.json()["detail"]
+    assert not pending.exists() and hub.get("/v1/release").json()["job"]["status"] == "ready"
+    ends = [sys.executable, "-c", "import sys, time; time.sleep(0.5); sys.exit(2)"]  # a real installer that gives up
+    monkeypatch.setattr(release, "install_command", lambda setup, log: ends)
+    assert hub.post("/v1/release/install").json()["job"]["status"] == "installing"
+    assert json.loads(pending.read_text(encoding="utf-8"))["to"] == "0.2.0"  # for the hub after it, as before
+    failed = wait_for(hub, "failed")
+    assert failed["job"]["error"] == "Установщик закрылся, не поставив AFO 0.2.0: код выхода 2"
+    assert not pending.exists()
 
 
 def test_after_an_update_the_hub_says_how_it_went(tmp_path):
