@@ -19,7 +19,10 @@ lock (hub/projects.py), so reading it never sets off the watcher again.
 A project's folder that goes away (2026-10-28; it was silently no longer watched until the hub restarted) is noticed
 within `check_s` (the real hub's 5 s): renamed or moved on the same disk - found again by its file id (NTFS keeps
 it) among its old neighbours, the project's path changes and watching goes on (`project.moved`); gone - not watched,
-`project.missing`; back again - watched, `project.found`. Those three are stored: they are the feed's.
+`project.missing`; back again - watched, `project.found`. Those three are stored: they are the feed's. Deleted and
+made again between two checks (`rm` + `git clone` into the same name; the «Проекты» audit, finding 3) - it is another
+folder under the same name, known by its file id: watched anew, and `project.files` with `more` has the window read
+the tree again. A disk whose folder has another id at two checks running gives no lasting ids: not compared there.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+from stat import S_ISDIR
 from typing import Any
 
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
@@ -167,6 +171,8 @@ class ProjectWatcher:
         self._listed, self._relocate, self._check_s = listed, relocate, check_s
         self._keep = keep
         self._ids: dict[str, tuple[int, int]] = {}  # project -> its folder's (device, file id), to find it moved
+        self._anew: set[str] = set()  # watched anew at the last check: another folder under the same name
+        self._unsteady: set[str] = set()  # their disk gives a folder another id each time: ids are not compared
         self._missing: set[str] = set()
         self.ignore = tuple(_norm(str(p)) for p in ignore)  # folders never reported, e.g. the hub's own data
         self._flush_s, self._flush_max_s = flush_s, flush_max_s
@@ -251,9 +257,24 @@ class ProjectWatcher:
 
     async def check(self, found: Iterable[Project]) -> None:
         """Each listed project's folder against what is watched (see the module's note)."""
+        anew, self._anew = self._anew, set()
         for project in found:
-            here = await asyncio.to_thread(project.root.is_dir)
-            if project.id in self._watches and not here:
+            here, file_id = await asyncio.to_thread(_looked, project.root)
+            known = self._ids.get(project.id)
+            if (project.id in self._watches and here and file_id and known and file_id != known
+                    and project.id not in self._unsteady):  # fmt: skip
+                if project.id in anew:  # another id at two checks running: this disk gives no lasting ids
+                    self._unsteady.add(project.id)
+                    log.info("project %s: the folder's id is not a lasting one here, not compared", project.id)
+                    continue
+                self.unwatch(project.id)  # the watch is the folder that was: its handle sees nothing of this one
+                if self.watch(project):
+                    self._anew.add(project.id)
+                    log.info("project %s: %s is another folder now, watched anew", project.id, project.path)
+                    await self._bus.publish("project.files", {"project_id": project.id, "changed": [],
+                                                              "folders": [""], "more": True},
+                                            project_id=project.id, persist=False)  # fmt: skip
+            elif project.id in self._watches and not here:
                 self.unwatch(project.id)
                 moved = await asyncio.to_thread(find_moved, project.root, self._ids.get(project.id))
                 if moved is not None and self._relocate is not None:
@@ -365,6 +386,18 @@ class ProjectWatcher:
                     return
         finally:
             self._git_running.discard(project_id)
+
+
+def _looked(root: Path) -> tuple[bool, tuple[int, int] | None]:
+    """Whether the folder is there, and its (device, file id) - None where the disk gives no id (some network
+    drives)."""
+    try:
+        found = root.stat()
+    except OSError:
+        return False, None
+    if not S_ISDIR(found.st_mode):
+        return False, None
+    return True, (found.st_dev, found.st_ino) if found.st_ino else None
 
 
 def find_moved(root: Path, file_id: tuple[int, int] | None) -> Path | None:

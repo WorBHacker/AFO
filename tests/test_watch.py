@@ -295,6 +295,49 @@ def test_a_projects_folder_renamed_gone_and_back(tmp_path):
     asyncio.run(scenario())
 
 
+def test_a_folder_deleted_and_made_again_between_two_checks_is_watched_again(tmp_path):
+    """The «Проекты» audit (2026-11-30), finding 3: the check asked only whether the folder is there. Deleted and made
+    again between two checks (`rm` + `git clone` into the same name) it stayed «watched» - by a handle to the folder
+    that was: no `project.files`, no `project.git`, no history until the hub restarted. Now the check knows the folder
+    by its file id: another one under the same name is watched anew and the window is told to read the tree again.
+    A real watcher, real folders."""
+    import shutil
+
+    folder = tmp_path / "proj"
+    (folder / "src").mkdir(parents=True)
+    (folder / "a.txt").write_text("a", encoding="utf-8")
+    listed = [project(folder)]
+
+    async def scenario():
+        bus = Bus()
+        watcher = ProjectWatcher(bus, flush_s=0.1)  # no check_s: the test checks itself
+        watcher.start(listed)
+        await watcher.check(listed)
+        assert watcher.watched == {"p1"} and not [e for e in bus.events if e[0] == "project.files"]
+        shutil.rmtree(folder)
+        for _ in range(100):  # the watcher lets go of the deleted folder in a moment
+            try:
+                folder.mkdir()
+                break
+            except PermissionError:
+                await asyncio.sleep(0.05)
+        await watcher.check(listed)
+        assert watcher.watched == {"p1"}
+        told = [p for kind, p in bus.events if kind == "project.files"]
+        assert told and told[-1]["more"] is True, bus.events  # the window reads the whole tree again
+        bus.events.clear()
+        (folder / "new.txt").write_text("x", encoding="utf-8")
+        # the old code: nothing came - the watch was the deleted folder's
+        await until(lambda: any(kind == "project.files" and "new.txt" in p["changed"] for kind, p in bus.events))
+        bus.events.clear()
+        await watcher.check(listed)  # the same folder: nothing is watched anew
+        await asyncio.sleep(0.3)
+        assert not [e for e in bus.events if e[0] == "project.files"], bus.events
+        await watcher.stop()
+
+    asyncio.run(scenario())
+
+
 def test_a_deleted_folders_handle_is_closed_once(monkeypatch, tmp_path):
     """watchdog 6 closed a deleted folder's handle twice (when it went, and when unscheduled): the second CloseHandle
     hit a reused number and the hub fell. The hub's emitter closes it once."""
