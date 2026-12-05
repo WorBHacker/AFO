@@ -2008,6 +2008,9 @@ class Controller(QObject):
             self._run_ended(cid)
             self.session.add(payload.get("usage"), payload.get("cost_usd"))
             if cid == self.current:
+                # (Ч17) an end with no message - «Стоп» before the first word, a run stopped while paused - leaves
+                # the row «отвечает»: it goes (what it had shown stays, cut), or the next answer is written into it
+                self._drop_live_row()
                 self._spent += payload.get("cost_usd") or 0
                 self._update_meta()
                 if payload.get("fill"):  # how full the window is now (a stopped answer may say nothing of it)

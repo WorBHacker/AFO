@@ -2113,6 +2113,31 @@ def test_a_streamed_answer(app):
     assert app.sessionText == "Сессия: 42 ток. · $0"
 
 
+def test_a_run_that_ended_with_no_message_leaves_no_answering_row(app):
+    """The «Чаты» audit, step 15 (finding Ч17): «Стоп» before the first word - Claude Code's, and a run stopped while
+    it was paused - ends with `chat.done` whose `message_id` is None. The row «отвечает» stayed: the next question
+    went under it and its answer was written into that old row, above the question. What such a run had written
+    stays, as a cut answer."""
+    opened(app)
+    on = app.on_event
+    on(event("chat.run_started", model_id="llama-swap/coder"))
+    assert app.messages.find("live") == 2
+    on(event("chat.done", message_id=None, usage={}, stats={}, cancelled=True))
+    assert not app.busyNow
+    assert [row["key"] for row in app.messages.rows] == ["m1", "m2"]  # the old code: «live» after them
+    question = {"id": 3, "role": "user", "model_id": None, "content": [{"type": "text", "text": "ещё раз"}]}
+    on(event("chat.message", message=question))
+    on(event("chat.run_started", model_id="llama-swap/coder"))
+    on(event("chat.delta", kind="content", text="пол"))
+    app._render_live()
+    # the old code: m1, m2, live, m3 - the answer over its question
+    assert [row["key"] for row in app.messages.rows] == ["m1", "m2", "m3", "live"]
+    on(event("chat.done", message_id=None, usage={}, stats={}, cancelled=True))  # stopped again, some of it written
+    cut = app.messages.rows[-1]
+    assert cut["key"].startswith("cut") and cut["markdown"] == "пол" and not cut["streaming"] and len(
+        app.messages.rows) == 4  # fmt: skip
+
+
 def test_an_answer_that_wrote_nothing_up_to_its_limit_says_the_model_looped(app):
     """«Стабилизация» portion 10, step 3 (the live check 2026-11-30; DirectorIssues, problem 57, Б3): gemma4-12b
     wrote 13 780 tokens after a tool's result and showed none of them - the window had an empty answer with «обрезано
