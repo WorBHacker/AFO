@@ -14,7 +14,7 @@ import asyncio
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from .. import changes, projects, search, symbols
@@ -122,6 +122,18 @@ async def project_tree(
 ) -> dict:
     project = await _project(request, project_id, client)
     return {"path": path, "entries": await _off_loop(projects.tree, project.root, path)}
+
+
+@router.get("/projects/{project_id}/trees")
+async def project_trees(
+    project_id: str, request: Request, client: Annotated[Client, Depends(require_client)],
+    path: Annotated[list[str], Query(max_length=500)],
+) -> dict:  # fmt: skip
+    """Several folders at once (`path` given again for each; "" - the project's own), with git asked once: the
+    window reads its tree again with every open folder (the «Проекты» audit, finding 10). A folder that is not
+    there any more is left out of `folders`. The window's alone."""
+    project = await _project(request, project_id, client)
+    return {"folders": await _off_loop(projects.trees, project.root, path)}
 
 
 @router.get("/projects/{project_id}/file")

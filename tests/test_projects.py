@@ -215,6 +215,41 @@ def test_the_hubs_data_folder_is_not_added_as_a_project(api, isolated_data_dir, 
     assert own.path == str(copy.resolve())
 
 
+def test_a_deep_listing_asks_git_once(api, repo, monkeypatch):
+    """The «Проекты» audit (2026-11-30), finding 10: `list_files` in depth asked git anew for every folder - whether
+    it is a repository, then all its files: 12 × 8 folders at depth 3 took 3.9 s (108 listings). The window paid the
+    same for each open folder when it read the tree again. Now one listing of several folders asks git once: the
+    model's tool, and the window's GET …/trees for all its open folders. Real git, counted as it is asked."""
+    from hub.tools import ToolContext, run_tool
+
+    for a, b in [(a, b) for a in range(4) for b in range(3)]:
+        (repo / f"pkg{a}" / f"sub{b}").mkdir(parents=True)
+        (repo / f"pkg{a}" / f"sub{b}" / "m.py").write_bytes(b"x = 1\n")
+    asked = []
+    git = projects.git
+    monkeypatch.setattr(projects, "git", lambda root, *args, **kw: (asked.append(args[0]), git(root, *args, **kw))[1])
+    root = repo.resolve()
+    project = projects.Project(id="p1", name="proj", path=str(root), description="", cloud_ok=False, created_at="",
+                               updated_at="")  # fmt: skip
+    listing, error = asyncio.run(run_tool("list_files", {"project": "proj", "depth": 3}, ToolContext([project])))
+    lines = listing.splitlines()
+    assert not error and lines[0] == "proj/" and lines[1:4] == ["pkg0/", "  sub0/", "    m.py  6 B"], listing
+    assert sum(line.endswith("m.py  6 B") for line in lines) == 12 and "build/" not in lines  # git hides `build`
+    assert asked.count("ls-files") == 1 and asked.count("rev-parse") == 1, asked  # the old code: 18 of each
+
+    pid = api.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    one = {path: api.get(f"/v1/projects/{pid}/tree", params={"path": path}).json()["entries"]
+           for path in ("", "src", "pkg0", "pkg0/sub1")}  # fmt: skip
+    asked.clear()
+    several = api.get(f"/v1/projects/{pid}/trees", params={"path": ["", "src", "pkg0", "pkg0/sub1", "gone"]})
+    assert several.status_code == 200 and several.json()["folders"] == one  # a folder gone meanwhile is left out
+    assert asked.count("ls-files") == 1, asked
+    assert api.get(f"/v1/projects/{pid}/trees", params={"path": ["../.."]}).json()["folders"] == {}
+    cline = api.app.state.db.call(lambda c: create_client(c, "cline"))
+    refused = api.get(f"/v1/projects/{pid}/trees", params={"path": [""]}, headers={"Authorization": f"Bearer {cline}"})
+    assert refused.status_code == 403  # the window's own
+
+
 def test_a_models_search_and_diff_leave_the_hub_free(api, tmp_path):
     """Audit #11: what a model may see of a search or a diff - each file asked whether it is a secret one, by its
     real file and its other names - was asked in the hub's event loop: thousands of files held every other request

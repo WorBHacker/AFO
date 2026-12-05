@@ -274,9 +274,10 @@ def _list_files(args: dict[str, Any], ctx: ToolContext) -> str:
     start = _text(args.get("path"), "path")
     depth = _int(args.get("depth"), "depth", 1, 1, 3)
     lines: list[str] = []
+    shown = projects.shown_files(project.root)  # git asked once for the whole listing, not at every folder
 
     def walk(folder: str, level: int) -> None:
-        for entry in projects.tree(project.root, folder):
+        for entry in projects.tree(project.root, folder, shown=shown):
             if len(lines) >= LIST_ENTRIES:
                 return
             indent = "  " * level

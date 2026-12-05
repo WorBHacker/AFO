@@ -7,6 +7,7 @@ status, log and diff never take the index lock (GIT_OPTIONAL_LOCKS=0), so they d
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import re
@@ -15,6 +16,7 @@ import subprocess
 import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from types import EllipsisType
 from typing import Any
 
 from common import hardlinks
@@ -319,17 +321,26 @@ def _in_cache(path: str) -> bool:
     return any(part in CACHES for part in path.split("/")[:-1])
 
 
-def tree(root: Path, rel: str = "") -> list[dict[str, Any]]:
-    """One folder's entries, folders first: name, path (relative, posix), dir, size. What .gitignore hides is left
-    out, and so is a cache folder git keeps nothing of (31.4: a project with no .gitignore showed `__pycache__`);
-    outside git, well-known noise (node_modules, .venv, caches) is."""
-    folder = resolve_inside(root, rel)
-    if not folder.is_dir():
-        raise ProjectError(f"not a folder: {rel or '.'}")
+def shown_files(root: Path) -> set[str] | None:
+    """The files of a project its tree shows, as git has them: not what .gitignore hides, nor a cache folder git
+    keeps nothing of (31.4: a project with no .gitignore showed `__pycache__`). None outside git. Asked once for a
+    listing of several folders (`tree`'s `shown`): each folder asked git anew - whether it is a repository, then all
+    its files (the «Проекты» audit, finding 10)."""
     visible = _git_visible(root)
     if visible is not None and any(_in_cache(p) for p in visible):
         tracked = _git_tracked(root)
         visible = {p for p in visible if p in tracked or not _in_cache(p)}
+    return visible
+
+
+def tree(root: Path, rel: str = "", *, shown: set[str] | EllipsisType | None = ...) -> list[dict[str, Any]]:
+    """One folder's entries, folders first: name, path (relative, posix), dir, size. What .gitignore hides is left
+    out, and so is a cache folder git keeps nothing of; outside git, well-known noise (node_modules, .venv, caches)
+    is. `shown`: `shown_files(root)`, when the caller lists several folders - else git is asked here."""
+    folder = resolve_inside(root, rel)
+    if not folder.is_dir():
+        raise ProjectError(f"not a folder: {rel or '.'}")
+    visible = shown_files(root) if shown is ... else shown
     prefix = _rel(root, folder)
     prefix = f"{prefix}/" if prefix else ""
     shown_dirs: set[str] = set()  # sub-folders that hold at least one file git shows
@@ -358,6 +369,17 @@ def tree(root: Path, rel: str = "") -> list[dict[str, Any]]:
             entries.append({"name": entry.name, "path": path, "dir": is_dir, "size": size, "secret": secret})
     entries.sort(key=lambda e: (not e["dir"], e["name"].casefold()))
     return entries
+
+
+def trees(root: Path, rels: list[str]) -> dict[str, list[dict[str, Any]]]:
+    """Several folders' entries with git asked once: the window's tree with its open folders. One that is not there
+    (closed on the disk meanwhile), or leads out of the project, is left out."""
+    shown = shown_files(root)
+    found = {}
+    for rel in rels:
+        with contextlib.suppress(ProjectError, OSError):
+            found[rel] = tree(root, rel, shown=shown)
+    return found
 
 
 def read_file(root: Path, rel: str, max_bytes: int = MAX_READ_BYTES) -> dict[str, Any]:
