@@ -565,10 +565,11 @@ def _preview(tool: str, data: dict[str, Any], root: Path | None) -> dict[str, An
 def _planned(tool: str, data: dict[str, Any], root: Path) -> changes.Planned | None:
     """A write as the hub would do it (17.2; Claude Code's as its own, 17.3): the diff and its hunks from the very
     bytes it would put - so the hunks the user chooses are the ones the file is rebuilt from. None when it cannot be
-    worked out (the file changed meanwhile, say): the card shows the request as it was asked."""
+    worked out (the file changed meanwhile, say; a path Windows cannot open, a NUL in it - ВО77): the card shows the
+    request as it was asked."""
     try:
         return changes.plan_at(root, tool, data)
-    except changes.WriteError, OSError:
+    except changes.WriteError, OSError, ValueError:
         return None
 
 
@@ -609,7 +610,7 @@ def _read(path: Path) -> str | None:
         if path.stat().st_size > READ_MAX_BYTES:
             return None
         return path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    except OSError, ValueError:  # ValueError: a NUL in the path (ВО77) - nothing to read, the card shows the request
         return None
 
 

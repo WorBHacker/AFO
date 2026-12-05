@@ -225,6 +225,31 @@ def test_a_request_waits_for_the_answer(queue):
     assert [e.type for e in drain(seen)] == ["approval.requested", "approval.decided"]
 
 
+def test_a_write_whose_path_holds_a_nul_is_asked_not_broken(queue, tmp_path):
+    """The audit of internal errors, ВО77: a NUL in a write's path broke the asking itself - the card's diff reads the
+    file, and `stat` raises ValueError (embedded null character), which only OSError was caught for: no card, the
+    request (Claude Code's --permission-prompt-tool) failed. The card shows the request as it was asked, and waits."""
+    approvals, seen, _db = queue
+    (tmp_path / "proj").mkdir()
+
+    async def scenario():
+        answers = []
+        for root in (tmp_path / "proj", None):  # a project's write (the hub's planned diff) and one with none
+            for tool, data in (("Write", {"file_path": "a\x00b.txt", "content": "x\n"}),
+                               ("Edit", {"file_path": str(tmp_path / "a\x00b.txt"), "old_string": "a",
+                                         "new_string": "b"})):  # fmt: skip
+                asking = asyncio.create_task(approvals.ask(tool, data, conversation_id="c1", root=root))
+                while not (waiting := await approvals.pending()) and not asking.done():
+                    await asyncio.sleep(0.01)
+                assert not asking.done(), asking.exception()  # the old code: ValueError, no card
+                await approvals.decide(waiting[0]["id"], allow=False, by="app")
+                answers.append(((await asking).allow, waiting[0]["preview"]["kind"]))
+        return answers
+
+    assert asyncio.run(scenario()) == [(False, "diff")] * 4
+    assert [e.type for e in drain(seen)].count("approval.requested") == 4
+
+
 def test_an_answer_for_the_chat_covers_the_same_kind_later(queue, tmp_path):
     approvals, _seen, db = queue
 
