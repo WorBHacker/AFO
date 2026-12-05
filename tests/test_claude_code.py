@@ -15,13 +15,14 @@ import uvicorn
 
 from common.paths import data_paths
 from hub import approvals, guard, projects, store
-from hub.auth import find_client
+from hub.auth import find_client, rotate_token
 from hub.chat import _to_prompt
 from hub.claude_code import (
     CONVERSATION_HEADER,
     HUB_CLIENT,
     PERMISSION_TOOL,
     ClaudeCodeProvider,
+    ClaudeCodeRunner,
     Translator,
     child_env,
     current_limits,
@@ -528,7 +529,8 @@ def test_turns_at_once_get_one_token_and_an_empty_read_changes_none(hub):
     """ВО57: each turn asked for the hub's own client token and wrote its file anew, not whole; a turn that read
     the file while another wrote it saw it empty and made a new token - the one in the MCP config of the turns
     already running stopped working (401). Now one asks at a time, the file is written only when its token is not
-    the client's, whole; a file read empty is read again before a new token is made."""
+    the client's, whole; a file read empty is read again before a new token is made - by a runner that holds no
+    token yet: one that holds a token the hub knows reads no file (ВО109)."""
     runner = hub.app.state.claude_code
     token_file = data_paths().tokens / f"{HUB_CLIENT}.token"
     token_file.unlink(missing_ok=True)
@@ -548,18 +550,53 @@ def test_turns_at_once_get_one_token_and_an_empty_read_changes_none(hub):
     time.sleep(0.05)
     assert runner.token() == token and token_file.stat().st_mtime_ns == written  # it holds the token: not written
 
+    # as after the hub's restart: nothing held, the file is read (ВО109)
+    fresh = ClaudeCodeRunner(hub.app.state.db, hub.app.state.bus, data_paths(), lambda: "")
     token_file.write_text("", encoding="utf-8")  # read empty - another program has it for a moment
     back = threading.Timer(0.15, lambda: token_file.write_text(token, encoding="utf-8"))
     back.start()
     try:
-        assert runner.token() == token  # read again: the running turns' token stays
+        assert fresh.token() == token  # read again: the running turns' token stays
     finally:
         back.join()
-    token_file.write_text("", encoding="utf-8")  # empty for good: a new one, written
+    token_file.write_text("", encoding="utf-8")  # empty for good: the token held stays, written back (ВО109)
+    assert runner.token() == token and token_file.read_text(encoding="utf-8") == token
+    hub.app.state.db.call(lambda c: rotate_token(c, HUB_CLIENT))  # the hub no longer knows it: a new one, written
     new = runner.token()
     assert new != token and token_file.read_text(encoding="utf-8") == new
     assert hub.app.state.db.call(lambda c: find_client(c, new)).name == HUB_CLIENT
     assert not [f for f in token_file.parent.iterdir() if f.name.endswith(".localchat")]  # nothing left beside it
+
+
+def test_a_token_file_held_emptied_or_deleted_keeps_the_running_token(hub):
+    """ВО109: the file was the token's only keeper - held by another program (an antivirus, an indexer) or empty
+    for longer than a third of a second, or deleted, and the hub made a new token: the one in every running turn's
+    MCP config (and a hub terminal's) stopped working (401). Now the runner keeps the token it read or made; while
+    the hub still knows it, that is the token - a file found missing or empty is written back -, and the file is read
+    only when nothing is held."""
+    runner = hub.app.state.claude_code
+    token_file = data_paths().tokens / f"{HUB_CLIENT}.token"
+    token = runner.token()
+
+    def known(asked: str):
+        return hub.app.state.db.call(lambda c: find_client(c, asked))
+
+    token_file.write_bytes(b"")  # empty for good
+    assert runner.token() == token and known(token).name == HUB_CLIENT
+    assert token_file.read_text(encoding="utf-8") == token  # written back
+    token_file.unlink()  # deleted
+    assert runner.token() == token and token_file.read_text(encoding="utf-8") == token
+    if sys.platform == "win32":  # held: another program has its bytes locked, a read fails
+        import msvcrt
+
+        with open(token_file, "r+b") as held:
+            msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, len(token))
+            try:
+                assert runner.token() == token
+            finally:
+                held.seek(0)
+                msvcrt.locking(held.fileno(), msvcrt.LK_UNLCK, len(token))
+    assert known(token).name == HUB_CLIENT and token_file.read_text(encoding="utf-8") == token
 
 
 def test_a_limit_and_an_error_end_the_turn(hub):

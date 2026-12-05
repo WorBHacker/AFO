@@ -524,6 +524,7 @@ class ClaudeCodeRunner:
         self._find = find
         self.turns: dict[str, Turn] = {}  # conversation_id -> its turn now running
         self._token_lock = threading.Lock()  # turns starting at once ask for the token one at a time (ВО57)
+        self._token: str | None = None  # the token last read or made: the running turns have it (ВО109)
         self._versions: dict[tuple[str, ...], tuple[int, ...] | None] = {}  # each CLI's version, asked once
 
     # --- the hub's MCP for Claude Code ---
@@ -534,9 +535,15 @@ class ClaudeCodeRunner:
         A new token ends the old one, and the old one is in the MCP config of every turn now running (ВО57): so one
         caller at a time; the file is written only when its token is not the client's, and whole - no one reads
         half of it; and a file read empty (another program has it for a moment) is read again before a new token
-        is made."""
+        is made. The token read or made is kept (ВО109): while the hub knows it, it is the token - the file is not
+        read then, and one found missing or empty is written back; held by another program, emptied or deleted,
+        it no longer makes a new token under the running turns."""
         token_file = self._paths.tokens / f"{HUB_CLIENT}.token"
         with self._token_lock:
+            held = self._token
+            if held and self._db.call(lambda conn: find_client(conn, held)):
+                self._keep_file(token_file, held)
+                return held
             stored = ""
             for wait in TOKEN_READS:
                 try:
@@ -558,7 +565,24 @@ class ClaudeCodeRunner:
             token, new = self._db.call(ensure)
             if new:
                 write_atomic(token_file, token.encode("utf-8"))
+            self._token = token
             return token
+
+    @staticmethod
+    def _keep_file(token_file: Path, token: str) -> None:
+        """The token's file back, when it is missing or empty (ВО109): the next start of the hub reads it. One that
+        cannot be written now (held) is written at a later ask."""
+        try:
+            size = token_file.stat().st_size
+        except FileNotFoundError:
+            size = 0
+        except OSError:
+            return
+        if size == 0:
+            try:
+                write_atomic(token_file, token.encode("utf-8"))
+            except OSError as exc:
+                log.warning("the hub's Claude Code token could not be written back: %s", exc)
 
     def mcp_config(self, name: str, conversation_id: str | None = None) -> Path:
         """An --mcp-config file: the hub's MCP over HTTP, with the token (and the chat, for its approvals)."""
