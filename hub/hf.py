@@ -104,9 +104,13 @@ EXPERTS_NAME = re.compile(r"(?i)(?<![A-Z0-9.])\d+(?:\.\d+)?B-A\d+(?:\.\d+)?B(?![
 # (the audit of internal errors, ВО28) a file's name in a repository is somebody else's word, and it becomes a path on
 # this computer: what Windows reads in a name as more than a name - the other slash, a drive's or a stream's colon,
 # the marks it takes in no name - and the names it keeps for its devices, whatever follows their first dot («NUL.gguf»)
-NOT_IN_A_NAME = frozenset('\\:"<>|?*')
+# (ВО76) and `$`: a file's path goes into llama-swap's `cmd`, where `${…}` is llama-swap's own macro
+NOT_IN_A_NAME = frozenset('\\:"<>|?*$')
 DEVICES = frozenset({"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
                      *(f"{port}{n}" for port in ("COM", "LPT") for n in "123456789¹²³")})  # fmt: skip
+# (ВО76) a repository's name - «author/model» - becomes a folder here: each part a plain name, as Hugging Face's own
+# (letters, digits, `-`, `_`, `.`; not beginning with a dot or a dash) - `a/..` was the models' folder itself
+REPO_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 
 class HubError(Exception):
@@ -433,6 +437,15 @@ def safe_path(path: Any) -> bool:
                and name.partition(".")[0].rstrip(" ").upper() not in DEVICES for name in path.split("/"))  # fmt: skip
 
 
+def repo_ok(repo: Any) -> bool:
+    """(ВО76) Whether a repository's name may be asked for and become a folder here: two plain names (REPO_PART), none
+    ending in a dot, none Windows keeps for a device (`con/nul`)."""
+    if not isinstance(repo, str) or repo.count("/") != 1:
+        return False
+    return all(REPO_PART.fullmatch(part) and not part.endswith(".")
+               and part.partition(".")[0].upper() not in DEVICES for part in repo.split("/"))  # fmt: skip
+
+
 def unsafe_words(path: Any) -> str:
     """What an install is refused with for a file's name (safe_path); the name without what a line cannot show."""
     shown = "".join(c if c.isprintable() else "?" for c in str(path))[:160]
@@ -555,7 +568,7 @@ async def repository(http: httpx.AsyncClient, repo: str, token: str | None = Non
     GGUF), the variants and the vision projectors; `hidden` - Hugging Face hid the files' sha256 (_tree); `unsafe` -
     the variants not offered for a file's name (safe_path, ВО28), [{quant - as it would have been offered, file}]: an
     install of one is refused for that in words, not as a variant the repository has not."""
-    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+    if not repo_ok(repo):  # (ВО76) not `a/..`, not `con/nul`
         raise HubError(tr("имя репозитория — «автор/модель»"), 422)
     info = await _get(http, f"/api/models/{repo}", repo, token, **{"expand[]": list(INFO_FIELDS)})
     files, hidden = await _tree(http, repo, token)
@@ -575,7 +588,7 @@ async def repository(http: httpx.AsyncClient, repo: str, token: str | None = Non
 async def files(http: httpx.AsyncClient, repo: str, token: str | None = None) -> dict[str, Any]:
     """A repository's files - {path: {size, sha256}} - with its licence and the commit they are at: a picture model
     takes its files from several repositories (D55, 29.3); `hidden` - Hugging Face hid their sha256 (_tree)."""
-    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+    if not repo_ok(repo):  # (ВО76) not `a/..`, not `con/nul`
         raise HubError(tr("имя репозитория — «автор/модель»"), 422)
     info = await _get(http, f"/api/models/{repo}", repo, token, **{"expand[]": list(INFO_FIELDS)})
     found, hidden = await _tree(http, repo, token)

@@ -2627,6 +2627,7 @@
  "в последнем выпуске llama-swap нет архива для Windows": "the latest llama-swap release has no archive for Windows",
  "в последнем выпуске ripgrep нет сборки для Windows": "the latest ripgrep release has no build for Windows",
  "в последних выпусках llama.cpp нет сборки {build} для Windows": "the latest llama.cpp releases have no {build} build for Windows",
+ "в пути не может быть «{mark}» — llama-swap прочтёт это как свой макрос: {path}": "a path cannot contain «{mark}» — llama-swap would read it as its own macro: {path}",
  "в ролике есть склейки — «Камера» снимает одну сцену без склеек": "the video has cuts — «Camera» films one scene without cuts",
  "в ролике нет звука — выберите файл с голосом": "the video has no sound — choose a voice file",
  "в ролике уже {fps} кадров в секунду": "the video already has {fps} frames a second",

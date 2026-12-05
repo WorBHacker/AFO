@@ -1945,6 +1945,7 @@ class Installer:
             root = Path(spec["folder"]).expanduser()
             if not root.is_absolute():
                 raise InstallError(tr("папка для моделей — полный путь"), 422)
+            _no_macro(root)
             return root
         if spec.get("drive"):
             drive = next((d for d in drives if d["letter"] == spec["drive"].upper()[:1]), None)
@@ -1961,6 +1962,9 @@ class Installer:
         path = Path(spec["path"]).expanduser()
         if not path.is_absolute() or not path.is_file() or path.suffix.lower() not in (".gguf", ""):
             raise InstallError(tr("нет такого файла модели: {path}", path=spec["path"]), 422)
+        _no_macro(path)  # ВО76: its path goes into the block's `cmd` as it is - and its projector's
+        if spec.get("projector"):
+            _no_macro(spec["projector"])
         try:
             info = await asyncio.to_thread(model_info, path)
         except (GGUFError, OSError) as exc:
@@ -3287,6 +3291,15 @@ def _refuse_without_room(place: Path, free: int, size: int) -> None:
         raise InstallError(tr("на диске {disk} не хватает места: нужно {need:.1f} ГБ, свободно {free:.1f} ГБ",
                               disk=Path(place.anchor or place), need=size / GIB + DISK_MARGIN_GIB, free=free / GIB),
                            507)  # fmt: skip
+
+
+def _no_macro(path: Path | str) -> None:
+    """(ВО76) A path that goes into llama-swap's `cmd` has no «${»: llama-swap reads it as its own macro - one it does
+    not know makes it refuse the whole config, one it knows puts its value in the path. Refused before anything is
+    queued or written."""
+    if "${" in str(path):
+        raise InstallError(tr("в пути не может быть «{mark}» — llama-swap прочтёт это как свой макрос: {path}",
+                              mark="${", path=path), 422)  # fmt: skip
 
 
 def _check_room(folder: Path, size: int) -> None:

@@ -1202,6 +1202,31 @@ def test_an_answer_with_fields_of_another_kind_is_read_or_said_in_words(hub, mon
     assert hub.get("/v1/install/jobs").json()["jobs"] == []
 
 
+def test_a_name_or_a_folder_llama_swap_would_misread_is_refused_in_words(hub, tmp_path):
+    """ВО76 (models step 11): a repository's name was checked as «word/word» of letters, dots and dashes - `a/..` was
+    the models' folder itself (and Hugging Face was asked for its list of all models), `con/nul` a folder Windows does
+    not make; a file's name could hold `${…}`, and so could a folder chosen for the models or a model's file on the
+    disk - their paths go into llama-swap's `cmd`, where `${…}` is llama-swap's own macro: one it does not know made
+    it refuse the whole config, one it knows put its value in the path. Each is refused in words, before anything is
+    asked for, queued or written."""
+    for repo in ("a/..", "con/nul", "test/.hidden", "test/-x", "test/Tiny."):
+        refused = hub.post("/v1/install", json={"repo": repo, "quant": "Q4_K_M"})
+        assert refused.status_code == 422 and "автор/модель" in refused.json()["detail"], (repo, refused.text)
+    assert hub.get("/v1/install/repo/con/nul").status_code == 422
+    assert not hf.safe_path("Tiny-${PORT}-Q4_K_M.gguf") and hf.safe_path("Tiny-Q4_K_M.gguf")
+
+    folder = tmp_path / "models ${PORT}"
+    refused = hub.post("/v1/install", json={"repo": "test/Tiny-GGUF", "quant": "Q4_K_M", "folder": str(folder)})
+    assert refused.status_code == 422 and "${" in refused.json()["detail"], refused.text
+    assert not folder.exists()
+    model = tmp_path / "mine ${llama_server}" / "Tiny-Q4_K_M.gguf"
+    model.parent.mkdir()
+    model.write_bytes(FILES["Tiny-Q4_K_M.gguf"])
+    refused = hub.post("/v1/install/local", json={"path": str(model)})
+    assert refused.status_code == 422 and "${" in refused.json()["detail"], refused.text
+    assert hub.get("/v1/install/jobs").json()["jobs"] == []  # nothing queued, nothing written
+
+
 def test_a_video_models_engine_keeps_room_on_the_card_for_its_own_work(hub, monkeypatch):
     """«Стабилизация», the user's words of 2026-11-20: «первый ролик падает, если другие программы заняли часть
     видеокарты». Stage 55's probe: sd.cpp `master-1053` keeps LTX-2.3's whole DiT (12.9 GB) on the card, and with
