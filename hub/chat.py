@@ -344,8 +344,18 @@ class ChatService:
             await self._bus.publish("chat.message", {"conversation_id": conversation_id, "message": user_msg.to_json()})
             agent = model["provider"] == CLAUDE_CODE
             if not agent:
-                await self._use_limits(model_id)  # its context is stored within the model's own budgets (D39)
-                await self._store_context(conversation_id)
+                try:
+                    await self._use_limits(model_id)  # its context is stored within the model's own budgets (D39)
+                    await self._store_context(conversation_id)
+                except Exception as exc:  # the message is stored: what went wrong is said under it, as an answer's
+                    # error - it used to stay with no answer and no word (the «Чаты» audit, noticed beside)
+                    self._runs.pop(conversation_id, None)
+                    detail = str(exc) if isinstance(exc, (GatewayError, ProjectError)) else "internal error"
+                    if detail == "internal error":
+                        log.exception("the context of %s was not gathered", conversation_id)
+                    await self._bus.publish("chat.error", {"conversation_id": conversation_id, "detail": detail,
+                                                           "model_id": model_id})  # fmt: skip
+                    return user_msg.to_json()
             elif sent:  # Claude Code reads the files itself, from where they are put for it
                 try:
                     text = await asyncio.to_thread(self._files_for_agent, conversation_id, user_msg.id, text, sent)
@@ -545,23 +555,29 @@ class ChatService:
         """An agent's run (stage 5, D16): its task - or nothing new, when a run goes on after the hub restarted - and
         then the same loop as a chat's, within the run's limits; `on_end` hears how it ended."""
         self._check_free(conversation_id)
-        model = await self._db.acall(lambda conn: store.get_model(conn, model_id))
-        if model is None or not model["enabled"]:
-            raise GatewayError(f"model {model_id!r} is not available now")
-        if model["locality"] == "cloud":
-            await self._check_cloud(conversation_id)
-        if model["prices"]:
-            estimate = await self._upper_cost(conversation_id, model, text or "")
-            await self._check_budgets(model_id, False, client_id, estimate)
-        if text:
-            message = await self._db.acall(
-                lambda conn: store.add_message(conn, conversation_id, "user", [{"type": "text", "text": text}])
-            )
-            await self._bus.publish("chat.message", {"conversation_id": conversation_id, "message": message.to_json()})
-        await self._use_limits(model_id)
-        await self._store_context(conversation_id)
-        cancel = asyncio.Event()
-        self._runs[conversation_id] = cancel
+        cancel = self._runs[conversation_id] = asyncio.Event()  # taken at once, as `send` takes it: a message sent
+        # into the run's chat meanwhile passed, and both launched (the «Чаты» audit, noticed beside)
+        try:
+            model = await self._db.acall(lambda conn: store.get_model(conn, model_id))
+            if model is None or not model["enabled"]:
+                raise GatewayError(f"model {model_id!r} is not available now")
+            if model["locality"] == "cloud":
+                await self._check_cloud(conversation_id)
+            if model["prices"]:
+                estimate = await self._upper_cost(conversation_id, model, text or "")
+                await self._check_budgets(model_id, False, client_id, estimate)
+            if text:
+                message = await self._db.acall(
+                    lambda conn: store.add_message(conn, conversation_id, "user", [{"type": "text", "text": text}])
+                )
+                await self._bus.publish("chat.message", {"conversation_id": conversation_id,
+                                                         "message": message.to_json()})  # fmt: skip
+            await self._use_limits(model_id)
+            await self._store_context(conversation_id)
+        except BaseException:  # nothing began: the chat is free again
+            if self._runs.get(conversation_id) is cancel:
+                self._runs.pop(conversation_id, None)
+            raise
         self._launch(
             conversation_id,
             self._run(

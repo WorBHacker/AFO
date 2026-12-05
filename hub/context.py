@@ -137,7 +137,7 @@ def _head(root, rel: str, count: int) -> str:
         return ""
     try:
         data = projects.read_file(root, rel, max_bytes=64 * 1024)
-    except ProjectError:
+    except ProjectError, OSError:  # another program holds it with no sharing: the layer goes without it
         return ""
     if data["binary"]:
         return ""
@@ -312,7 +312,7 @@ def pinned_file(project: Project, path: str) -> str:
         return f'<file project="{project.name}" path="{path}">\nholds secrets: not shown\n</file>'
     try:
         data = projects.read_file(project.root, path)
-    except ProjectError as exc:
+    except (ProjectError, OSError) as exc:
         return f'<file project="{project.name}" path="{path}">\nnot readable: {exc}\n</file>'
     if data["binary"]:
         return f'<file project="{project.name}" path="{path}">\na binary file\n</file>'

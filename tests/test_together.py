@@ -1049,6 +1049,72 @@ def test_two_messages_at_once_into_one_chat_start_one_answer(served):
     assert [m["role"] for m in served.wait_idle(cid)["messages"]] == ["user", "assistant"]
 
 
+def test_a_run_and_a_message_at_once_into_one_chat_start_one_answer(served):
+    """The «Чаты» audit, noticed beside: an agent's run (`ChatService.start`) asked whether the chat was busy and
+    took it a dozen awaits later - the model's row, the budgets, the context with its git - while `send` takes it at
+    once: a message sent into the run's chat meanwhile passed, both launched, the run's stop took the message's
+    place. Now `start` takes the chat at once too, and gives it back when it does not begin."""
+    served.app.state.gateway.register(Scripted("agent", ["Раз."]))
+    assert served.http.post("/v1/models/sync").status_code == 200
+    cid = served.http.post("/v1/conversations", json={}).json()["id"]
+    chat = served.app.state.chat
+    ended = []
+
+    async def on_end(outcome):
+        ended.append(outcome.status)
+
+    async def both():
+        running = chat.start(cid, "agent/m", "задача", limits=Limits(), on_end=on_end)
+        return await asyncio.gather(running, chat.send(cid, "два", "agent/m"), return_exceptions=True)
+
+    first, second = asyncio.run_coroutine_threadsafe(both(), served.server.servers[0].get_loop()).result(10)
+    assert first is None, first
+    assert isinstance(second, GatewayError) and "already has a run" in str(second), second
+    assert [m["role"] for m in served.wait_idle(cid)["messages"]] == ["user", "assistant"]
+    wait(lambda: ended)
+    assert ended == ["done"]
+
+    async def refused():  # a run that does not begin leaves the chat free
+        with pytest.raises(GatewayError, match="not available"):
+            await chat.start(cid, "agent/nope", "задача", limits=Limits(), on_end=on_end)
+        return cid in chat.busy
+
+    assert asyncio.run_coroutine_threadsafe(refused(), served.server.servers[0].get_loop()).result(10) is False
+
+
+def test_a_message_whose_context_could_not_be_gathered_is_answered_or_told_why(hub, repo, monkeypatch):  # noqa: F811
+    """The «Чаты» audit, noticed beside: `send` stores the person's message and then gathers the projects' context;
+    anything that failed there left the message with no answer and no word of why - the request ended 500, the chat
+    showed a question and nothing under it. A README another program holds with no sharing did it on every message
+    (`context._head` passed only the projects' own errors by; a real program holds the file). Now the context is
+    gathered without what cannot be read; and a failure nobody foresaw is said under the message as the answer's
+    error, the chat free again."""
+    from hub import chat as chat_module
+    from tests.test_sandbox import a_program_reading
+
+    pid, conv, _provider = ch.setup_chat(hub, repo, [])
+    with a_program_reading(repo / "README.md", shared=False):
+        sent = hub.post(f"/v1/conversations/{conv}/messages", json={"content": "что в проекте?",
+                                                                    "model_id": "fake/echo"})  # fmt: skip
+        assert sent.status_code == 202, sent.text  # on the old code: PermissionError out of the request, 500
+        assert [m["role"] for m in ch.finished(hub, conv)] == ["user", "system", "assistant"]
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("nobody foresaw this")
+
+    other = ch.new_chat(hub, pid)
+    monkeypatch.setattr(chat_module.context, "project_layer", broken)
+    sent = hub.post(f"/v1/conversations/{other}/messages", json={"content": "а так?", "model_id": "fake/echo"})
+    assert sent.status_code == 202, sent.text
+    monkeypatch.undo()
+    assert [m["role"] for m in ch.finished(hub, other)] == ["user"]
+    said = hub.app.state.db.call(lambda conn: [json.loads(r["payload"]) for r in conn.execute(
+        "SELECT payload FROM events WHERE type = 'chat.error' ORDER BY id")])  # fmt: skip
+    assert [e["detail"] for e in said if e["conversation_id"] == other] == ["internal error"]
+    ch.say(hub, other, "ещё раз")  # the chat is free, and the next message is answered
+    assert [m["role"] for m in ch.finished(hub, other)][-1] == "assistant"
+
+
 def test_a_message_whose_files_were_not_put_leaves_the_chat_free(live):
     """Claude Code reads a message's files from a folder of the chat. Putting them there failed - here a file stands
     where the folder goes; a full disk, a folder another program holds - after the chat was taken, and the chat stayed
