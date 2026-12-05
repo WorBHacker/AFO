@@ -2,7 +2,8 @@
 models' changes and the versions of the files' history (data/snapshots, by hash; stage 26), the agent's screen
 snapshots (data/computer) and the terminals' logs
 (data/terminals, hub/terminals.py) - each kind kept `days` and within `max_gb`, the oldest going first. Conversations,
-runs, events and spending are kept always (D30) - and so are the files and pictures their messages name
+runs, events and spending are kept always (D30; a chat the person deletes takes its own events with it,
+store.delete_conversation) - and so are the files and pictures their messages name
 (data/blobs); working copies of sent files (data/attachments, data/pasted) go like the snapshots, and so do the
 pictures «Нарисовать» keeps (data/media/<year-month>, 29.4б) - one sent into a chat is the chat's, in data/blobs.
 

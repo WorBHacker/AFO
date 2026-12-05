@@ -269,7 +269,13 @@ def set_context_settings(conn: sqlite3.Connection, conversation_id: str, *, map_
 
 
 def delete_conversation(conn: sqlite3.Connection, conversation_id: str) -> bool:
-    return bool(conn.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,)).rowcount)
+    """The chat goes, its messages with it - and the events that name it (the «Чаты» audit, Ч7): `chat.message`
+    holds each message whole, so a deleted chat stayed in the base, and in «Лента», word for word. The one thing
+    events are not kept always for (D30). What was spent in it stays counted, with no chat to its name."""
+    if not conn.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,)).rowcount:
+        return False
+    conn.execute("DELETE FROM events WHERE instr(payload, ?) > 0", (conversation_id,))
+    return True
 
 
 def add_message(

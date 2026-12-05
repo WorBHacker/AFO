@@ -197,6 +197,33 @@ def test_delete_conversation(hub):
     assert hub.delete(f"/v1/conversations/{conv}", headers=auth(hub)).status_code == 404
 
 
+def test_a_deleted_chats_words_leave_the_events_too(hub):
+    """The «Чаты» audit, Ч7: every message of a chat is also written whole into the events (`chat.message`), which
+    are kept for good - so a chat the person deleted stayed in hub.db word for word, and in «Лента». Deleting a chat
+    takes the events that name it too; another chat's stay, and so does the count of what was spent."""
+    register_fake(hub)
+    kept = hub.post("/v1/conversations", headers=auth(hub), json={}).json()["id"]
+    gone = hub.post("/v1/conversations", headers=auth(hub), json={}).json()["id"]
+    with hub.websocket_connect("/v1/events", headers={**auth(hub), **WS_HOST}) as ws:
+        ws.receive_json()
+        send(hub, kept, "вопрос, который остаётся")
+        drain_until(ws, "chat.done")
+        send(hub, gone, "тайна удалённого чата")
+        drain_until(ws, "chat.done")
+
+    def stored(conn):
+        return [(r["type"], r["payload"]) for r in conn.execute("SELECT type, payload FROM events ORDER BY id")]
+
+    before = hub.app.state.db.call(stored)
+    assert any("тайна удалённого чата" in payload for _, payload in before)
+    assert hub.delete(f"/v1/conversations/{gone}", headers=auth(hub)).status_code == 204
+    after = hub.app.state.db.call(stored)
+    assert not [kind for kind, payload in after if gone in payload or "тайна удалённого чата" in payload]
+    assert [kind for kind, payload in after if kept in payload] == [kind for kind, payload in before if kept in payload]
+    assert "тайна удалённого чата" not in hub.get("/v1/feed", headers=auth(hub)).text
+    assert hub.get("/v1/usage", headers=auth(hub)).json()["requests"] == 2  # the spending is counted as before
+
+
 def test_usage_endpoint_counts_the_run(hub):
     register_fake(hub)
     conv = hub.post("/v1/conversations", headers=auth(hub), json={}).json()["id"]
