@@ -212,7 +212,7 @@ def test_an_idea_is_searched_by_several_words_of_the_code_at_once(ctx, repo):
 def test_search_git_and_bad_input(ctx):
     found, error = tool("search_code", {"project": "proj", "query": "print"}, ctx)
     assert not error and "src/app.py:1: print('hi')" in found
-    assert ".env" not in found  # .env has "print" too: never shown (ripgrep skips it, the walk filters it)
+    assert ".env" not in found  # .env has "print" too: never shown - the tool leaves a secret file's matches out
     status, _ = tool("git_status", {"project": "proj"}, ctx)
     assert "branch main" in status and "M src/app.py" in status and "first (Test," in status
     diff, _ = tool("git_diff", {"project": "proj", "path": "src/app.py"}, ctx)

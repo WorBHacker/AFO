@@ -58,6 +58,24 @@ def test_search(tree, use_ripgrep):
         run("   ")
 
 
+@pytest.mark.parametrize("use_ripgrep", ENGINES)
+def test_names_that_begin_with_a_dot_are_searched(tree, use_ripgrep):
+    """The «Проекты» audit (2026-11-30), finding 5: ripgrep ran without `--hidden` and skipped every file and folder
+    whose name begins with a dot (`.github`, `.gitlab-ci.yml`, `.eslintrc.json`) - the tree, find_files and the walk
+    without ripgrep saw them, and a model asked about CI read «no matches». Both engines find them now; git's own
+    folder stays out, as before."""
+    if use_ripgrep and search.ripgrep() is None:
+        pytest.skip("no ripgrep: neither the checkout's tools/ripgrep, nor AFO's own, nor on PATH")
+    (tree / ".github" / "workflows").mkdir(parents=True)
+    (tree / ".github" / "workflows" / "ci.yml").write_text("steps:\n  - run: lintword\n", encoding="utf-8")
+    (tree / ".eslintrc.json").write_text('{"rules": "lintword"}\n', encoding="utf-8")
+    (tree / "src" / "lint.py").write_text("lintword = 1\n", encoding="utf-8")
+    result = search.search(tree, "lintword", use_ripgrep=use_ripgrep)
+    assert result["engine"] == ("ripgrep" if use_ripgrep else "walk")
+    assert sorted(found(result)) == [".eslintrc.json", ".github/workflows/ci.yml", "src/lint.py"]  # old ripgrep: one
+    assert search.search(tree, "refs/heads/main", use_ripgrep=use_ripgrep)["files"] == []  # .git/HEAD is git's own
+
+
 def test_search_api(tree):
     app = create_app(
         HubSettings(paths=data_paths(), llama_swap_url="http://127.0.0.1:9", status_interval_s=0, process_interval_s=0)

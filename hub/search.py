@@ -2,8 +2,9 @@
 
 ripgrep lives in a checkout's tools/ripgrep (not kept in the repository), in LocalChat's app folder (where the hub
 puts it when there is none: hub/ripgrep.py) or on PATH. It follows .gitignore by itself; cache folders
-(node_modules, .venv, ...) are left out in any project. Without ripgrep the hub walks the files git shows (or,
-outside git, everything but noise) and matches lines itself - slower, same results.
+(node_modules, .venv, ...) are left out in any project; names that begin with a dot are searched as any other.
+Without ripgrep the hub walks the files git shows (or, outside git, everything but noise) and matches lines itself -
+slower, same results.
 
 Results are grouped by file: line number, the line (cut to MAX_LINE characters around the first match) and where
 the matches are in it, in characters, for highlighting. At most `limit` matches in all and PER_FILE in one file.
@@ -101,7 +102,9 @@ def _grouped(found: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
 
 
 def _ripgrep(rg: str, root: Path, text: str, regex: bool, case: str, glob: str, limit: int):
-    args = [rg, "--json", "--no-config", "--max-count", str(PER_FILE), "--max-filesize", "10M"]
+    # --hidden: names that begin with a dot (.github, .eslintrc.json) are the project's files as any other - the
+    # tree and the walk show them (the «Проекты» audit, finding 5); git's own folder is among CACHES, left out below
+    args = [rg, "--json", "--no-config", "--hidden", "--max-count", str(PER_FILE), "--max-filesize", "10M"]
     args.append({"smart": "--smart-case", "sensitive": "--case-sensitive", "insensitive": "--ignore-case"}[case])
     if not regex:
         args.append("--fixed-strings")
