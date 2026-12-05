@@ -1978,10 +1978,10 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 
-def wait_until(condition, timeout=5.0):
+def wait_until(condition, timeout=5.0, message="condition not met"):
     deadline = time.monotonic() + timeout
     while not condition():
-        assert time.monotonic() < deadline, "condition not met"
+        assert time.monotonic() < deadline, message
         QApplication.processEvents()
         time.sleep(0.01)
     QApplication.processEvents()

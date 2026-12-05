@@ -2684,8 +2684,13 @@ def test_the_project_editors_save_button_writes_the_file(hub, repo, qapp):  # no
         app.projects.openProject(pid)
         app.projects.openFile("src/app.py", False)
         wait_until(lambda: app.projects.file.get("path") == "src/app.py", timeout=10)
-        click(window, item_named(window.contentItem(), "editFile"))
-        wait_until(lambda: app.editor.editing and not app.editor.busy, timeout=10)
+        # ВО94 (timed out in full runs only): «Править» clicked before it was shown and enabled is a click lost; the
+        # editor's open goes through the window's pool and the hub, slow under a full run's load
+        edit = item_named(window.contentItem(), "editFile")
+        wait_until(lambda: edit.isVisible() and edit.isEnabled(), timeout=10, message="«Править» not shown, enabled")
+        click(window, edit)
+        wait_until(lambda: app.editor.busy or app.editor.editing, timeout=10, message="click not taken")
+        wait_until(lambda: app.editor.editing and not app.editor.busy, timeout=30, message="the file not opened")
         body = item_named(window.contentItem(), "editorText")
         wait_until(lambda: body.property("text") == before.decode("utf-8"), timeout=10)
         window.requestActivate()
