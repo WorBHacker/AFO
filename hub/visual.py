@@ -1549,6 +1549,11 @@ class Visual:
             # job waits «в очереди»; a video holds it from local chats too - before it says «running» (48's full run).
             # After «Выгрузить» the queue waits for the person (48.9г) - not taken back by a chat's message either
             # (50.7) a film's next scene: the card kept since the scene before is the Studio's still
+            if self._kept is not None and self.card.holder == STUDIO:
+                # (the Studio's audit, А4) ... but taken for the job before, which may have been a picture: local
+                # chats were let through and the card said the picture's model - a chat's message pushed the video
+                # model out in the middle of a scene. The job says its own needs on the kept card
+                self.card.keep_on(STUDIO, chats=found.get("kind") == "video", model=found["model_id"])
             while self._kept is None or self.card.holder != STUDIO:
                 await self._held.wait()
                 await self.card.take(STUDIO, chats=found.get("kind") == "video", stop=self._stop_job,

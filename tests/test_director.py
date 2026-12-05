@@ -246,6 +246,38 @@ def test_a_film_is_filmed_scene_after_scene_and_the_card_is_kept_between(hub, mo
     assert again["scenes"][0]["job_id"] != found["scenes"][0]["job_id"] and len(FakeDrawSwap.video) == 5
 
 
+def test_a_film_begun_while_a_picture_is_drawn_has_the_card_closed_to_chats(hub, monkeypatch):  # noqa: F811
+    """The Studio's audit, А4: «Снять» while a picture is being drawn. The picture has the card with local chats let
+    through (a picture's model leaves them room), the film keeps the card from then on - and when the picture ended,
+    the worker went on to the scenes without taking the card anew: every scene was filmed with the chats' gate open
+    and the card saying the picture's model. A message in a local chat loaded its model in the middle of a scene
+    and pushed the video model out. Now a job that begins on a kept card says its own needs: chats wait, the model
+    is the scene's."""
+    from tests.test_visual import FakeDrawSwap, _install, _wait
+
+    _install(hub)
+    _install(hub, "film", LTX)
+    state = hub.app.state
+    film_id = _film_of(hub, [{"mode": "picture", "words": "Лампа", "prompt": "a lamp", "frames": 25},
+                             {"mode": "picture", "words": "Свет", "prompt": "it lights", "frames": 25}])  # fmt: skip
+    FakeDrawSwap.steps_s = 0.3  # a long picture
+    picture = hub.post("/v1/visual/images", json={"prompt": "a fox", "seed": 1}).json()["job"]
+    _wait(hub, picture["id"], "running")
+    assert (state.card.holder, state.card.free.is_set(), state.card.model) == ("studio", True, "draw")
+    seen, filmed = [], state.visual._run_video
+
+    async def watched(found):  # the worker's own: a scene's job begins, the card its
+        seen.append((state.card.holder, state.card.free.is_set(), state.card.model))
+        return await filmed(found)
+
+    monkeypatch.setattr(state.visual, "_run_video", watched)
+    hub.portal.call(state.director.shoot, film_id)
+    done = _until(hub, film_id, lambda f: f["status"] == "ready")
+    assert [s["status"] for s in done["scenes"]] == ["done", "done"] and done["error"] == ""
+    assert _wait(hub, picture["id"], "done")["status"] == "done"
+    assert seen == [("studio", False, "film")] * 2  # the old code: ('studio', True, 'draw') both times
+
+
 def test_a_film_stops_at_once_and_a_scene_that_fails_stops_it_with_words(hub, monkeypatch):  # noqa: F811
     """50.7: «Стоп» while a scene is filmed - its job is stopped as the Studio's ✕ stops one (the model unloaded),
     the scene is «not filmed» again, the card is given; «Продолжить» films what is left. A scene that fails says why

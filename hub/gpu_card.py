@@ -247,6 +247,17 @@ class GpuCard:
         while not self.try_take(holder, chats=chats, stop=stop, model=model):
             await (self._back.wait() if self.given else self._given.wait())
 
+    def keep_on(self, holder: str, *, chats: bool, model: str) -> None:
+        """`holder` has the card already and begins another work on it (a film's next scene on a card kept since
+        the job before): what it said when it took the card is said anew - the model it works with now, and local
+        chats wait if this work needs them to (the Studio's audit, А4). A gate closed by the work before stays
+        closed: it opens when the card is given. One that does not hold the card changes nothing."""
+        if self.holder != holder:
+            return
+        self.model = model
+        if chats:
+            self.free.clear()
+
     def give(self, holder: str) -> None:
         """`holder` lets the card go; one that does not hold it changes nothing."""
         if self.holder != holder:
