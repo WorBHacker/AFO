@@ -993,9 +993,10 @@ class HubClient:
     def set_release_auto(self, on: bool) -> dict:
         return self._call("PUT", "/v1/release", {"auto": on})
 
-    def set_language(self, code: str) -> dict:
-        """The language of what the hub writes for people: the window's (10.5)."""
-        return self._call("PUT", "/v1/language", {"language": code})
+    def set_language(self, code: str, timeout: float | None = None) -> dict:
+        """The language of what the hub writes for people: the window's (10.5). `timeout`: seconds to wait for it
+        (the language switch waits a moment only; the settings' audit, Н20)."""
+        return self._call("PUT", "/v1/language", {"language": code}, timeout=timeout)
 
     def set_autostart(self, **change: bool | str) -> dict:
         """login (the hub at Windows login), llama_swap (the hub starts it); llama_swap_config, llama_swap_start - the

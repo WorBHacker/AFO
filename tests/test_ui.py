@@ -1905,7 +1905,7 @@ class FakeClient:
         self.release_state["auto"] = on
         return self.release()
 
-    def set_language(self, code):
+    def set_language(self, code, timeout=None):
         self.languages.append(code)
         return {"language": code}
 
@@ -2820,6 +2820,43 @@ def test_the_language_switch_keeps_the_choice_tells_the_hub_and_opens_the_window
     assert again == [] and app.client.languages == ["ru"]  # the same language, or none AFO speaks: nothing
     app.setLanguage("en")
     assert app.settings.value(LANGUAGE_KEY) == "en" and app.client.languages == ["ru", "en"] and again == [True]
+
+
+def test_the_language_switch_waits_for_a_silent_hub_a_moment_only(app):
+    """The settings' audit, Н20: the language is told to the hub on the window's own thread, at once - the window goes
+    next -, and a hub that did not answer held the whole window for the client's 30 s. Now the window waits for it
+    a few seconds: the hub hears the language at the next connect anyway."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from app.hub_client import HubClient
+    from app.ui.translator import LANGUAGE_KEY
+
+    let_go, heard = threading.Event(), []
+
+    class Silent(BaseHTTPRequestHandler):  # a hub that takes the request and never answers it
+        def do_PUT(self):
+            heard.append(self.path)
+            let_go.wait(40)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Silent)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    again = []
+    app.restartRequested.connect(lambda: again.append(True))
+    app.client = HubClient(f"http://127.0.0.1:{server.server_address[1]}", "t")
+    try:
+        started = time.monotonic()
+        app.setLanguage("en")
+        took = time.monotonic() - started
+    finally:
+        let_go.set()
+        server.shutdown()
+        server.server_close()
+    assert heard == ["/v1/language"] and again == [True] and app.settings.value(LANGUAGE_KEY) == "en"
+    assert took < 5, took  # the old code: 30 s
 
 
 def test_afos_own_update_from_the_settings(app):

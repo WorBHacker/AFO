@@ -87,6 +87,7 @@ CHAT_TURNS = ("chat.run_started", "chat.message", "chat.done", "chat.error")
 PROJECT_CONTEXT = 16384  # less context than this in a chat with a project: said (portion 6)
 DRAFT_SAVE_MS = 700  # typing is saved this long after the last key
 NOT_CONNECTED = N_("Хаб ещё не подключён")
+LANGUAGE_WAIT_S = 3.0  # the language switch tells the hub on the window's thread: this long at most (Н20)
 # opens the goal's card
 GOAL_COMMAND = re.compile(r"^/(?:цель|goal)(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)  # i18n: keep
 HUB_STATES = {
@@ -2549,7 +2550,9 @@ class Controller(QObject):
         self.settings.sync()
         if self.client is not None:
             try:
-                self.client.set_language(code)  # now, not in the background: the window goes next
+                # now, not in the background: the window goes next - and a moment only: a hub that does not answer
+                # held the whole window for the client's 30 s (the settings' audit, Н20)
+                self.client.set_language(code, timeout=LANGUAGE_WAIT_S)
             except HubError as exc:
                 log.warning("the hub was not told the language (it hears it on the next connect): %s", exc)
         self.restartRequested.emit()
