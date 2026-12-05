@@ -463,22 +463,24 @@ def _visible(message: store.MessageRow) -> str:
     return "".join(b.get("text", "") for b in message.content if b.get("type") == "text").strip()
 
 
-def since_own(history: list[store.MessageRow]) -> list[store.MessageRow]:
+def since_own(history: list[store.MessageRow], heard: int | None = None) -> list[store.MessageRow]:
     """What was said in the chat after Claude Code's last answer, when another model answered there (ВО55): its
     session holds its own turns only. The person alone wrote there (a turn of its own that was stopped) - nothing:
-    its session heard them."""
-    last = max((n for n, message in enumerate(history) if _own(message)), default=-1)
+    its session heard them. `heard`: the last message its session was given (ВО108) - a turn stopped, failed or cut
+    at a limit before it answered had it all the same: what is said goes on from the later of the two."""
+    last = max((n for n, message in enumerate(history) if _own(message) or message.id == heard), default=-1)
     after = history[last + 1 :]
     others = any(m.role == "assistant" and not _own(m) and _visible(m) for m in after)
     return after if others else []
 
 
-def with_earlier(text: str, history: list[store.MessageRow], resumed: bool) -> str:
+def with_earlier(text: str, history: list[store.MessageRow], resumed: bool, heard: int | None = None) -> str:
     """The person's message as Claude Code gets it. A new session knows nothing of the chat: what was said in it
     goes first, in words. One that goes on knows its own turns: what the person and other models said since its
-    last answer goes first (ВО55, the user's word of 2026-12-02)."""
+    last answer - or since the last message it was given (`heard`, ВО108) - goes first (ВО55, the user's word of
+    2026-12-02)."""
     tag = "said_in_this_chat_since_your_last_answer" if resumed else "earlier_in_this_chat"
-    earlier = earlier_text(since_own(history) if resumed else history)
+    earlier = earlier_text(since_own(history, heard) if resumed else history)
     return f"<{tag}>\n{earlier}\n</{tag}>\n\n{text}" if earlier else text
 
 
@@ -507,6 +509,7 @@ class Turn:
     process: subprocess.Popen | None = None
     effort: bool = False  # the hub gives the depth (21.2)
     rejected: float | None = None  # the subscription's limit was reached: when it resets (0 - not said), 20.3
+    heard: int | None = None  # the message it is given: kept with its session (ВО108)
 
 
 class ClaudeCodeRunner:
@@ -669,17 +672,17 @@ class ClaudeCodeRunner:
         None)}."""
         project = projects[0] if projects else None
         folder = project.root if project else self.chat_folder(conversation_id)
-        session, history = await self._db.acall(lambda conn: _session_and_history(conn, conversation_id))
+        session, history, sent = await self._db.acall(lambda conn: _session_and_history(conn, conversation_id))
         resume = session.get("id") if session.get("cwd") == str(folder) else None  # a session lives in its folder
         effort = effort_for(effort, session.get("model"))
         config = await asyncio.to_thread(self.mcp_config, conversation_id, conversation_id)
-        turn = Turn(conversation_id, project, folder, effort=effort is not None)
+        turn = Turn(conversation_id, project, folder, effort=effort is not None, heard=sent)
 
         async def attempt(session_id: str | None) -> dict[str, Any]:
             argv = await asyncio.to_thread(self.command, model["model_ref"], config, resume=session_id,
                                            extra_dirs=[p.root for p in projects[1:]], project=project is not None,
                                            max_turns=max_turns, effort=effort, root=folder)  # fmt: skip
-            said = with_earlier(text, history, bool(session_id))
+            said = with_earlier(text, history, bool(session_id), session.get("heard"))
             return await self._turn(turn, argv, model, said, cancel, client_id, resumed=bool(session_id))
 
         self.turns[conversation_id] = turn
@@ -774,7 +777,7 @@ class ClaudeCodeRunner:
     async def _apply(self, turn: Turn, model: dict, step: Step) -> int | None:
         conversation_id = turn.conversation_id
         if step.kind == "session":
-            await self._db.acall(lambda conn: _save_session(conn, conversation_id, step.data, turn.root))
+            await self._db.acall(lambda conn: _save_session(conn, conversation_id, step.data, turn.root, turn.heard))
         elif step.kind == "delta" and step.data:
             payload = {"conversation_id": conversation_id, "kind": step.role, "text": step.data}
             await self._bus.publish("chat.delta", payload, persist=False)
@@ -912,16 +915,22 @@ def _save_limits(conn: sqlite3.Connection, known: dict[str, dict[str, Any]]) -> 
                  " value = excluded.value", (LIMITS_KEY, json.dumps(known)))  # fmt: skip
 
 
-def _session_and_history(conn: sqlite3.Connection, conversation_id: str) -> tuple[dict, list[store.MessageRow]]:
+def _session_and_history(conn: sqlite3.Connection, conversation_id: str) -> tuple[dict, list[store.MessageRow],
+                                                                                   int | None]:  # fmt: skip
+    """The chat's session, its messages without the one being sent now, and that one's id (ВО108)."""
     row = conn.execute("SELECT agent_session FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
     session = json.loads(row["agent_session"]) if row and row["agent_session"] else {}
-    return session, store.get_messages(conn, conversation_id)[:-1]  # without the message being sent now
+    messages = store.get_messages(conn, conversation_id)
+    return session, messages[:-1], messages[-1].id if messages else None
 
 
 def _forget_session(conn: sqlite3.Connection, conversation_id: str) -> None:
     conn.execute("UPDATE conversations SET agent_session = NULL WHERE id = ?", (conversation_id,))
 
 
-def _save_session(conn: sqlite3.Connection, conversation_id: str, init: dict[str, Any], cwd: Path) -> None:
-    session = {"id": init.get("session_id"), "cwd": str(cwd), "model": init.get("model")}
+def _save_session(conn: sqlite3.Connection, conversation_id: str, init: dict[str, Any], cwd: Path,
+                  heard: int | None = None) -> None:  # fmt: skip
+    """The session a turn began or went on with, its folder, its model and the last message it was given (`heard`,
+    ВО108) - at its `init`, before any answer: a turn stopped then still had it."""
+    session = {"id": init.get("session_id"), "cwd": str(cwd), "model": init.get("model"), "heard": heard}
     conn.execute("UPDATE conversations SET agent_session = ? WHERE id = ?", (json.dumps(session), conversation_id))

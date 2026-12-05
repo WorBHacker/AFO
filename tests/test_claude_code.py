@@ -229,6 +229,8 @@ def test_other_models_get_claude_codes_turns_as_text_only():
     assert since_own(history) == []  # the person alone wrote after its answer: its session will hear them itself
     assert since_own([*history, other, asked]) == [history[4], other, asked]  # another model answered there
     assert since_own([history[0], other]) == [history[0], other]  # it has not answered in this chat yet
+    assert since_own([history[0], other], heard=1) == [other]  # ... but its session was given the first (ВО108)
+    assert since_own([*history, other, asked], heard=1) == [history[4], other, asked]  # its answer came later
 
 
 # --- whole turns, through a real hub ---
@@ -549,6 +551,39 @@ def test_what_other_models_said_meanwhile_reaches_claude_code(hub):
     hub.wait_idle(cid)
     fourth = runs(hub)[3]["text"]
     assert "the host is local" in fourth and "4242" not in fourth and fourth.endswith("\n\nfour")
+
+
+def test_what_a_stopped_turns_session_heard_is_not_said_again(hub):
+    """ВО108: `since_own` went on from Claude Code's last answer in the chat; a turn stopped after its session began
+    and before it answered left the session with its message and no answer - the next turn, another model having
+    answered meanwhile, said the whole chat again, that message too. Now the session keeps the last message it was
+    given (written with it at the turn's `init`), and what is said goes on from the later of that and its last
+    answer."""
+    cid = chat_with_project(hub)
+    send(hub, cid, "hang on a moment")
+    deadline = time.monotonic() + 30
+    while not session_of(hub, cid).get("id"):  # its session began: the stand-in waits after `init`
+        assert time.monotonic() < deadline, "the session did not begin"
+        time.sleep(0.05)
+    assert hub.http.post(f"/v1/conversations/{cid}/cancel").status_code in (200, 202)
+    hub.wait_idle(cid, timeout=30)
+
+    def other(conn):
+        store.add_message(conn, cid, "user", [{"type": "text", "text": "какой порт?"}])
+        store.add_message(conn, cid, "assistant", [{"type": "text", "text": "the port is 4242"}],
+                          model_id="llama-swap/coder")  # fmt: skip
+
+    hub.app.state.db.call(other)
+    send(hub, cid, "two")
+    deadline = time.monotonic() + 30
+    while len(runs(hub)) < 2:  # read as it starts: the old code's text would hang it again
+        assert time.monotonic() < deadline, "the second turn did not start"
+        time.sleep(0.05)
+    second = runs(hub)[1]
+    assert "--resume" in second["argv"]
+    tag = "said_in_this_chat_since_your_last_answer"
+    assert second["text"] == f"<{tag}>\nUser: какой порт?\n\nAssistant: the port is 4242\n</{tag}>\n\ntwo"
+    assert hub.wait_idle(cid)["messages"][-1]["content"][0]["text"].endswith("two")
 
 
 def test_turns_at_once_get_one_token_and_an_empty_read_changes_none(hub):
