@@ -146,6 +146,7 @@
  "GitHub не дал контрольную сумму для {files}: без неё программа не ставится — попробуйте позже или выберите другую сборку": "GitHub gave no checksum for {files}: without one the program is not installed — try later or choose another build",
  "GitHub не дал контрольную сумму для {name}: непроверенное не ставлю": "GitHub gave no checksum for {name}: nothing unchecked is installed",
  "GitHub не дал контрольную сумму установщика {name}: без неё он не скачивается": "GitHub gave no checksum for the installer {name}: without one it is not downloaded",
+ "GitHub не ответил за {seconds} с": "GitHub did not answer in {seconds} s",
  "GitHub ответил {status}": "GitHub answered {status}",
  "GitHub ответил {status} — слишком много запросов, попробуйте через час": "GitHub answered {status} — too many requests, try again in an hour",
  "GitHub ответил не тем — похоже на страницу входа сети": "GitHub's answer is not what it should be — it looks like a network sign-in page",

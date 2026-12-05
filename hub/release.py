@@ -45,6 +45,7 @@ PENDING = "pending.json"  # left for the next hub: which version the installer w
 WIZARD = {"ru": "russian", "en": "english"}  # the installer's languages (installer/afo.iss)
 FIRST_CHECK_S = 60.0  # after the hub starts: the window and the models first
 CHECK_EVERY_S = 12 * 3600.0
+CHECK_LIMIT_S = 20.0  # a check's longest, all its requests together: below the window's 30 s (the settings' audit, Н17)
 PROGRESS_S = 1.0
 NOTES_CHARS = 4000
 DETACHED = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP: it outlives the hub
@@ -187,6 +188,7 @@ class Releases:
         self.job: dict[str, Any] = {"status": "idle"}  # idle | downloading | ready | installing | failed | updated
         self._task: asyncio.Task | None = None
         self._watch_task: asyncio.Task | None = None
+        self._checking: asyncio.Task | None = None  # the check going on: a second caller waits for it (Н17)
         self._cancel = threading.Event()
         self._shown = 0.0
 
@@ -196,7 +198,7 @@ class Releases:
 
     async def stop(self) -> None:
         self._cancel.set()
-        for task in (self._watch_task, self._task):
+        for task in (self._watch_task, self._task, self._checking):
             if task is not None:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -221,13 +223,24 @@ class Releases:
                 "checked": self.checked, "error": self.error, "job": dict(self.job)}  # fmt: skip
 
     async def check(self) -> dict[str, Any]:
+        """A look at GitHub for a newer AFO. One at a time (the settings' audit, Н17): a second caller - another
+        click, the 12-hourly check - waits for the one going on, and none takes longer than CHECK_LIMIT_S - below the
+        window's 30 s, which said «хаб не отвечает» while GitHub's two answers of 30 s each went on."""
+        if self._checking is None or self._checking.done():
+            self._checking = asyncio.create_task(self._check())
+        return await asyncio.shield(self._checking)  # a caller gone does not stop it for the others
+
+    async def _check(self) -> dict[str, Any]:
         try:
-            async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as http:
-                self.found = await latest(http)
+            async with asyncio.timeout(CHECK_LIMIT_S), httpx.AsyncClient(timeout=30.0, follow_redirects=True) as http:
+                self.found = await latest(http)  # the limit of all its requests together is the one that ends it
             self.error = ""
         except ReleaseError as exc:
             self.error = str(exc)
             log.info("AFO's releases: %s", exc)
+        except TimeoutError:
+            self.error = tr("GitHub не ответил за {seconds} с", seconds=f"{CHECK_LIMIT_S:g}")
+            log.info("AFO's releases: GitHub did not answer in %s s", CHECK_LIMIT_S)
         self.checked = utc_now()
         if self.found and newer(self.found["version"], __version__):
             log.info("AFO %s is out (this is %s)", self.found["version"], __version__)

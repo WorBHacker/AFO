@@ -28,6 +28,8 @@ class FakeGitHub(BaseHTTPRequestHandler):
     port = 0
     release: dict | None = None
     files: ClassVar[dict[str, bytes]] = {}
+    asked = 0  # how many times the newest release was asked for
+    hold: threading.Event | None = None  # set: the answer waits for it - GitHub silent
 
     def log_message(self, *args):
         pass
@@ -41,6 +43,10 @@ class FakeGitHub(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.path == f"/repos/{release.REPO}/releases/latest":
+            FakeGitHub.asked += 1
+            if self.hold is not None:
+                self.hold.wait(60)
         if self.path == f"/repos/{release.REPO}/releases/latest" and self.release is not None:
             self._send(self.release)
         elif self.path.startswith("/download/") and self.path.removeprefix("/download/") in self.files:
@@ -74,10 +80,12 @@ def published(tag="v0.2.0", setup=SETUP, *, digest=True, sums=True, name=NAME):
 def github(monkeypatch):
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeGitHub)
     FakeGitHub.port = server.server_port
-    FakeGitHub.release = None
+    FakeGitHub.release, FakeGitHub.asked, FakeGitHub.hold = None, 0, None
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{server.server_port}")
     yield server
+    if FakeGitHub.hold is not None:
+        FakeGitHub.hold.set()
     server.shutdown()
 
 
@@ -259,6 +267,29 @@ def test_a_newer_release_found_after_a_download_is_offered_in_its_place(hub, git
     assert Path(ready["job"]["file"]).read_bytes() == newer and not old.exists()
     published(tag="v0.3.0", setup=newer, name="AFO-Setup-0.3.0.exe")
     assert hub.post("/v1/release/check").json()["job"]["status"] == "ready"  # the same version found: kept
+
+
+def test_one_check_at_a_time_and_a_silent_github_is_said_in_time(hub, github, monkeypatch):  # noqa: F811
+    """The settings' audit (Н17, and «рядом» 6 of its check): «Проверить обновления» with GitHub slow waited 30 s and
+    more (two requests of 30 s each), past the window's own 30 s - «хаб не отвечает» while the check went on; each
+    click and the 12-hourly check asked GitHub again, the slower answer winning. One check goes at a time - a second
+    caller waits for it - and it ends in CHECK_LIMIT_S with «GitHub не ответил за … с»."""
+    monkeypatch.setattr(release, "CHECK_LIMIT_S", 1.0, raising=False)
+    published()
+    FakeGitHub.hold = threading.Event()
+    first = hub.portal.start_task_soon(hub.app.state.releases.check)
+    deadline = time.monotonic() + 10
+    while FakeGitHub.asked == 0:
+        assert time.monotonic() < deadline, "the first check did not ask GitHub"
+        time.sleep(0.02)
+    started = time.monotonic()
+    said = hub.post("/v1/release/check").json()  # a second click while the first check goes on
+    assert time.monotonic() - started < 10 and FakeGitHub.asked == 1
+    assert said["error"] == "GitHub не ответил за 1 с" and not said["newer"] and said["checked"]
+    assert first.result(10)["error"] == said["error"]
+    FakeGitHub.hold.set()
+    found = hub.post("/v1/release/check").json()  # GitHub answers again: a new check, the version found
+    assert (found["latest"], found["error"], FakeGitHub.asked) == ("0.2.0", "", 2)
 
 
 def test_the_wizard_opens_the_window_again_after_a_silent_update():
