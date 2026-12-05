@@ -7145,6 +7145,42 @@ def test_all_the_settings_into_a_file_and_back_after_a_look(app, tmp_path):
     assert not transfer.openFile((tmp_path / "models.json").as_uri()) and "Настройке моделей" in app.flashText
 
 
+def test_the_cross_the_trays_items_and_code_completion_go_with_the_file(app, tmp_path):
+    """The settings' audit (Н58, the window's part): the window's own yes/no settings - the cross hides the window in
+    the tray, the tray menu's items, code completion in the editor - did not go to another computer; now they are in
+    the file's window part and are loaded like the rest of it, each said «да»/«нет»."""
+    transfer = app.transfer_view
+    app.setCloseToTray(False)
+    app.setTrayItem("gpu", False)
+    app.editor.ghost.setEverywhere(False)
+    target = tmp_path / "all.json"
+    transfer.exportTo(target.as_uri())
+    wait_until(lambda: not app.bg.busy and target.exists())
+    saved = json.loads(target.read_text(encoding="utf-8"))
+    assert {k: saved["window"][k] for k in ("ui/close_to_tray", "tray/gpu", "tray/model", "editor/complete")} == {
+        "ui/close_to_tray": "false", "tray/gpu": "false", "tray/model": "true", "editor/complete": "false"}  # fmt: skip
+
+    app.setCloseToTray(True)  # this computer otherwise, then the file loaded
+    app.setTrayItem("gpu", True)
+    app.editor.ghost.setEverywhere(True)
+    saved["window"] = {"ui/close_to_tray": "false", "tray/gpu": "false", "tray/model": "true",
+                       "editor/complete": "false", "tray/quiet": "maybe"}  # fmt: skip
+    target.write_text(json.dumps(saved), encoding="utf-8")
+    assert transfer.openFile(target.as_uri())
+    wait_until(lambda: not transfer.busy and transfer.parts)
+    window = next(p for p in transfer.parts if p["id"] == "window")
+    assert {i["what"]: (i["actionText"], i["detail"]) for i in window["items"]} == {
+        "крестик прячет окно в трей": ("изменится", "нет"),
+        "в меню трея: «Видеокарта — моделям»": ("изменится", "нет"),
+        "в меню трея: загруженная модель": ("без изменений", "да"),
+        "в меню трея: тихие часы": ("пропущено", "неизвестное значение «maybe»"),
+        "дописывание кода в редакторе": ("изменится", "нет")}  # fmt: skip
+    transfer.apply()
+    wait_until(lambda: not app.bg.busy and not transfer.parts)
+    assert not app.closeToTray and app.trayItems["gpu"] is False and app.trayItems["model"] is True
+    assert not app.editor.ghost.everywhere and app.trayItems["quiet"] is True
+
+
 def test_a_settings_file_with_a_bom_is_read_a_huge_one_is_not_and_a_failed_write_keeps_the_old(app, tmp_path):
     """The settings' audit (Н69): a file saved by PowerShell 5.1 or the old Notepad (UTF-8 with a BOM) was refused
     in English («Unexpected UTF-8 BOM»); a file of any size was read and parsed on the window's thread; the export

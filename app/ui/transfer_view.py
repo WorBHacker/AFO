@@ -36,6 +36,16 @@ LAYOUT_KEYS = {"ui/sidebarWidth": N_("ширина боковой панели")
                "terminals/height": N_("высота панели терминалов"), "terminals/open": N_("панель терминалов открыта"),
                "quick/maximized": N_("окно во весь экран")}  # fmt: skip
 FLAGS = ("terminals/open", "quick/maximized")
+# the window's own yes/no settings (the settings' audit, Н58: they did not go to another computer), each with what
+# it is when app.ini has nothing; in the file «true»/«false», whatever form app.ini keeps it in
+SWITCHES = {"ui/close_to_tray": (N_("крестик прячет окно в трей"), True),
+            "tray/projects": (N_("в меню трея: «Проекты»"), True),
+            "tray/model": (N_("в меню трея: загруженная модель"), True),
+            "tray/quiet": (N_("в меню трея: тихие часы"), True),
+            "tray/gpu": (N_("в меню трея: «Видеокарта — моделям»"), True),
+            "editor/complete": (N_("дописывание кода в редакторе"), True)}  # fmt: skip
+YES = ("true", "on")
+NO = ("false", "off")
 ACTIONS = {"add": (N_("добавится"), "ok"), "change": (N_("изменится"), "accent"),
            "same": (N_("без изменений"), "faint"), "skip": (N_("пропущено"), "warn")}  # fmt: skip
 
@@ -49,6 +59,12 @@ def layout_value(key: str, value: Any) -> tuple[str, str] | None:
     if not text.isdigit():
         return None
     return text, tr("по размеру чатов") if key == "projects/chatsHeight" and text == "0" else text
+
+
+def switch_value(value: Any) -> str | None:
+    """A yes/no setting as the file keeps it - «true» or «false»; None - not one it may be."""
+    text = str(value).strip().lower()
+    return "true" if text in YES else "false" if text in NO else None
 
 
 def window_values(models: dict[str, Any]) -> dict[str, dict[str, str]]:
@@ -76,6 +92,17 @@ def window_part(saved: dict[str, Any], now: dict[str, str], models: dict[str, An
             continue
         action = "same" if now.get(key) == value else "change"
         items.append({"key": key, "what": tr(what), "action": action, "detail": known[key][value], "warn": ""})
+    for key, (what, _default) in SWITCHES.items():
+        if key not in saved:
+            continue
+        found = switch_value(saved[key])
+        if found is None:
+            items.append({"key": key, "what": tr(what), "action": "skip", "warn": "",
+                          "detail": tr("неизвестное значение «{value}»", value=saved[key])})  # fmt: skip
+            continue
+        action = "same" if now.get(key) == found else "change"
+        items.append({"key": key, "what": tr(what), "action": action, "warn": "",
+                      "detail": tr("да") if found == "true" else tr("нет")})  # fmt: skip
     for key, what in LAYOUT_KEYS.items():
         if key not in saved:
             continue
@@ -86,7 +113,7 @@ def window_part(saved: dict[str, Any], now: dict[str, str], models: dict[str, An
             continue
         action = "same" if now.get(key) == found[0] else "change"
         items.append({"key": key, "what": tr(what), "action": action, "detail": found[1], "warn": ""})
-    return {"id": WINDOW, "title": tr("Окно: тема, раскладка и что выбрано для новых чатов"), "locked": False,
+    return {"id": WINDOW, "title": tr("Окно: тема, раскладка, трей и что выбрано для новых чатов"), "locked": False,
             "items": items}  # fmt: skip
 
 
@@ -143,6 +170,8 @@ class TransferView(QObject):
     def _window_now(self) -> dict[str, str]:
         found = {key: self.app.settings.value(key) for key in WINDOW_KEYS}
         now = {key: str(value) for key, value in found.items() if value not in (None, "")}
+        for key, (_what, default) in SWITCHES.items():  # each as it works now: app.ini's word, or its default
+            now[key] = switch_value(self.app.settings.value(key, default)) or ("true" if default else "false")
         terminals = self.app.terminals
         layout = {
             "ui/sidebarWidth": self.app.sidebarWidth,
@@ -340,11 +369,18 @@ class TransferView(QObject):
 
     def _apply_window(self, saved: dict[str, Any], part: dict[str, Any]) -> None:
         loaded = {i["key"] for i in part["items"] if i["action"] == "change"}
-        for key in (*WINDOW_KEYS, *LAYOUT_KEYS):
+        for key in (*WINDOW_KEYS, *SWITCHES, *LAYOUT_KEYS):
             if key not in loaded:
                 continue
-            value = str(saved[key]) if key in WINDOW_KEYS else layout_value(key, saved[key])[0]
-            if key == "ui/sidebarWidth":
+            value = str(saved[key]) if key in WINDOW_KEYS \
+                else switch_value(saved[key]) if key in SWITCHES else layout_value(key, saved[key])[0]  # fmt: skip
+            if key == "ui/close_to_tray":  # through their owners: what shows them follows (Н58)
+                self.app.setCloseToTray(value == "true")
+            elif key.startswith("tray/"):
+                self.app.setTrayItem(key.removeprefix("tray/"), value == "true")
+            elif key == "editor/complete":
+                self.app.editor.ghost.setEverywhere(value == "true")
+            elif key == "ui/sidebarWidth":
                 self.app.setSidebarWidth(int(value))
             elif key == "projects/chatsHeight":
                 self.app.setProjectChatsHeight(int(value))
