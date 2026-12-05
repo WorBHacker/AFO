@@ -233,6 +233,10 @@ class Releases:
             log.info("AFO %s is out (this is %s)", self.found["version"], __version__)
             if self.job.get("status") == "updated":  # the update just made is the past now: the newer one may come
                 self.job = {"status": "idle"}  # (live on 2026-11-05 «updated» kept 0.1.3 from being offered)
+            elif self.job.get("status") in ("ready", "failed") and newer(self.found["version"], self.job["version"]):
+                # the settings' audit (Н16): an older version's installer is not the one to offer - the newer one
+                # downloads in its place (and its download removes the older file)
+                self.job = {"status": "idle"}
         await self._publish()
         return await self.state()
 

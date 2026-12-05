@@ -241,6 +241,26 @@ def test_a_version_newer_than_the_update_just_made_can_be_taken(hub, github):  #
     assert wait_for(hub, "ready")["job"]["version"] == "0.2.0"
 
 
+def test_a_newer_release_found_after_a_download_is_offered_in_its_place(hub, github):  # noqa: F811
+    """The settings' audit (Н16): a check found 0.3.0 while 0.2.0 lay downloaded - «ready» stayed with 0.2.0, so the
+    window asked «Установить AFO 0.3.0?» and would put in 0.2.0, and 0.3.0 could not be downloaded till 0.2.0 was in.
+    A «ready» or «failed» download of an older version than the one found goes back to idle; the newer one downloads
+    in its place, and the older installer goes."""
+    published()
+    hub.post("/v1/release/check")
+    hub.post("/v1/release/download")
+    old = Path(wait_for(hub, "ready")["job"]["file"])
+    newer = b"MZ" + b"new" * 4000
+    published(tag="v0.3.0", setup=newer, name="AFO-Setup-0.3.0.exe")
+    found = hub.post("/v1/release/check").json()
+    assert (found["latest"], found["job"]) == ("0.3.0", {"status": "idle"})
+    assert hub.post("/v1/release/download").json()["job"]["version"] == "0.3.0"
+    ready = wait_for(hub, "ready")
+    assert Path(ready["job"]["file"]).read_bytes() == newer and not old.exists()
+    published(tag="v0.3.0", setup=newer, name="AFO-Setup-0.3.0.exe")
+    assert hub.post("/v1/release/check").json()["job"]["status"] == "ready"  # the same version found: kept
+
+
 def test_the_wizard_opens_the_window_again_after_a_silent_update():
     """A silent install shows nothing and starts nothing - except an update AFO started (`/UPDATE=1`): then the
     window opens again on the new version (and starts the hub)."""
