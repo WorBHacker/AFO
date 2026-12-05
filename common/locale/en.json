@@ -3459,7 +3459,6 @@
  "структура файлов": "file outlines",
  "судья режима «Цель»: только читает и сверяет сделанное с договором; лучше не та же модель, что работает": "the judge of the “Goal” mode: only reads and checks the work against the agreement; better not the same model that does the work",
  "схема {version}": "schema {version}",
- "сцена {n} «говорит в кадре», а диктора у фильма нет: выберите голос — «Звук фильма» → «Диктор»": "scene {n} «speaks on screen», but the film has no narrator: choose a voice — “The film's sound” → “Narrator”",
  "сцена {n} «говорит в кадре», а реплики у неё нет — напишите, что она говорит": "scene {n} «speaks on screen», but it has no line — write what it says",
  "сцена {n} не снята: {error}": "scene {n} was not filmed: {error}",
  "сцена {n} продолжает сцену {before}, а та не снята — сначала снимите её": "scene {n} goes on from scene {before}, which is not filmed — film that one first",
