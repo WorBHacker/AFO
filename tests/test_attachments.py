@@ -186,6 +186,35 @@ class BrokenEyes(Scripted):
         yield  # an async generator, as a provider's
 
 
+def test_a_chats_pictures_are_read_off_the_hubs_loop(hub, monkeypatch):  # noqa: F811
+    """The «Чаты» audit, Ч19: each request of a chat reads every picture of it from the disk and encodes it - in the
+    hub's event loop, where nobody else is served meanwhile: at each of an answer's steps, and before it, for a paid
+    model's cost. Big photographs held the whole hub. The request is put together in a worker thread."""
+    import threading
+
+    read_in: list[int] = []
+    load = attachments.load
+
+    def watched(folder, name):
+        read_in.append(threading.get_ident())
+        return load(folder, name)
+
+    monkeypatch.setattr(attachments, "load", watched)
+    loop = hub.portal.call(threading.get_ident)
+    eyes = use(hub, Scripted("eyes", ["Вижу красную точку."]))
+    eyes.models = [Model("eyes/m", "eyes", "m", "Eyes", "cloud", {"vision": True}, {"input": 1.0, "output": 2.0})]
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    conv = hub.post("/v1/conversations", json={}).json()["id"]
+    files = [{"name": "точка.png", "data": b64(PNG)}]
+    url = f"/v1/conversations/{conv}/messages"
+    assert hub.post(url, json={"content": "что тут?", "model_id": "eyes/m", "files": files}).status_code == 202
+    wait(lambda: conv not in hub.get("/v1/conversations").json()["busy"])
+    assert hub.post(url, json={"content": "а цвет?", "model_id": "eyes/m"}).status_code == 202  # its cost: weighed
+    wait(lambda: conv not in hub.get("/v1/conversations").json()["busy"])
+    assert len(eyes.prompts) == 2 and eyes.prompts[1][0]["images"]  # the picture went with both requests
+    assert len(read_in) >= 3 and loop not in read_in, f"{read_in.count(loop)} of {len(read_in)} reads in the loop"
+
+
 def test_a_model_that_sees_no_pictures_is_not_sent_those_in_the_chat(hub):  # noqa: F811
     """«Стабилизация» (61.7): the spare (D39) that sees no pictures takes over from one that saw them - the picture
     the user sent stays out of its request, a word in its place (a provider refuses the whole request for one); so do

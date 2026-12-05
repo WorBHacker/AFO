@@ -481,9 +481,8 @@ class ChatService:
         history, (system, params, _version) = await self._db.acall(gather)
         window = (model.get("capabilities") or {}).get("context")
         tools = compact.for_model([*CHAT_TOOLS, *(self.mcp.definitions() if self.mcp is not None else [])], window)
-        prompt = [{"role": "system", "content": system},
-                  *_pictures_for(model, _to_prompt(history, cloud=model.get("locality") == "cloud",
-                                                   blobs=self.blobs))]  # fmt: skip
+        asked = await asyncio.to_thread(_request, model, history, model.get("locality") == "cloud", self.blobs)
+        prompt = [{"role": "system", "content": system}, *asked]
         images = sum(1 for b in adding if isinstance(b, dict) and b.get("type") == "image")
         tokens = fit.estimate(prompt, tools) + fit.tokens(adding) + fit.IMAGE_TOKENS * images
         return budgets.upper_cost(model, min(tokens, window) if window else tokens, params)
@@ -845,7 +844,7 @@ class ChatService:
                 window = (model.get("capabilities") or {}).get("context")
                 history = await self.compact(conversation_id, history, _share(model, system, tools, window, scale,
                                                                               cloud))  # fmt: skip
-            prompt = _pictures_for(model, _to_prompt(history, cloud=cloud, blobs=self.blobs))
+            prompt = await asyncio.to_thread(_request, model, history, cloud, self.blobs)
             if going_on is not None and (cloud or not prefill) and prompt and prompt[-1]["role"] == "assistant":
                 prompt.append({"role": "user", "content": GO_ON_NOTE})  # it writes on, asked in words (Э2)
             if system:  # in front, the same in every request: the fixed part of the prompt (cache, D15)
@@ -2262,6 +2261,14 @@ def _to_prompt(history: list[store.MessageRow], *, cloud: bool = False, blobs: P
             entry["provider_raw"] = message.provider_raw
         prompt.append(entry)
     return _answer_open_calls(prompt)
+
+
+def _request(model: dict, history: list[store.MessageRow], cloud: bool, blobs: Path | None) -> list[dict[str, Any]]:
+    """The conversation as it goes to `model`, its pictures read from the disk and encoded - which is why it is made
+    in a worker thread (the «Чаты» audit, Ч19): in the hub's loop, a chat with big photographs held everyone else at
+    every step of its answers. `history` is the caller's own list; a kept picture never changes (it is named by its
+    hash), and one pruned meanwhile is left out."""
+    return _pictures_for(model, _to_prompt(history, cloud=cloud, blobs=blobs))
 
 
 def _task_at(prompt: list[dict[str, Any]], history: list[store.MessageRow]) -> int | None:
