@@ -137,6 +137,9 @@ class McpView(QObject):
             self.added.emit()
             if server.get("state") == "error":
                 self.app.flash(tr("Сервер «{name}» добавлен, но не запустился", name=server["name"]), error=True)
+            elif server.get("kept") is False:  # (ВО115) its keys: in the hub's memory, Windows' store did not open
+                self.app.flash(tr("Сервер «{name}» добавлен, но его ключи работают до перезапуска хаба: хранилище "
+                                  "паролей Windows недоступно", name=server["name"]), error=True)  # fmt: skip
             else:
                 self.app.flash(tr("Сервер «{name}» добавлен: инструментов — {count}", name=server["name"],
                                   count=len(server.get("tools", []))))  # fmt: skip
@@ -155,9 +158,13 @@ class McpView(QObject):
         if self._busy:
             return
 
-        def done(_server: dict[str, Any]) -> None:
+        def done(server: dict[str, Any]) -> None:
             self.envSaved.emit(name)
-            self.app.flash(tr("Ключи сервера «{name}» сохранены, сервер перезапущен", name=name))
+            if isinstance(server, dict) and server.get("kept") is False:  # (ВО115) Windows' store did not open
+                self.app.flash(tr("Ключи сервера «{name}» работают до перезапуска хаба: хранилище паролей Windows "
+                                  "недоступно; сервер перезапущен", name=name), error=True)  # fmt: skip
+            else:
+                self.app.flash(tr("Ключи сервера «{name}» сохранены, сервер перезапущен", name=name))
 
         self._run(lambda: self.app.client.set_mcp_server(name, ticket, env=env), done)
 

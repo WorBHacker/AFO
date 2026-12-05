@@ -1216,7 +1216,7 @@ class FakeClient:
         self.keys = [k for k in self.keys if k["name"] != name] + [
             {"name": name, "host": body["host"], "header": body["header"], "prefix": body["prefix"], "set": True}
         ]
-        return self.agent_keys()
+        return self.agent_keys() | ({"kept": False} if self.unkept else {})  # as the hub (ВО115)
 
     def delete_agent_key(self, name, ticket):
         self._open(ticket)
@@ -1231,7 +1231,7 @@ class FakeClient:
         self.mail_calls.append(("set", body))
         self.mailbox = {"address": body["address"], "imap_host": "imap.yandex.ru", "imap_port": 993,
                         "smtp_host": "smtp.yandex.ru", "smtp_port": 465}  # fmt: skip
-        return self.mail()
+        return self.mail() | ({"kept": False} if self.unkept else {})  # as the hub (ВО115)
 
     def check_mail(self, ticket):
         self._open(ticket)
@@ -1455,7 +1455,7 @@ class FakeClient:
                             {"tool": "wipe_notes", "name": f"mcp__{name}__wipe_notes", "description": "",
                              "class": "destructive", "default": "destructive"}]}  # fmt: skip
         self.mcp.append(server)
-        return server
+        return server | ({"kept": False} if self.unkept and env else {})  # as the hub (ВО115)
 
     def set_mcp_server(self, name, ticket, **change):
         self._open(ticket)
@@ -1463,7 +1463,7 @@ class FakeClient:
         server = next(s for s in self.mcp if s["name"] == name)
         if "enabled" in change:
             server.update(enabled=change["enabled"], state="ready" if change["enabled"] else "off")
-        return server
+        return server | ({"kept": False} if self.unkept and change.get("env") else {})  # as the hub (ВО115)
 
     def restart_mcp_server(self, name):
         self.mcp_calls.append(("restart", name))
@@ -17009,6 +17009,56 @@ def test_the_sheet_says_when_keys_will_not_be_kept(qapp):
         conns.save("anthropic_api_key", "sk-ant-again")
         wait_until(lambda: conns.items[0]["note"] == "Сохранено" and conns.storageWarning == "")
         assert not warning.property("visible") and "сохранено в хабе" in app.flashText and not app.flashError
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_mail_keys_and_mcp_say_when_they_will_not_be_kept(qapp):
+    """The internal errors' audit, ВО115: the sections of the sheet that give the hub a secret of their own - the
+    mail's password, the agent's keys, an MCP server's environment - said «Почта подключена», «Ключ … сохранён»,
+    «Ключи сервера … сохранены» while Windows' store had not opened and all of it was gone at the hub's restart. Now,
+    told so by the hub (`kept: false`), each says it works until the hub's restart."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.unkept = "no usable keyring backend"
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        conns = app.connections
+        sheet = quick.window.findChild(QObject, "connectionsSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and conns.state == "new")
+        conns.createPassword("секрет-1", "секрет-1")
+        wait_until(lambda: conns.state == "open")
+        app.mail_view.save("anna@yandex.ru", "app-password", "", "", "", "")
+        wait_until(lambda: app.mail_view.note and not app.mail_view.busy and not app.bg.busy)
+        assert "до перезапуска хаба" in app.mail_view.note and app.mail_view.noteOk is False  # old: «подключена»
+        app.agent_keys.save("weather", "api.weather.example", "X-Api-Key", "", "w-secret-1")
+        wait_until(lambda: "weather" in app.flashText and not app.bg.busy)
+        assert "до перезапуска хаба" in app.flashText and app.flashError  # old: «сохранён в хабе»
+        app.mcp_view.add("notes", "npx notes-server", "TOKEN=t-1")
+        wait_until(lambda: "notes" in app.flashText and not app.mcp_view.busy and not app.bg.busy)
+        assert "до перезапуска хаба" in app.flashText and app.flashError
+        app.flash("")
+        app.mcp_view.setEnv("notes", "TOKEN=t-2")
+        wait_until(lambda: "Ключи сервера" in app.flashText and not app.mcp_view.busy and not app.bg.busy)
+        assert "до перезапуска хаба" in app.flashText and app.flashError  # old: «сохранены»
+
+        client.unkept = ""  # a hub whose store opened: the words as they were
+        app.mail_view.save("anna@yandex.ru", "app-password", "", "", "", "")
+        wait_until(lambda: "проверьте" in app.mail_view.note and not app.mail_view.busy and not app.bg.busy)
+        assert app.mail_view.noteOk is True
+        app.agent_keys.save("weather", "api.weather.example", "X-Api-Key", "", "w-secret-2")
+        wait_until(lambda: "сохранён в хабе" in app.flashText and not app.bg.busy)
+        assert not app.flashError
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []

@@ -20,7 +20,7 @@ from .. import agent_tools, agents, autonomous
 from ..agents import AgentError
 from ..auth import APP_CLIENT, Client
 from ..sandbox import SandboxError
-from .connections import Ticket, _open
+from .connections import Ticket, _open, unkept_said
 from .deps import require_client
 
 router = APIRouter(prefix="/v1")
@@ -413,7 +413,7 @@ async def set_agent_key(name: str, body: Key, request: Request, client: Annotate
     if body.value:
         store.set(agent_tools.KEY_SECRET + mine["name"], body.value)
     await request.app.state.bus.publish("agent.keys", {"name": mine["name"], "host": mine["host"]})
-    return await agent_keys(request, client)
+    return unkept_said(request.app.state, await agent_keys(request, client))  # until the restart only? (ВО115)
 
 
 @router.delete("/agent/keys/{name}")

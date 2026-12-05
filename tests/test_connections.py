@@ -398,6 +398,19 @@ def test_the_hub_says_when_keys_will_not_be_kept(isolated_data_dir, monkeypatch)
         assert saved["set"] is True and saved["kept"] is False
         address = client.set_connection(conns.SEARXNG_URL, "http://127.0.0.1:8888", ticket)
         assert "kept" not in address  # an address is a setting: the database keeps it
+        # ВО115: the other writers to the store say it too - the mail's password, the agent's keys, an MCP server's
+        # environment (on the old code their answers had no `kept`, and the window said «сохранено», «подключена»)
+        mail = client.set_mail({"address": "anna@example.com", "password": "app-password-1", "imap_host": "127.0.0.1",
+                                "imap_port": 9, "imap_security": "plain", "smtp_host": "127.0.0.1", "smtp_port": 9,
+                                "smtp_security": "plain"}, ticket)  # fmt: skip
+        assert mail["password"] is True and mail["kept"] is False, mail
+        key = client.set_agent_key("weather", {"host": "api.weather.example", "header": "X-Api-Key", "prefix": "",
+                                               "value": "w-secret-1"}, ticket)  # fmt: skip
+        assert key["kept"] is False, key
+        server = client.add_mcp_server("notes", "http://127.0.0.1:9/mcp", "TOKEN=t-1", ticket)
+        assert server["env"] == ["TOKEN"] and server["kept"] is False, server
+        assert client.set_mcp_server("notes", ticket, env="TOKEN=t-2")["kept"] is False
+        assert "kept" not in client.set_mcp_server("notes", ticket, enabled=False)  # no secret given: nothing to say
         line = next(one for one in client.support_check()["lines"] if one["id"] == "secrets")
         assert line["ok"] is False and "до перезапуска" in line["advice"] and "keyring" in line["text"]
     finally:

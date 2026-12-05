@@ -52,7 +52,7 @@ class AgentKeys(QObject):
 
         def ok(data: dict[str, Any]) -> None:
             self._keys = data.get("keys", [])
-            self.app.flash(said(data) if callable(said) else said)
+            self.app.flash(said(data) if callable(said) else said, error=data.get("kept") is False)  # (ВО115)
             self.changed.emit()
             if done is not None:
                 done()
@@ -79,7 +79,10 @@ class AgentKeys(QObject):
             """The name the hub keeps it by - the one the agent must give («weather-api» is kept as «weather_api»):
             the answer's `name`, else its last key - the hub writes the one just saved last."""
             listed = data.get("keys") or [{}]
-            return tr("Ключ «{name}» сохранён в хабе", name=data.get("name") or listed[-1].get("name") or name)
+            kept = data.get("name") or listed[-1].get("name") or name
+            if data.get("kept") is False:  # (ВО115) Windows' store did not open: the hub holds it in memory
+                return tr("Ключ «{name}» работает до перезапуска хаба: хранилище паролей Windows недоступно", name=kept)
+            return tr("Ключ «{name}» сохранён в хабе", name=kept)
 
         self._run(lambda: self.app.client.set_agent_key(name, body, ticket), said, self.saved.emit)
 

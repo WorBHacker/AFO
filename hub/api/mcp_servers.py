@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from .. import mcp_client as mc
 from ..auth import Client
-from .connections import Ticket, _app_only, _open
+from .connections import Ticket, _app_only, _open, unkept_said
 from .deps import require_client
 
 router = APIRouter(prefix="/v1/mcp/servers")
@@ -77,7 +77,7 @@ async def add_server(body: NewServer, request: Request, client: Annotated[Client
     shown = mc.target_text(mc.masked(server)[0])
     await state.bus.publish("mcp.added", {"server": server["name"], "target": shown})
     await state.mcp.connect(server)
-    return _view(state, server)
+    return unkept_said(state, _view(state, server)) if env else _view(state, server)  # its keys (ВО115)
 
 
 @router.put("/{name}")
@@ -97,7 +97,7 @@ async def change_server(name: str, body: ServerChange, request: Request,
         await state.mcp.connect(server)  # a new environment needs a new start
     else:
         await state.mcp.disconnect(name)
-    return _view(state, server)
+    return unkept_said(state, _view(state, server)) if body.env else _view(state, server)  # its keys (ВО115)
 
 
 @router.post("/{name}/restart")

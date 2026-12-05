@@ -51,6 +51,15 @@ def _app_only(client: Client) -> None:
         raise HTTPException(status_code=403, detail="only the desktop app manages connections")
 
 
+def unkept_said(state, answer: dict[str, Any]) -> dict[str, Any]:
+    """The answer to a change that gave the store of secrets something - a key, the mail's password, an MCP server's
+    environment -, with `kept: False` when Windows' store did not open: it works, and is gone with the hub, and the
+    window says so, not «сохранено» (ВО48; ВО115 - only the connections' own keys said it)."""
+    if unkept(state.secrets):
+        answer["kept"] = False
+    return answer
+
+
 def _refused(exc: conns.LockError) -> HTTPException:
     detail = {"message": str(exc), "code": exc.code, "retry_after": exc.retry_after}
     return HTTPException(status_code=exc.status, detail=detail)
@@ -157,9 +166,7 @@ async def set_connection(name: str, body: Value, request: Request, client: Annot
     else:
         state.secrets.set(name, value)
     result = await _changed(request, connection, is_set=True)
-    if connection.kind != "address" and unkept(state.secrets):
-        result["kept"] = False  # it works, and is gone with the hub: the window says so and not «сохранено» (ВО48)
-    return result
+    return result if connection.kind == "address" else unkept_said(state, result)  # an address: the database's
 
 
 @router.delete("/{name}")
