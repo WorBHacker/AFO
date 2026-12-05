@@ -273,6 +273,32 @@ def test_two_schedules_on_one_folder_do_not_stop_each_other(hub, tmp_path, monke
         ended(hub, run["conversation_id"])
 
 
+def test_a_folder_deleted_and_made_again_between_two_ticks_is_watched_anew(hub, tmp_path, monkeypatch):  # noqa: F811
+    """The internal errors' audit, ВО114: a file schedule's folder deleted and made again within one tick - a build
+    that cleans its output folder, a clone made anew - stayed under its old watch, whose handle sees nothing of the
+    new folder: the schedule waited for files till the hub's restart. Now the watch keeps the folder's (device, file
+    id), as a project's does (cfcbc5e), and a folder with another id is watched anew. Real watchdog, real folders."""
+    import shutil
+
+    monkeypatch.setattr(sc, "FILE_SETTLE_S", 0.2)
+    use(hub, Scripted("agent", [[("finish", {"summary": "Разобрано.", "goal_met": True})]] * 2))
+    hub.put("/v1/agent/quiet", json={"enabled": False})
+    inbox = tmp_path / "in"
+    inbox.mkdir()
+    body = {"title": "Заметки", "goal": {**GOAL, "goal": "Заметки"},
+            "trigger": {"kind": "file", "folder": str(inbox), "pattern": "*.txt"}}  # fmt: skip
+    sid = hub.post("/v1/schedules", json=body).json()["id"]
+    scheduler = hub.app.state.scheduler
+    hub.portal.call(scheduler.tick)  # watched
+    shutil.rmtree(inbox)
+    inbox.mkdir()  # another folder under the same name, before the next tick
+    hub.portal.call(scheduler.tick)
+    (inbox / "a.txt").write_text("новое", encoding="utf-8")
+    started = wait(lambda: runs_of(hub, sid), timeout=sc.FILE_SETTLE_S + 5)  # on the old code: nothing came
+    assert "a.txt" in started[0]["goal"]
+    ended(hub, started[0]["conversation_id"])
+
+
 class Slow(Agents):
     """A runner whose start takes a while - a model being loaded: `begun` once it is asked, going on at `go`."""
 

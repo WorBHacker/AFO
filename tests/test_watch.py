@@ -353,7 +353,7 @@ def test_a_deleted_folders_handle_is_closed_once(monkeypatch, tmp_path):
 
     closed = []
     monkeypatch.setattr(winapi, "close_directory_handle", closed.append)  # no real CloseHandle in a test
-    observer = watch._observer()
+    observer = watch.observer()
     emitter = observer._emitter_class(observer.event_queue, watch.ObservedWatch(str(tmp_path), recursive=True))
     emitter._whandle = 1234
     emitter.on_thread_stop()

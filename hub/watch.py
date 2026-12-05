@@ -49,7 +49,7 @@ from .projects import CACHES, Project, ProjectError
 log = logging.getLogger("hub.watch")
 
 
-def _observer() -> Any:
+def observer() -> Any:
     """The observer, with watchdog's Windows emitter closing its folder's handle once. watchdog 6 closes it when the
     watched folder is deleted, and again when the watch is unscheduled: the second CloseHandle hits whatever handle
     reused that number - the whole hub fell («Fatal Python error: ... ReleaseSemaphore failed», 2026-10-28)."""
@@ -206,7 +206,7 @@ class ProjectWatcher:
             log.info("project %s: folder %s is missing, not watched", project.id, project.path)
             return False
         if self._observer is None:
-            self._observer = _observer()
+            self._observer = observer()
             self._observer.daemon = True
             self._observer.start()
         try:
@@ -259,7 +259,7 @@ class ProjectWatcher:
         """Each listed project's folder against what is watched (see the module's note)."""
         anew, self._anew = self._anew, set()
         for project in found:
-            here, file_id = await asyncio.to_thread(_looked, project.root)
+            here, file_id = await asyncio.to_thread(looked, project.root)
             known = self._ids.get(project.id)
             if (project.id in self._watches and here and file_id and known and file_id != known
                     and project.id not in self._unsteady):  # fmt: skip
@@ -388,9 +388,9 @@ class ProjectWatcher:
             self._git_running.discard(project_id)
 
 
-def _looked(root: Path) -> tuple[bool, tuple[int, int] | None]:
+def looked(root: Path) -> tuple[bool, tuple[int, int] | None]:
     """Whether the folder is there, and its (device, file id) - None where the disk gives no id (some network
-    drives)."""
+    drives). The schedules' folder watches compare it too (ВО114)."""
     try:
         found = root.stat()
     except OSError:

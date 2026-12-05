@@ -260,7 +260,9 @@ class Scheduler:
         self._follow: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._observer: Any = None
-        self._watches: dict[str, Any] = {}  # a folder -> its one watch and the watch's handler (ВО61)
+        self._watches: dict[str, Any] = {}  # a folder -> its one watch, the watch's handler (ВО61) and its folder's id
+        self._anew: set[str] = set()  # folders watched anew at the last look: another folder under the same name
+        self._unsteady: set[str] = set()  # their disk gives a folder another id each time: ids are not compared
         self._seen: dict[str, float] = {}  # a file's path -> when it was last taken (a save fires several events)
         self._mail = mail  # the mailbox's tools (9.4b): new letters for the mail triggers
         self._mail_at = -1e9
@@ -479,9 +481,17 @@ class Scheduler:
         several names - taking it off for a schedule turned off, changed or removed took it off for the folder's
         other schedules, which waited for files till the hub's restart. The folder's handler knows the patterns of
         all its schedules and lets a file through that fits any; which schedules it is for, `_new_file` tells. The
-        watch goes with the folder's last schedule (or with the folder itself: put again when it is back)."""
+        watch goes with the folder's last schedule (or with the folder itself: put again when it is back).
+
+        A folder deleted and made again between two looks (ВО114) - a build cleaning its output, a clone made anew -
+        is another folder under the same name, and the old watch's handle sees nothing of it: each watch keeps its
+        folder's (device, file id), and another id is watched anew, as a project's folder is (hub/watch.py). A disk
+        that gives another id at two looks running is not compared any more. The observer is the project watcher's,
+        whose Windows emitter closes a deleted folder's handle once: watchdog's own closed it again at the unschedule,
+        and that CloseHandle hit whatever reused the number - the process fell."""
         from watchdog.events import FileSystemEventHandler
-        from watchdog.observers import Observer
+
+        from .watch import looked, observer
 
         scheduler = self
 
@@ -509,18 +519,34 @@ class Scheduler:
             folder = s["trigger"]["folder"]
             if Path(folder).is_dir():
                 folders.setdefault(folder.casefold(), (folder, set()))[1].add(s["trigger"]["pattern"].casefold())
+        anew, self._anew = self._anew, set()
+
+        def unwatch(key: str) -> None:
+            handle, _handler, _id = self._watches.pop(key)
+            if self._observer is not None:
+                with contextlib.suppress(KeyError, OSError):
+                    self._observer.unschedule(handle)
+
         for key in list(self._watches):
             if key not in folders:
-                handle, _handler = self._watches.pop(key)
-                if self._observer is not None:
-                    with contextlib.suppress(KeyError, OSError):
-                        self._observer.unschedule(handle)
+                unwatch(key)
         for key, (folder, patterns) in folders.items():
+            file_id = looked(Path(folder))[1]
             if key in self._watches:
-                self._watches[key][1].patterns = tuple(sorted(patterns))
-                continue
+                known = self._watches[key][2]
+                if not (file_id and known and file_id != known and key not in self._unsteady):
+                    self._watches[key][1].patterns = tuple(sorted(patterns))
+                    continue
+                if key in anew:  # another id at two looks running: this disk gives no lasting ids
+                    self._unsteady.add(key)
+                    log.info("schedules: the id of %s is not a lasting one here, not compared", folder)
+                    self._watches[key][1].patterns = tuple(sorted(patterns))
+                    continue
+                unwatch(key)  # the watch is the folder that was: its handle sees nothing of this one
+                self._anew.add(key)
+                log.info("schedules: %s is another folder now, watched anew", folder)
             if self._observer is None:
-                self._observer = Observer()
+                self._observer = observer()
                 self._observer.daemon = True
                 self._observer.start()
             handler = Handler(tuple(sorted(patterns)))
@@ -529,7 +555,7 @@ class Scheduler:
             except OSError as exc:
                 log.warning("schedules: cannot watch %s (%s)", folder, exc)
                 continue
-            self._watches[key] = (handle, handler)
+            self._watches[key] = (handle, handler, file_id)
 
     async def _new_file(self, path: str) -> None:
         loop_time = asyncio.get_running_loop().time()
