@@ -3403,6 +3403,7 @@
  "сентября": "September",
  "сервер с таким именем уже есть, с другой командой: оставлен как есть": "a server with this name already exists, with another command: left as it is",
  "серый текст в редакторе; лучше маленькая локальная, загруженная рядом с моделью чата — иначе дописывание на паузе": "grey text in the editor; better a small local one, loaded beside the chat model — otherwise completion is paused",
+ "сетевой путь {path}: такую папку или файл добавьте сами, на этом компьютере": "a network path {path}: add such a folder or file yourself, on this computer",
  "сжатие KV-кэша черновой модели: одно из {types}": "the draft model's KV cache compression: one of {types}",
  "сжатие KV-кэша: одно из {types}": "KV cache compression: one of {types}",
  "системный промпт": "system prompt",

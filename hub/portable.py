@@ -101,9 +101,19 @@ def _hidden(*texts: Any) -> str:
     return next((tr("{said} — проверьте текст", said=said) for said in found), "")
 
 
+FAR = N_("сетевой путь {path}: такую папку или файл добавьте сами, на этом компьютере")
+
+
+def _far(path: str) -> bool:
+    """A path on another computer (the settings' audit, Н63): never asked for from a file - to look whether it is
+    there is to go to the host a stranger's file names, with the person's login, under the database's lock."""
+    return autostart.network_path(path)
+
+
 def _whole(folder: str) -> bool:
-    """A full path to a folder this computer has ("" or a relative one would be read from the hub's own folder)."""
-    return bool(folder) and Path(folder).is_absolute() and Path(folder).is_dir()
+    """A full path to a folder this computer has ("" or a relative one would be read from the hub's own folder); a
+    network path is none (Н63)."""
+    return bool(folder) and not _far(folder) and Path(folder).is_absolute() and Path(folder).is_dir()
 
 
 def _rule_said(key: str) -> str:
@@ -142,7 +152,7 @@ def _project_ids(conn: sqlite3.Connection, folders: list[str]) -> tuple[list[str
 def _root(folder: str) -> Path | None:
     """The folder on this computer; None for one it does not have - or for a path that is not whole, which would
     otherwise be read from the hub's own folder."""
-    if not folder or not Path(folder).is_absolute():
+    if not folder or not Path(folder).is_absolute() or _far(folder):
         return None
     try:
         return normalize_root(folder)
@@ -265,7 +275,8 @@ def _projects_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading:
         folder = str(entry.get("path") or "")
         root = _root(folder)
         if root is None:
-            items.append(_item(folder, "skip", tr("такой папки на этом компьютере нет")))
+            items.append(_item(folder, "skip", tr(FAR, path=folder) if _far(folder) else
+                               tr("такой папки на этом компьютере нет")))  # fmt: skip
             continue
         name, description = str(entry.get("name") or root.name), str(entry.get("description") or "")
         cloud = bool(entry.get("cloud_ok"))
@@ -377,8 +388,10 @@ def _schedules_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading
                 continue
             goal["profile_id"] = profiles[name]
         trigger = dict(entry.get("trigger") or {})
-        if trigger.get("kind") == "file" and not _whole(str(trigger.get("folder") or "")):
-            items.append(_item(what, "skip", tr("папки {folder} на этом компьютере нет", folder=trigger.get("folder"))))
+        watched = str(trigger.get("folder") or "")
+        if trigger.get("kind") == "file" and not _whole(watched):
+            items.append(_item(what, "skip", tr(FAR, path=watched) if _far(watched) else
+                               tr("папки {folder} на этом компьютере нет", folder=watched)))  # fmt: skip
             continue
         data = {"title": entry.get("title"), "goal": goal, "trigger": trigger, "computer": bool(entry.get("computer")),
                 "enabled": False}  # fmt: skip
@@ -422,7 +435,8 @@ def _access_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loadin
     for entry in value.get("folders") or []:
         folder = str((entry or {}).get("path") or "")
         if not _whole(folder):
-            items.append(_item(folder, "skip", tr("такой папки на этом компьютере нет")))
+            items.append(_item(folder, "skip", tr(FAR, path=folder) if _far(folder) else
+                               tr("такой папки на этом компьютере нет")))  # fmt: skip
             continue
         try:
             checked = agent_tools.check_folders([entry])[0]
@@ -485,6 +499,9 @@ def _programs_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading:
         found = programs.same_program(conn, entry)
         if found is None and entry.get("kind") == "manual":  # the user's own pick: here when its file is
             exe = str(entry.get("exe") or "")
+            if _far(exe):
+                items.append(_item(name, "skip", tr(FAR, path=exe)))
+                continue
             if not exe.lower().endswith(".exe") or not Path(exe).is_file():
                 items.append(_item(name, "skip", tr("файла {path} на этом компьютере нет", path=exe)))
                 continue

@@ -414,6 +414,25 @@ def test_an_mcp_servers_command_goes_whole_and_without_the_key_written_in_it(hub
     assert "keyed" in feed and key not in feed  # the old code: the command whole in the feed
 
 
+def test_a_network_path_in_the_file_is_refused_before_it_is_asked_for(hubs):
+    """The settings' audit, Н63: the preview - before any «Загрузить» - looked at every path the file names (a
+    project's folder, the agent's folder, a program's file, a schedule's watched folder), under the database's only
+    lock: a path \\\\host\\share in someone else's file made Windows go to that host with the person's login, and a
+    share that is slow or gone held the whole hub. Now a network path is refused in words with no disk asked."""
+    _first, second = hubs
+    far = "\\\\127.0.0.1\\afo-no-such-share\\site"
+    data = {"kind": "localchat-settings", "version": 1, "projects": [{"path": far}],
+            "access": {"folders": [{"path": far}]},
+            "programs": [{"name": "Инструмент", "kind": "manual", "exe": far + "\\tool.exe", "decision": "allow"}],
+            "schedules": [{"title": "Слежу", "goal": {"goal": "посмотри"},
+                           "trigger": {"kind": "file", "folder": far}}]}  # fmt: skip
+    preview = second.post("/v1/settings/import/preview", json={"data": data}).json()
+    said = {p["id"]: [(i["action"], i["detail"]) for i in p["items"]] for p in preview["parts"]}
+    for part in ("projects", "access", "programs", "schedules"):
+        action, detail = said[part][0]  # the access part says its sites too
+        assert action == "skip" and "сетев" in detail, (part, said[part])
+
+
 def test_the_decisions_on_programs_go_without_the_list(hubs, tmp_path):
     """25.4 (the audit): which programs the agent may control went nowhere. The file takes the user's decisions - not
     the list the hub found: the other computer has its own look. There a program is the same by its key, by the id
