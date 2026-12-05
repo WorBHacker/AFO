@@ -2596,7 +2596,9 @@ def test_a_theme_switch_renders_again_only_the_rows_in_sight(qapp, monkeypatch):
         QMetaObject.invokeMethod(conversation, "positionViewAtBeginning")
         for _ in range(10):
             QApplication.processEvents()
-        assert light(1) and len(made) < 80
+        # the rows in sight at the start too, and the few the list makes on its way as the frames go: not the 300
+        # (83-85 on a Mac with the window's other tests in one process, M1.7)
+        assert light(1) and len(made) < 100
         assert quick.warnings == []
     finally:
         quick.close()

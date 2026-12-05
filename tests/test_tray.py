@@ -196,11 +196,15 @@ def swap(tmp_path):
     shutil.copy(Path(sys.prefix) / "pyvenv.cfg", folder / "pyvenv.cfg")
     (folder / "server.py").write_text(SWAP, encoding="utf-8")
     port = free_port()
-    process = subprocess.Popen([str(exe), str(folder / "server.py"), "--config", "config.yaml", "--listen",
-                                f"127.0.0.1:{port}"], stderr=subprocess.DEVNULL)  # fmt: skip
+    with open(folder / "said.txt", "wb") as said:  # what it says when it does not start
+        process = subprocess.Popen([str(exe), str(folder / "server.py"), "--config", "config.yaml", "--listen",
+                                    f"127.0.0.1:{port}"], stdout=said, stderr=said)  # fmt: skip
     deadline = time.monotonic() + 30
     while not (folder / "model.pid").is_file() or not listening(port):
-        assert time.monotonic() < deadline, "the stand-in llama-swap did not start"
+        assert time.monotonic() < deadline and process.poll() is None, (
+            f"the stand-in llama-swap did not start (exit {process.poll()}, {exe} from {psutil.Process().exe()}): "
+            + (folder / "said.txt").read_text(encoding="utf-8", errors="replace")[-1500:]
+        )
         time.sleep(0.2)
     yield folder, port, process
     for p in [*psutil.Process(process.pid).children(recursive=True), psutil.Process(process.pid)] if process.poll(

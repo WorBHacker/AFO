@@ -32,9 +32,10 @@ jobs:
           - os: macos-26
             lock: requirements-macos.lock
           - part: window  # the window's tests, the Studio, installs and tuning: about 10 minutes on a Mac
+            # tuning first: a hang's dump shows its threads, not a hundred left by the window's tests before it
             tests: >-
-              tests/test_ui.py tests/test_ui_bounds.py tests/test_visual.py tests/test_model_install.py
-              tests/test_tuning.py
+              tests/test_tuning.py tests/test_model_install.py tests/test_ui.py tests/test_ui_bounds.py
+              tests/test_visual.py
           - part: goals  # goals and the hub's parts together: about 8 minutes
             tests: tests/test_goals.py tests/test_together.py
           - part: rest  # every other module: about 10 minutes
@@ -53,8 +54,16 @@ jobs:
         with:
           python-version: "3.14.7"
       # the tests take a program's files from beside its Python, and its pyvenv.cfg: as on the developer's computer
-      - name: The program's own environment, .venv
+      - name: The program's own environment, .venv (Windows)
+        if: runner.os == 'Windows'
         run: python -m venv .venv
+      # on a Mac uv's own CPython, as the developer's: python.org's is a framework build - a copy of its program starts
+      # Python.app, a process the hub does not take for the program it copied (test_tray, M1.7)
+      - name: The program's own environment, .venv (Mac)
+        if: runner.os != 'Windows'
+        run: |
+          python -m pip install --disable-pip-version-check uv==0.13.12
+          python -m uv venv --seed --managed-python --python 3.14.7 .venv
       - name: Its Python first (Windows)
         if: runner.os == 'Windows'
         run: Add-Content $env:GITHUB_PATH "$env:GITHUB_WORKSPACE\.venv\Scripts"

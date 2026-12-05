@@ -18,7 +18,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -2176,8 +2176,12 @@ def test_the_project_editors_save_button_writes_the_file(hub, repo, qapp):  # no
         app.setMode("projects")
         app.projects.openProject(pid)
         app.projects.openFile("src/app.py", False)
-        wait_until(lambda: app.projects.file.get("path") == "src/app.py", timeout=10)
+        # the row of buttons as the person sees it: git's mark of the changed file puts «Файл | Изменения» beside
+        # «Править» - come after the click, it took the click (GitHub's Windows, M1.7)
+        wait_until(lambda: app.projects.file.get("path") == "src/app.py" and app.projects.file.get("hasDiff"),
+                   timeout=10)  # fmt: skip
         edit = item_named(window.contentItem(), "editFile")
+        wait_until(lambda: edit.property("visible") and edit.property("enabled"))
         click(window, edit)
         try:
             wait_until(lambda: app.editor.editing and not app.editor.busy, timeout=10)
@@ -3216,6 +3220,20 @@ def test_a_second_copy_of_afo_finds_its_own_hub_not_the_first_ones(isolated_data
             client.shutdown()
             client.close()
         ep.stop_tree(first)
-        if mine.hub_info.exists():  # a hub left by a failed check
-            pid = json.loads(mine.hub_info.read_text(encoding="utf-8"))["pid"]
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, check=False)
+        stop_left_hub(mine)
+
+
+def stop_left_hub(paths) -> None:
+    """A hub left by a failed check - or one still stopping (GitHub's Mac, M1.7): it has a while to end on its own,
+    then it is stopped with what it started; on any system."""
+    try:
+        pid = json.loads(paths.hub_info.read_text(encoding="utf-8"))["pid"]
+        left = psutil.Process(pid)
+    except OSError, ValueError, KeyError, psutil.Error:  # none, or gone meanwhile
+        return
+    try:
+        left.wait(15)
+    except psutil.TimeoutExpired:
+        for process in [*left.children(recursive=True), left]:
+            with suppress(psutil.Error):
+                process.kill()
