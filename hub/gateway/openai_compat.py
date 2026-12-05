@@ -401,7 +401,8 @@ class OpenAICompatProvider:
             yield StreamEvent("content", text)
         made = [_call(index, call) for index, call in sorted(calls.items()) if call["name"]]
         if not made and tools and self.locality == "local" and not cancel.is_set():  # its call written as text (61.6)
-            made = text_calls.found("".join(written), {t["name"] for t in tools})
+            made = text_calls.found("".join(written), {t["name"] for t in tools},
+                                    {t["name"]: t.get("parameters") for t in tools})  # fmt: skip
             if made:
                 log.info("%s: %d tool call(s) read from the answer's text", model_ref, len(made))
         yield StreamEvent(

@@ -52,6 +52,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable, Coroutine
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -84,6 +85,7 @@ from . import (
     sandbox,
     snapshot,
     store,
+    tool_probe,
     visual,
     web,
     websearch,
@@ -104,6 +106,7 @@ from .delegate import TASK_DIFF, models_text, task_models
 from .events import EventBus
 from .gateway import Completion, Gateway, GatewayError, ProviderError, blocks_to_prompt_text
 from .gateway.base import BROKE_OFF, GOES_ON, INVALID_JSON, cost_usd, goes_on, tool_result_block, until_cancelled
+from .gateway.text_calls import from_text
 from .gpu_card import AGENT, ASKER, CHAT, PERSON_WORDS, GpuCard, aside, named, rank
 from .projects import ProjectError, get_project, list_projects, resolve_inside
 from .secret_filter import clean
@@ -179,6 +182,17 @@ CUT_CALL = ("[AFO hub] Your last answer was cut off - it ran out of room (the mo
             "call, a long file in parts (write_file with its first part, then edit_file to add the rest), and think "
             "briefly before the call.")  # fmt: skip
 MAX_CUTS = 2
+# The call being answered was read from the model's text and may be an example it wrote, not a call it made (the
+# «Чаты» audit, Ч6): a trusted chat asks about it as an asking one does. Not so for a model the person's probe found
+# to write its calls as text (hub/tool_probe.py) - that is how its real calls come.
+GUESSED: ContextVar[bool] = ContextVar("guessed_call", default=False)
+
+
+def _mode(settings: dict[str, Any]) -> str:
+    """The chat's mode for the call at hand: «ask» in a trusted chat while the call is a guess (GUESSED)."""
+    return "ask" if settings["mode"] == "trusted" and GUESSED.get() else settings["mode"]
+
+
 # (portion 10, step 2: Б3) a local model's one answer in a chat with a project - a quarter of its window, within these
 # bounds, unless the person set their own `max_tokens`: on the live check 2026-11-30 gemma4-12b ran on after a tool's
 # result to the end of its window - 13 780 tokens, 4.5 min, nothing to show. A long call cut by it is said to the model
@@ -931,7 +945,8 @@ class ChatService:
                 continue
             sees = (model.get("capabilities") or {}).get("vision") is True
             answered = await self._answer_tools(conversation_id, completion.tool_calls, ctx, cancel, cloud=cloud,
-                                                counted=limits.autonomous, sees=sees)  # fmt: skip
+                                                counted=limits.autonomous, sees=sees,
+                                                as_text=await self._calls_as_text(model["id"]))  # fmt: skip
             failed = failures(completion.tool_calls, answered)  # Б3: the same call failing the same way again: stuck
             if failed and failed & last_failed and not cancel.is_set() and not limits.autonomous:
                 name, _asked, said = sorted(failed & last_failed)[0]
@@ -1167,15 +1182,17 @@ class ChatService:
         let: frozenset[str] = frozenset(),
         counted: bool = False,
         sees: bool = False,
+        as_text: bool = False,
     ) -> list[dict[str, Any]]:
         """Runs the calls (or answers them with `refuse` - but those in `let` -, or as not run once the user
         stopped), stores the results as one message and gives them back. `counted`: an autonomous run's - each call
         is counted (its plan standing still, D40); `sees`: the model takes pictures (page_check draws the page
-        then)."""
+        then); `as_text`: the model is known to write its calls as text - one read from its text is no guess."""
         results = []
         had_projects = bool(ctx.projects)
         for call in calls:
             picture: dict[str, Any] = {}  # a picture the call drew (29.6): kept with the chat, shown under the call
+            GUESSED.set(from_text(call["id"]) and not as_text)
             if (refuse and call["name"] not in let) or cancel.is_set():
                 results.append(tool_result_block(call["id"], call["name"], refuse or NOT_RUN, True))
                 continue
@@ -1387,7 +1404,7 @@ class ChatService:
             return done
         approval_id, chosen, comment = None, None, ""
         unsaved = self.approvals is not None and self.approvals.unsaved.holds(call["name"], args, project.root)
-        if settings["mode"] != "trusted" or unsaved:  # trust holds after reading the web too (the user's word
+        if _mode(settings) != "trusted" or unsaved:  # trust holds after reading the web too (the user's word
             # 2026-11-18) - not over the user's edits not saved yet in the window's editor (D47)
             decision = await self._decision(conversation_id, call["name"], args, project, cancel)
             if isinstance(decision, str):
@@ -1474,7 +1491,7 @@ class ChatService:
         said: str | None = ""  # asked - an answer for the chat or the project holds after reading the web too
         if settings["mode"] == "sandbox" and command in self.checks.get(conversation_id, {}).get(project.id, ()):
             said = None  # a check of its task, allowed with the batch: in its copy, unasked (61.4)
-        elif settings["mode"] == "trusted":
+        elif _mode(settings) == "trusted":
             said = await self.trusted_verdict(conversation_id, call["name"], args, project.root, project.id)
         if said:
             return said, True
@@ -1626,7 +1643,7 @@ class ChatService:
                 return READ_ONLY, True
             project = ctx.projects[0] if ctx.projects else None
             said = ""
-            if settings["mode"] == "trusted":
+            if _mode(settings) == "trusted":
                 root, pid = (project.root, project.id) if project else (None, None)
                 said = await self.trusted_verdict(conversation_id, call["name"], args, root, pid,
                                                   wipes=cls == "destructive")  # fmt: skip
@@ -1688,9 +1705,14 @@ class ChatService:
             await self.approvals.refused(tool, args, said, conversation_id=conversation_id, project_id=project_id)
         return said
 
+    async def _calls_as_text(self, model_id: str) -> bool:
+        """The person's probe of the model found that it writes its tool calls as text (hub/tool_probe.py)."""
+        found = await self._db.acall(tool_probe.results)
+        return (found.get(model_id) or {}).get("result") == "text"
+
     async def _trusted(self, conversation_id: str) -> bool:
         settings = await self._db.acall(lambda conn: store.context_settings(conn, conversation_id))
-        return settings["mode"] == "trusted"
+        return _mode(settings) == "trusted"
 
     async def web_trusted(self, conversation_id: str) -> bool:
         """A trusted chat reads the web without asking (the user's word 2026-10-28) - unless a local-only project is
