@@ -2,6 +2,7 @@
 which project, answering from it, and the message following the answer - against a stand-in Bot API."""
 
 import asyncio
+import contextlib
 import html
 import json
 import re
@@ -276,6 +277,57 @@ def test_the_users_words_and_the_quiet_hours(bot):
     assert said.payload == {"text": "Пришли сводку"}
     texts = [m["text"] for m in api.sent()]
     assert texts == ["<b>Агент сообщает</b>\nСводка готова"]
+
+
+def test_what_waited_the_night_outlives_a_dropped_connection(bot, caplog):
+    """The settings' audit (Н37): in the morning the night's list was taken out before sending - the first network
+    error lost all of it, requests for approval too. Each goes now and leaves the list only once sent; on a network
+    error the rest wait for the next event or minute, and a message Telegram itself refuses is not held up by. Beside
+    it («рядом» 1 of the check): the agent's question answered in the window at night is not sent in the morning, as an
+    answered request is not."""
+    tg, api, db, _queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+    night = {"quiet": True}
+
+    async def quiet():
+        return "08:00" if night["quiet"] else None
+
+    tg._quiet = quiet
+    drops = [httpx.ConnectError("refused")]
+    answer = api.handler
+
+    def flaky(request):
+        if request.url.path.endswith("/sendMessage"):
+            if drops:
+                raise drops.pop(0)
+            if "Отвергнутое" in json.loads(request.content)["text"]:
+                return httpx.Response(400, json={"ok": False, "error_code": 400,
+                                                 "description": "Bad Request: can't parse entities"})  # fmt: skip
+        return answer(request)
+
+    tg._http = httpx.AsyncClient(transport=httpx.MockTransport(flaky))
+
+    async def scenario():
+        sub = tg._bus.subscribe(("run.*",))
+        for kind, payload in (("run.notice", {"run_id": "r1", "text": "Первое"}),
+                              ("run.question", {"run_id": "r1", "id": "q1", "question": "Какой порт?"}),
+                              ("run.notice", {"run_id": "r1", "text": "Отвергнутое"}),
+                              ("run.notice", {"run_id": "r1", "text": "Второе"}),
+                              ("run.answered", {"run_id": "r1", "id": "q1", "by": "app"})):  # fmt: skip
+            await tg._bus.publish(kind, payload)
+            assert await tg._hold(await sub.queue.get()) is True  # at night: held, or its question taken back
+        night["quiet"] = False
+        with contextlib.suppress(httpx.HTTPError):
+            await tg._hold(None)  # morning: the connection drops at the first
+        await tg._hold(None)  # the next minute
+
+    with caplog.at_level("WARNING", logger="hub.telegram"):
+        asyncio.run(scenario())
+    assert [m["text"] for m in api.sent()] == ["<b>Агент сообщает</b>\nПервое", "<b>Агент сообщает</b>\nВторое"]
+    said = [r.getMessage() for r in caplog.records if r.name == "hub.telegram"]
+    assert said == ["telegram: the night's run.notice not sent, 3 wait for the next try: ConnectError: refused",
+                    "telegram: Telegram refused the night's run.notice, dropped: sendMessage: Bad Request: can't parse "
+                    "entities"]  # fmt: skip
 
 
 def test_a_long_request_reaches_the_phone(bot):

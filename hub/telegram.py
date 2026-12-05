@@ -160,6 +160,31 @@ def buttons(approval: dict[str, Any]) -> dict[str, Any] | None:
                                  {"text": tr("Отклонить"), "callback_data": f"no:{approval['id']}"}]]}  # fmt: skip
 
 
+class Refused(httpx.HTTPError):
+    """Telegram's own refusal - its answer «ok: false» -, `code` its error_code: a 429 (too many requests) or a 5xx
+    passes, another (a bad request, the bot blocked) is the same at any try."""
+
+    def __init__(self, message: str, code: Any) -> None:
+        super().__init__(message)
+        self.code = code if isinstance(code, int) else 0
+
+    @property
+    def lasting(self) -> bool:
+        return self.code != 429 and self.code < 500
+
+
+ANSWERED = ("approval.decided", "run.answered")  # a request or a question answered: a held one of it is not sent
+
+
+def _answers(event: Any, held: tuple[str, dict[str, Any]]) -> bool:
+    """Whether `event` answers the held request (approval.decided) or the agent's question (run.answered)."""
+    kind, payload = held
+    if event.type == "approval.decided":
+        gone = (event.payload.get("approval") or {}).get("id")
+        return gone is not None and (payload.get("approval") or {}).get("id") == gone
+    return kind == "run.question" and payload.get("id") is not None and payload.get("id") == event.payload.get("id")
+
+
 def why(exc: BaseException) -> str:
     """What went wrong, for the log: the kind of error and its text - a dropped connection has no text (23.1)."""
     text = str(exc).strip()
@@ -190,6 +215,7 @@ class TelegramBot:
         self._offset = 0
         self._quiet = quiet  # the quiet hours now: their end, or None (9.7, Q23)
         self._held: list[tuple[str, dict[str, Any]]] = []  # what waits for the morning
+        self._trouble = ""  # why the night's list did not go through last time (said once)
 
     def start(self) -> None:
         self._tasks = [asyncio.create_task(self._poll()), asyncio.create_task(self._follow())]
@@ -215,7 +241,8 @@ class TelegramBot:
                 await http.aclose()
         body = response.json()
         if not body.get("ok"):
-            raise httpx.HTTPError(f"{method}: {body.get('description', response.status_code)}")
+            raise Refused(f"{method}: {body.get('description', response.status_code)}",
+                          body.get("error_code") or response.status_code)  # fmt: skip
         return body["result"]
 
     async def me(self) -> dict[str, Any]:
@@ -289,7 +316,7 @@ class TelegramBot:
 
     async def _follow(self) -> None:
         subscription = self._bus.subscribe(("approval.requested", "approval.decided", "run.finished",
-                                            "run.question", "run.notice", "goal.status"))  # fmt: skip
+                                            "run.question", "run.answered", "run.notice", "goal.status"))  # fmt: skip
         while True:
             try:
                 event = await asyncio.wait_for(subscription.queue.get(), 60)
@@ -307,23 +334,46 @@ class TelegramBot:
 
     async def _hold(self, event: Any) -> bool:
         """In the quiet hours requests and the agent's words wait for the morning (Q23); then they go, in order -
-        a request answered in the window meanwhile is not sent at all. True when this event waits."""
+        a request or a question answered in the window meanwhile is not sent at all. True when this event waits.
+
+        Each held one leaves the list only once sent (the settings' audit, Н37: the list was taken out before sending,
+        and the first network error lost all of it): on a network error the rest - and this event behind them - wait
+        for the next event or minute; one Telegram itself refuses is dropped, it would be refused at any try."""
         quiet = await self._quiet() if self._quiet is not None else None
+        if event is not None and event.type in ANSWERED:
+            kept = [h for h in self._held if not _answers(event, h)]
+            answered_held = len(kept) != len(self._held)
+            self._held = kept
+            if answered_held or event.type == "run.answered":
+                return True  # its request never went out: nothing to edit; an answered question: nothing to say
         if quiet is not None:
-            if event is None:
-                return True
-            if event.type == "approval.decided":
-                gone = (event.payload.get("approval") or {}).get("id")
-                kept = [h for h in self._held if (h[1].get("approval") or {}).get("id") != gone]
-                answered_overnight = len(kept) != len(self._held)
-                self._held = kept
-                return answered_overnight  # its request never went out: nothing to edit
+            if event is None or event.type == "approval.decided":
+                return event is None  # a request sent before the night: its message shows the answer
             self._held.append((event.type, event.payload))
             return True
-        held, self._held = self._held, []
-        for kind, payload in held:
-            await self._send(kind, payload)
+        while self._held:
+            kind, payload = self._held[0]
+            try:
+                await self._send(kind, payload)
+            except Refused as exc:
+                if not exc.lasting:
+                    return self._wait(event, kind, exc)
+                log.warning("telegram: Telegram refused the night's %s, dropped: %s", kind, exc)
+            except (httpx.HTTPError, ValueError, LookupError) as exc:  # the network, an answer that is no JSON
+                return self._wait(event, kind, exc)
+            self._held.pop(0)
+        self._trouble = ""
         return False
+
+    def _wait(self, event: Any, kind: str, exc: BaseException) -> bool:
+        """The night's list not sent through: it waits, this event behind it; the same trouble is said once."""
+        if event is not None:
+            self._held.append((event.type, event.payload))
+        if why(exc) != self._trouble:
+            self._trouble = why(exc)
+            log.warning("telegram: the night's %s not sent, %s wait for the next try: %s", kind, len(self._held),
+                        self._trouble)  # fmt: skip
+        return True
 
     async def _say(self, chat: int, text: str, short: str, **extra: Any) -> Any:
         """sendMessage (HTML). A message Telegram refuses as too long - it counts what is seen, and we may count
