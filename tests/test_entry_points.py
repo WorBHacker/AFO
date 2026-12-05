@@ -7,13 +7,14 @@ import subprocess
 import sys
 import time
 from datetime import date, datetime, timedelta
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
 
 from common import crashes
 from common.paths import DATA_DIR_ENV, PROJECT_ROOT
-from hub.settings import PORT_ENV
+from hub.settings import DEFAULT_LLAMA_SWAP_URL, LLAMA_SWAP_URL_ENV, PORT_ENV
 
 
 def free_port() -> int:
@@ -24,7 +25,9 @@ def free_port() -> int:
 
 @pytest.fixture
 def env(isolated_data_dir):
-    return {**os.environ, DATA_DIR_ENV: str(isolated_data_dir), PORT_ENV: str(free_port())}
+    # nor the person's llama-swap on 8080 (ВО82): port 9, where nothing listens
+    return {**os.environ, DATA_DIR_ENV: str(isolated_data_dir), PORT_ENV: str(free_port()),
+            LLAMA_SWAP_URL_ENV: "http://127.0.0.1:9"}  # fmt: skip
 
 
 def run(env, *args, timeout=60):
@@ -57,6 +60,12 @@ def stop_tree(process: subprocess.Popen) -> None:
     else:
         process.terminate()
     process.wait(timeout=30)
+
+
+def test_the_hubs_started_here_never_reach_the_persons_llama_swap(env):
+    """ВО82: the environment of this file's hubs and windows had no llama-swap address, so they took the default -
+    the person's own llama-swap on 8080: its models into the test's catalog, `/running` in the status loop."""
+    assert urlsplit(env.get(LLAMA_SWAP_URL_ENV, DEFAULT_LLAMA_SWAP_URL)).port != urlsplit(DEFAULT_LLAMA_SWAP_URL).port
 
 
 def test_hub_serves_and_refuses_a_second_copy(env, isolated_data_dir):
