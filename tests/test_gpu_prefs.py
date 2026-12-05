@@ -235,6 +235,23 @@ def test_the_record_comes_before_the_value_and_a_value_not_afos_is_not_shown_as_
     assert store.read(r"C:\Apps\Telegram.exe") == "GpuPreference=2;"  # the person's, left as it is
 
 
+def test_giving_back_looks_at_the_preference_and_keeps_windows_fields(key, hub):  # noqa: F811
+    """The settings' audit (Н44): «Вернуть как было» compared the whole value with what AFO wrote - Windows adding a
+    field of its own beside AFO's made the program «left»: its record gone, `GpuPreference=1` kept, and AFO could not
+    give it back any more. The GpuPreference field decides now; Windows' fields stay as they are."""
+    store = gpu_prefs.Registry()
+    prefs = gpu_prefs.Prefs(hub.app.state.db, store)
+    for exe in (r"C:\Apps\app.exe", r"C:\Apps\one.exe"):
+        assert hub.portal.call(prefs.move, exe)
+        store.write(exe, "GpuPreference=1;SwapEffectUpgradeEnable=1;")  # Windows' own field beside AFO's
+    assert hub.portal.call(prefs.give_back_one, r"C:\Apps\one.exe")
+    assert store.read(r"C:\Apps\one.exe") == "SwapEffectUpgradeEnable=1;"
+    back = hub.portal.call(prefs.give_back)
+    assert r"C:\Apps\app.exe" in back["given_back"] and r"C:\Apps\app.exe" not in back["left"]
+    assert store.read(r"C:\Apps\app.exe") == "SwapEffectUpgradeEnable=1;"
+    assert hub.app.state.db.call(gpu_prefs.load_moved) == {}
+
+
 ORPHAN = """import subprocess, sys
 subprocess.Popen([sys.executable, "-c", sys.argv[1], *sys.argv[2:]], creationflags=subprocess.CREATE_NO_WINDOW)
 """  # starts its argument and ends: what it started is nobody's child here - as a program the person started

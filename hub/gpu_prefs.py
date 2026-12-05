@@ -193,20 +193,29 @@ class Prefs:
             log.info("no longer AFO's in Windows' «Графика», records dropped: %s", ", ".join(gone))
         return gone
 
+    async def _back(self, exe: str, record: dict[str, Any]) -> bool:
+        """One value as it was before AFO, when its GpuPreference is still AFO's «Энергосбережение» - the field, not
+        the whole value: Windows may write a field of its own beside it since (the settings' audit, Н44), and that one
+        stays; the GpuPreference that was there before comes back, or none. False - the person chose otherwise since:
+        theirs, left as it is."""
+        now = await asyncio.to_thread(self.store.read, exe)
+        if now != record["wrote"] and preference(now) != POWER_SAVING:
+            return False
+        before = record.get("before")
+        back = before if now == record["wrote"] else with_preference(now, preference(before))
+        await asyncio.to_thread(self.store.write, exe, back)
+        return True
+
     async def give_back_one(self, exe: str) -> bool:
         """One program back as it was before AFO - when the value is still AFO's; its record goes either way."""
         async with self._lock:
             moved = await self._db.acall(load_moved)
-            record = next((r for e, r in moved.items() if e.lower() == exe.lower()), None)
-            if record is None:
+            name = next((e for e in moved if e.lower() == exe.lower()), None)
+            if name is None:
                 return False
-            name = next(e for e in moved if e.lower() == exe.lower())
-            now = await asyncio.to_thread(self.store.read, name)
-            if now == record["wrote"]:
-                await asyncio.to_thread(self.store.write, name, record["before"])
-            del moved[name]
-            await self._db.acall(lambda conn: _save_moved(conn, moved))
-            return now == record["wrote"]
+            given = await self._back(name, moved[name])
+            await self._db.acall(lambda conn: _forget(conn, [name]))
+            return given
 
     async def give_back(self) -> dict[str, list[str]]:
         """«Вернуть как было»: each value AFO wrote, as it was before - when it is still AFO's; one the person changed
@@ -215,12 +224,7 @@ class Prefs:
             moved = await self._db.acall(load_moved)
             back, left = [], []
             for exe, record in moved.items():
-                now = await asyncio.to_thread(self.store.read, exe)
-                if now == record["wrote"]:
-                    await asyncio.to_thread(self.store.write, exe, record["before"])
-                    back.append(exe)
-                else:
-                    left.append(exe)
+                (back if await self._back(exe, record) else left).append(exe)
                 await self._db.acall(lambda conn, e=exe: _forget(conn, [e]))  # each after its value (Н45)
         log.info("given back to Windows' choice: %d; left as the person set them: %d", len(back), len(left))
         return {"given_back": back, "left": left}
