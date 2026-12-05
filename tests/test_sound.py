@@ -995,9 +995,18 @@ def test_a_scene_that_speaks_has_its_narrators_line_said_by_the_person_in_its_fr
         with pytest.raises(HubError, match="сцена 2 «говорит в кадре», а реплики у неё нет"):
             client.join_film(film_id)
         client.update_scene(film_id, 2, {"speaks": False})
-        client.update_film(film_id, {"voice": ""})  # no narrator
-        with pytest.raises(HubError, match="диктора у фильма нет"):
-            client.join_film(film_id)
+        # (the Studio's audit, Б4) no narrator: «говорит в кадре» has nothing to say. It refused the join - «диктора у
+        # фильма нет» - with the marks' boxes hidden in the window (they are shown only with a narrator): a film that
+        # could not be joined, and nothing to click. Now the mark does nothing without a voice, and stays for the day
+        # one is chosen again
+        silent = client.update_film(film_id, {"voice": ""})["film"]
+        marks = [s["speaks"] for s in silent["scenes"]]
+        assert any(marks)
+        made = len(lipped())
+        client.join_film(film_id)
+        bare = _until(hub, film_id, lambda f: f["status"] == "ready" and (f["file"] or f["error"]), timeout=60)
+        assert bare["error"] == "" and bare["file"] and len(lipped()) == made  # no lips made: nobody speaks
+        assert [s["speaks"] for s in bare["scenes"]] == marks
     finally:
         server.shutdown()
 

@@ -1114,14 +1114,13 @@ class Director:
                         lengths: list[float]) -> list[tuple[Any, ...]]:  # fmt: skip
         """(57.4) The scenes where the person in the frame says the narrator's line: (the scene's place among the
         clips, its line's among the plan's lines, the scene, its job, where it begins, its length). Such a scene
-        with no narrator, no line, or «Губы под голос» not here - refused before anything begins."""
+        with no line, or «Губы под голос» not here - refused before anything begins. A film with no narrator has no
+        such scenes (the Studio's audit, Б4): the mark does nothing then, as a line is not read without a voice - it
+        refused the join («диктора у фильма нет») while the window hides the marks of a film without a narrator; the
+        marks stay for the day a voice is chosen again."""
         speaking = [k for k, s in enumerate(found["scenes"]) if s["speaks"]]
-        if not speaking:
+        if not speaking or not found["voice"]:
             return []
-        first = found["scenes"][speaking[0]]["n"]
-        if not found["voice"]:
-            raise DirectorError(tr("сцена {n} «говорит в кадре», а диктора у фильма нет: выберите голос — «Звук "
-                                   "фильма» → «Диктор»", n=first), 422)  # fmt: skip
         if silent := [found["scenes"][k]["n"] for k in speaking if not found["scenes"][k]["say"]]:
             raise DirectorError(tr("сцена {n} «говорит в кадре», а реплики у неё нет — напишите, что она говорит",
                                    n=silent[0]), 422)  # fmt: skip
