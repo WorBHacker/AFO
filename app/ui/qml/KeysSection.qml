@@ -67,9 +67,11 @@ Column {
             kind: "primary"
             text: qsTr("Сохранить ключ")
             enabled: name.text.trim() !== "" && host.text.trim() !== ""
-            onClicked: { AgentKeys.save(name.text, host.text, header.text, prefix.text, value.text); value.text = "" }
+            onClicked: AgentKeys.save(name.text, host.text, header.text, prefix.text, value.text)
         }
     }
+    // the key's field empties when the hub has it: a refused save keeps the key typed (Н34)
+    Connections { target: AgentKeys; function onSaved() { value.text = "" } }
     Text {
         visible: AgentKeys.error !== ""
         width: parent.width

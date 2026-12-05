@@ -202,6 +202,11 @@ Sheet {
                     placeholderText: entry.modelData.set ? qsTr("Новое значение, чтобы заменить") : entry.modelData.hint
                     onAccepted: if (save.enabled) save.clicked()
                     Connections { target: sheet; function onCleared() { value.text = "" } }
+                    // emptied when the hub has it: a refused save (the ticket lapsed) keeps the key typed (Н34)
+                    Connections {
+                        target: Services
+                        function onSaved(name) { if (name === entry.modelData.name) value.text = "" }
+                    }
                 }
                 PlainButton {
                     id: save
@@ -209,7 +214,7 @@ Sheet {
                     kind: "primary"
                     text: qsTr("Сохранить")
                     enabled: value.text.trim() !== "" && !Services.busy
-                    onClicked: { Services.save(entry.modelData.name, value.text); value.text = "" }
+                    onClicked: Services.save(entry.modelData.name, value.text)
                 }
             }
             Flow {

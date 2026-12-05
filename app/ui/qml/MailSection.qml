@@ -11,6 +11,8 @@ Column {
     property bool custom: false
 
     function clear() { password.text = "" }  // the sheet closed: a password typed and not saved goes (Н33)
+    // emptied when the hub has it: a refused save (the ticket lapsed) keeps the password typed (Н34)
+    Connections { target: Mail; function onSaved() { password.text = "" } }
 
     component Note: Text {
         width: parent.width
@@ -89,11 +91,8 @@ Column {
                 kind: "primary"
                 text: qsTr("Подключить")
                 enabled: (address.text.trim() !== "" || Mail.connected) && !Mail.busy
-                onClicked: {
-                    Mail.save(address.text || Mail.address, password.text, imapHost.text, imapPort.text,
-                              smtpHost.text, smtpPort.text)
-                    password.text = ""
-                }
+                onClicked: Mail.save(address.text || Mail.address, password.text, imapHost.text, imapPort.text,
+                                     smtpHost.text, smtpPort.text)
             }
             PlainButton {
                 visible: Mail.connected

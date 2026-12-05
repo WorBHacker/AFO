@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 class AgentKeys(QObject):
     changed = Signal()
+    saved = Signal()  # a key is in the hub: the key's field empties now, not at the click (Н34)
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -45,13 +46,15 @@ class AgentKeys(QObject):
 
         self.app._call(lambda: self.app.client.agent_keys(), show, lambda _e: None)
 
-    def _run(self, fn, said: str) -> None:
+    def _run(self, fn, said: str, done=None) -> None:
         self._error = ""
 
         def ok(data: dict[str, Any]) -> None:
             self._keys = data.get("keys", [])
             self.app.flash(said)
             self.changed.emit()
+            if done is not None:
+                done()
 
         def failed(error: Exception) -> None:
             self._error = str(error)
@@ -71,7 +74,9 @@ class AgentKeys(QObject):
             self.changed.emit()
             return
         self._run(
-            lambda: self.app.client.set_agent_key(name, body, ticket), tr("Ключ «{name}» сохранён в хабе", name=name)
+            lambda: self.app.client.set_agent_key(name, body, ticket),
+            tr("Ключ «{name}» сохранён в хабе", name=name),
+            self.saved.emit,
         )
 
     @Slot(str)

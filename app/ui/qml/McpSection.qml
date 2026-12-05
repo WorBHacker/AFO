@@ -195,12 +195,17 @@ Column {
                     placeholderText: qsTr("Ключи заново: KEY=значение; KEY2=значение")
                     onAccepted: if (envSave.enabled) envSave.clicked()  // clicked() fires past `enabled` (Н42 d)
                     Connections { target: section; function onCleared() { envField.text = "" } }
+                    // emptied when the hub has them: a refused save keeps the keys typed (Н34)
+                    Connections {
+                        target: Mcp
+                        function onEnvSaved(name) { if (name === server.modelData.name) envField.text = "" }
+                    }
                 }
                 PlainButton {
                     id: envSave
                     text: qsTr("Сохранить ключи")
                     enabled: envField.text.trim() !== "" && !Mcp.busy
-                    onClicked: { Mcp.setEnv(server.modelData.name, envField.text); envField.text = "" }
+                    onClicked: Mcp.setEnv(server.modelData.name, envField.text)
                 }
             }
             Item { width: 1; height: 4 }
@@ -255,10 +260,12 @@ Column {
             iconName: "plus"
             text: Mcp.busy ? qsTr("Запускаю…") : qsTr("Добавить и запустить")
             enabled: newName.text.trim() !== "" && newTarget.text.trim() !== "" && !Mcp.busy
-            onClicked: {
-                Mcp.add(newName.text, newTarget.text, newEnv.text)
-                newName.text = ""; newTarget.text = ""; newEnv.text = ""
-            }
+            onClicked: Mcp.add(newName.text, newTarget.text, newEnv.text)
+        }
+        // emptied when the hub has the server: a refused one keeps what was typed (Н34)
+        Connections {
+            target: Mcp
+            function onAdded() { newName.text = ""; newTarget.text = ""; newEnv.text = "" }
         }
     }
     Text {

@@ -76,6 +76,7 @@ def choice_rows(models: list[dict[str, Any]], picked: set[str], query: str) -> t
 
 class Connections(QObject):
     changed = Signal()
+    saved = Signal(str)  # a connection's value is in the hub: its field empties now, not at the click (Н34)
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -300,6 +301,7 @@ class Connections(QObject):
                 else tr("Сохранено") if kept \
                 else tr("Работает только до перезапуска AFO: хранилище паролей Windows недоступно")  # fmt: skip
             self._notes[name] = {"ok": kept and not errors, "text": text}
+            self.saved.emit(name)
             if kept:
                 self.app.flash(tr("«{title}» сохранено в хабе", title=self._title(name)))
             else:

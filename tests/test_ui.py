@@ -3695,6 +3695,68 @@ def test_what_was_typed_goes_with_the_closed_sheet(qapp):
         quick.close()
 
 
+def test_a_refused_save_keeps_what_was_typed(qapp):
+    """The settings' audit (Н34): a field was emptied by the click, before the hub answered - ten minutes idle, a
+    long key pasted, «Сохранить» → «Подключения закрылись», and the key was gone. Now each field empties when its save
+    succeeded; a refused one keeps the text for the next try. Enter twice in a field still saves once (Н42 d)."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        conns = app.connections
+        sheet = quick.window.findChild(QObject, "connectionsSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and conns.state == "new")
+        conns.createPassword("секрет-1", "секрет-1")
+        wait_until(lambda: conns.state == "open" and not app.bg.busy)
+        body = sheet.property("contentItem")
+        typed = {"value_anthropic_api_key": "sk-ant-long", "keyName": "weather", "keyHost": "api.weather.example",
+                 "keyValue": "w-1", "mailAddress": "anna@ya.ru", "mailPassword": "app-pass", "mcpNewName": "notes",
+                 "mcpNewTarget": "python server.py", "mcpNewEnv": "TOKEN=t-1"}  # fmt: skip
+        for name, text in typed.items():
+            item_named(body, name).setProperty("text", text)
+        client.ticket = "lapsed"  # ten minutes without a change: the hub forgot the ticket
+
+        def press(name: str) -> None:
+            QMetaObject.invokeMethod(item_named(body, name), "clicked")
+
+        press("save_anthropic_api_key")
+        wait_until(lambda: conns.error == "Подключения закрылись: введите пароль снова" and not app.bg.busy)
+        press("keySave")
+        wait_until(lambda: app.agent_keys.error and not app.bg.busy)
+        press("mailSave")
+        wait_until(lambda: app.mail_view.note and not app.mail_view.busy and not app.bg.busy)
+        press("mcpAdd")
+        wait_until(lambda: app.mcp_view.error and not app.mcp_view.busy and not app.bg.busy)
+        assert {name: item_named(body, name).property("text") for name in typed} == typed  # all kept
+        assert client.secret_calls == [] and client.key_calls == [] and client.mail_calls == []
+
+        conns.unlock("секрет-1")
+        wait_until(lambda: conns.state == "open" and not app.bg.busy)
+        value = item_named(body, "value_anthropic_api_key")
+        QMetaObject.invokeMethod(value, "accepted")
+        QMetaObject.invokeMethod(value, "accepted")  # Enter twice: once
+        wait_until(lambda: not conns.busy and not app.bg.busy)
+        wait_until(lambda: item_named(body, "value_anthropic_api_key").property("text") == "")  # the row made anew
+        assert client.secret_calls == [("set", "anthropic_api_key", "sk-ant-long")]
+        for button in ("keySave", "mailSave", "mcpAdd"):
+            press(button)
+            wait_until(lambda: not app.bg.busy and not app.mail_view.busy and not app.mcp_view.busy)
+        wait_until(lambda: all(item_named(body, name).property("text") == "" for name in
+                               ("keyValue", "mailPassword", "mcpNewName", "mcpNewTarget", "mcpNewEnv")))  # fmt: skip
+        assert client.key_calls[0][1]["value"] == "w-1" and client.mail_calls[0][1]["password"] == "app-pass"
+        assert client.mcp_calls[0] == ("add", "notes", "python server.py", "TOKEN=t-1")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_autostart(app):
     wait_until(lambda: app.autostart.get("llama_swap") is True)
     app.setAutostart("login", True)

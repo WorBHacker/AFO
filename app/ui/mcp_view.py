@@ -66,6 +66,8 @@ def server_rows(data: dict[str, Any], opened: set[str]) -> list[dict[str, Any]]:
 
 class McpView(QObject):
     changed = Signal()
+    added = Signal()  # a server is in the hub: the fields of «Добавить сервер» empty now, not at the click (Н34)
+    envSaved = Signal(str)  # a server's keys are in the hub: its «Ключи заново» empties
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -130,8 +132,9 @@ class McpView(QObject):
     def add(self, name: str, target: str, env: str) -> None:
         name, target, ticket, env = name.strip(), target.strip(), self.app.connections.ticket, env_lines(env)
 
-        def added(server: dict[str, Any]) -> None:
+        def done(server: dict[str, Any]) -> None:
             self._opened.add(server["name"])
+            self.added.emit()
             if server.get("state") == "error":
                 self.app.flash(tr("Сервер «{name}» добавлен, но не запустился", name=server["name"]), error=True)
             else:
@@ -139,7 +142,7 @@ class McpView(QObject):
                                   count=len(server.get("tools", []))))  # fmt: skip
 
         if name and target and not self._busy:  # not a second time while the first is on its way (Н42 d)
-            self._run(lambda: self.app.client.add_mcp_server(name, target, env, ticket), added)
+            self._run(lambda: self.app.client.add_mcp_server(name, target, env, ticket), done)
 
     @Slot(str, bool)
     def setEnabled(self, name: str, enabled: bool) -> None:
@@ -151,9 +154,12 @@ class McpView(QObject):
         ticket, env = self.app.connections.ticket, env_lines(env)
         if self._busy:
             return
-        self._run(lambda: self.app.client.set_mcp_server(name, ticket, env=env),
-                  lambda _r: self.app.flash(tr("Ключи сервера «{name}» сохранены, сервер перезапущен",
-                                               name=name)))  # fmt: skip
+
+        def done(_server: dict[str, Any]) -> None:
+            self.envSaved.emit(name)
+            self.app.flash(tr("Ключи сервера «{name}» сохранены, сервер перезапущен", name=name))
+
+        self._run(lambda: self.app.client.set_mcp_server(name, ticket, env=env), done)
 
     @Slot(str)
     def restart(self, name: str) -> None:
