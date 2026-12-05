@@ -196,9 +196,10 @@ def change_schedule(conn: sqlite3.Connection, sid: str, data: dict[str, Any], no
     next_at, until = after.isoformat(timespec="minutes") if after else None, None
     # a start that waits for the quiet hours' end stays as it is when the trigger does: counted anew, its time was a
     # day on, the window still saying «ждёт утра», and that start was lost. Another time set, or a morning already
-    # there (the schedule was off through it), ends the wait
+    # there that the schedule was off through, ends the wait - a schedule that was on keeps it, its morning come or
+    # not: a change between the morning and the next tick lost that start too (the internal errors' audit, «Мельче»)
     waits = found["waiting_until"] and checked["trigger"] == found["trigger"]
-    if waits and datetime.fromisoformat(found["waiting_until"]) > now:
+    if waits and (found["enabled"] or datetime.fromisoformat(found["waiting_until"]) > now):
         next_at, until = found["next_at"], found["waiting_until"]
     conn.execute(
         "UPDATE schedules SET title = ?, goal = ?, starts_on = ?, computer = ?, enabled = ?, next_at = ?,"

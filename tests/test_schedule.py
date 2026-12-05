@@ -380,3 +380,28 @@ def test_a_schedule_changed_while_it_waits_for_the_morning_still_starts(db):
     assert first == ["run-1"]
     assert (moved["next_at"], moved["waiting_until"]) == ("2026-10-29T06:00", None)
     assert (late["next_at"], late["waiting_until"]) == ("2026-10-31T06:00", None) and at_noon == []
+
+
+def test_a_schedule_changed_after_its_morning_came_but_before_the_tick_still_starts(db):
+    """The internal errors' audit, «Мельче» after ВО113: the wait was kept by a change only while its morning was
+    still ahead - a change in the seconds between the morning and the next tick (renamed at 8:00:10, the tick at
+    8:00:20) ended it as if the schedule had been off through the morning, and that start was lost. Now a schedule
+    that was on keeps its wait whatever the time; one that was off through the morning still loses it."""
+    clock = {"now": datetime(2026, 10, 27, 22, 0)}
+    scheduler = sc.Scheduler(db, EventBus(db), Agents(), now=lambda: clock["now"])
+    at_three = {"kind": "time", "every": "day", "at": "03:00"}
+    sid = db.call(lambda c: sc.add_schedule(c, {"goal": GOAL, "trigger": at_three}, clock["now"]))["id"]
+
+    async def go():
+        clock["now"] = datetime(2026, 10, 28, 3, 0, 30)
+        assert await scheduler.tick() == []  # the quiet hours: it waits for eight
+        renamed = db.call(lambda c: sc.change_schedule(c, sid, {"title": "Сводка"}, datetime(2026, 10, 28, 8, 0, 10)))
+        clock["now"] = datetime(2026, 10, 28, 8, 0, 20)
+        return renamed, await scheduler.tick()
+
+    try:
+        renamed, started = asyncio.run(go())
+    finally:
+        asyncio.run(scheduler.stop())
+    assert (renamed["next_at"], renamed["waiting_until"]) == ("2026-10-28T03:00", "2026-10-28T08:00"), renamed
+    assert started == ["run-1"]  # on the old code: nothing, the next time counted a day on
