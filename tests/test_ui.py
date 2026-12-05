@@ -14388,6 +14388,103 @@ def test_the_directors_film_gets_a_narrator_music_and_the_parts_of_sound_by_clic
         quick.close()
 
 
+def test_the_films_read_anew_do_not_undo_what_an_event_said(app):
+    """The Studio's audit, Б19: the answer of `GET /v1/films` replaced what the window knew of the films, whatever
+    had come meanwhile - «пишу сценарий…» again over a script an event had brought, a film begun meanwhile gone from
+    the list, a deleted one back. Now a film is taken from the list only if it is not older than what is known of
+    it (`updated_at`, as the other answers are taken), and what came while the list was on its way stays."""
+    client, films = app.client, app.film_view
+    lamp = client.new_film({"idea": "Ролик о латунной лампе", "seconds": 15})["film"]
+    lamp |= {"status": "writing", "updated_at": "2026-12-05T10:00:00.000Z"}
+    client.films_list.append({**lamp, "id": "f0", "idea": "Старый ролик", "status": "draft",
+                              "updated_at": "2026-12-01T10:00:00.000Z"})  # fmt: skip
+    films.load()
+    wait_until(lambda: not app.bg.busy and films.hasFilm)
+    assert films.state == "writing" and [c["id"] for c in films.filmChoices] == ["", "f1", "f0"]
+
+    films.load()  # the Studio shown again; before the answer comes the hub says more
+    written = {**lamp, "status": "ready", "scenes": film_scenes("new", "new", "new", "new"),
+               "updated_at": "2026-12-05T10:00:05.000Z"}  # fmt: skip
+    send(app, "film.changed", {"film": written})  # the script is written
+    send(app, "film.changed", {"film": {**lamp, "id": "f9", "idea": "Ролик из другого окна", "status": "draft",
+                                        "updated_at": "2026-12-05T10:00:06.000Z"}})  # fmt: skip
+    send(app, "film.deleted", {"id": "f0"})
+    wait_until(lambda: not app.bg.busy)
+    assert films.state == "ready" and films.hasScenes  # on the old code: «writing» again, no scenes
+    assert [c["id"] for c in films.filmChoices] == ["", "f9", "f1"]  # on the old code: f9 gone, f0 back
+
+    client.films_list[:] = [{**written, "status": "filming", "updated_at": "2026-12-05T10:01:00.000Z"}]
+    films.load()  # nothing came meanwhile: the list is the hub's truth - a later state, and f9 is not there
+    wait_until(lambda: not app.bg.busy and films.state == "filming")
+    assert [c["id"] for c in films.filmChoices] == ["", "f1"]
+    client.films_list.clear()  # the open film deleted while the window was away: a new one on the screen
+    films.load()
+    wait_until(lambda: not app.bg.busy and not films.hasFilm)
+    assert [c["id"] for c in films.filmChoices] == [""]
+
+
+def test_a_refused_own_music_leaves_the_film_begun_and_open(qapp, tmp_path):
+    """The Studio's audit, Б19: «Собрать сценарий» of a film not begun, with the person's own music chosen, begins
+    the film in the hub and then gives it the file - and when the hub refused the file (not a sound, too large), the
+    film stayed in the hub as a draft while the screen stayed on «Новый ролик»: every next click began one more. Now
+    the film begun is opened with the reason said, and the next click is about it. Real QML, clicks."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text", "picture", "frames"],
+                                 "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        update = client.update_film
+
+        def refuses(film_id, fields):
+            if fields.get("music_path"):  # as the hub refuses a file that is no sound
+                client.film_calls.append(("update", film_id, fields))
+                raise HubError("музыка — файл mp3, wav, ogg, flac или m4a", status=422)
+            return update(film_id, fields)
+
+        client.update_film = refuses
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films = app.film_view
+        app.visual_view.open("")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        wait_until(lambda: not app.bg.busy and films.available)
+        studio = window.findChild(QObject, "studioView")
+        window.grabWindow()
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.kind == "director")
+        director = item_named(studio, "directorView")
+        films.setDirector("llama-swap/coder")
+        item_named(director, "filmIdea").setProperty("text", "Ролик о чайнике")
+        (tmp_path / "song.txt").write_bytes(b"not a sound")
+        films.chooseMusic(str(tmp_path / "song.txt"))  # the file dialog's answer: kept for «Собрать сценарий»
+        assert films.music == "file" and client.film_calls == []
+        write = item_named(director, "filmWrite")
+        click(window, write)
+        wait_until(lambda: not app.bg.busy and app.flashText != "")
+        assert [c[0] for c in client.film_calls] == ["new", "update"] and len(client.films_list) == 1
+        assert films.hasFilm and films.filmName == "Ролик о чайнике"  # on the old code: «Новый ролик» still
+        assert app.flashText == "Файл музыки не взять: музыка — файл mp3, wav, ogg, flac или m4a"
+        assert films.music == "" and [c["id"] for c in films.filmChoices] == ["", "f1"]
+        window.grabWindow()
+        assert write.property("enabled")
+        click(window, write)  # again: the same film, its script asked
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1][0] == "write")
+        assert client.film_calls[-1] == ("write", "f1") and len(client.films_list) == 1  # the old code: a second film
+        assert [c[0] for c in client.film_calls] == ["new", "update", "write"] and quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_directors_look_at_the_scenes_is_switched_by_a_click_and_said_in_the_cards(qapp, tmp_path):
     """51.4: «Проверять сцены» - the film's own switch, told to the hub at the click (a film not begun keeps it for
     «Собрать сценарий»), not to be touched while the film is at work. While the director's model looks at a scene

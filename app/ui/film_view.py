@@ -91,6 +91,10 @@ class FilmView(QObject):
         self._run: set[int] = set()  # the scenes of the shooting going on: «ещё ≈» counts them
         self._asking = False  # a request of this view's is on its way
         self._cards: list[dict[str, Any]] = []
+        # (the Studio's audit, Б19) the list of films being read - how many requests are on their way -, and what
+        # came meanwhile (id -> the film, None: deleted): newer than what such a request read
+        self._listing = 0
+        self._came: dict[str, dict[str, Any] | None] = {}
 
     # ================= for QML =================
 
@@ -623,18 +627,40 @@ class FilmView(QObject):
             return
 
         def films(data: dict[str, Any]) -> None:
-            first, self._films = not self._films and not self.hasFilm, data.get("films") or []
-            now = next((f for f in self._films if f["id"] == self._film.get("id")), None)
-            if now is not None:
-                self._film = now
-            elif self.hasFilm:  # deleted meanwhile
-                self._open({})
-            elif first and self._films and not self._idea.strip():
-                self._open(self._films[0])
+            self._listed(data.get("films") or [])
             self.changed.emit()
 
-        self.app._call(lambda: self.app.client.films(), films, lambda _e: None)
+        def no_films(_error: Exception) -> None:
+            self._listing -= 1
+            if not self._listing:
+                self._came = {}
+
+        self._listing += 1
+        self.app._call(lambda: self.app.client.films(), films, no_films)
         self.app._call(lambda: self.app.client.sound(), self._take_sound, lambda _e: None)
+
+    def _listed(self, films: list[dict[str, Any]]) -> None:
+        """The hub's films, read: each taken as any other answer is (`_take`: not over a later state of it that an
+        event brought, `updated_at`), in the hub's order. What came while the list was on its way stays (the Studio's
+        audit, Б19: the answer replaced everything - «пишу сценарий…» again over a script written meanwhile, a film
+        begun meanwhile gone, a deleted one back). A film the list does not have, with nothing heard of it since:
+        deleted while the window was away."""
+        self._listing -= 1
+        came = self._came
+        if not self._listing:
+            self._came = {}
+        first = not self._films and not self.hasFilm
+        listed = [f for f in films if came.get(f["id"], f) is not None]  # not one deleted meanwhile
+        ids = [f["id"] for f in listed]
+        fresh = [f for f in self._films if came.get(f["id"]) is not None and f["id"] not in ids]  # begun meanwhile
+        for film in listed:
+            self._take(film, by_itself=False)
+        known = {f["id"]: f for f in self._films}
+        self._films = [*fresh, *(known[film_id] for film_id in ids)]
+        if self.hasFilm and not any(f["id"] == self._film["id"] for f in self._films):  # deleted meanwhile
+            self._open({})
+        elif first and self._films and not self.hasFilm and not self._idea.strip():
+            self._open(self._films[0])
 
     def load_sound(self) -> None:
         """The engine of sound and its parts, asked of the hub - «Установки» lists those that are here (portion 5)."""
@@ -666,9 +692,12 @@ class FilmView(QObject):
             filmed = [s["n"] for s in self._scenes() if s["status"] == "done" and self._clip(s) is not None]
             self._shown = filmed[-1] if filmed else 0
 
-    def _take(self, film: dict[str, Any]) -> None:
+    def _take(self, film: dict[str, Any], *, by_itself: bool = True) -> None:
         """A film as the hub has it now: among the films, and - the one open - on the screen. What is typed in the
-        fields stays: the hub's changes come while the person writes."""
+        fields stays: the hub's changes come while the person writes. `by_itself` - it came by an event or as a
+        request's answer, not with the list of films: while that list is on its way, this is newer than it."""
+        if by_itself and self._listing:
+            self._came[film["id"]] = film
         at = next((i for i, f in enumerate(self._films) if f["id"] == film["id"]), None)
         if at is None:
             self._films.insert(0, film)
@@ -898,7 +927,13 @@ class FilmView(QObject):
             if not film.get("id"):
                 made = client.new_film({k: v for k, v in (fields | added).items() if k != "photo"})["film"]
                 if own:
-                    made = client.update_film(made["id"], {"music_path": own})["film"]
+                    # the hub may refuse the file (no sound, too large) - the film is begun all the same: it is
+                    # opened with the reason said, and the next click is about it (the Studio's audit, Б19: the
+                    # screen stayed on «Новый ролик», and each click began one more draft in the hub)
+                    try:
+                        made = client.update_film(made["id"], {"music_path": own})["film"]
+                    except HubError as exc:
+                        return {"film": made, "error": exc, "said": N_("Файл музыки не взять: {error}")}
             else:
                 new = {k: v for k, v in fields.items() if k in ("photo_png", "photo") or v != film.get(k)}
                 made = client.update_film(film["id"], new)["film"] if new else film
@@ -912,7 +947,8 @@ class FilmView(QObject):
                 self._film = next((f for f in self._films if f["id"] == result["film"]["id"]), result["film"])
             self._photo, self._no_photo = {}, False
             if result.get("error"):
-                self.app.show_error(tr("Сценарий не собрать: {error}", error=result["error"]))
+                said = result.get("said") or N_("Сценарий не собрать: {error}")
+                self.app.show_error(tr(said, error=result["error"]))
 
         self._request(ask, N_("Сценарий не собрать: {error}"), then)
 
@@ -1046,9 +1082,7 @@ class FilmView(QObject):
         film_id = self._film["id"]
 
         def gone(_result: dict[str, Any]) -> None:
-            self._films = [f for f in self._films if f["id"] != film_id]
-            if self._film.get("id") == film_id:
-                self._open({})
+            self._dropped(film_id)
 
         self.app._ask(tr("Удалить ролик?"),
                       tr("Сценарий и склеенный ролик удалятся. Клипы сцен останутся в «Последних» Студии."),
@@ -1056,15 +1090,22 @@ class FilmView(QObject):
                       lambda yes: self._request(lambda: self.app.client.delete_film(film_id) or {},
                                             N_("Не удалить ролик: {error}"), gone) if yes else None)  # fmt: skip
 
+    def _dropped(self, film_id: str) -> None:
+        """A film deleted - here, or `film.deleted` from the hub: out of the films (a list of them on its way may
+        still have it), and a new one on the screen if it was the one open."""
+        if self._listing and film_id:
+            self._came[film_id] = None
+        self._films = [f for f in self._films if f["id"] != film_id]
+        if film_id and self._film.get("id") == film_id:
+            self._open({})
+
     # ================= the hub's events =================
 
     def on_event(self, kind: str, payload: dict[str, Any]) -> None:
         if kind == "film.changed" and (payload.get("film") or {}).get("id"):
             self._take(payload["film"])
         elif kind == "film.deleted":
-            self._films = [f for f in self._films if f["id"] != payload.get("id")]
-            if self.hasFilm and self._film["id"] == payload.get("id"):
-                self._open({})
+            self._dropped(str(payload.get("id") or ""))
         elif kind == "sound.changed":  # (53.6) a part's download: how far, done, stopped
             self._take_sound(payload)
             return
