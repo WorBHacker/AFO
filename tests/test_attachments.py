@@ -69,6 +69,22 @@ def test_what_a_file_becomes(tmp_path):
     assert "PDF не читается" in refused({"name": "a.pdf", "data": b64(b"%PDF-1.7\n...")})  # a broken one
 
 
+def test_a_text_file_in_utf16_is_taken(tmp_path):
+    """The «Чаты» audit, Ч14: a text file in UTF-16 - what `>` of PowerShell 5.1 writes, a log saved by Notepad as
+    «Юникод» - was refused «не текст и не картинка»: its every second byte is zero, and a zero byte meant «not text».
+    With its mark at the start (either byte order) it is text; a program's bytes are refused as before."""
+    said = "Привет из PowerShell\r\nвторая строка"
+    little, big = b"\xff\xfe" + said.encode("utf-16-le"), b"\xfe\xff" + said.encode("utf-16-be")
+    found = attachments.blocks(tmp_path, [{"name": "вывод.txt", "data": b64(little)},
+                                          {"name": "big.log", "data": b64(big)}])  # fmt: skip
+    assert [f["type"] for f in found] == ["file", "file"]
+    assert [f["text"].replace("\r\n", "\n") for f in found] == [said.replace("\r\n", "\n")] * 2
+    signs = b"".join(bytes([n, 0]) for n in range(1, 9)) * 5  # control signs, as UTF-16 has them
+    for junk in (b"\xff\xfe" + signs, b"MZ\x00\x00\x00binary"):
+        with pytest.raises(attachments.AttachmentError, match="не текст и не картинка"):
+            attachments.blocks(tmp_path, [{"name": "app.bin", "data": b64(junk)}])
+
+
 def pdf(pages: list[str]) -> bytes:
     """A PDF with a line of text on each page, made without libraries."""
     objects = ["<< /Type /Catalog /Pages 2 0 R >>", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]

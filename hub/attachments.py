@@ -132,7 +132,11 @@ def pdf_text(data: bytes) -> str:
 
 
 def decode_text(data: bytes) -> str | None:
-    """A text file's text; None for one that is not text."""
+    """A text file's text; None for one that is not text. UTF-16 with its mark at the start is text (the «Чаты»
+    audit, Ч14: what `>` of PowerShell 5.1 writes) - its every second byte is zero, which else means «not text»."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = data.decode("utf-16", errors="replace")
+        return None if _controls(text.replace("\ufffd", "\x00")) > 8 else text  # what did not decode counts too
     if b"\x00" in data[:8192]:
         return None
     try:
@@ -140,8 +144,11 @@ def decode_text(data: bytes) -> str | None:
     except UnicodeDecodeError:
         pass
     text = data.decode("cp1251", errors="replace")
-    controls = sum(1 for ch in text[:8192] if ord(ch) < 32 and ch not in "\r\n\t\f")
-    return None if controls > 8 else text
+    return None if _controls(text) > 8 else text
+
+
+def _controls(text: str) -> int:
+    return sum(1 for ch in text[:8192] if ord(ch) < 32 and ch not in "\r\n\t\f")
 
 
 def blocks(folder: Path, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
