@@ -7145,6 +7145,40 @@ def test_all_the_settings_into_a_file_and_back_after_a_look(app, tmp_path):
     assert not transfer.openFile((tmp_path / "models.json").as_uri()) and "Настройке моделей" in app.flashText
 
 
+def test_a_settings_file_with_a_bom_is_read_a_huge_one_is_not_and_a_failed_write_keeps_the_old(app, tmp_path):
+    """The settings' audit (Н69): a file saved by PowerShell 5.1 or the old Notepad (UTF-8 with a BOM) was refused
+    in English («Unexpected UTF-8 BOM»); a file of any size was read and parsed on the window's thread; the export
+    was written over the old copy on the window's thread, and a write that failed half way left it cut short. Now a
+    BOM is read, a file over 20 MB is refused unread, and the export is written off the window's thread into a
+    «.part» file that takes the old one's place only when whole - a file held by another program stays as it was."""
+    transfer = app.transfer_view
+    target = tmp_path / "bom.json"
+    target.write_bytes(b"\xef\xbb\xbf" + json.dumps(app.client.export_settings()).encode())
+    assert transfer.openFile(target.as_uri()) and transfer.fileName == "bom.json"
+    wait_until(lambda: not app.bg.busy and transfer.parts)
+    transfer.close()
+
+    huge = tmp_path / "huge.json"
+    huge.write_bytes(b" " * (21 * 1024 * 1024))
+    assert not transfer.openFile(huge.as_uri()) and app.flashText == "Файл больше 20 МБ — это не файл настроек AFO"
+
+    out = tmp_path / "out.json"
+    out.write_text("старая копия", encoding="utf-8")
+    transfer.exportTo(out.as_uri())
+    wait_until(lambda: not app.bg.busy and app.flashText.startswith("Настройки записаны"))
+    assert json.loads(out.read_text(encoding="utf-8"))["kind"] == "localchat-settings"
+    assert sorted(p.name for p in tmp_path.glob("*.json*")) == ["bom.json", "huge.json", "out.json"]  # no «.part»
+    if os.name == "nt":  # held open by another program (an editor): Windows refuses to replace it
+        out.write_text("старая копия", encoding="utf-8")
+        with open(out, "rb"):
+            transfer.exportTo(out.as_uri())
+            wait_until(lambda: not app.bg.busy and app.flashError)
+        assert "занят другой программой" in app.flashText and out.read_text(encoding="utf-8") == "старая копия"
+        assert sorted(p.name for p in tmp_path.glob("*.json*")) == ["bom.json", "huge.json", "out.json"]
+    transfer.exportTo((tmp_path / "no such folder" / "x.json").as_uri())
+    wait_until(lambda: not app.bg.busy and app.flashError and app.flashText.startswith("Файл не записан"))
+
+
 def test_a_late_answer_about_one_file_never_lands_on_the_next(app, tmp_path):
     """The settings' audit (Н64, «рядом» Р3, Р5): file A's look was slow, the sheet closed, file B opened - A's look
     came last and its lines were shown while «Загрузить выбранное» sent B; a password's ticket that came after the

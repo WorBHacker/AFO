@@ -9,6 +9,7 @@ parts behind the connections' password ask for it here; the ticket lives while t
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
 
 KIND = "localchat-settings"
 WINDOW = "window"
+FILE_MAX = 20 * 1024 * 1024  # a settings file is kilobytes; one past this is not one (Н69)
 THEMES = {"system": N_("как в системе"), "light": N_("светлая"), "dark": N_("тёмная")}
 PRIORITIES = {"balanced": N_("баланс"), "quality": N_("качество"), "speed": N_("скорость"), "price": N_("цена")}
 WINDOW_KEYS = {"ui/theme": N_("тема"), "chat/priority": N_("подбор модели: что важнее"),
@@ -148,15 +150,34 @@ class TransferView(QObject):
 
     @Slot(str)
     def exportTo(self, url: str) -> None:
+        """The hub's file with the window's part, written off the window's thread (a slow disk held it) into a
+        «.part» beside it that takes the old copy's place only when whole: a write that failed half way left the old
+        copy cut short (the settings' audit, Н69)."""
         path = Path(QUrl(url).toLocalFile() or url)
+        part = path.with_name(path.name + ".part")
         window = self._window_now()
 
-        def write(data: dict[str, Any]) -> None:
-            data = {**data, WINDOW: window}
+        def work() -> tuple[dict[str, Any], str]:
+            data = {**self.app.client.export_settings(), WINDOW: window}
+            text = json.dumps(data, ensure_ascii=False, indent=2)
             try:
-                path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                part.write_bytes(text.encode("utf-8"))
             except OSError as exc:
-                self.app.show_error(tr("Файл не записан: {error}", error=exc))
+                part.unlink(missing_ok=True)
+                return data, tr("Файл не записан: {error}", error=exc.strerror or exc)
+            try:
+                os.replace(part, path)
+            except OSError as exc:
+                part.unlink(missing_ok=True)
+                if isinstance(exc, PermissionError):  # open in an editor that does not let it be replaced
+                    return data, tr("Файл не записан: файл занят другой программой — закройте его и сохраните снова")
+                return data, tr("Файл не записан: {error}", error=exc.strerror or exc)
+            return data, ""
+
+        def written(result: tuple[dict[str, Any], str]) -> None:
+            data, error = result
+            if error:
+                self.app.show_error(error)
                 return
             cut = data.get("redacted") or 0
             if cut:
@@ -165,8 +186,7 @@ class TransferView(QObject):
                 said = tr("Настройки записаны в {file}", file=path.name)
             self.app.flash(said, ms=10000)
 
-        self.app.call_or_fail(lambda: self.app.client.export_settings(), write,
-                              lambda e: self.app.show_error(tr("Не выгружено: {error}", error=e)))  # fmt: skip
+        self.app.call_or_fail(work, written, lambda e: self.app.show_error(tr("Не выгружено: {error}", error=e)))
 
     # ---------------------------------------------------------------- back
 
@@ -175,7 +195,10 @@ class TransferView(QObject):
         """A file read and its preview asked for; False (and said why) when it is not one of ours."""
         path = Path(QUrl(url).toLocalFile() or url)
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            if path.stat().st_size > FILE_MAX:  # read on the window's thread: a huge file held it, then the hub (Н69)
+                self.app.show_error(tr("Файл больше 20 МБ — это не файл настроек AFO"))
+                return False
+            data = json.loads(path.read_text(encoding="utf-8-sig"))  # a BOM too: PowerShell 5.1, the old Notepad
         except (OSError, ValueError) as exc:
             self.app.show_error(tr("Файл не прочитан: {error}", error=exc))
             return False
