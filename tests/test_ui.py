@@ -2597,6 +2597,16 @@ def test_a_new_chats_first_message_on_its_way_holds_the_next(app):
     assert client.created == 2 and got == ["c3", "c3"] and len(client.sent) == 1
     assert restored == ["второе", "и сообщение"] and app.current == "c3" and not app.sendingNow
 
+    app.newChat()  # and the other way round: the chat is being made for a message when the goal's card asks for it
+    client.making = threading.Event()
+    app.send("сначала сообщение")
+    app.ensure_chat(got.append, got.append)
+    held, client.making = client.making, None
+    held.set()
+    wait_until(lambda: not app.bg.busy)
+    assert client.created == 3 and got[2:] == ["c4"] and app.current == "c4" and not app.sendingNow
+    del got[2:]
+
     app.newChat()  # the chat could not be made: all that asked for it hear so, and the new chat is free again
     client.create_conversation = lambda **_: (_ for _ in ()).throw(HubError("хаб занят"))
     app.ensure_chat(got.append, got.append)
