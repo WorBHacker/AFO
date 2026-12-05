@@ -10,6 +10,7 @@ import os
 import random
 import re
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -1519,6 +1520,53 @@ def test_a_command_is_read_and_changed_as_llama_swap_reads_it(tmp_path):
     given = lc.with_flags(pictures, "pictures", ["--max-vram", "12", "--diffusion-model", "F:/other.gguf"])
     assert given == pictures.replace('"F:/p.gguf" \\', '"F:/p.gguf" --max-vram 12 \\')
     assert lc.with_flags(given, "pictures", ["--max-vram", "12"]) == given
+
+
+QUOTED = """
+  "single":
+    name: "Quotes of all kinds"
+    cmd: |
+      ${llama_server} -m 'F:/models/a b.gguf'
+      --alias="a b" -c 8192 "a b"c a\\"b
+      --host 127.0.0.1 --port ${PORT}
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' own split of a command line")
+def test_a_commands_words_are_read_as_windows_splits_them(tmp_path):
+    """The audit of internal errors, ВО84 (the real llama-swap v267 on Windows): `-m 'F:/a b.gguf'` - the program gets
+    two words, `'F:/a` and `b.gguf'` (Windows takes a single quote for a letter), and AFO read one, `F:/a b.gguf`: the
+    sheet showed a file the program never got, the memory was estimated by it, and the tuning started llama-server
+    with words llama-swap does not give it. Beside it a quote inside a word (`--alias="a b"`, `"a b"c`) and `a\\"b`
+    outside quotes. Now the words are read by Windows' own rules - the same as a real program started with the line
+    gets, and as the system's own CommandLineToArgvW splits it -, and the sheet says why the file is not there: the
+    single quotes."""
+    text = CONFIG + QUOTED
+    view = lc.model_view(text, "single")
+    words = lc.arguments(view["command"])
+    assert words == the_program_gets(text, "single")
+    probe = tmp_path / "argv.py"
+    probe.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+    line = f'"{sys._base_executable}" "{probe}" {view["command"].split(" ", 1)[1]}'  # the program's own word: python
+    assert json.loads(subprocess.run(line, capture_output=True, text=True, check=True).stdout) == words[1:]
+    assert words[1:9] == ["-m", "'F:/models/a", "b.gguf'", "--alias=a b", "-c", "8192", "a bc", 'a"b']
+    assert view["file"] == "'F:/models/a" and view["context"] == 8192 and view["editable"]
+    assert "одинарные кавычки" in view["problem"]
+    assert "problem" not in lc.model_view(text, "big")
+    new = lc.edit(text, "single", {"gpu_layers": 20})  # a change beside them leaves every word as it was
+    changed = lc.arguments(lc.model_view(new, "single")["command"])
+    assert changed == the_program_gets(new, "single") and "-ngl" in changed
+    assert [w for w in changed if w not in ("-ngl", "20")] == words
+
+
+def test_a_commands_words_on_macos_are_read_as_a_posix_shell_splits_them():
+    """ВО84, the other system (the macOS port, M1-M5): llama-swap there splits a command as a POSIX shell does -
+    single quotes quote, a backslash takes the next character. AFO reads it so there, as Python's shlex does."""
+    import shlex
+
+    for command in ("x -m 'F:/a b.gguf' -c 1", 'x --alias="a b" "a b"c d', "x a\\ b 'it'\\''s' \"q\\\"t\" \"b\\\\s\"",
+                    "x \"keep\\x\" 'no \\ escape' --t \"{\\\"a\\\": 1}\"\t-n"):  # fmt: skip
+        assert lc.arguments(command, windows=False) == shlex.split(command), command
 
 
 # --- what llama-swap tells of a model, and when a write counts as read (the audit of internal errors, part 4: ВО17,

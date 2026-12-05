@@ -3242,6 +3242,7 @@
  "общие": "general",
  "общие: системный промпт и роли": "general: system prompt and roles",
  "обычная (int8)": "standard (int8)",
+ "одинарные кавычки в команде на Windows не работают: llama-swap передаёт программе то, что в них, по частям и вместе с кавычками — замените их на двойные": "single quotes in a command do not work on Windows: llama-swap passes what is inside them to the program in pieces and with the quotes — use double quotes instead",
  "одна и та же ошибка {n} хода подряд": "the same failure {n} turns in a row",
  "одна и та же ошибка два хода подряд": "the same failure two turns in a row",
  "окна программ — облачным моделям": "program windows — to cloud models",
