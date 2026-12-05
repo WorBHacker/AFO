@@ -274,6 +274,52 @@ def test_the_persons_integrated_goes_over_a_windows_choice_and_gives_it_back(key
     assert store.read(notes) == "GpuPreference=1;"  # the person's own, untouched
 
 
+def test_giving_back_in_the_middle_of_a_look_is_not_undone_by_it(key, hub):  # noqa: F811
+    """The settings' audit (Н8): a look read «включено» before its look of a second or more and the moved ones after
+    it, and the switch and «Вернуть как было» wrote past its lock. «Вернуть» in the middle of a look (one goes every
+    30 s and at each opening of the sheet): the values given back, the records gone - and the look, with its «включено»
+    of before, moved every program again, while the window said «возвращена как была». They wait for the look now."""
+    import threading
+    import time
+
+    telegram = r"C:\Apps\Telegram.exe"
+    inside, release = threading.Event(), threading.Event()
+    looks = []
+
+    def look(luids):
+        looks.append(time.monotonic())
+        if len(looks) == 2:  # the second look: «Вернуть как было» is pressed while it goes
+            inside.set()
+            release.wait(10)
+        return [program(telegram, "Telegram.exe", 34.0)]
+
+    watcher = watcher_of(hub, look)
+    hub.portal.call(watcher.check)
+    assert gpu_prefs.Registry().read(telegram) == "GpuPreference=1;"
+    looking = hub.portal.start_task_soon(watcher.check)
+    assert inside.wait(10)
+    giving = hub.portal.start_task_soon(watcher.give_back)
+    time.sleep(0.3)
+    release.set()
+    looking.result(10)
+    back = giving.result(10)
+    assert back["given_back"] == [telegram] and not back["state"]["on"]
+    assert gpu_prefs.Registry().read(telegram) is None and hub.app.state.db.call(gpu_prefs.load_moved) == {}
+    assert [p["where"] for p in back["state"]["programs"]] == ["card"]  # not «waits»: nothing moved again
+
+
+def test_the_sheet_opened_takes_the_look_of_the_last_seconds(key, hub):  # noqa: F811
+    """Beside the settings' audit (Н8; «рядом» 5 of its check): each `GET /v1/gpu` - each opening of «Трей и
+    видеокарта» - ran a whole look of a second or more under the watcher's lock. A look of the last CHECK_S is given
+    as it is now (the watcher looks every CHECK_S, and says each change); the switch and the choices still look anew."""
+    looks = []
+    hub.app.state.gpu = watcher_of(hub, lambda luids: looks.append(1) or [])
+    assert hub.get("/v1/gpu").json()["available"] and len(looks) == 1
+    assert hub.get("/v1/gpu").json()["available"] and len(looks) == 1  # the same look
+    assert hub.put("/v1/gpu", json={"on": False}).json()["on"] is False and len(looks) == 2
+    assert hub.get("/v1/gpu").json()["on"] is False and len(looks) == 2
+
+
 ORPHAN = """import subprocess, sys
 subprocess.Popen([sys.executable, "-c", sys.argv[1], *sys.argv[2:]], creationflags=subprocess.CREATE_NO_WINDOW)
 """  # starts its argument and ends: what it started is nobody's child here - as a program the person started

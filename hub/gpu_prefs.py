@@ -679,6 +679,7 @@ class Watcher:
         self.state: dict[str, Any] = {"available": False, "on": True, "integrated": "", "card": "", "programs": [],
                                       "freed_mib": 0.0}  # fmt: skip
         self.looked = 0.0  # when the state's programs were looked at: time.monotonic just before the look
+        self.finished = 0.0  # when the last look ended (`fresh`)
 
     def start(self) -> None:
         if self._interval > 0 and os.name == "nt":
@@ -703,66 +704,84 @@ class Watcher:
         own (`afo_mib`) and another's (`other_mib`); the state published when it changed. With one adapter - a card
         of its own memory - it is looked at too, nothing moved (after 45.5)."""
         async with self._lock:
-            try:
-                found = await asyncio.to_thread(self._choice)
-            except OSError as exc:
-                log.info("no adapters' choice: %s", exc)
-                found = {"two": False, "power_saving": {}, "high_performance": {}}
-            on = await self._db.acall(lambda conn: _get(conn, ON_SETTING, True))
-            high = found.get("high_performance") or {}
-            listed = await asyncio.to_thread(self._adapters)
-            luids = {a["luid"] for a in listed
-                     if a.get("vendor") == high.get("vendor") and a["luid"] != (found.get("power_saving") or {}).get(
-                         "luid")} | ({high["luid"]} if high.get("luid") else set())  # fmt: skip
-            card = found.get("two") or any(a.get("luid") == high.get("luid") and not a.get("software")
-                                           and (a.get("dedicated_mib") or 0) >= CARD_MIB for a in listed)  # fmt: skip
-            began = time.monotonic()  # what runs from now on may be missing from the look
-            seen = await asyncio.to_thread(self._look, luids) if card and luids else []
-            own = await asyncio.to_thread(self._own) if seen else set()  # after the look: what it saw is in it
-            facts = await asyncio.to_thread(self._facts)
-            await self.prefs.forget_changed()  # a record whose value is not AFO's: neither moved nor freed (Н45)
-            choices = await self._db.acall(lambda conn: _get(conn, CHOICES_SETTING, {}))
-            games = set(await self._db.acall(lambda conn: _get(conn, GAMES_SETTING, [])))
-            moved = await self._db.acall(load_moved)
-            values = {k.lower(): v for k, v in (await asyncio.to_thread(self.prefs.store.all)).items()}
-            facts = {**facts, "choices": choices, "values": values, "moved": {m.lower() for m in moved},
-                     "games": facts["games"] | games}  # fmt: skip
-            moved_now = []
-            rows: dict[str, dict[str, Any]] = {}
-            for program in seen:
-                low = program["exe"].lower()
-                why = why_kept(program, facts)
-                if why == "game" and program.get("busy_3d", 0.0) >= BUSY_3D and low not in games:
-                    games.add(low)  # remembered: a game in its menu is still a game
-                    remembered = sorted(games)
-                    await self._db.acall(lambda conn, g=remembered: _put(conn, GAMES_SETTING, g))
-                goes = why is None and low not in facts["moved"] and on and found.get("two")
-                if goes and await self.prefs.move(program["exe"], name=program["name"],
-                                                  held_mib=round(program["mib"], 1)):  # fmt: skip
-                    moved_now.append(program)
-                    facts["moved"].add(low)
-                elif goes:  # a choice is there (the person's «integrated» over one): never «card» with the switch on
-                    why = "chosen"
-                where = "waits" if low in facts["moved"] else "kept" if why else "card"
-                each = program.get("pid_mib") or {pid: program["mib"] / len(program["pids"]) for pid in program["pids"]}
-                afo = sum(mib for pid, mib in each.items() if pid in own)
-                rows[low] = {"exe": program["exe"], "name": program["name"], "mib": round(program["mib"], 1),
-                             "where": where, "why": why or "", "playing": playing(program, facts),
-                             "afo_mib": round(afo, 1), "other_mib": round(program["mib"] - afo, 1)}  # fmt: skip
-            moved = await self._db.acall(load_moved)
-            freed = 0.0
-            for exe, record in moved.items():
-                if exe.lower() not in rows:
-                    rows[exe.lower()] = {"exe": exe, "name": record.get("name") or exe.rsplit("\\", 1)[-1],
-                                         "mib": record.get("held_mib") or 0.0, "where": "moved", "why": "",
-                                         "playing": False, "afo_mib": 0.0, "other_mib": 0.0}  # fmt: skip
-                    freed += record.get("held_mib") or 0.0
-            state = {"available": bool(found.get("two")), "on": bool(on),
-                     "integrated": (found.get("power_saving") or {}).get("name", ""), "card": high.get("name", ""),
-                     "programs": sorted(rows.values(), key=lambda r: (r["where"] != "waits", -r["mib"])),
-                     "freed_mib": round(freed, 1)}  # fmt: skip
+            return await self._check()
+
+    async def fresh(self, age_s: float = CHECK_S) -> dict[str, Any]:
+        """The state for the window's sheet (beside the settings' audit, Н8): a look that ended in the last `age_s`
+        as it is - one going on is waited for -, else a new one. Each opening of the sheet ran a whole look of a second
+        or more; the watcher looks every CHECK_S anyway, and says each change."""
+        asked = time.monotonic()
+        async with self._lock:
+            if self.finished and self.finished >= asked - age_s:
+                return self.state
+            return await self._check()
+
+    async def _check(self) -> dict[str, Any]:
+        """`check`'s look, the watcher's lock held by the caller: the switch, the choices and «Вернуть как было»
+        change what a look reads, so each of them takes the lock and looks inside it (the settings' audit, Н8: a look
+        read «включено» before its look of a second and the moved ones after it - «Вернуть» in between was undone by
+        it). asyncio's lock is not re-entrant: no caller of this one takes it again."""
+        try:
+            found = await asyncio.to_thread(self._choice)
+        except OSError as exc:
+            log.info("no adapters' choice: %s", exc)
+            found = {"two": False, "power_saving": {}, "high_performance": {}}
+        on = await self._db.acall(lambda conn: _get(conn, ON_SETTING, True))
+        high = found.get("high_performance") or {}
+        listed = await asyncio.to_thread(self._adapters)
+        luids = {a["luid"] for a in listed
+                 if a.get("vendor") == high.get("vendor") and a["luid"] != (found.get("power_saving") or {}).get(
+                     "luid")} | ({high["luid"]} if high.get("luid") else set())  # fmt: skip
+        card = found.get("two") or any(a.get("luid") == high.get("luid") and not a.get("software")
+                                       and (a.get("dedicated_mib") or 0) >= CARD_MIB for a in listed)  # fmt: skip
+        began = time.monotonic()  # what runs from now on may be missing from the look
+        seen = await asyncio.to_thread(self._look, luids) if card and luids else []
+        own = await asyncio.to_thread(self._own) if seen else set()  # after the look: what it saw is in it
+        facts = await asyncio.to_thread(self._facts)
+        await self.prefs.forget_changed()  # a record whose value is not AFO's: neither moved nor freed (Н45)
+        choices = await self._db.acall(lambda conn: _get(conn, CHOICES_SETTING, {}))
+        games = set(await self._db.acall(lambda conn: _get(conn, GAMES_SETTING, [])))
+        moved = await self._db.acall(load_moved)
+        values = {k.lower(): v for k, v in (await asyncio.to_thread(self.prefs.store.all)).items()}
+        facts = {**facts, "choices": choices, "values": values, "moved": {m.lower() for m in moved},
+                 "games": facts["games"] | games}  # fmt: skip
+        moved_now = []
+        rows: dict[str, dict[str, Any]] = {}
+        for program in seen:
+            low = program["exe"].lower()
+            why = why_kept(program, facts)
+            if why == "game" and program.get("busy_3d", 0.0) >= BUSY_3D and low not in games:
+                games.add(low)  # remembered: a game in its menu is still a game
+                remembered = sorted(games)
+                await self._db.acall(lambda conn, g=remembered: _put(conn, GAMES_SETTING, g))
+            goes = why is None and low not in facts["moved"] and on and found.get("two")
+            if goes and await self.prefs.move(program["exe"], name=program["name"],
+                                              held_mib=round(program["mib"], 1)):  # fmt: skip
+                moved_now.append(program)
+                facts["moved"].add(low)
+            elif goes:  # a choice is there (the person's «integrated» over one): never «card» with the switch on
+                why = "chosen"
+            where = "waits" if low in facts["moved"] else "kept" if why else "card"
+            each = program.get("pid_mib") or {pid: program["mib"] / len(program["pids"]) for pid in program["pids"]}
+            afo = sum(mib for pid, mib in each.items() if pid in own)
+            rows[low] = {"exe": program["exe"], "name": program["name"], "mib": round(program["mib"], 1),
+                         "where": where, "why": why or "", "playing": playing(program, facts),
+                         "afo_mib": round(afo, 1), "other_mib": round(program["mib"] - afo, 1)}  # fmt: skip
+        moved = await self._db.acall(load_moved)
+        freed = 0.0
+        for exe, record in moved.items():
+            if exe.lower() not in rows:
+                rows[exe.lower()] = {"exe": exe, "name": record.get("name") or exe.rsplit("\\", 1)[-1],
+                                     "mib": record.get("held_mib") or 0.0, "where": "moved", "why": "",
+                                     "playing": False, "afo_mib": 0.0, "other_mib": 0.0}  # fmt: skip
+                freed += record.get("held_mib") or 0.0
+        state = {"available": bool(found.get("two")), "on": bool(on),
+                 "integrated": (found.get("power_saving") or {}).get("name", ""), "card": high.get("name", ""),
+                 "programs": sorted(rows.values(), key=lambda r: (r["where"] != "waits", -r["mib"])),
+                 "freed_mib": round(freed, 1)}  # fmt: skip
         changed = state != self.state
         self.looked, self.state = began, state  # together, no `await` between: the card reads the two at once
+        self.finished = time.monotonic()
         if moved_now:  # each waits for its restart: the window says so
             said = [{"exe": p["exe"], "name": p["name"], "mib": round(p["mib"], 1)} for p in moved_now]
             await self._bus.publish("gpu.moved", {"programs": said})
@@ -771,9 +790,11 @@ class Watcher:
         return state
 
     async def set_on(self, on: bool) -> dict[str, Any]:
-        """The switch: off moves nothing more and gives nothing back («Вернуть как было» does)."""
-        await self._db.acall(lambda conn: _put(conn, ON_SETTING, bool(on)))
-        return await self.check()
+        """The switch: off moves nothing more and gives nothing back («Вернуть как было» does). After a look going on
+        (Н8): one that read «включено» before would move programs past the switch."""
+        async with self._lock:
+            await self._db.acall(lambda conn: _put(conn, ON_SETTING, bool(on)))
+            return await self._check()
 
     async def choose(self, exe: str, where: str) -> dict[str, Any]:
         """The person's choice for a program: "card" (a moved one comes back at once), "integrated" (moved now, even
@@ -788,15 +809,18 @@ class Watcher:
                 choices.pop(low, None)
             _put(conn, CHOICES_SETTING, choices)
 
-        await self._db.acall(keep)
-        if where == "card":
-            await self.prefs.give_back_one(exe)
-        elif where == "integrated" and exe.rsplit("\\", 1)[-1].lower() not in NEVER:  # never VS Code, Claude
-            await self.prefs.move(exe, force=True, name=exe.rsplit("\\", 1)[-1])
-        return await self.check()
+        async with self._lock:  # after a look going on (Н8)
+            await self._db.acall(keep)
+            if where == "card":
+                await self.prefs.give_back_one(exe)
+            elif where == "integrated" and exe.rsplit("\\", 1)[-1].lower() not in NEVER:  # never VS Code, Claude
+                await self.prefs.move(exe, force=True, name=exe.rsplit("\\", 1)[-1])
+            return await self._check()
 
     async def give_back(self) -> dict[str, Any]:
-        """«Вернуть как было»: every value AFO wrote back as it was, and the switch off (or they would go again)."""
-        await self._db.acall(lambda conn: _put(conn, ON_SETTING, False))
-        back = await self.prefs.give_back()
-        return {**back, "state": await self.check()}
+        """«Вернуть как было»: every value AFO wrote back as it was, and the switch off (or they would go again).
+        After a look going on (Н8): one that read «включено» before moved every program again."""
+        async with self._lock:
+            await self._db.acall(lambda conn: _put(conn, ON_SETTING, False))
+            back = await self.prefs.give_back()
+            return {**back, "state": await self._check()}
