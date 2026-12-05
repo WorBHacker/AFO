@@ -1,6 +1,7 @@
 """«Режиссёр» (stage 50): a film - an idea, a length, the product's photo - and its scenes kept in the database; the
 cleanup of old pictures leaves a film's files alone while the film is there."""
 
+import asyncio
 import base64
 import json
 import shutil
@@ -349,6 +350,52 @@ def test_a_take_that_does_not_come_out_leaves_the_scene_its_take_before(hub):  #
     anew = shot(only=1)
     assert anew["scenes"][0]["status"] == "done" and anew["scenes"][0]["job_id"] != take
     assert (anew["error"], anew["file"]) == ("", "") and state.card.holder == ""
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_the_same_button_of_a_film_twice_at_once_begins_one_work(hub, monkeypatch):  # noqa: F811
+    """The Studio's audit, Б19 (a film has no queue): a film at work refuses another - «фильм занят» - by its
+    status, and the status was looked at, then other things were asked for, and only then written. Two «Снять» or
+    two «Собрать» in the same instant both saw a film at rest and both began: two shootings filmed the same scenes,
+    two joins wrote two files, and «Стоп» knew only the second. Now a film's change goes one at a time from the look
+    at its status to the status written."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    FakeDrawSwap.filmed = animated_webp([_solid(ORANGE), _solid((200, 120, 40)), _solid(GREEN)], 64, 64)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    state = hub.app.state
+    film_id = _film_of(hub, [{"mode": "picture", "words": "Лампа", "prompt": "a lamp", "frames": 25}])
+
+    def twice(work):
+        async def both():
+            return await asyncio.gather(work(), work(), return_exceptions=True)
+
+        return [r for r in hub.portal.call(both) if isinstance(r, director.DirectorError)]
+
+    refused = twice(lambda: state.director.shoot(film_id))
+    assert len(refused) == 1 and "фильм занят" in str(refused[0])  # the old code: none - both began
+    shot = _until(hub, film_id, lambda f: f["status"] == "ready")
+    assert [s["status"] for s in shot["scenes"]] == ["done"] and len(FakeDrawSwap.video) == 1
+
+    joins, join = [], ffmpeg.join
+
+    def counted(program, clips, target, **how):
+        joins.append(target.name)
+        return join(program, clips, target, **how)
+
+    monkeypatch.setattr(ffmpeg, "join", counted)
+    refused = twice(lambda: state.director.join(film_id))
+    assert len(refused) == 1 and "фильм занят" in str(refused[0])
+    done = _until(hub, film_id, lambda f: f["status"] == "ready" and f["file"])
+    assert len(joins) == 1 and done["error"] == ""
+    assert [p.name for p in state.visual.media.glob(f"*/film-{film_id}-*.mp4")] == [Path(done["file"]).name]
+
+    refused = twice(lambda: state.director.remove(film_id))  # the second finds no film
+    assert len(refused) == 1 and "нет такого фильма" in str(refused[0])
 
 
 def test_a_film_stops_at_once_and_a_scene_that_fails_stops_it_with_words(hub, monkeypatch):  # noqa: F811

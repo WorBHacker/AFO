@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -457,6 +458,21 @@ def kept(conn: sqlite3.Connection) -> set[str]:
     return names | lipped | {row[0] for row in conn.execute("SELECT job_id FROM film_scenes WHERE job_id IS NOT NULL")}
 
 
+def one_at_a_time(method: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    """A film's change, one at a time for a film - from the look at its status to the status written (the Studio's
+    audit, Б19: «a film has no queue»). A film at work refuses another by its status - and the status was looked at,
+    other things were awaited (the video model, the pieces of sound, a file of music copied), and only then written:
+    two «Снять» or two «Собрать» in the same instant both began, and a change begun before «Собрать» landed in the
+    middle of the join. What goes on in the background after the status is written is not held."""
+
+    @functools.wraps(method)
+    async def held(self: Director, film_id: str, *args: Any, **kwargs: Any) -> Any:
+        async with self._locks.setdefault(film_id, asyncio.Lock()):
+            return await method(self, film_id, *args, **kwargs)
+
+    return held
+
+
 class Director:
     """The films' service: a film begun, changed and deleted (`create`, `change`, `remove`), its storyboard asked
     of the director's model (`write`) and changed by hand (`edit_scene`), its scenes filmed (`shoot`, `stop`) and
@@ -472,6 +488,7 @@ class Director:
         self.media = studio.media
         self._stops: dict[str, asyncio.Event] = {}  # «Стоп» of a film's question or filming
         self._tasks: dict[str, asyncio.Task] = {}  # the films at work in the background: written, shot, joined
+        self._locks: dict[str, asyncio.Lock] = {}  # a film's change, one at a time (`one_at_a_time`)
 
     async def start(self) -> int:
         """Films a stopped hub left being written, shot or joined are ready again - the scenes not filmed are
@@ -600,6 +617,7 @@ class Director:
         await asyncio.to_thread(shutil.copyfile, source, self.media / name)
         return name
 
+    @one_at_a_time
     async def change(self, film_id: str, spec: dict[str, Any]) -> dict[str, Any]:
         """The film's own changed (50.8) - only what `spec` names: idea, seconds, shape, director, model, fade, checks
         (51.1: whether its scenes are looked at), the photo (as `create` takes one; `photo: ""` - none). Another
@@ -644,6 +662,7 @@ class Director:
                     await asyncio.to_thread((self.media / found[kept]).unlink, True)
         return await self._changed(film_id)
 
+    @one_at_a_time
     async def remove(self, film_id: str) -> None:
         """The film gone, its photo and its joined file with it; its scenes' clips stay videos of the Studio's - the
         cleanup of old pictures comes to them as to any other."""
@@ -664,6 +683,7 @@ class Director:
         for job_id in jobs:
             await self._bus.publish("visual.deleted", {"id": job_id}, persist=False)
         await self._bus.publish("film.deleted", {"id": film_id}, persist=False)
+        self._locks.pop(film_id, None)  # one waiting for it has it still, and finds no film
 
     async def video_model(self, found: dict[str, Any]) -> dict[str, Any]:
         """The video model that films this film: the one named, else the first that films as the film needs."""
@@ -694,24 +714,27 @@ class Director:
         with the idea, the length and the photo; they replace the film's scenes. The film as it is then - or, in the
         `background` (50.8: the window's), as it begins: what could not be asked is refused at once, what the
         director did not answer is the film's `error`."""
-        found = await self._film(film_id)
-        model = await self.video_model(found)
-        chosen = found["director"] or await self._db.acall(role_model)
-        if not chosen:
-            raise DirectorError(tr("выберите модель для роли «Режиссёр»: «Модели» → «Роли»"), 422)
-        images = await self._photo(found)
-        # (52.6) what is heard - asked of a film with sound: its video model films it, or (53.4) the engine of
-        # sound makes it for the scenes filmed without
-        loud = bool(found["sound"]) and (bool(model.get("sound")) or await self._sound.ready("effects"))
-        # the music's description is the director's only while the film has none: the user's own words stay
-        tune = found["music"] == "made" and not found["music_words"]
-        asks = {"sound": loud, "say": bool(found["voice"]), "music": tune}
-        system, prompt, form = question(found["idea"], found["seconds"], found["shape"], model["modes"], bool(images),
-                                        **asks)  # fmt: skip
-        read = reader(clip=model["clip"], modes=model["modes"], photo=bool(images), seconds=found["seconds"],
-                      **asks)  # fmt: skip
-        stop = self._stops[film_id] = asyncio.Event()
-        began = await self._changed(film_id, status="writing", error="")
+        # (the Studio's audit, Б19) one at a time from the look at the film to «writing» - not while the director
+        # is asked: another change in that time is refused at once, «фильм занят», not kept waiting for the answer
+        async with self._locks.setdefault(film_id, asyncio.Lock()):
+            found = await self._film(film_id)
+            model = await self.video_model(found)
+            chosen = found["director"] or await self._db.acall(role_model)
+            if not chosen:
+                raise DirectorError(tr("выберите модель для роли «Режиссёр»: «Модели» → «Роли»"), 422)
+            images = await self._photo(found)
+            # (52.6) what is heard - asked of a film with sound: its video model films it, or (53.4) the engine of
+            # sound makes it for the scenes filmed without
+            loud = bool(found["sound"]) and (bool(model.get("sound")) or await self._sound.ready("effects"))
+            # the music's description is the director's only while the film has none: the user's own words stay
+            tune = found["music"] == "made" and not found["music_words"]
+            asks = {"sound": loud, "say": bool(found["voice"]), "music": tune}
+            system, prompt, form = question(found["idea"], found["seconds"], found["shape"], model["modes"],
+                                            bool(images), **asks)  # fmt: skip
+            read = reader(clip=model["clip"], modes=model["modes"], photo=bool(images), seconds=found["seconds"],
+                          **asks)  # fmt: skip
+            stop = self._stops[film_id] = asyncio.Event()
+            began = await self._changed(film_id, status="writing", error="")
 
         async def ask() -> dict[str, Any]:
             try:
@@ -763,6 +786,7 @@ class Director:
         finally:
             self._tasks.pop(film_id, None)
 
+    @one_at_a_time
     async def edit_scene(self, film_id: str, n: int, spec: dict[str, Any]) -> dict[str, Any]:
         """A scene changed by hand (50.8) - only what `spec` names: words, prompt, mode, seconds, seed (none or below
         0 - a new one each time it is filmed), sound_words (52.6: what is heard), say (53.3: the narrator's line),
@@ -823,6 +847,7 @@ class Director:
         await self._db.acall(write)
         return await self._changed(film_id)
 
+    @one_at_a_time
     async def shoot(self, film_id: str, *, only: int | None = None) -> dict[str, Any]:
         """«Снять всё» and «Продолжить» (50.7): the scenes not filmed - new, failed, stale - go one after another, in
         order; `only` - «Переснять»: that scene alone. The film as it begins; it goes on in the background."""
@@ -1049,6 +1074,7 @@ class Director:
             ))  # fmt: skip
             await self._changed(film_id, status="ready", error=error, checking=0)
 
+    @one_at_a_time
     async def join(self, film_id: str, *, fade: float | None = None) -> dict[str, Any]:
         """«Собрать ролик» (50.8): the scenes' clips into one MP4 - cut to cut, or with a cross-fade of `fade` seconds
         at each joint (none said: the film's own). Every scene must be filmed, all in one size. The film as it
