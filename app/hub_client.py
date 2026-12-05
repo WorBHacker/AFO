@@ -39,6 +39,23 @@ class HubError(Exception):
         self.status = status
 
 
+def _misfit(detail: list) -> str:
+    """The hub's answer to a request that does not fit its route (422) in a line for a person: «prompt: String should
+    have at most 4000 characters; width: …» - each field and what is wrong with it. The answer is a list of {loc,
+    msg}; shown as Python writes a list it was no words at all (the Studio's audit, Б12)."""
+    said = []
+    for error in detail:
+        if not isinstance(error, dict):
+            said.append(str(error))
+            continue
+        where = [str(part) for part in error.get("loc") or ()]
+        if where and where[0] in ("body", "query", "path", "header"):  # where in the request: not the person's word
+            del where[0]
+        field, what = ".".join(where), str(error.get("msg") or "")
+        said.append(f"{field}: {what}" if field and what else field or what)
+    return "; ".join(part for part in said if part)
+
+
 def _unlock(ticket: str) -> dict[str, str]:
     """The connections' unlock ticket (D13), when the window has one."""
     return {"X-LocalChat-Unlock": ticket} if ticket else {}
@@ -88,6 +105,8 @@ class HubClient:
             if isinstance(detail, dict):
                 raise HubError(str(detail.get("message") or detail), code=detail.get("code"), data=detail,
                                status=status)  # fmt: skip
+            if isinstance(detail, list):
+                detail = _misfit(detail)
             raise HubError(str(detail or f"HTTP {status}"), status=status)
         return response.json() if response.content else None
 

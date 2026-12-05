@@ -13,7 +13,6 @@ is a video of the Studio's: its step, its time and its MP4 for the player are th
 
 from __future__ import annotations
 
-import base64
 import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -845,12 +844,16 @@ class FilmView(QObject):
 
     @Slot(str)
     def choosePhoto(self, url: str) -> None:
-        """«Фото товара…»: any picture Qt reads, sent as PNG with «Собрать сценарий»."""
-        data = self.studio.png_of(url)
-        if data is not None:
-            shown = url if url.startswith("file:") else QUrl.fromLocalFile(url).toString()
-            self._photo, self._no_photo = {"png": base64.b64encode(data).decode(), "shown": shown}, False
+        """«Фото товара…»: any picture Qt reads, sent as PNG with «Собрать сценарий» - the film's photo once it is
+        prepared, off the window's thread and no larger than the Studio's samples (`png_of`; the Studio's audit,
+        Б12)."""
+        shown = url if url.startswith("file:") else QUrl.fromLocalFile(url).toString()
+
+        def took(_data: bytes, png: str) -> None:
+            self._photo, self._no_photo = {"png": png, "shown": shown}, False
             self.changed.emit()
+
+        self.studio.png_of(url, took)
 
     @Slot()
     def clearPhoto(self) -> None:
@@ -1032,12 +1035,8 @@ class FilmView(QObject):
             return
         if not target.lower().endswith(".mp4"):
             target += ".mp4"
-        try:
-            shutil.copyfile(source, target)
-        except OSError as exc:
-            self.app.show_error(tr("Не сохранить: {error}", error=exc.strerror or exc))
-            return
-        self.app.flash(tr("Сохранено: {path}", path=target))
+        # off the window's thread (the Studio's audit, Б12): a film is hundreds of megabytes
+        self.app.save_copy(lambda: shutil.copyfile(source, target), target)
 
     @Slot()
     def remove(self) -> None:

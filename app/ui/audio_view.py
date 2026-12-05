@@ -18,6 +18,8 @@ from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
 from common.i18n import N_, decimal, tr
 
+from .visual_view import too_long
+
 if TYPE_CHECKING:
     from .controller import Controller
 
@@ -32,6 +34,7 @@ HINTS = {"voice": N_("Текст, который прочитать голосо
 MAKE = {"voice": N_("Прочитать"), "music": N_("Сделать музыку"), "effect": N_("Сделать звук")}
 STATUS = {"queued": N_("в очереди"), "running": N_("делаю…"), "failed": N_("не вышло"), "cancelled": N_("остановлено")}
 RECENT = 50
+WORDS = 2000  # the hub's longest text to read, longest description (hub.sound_pieces.WORDS)
 
 
 def length_text(seconds: float | None) -> str:
@@ -193,6 +196,10 @@ class AudioView(QObject):
         words = " ".join(self._words[self._kind].split())
         if not words or self.app.client is None:
             return
+        # longer than the hub takes: said before it is sent, nothing cut (the Studio's audit, Б12)
+        if said := too_long(tr("Текст") if self._kind == "voice" else tr("Описание"), words, WORDS):
+            self.app.flash(said, error=True, ms=6000)
+            return
         spec: dict[str, Any] = {"kind": self._kind, "words": words}
         if self._kind == "voice":
             spec["voice"] = self._voice_id()
@@ -297,12 +304,7 @@ class AudioView(QObject):
             return
         if not target.lower().endswith(".wav"):
             target += ".wav"
-        try:
-            shutil.copyfile(source, target)
-        except OSError as exc:
-            self.app.show_error(tr("Не сохранить: {error}", error=exc.strerror or exc))
-            return
-        self.app.flash(tr("Сохранено: {path}", path=target))
+        self.app.save_copy(lambda: shutil.copyfile(source, target), target)  # off the window's thread (Б12)
 
     # ================= loading =================
 

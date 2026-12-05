@@ -1076,6 +1076,27 @@ class Controller(QObject):
         if not self._call(fn, on_done, on_error):
             on_error(HubError(tr(NOT_CONNECTED)))
 
+    def save_copy(self, write: Callable[[], Any], path: str) -> None:
+        """«Сохранить как…» of the Studio's - a film, a picture, a video, a sound - off the window's thread (the
+        Studio's audit, Б12: a film of hundreds of megabytes copied to a slow disk on it held the window): `write`
+        makes the file at `path` on a pool thread; «Сохранено: …» when it is there, or why it is not. No hub is asked:
+        it goes with no hub too."""
+
+        def work() -> str:
+            try:
+                write()
+            except OSError as exc:  # no such folder, no room, no right: said, not a bug of the window's
+                return str(exc.strerror or exc)
+            return ""
+
+        def done(error: str) -> None:
+            if error:
+                self.show_error(tr("Не сохранить: {error}", error=error))
+            else:
+                self.flash(tr("Сохранено: {path}", path=path))
+
+        self.bg.run(work, done, lambda e: self.show_error(tr("Не сохранить: {error}", error=e)))
+
     def shutdown(self) -> None:
         if self._drafts_timer.isActive():
             self._save_drafts()

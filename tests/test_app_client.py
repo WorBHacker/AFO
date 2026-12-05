@@ -64,6 +64,18 @@ def test_a_refused_file_says_its_http_status(client):
     assert refused.value.status == 404
 
 
+def test_a_request_that_does_not_fit_is_said_field_by_field(client):
+    """The Studio's audit, Б12: the hub answers a request that does not fit its route (422) with a list - where and
+    what is wrong -, and the window showed that list as Python writes it: «Не нарисовать: [{'type':
+    'string_too_long', 'loc': ['body', 'prompt'], 'msg': …}]». Now it is «field: what is wrong; …»."""
+    with pytest.raises(HubError) as refused:
+        client.visual_draw({"prompt": "x" * 4001, "model": "m", "width": 5000, "height": 64})
+    said = str(refused.value)
+    assert said == ("prompt: String should have at most 4000 characters; "
+                    "width: Input should be less than or equal to 4096"), said  # fmt: skip
+    assert refused.value.status == 422
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))

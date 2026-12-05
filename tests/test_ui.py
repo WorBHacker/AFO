@@ -731,9 +731,10 @@ class FakeClient:
 
     def visual_draw(self, spec):
         self.visual_calls.append(("draw", spec))
+        # from a picture («По картинке») no size is sent: the hub sizes it by the picture's shape
         job = {"id": f"v{len(self.visual_calls)}", "prompt": spec["prompt"], "model_id": spec["model"],
-               "status": "queued", "width": spec["width"], "height": spec["height"], "seed": 7, "error": "",
-               "seconds": None, "file": ""}  # fmt: skip
+               "status": "queued", "width": spec.get("width", 1024), "height": spec.get("height", 1024), "seed": 7,
+               "error": "", "seconds": None, "file": ""}  # fmt: skip
         self.visual_jobs_list.insert(0, job)
         return {"job": job}
 
@@ -8586,6 +8587,7 @@ def test_drawing_a_picture_in_the_window(qapp, tmp_path):
         assert [r["id"] for r in view.recent] == [job["id"]] and view.recent[0]["chosen"]
         assert view.provider.requestImage(f"job/{job['id']}", QSize(), QSize()).width() == 32
         view.saveAs(str(tmp_path / "fox"))
+        wait_until(lambda: not app.bg.busy)  # (Б12) written off the window's thread
         assert (tmp_path / "fox.png").read_bytes() == PICTURE
         view.setQuality("quality")
         assert view.modelText.startswith("Z-Image-Turbo")
@@ -8661,12 +8663,14 @@ def test_drawing_a_picture_in_the_window(qapp, tmp_path):
         app.on_event({"type": "visual.changed", "payload": {"job": client.visual_jobs_list[0]}})
         (tmp_path / "мой.png").write_bytes(PICTURE)
         view.chooseSource(QUrl.fromLocalFile(str(tmp_path / "мой.png")).toString())
+        wait_until(lambda: not app.bg.busy)  # (Б12) the file is made a PNG off the window's thread
         assert view.hasSource
         view.again()
         wait_until(lambda: not app.bg.busy and "from_png" in client.visual_calls[-1][1])
         sent = QImage.fromData(base64.b64decode(client.visual_calls[-1][1]["from_png"]), "PNG")  # sent as PNG
         assert sent.size() == QSize(32, 32) and sent.pixel(5, 7) == QImage.fromData(PICTURE).pixel(5, 7)
         view.chooseSource(QUrl.fromLocalFile(str(tmp_path / "нет.png")).toString())
+        wait_until(lambda: not app.bg.busy and app.flashText.startswith("Не открыть картинку: "))
         assert view.hasSource  # a file that is not there: the one chosen stays, the error said
         view.fromChat("ef" * 32)
         assert view.sourceSource == "image://pictures/blob/" + "ef" * 32
@@ -8678,6 +8682,8 @@ def test_drawing_a_picture_in_the_window(qapp, tmp_path):
         view.draw()
         wait_until(lambda: not app.bg.busy and "from_blob" in client.visual_calls[-1][1])
         assert client.visual_calls[-1][1]["from_blob"] == "ef" * 32
+        client.visual_jobs_list[0]["status"] = "done"  # (the fake took no picture drawn from another before: it ended)
+        app.on_event({"type": "visual.changed", "payload": {"job": client.visual_jobs_list[0]}})
         view.clearSource()
 
         # 29.8б: a video - «Видео» beside «Картинка» once a video model is here; it plays from the hub's file
@@ -8711,6 +8717,7 @@ def test_drawing_a_picture_in_the_window(qapp, tmp_path):
         assert view.done and view.videoFile == QUrl.fromLocalFile(str(clip)).toString()
         assert view.pictureSource == "" and view.statusText == "готово за 22 с"
         view.saveAs(str(tmp_path / "лиса.webp"))
+        wait_until(lambda: not app.bg.busy and app.flashText.startswith("Сохранено: "))  # (Б12) copied off the thread
         assert (tmp_path / "лиса.webp").read_bytes() == clip.read_bytes()
         view.saveAs(QUrl.fromLocalFile(str(tmp_path / "лиса")).toString())  # 29.8в: MP4 unless WebP is chosen
         wait_until(lambda: not app.bg.busy and (tmp_path / "лиса.mp4").exists())
@@ -10052,6 +10059,168 @@ def test_why_a_picture_did_not_come_out_is_said_whole(qapp):
         quick.close()
 
 
+def sent_size(png: str) -> QSize:
+    """The size of a picture as it was sent to the hub: a PNG in base64."""
+    return QImage.fromData(base64.b64decode(png), "PNG").size()
+
+
+def test_a_large_sample_is_made_smaller_off_the_windows_thread(app, tmp_path):
+    """The Studio's audit, Б12: a picture chosen from the disk as a sample, a video's frame or a film's photo was
+    read, turned into PNG and into base64 on the window's thread, whole - a phone's photo held the window, and its
+    PNG, tens of megabytes, was more than the hub takes («Не нарисовать: [{'type': 'string_too_long', …}]»). Now it
+    is prepared on a pool thread and sent no larger than 2048 on its longer side - the hub sizes it to the model
+    anyway; a small one goes as it is."""
+    from PySide6.QtGui import QTransform
+
+    client, view, films = app.client, app.visual_view, app.film_view
+    client.visual_videos = [{"model_id": "i2v", "name": "Wan2.2 I2V A14B", "tier": "video", "size": 832, "steps": 20,
+                             "cfg": 3.5, "modes": ["picture", "frames"], "clip": {"fps": 16}}]  # fmt: skip
+    view.open("рыжая лиса")
+    wait_until(lambda: not app.bg.busy and view.hasVideo)
+    photo = QImage(6000, 4000, QImage.Format.Format_RGB32)  # a phone's photo
+    photo.fill(Qt.GlobalColor.darkCyan)
+    assert photo.save(str(tmp_path / "photo.jpg"), "JPG")
+    url = QUrl.fromLocalFile(str(tmp_path / "photo.jpg")).toString()
+
+    view.chooseSource(url)
+    assert app.bg.busy and not view.hasSource  # being prepared - on the old code: done, on the window's thread
+    wait_until(lambda: not app.bg.busy and view.hasSource)
+    assert view.sourceSource.startswith("image://pictures/source/")
+    assert view.provider.requestImage("source/1", QSize(), QSize()).size() == QSize(2048, 1365)
+    view.draw()
+    wait_until(lambda: not app.bg.busy and client.visual_calls)
+    assert sent_size(client.visual_calls[-1][1]["from_png"]) == QSize(2048, 1365)  # on the old code: 6000 × 4000
+    send(app, "visual.changed", {"job": {**client.visual_jobs_list[0], "status": "cancelled"}})
+
+    tall = photo.transformed(QTransform().rotate(90))  # held upright: 4000 × 6000
+    assert tall.save(str(tmp_path / "tall.jpg"), "JPG")
+    view.setMode("video")
+    view.setVideoMode("frames")
+    view.chooseLast(QUrl.fromLocalFile(str(tmp_path / "tall.jpg")).toString())  # a video's last frame: the same
+    assert app.bg.busy and not view.hasLast
+    wait_until(lambda: not app.bg.busy and view.hasLast)
+    view.draw()
+    wait_until(lambda: not app.bg.busy and client.visual_calls[-1][0] == "video")
+    spec = client.visual_calls[-1][1]
+    assert sent_size(spec["last_png"]) == QSize(1365, 2048) and sent_size(spec["from_png"]) == QSize(2048, 1365)
+
+    films.setIdea("Ролик о латунной лампе")
+    films.setDirector("llama-swap/coder")
+    films.choosePhoto(url)  # a film's photo of the product: the same
+    assert app.bg.busy and not films.hasPhoto
+    wait_until(lambda: not app.bg.busy and films.hasPhoto)
+    assert films.photoSource == url
+    films.write()
+    wait_until(lambda: not app.bg.busy and client.film_calls)
+    assert sent_size(client.film_calls[0][1]["photo_png"]) == QSize(2048, 1365)
+
+    (tmp_path / "small.png").write_bytes(PICTURE)  # a small one: as it is; one that does not open: said
+    view.chooseSource(QUrl.fromLocalFile(str(tmp_path / "small.png")).toString())
+    wait_until(lambda: not app.bg.busy)
+    assert view.provider.requestImage("source/2", QSize(), QSize()).size() == QSize(32, 32)
+    (tmp_path / "broken.png").write_bytes(b"not a picture")
+    view.chooseSource(QUrl.fromLocalFile(str(tmp_path / "broken.png")).toString())
+    wait_until(lambda: not app.bg.busy and app.flashText.startswith("Не открыть картинку: "))
+    assert view.sourceSource == "image://pictures/source/2"  # the one chosen before stays
+
+
+def test_a_text_longer_than_the_hub_takes_is_said_before_it_is_sent(app):
+    """The Studio's audit, Б12: the hub takes a description of 4000 characters, «что слышно» of 600, a text to read
+    of 2000 - the window had no limit, sent a longer one and showed the hub's refusal as it came («Не нарисовать:
+    [{'type': 'string_too_long', 'loc': ['body', 'prompt'], …}]»). Now the window says it in words before anything
+    is sent, and cuts nothing."""
+    from app.ui import audio_view, visual_view
+    from hub import sound_pieces
+    from hub import visual as hub_visual
+    from hub.api import sound as sound_api
+    from hub.api import visual as api
+
+    client, view, audio = app.client, app.visual_view, app.audio_view
+    client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                             "cfg": 1.0, "modes": ["text"], "sound": True}]  # fmt: skip
+    client.sound_state["parts"][0]["state"] = "ready"
+    view.open("")
+    audio.load()
+    wait_until(lambda: not app.bg.busy and view.hasVideo and audio.part.get("state") == "ready")
+    view.setPrompt("лиса " * 800 + "!")  # 4001
+    view.draw()
+    wait_until(lambda: not app.bg.busy)
+    assert client.visual_calls == []  # on the old code: sent, and the hub's list shown as it came
+    assert app.flashText == "Описание длиннее 4000 знаков (сейчас 4001) — сократите его" and not view.busy
+    assert len(view.prompt) == 4001  # nothing is cut
+    view.setPrompt("лиса " * 800)  # 4000 with the space at its end, 3999 without: goes
+    view.draw()
+    wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 1)
+    send(app, "visual.changed", {"job": {**client.visual_jobs_list[0], "status": "cancelled"}})
+
+    view.setMode("video")
+    view.setPrompt("лиса бежит")
+    view.setSoundWords("дождь " * 100 + "!")  # 601
+    view.draw()
+    wait_until(lambda: not app.bg.busy)
+    assert len(client.visual_calls) == 1
+    assert app.flashText == "Описание звука длиннее 600 знаков (сейчас 601) — сократите его"
+    view.setSound(False)  # without sound its words are not sent: nothing to refuse
+    view.draw()
+    wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 2)
+    assert "sound_words" not in client.visual_calls[-1][1]
+
+    audio.setWords("слово " * 333 + "абв")  # 2001
+    audio.make()
+    wait_until(lambda: not app.bg.busy)
+    assert not [c for c in client.sound_calls if c[0] == "piece"]
+    assert app.flashText == "Текст длиннее 2000 знаков (сейчас 2001) — сократите его"
+    audio.setWords("слово " * 333 + "аб")
+    audio.make()
+    wait_until(lambda: not app.bg.busy and client.sound_calls and client.sound_calls[-1][0] == "piece")
+
+    def longest(model, field: str) -> int:
+        return next(m.max_length for m in model.model_fields[field].metadata if hasattr(m, "max_length"))
+
+    # the window's limits are the hub's own
+    assert visual_view.PROMPT == longest(api.Image, "prompt") == longest(api.Video, "prompt")
+    assert visual_view.SOUND_WORDS == hub_visual.SOUND_WORDS == longest(api.Video, "sound_words")
+    assert audio_view.WORDS == sound_pieces.WORDS == longest(sound_api.Piece, "words")
+
+
+def test_saving_a_copy_does_not_hold_the_window(app, tmp_path):
+    """The Studio's audit, Б12: «Сохранить как…» of a film, a picture, a video's WebP and a sound copied the file on
+    the window's thread - a film of hundreds of megabytes to a slow disk held the window. Now the copy is made on a
+    pool thread; «Сохранено: …» - or why not - is said when it ends."""
+    client, view, audio, films = app.client, app.visual_view, app.audio_view, app.film_view
+    media = app.paths.media / "2026-11"
+    media.mkdir(parents=True, exist_ok=True)
+    (media / "film-f1-abc.mp4").write_bytes(b"MP4 of the film " * 1000)
+    client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                             "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+    client.new_film({"idea": "Ролик о латунной лампе", "seconds": 15})
+    client.films_list[0] |= {"status": "ready", "file": "2026-11/film-f1-abc.mp4"}
+    silent_wav(media / "s1.wav", 1.0)
+    client.piece_list = [{"id": "s1", "kind": "voice", "words": "Привет.", "voice": "ryan", "seconds": 1.0,
+                          "status": "done", "error": "", "file": "2026-11/s1.wav"}]  # fmt: skip
+    client.visual_jobs_list = [{"id": "p1", "prompt": "лиса", "model_id": "flux2-klein-4b", "width": 1024,
+                                "height": 1024, "seed": 7, "error": "", "seconds": 4.0, "status": "done",
+                                "file": "2026-11/p1.png"}]  # fmt: skip
+    view.open("")
+    films.load()
+    audio.load()
+    wait_until(lambda: not app.bg.busy and films.joined and audio.playing and view.recent)
+    view.pick("p1")
+
+    def saved(save, name: str, same_as: bytes) -> None:
+        target = tmp_path / name
+        save(str(tmp_path / name.rsplit(".", 1)[0]))  # the dialog's answer, without the ending
+        assert app.bg.busy  # being copied - on the old code: copied already, on the window's thread
+        wait_until(lambda: not app.bg.busy)
+        assert target.read_bytes() == same_as and app.flashText == f"Сохранено: {target}"
+
+    saved(films.saveAs, "lamp.mp4", (media / "film-f1-abc.mp4").read_bytes())
+    saved(view.saveAs, "fox.png", PICTURE)
+    saved(audio.saveAs, "hello.wav", (media / "s1.wav").read_bytes())
+    films.saveAs(str(tmp_path / "no such folder" / "lamp"))  # where it cannot be written: said
+    wait_until(lambda: not app.bg.busy and app.flashText.startswith("Не сохранить: "))
+
+
 def test_a_models_own_settings_are_set_in_the_studio_and_put_back(qapp):
     """«Стабилизация», portion 5 (the user's complaint 13 of 2026-11-27: no settings for picture and video models):
     «Настройки модели» in the Studio unfolds the model's steps, «сила подсказки», negative and seed - empty, what it
@@ -10223,6 +10392,7 @@ def test_the_studio_makes_a_voice_music_and_a_sound_and_plays_them(qapp, tmp_pat
         assert named("audioPlaying").property("text") == "Привет, это проверка звука."
         assert audio.pieces[0]["note"] == "0:01" and audio.pieces[0]["voice"] == "Серена — женский"
         audio.saveAs(str(tmp_path / "привет"))
+        wait_until(lambda: not app.bg.busy and app.flashText.startswith("Сохранено: "))  # (Б12) copied off the thread
         assert (tmp_path / "привет.wav").read_bytes() == wav.read_bytes()
 
         going = {**piece, "id": "s9", "words": "Долгая речь.", "status": "running"}
@@ -11149,6 +11319,7 @@ def test_the_studio_chooses_its_model_and_films_by_two_frames(qapp, tmp_path):
         (tmp_path / "last.png").write_bytes(PICTURE)
         view.setMode("video")
         view.chooseSource(QUrl.fromLocalFile(str(tmp_path / "first.png")).toString())
+        wait_until(lambda: not app.bg.busy and view.hasSource)  # (Б12) made a PNG off the window's thread
         view.draw()  # a video by a picture: the picture goes with it
         wait_until(lambda: not app.bg.busy and client.visual_calls)
         assert client.visual_calls[-1][0] == "video" and "from_png" in client.visual_calls[-1][1]
@@ -11176,6 +11347,7 @@ def test_the_studio_chooses_its_model_and_films_by_two_frames(qapp, tmp_path):
         assert [c[0] for c in client.visual_calls] == ["video", "draw"]
         view.chooseSource(QUrl.fromLocalFile(str(tmp_path / "first.png")).toString())
         view.chooseLast(QUrl.fromLocalFile(str(tmp_path / "last.png")).toString())
+        wait_until(lambda: not app.bg.busy)  # (Б12) both made PNGs off the window's thread
         assert view.hasSource and view.hasLast and view.lastSource.startswith("image://pictures/last/")
         view.draw()
         wait_until(lambda: not app.bg.busy and client.visual_calls[-1][0] == "video")
@@ -13511,6 +13683,7 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
         wait_until(lambda: app.visual_view.hasModels and app.visual_view.hasVideo)
         (tmp_path / "first.png").write_bytes(PICTURE)
         app.visual_view.chooseSource(QUrl.fromLocalFile(str(tmp_path / "first.png")).toString())
+        wait_until(lambda: not app.bg.busy and app.visual_view.hasSource)  # (Б12) made a PNG off the window's thread
         go(window.contentItem())
         app.film_view.setKind("director")  # «Режиссёр»: a scene's sheet - how it begins, its length
         wait_until(lambda: not app.bg.busy and app.film_view.scenes)
@@ -13821,6 +13994,7 @@ def test_the_director_in_the_studio_makes_a_film_by_clicks(qapp, tmp_path):
         click(window, item_saying(item_named(director, "filmShape"), "Высокая"))
         (tmp_path / "lamp.png").write_bytes(PICTURE)
         films.choosePhoto(QUrl.fromLocalFile(str(tmp_path / "lamp.png")).toString())  # the file dialog's answer
+        wait_until(lambda: not app.bg.busy and films.hasPhoto)  # (Б12) made a PNG off the window's thread
         window.grabWindow()
         # «Стабилизация» 2026-11-27 («нет выбора роли»): no role «Режиссёр» - the button waits for a model, and the
         # tab itself has the choice
@@ -13901,6 +14075,7 @@ def test_the_director_in_the_studio_makes_a_film_by_clicks(qapp, tmp_path):
         assert films.statusText == "ролик готов: 13,5 с" and join.property("text") == "Собрать заново"
         assert item_named(director, "filmSave").property("visible")
         films.saveAs(str(tmp_path / "lamp"))  # the save dialog's answer
+        wait_until(lambda: not app.bg.busy and app.flashText.startswith("Сохранено: "))  # (Б12) copied off the thread
         assert (tmp_path / "lamp.mp4").read_bytes() == mjpeg_mp4(COLOURS)
 
         click(window, item_named(director, "filmShoot_2"))  # «Переснять»

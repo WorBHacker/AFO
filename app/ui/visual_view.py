@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import os
 import re
+import shutil
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -64,6 +65,9 @@ _TIER = {"fast": ("main", "light", "quality"), "quality": ("quality", "main", "l
 TUNING = ("steps", "cfg", "negative", "seed")  # a model's own settings («Стабилизация», portion 5), the hub's OWN_KEYS
 SEEDS = 2**31  # a seed: 0 up to this, not it
 NEGATIVE = 2000  # the hub's longest negative
+PROMPT = 4000  # the hub's longest description of a picture or a video (hub/api/visual.py)
+SOUND_WORDS = 600  # the hub's longest «что слышно» (hub.visual.SOUND_WORDS)
+SAMPLE = 2048  # a picture from the disk goes to the hub no larger than this on its longer side: it sizes it anyway
 
 
 def pick_model(models: list[dict[str, Any]], default: str, quality: str) -> dict[str, Any] | None:
@@ -177,6 +181,32 @@ def still_of(clip: Path) -> Path:
     clip's WebP itself, a clip with sound's poster, which the hub makes with its MP4 (52.3), an improved video's
     poster (54.5)."""
     return clip.with_suffix(".jpg") if clip.suffix in (LOUD, IMPROVED) else clip
+
+
+def sample_png(path: str) -> tuple[bytes, str] | None:
+    """A picture file as it is sent to the hub - a sample, a video's frame, a film's photo: a PNG, its longer side
+    no more than SAMPLE (its shape kept; a smaller one as it is), and that PNG in base64; None - Qt does not read
+    the file. For a pool thread: a large photo takes seconds."""
+    image = QImage(path)
+    if image.isNull():
+        return None
+    if max(image.width(), image.height()) > SAMPLE:
+        image = image.scaled(SAMPLE, SAMPLE, Qt.AspectRatioMode.KeepAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)  # fmt: skip
+    array = QByteArray()
+    buffer = QBuffer(array)
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    image.save(buffer, "PNG")
+    data = bytes(array.data())
+    return data, base64.b64encode(data).decode()
+
+
+def too_long(what: str, text: str, limit: int) -> str:
+    """Words for a text longer than the hub takes - said before anything is sent, and nothing is cut (the Studio's
+    audit, Б12: the window had no limits and showed the hub's refusal as it came); "" - it fits."""
+    if len(text) <= limit:
+        return ""
+    return tr("{what} длиннее {limit} знаков (сейчас {now}) — сократите его", what=what, limit=limit, now=len(text))
 
 
 def improving(step: tuple[int, int]) -> str:
@@ -1124,7 +1154,7 @@ class VisualView(QObject):
             self._film(seed=seed)
             return
         model, width, height, _why = self._plan()
-        if not self._prompt.strip() or model is None:
+        if not self._prompt.strip() or model is None or self._refused(tr("Описание"), self._prompt.strip(), PROMPT):
             return
         spec = {"prompt": self._prompt.strip(), "model": model["model_id"], "seed": seed}
         if self._source:  # its shape sizes it, in the hub (29.6б)
@@ -1165,6 +1195,12 @@ class VisualView(QObject):
         else:
             self.app.call_or_fail(lambda: self.app.client.visual_draw(spec), started, failed)
 
+    def _refused(self, what: str, text: str, limit: int) -> bool:
+        """Whether a text is longer than the hub takes - then said, and nothing is sent (`too_long`)."""
+        if said := too_long(what, text, limit):
+            self.app.flash(said, error=True, ms=6000)
+        return bool(said)
+
     def _keep(self, job: dict[str, Any]) -> None:
         """A job among the latest: a new one first, a known one where it was (48.7в: the queue keeps its order)."""
         if not job.get("id"):
@@ -1181,7 +1217,10 @@ class VisualView(QObject):
         """A video (29.8б): the description, the shape, how long, «Качественнее» - the family's larger size; (48.7б)
         its model as chosen, by a picture - the first frame as «По картинке» takes one - and by two frames."""
         model = self._video_model()
-        if not self._prompt.strip() or model is None:
+        if not self._prompt.strip() or model is None or self._refused(tr("Описание"), self._prompt.strip(), PROMPT):
+            return
+        heard = self._sound_words.strip() if model.get("sound") and self._sound else ""  # sent only then
+        if self._refused(tr("Описание звука"), heard, SOUND_WORDS):
             return
         if self._video_mode != "text" and not self._source:
             self.app.flash(tr("Выберите первый кадр"), ms=2500)
@@ -1226,10 +1265,8 @@ class VisualView(QObject):
 
     @Slot(str)
     def chooseSource(self, url: str) -> None:
-        """«Выбрать картинку…»: any picture Qt reads, sent as PNG."""
-        data = self.png_of(url)
-        if data is not None:
-            self._use("from_png", base64.b64encode(data).decode(), data)
+        """«Выбрать картинку…»: any picture Qt reads, sent as PNG - the sample once it is prepared (`png_of`)."""
+        self.png_of(url, lambda data, png: self._use("from_png", png, data))
 
     @Slot()
     def clearSource(self) -> None:
@@ -1238,31 +1275,35 @@ class VisualView(QObject):
 
     @Slot(str)
     def chooseLast(self, url: str) -> None:
-        """A video's last frame (48.7б): any picture Qt reads, sent as PNG."""
-        data = self.png_of(url)
-        if data is not None:
+        """A video's last frame (48.7б): any picture Qt reads, sent as PNG - once it is prepared (`png_of`)."""
+
+        def took(data: bytes, png: str) -> None:
             self.provider.last, self._shown_last = data, self._shown_last + 1
-            self._last = {"last_png": base64.b64encode(data).decode(),
-                          "shown": f"image://pictures/last/{self._shown_last}"}  # fmt: skip
+            self._last = {"last_png": png, "shown": f"image://pictures/last/{self._shown_last}"}
             self.changed.emit()
+
+        self.png_of(url, took)
 
     @Slot()
     def clearLast(self) -> None:
         self._last = {}
         self.changed.emit()
 
-    def png_of(self, url: str) -> bytes | None:
-        """A picture file - any Qt reads - as a PNG; None, and said, when it does not open."""
+    def png_of(self, url: str, then: Callable[[bytes, str], None]) -> None:
+        """A picture file - any Qt reads - made a PNG no larger than SAMPLE on a pool thread (the Studio's audit,
+        Б12: read, encoded and turned into base64 on the window's thread, whole - a phone's photo held the window,
+        and its PNG was more than the hub takes); then `then(the PNG, its base64)` on the window's. Said when it does
+        not open. No hub is asked: it goes with no hub too."""
         path = QUrl(url).toLocalFile() if url.startswith("file:") else url
-        image = QImage(path)
-        if image.isNull():
-            self.app.show_error(tr("Не открыть картинку: {path}", path=path))
-            return None
-        array = QByteArray()
-        buffer = QBuffer(array)
-        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-        image.save(buffer, "PNG")
-        return bytes(array.data())
+
+        def done(made: tuple[bytes, str] | None) -> None:
+            if made is None:
+                self.app.show_error(tr("Не открыть картинку: {path}", path=path))
+            else:
+                then(*made)
+
+        self.app.bg.run(lambda: sample_png(path), done,
+                        lambda _e: self.app.show_error(tr("Не открыть картинку: {path}", path=path)))  # fmt: skip
 
     @Slot(str)
     def setStrength(self, strength: str) -> None:
@@ -1373,19 +1414,18 @@ class VisualView(QObject):
         if video is not None and target and (video.suffix != ".webp" or not target.lower().endswith(".webp")):
             self._save_mp4(self._job["id"], target if target.lower().endswith(".mp4") else target + ".mp4")
             return
-        data = video.read_bytes() if video is not None else self.provider.pictures.get(self._job.get("id", ""))
+        data = b"" if video is not None else self.provider.pictures.get(self._job.get("id", ""))
         path = QUrl(url).toLocalFile() if url.startswith("file:") else url
-        if not data or not path:
+        if (video is None and not data) or not path:
             return
         suffix = ".webp" if video is not None else ".png"
         if not path.lower().endswith(suffix):
             path += suffix
-        try:
-            Path(path).write_bytes(data)
-        except OSError as exc:
-            self.app.show_error(tr("Не сохранить: {error}", error=exc.strerror or exc))
-            return
-        self.app.flash(tr("Сохранено: {path}", path=path))
+        # the copy - off the window's thread (the Studio's audit, Б12)
+        if video is not None:
+            self.app.save_copy(lambda: shutil.copyfile(video, path), path)
+        else:
+            self.app.save_copy(lambda: Path(path).write_bytes(data), path)
 
     @Slot(str, str)
     def saveChatPicture(self, blob: str, url: str) -> None:
