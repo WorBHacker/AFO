@@ -104,8 +104,8 @@ async def set_autostart(body: Change, request: Request, client: Annotated[Client
         _not_overridden(llama_config.CONFIG_ENV, tr("Конфиг llama-swap"))
     if body.llama_swap_start:
         _not_overridden(autostart.LLAMA_SWAP_START_ENV, tr("Запуск llama-swap"))
-    if body.login is not None:
-        autostart.set_login(state.run_store, body.login)
+    if body.login is not None:  # the registry (a LaunchAgent's file on a Mac), off the hub's loop (N1 г)
+        await asyncio.to_thread(autostart.set_login, state.run_store, body.login)
     if body.llama_swap is not None:
         await state.db.acall(lambda conn: autostart.set_llama_swap_wanted(conn, body.llama_swap))
         if body.llama_swap:  # (the settings' audit, Н46) turned on: brought up now, not at the hub's next start

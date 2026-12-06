@@ -96,9 +96,10 @@ async def _listing(request: Request) -> dict[str, Any]:
     for view in views:
         view.update(await asyncio.to_thread(_files, view))
     status = request.app.state.status.latest or {}
+    copies = await asyncio.to_thread(llama_config.backups, path)  # the folder, off the hub's loop (N1 г)
     return {"path": str(path), "models": views, "vram_total_mib": (status.get("gpu") or {}).get("vram_total_mib"),
             "vram_reserve_gib": request.app.state.installer.reserve["vram_gib"],  # the user's (38.3)
-            "backups": [p.name for p in llama_config.backups(path)],
+            "backups": [p.name for p in copies],
             **({"problem": problem} if problem else {})}  # the whole file's: it is shown, and not changed  # fmt: skip
 
 
@@ -257,7 +258,7 @@ class Restore(BaseModel):
 @router.post("/restore")
 async def restore(request: Request, body: Restore, client: Annotated[Client, Depends(require_app)]) -> dict:
     path = llama_config.config_path()
-    found = next((p for p in llama_config.backups(path) if p.name == body.backup), None)
+    found = next((p for p in await asyncio.to_thread(llama_config.backups, path) if p.name == body.backup), None)
     if found is None:
         raise HTTPException(status_code=404, detail=f"no copy {body.backup!r} beside the config")
     async with llama_config.writing():

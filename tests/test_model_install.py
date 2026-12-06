@@ -1256,6 +1256,36 @@ def test_a_name_or_a_folder_llama_swap_would_misread_is_refused_in_words(hub, tm
     assert hub.get("/v1/install/jobs").json()["jobs"] == []  # nothing queued, nothing written
 
 
+def test_a_model_on_the_disk_is_looked_at_off_the_hubs_loop(hub, tmp_path, monkeypatch):
+    """N1 г: «Добавить файл…» looked at the model's file, its parts and its projector - whether they are there, their
+    sizes - in the hub's event loop: a file on a sleeping disk or a network held every request meanwhile. They are
+    looked at in a worker thread now. Real files; the real look, its thread written down."""
+    model = tmp_path / "own" / "Mine-Q8_0.gguf"
+    model.parent.mkdir()
+    model.write_bytes(tiny_gguf(400_000))
+    lens = model.parent / "mmproj-Mine-F16.gguf"
+    lens.write_bytes(tiny_gguf(100_000))
+    looked_in: list[int] = []
+    is_file, stat = Path.is_file, Path.stat
+
+    def watched(real):
+        def look(self, *args, **kwargs):
+            if self in (model, lens):
+                looked_in.append(threading.get_ident())
+            return real(self, *args, **kwargs)
+
+        return look
+
+    loop = hub.portal.call(threading.get_ident)
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "is_file", watched(is_file))
+        patched.setattr(Path, "stat", watched(stat))
+        job = hub.post("/v1/install/local", json={"path": str(model), "projector": str(lens)})
+    assert job.status_code == 200, job.text
+    assert len(looked_in) >= 4 and loop not in looked_in, f"{looked_in.count(loop)} of {len(looked_in)} in the loop"
+    assert wait_for(hub, job.json()["job"]["id"], "added", "failed")["status"] == "added"
+
+
 def test_a_video_models_engine_keeps_room_on_the_card_for_its_own_work(hub, monkeypatch):
     """«Стабилизация», the user's words of 2026-11-20: «первый ролик падает, если другие программы заняли часть
     видеокарты». Stage 55's probe: sd.cpp `master-1053` keeps LTX-2.3's whole DiT (12.9 GB) on the card, and with

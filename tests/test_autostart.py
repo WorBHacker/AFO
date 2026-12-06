@@ -491,6 +491,23 @@ def test_a_start_script_in_a_folder_with_signs_in_its_name_starts(tmp_path):
         assert (place / "started.txt").is_file(), (folder, log.read_bytes().decode("cp866", "replace"))
 
 
+def test_the_login_switch_is_written_off_the_hubs_loop(hub, monkeypatch):  # noqa: F811
+    """N1 г: «AFO при входе в Windows» wrote the registry in the hub's event loop - a slow registry held every
+    request meanwhile. It is written in a worker thread now (here the tests' store in memory, the same call)."""
+    written_in: list[int] = []
+    set_login = autostart.set_login
+
+    def watched(store, on):
+        written_in.append(threading.get_ident())
+        return set_login(store, on)
+
+    monkeypatch.setattr(autostart, "set_login", watched)
+    loop = hub.portal.call(threading.get_ident)
+    for on in (True, False):
+        assert hub.put("/v1/autostart", json={"login": on}).json()["login"] is on
+    assert len(written_in) == 2 and loop not in written_in, f"{written_in.count(loop)} of 2 writes in the loop"
+
+
 def test_a_choice_a_variable_overrides_is_refused(hub, tmp_path, monkeypatch):  # noqa: F811
     """The settings' audit, Н47: with LOCALCHAT_LLAMA_SWAP_CONFIG (or …_START) set, «Выбрать…» saved the file, the
     window said «Конфиг llama-swap: <the variable's path>» - nothing changed - and the choice lay hidden in the

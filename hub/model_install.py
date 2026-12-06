@@ -1970,7 +1970,9 @@ class Installer:
         lies, without a copy: «добавлена, не проверена» - its trial is the person's «Пробный запуск» (34.5, D57). Its
         files stay the person's: removing it never deletes them."""
         path = Path(spec["path"]).expanduser()
-        if not path.is_absolute() or not path.is_file() or path.suffix.lower() not in (".gguf", ""):
+        # the disk is looked at off the hub's loop - a sleeping disk or a network holds no other request (N1 г)
+        if (not path.is_absolute() or path.suffix.lower() not in (".gguf", "")
+                or not await asyncio.to_thread(path.is_file)):  # fmt: skip
             raise InstallError(tr("нет такого файла модели: {path}", path=spec["path"]), 422)
         _no_macro(path)  # ВО76: its path goes into the block's `cmd` as it is - and its projector's
         if spec.get("projector"):
@@ -1990,21 +1992,28 @@ class Installer:
             await self._db.acall(lambda conn: _update(conn, same["id"], status="removed", own_files=0))
             await self._publish(same["id"])
         split = SPLIT.match(path.name)
-        parts = sorted(path.parent.glob(f"{split['stem']}-*-of-{split['parts']}.gguf")) if split else [path]
-        files = [{"path": p.name, "size": p.stat().st_size, "sha256": None, "role": "model", "done": True}
-                 for p in parts]  # fmt: skip
         lens = Path(spec["projector"]) if spec.get("projector") else None
-        if lens is not None:
-            if lens.parent != path.parent or not lens.is_file():
-                raise InstallError(tr("проектор картинок должен лежать рядом с моделью: {path}", path=lens), 422)
-            files.append({"path": lens.name, "size": lens.stat().st_size, "sha256": None, "role": "mmproj",
-                          "done": True})  # fmt: skip
+
+        def on_disk() -> list[dict[str, Any]]:  # the parts and the projector, their sizes - in a thread (N1 г)
+            parts = sorted(path.parent.glob(f"{split['stem']}-*-of-{split['parts']}.gguf")) if split else [path]
+            files = [{"path": p.name, "size": p.stat().st_size, "sha256": None, "role": "model", "done": True}
+                     for p in parts]  # fmt: skip
+            if lens is not None:
+                if lens.parent != path.parent or not lens.is_file():
+                    raise InstallError(tr("проектор картинок должен лежать рядом с моделью: {path}", path=lens), 422)
+                files.append({"path": lens.name, "size": lens.stat().st_size, "sha256": None, "role": "mmproj",
+                              "done": True})  # fmt: skip
+            return files
+
+        files = await asyncio.to_thread(on_disk)
         stem = split["stem"] if split else path.stem
         quant = hf.quant_of(path.name) or ""
         text = await asyncio.to_thread(config_text)  # (models step 12d) off the loop
         llama_config.server_command(text)  # no llama.cpp in the config: nothing to add into
-        # a blob added as a file, no name from the list: Ollama's own (36.1), else its header's
-        ollama = ollama_names().get(os.path.normcase(os.path.normpath(path)), "") if BLOB.fullmatch(stem) else ""
+        # a blob added as a file, no name from the list: Ollama's own (36.1), else its header's - its manifests read
+        # off the loop too
+        names = await asyncio.to_thread(ollama_names) if BLOB.fullmatch(stem) else {}
+        ollama = names.get(os.path.normcase(os.path.normpath(path)), "")
         named = spec.get("name") or ollama or (info.get("name") if BLOB.fullmatch(stem) else "") or stem
         model_id = llama_config.free_id(text, local_id(named))
         name = spec.get("name") or ollama or info.get("name") or stem

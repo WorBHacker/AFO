@@ -684,6 +684,26 @@ def test_a_model_that_does_not_start_gets_its_old_settings_back(hub):
     assert hub.post("/v1/llama/restore", json={"backup": "../hub.db"}).status_code == 404
 
 
+def test_the_copies_of_the_config_are_listed_off_the_hubs_loop(hub, monkeypatch):
+    """N1 г: the copies beside config.yaml were looked for in the hub's event loop - at each listing of the models'
+    settings and at «Вернуть»: a folder on a sleeping disk or a network held every request meanwhile. They are looked
+    for in a worker thread now."""
+    looked_in: list[int] = []
+    backups = lc.backups
+
+    def watched(path):
+        looked_in.append(threading.get_ident())
+        return backups(path)
+
+    monkeypatch.setattr(lc, "backups", watched)
+    loop = hub.portal.call(threading.get_ident)
+    done = hub.put("/v1/llama/models/big", json={"changes": {"gpu_layers": 120}}).json()  # a copy, and the listing
+    assert done["backup"] in hub.get("/v1/llama/models").json()["backups"]
+    back = hub.post("/v1/llama/restore", json={"backup": done["backup"]})
+    assert back.status_code == 200, back.text
+    assert len(looked_in) >= 4 and loop not in looked_in, f"{looked_in.count(loop)} of {len(looked_in)} in the loop"
+
+
 def test_a_copy_not_in_utf8_is_not_put_back_and_said_so(hub):
     """(models step 12c) A copy of config.yaml saved since in the computer's own encoding (an editor opened it): the
     trial of settings that did not start took it back with the reader that refuses such a file - a 500, the trial's
