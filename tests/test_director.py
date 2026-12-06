@@ -383,6 +383,29 @@ def test_a_take_that_does_not_come_out_leaves_the_scene_its_take_before(hub):  #
     assert (anew["error"], anew["file"]) == ("", "") and state.card.holder == ""
 
 
+def test_the_take_before_is_not_deleted_from_the_studio_while_its_scene_is_filmed_anew(hub):  # noqa: F811
+    """«Доделки» П6: while a scene is filmed anew, its take before is kept in the scene's `before` - and is given
+    back when the new take does not come out. «Удалить» in the Studio's «Последние» did not know it as the film's:
+    the take before was deleted, and a new take that failed or was stopped left the scene «не снята». Now it is
+    refused as any scene's clip is, in the film's name."""
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    state = hub.app.state
+    film_id = _film_of(hub, [{"mode": "picture", "words": "Лампа", "prompt": "a lamp", "frames": 25}])
+    hub.portal.call(lambda: state.director.shoot(film_id))
+    take = _until(hub, film_id, lambda f: f["status"] == "ready")["scenes"][0]["job_id"]
+    FakeDrawSwap.video_polls = 10_000  # «Переснять»: the new take goes on until «Стоп»
+    hub.portal.call(lambda: state.director.shoot(film_id, only=1))
+    _until(hub, film_id, lambda f: f["scenes"][0]["status"] == "filming" and f["scenes"][0]["job_id"] != take)
+    refused = hub.delete(f"/v1/visual/jobs/{take}")
+    assert refused.status_code == 409, refused.text  # the old code: 200, the take before deleted with its files
+    assert "Ролик о лампе" in refused.json()["detail"]
+    stopped = hub.portal.call(state.director.stop, film_id)
+    assert (stopped["scenes"][0]["status"], stopped["scenes"][0]["job_id"]) == ("done", take)
+    assert hub.get(f"/v1/visual/jobs/{take}/file").status_code == 200
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_film_joined_without_added_sound_is_stopped_by_its_stop_too(hub, monkeypatch):  # noqa: F811
     """«Мелочи» С8: a film joined with no sound added had no «Стоп» - «ролик склеивается — это недолго» - though its

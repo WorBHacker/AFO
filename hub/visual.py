@@ -548,16 +548,20 @@ def job(conn, job_id: str) -> dict[str, Any] | None:
 
 def film_of(conn, job_id: str) -> str | None:
     """The idea of the film one of whose scenes is this job's clip (50.5 - its latest; 57.4 - the clip with its lips
-    made); None - no film's: deleting it would leave the film without it."""
+    made; «доделки» П6 - its take before, kept while a new one is filmed); None - no film's: deleting it would leave
+    the film without it."""
     row = conn.execute("SELECT f.idea FROM film_scenes s JOIN films f ON f.id = s.film_id WHERE s.job_id = ?",
                        (job_id,)).fetchone()  # fmt: skip
     if row is not None:
         return row[0]
-    for idea, lips in conn.execute("SELECT f.idea, s.lips FROM film_scenes s JOIN films f ON f.id = s.film_id "
-                                   "WHERE s.lips != ''"):  # fmt: skip
-        with contextlib.suppress(json.JSONDecodeError, AttributeError):
-            if json.loads(lips).get("job") == job_id:
-                return idea
+    # («доделки» П6) the take before is given back when the new one does not come out: deleted meanwhile, the scene
+    # was left «не снята»
+    for idea, lips, before in conn.execute("SELECT f.idea, s.lips, s.before FROM film_scenes s JOIN films f ON "
+                                           "f.id = s.film_id WHERE s.lips != '' OR s.before != ''"):  # fmt: skip
+        for kept, key in ((lips, "job"), (before, "job_id")):
+            with contextlib.suppress(json.JSONDecodeError, AttributeError):
+                if kept and json.loads(kept).get(key) == job_id:
+                    return idea
     return None
 
 
