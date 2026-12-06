@@ -567,12 +567,15 @@ class Autonomy:
         )
         future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
         self._answers[qid] = future
-        await self._bus.publish("run.question", {"run_id": conversation_id, "id": qid, "question": question,
-                                                 "options": offered})  # fmt: skip
         stopping = asyncio.create_task(cancel.wait())
         try:
+            await self._bus.publish("run.question", {"run_id": conversation_id, "id": qid, "question": question,
+                                                     "options": offered})  # fmt: skip
             with gpu_card.aside():  # a turn waiting for the person holds nothing back on the card (portion 6)
                 await asyncio.wait({future, stopping}, return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:  # its turn cancelled - the hub stops, a stop said again (ВО89): the question
+            await asyncio.shield(self._expire(qid))  # is not left «pending» with nobody waiting for its answer
+            raise
         finally:
             stopping.cancel()
             self._answers.pop(qid, None)

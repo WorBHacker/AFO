@@ -41,7 +41,7 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 from common.i18n import tr
 
-from . import approvals
+from . import approvals, cancelling
 from .db import Database, utc_now
 from .events import EventBus
 from .secret_filter import MASK, clean, redact
@@ -64,6 +64,9 @@ PROBE_WAIT_S = 20.0  # no answer to that question for this long: it does not ans
 # a server the hub itself started again is started again by itself only once it has worked this long: one that dies at
 # every start is not started in a loop
 STEADY_S = 300.0
+# a question to a server - a call, the watcher's look - or a start of it again, still going this long after its cancel
+# (told again meanwhile: anyio now and then takes one for its own, ВО89), is left behind
+LEFT_S = 5.0
 LOST = "unresponsive"  # mcp.status's state of a server that was ready and is gone or silent
 OUTPUT_CHARS = 30_000
 SECRET_ENV = "mcp_env."  # the secret store keeps a server's environment as JSON: "mcp_env.<server>"
@@ -282,9 +285,7 @@ class McpServers:
     async def stop(self) -> None:
         await asyncio.gather(*(self.disconnect(name) for name in list(self._held)))
         left = list(self._retries.values())  # none is: a lost server stays held until it is started again or closed
-        for retry in left:
-            retry.cancel()
-        await asyncio.gather(*left, return_exceptions=True)
+        await cancelling.ended(*left, limit_s=LEFT_S)
         self._retries.clear()
 
     # --- the environment: in the secret store, never shown back ---
@@ -413,9 +414,9 @@ class McpServers:
                                              return_when=asyncio.FIRST_COMPLETED)  # fmt: skip
             finally:
                 closed.cancel()
-                if not asking.done():
-                    asking.cancel()
-                await asyncio.gather(asking, return_exceptions=True)  # its end, whatever it is, is read below
+                # told again until it ends (ВО89: a cancel lost held the watcher for good, the server «ready»); its
+                # end, whatever it is, is read below - one left behind is a server that does not answer
+                await cancelling.ended(asking, limit_s=LEFT_S)
             if closing.is_set():
                 return ""
             if asking not in done or asking.cancelled():
@@ -461,8 +462,8 @@ class McpServers:
         retry = self._retries.get(name)
         if retry is not None and retry is not asyncio.current_task():  # not the start again that asks for this
             del self._retries[name]
-            retry.cancel()  # it waits for this turn, or for its session's tools: neither is its to wait for now
-            await asyncio.gather(retry, return_exceptions=True)
+            # it waits for this turn, or for its session's tools: neither is its to wait for now (told again, ВО89)
+            await cancelling.ended(retry, limit_s=LEFT_S)
         held = self._held.pop(name, None)
         self._clients.pop(name, None)
         for t in self._tools.pop(name, []):
@@ -472,10 +473,10 @@ class McpServers:
         task, closing, look = held
         closing.set()
         look.set()  # the watcher's wait ends at once
-        try:
-            await asyncio.wait_for(task, 10)
-        except BaseException:
-            task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait({task}, timeout=10)
+        if not task.done():  # cancelled, and told again until it ends (ВО89: wait_for waited for it for good)
+            await cancelling.ended(task, limit_s=LEFT_S)
         self.status.pop(name, None)
         await self._bus.publish("mcp.status", {"server": name, "state": "stopped", "detail": "", "tools": 0},
                                 persist=False)  # fmt: skip
@@ -546,9 +547,7 @@ class McpServers:
             finally:
                 stopping.cancel()
             if calling not in done:
-                calling.cancel()
-                with contextlib.suppress(BaseException):
-                    await calling
+                await cancelling.ended(calling, limit_s=LEFT_S)  # told again until it ends (ВО89)
                 if cancel is not None and cancel.is_set():
                     return "not run: the user stopped the run", True
                 suspect = True

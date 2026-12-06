@@ -1,6 +1,7 @@
 """Chat through the hub end to end: a run streams over the WebSocket and is saved to the database."""
 
 import asyncio
+import time
 
 import pytest
 from starlette.testclient import TestClient
@@ -661,3 +662,61 @@ def test_a_stop_while_an_agent_asks_the_person_ends_even_when_the_asks_cancel_wa
     assert done, "the run waits for a question that goes on: its cancel was lost"  # the old code: it waited
     assert said == "not done: the run was stopped while waiting for the user" and lost == [True]
     assert not hub.portal.call(approvals.open_of, conv)  # the request closed unanswered
+
+
+def test_a_stopped_question_is_closed_even_when_its_close_takes_its_time(hub, monkeypatch):
+    """ВО89, what the cancel said again cut: «Стоп» while the person is asked cancels the question again every
+    AGAIN_S until it has ended - and the question's own close of its card, under way on the first cancel, was cut by
+    the second: the card stayed «pending», its row never closed. The close here waits 1.5 s before it writes; it is
+    finished all the same now, and the run is not held by it."""
+    monkeypatch.setattr("hub.cancelling.AGAIN_S", 0.05, raising=False)
+    conv = hub.post("/v1/conversations", headers=auth(hub), json={}).json()["id"]
+    chat = hub.app.state.chat
+    approvals = chat.approvals
+    real_close = approvals._close
+
+    async def slow_close(*args, **kwargs):
+        await asyncio.sleep(1.5)
+        return await real_close(*args, **kwargs)
+
+    monkeypatch.setattr(approvals, "_close", slow_close)
+
+    async def stopped() -> bool:
+        cancel = asyncio.Event()
+        args = {"url": "https://example.org/"}
+        deciding = asyncio.create_task(chat._decision(conv, "web_fetch", args, None, cancel))
+        async with asyncio.timeout(5):
+            while not await approvals.open_of(conv):  # the question is in the queue: the person is asked
+                await asyncio.sleep(0.02)
+        cancel.set()
+        done, _ = await asyncio.wait({deciding}, timeout=1.0)
+        return bool(done)
+
+    assert hub.portal.call(stopped), "the run waits for the question's close"
+    deadline = time.monotonic() + 5
+    while hub.portal.call(approvals.open_of, conv):  # the old code: «pending» for good
+        assert time.monotonic() < deadline, "the stopped question's card stays open"
+        time.sleep(0.05)
+
+
+def test_a_question_of_a_turn_that_was_cancelled_is_not_left_open(hub):
+    """ВО89: a question to the person (`ask_user`) closed only when its «Стоп» came as the stop's event; the turn's
+    task cancelled instead - the hub stopping, a stop said again - left the question «pending» in the database, and
+    the window showed it to answer when nobody waited for the answer."""
+    from hub import cancelling
+
+    conv = hub.post("/v1/conversations", headers=auth(hub), json={}).json()["id"]
+    autonomy = hub.app.state.autonomy
+
+    def statuses(conn):
+        return [r[0] for r in conn.execute("SELECT status FROM run_questions WHERE conversation_id = ?", (conv,))]
+
+    async def cut() -> bool:
+        asking = asyncio.create_task(autonomy.ask_question(conv, "Какой файл?", None, asyncio.Event()))
+        async with asyncio.timeout(5):
+            while await hub.app.state.db.acall(statuses) != ["pending"]:
+                await asyncio.sleep(0.02)
+        return await cancelling.ended(asking, limit_s=5)
+
+    assert hub.portal.call(cut)
+    assert hub.app.state.db.call(statuses) == ["expired"]  # the old code: «pending»

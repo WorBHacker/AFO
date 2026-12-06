@@ -395,6 +395,64 @@ def test_a_server_busy_with_a_long_call_is_not_taken_for_a_dead_one(hub, monkeyp
         end(server_processes())
 
 
+def deaf(real):
+    """The SDK client's question - a call, or the watcher's look past its cache - deaf to its first cancel, as one
+    taken by anyio for its own (ВО89), and silent until the next. Its plain listing of tools goes as it is."""
+
+    async def asked(self, *args, **kwargs):
+        if real.__name__ == "list_tools" and kwargs.get("cache_mode") != "bypass":
+            return await real(self, *args, **kwargs)
+        with contextlib.suppress(asyncio.CancelledError):  # lost
+            await asyncio.sleep(3600)
+        await asyncio.sleep(3600)  # the next cancel ends it
+
+    return asked
+
+
+@pytest.mark.parametrize("asked", ["call", "look"])
+def test_a_call_or_a_look_deaf_to_its_first_cancel_ends_all_the_same(hub, monkeypatch, asked):  # noqa: F811
+    """ВО89 in the hub's MCP client: a call stopped by the person, and the watcher's look at a server that does not
+    answer, were cancelled once and then waited for without end. A cancel taken by anyio for its own held the chat's
+    call past its «Стоп», and the watcher for good - the silent server «ready», its tools in new chats. They are told
+    again now until they end. The real fake_mcp_server.py; the SDK client's questions deaf to their first cancel."""
+    from mcp.client import Client
+
+    monkeypatch.setattr("hub.cancelling.AGAIN_S", 0.05, raising=False)
+    headers = unlocked(hub)
+    mcp = hub.app.state.mcp
+    heard = hub.app.state.bus.subscribe(("mcp.status",))
+    try:
+        new = {"name": "notes", "target": f'"{sys.executable}" "{SERVER}"'}
+        assert hub.post("/v1/mcp/servers", json=new, headers=headers).json()["state"] == "ready"
+        told(hub, heard)
+        if asked == "look":
+            monkeypatch.setattr(Client, "list_tools", deaf(Client.list_tools))
+            monkeypatch.setattr(mc, "PROBE_WAIT_S", 0.5, raising=False)
+            monkeypatch.setattr(mc, "WATCH_S", FAST, raising=False)
+            hub.portal.call(lambda: mcp._held["notes"][2].set())  # look now, as after a failed call
+            states: list[str] = []
+            wait(lambda: states.extend(told(hub, heard)) or "unresponsive" in states, 5.0)  # the old code: «ready»
+            return
+        monkeypatch.setattr(Client, "call_tool", deaf(Client.call_tool))
+
+        async def stopped():
+            cancel = asyncio.Event()
+            going = asyncio.create_task(mcp.call("mcp__notes__list_notes", {}, cancel))
+            await asyncio.sleep(0.3)
+            cancel.set()
+            done, _ = await asyncio.wait({going}, timeout=3)
+            if not done:  # the test's end: told once more, it ends
+                going.cancel()
+                await asyncio.wait({going}, timeout=3)
+            return going.result() if done else None
+
+        assert hub.portal.call(stopped) == ("not run: the user stopped the run", True)  # the old code: still waiting
+    finally:
+        hub.app.state.bus.unsubscribe(heard)
+        hub.delete("/v1/mcp/servers/notes", headers=headers)
+        end(server_processes())
+
+
 def test_a_server_reached_by_its_address_is_asked_once_after_a_failed_call(hub, monkeypatch):  # noqa: F811
     """The internal errors' audit, ВО83 (its side note; the main claim was wrong): a server reached by its address
     was not looked at at all - one that hung (its connection taken, no answer) stayed «ready», its tools went into

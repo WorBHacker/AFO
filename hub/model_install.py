@@ -61,7 +61,7 @@ from common.llama_memory import (
 )
 from common.paths import NAME, engines_home, models_home
 
-from . import engines, hf, llama_config, runtimes, store, strata, visual
+from . import cancelling, engines, hf, llama_config, runtimes, store, strata, visual
 from .db import utc_now
 from .gpu_card import GIVEN_WORDS, TRIAL, GpuCard, Played, Quiet, named
 from .model_scan import SPLIT, ollama_names
@@ -121,6 +121,7 @@ OTHER_WORDS = N_("ждёт: видеокарту занимает {name} — {gi
 # ... or a program that is no game drawing hard now («Стабилизация», portion 11: Telegram was «игра»)
 DRAWING_WORDS = N_("ждёт: {name} сейчас нагружает видеокарту")
 LEAVING_WAIT_S = 0.05  # how soon the worker looks again past an install a cancel is taking off the queue (ВО25)
+LEFT_S = 5.0  # a task of the installer still going this long after its cancel (told again meanwhile, ВО89): left
 ENGINE_WAIT_S = 2.0  # how often a model downloaded before the engine looks for it again (39.3)
 ENGINE_WAIT = N_("ждёт программу для локальных моделей: она скачивается")
 # a draft model guesses ahead for a model at least this many times its size (42.3): a larger one guesses too slowly to
@@ -838,15 +839,9 @@ class Installer:
         # a «stop» of its own nobody had set - its download began as the hub was leaving, in a thread that is not
         # cancelled; one left in the queue is the next start's (`start`: «Продолжить»)
         self._stopping = True
-        if self._naming is not None:
-            self._naming.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await self._naming
+        await cancelling.ended(self._naming, limit_s=LEFT_S)  # told again until it ends: a lost cancel held the stop
         self._draft_cancel.set()  # a draft's download: its part stays, the next «Ускорить» goes on with it
-        for task in list(self._speeding):
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+        await cancelling.ended(*self._speeding, limit_s=LEFT_S)  # (ВО89)
         for event in self._cancel.values():
             event.set()
         for job_id in self._cancel:
@@ -2426,8 +2421,9 @@ class Installer:
             log.info("install %s failed: %s", job_id, exc)
             await self._set(job_id, status="failed", error=str(exc))
         finally:
-            if self._seeing is not None:  # started in `_card`
-                self._seeing.cancel()
+            # started in `_card`: told again until it ends (ВО89: cancelled once and never waited for, a lost cancel
+            # left it looking at the card for good)
+            await cancelling.ended(self._seeing, limit_s=LEFT_S)
             self._played = self._seeing = None
             self.forcible.discard(job_id)
             if not deferred:

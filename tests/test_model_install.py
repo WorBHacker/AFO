@@ -3650,3 +3650,30 @@ def test_a_picture_engine_under_a_folder_with_an_apostrophe_leaves_the_config_va
         server = home / "engines" / "stable-diffusion.cpp" / f"{engines.SD_TAG}-{build}" / "sd-server.exe"
         assert yaml_reads(text, macro) == f'"{server.as_posix()}"'  # the old code: «not YAML»
         assert mi.sd_server(text, macro) == server and server.is_file()
+
+
+def test_the_installers_stop_ends_its_tasks_deaf_to_their_first_cancel(hub, monkeypatch):
+    """ВО89 in the installer: its stop cancelled the naming of Ollama's models and the drafts' speeding once and
+    then waited for their end - a cancel taken by anyio for its own (one of 6000 against a real server) held the hub's
+    stop for good. Now they are told again until they end, and one still going after a time is left behind."""
+    monkeypatch.setattr("hub.cancelling.AGAIN_S", 0.05, raising=False)
+    installer = hub.app.state.installer
+
+    async def deaf() -> None:
+        with contextlib.suppress(asyncio.CancelledError):  # taken for anyio's own: it goes on
+            await asyncio.sleep(3600)
+        await asyncio.sleep(3600)  # the next cancel ends it
+
+    async def stopped() -> bool:
+        naming, speeding = asyncio.create_task(deaf()), asyncio.create_task(deaf())
+        installer._naming = naming
+        installer._speeding.add(speeding)
+        stopping = asyncio.create_task(installer.stop())
+        done, _ = await asyncio.wait({stopping}, timeout=5)
+        if not done:  # the test's end: told once more, they end - and the stop with them
+            for task in (naming, speeding):
+                task.cancel()
+            await asyncio.wait({stopping}, timeout=5)
+        return bool(done) and naming.done() and speeding.done()
+
+    assert hub.portal.call(stopped), "the installer's stop waits for a task whose cancel was lost"

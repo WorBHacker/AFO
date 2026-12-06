@@ -908,9 +908,9 @@ class ApprovalQueue:
                 await self._bus.publish("approval.requested", {"approval": row}, project_id=project_id)
             with gpu_card.aside():  # a turn waiting for the person holds nothing back on the card (portion 6)
                 return await future
-        except asyncio.CancelledError:  # whoever asked went away (its request was cut): close the row
-            with contextlib.suppress(ApprovalError):
-                await self._close(approval_id, "expired", None, self._unanswered(), "hub")
+        except asyncio.CancelledError:  # whoever asked went away (its request was cut): close the row - shielded, the
+            # cancel said again (`cancelling.ended`, ВО89) cut the close in the middle and the card stayed «pending»
+            await asyncio.shield(self._expire_one(approval_id))
             raise
         finally:
             self._waiting.pop(approval_id, None)
@@ -1052,6 +1052,11 @@ class ApprovalQueue:
             with contextlib.suppress(ApprovalError):
                 await self._close(r["id"], "expired", None, self._unanswered(), "hub")
         return len(rows)
+
+    async def _expire_one(self, approval_id: str) -> None:
+        """A request whoever asked has left: closed unanswered (answered meanwhile - nothing to close)."""
+        with contextlib.suppress(ApprovalError):
+            await self._close(approval_id, "expired", None, self._unanswered(), "hub")
 
     def _unanswered(self) -> str:
         """Why a request closes with no answer, as whoever asked reads it."""
