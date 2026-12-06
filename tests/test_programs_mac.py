@@ -83,8 +83,21 @@ def test_an_app_bundle_says_its_name_publisher_and_version(tmp_path):
     assert mac.mac_app(tmp_path / "Nothing.app", ["ru"]) is None
     for line, maker in (("© 2012-2024 Google LLC", "Google LLC"), ("Copyright (c) 2019 Some One", "Some One"),
                         ("Copyright © 2026 Apple Inc. Все права защищены.", "Apple Inc."), ("", ""),
-                        ("Made with love", "")):  # fmt: skip
+                        ("Made with love", ""),
+                        ("Copyright © 2026 Apple Inc. Tutti i diritti riservati.", "Apple Inc."),
+                        ("Πνευματικά δικαιώματα © 2026 Apple Inc. Με επιφύλαξη κάθε δικαιώματος.", "Apple Inc."),
+                        ("\u200fCopyright © 2026 Apple, Inc.\u200e، جميع الحقوق محفوظة.", "Apple, Inc."),
+                        ("Copyright © 2026 Apple Inc. สงวนสิทธิ์ทุกประการ", "Apple Inc."),
+                        ("Copyright 2020 Foo GmbH, all rights reserved", "Foo GmbH"),
+                        ("© 2024 Foo Co. Ltd. All rights reserved.", "Foo Co. Ltd."),
+                        ("Copyright © 2001 Example Corporation.", "Example Corporation")):  # fmt: skip
         assert mac.publisher_of(line) == maker, line
+    # the Mac's own: System Settings' line in every language it has - one maker, however the rest is worded
+    settings = plistlib.loads(Path("/System/Applications/System Settings.app/Contents/Resources/InfoPlist.loctable")
+                              .read_bytes())  # fmt: skip
+    makers = {mac.publisher_of(words["NSHumanReadableCopyright"]) for words in settings.values()
+              if words.get("NSHumanReadableCopyright")}  # fmt: skip
+    assert makers <= {"Apple Inc.", "Apple, Inc."}, makers
 
 
 def test_a_macs_look_finds_the_programs_a_person_starts():
@@ -104,7 +117,12 @@ def test_a_macs_look_finds_the_programs_a_person_starts():
     lang = user_language()
     said = (names.get(f"{lang}~mac") or names.get(lang) or {}).get("CFBundleDisplayName") or "Calculator"
     assert calculator.name == " ".join(said.split())
-    assert by_id["com.apple.systempreferences"].publisher == "Apple Inc."
+    settings = by_id["com.apple.systempreferences"]  # its line, as the user's Mac words it (or none at all)
+    assert settings.publisher in ("Apple Inc.", "Apple, Inc.", ""), settings
+    if mac._localized(Path(settings.folder), mac.languages()).get("NSHumanReadableCopyright") or plistlib.loads(
+        (Path(settings.folder) / "Contents" / "Info.plist").read_bytes()
+    ).get("NSHumanReadableCopyright"):
+        assert settings.publisher, settings  # fmt: skip
     assert "com.apple.finder" in by_id and mac.BUNDLE_ID not in by_id
     assert all(os.path.isfile(f.exe) for f in found if f.kind == "desktop")
 

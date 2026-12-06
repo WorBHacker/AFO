@@ -31,6 +31,8 @@ YES = (True, 1, "1", "YES", "yes", "true")
 RIGHTS = re.compile(r"\s*(?:all rights reserved|все права защищены|some rights reserved)\b.*$",  # i18n: keep
                     re.IGNORECASE)  # fmt: skip
 COPYRIGHT = re.compile(r"^(?:\s*(?:copyright|©|\(c\)))+", re.IGNORECASE)
+SIGN = re.compile(r"©|\(c\)|\bcopyright\b", re.IGNORECASE)  # the line's own word for it may come first: Greek's
+MARKS = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")  # the direction marks of a right-to-left line
 YEARS = re.compile(r"^\s*\d{4}(?:\s*[-–—]\s*(?:\d{4}|present))?(?:\s*,\s*\d{4})*\s*,?\s*", re.IGNORECASE)
 SHORTENED = frozenset({"inc", "co", "ltd", "corp", "jr", "sr"})  # a maker's name ends with its dot: «Apple Inc.»
 STRING = re.compile(r'"?([A-Za-z_][\w.]*)"?\s*=\s*"((?:[^"\\]|\\.)*)"\s*;')
@@ -98,14 +100,23 @@ def _localized(app: Path, langs: list[str]) -> dict[str, str]:
 def publisher_of(copyright: str) -> str:
     """The maker in a copyright line: «Copyright © 2026 Apple Inc. All rights reserved.» -> «Apple Inc.»; '' when the
     line is no copyright."""
-    text = " ".join(str(copyright or "").split())
-    if not COPYRIGHT.match(text):
+    text = " ".join(MARKS.sub("", str(copyright or "")).split())
+    sign = SIGN.search(text)
+    if sign is None:
         return ""
-    rest = YEARS.sub("", COPYRIGHT.sub("", text))
-    rest = RIGHTS.sub("", rest).strip(" ,")
-    if rest.endswith(".") and rest[:-1].rsplit(" ", 1)[-1].casefold() not in SHORTENED:
-        rest = rest[:-1].rstrip()
-    return rest
+    words = RIGHTS.sub("", YEARS.sub("", COPYRIGHT.sub("", text[sign.start() :]))).split()
+    maker: list[str] = []
+    for at, word in enumerate(words):  # the maker ends where its sentence does, in whatever language the rest is
+        word = word.rstrip("،;")
+        ended = word != words[at] or word.endswith(".")
+        bare = word.removesuffix(".")
+        following = words[at + 1].rstrip(".,،;").casefold() if at + 1 < len(words) else ""
+        if not ended or (bare.rstrip(",").casefold() in SHORTENED and following in SHORTENED):
+            maker.append(word)  # «Foo Co. Ltd.»: the dot of a shortened word with another after it ends nothing
+            continue
+        maker.append(word if bare.rstrip(",").casefold() in SHORTENED else bare)
+        break
+    return " ".join(maker).strip(" ,")
 
 
 def mac_app(app: Path, langs: list[str], kind: str = "desktop") -> Found | None:
