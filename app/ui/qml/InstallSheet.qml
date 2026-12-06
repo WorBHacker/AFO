@@ -156,9 +156,26 @@ Sheet {
         }
     }
 
-    Note {
-        objectName: "installSystem"
-        text: Installer.systemText
+    // what this computer is; all the tries to ask the hub spent, why in the error's colour and «Повторить» («доделки»
+    // П12: «Смотрю, что умеет этот компьютер…» stayed for good)
+    Row {
+        width: parent.width
+        spacing: 8
+        Note {
+            objectName: "installSystem"
+            width: parent.width - (systemRetry.visible ? systemRetry.width + 8 : 0)
+            anchors.verticalCenter: parent.verticalCenter
+            text: Installer.systemText
+            color: Installer.systemError !== "" ? Theme.p.error : Theme.p.text_soft
+        }
+        PlainButton {
+            id: systemRetry
+            objectName: "installSystemRetry"
+            visible: Installer.systemError !== ""
+            iconName: "refresh"
+            text: qsTr("Повторить")
+            onClicked: Installer.askSystem()
+        }
     }
     Note {
         visible: Installer.problem !== ""

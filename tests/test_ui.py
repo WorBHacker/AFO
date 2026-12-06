@@ -14058,6 +14058,52 @@ def test_a_reserve_the_hub_did_not_say_says_why_and_is_asked_again(qapp, monkeyp
         quick.close()
 
 
+def test_the_install_sheet_says_why_the_hub_did_not_say_this_computer_and_asks_again(qapp, monkeypatch):
+    """«План доделок», П12: the install sheet whose every try to read what the hub knows of this computer failed said
+    «Смотрю, что умеет этот компьютер…» for good. Now it says why, in the error's colour, and «Повторить» asks once
+    more - as the memory reserve does (step О7 б)."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui import install_view
+    from app.ui.main import QuickApp
+
+    monkeypatch.setattr(install_view, "RETRY_MS", 0)
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, view = quick.controller, quick.controller.install_view
+        client = FakeClient()
+        answer, tries = client.install_system, []
+
+        def refusing():
+            tries.append(1)
+            raise HubError("база занята")
+
+        client.install_system = refusing
+        app.attach(client, start_events=False)
+        sheet = quick.window.findChild(QObject, "installSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened"))
+        wait_until(lambda: len(tries) >= install_view.RETRIES and not app.bg.busy)
+        qapp.processEvents()
+        body = sheet.property("contentItem")
+        line = item_named(body, "installSystem")
+        # the old code: «Смотрю, что умеет этот компьютер…», waiting for good
+        assert line.property("text") == "Хаб не сказал, что умеет этот компьютер: база занята"
+        retry = item_named(body, "installSystemRetry")
+        assert retry is not None and retry.isVisible()
+
+        client.install_system = answer  # the hub answers now: «Повторить» asks again
+        asked = len(tries)
+        click(quick.window, retry)
+        wait_until(lambda: not app.bg.busy and view.systemText.startswith("RTX 5080"))
+        qapp.processEvents()
+        assert line.property("text").startswith("RTX 5080") and not retry.isVisible()
+        assert len(tries) == asked
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_changed_reserve_reaches_the_wizard_the_search_and_the_open_repository(qapp, tmp_path):
     """The settings' audit, Н13: after the memory reserve was saved only the curated catalog was read again - the
     wizard went on recommending a model judged with the old reserve (its models were read once in the window's

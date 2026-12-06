@@ -658,7 +658,9 @@ class InstallView(QObject):
         self._pending: dict[str, str] = {}  # an action asked of the hub, not answered yet -> its word (0.1.16 step 9а)
         self._reserve_next: tuple[float, float] | None = None  # a reserve typed while one was on its way: after it
         self._reserve_asked = False  # «Настройки → Модели» has been opened: its reserve is read when the hub comes
-        self._reserve_error = ""  # (step О7 б) the hub's refusal once all the tries are spent: the sheet says why
+        # the hub's refusal once all the tries to read this computer are spent: the reserve (step О7 б) and the install
+        # sheet («доделки» П12) say why
+        self._system_error = ""
 
     # ================= for QML =================
 
@@ -687,15 +689,23 @@ class InstallView(QObject):
     def reserveError(self) -> str:
         """(step О7 б) The hub did not say what it knows of this computer, all the tries spent: why - the reserve's
         fields stayed off under «Хаб ещё не ответил…» for good. "" while it is asked, or once it has said."""
-        if self._system.get("reserve") or not self._reserve_error:
+        if self._system.get("reserve") or not self._system_error:
             return ""
-        return tr("Хаб не сказал запас памяти: {error}", error=self._reserve_error)
+        return tr("Хаб не сказал запас памяти: {error}", error=self._system_error)
+
+    @Property(str, notify=changed)
+    def systemError(self) -> str:
+        """(«доделки» П12) The same refusal on the install sheet: «Смотрю, что умеет этот компьютер…» (or the kept
+        computer's «хаб запускается…») stayed there for good. "" while it is asked, or once it has said."""
+        if self._system or not self._system_error:
+            return ""
+        return tr("Хаб не сказал, что умеет этот компьютер: {error}", error=self._system_error)
 
     @Property(str, notify=changed)
     def systemText(self) -> str:
         if self._system:
             return system_text(self._system)
-        return kept_text(self._kept) or tr("Смотрю, что умеет этот компьютер…")
+        return self.systemError or kept_text(self._kept) or tr("Смотрю, что умеет этот компьютер…")
 
     @Property(str, notify=changed)
     def problem(self) -> str:
@@ -1056,6 +1066,12 @@ class InstallView(QObject):
         if self.app.client is not None:
             self._ask_system()  # «Повторить» under a reserve the hub did not say (step О7 б) comes here too
 
+    @Slot()
+    def askSystem(self) -> None:
+        """(«доделки» П12) «Повторить» on the install sheet under a computer the hub did not say: it is asked anew."""
+        if self.app.client is not None:
+            self._ask_system()
+
     @Slot(str, str)
     def setReserve(self, vram: str, ram: str) -> None:
         """A field of the reserve left. Before the hub has said its reserve the fields are off and empty: nothing to
@@ -1150,15 +1166,16 @@ class InstallView(QObject):
         """What the hub knows of this computer, asked anew: the tries from the start, a refusal said before forgotten
         (the line under the reserve says the hub has not answered yet meanwhile)."""
         self._system_tries = 0
-        if self._reserve_error:
-            self._reserve_error = ""
+        if self._system_error:
+            self._system_error = ""
+            self.changed.emit()
             self.reserveChanged.emit()
         self._load_system()
 
     def _load_system(self) -> None:
         def system(data: dict[str, Any]) -> None:
             self._system = data  # no drive chosen: LocalChat's own `model` folder (2026-10-28, the user's word)
-            self._reserve_error = ""
+            self._system_error = ""
             self.changed.emit()
             self.reserveChanged.emit()
 
@@ -1168,8 +1185,9 @@ class InstallView(QObject):
                 return
             if self._system_tries < RETRIES:
                 QTimer.singleShot(RETRY_MS, self._load_system)
-            else:  # all the tries spent: the reserve's sheet says why, with «Повторить» (step О7 б)
-                self._reserve_error = str(error)
+            else:  # all the tries spent: the reserve's sheet (step О7 б) and the install sheet («доделки» П12) say why
+                self._system_error = str(error)
+                self.changed.emit()
                 self.reserveChanged.emit()
 
         if self.app.client is not None:
