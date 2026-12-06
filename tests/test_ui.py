@@ -11711,6 +11711,48 @@ def test_the_palettes_draw_a_picture_opens_the_studio_on_a_picture(app):
     assert (view.mode, app.film_view.kind) == ("picture", "manual")  # the old code: ("audio", "director")
 
 
+def test_a_film_joined_with_no_added_sound_can_be_stopped(qapp):
+    """«План исправлений мелочей», step О6 (with the Studio's С8: the hub stops such a join now): «Стоп» was offered
+    only while a film's added sound was made - a join with none showed «Собрать ролик», off, until it ended. Real QML,
+    a click."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        client.films_list = [{"id": "f1", "idea": "Лампа", "seconds": 15, "shape": "wide", "photo": "",
+                              "director": "", "model_id": "", "status": "joining", "error": "", "file": "",
+                              "fade": 0.0, "tokens": 0, "cost_usd": 0.0, "sound": False, "voice": "", "music": "",
+                              "scenes": film_scenes("done", "done", "done", "done")}]  # fmt: skip
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films = app.film_view
+        app.visual_view.open("")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        wait_until(lambda: not app.bg.busy and films.available)
+        studio = window.findChild(QObject, "studioView")
+        window.grabWindow()
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.hasFilm)
+        window.grabWindow()
+        join = item_named(studio, "filmJoin")
+        assert films.statusText == "склеиваю ролик…" and not films.addsSound
+        assert join.property("text") == "Стоп" and join.property("enabled")  # the old code: «Собрать ролик», off
+        click(window, join)
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1:] == [("stop", "f1")])
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_scene_filmed_whose_clip_is_gone_says_to_film_it_again(app):
     """«План исправлений мелочей», step О6: a scene the hub has as filmed, whose clip is not on the disk any more (the
     cleaning took it, it was deleted by hand), said «снята» like any other - and «Собрать ролик» failed on it. Its card

@@ -837,8 +837,9 @@ Item {
             PlainButton {
                 id: joinButton
                 objectName: "filmJoin"
-                // 53.6: a film with added sound is joined for minutes - its sound is made first; «Стоп» stops that
-                readonly property bool stops: Films.state === "joining" && Films.addsSound
+                // 53.6: a film with added sound is joined for minutes - its sound is made first; «Стоп» stops that;
+                // (step О6, the hub's С8) a join with none stops too
+                readonly property bool stops: Films.state === "joining"
                 kind: stops ? "danger" : "plain"
                 iconName: stops ? "stop" : "layers"
                 enabled: stops || Films.canJoin

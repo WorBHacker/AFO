@@ -995,9 +995,10 @@ class FilmView(QObject):
     @Slot()
     def stop(self) -> None:
         """«Стоп»: the director's question let go, the scene being filmed stopped - or (53.6) the making of the
-        film's added sound: the pieces made stay for the next «Собрать ролик»."""
+        film's added sound: the pieces made stay for the next «Собрать ролик»; (step О6, the hub's С8) a join with no
+        added sound too."""
         status = self._film.get("status")
-        if status in ("writing", "filming") or (status == "joining" and self.addsSound):
+        if status in ("writing", "filming", "joining"):
             film_id = self._film["id"]
             self.app._call(lambda: self.app.client.stop_film(film_id), lambda r: (self._take(r["film"]),
                                                                                   self.changed.emit()),
