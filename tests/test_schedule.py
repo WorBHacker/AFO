@@ -461,6 +461,16 @@ def test_run_now_on_a_schedule_that_turned_itself_off_says_why(hub, repo):  # no
     assert ended(hub, run_id)["status"] == "done"
 
 
+def test_a_schedule_that_is_gone_is_said_in_words(hub):  # noqa: F811
+    """Problem 156, step Ф6: a schedule removed a moment before - in another window, or by its own last run's end -
+    was refused in the hub's English: «no such schedule», «not started: no such schedule», and the window showed
+    those words. Now in the person's."""
+    asked = (hub.put("/v1/schedules/nope", json={"enabled": True}), hub.delete("/v1/schedules/nope"),
+             hub.post("/v1/schedules/nope/run"))  # fmt: skip
+    gone = "такого расписания уже нет"
+    assert [(r.status_code, r.json()["detail"]) for r in asked] == [(404, gone), (404, gone), (409, gone)]
+
+
 class Held(Scripted):
     """The agent's model that answers only once `gate` is set: its run goes on meanwhile."""
 

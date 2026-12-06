@@ -10,6 +10,8 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from common.i18n import N_, tr
+
 from .. import schedule as sc
 from ..agents import AgentError, check_goal
 from ..auth import Client
@@ -17,6 +19,9 @@ from .connections import _app_only
 from .deps import require_client
 
 router = APIRouter(prefix="/v1")
+# (problem 156, Ф6) a schedule removed a moment before - in another window, by its last run's end: it was
+# «no such schedule», in the hub's English, and the window showed those words
+GONE = N_("такого расписания уже нет")
 
 
 class Schedule(BaseModel):
@@ -93,7 +98,7 @@ async def change_schedule(sid: str, body: ScheduleChange, request: Request,
     except sc.ScheduleError as exc:
         raise _refused(exc) from exc
     if found is None:
-        raise HTTPException(status_code=404, detail="no such schedule")
+        raise HTTPException(status_code=404, detail=tr(GONE))
     _mail_soon(request, found)
     await request.app.state.bus.publish("schedule.changed", {"schedule": found})
     return found
@@ -103,7 +108,7 @@ async def change_schedule(sid: str, body: ScheduleChange, request: Request,
 async def delete_schedule(sid: str, request: Request, client: Annotated[Client, Depends(require_client)]) -> dict:
     _app_only(client)
     if not await request.app.state.db.acall(lambda conn: sc.delete_schedule(conn, sid)):
-        raise HTTPException(status_code=404, detail="no such schedule")
+        raise HTTPException(status_code=404, detail=tr(GONE))
     await request.app.state.bus.publish("schedule.removed", {"id": sid})
     return {"removed": sid}
 
@@ -118,7 +123,7 @@ async def run_schedule(sid: str, request: Request, client: Annotated[Client, Dep
     except sc.NotStarted as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if run_id is None:
-        raise HTTPException(status_code=409, detail="not started: no such schedule")
+        raise HTTPException(status_code=409, detail=tr(GONE))
     return {"run_id": run_id}
 
 
