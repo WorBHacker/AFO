@@ -148,6 +148,20 @@ def read_files(files: list[dict[str, Any]]) -> list[dict[str, str]] | None:
             for f in files]  # fmt: skip
 
 
+def kept_open(row: dict[str, Any], shown: dict[str, Any] | None) -> dict[str, Any]:
+    """(step О3 г) A row made anew from the history, with the thinking and the tool calls the reader had opened in
+    its copy on the screen (`shown`) open still - the history makes them closed."""
+    if shown is None:
+        return row
+    think = row.get("thinking")
+    if think and (shown.get("thinking") or {}).get("open"):
+        row = {**row, "thinking": {**think, "open": True}}
+    opened = {tool.get("id") for tool in shown.get("tools") or [] if tool.get("open")}
+    if opened and row.get("tools"):
+        row = {**row, "tools": [{**tool, "open": True} if tool.get("id") in opened else tool for tool in row["tools"]]}
+    return row
+
+
 def _read_drafts(settings: QSettings) -> dict[str, str]:
     try:
         found = json.loads(str(settings.value(DRAFTS_KEY) or "{}"))
@@ -258,6 +272,7 @@ class Controller(QObject):
         # made, for its first message or for `ensure_chat`; and those who wait for that chat: (done, failed)
         self._sending: set[str] = set()
         self._chat_waiters: list[tuple[Callable[[str], None], Callable[[Exception], None]]] = []
+        self._chosen = 0  # (step О3 е) the models chosen so far: one chosen while a chat is read stays
         # (step О2 а) the chats' turns ended so far, and each chat's last end by that count: a message whose turn ended
         # before the hub's answer to its POST came does not make the chat busy again
         self._ends = 0
@@ -292,6 +307,9 @@ class Controller(QObject):
         self.session_list = RowModel(self, CHAT_ROLES)
         self.chatsChanged.connect(lambda: self.chat_list.arrange(self.chats))
         self.projectChatChanged.connect(lambda: self.session_list.arrange(self.projectChats))
+        # (step О3 д) which chats answer changes with `busyChanged` alone too (the hub's status, a chat's read): the dot
+        self.busyChanged.connect(lambda: self.chat_list.arrange(self.chats))
+        self.busyChanged.connect(lambda: self.session_list.arrange(self.projectChats))
         self.projects.projectChanged.connect(self._project_switched)
         self.modelChanged.connect(self.chatRefusalChanged)  # the refusal switch: only a model with Strata's vector
         self.modelChanged.connect(self.fillChanged)  # another model: another window («из»)
@@ -1248,6 +1266,7 @@ class Controller(QObject):
 
     @Slot(str)
     def chooseModel(self, model_id: str) -> None:
+        self._chosen += 1
         if model_id in self.models and model_id != self._model_id:
             self._model_id = model_id
             self.settings.setValue("chat/model", model_id)
@@ -1575,8 +1594,9 @@ class Controller(QObject):
 
     def _read_chat(self, conversation_id: str) -> None:
         """The chat's history from the hub into the rows. It is read and laid out on a pool thread, and the chat's
-        events reach the window meanwhile: `seen` tells `_show_conversation` whether any did."""
-        models, seen = self.models, self._chat_seen
+        events reach the window meanwhile: `seen` tells `_show_conversation` whether any did, `chosen` - whether a
+        model was chosen meanwhile."""
+        models, seen, chosen = self.models, self._chat_seen, self._chosen
 
         def fetch() -> tuple[dict[str, Any], str, list[dict[str, Any]]]:
             # the rows are made here, off the window's thread: a long chat's Markdown and code take a while (D46)
@@ -1584,14 +1604,15 @@ class Controller(QObject):
             data = self.client.conversation(conversation_id)
             return data, theme, rows.rows_for(data["messages"], models)
 
-        self._call(fetch, lambda found: self._show_conversation(conversation_id, *found, seen=seen))
+        self._call(fetch, lambda found: self._show_conversation(conversation_id, *found, seen=seen, chosen=chosen))
 
     def _show_conversation(
         self, conversation_id: str, data: dict[str, Any], theme: str = "", made: list[dict[str, Any]] | None = None,
-        *, seen: int | None = None,
+        *, seen: int | None = None, chosen: int | None = None,
     ) -> None:  # fmt: skip
         """`made`: the rows, made with the history in `theme`; none, or another theme now - they are made here.
-        `seen`: the chat's turns the window knew of when the read began (`_read_chat`)."""
+        `seen`: the chat's turns the window knew of when the read began (`_read_chat`); `chosen`: the models chosen
+        by then."""
         if conversation_id != self.current:
             return  # the user moved on while this was loading
         # (Ч3) the chat's events came while this was read: it may be older than they are - the answer that has ended
@@ -1638,6 +1659,8 @@ class Controller(QObject):
             # reset took the view to the chat's start); the answer being written keeps its row
             live = self.messages.find("live")
             going = live >= 0 and not dead and (answering or conversation_id in self.live or writing)
+            shown = {row.get("key"): row for row in self.messages.rows}  # (step О3 г) what the reader opened stays
+            made = [kept_open(row, shown.get(row.get("key"))) for row in made]
             self.messages.sync([*made, *([self.messages.rows[live]] if going else [])])
         if not late:
             self._shown = conversation_id
@@ -1666,9 +1689,10 @@ class Controller(QObject):
         if conversation_id in self.live or answering or writing:
             self._ensure_live_row()
             self._render_live()
-        if last_model and first and not late:
+        if last_model and first and not late and chosen in (None, self._chosen):
             # the chat goes on with its model - once, as it is opened: read anew, it keeps the model chosen in it since
-            # (Ч10: a reconnect put the last answer's model back, and the next message went to it)
+            # (Ч10: a reconnect put the last answer's model back, and the next message went to it); one chosen while
+            # it was read is the one wanted (step О3 е)
             self.chooseModel(last_model)
         self.busyChanged.emit()
 

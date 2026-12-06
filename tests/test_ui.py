@@ -2744,6 +2744,51 @@ def test_files_of_a_message_that_did_not_go_out_go_back_to_its_own_chat(app, tmp
     assert [f["name"] for f in app.attachments] == ["отчёт.txt"]
 
 
+def test_blocks_opened_by_hand_stay_open_when_the_chat_is_read_anew(app):
+    """«План исправлений мелочей», step О3 г: the open chat read anew (the link back, a click on it in the list) put
+    each row's thinking and tool calls back as the history makes them - closed: what the reader had opened shut."""
+    opened(app)
+    app.toggleThinking(1)
+    reads = len(app.client.read)
+    app._read_chat("c1")
+    wait_until(lambda: len(app.client.read) > reads and not app.bg.busy)
+    assert app.messages.rows[1]["thinking"]["open"] is True  # the old code: False
+    app.openChat("ct")
+    wait_until(lambda: len(app.messages.rows) == 3 and not app.bg.busy)
+    app.toggleTool(1, 0)
+    reads = len(app.client.read)
+    app._read_chat("ct")
+    wait_until(lambda: len(app.client.read) > reads and not app.bg.busy)
+    assert [t["open"] for t in app.messages.rows[1]["tools"]] == [True, False]  # the old code: [False, False]
+
+
+def test_the_chat_lists_dot_follows_the_busy_chats(app):
+    """«План исправлений мелочей», step О3 д: the list of chats was made anew only on `chatsChanged`; the hub's status
+    and a chat's read change which chats answer with `busyChanged` alone - the dot stayed as it was."""
+    app._show_status({**STATUS, "busy": ["c1"]})
+    assert next(r for r in app.chat_list.rows if r["key"] == "c1")["busy"] is True  # the old code: False
+    app._show_status({**STATUS, "busy": []})
+    assert next(r for r in app.chat_list.rows if r["key"] == "c1")["busy"] is False
+
+
+def test_a_model_chosen_while_the_chat_is_read_stays_chosen(app):
+    """«План исправлений мелочей», step О3 е: a chat opened goes on with its last answer's model - and a model chosen
+    while its history was still on its way was replaced by that one when it came: the next message went to it."""
+    import threading
+
+    app.client.slow = threading.Event()
+    app.openChat("c1")  # its last answer is Claude Opus 5.5's
+    app.chooseModel("llama-swap/coder")
+    app.client.slow.set()
+    wait_until(lambda: len(app.messages.rows) == 2 and not app.bg.busy)
+    assert app.modelId == "llama-swap/coder"  # the old code: anthropic/claude-opus-5-5
+    app.openChat("c0")  # opened with nothing chosen meanwhile: its last answer's model, as before
+    wait_until(lambda: app.current == "c0" and not app.bg.busy)
+    app.openChat("c1")
+    wait_until(lambda: app.current == "c1" and not app.bg.busy)
+    assert app.modelId == "anthropic/claude-opus-5-5"
+
+
 def test_a_new_chats_first_message_on_its_way_holds_the_next(app):
     """The «Чаты» audit, step 17 (finding Ч11): the window had no «is being sent». In a new chat a second Enter before
     the hub answered the first (with files that is seconds) made a second chat; so did a goal's card asking for the
