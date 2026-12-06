@@ -603,6 +603,8 @@ def test_a_film_gets_its_narrator_music_and_silent_scenes_sounds_when_it_is_join
         client.join_film(film_id)  # nothing added: the film as its scenes are - silent, as before the stage
         bare = _until(hub, film_id, lambda f: f["status"] == "ready" and f["file"])
         assert len(hub.asked()) == before and "Audio:" not in _said(program, "-i", str(media / bare["file"]))
+        # («мелочи» С5) the pieces of its sound are nobody's now: only a join with added sound took them away
+        assert not [p.name for kind in ("say", "fx", "music") for p in media.glob(f"*/film-{film_id}-{kind}-*.wav")]
 
         # (53.6) the music's description the user wrote stays: the director is asked for it only while there is none
         client.update_film(film_id, {"music": "made", "music_words": "slow jazz"})
@@ -1439,5 +1441,13 @@ def test_the_studios_pieces_of_sound_are_made_listed_stopped_and_removed(stand, 
 
     hub.app.state.db.call(lambda conn: conn.execute(
         "INSERT INTO sound_pieces (id, kind, words, status) VALUES ('left', 'music', 'x', 'running')"))  # fmt: skip
+    # («мелочи» С5) what the engine was writing when the hub was killed: a piece's half, a line's or a sound's takes
+    month = hub.app.state.pieces.media / "2026-11"
+    month.mkdir(parents=True, exist_ok=True)
+    halves = [month / name for name in ("left.part.wav", "film-f1-fx-0a1b.take0.wav", "line.take2.wav")]
+    whole = [month / name for name in ("film-f1-fx-0a1b.wav", "left.wav", "taken.wav")]
+    for path in (*halves, *whole):
+        path.write_bytes(b"RIFF")
     assert hub.portal.call(hub.app.state.pieces.start) == 1
     assert _piece(hub, "left", "failed")["error"] == "хаб перезапускался — звук не сделан"
+    assert [p.exists() for p in halves] == [False] * 3 and all(p.exists() for p in whole)  # old: they stayed

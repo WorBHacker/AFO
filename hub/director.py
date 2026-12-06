@@ -1512,6 +1512,8 @@ class Director:
                 await asyncio.to_thread(self._unlink_pieces, film_id, used)
             elif added:  # the scenes' own sound was heard, and nothing is to be added: the film as it was joined
                 await asyncio.to_thread(os.replace, cut, target)
+            if made is None:  # («мелочи» С5) nothing added: the pieces made for its sound before are nobody's now
+                await asyncio.to_thread(self._unlink_pieces, film_id, set())
         except (visual.VisualError, SoundError) as exc:
             stopped = (stop := self._stops.get(film_id)) is not None and stop.is_set()
             await self._changed(film_id, status="ready", error="" if stopped else str(exc))

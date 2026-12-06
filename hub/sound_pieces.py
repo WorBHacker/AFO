@@ -81,7 +81,9 @@ class Pieces:
 
     async def start(self) -> int:
         """Pieces a stopped hub left going or waiting are failed: the engine went with it. Each is told (the Studio's
-        audit, А2): a window that outlived the hub showed it going on. How many."""
+        audit, А2): a window that outlived the hub showed it going on. How many. («Мелочи» С5) And what the engine
+        was writing then goes - a piece's half (`<x>.part.wav`), a line's or a scene's sound's takes
+        (`<x>.take<n>.wav`): nothing else removes them. Before any work begins; one a player holds stays."""
 
         def fail(conn) -> list[str]:
             left = [row[0] for row in conn.execute("SELECT id FROM sound_pieces WHERE status IN ('queued', 'running')")]
@@ -89,6 +91,13 @@ class Pieces:
                          "('queued', 'running')", (tr("хаб перезапускался — звук не сделан"), utc_now()))  # fmt: skip
             return left
 
+        def halves() -> None:
+            for pattern in ("*/*.part.wav", "*/*.take[0-9]*.wav"):
+                for path in self.media.glob(pattern):
+                    with contextlib.suppress(OSError):
+                        path.unlink()
+
+        await asyncio.to_thread(halves)
         left = await self._db.acall(fail)
         for piece_id in left:
             await self._publish(piece_id)
