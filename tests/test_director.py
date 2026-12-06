@@ -906,6 +906,9 @@ def test_a_scene_the_look_rejects_is_filmed_anew_by_the_looks_prompt(hub, monkey
         unseen = _until(hub, film_id, lambda f: f["status"] == "ready")
         assert [(s["status"], s["verdict"]) for s in unseen["scenes"]] == [("done", ""), ("done", "")]
         assert "сцены не проверены" in unseen["error"] and len(cloud.asked) == before + 1
+        # in the person's words (the live check of 2026-12-07: «сцены не проверены: the model «…» did not answer in
+        # 120 s» - a local director thought for longer than its 120 s, and the film said so half in English)
+        assert "не ответила за 0.5 с" in unseen["error"] and "did not answer" not in unseen["error"], unseen["error"]
 
         # «Стоп» while the director looks: at once, the scene stays filmed
         monkeypatch.setattr(director, "LOOK_TIMEOUT_S", 120.0)

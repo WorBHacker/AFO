@@ -31,6 +31,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from common.i18n import tr
+
 from . import budgets, changes, fit, model_settings, projects, store, syntax
 from .claude_code import PROVIDER as CLAUDE_CODE
 from .db import Database
@@ -594,7 +596,7 @@ class Judge:
         if model is None or not model["enabled"]:
             raise JudgeError(f"the model {model_id!r} is not available now")
         if images and (model.get("capabilities") or {}).get("vision") is False:
-            raise JudgeError(f"the model «{model['name']}» does not see pictures")
+            raise JudgeError(tr("модель «{name}» не видит картинок", name=model["name"]))
         cancel = cancel or asyncio.Event()
         provider, model_ref = self._gateway.resolve(model_id)
         own = (await self._db.acall(lambda conn: model_settings.current(conn, model_id)))[1]
@@ -634,8 +636,9 @@ class Judge:
                             end = event
             except GatewayError as exc:
                 raise failed(str(exc)) from exc
-            except TimeoutError:
-                raise failed(f"the model «{model['name']}» did not answer in {timeout_s:g} s") from None
+            except TimeoutError:  # (the live check of 2026-12-07) in the person's words: a film and a goal say it
+                raise failed(tr("модель «{name}» не ответила за {seconds} с", name=model["name"],
+                                seconds=f"{timeout_s:g}")) from None  # fmt: skip
             if cancel.is_set():
                 raise failed("stopped")
             usage = (end.usage if end else None) or {}
@@ -660,4 +663,4 @@ class Judge:
             messages += [{"role": "assistant", "content": answer},
                          {"role": "user", "content": f"That is not the JSON asked for. Answer with the JSON object "
                           f"only: {form}"}]  # fmt: skip
-        raise failed("the model did not answer in the form asked (JSON)")
+        raise failed(tr("модель ответила не в том виде, что у неё спросили (JSON)"))

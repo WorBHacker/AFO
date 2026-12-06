@@ -282,7 +282,7 @@ def test_a_question_outside_a_chat_takes_pictures_a_time_limit_and_a_stop(hub): 
         assert metas == [{"purpose": "director"}]
 
         began = time.monotonic()  # the server has no answer left: it hangs
-        with pytest.raises(judge.JudgeError, match="did not answer in 1 s"):
+        with pytest.raises(judge.JudgeError, match="не ответила за 1 с"):  # the person's words (2026-12-07)
             hub.portal.call(lambda: ask("studio-cloud/eye", "You direct.", "Again.", read, conversation_id=None,
                                         meta={"purpose": "director"}, form="{}", timeout_s=1))  # fmt: skip
         assert time.monotonic() - began < 10
