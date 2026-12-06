@@ -3,9 +3,9 @@ writes the storyboard - the scenes, each with its words and its prompt; the Stud
 after another, a scene going on from the last frame of the one before; ffmpeg joins them into one MP4.
 
 A film and its scenes are rows (films, film_scenes); a scene's clip is a job of the Studio (visual_jobs). The files
-lie in data/media: the photo (film-<id>-photo.png), the clips (their jobs'), the joined film (film-<id>-<x>.mp4, a
-new name each time it is joined) - the cleanup of old pictures leaves them alone while the film is there (`kept`,
-hub/retention.py).
+lie in data/media: the photo (film-<id>-photo-<x>.png, a new name each time it is changed), the clips (their jobs'),
+the joined film (film-<id>-<x>.mp4, a new name each time it is joined) - the cleanup of old pictures leaves them
+alone while the film is there (`kept`, hub/retention.py).
 
 The look (stage 51): each scene filmed is shown to the director's model - six frames of the take and the product's
 photo; a take with a plain fault (the wrong product, no motion, parts out of number or place, distortions, drifted
@@ -573,7 +573,10 @@ class Director:
             raise DirectorError(str(exc), exc.status) from None
 
     async def _keep_photo(self, film_id: str, data: bytes) -> str:
-        name = f"{datetime.now(UTC):%Y-%m}/film-{film_id}-photo.png"
+        """The product's photo beside the film: film-<id>-photo-<x>.png. («Доделки» П8) A new name each time: one name
+        a month was written over the old photo before the film's row - a change that failed after it left the film
+        with the new picture under the old name."""
+        name = f"{datetime.now(UTC):%Y-%m}/film-{film_id}-photo-{uuid.uuid4().hex[:6]}.png"
         await asyncio.to_thread(visual.save, self.media / name, data)
         return name
 
@@ -696,18 +699,19 @@ class Director:
                 conn.execute("UPDATE film_scenes SET status = 'stale' WHERE film_id = ? AND status = 'done'",
                              (film_id,))  # fmt: skip
 
-        copied: Path | None = None
+        copied: list[Path] = []
         try:
             if photo is not None:
                 fields["photo"] = await self._keep_photo(film_id, photo)
+                copied.append(self.media / fields["photo"])
             if music is not None:
                 fields["music_file"] = await self._keep_music(film_id, music)
-                copied = self.media / fields["music_file"]
+                copied.append(self.media / fields["music_file"])
             await self._db.acall(write)
-        except BaseException:  # not the film's: the copy goes
-            if copied is not None:
+        except BaseException:  # not the film's: the copies go - («доделки» П8) the new photo's too
+            for path in copied:
                 with contextlib.suppress(OSError):
-                    await asyncio.to_thread(copied.unlink, True)
+                    await asyncio.to_thread(path.unlink, True)
             raise
         for kept in ("photo", "music_file"):  # the file before: the film has another now
             if found[kept] and fields.get(kept, found[kept]) != found[kept]:

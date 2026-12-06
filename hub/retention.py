@@ -185,7 +185,7 @@ def prune_blobs(db: Database, folder: Path, *, days: int, now: float | None = No
 
 
 def owner(name: str) -> str:
-    """Whose a file of data/media is, by its name: a film's own (film-<id>-photo.png, film-<id>.mp4) - «film-<id>»;
+    """Whose a file of data/media is, by its name: a film's own (film-<id>-photo-<x>.png, film-<id>.mp4) - «film-<id>»;
     a job's (<job>.webp, <job>.mp4, <job>.end.png, <job>-source.png) - the job's id."""
     found = OWNER.match(name)
     return found.group(0) if found else ""

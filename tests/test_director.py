@@ -5,6 +5,7 @@ import asyncio
 import base64
 import json
 import shutil
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -342,6 +343,38 @@ def test_a_films_music_description_longer_than_the_hub_keeps_is_refused_in_words
     assert said.value.status == 422
 
 
+def test_a_films_photo_changed_is_a_new_file_and_a_change_that_fails_leaves_the_old_one(hub):  # noqa: F811
+    """«Доделки» П8: the film's photo was written as film-<id>-photo.png, one name a month - over the old photo,
+    before the film's row was written. A change that failed after that - the database refused the write - left the
+    film with the old photo's name and the new picture under it. Now each photo is a file of its own: the new one goes
+    when the change fails, the old one only once the film names the new one; the name begins with film-<id>, so the
+    cleanup of old pictures knows whose it is."""
+    from tests.test_visual import GREY, PICTURE
+
+    state = hub.app.state
+    made = hub.post("/v1/films", json={"idea": "Ролик", "photo_png": base64.b64encode(PICTURE).decode()}).json()
+    film_id, old = made["film"]["id"], state.visual.media / made["film"]["photo"]
+    assert old.read_bytes() == PICTURE
+    other = sqlite3.connect(state.db.path, isolation_level=None)  # another writer holds the database a moment
+    state.db.call(lambda conn: conn.execute("PRAGMA busy_timeout = 300"))  # the hub's own wait for it: short
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            hub.portal.call(lambda: state.director.change(film_id, {"photo_png": base64.b64encode(GREY).decode()}))
+    finally:
+        other.execute("ROLLBACK")
+        other.close()
+        state.db.call(lambda conn: conn.execute("PRAGMA busy_timeout = 5000"))
+    assert old.read_bytes() == PICTURE  # the old code: the new picture - the change failed, the photo was replaced
+    assert [p.name for p in old.parent.glob(f"film-{film_id}-*")] == [old.name]  # the new one gone
+    assert hub.get(f"/v1/films/{film_id}/photo").content == PICTURE
+
+    changed = hub.patch(f"/v1/films/{film_id}", json={"photo_png": base64.b64encode(GREY).decode()}).json()["film"]
+    new = state.visual.media / changed["photo"]
+    assert changed["photo"] != made["film"]["photo"] and new.read_bytes() == GREY and not old.exists()
+    assert retention.owner(new.name) == f"film-{film_id}" and hub.get(f"/v1/films/{film_id}/photo").content == GREY
+
+
 def test_a_take_that_does_not_come_out_leaves_the_scene_its_take_before(hub):  # noqa: F811
     """The Studio's audit, Б3: «Переснять» took the scene's clip away for an attempt. The new take failed, was
     refused or was stopped - and the scene was «не снята», the joined film forgotten, though the clip before lay on
@@ -587,7 +620,7 @@ def test_the_window_makes_a_film_through_the_hub_from_the_photo_to_the_joined_fi
                                 "checks": False})["film"]  # fmt: skip
         film_id = made["id"]
         assert (made["status"], made["shape"], made["scenes"]) == ("draft", "wide", [])
-        assert made["photo"].endswith(f"film-{film_id}-photo.png") and client.film_photo(film_id) == PICTURE
+        assert f"/film-{film_id}-photo-" in made["photo"] and client.film_photo(film_id) == PICTURE  # (П8) a new name
         assert [f["id"] for f in client.films()["films"]] == [film_id]
         changed = client.update_film(film_id, {"idea": "Ролик о лампе", "fade": 0.25})["film"]
         assert (changed["idea"], changed["fade"], changed["seconds"]) == ("Ролик о лампе", 0.25, 15)
