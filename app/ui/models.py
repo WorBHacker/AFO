@@ -29,6 +29,8 @@ ROLES = [
 ]
 TREE_ROLES = ["key", "name", "path", "depth", "dir", "open", "status", "size", "secret"]
 CHAT_ROLES = ["key", "title", "section", "busy", "cloud"]  # the sidebar's chats (rows.chat_rows); key: the chat's id
+# (step О5 б) a list whose rows are a view's dicts as they were: `row` - the whole dict, `key` - its id
+ITEM_ROLES = ["key", "row"]
 
 
 class RowModel(QAbstractListModel):

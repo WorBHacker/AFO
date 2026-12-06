@@ -25,6 +25,7 @@ from common.picture_sizes import clip_of, scene_modes
 from ..hub_client import HubError
 from .enhance_view import improvement
 from .install_view import gb, part_loading
+from .models import ITEM_ROLES, RowModel
 from .visual_view import STATUS, improving, seconds_text, still_of
 
 if TYPE_CHECKING:
@@ -70,6 +71,10 @@ class FilmView(QObject):
         self.studio.changed.connect(self.changed.emit)  # a scene's step, its MP4 made, the video models
         app.modelChanged.connect(self.changed.emit)  # the models that may write the script
         self.changed.connect(self._sync_cards)
+        # (step О5 б) the improved videos' rows change in place: a list handed to the view whole made every row anew
+        # at each step of the Studio's queue
+        self.improved_model = RowModel(self, ITEM_ROLES)
+        self.changed.connect(lambda: self.improved_model.arrange([{"key": j["id"], "row": j} for j in self.improved]))
         self._kind = "manual"
         self._films: list[dict[str, Any]] = []
         self._film: dict[str, Any] = {}  # the film open; {} - a new one, not begun in the hub
@@ -1056,6 +1061,10 @@ class FilmView(QObject):
                         "failed": status == "failed",
                         "percent": round(100.0 * step[0] / step[1], 1) if step[1] else 0.0})  # fmt: skip
         return out
+
+    @Property(QObject, constant=True)
+    def improvedModel(self) -> RowModel:
+        return self.improved_model
 
     @Slot(str)
     def openImproved(self, job_id: str) -> None:

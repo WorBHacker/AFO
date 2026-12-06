@@ -11870,6 +11870,7 @@ def test_the_studio_makes_a_voice_music_and_a_sound_and_plays_them(qapp, tmp_pat
         going = {**piece, "id": "s9", "words": "Долгая речь.", "status": "running"}
         client.piece_list.insert(0, dict(going))
         app.on_event({"type": "sound.piece", "payload": {"piece": going}})
+        window.grabWindow()  # the list's row is put in at its next layout (step О5 б: rows change in place)
         assert audio.pieces[0]["note"] == "делаю…" and not named("audioDelete_s9").property("visible")
         click(window, named("audioCancel_s9"))
         wait_until(lambda: not app.bg.busy and client.sound_calls[-1] == ("cancel", "s9"))
@@ -11958,6 +11959,36 @@ def test_a_sound_whose_file_is_gone_is_not_offered_to_play(qapp):
         assert audio.pick("gone") is False and audio.playing.endswith("/here.wav")
         assert app.flashText == "Файла этого звука уже нет на диске — удалите запись"
         assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_list_of_sounds_keeps_its_place_while_words_are_typed(qapp):
+    """«План исправлений мелочей», step О5 б: «Аудио»'s list of sounds was a list handed to the view whole at each
+    signal of the view's; a piece made, stopped or failed took the list back to its top under the reader (a letter
+    typed gave an equal list, which Qt let pass). Now its rows change in place. Real QML."""
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        client = FakeClient()
+        piece = {"kind": "voice", "voice": "ryan", "seconds": 5.0, "status": "done", "error": ""}
+        client.piece_list = [{**piece, "id": f"p{n}", "words": f"Звук номер {n}.", "file": f"2026-11/p{n}.wav"}
+                             for n in range(30)]  # fmt: skip
+        app, window, named = studio_on_audio(quick, client)
+        audio = app.audio_view
+        wait_until(lambda: len(audio.pieces) == 30)
+        listing = named("audioList")
+        window.grabWindow()
+        assert listing.property("contentHeight") > listing.property("height") + 300
+        listing.setProperty("contentY", 300.0)
+        audio.setWords("Новый")  # a letter typed: the view's signal
+        window.grabWindow()
+        assert listing.property("contentY") == 300.0  # the old code: 0, the list's top
+        send(app, "sound.piece", {"piece": {**client.piece_list[3], "status": "failed", "error": "нет"}})
+        window.grabWindow()
+        assert listing.property("contentY") == 300.0
+        assert audio.pieces[3]["status"] == "failed" and quick.warnings == []
     finally:
         quick.close()
 
@@ -16685,6 +16716,56 @@ def test_a_video_is_improved_from_the_studio_and_a_film_by_clicks(qapp):
         assert view.videoFile.endswith(f"/film-f1-{film_job['id']}.jpg")
         for _ in range(10):
             QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_films_improved_videos_keep_their_rows_as_they_go(qapp):
+    """«План исправлений мелочей», step О5 б: a film's improved videos were a list handed to the view whole at every
+    step of the Studio's queue - each row made anew several times a second (a click on «Открыть в «Студии»» or ✕ could
+    land on a row already gone). Now a row stays the same row while its job goes on. Real QML."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        job = {"id": "e1", "kind": "video", "prompt": "Лампа на столе", "model_id": "enhance", "status": "running",
+               "width": 64, "height": 64, "frames": 0, "fps": 24, "seed": 0, "error": "", "seconds": None, "file": "",
+               "enhance": {"size": None, "motion": "slow2"}, "film_id": "f1"}  # fmt: skip
+        client.visual_jobs_list = [dict(job)]
+        client.films_list = [{"id": "f1", "idea": "Лампа на столе", "seconds": 15, "shape": "wide", "photo": "",
+                              "director": "", "model_id": "", "status": "ready", "error": "", "file": "", "fade": 0.0,
+                              "tokens": 0, "cost_usd": 0.0, "improved": [dict(job)],
+                              "scenes": film_scenes("done", "done", "done", "done")}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films = app.film_view
+        app.visual_view.open("")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and films.available)
+        studio = window.findChild(QObject, "studioView")
+        window.resize(1400, 900)
+        window.grabWindow()
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.hasFilm and films.improved)
+        window.grabWindow()
+        row = item_named(studio, "filmImproved_e1")
+        row.setProperty("seenBefore", True)  # a mark on this very row
+        for step in (25, 50):
+            app.on_event({"type": "visual.progress", "payload": {"id": "e1", "step": step, "steps": 100,
+                                                                 "preview": "", "seconds": 3.0}})  # fmt: skip
+            window.grabWindow()
+        assert films.improved[0]["percent"] == 50.0
+        assert item_named(studio, "filmImproved_e1").property("seenBefore") is True  # the old code: a new row, None
+        assert item_named(studio, "filmImprovedText_e1").property("text") == "Медленнее ×2 — улучшаю: 50%"
         assert quick.warnings == []
     finally:
         quick.close()

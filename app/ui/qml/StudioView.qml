@@ -942,7 +942,7 @@ Item {
                 maximumLineCount: 3
                 elide: Text.ElideRight
                 text: Audio.playingWords !== "" ? Audio.playingWords
-                      : Audio.pieces.length > 0 ? qsTr("Нажмите ▶ у звука в списке, чтобы послушать.")
+                      : audioList.count > 0 ? qsTr("Нажмите ▶ у звука в списке, чтобы послушать.")
                       : qsTr("Здесь будут голос, музыка и звуки, которые вы сделаете, — каждый отдельным файлом.")
                 color: Audio.playingWords !== "" ? Theme.p.text : Theme.p.text_soft
                 font.family: Theme.uiFont
@@ -966,9 +966,10 @@ Item {
                     onClicked: audioSaveDialog.open()
                 }
             }
-            Label { text: qsTr("Сделанные звуки"); visible: Audio.pieces.length > 0 }
+            Label { text: qsTr("Сделанные звуки"); visible: audioList.count > 0 }
         }
         ListView {
+            id: audioList
             objectName: "audioList"
             x: 20
             y: audioTop.y + audioTop.height + 8
@@ -977,15 +978,15 @@ Item {
             clip: true
             spacing: 4
             boundsBehavior: Flickable.StopAtBounds
-            model: Audio.pieces
+            model: Audio.pieceModel
             delegate: Rectangle {
                 id: piece
-                required property var modelData
-                objectName: "audioPiece_" + piece.modelData.id
+                required property var row
+                objectName: "audioPiece_" + piece.row.id
                 width: ListView.view.width
                 height: 50
                 radius: 6
-                color: piece.modelData.chosen ? Theme.p.selection : pieceHover.hovered ? Theme.p.item_hover : "transparent"
+                color: piece.row.chosen ? Theme.p.selection : pieceHover.hovered ? Theme.p.item_hover : "transparent"
                 HoverHandler { id: pieceHover }
                 Column {
                     x: 12
@@ -995,7 +996,7 @@ Item {
                     Text {
                         width: parent.width
                         elide: Text.ElideRight
-                        text: piece.modelData.words
+                        text: piece.row.words
                         color: Theme.p.text
                         font.family: Theme.uiFont
                         font.pixelSize: 13
@@ -1003,9 +1004,9 @@ Item {
                     Text {
                         width: parent.width
                         elide: Text.ElideRight
-                        text: [piece.modelData.kind, piece.modelData.voice, piece.modelData.note]
+                        text: [piece.row.kind, piece.row.voice, piece.row.note]
                               .filter((part) => part !== "").join(" · ")
-                        color: piece.modelData.status === "failed" || piece.modelData.gone ? Theme.p.error
+                        color: piece.row.status === "failed" || piece.row.gone ? Theme.p.error
                                                                                            : Theme.p.muted
                         font.family: Theme.uiFont
                         font.pixelSize: 12
@@ -1018,25 +1019,25 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 4
                     IconButton {
-                        objectName: "audioPlay_" + piece.modelData.id
-                        visible: piece.modelData.done
+                        objectName: "audioPlay_" + piece.row.id
+                        visible: piece.row.done
                         iconName: "play"
                         tip: qsTr("Слушать")
-                        onClicked: audioStage.listen(piece.modelData.id)
+                        onClicked: audioStage.listen(piece.row.id)
                     }
                     IconButton {
-                        objectName: "audioCancel_" + piece.modelData.id
-                        visible: piece.modelData.going
+                        objectName: "audioCancel_" + piece.row.id
+                        visible: piece.row.going
                         iconName: "close"
                         tip: qsTr("Остановить")
-                        onClicked: Audio.cancel(piece.modelData.id)
+                        onClicked: Audio.cancel(piece.row.id)
                     }
                     IconButton {
-                        objectName: "audioDelete_" + piece.modelData.id
-                        visible: !piece.modelData.going
+                        objectName: "audioDelete_" + piece.row.id
+                        visible: !piece.row.going
                         iconName: "trash"
                         tip: qsTr("Удалить")
-                        onClicked: Audio.remove(piece.modelData.id)
+                        onClicked: Audio.remove(piece.row.id)
                     }
                 }
             }

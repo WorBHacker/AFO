@@ -852,35 +852,36 @@ Item {
             width: parent.width - 40
             anchors.top: actions.bottom
             anchors.topMargin: visible ? 10 : 0
-            visible: Films.improved.length > 0
+            visible: improvedRows.count > 0
             spacing: 6
             Repeater {
-                model: Films.improved
+                id: improvedRows
+                model: Films.improvedModel
                 delegate: Item {
                     id: better
-                    required property var modelData
-                    objectName: "filmImproved_" + better.modelData.id
+                    required property var row
+                    objectName: "filmImproved_" + better.row.id
                     width: improvedList.width
                     height: 28
                     Text {
-                        objectName: "filmImprovedText_" + better.modelData.id
+                        objectName: "filmImprovedText_" + better.row.id
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - betterDo.width - 12
                         elide: Text.ElideRight
-                        text: better.modelData.what + " — " + better.modelData.state
-                        color: better.modelData.failed ? Theme.p.error : Theme.p.text_soft
+                        text: better.row.what + " — " + better.row.state
+                        color: better.row.failed ? Theme.p.error : Theme.p.text_soft
                         font.family: Theme.uiFont
                         font.pixelSize: 12
                     }
                     Rectangle {
-                        visible: better.modelData.going
+                        visible: better.row.going
                         anchors.bottom: parent.bottom
                         width: parent.width - betterDo.width - 12
                         height: 2
                         radius: 1
                         color: Theme.p.hairline
                         Rectangle {
-                            width: parent.width * better.modelData.percent / 100
+                            width: parent.width * better.row.percent / 100
                             height: parent.height
                             radius: 1
                             color: Theme.p.accent
@@ -891,18 +892,18 @@ Item {
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         PlainButton {
-                            objectName: "filmImprovedOpen_" + better.modelData.id
-                            visible: better.modelData.done
+                            objectName: "filmImprovedOpen_" + better.row.id
+                            visible: better.row.done
                             iconName: "play"
                             text: qsTr("Открыть в «Студии»")
-                            onClicked: Films.openImproved(better.modelData.id)
+                            onClicked: Films.openImproved(better.row.id)
                         }
                         IconButton {
-                            objectName: "filmImprovedCancel_" + better.modelData.id
-                            visible: better.modelData.going
+                            objectName: "filmImprovedCancel_" + better.row.id
+                            visible: better.row.going
                             iconName: "close"
                             tip: qsTr("Отменить")
-                            onClicked: Visual.cancelJob(better.modelData.id)
+                            onClicked: Visual.cancelJob(better.row.id)
                         }
                     }
                 }

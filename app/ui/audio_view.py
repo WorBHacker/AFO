@@ -18,6 +18,7 @@ from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
 from common.i18n import N_, decimal, tr
 
+from .models import ITEM_ROLES, RowModel
 from .visual_view import too_long
 
 if TYPE_CHECKING:
@@ -57,8 +58,16 @@ class AudioView(QObject):
         self._pieces: list[dict[str, Any]] = []
         self._sounds: dict[str, Any] = {}  # the engine of sound and its parts (/v1/sound)
         self._chosen = ""  # the piece in the player
+        # (step О5 б) the list's rows change in place: a list handed to the view whole took it back to its top at a
+        # piece's every change
+        self.piece_model = RowModel(self, ITEM_ROLES)
+        self.changed.connect(lambda: self.piece_model.arrange([{"key": p["id"], "row": p} for p in self.pieces]))
 
     # ================= for QML =================
+
+    @Property(QObject, constant=True)
+    def pieceModel(self) -> RowModel:
+        return self.piece_model
 
     @Property(list, notify=changed)
     def kinds(self) -> list:
