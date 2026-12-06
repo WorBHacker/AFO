@@ -223,6 +223,8 @@ async def delete_conversation(
     deleted = await request.app.state.db.acall(lambda conn: store.delete_conversation(conn, conversation_id))
     if not deleted:
         raise HTTPException(status_code=404, detail="no such conversation")
+    # the journal (WAL) still holds the pages as they were: written into the file and emptied (Х8)
+    await request.app.state.db.acall(lambda conn: conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone())
     if checkpoints_of:  # its goals' checkpoints go with it; pruning leaves refs of goals the hub does not know (Н50)
         await asyncio.to_thread(_drop_checkpoints, checkpoints_of)
     if chat.sandboxes is not None:  # its «Песочница» goes with it: worktree, branch, ref (D46), its symbols (19.4)

@@ -11,7 +11,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
 
-PRAGMAS = ("journal_mode=WAL", "foreign_keys=ON", "busy_timeout=5000", "synchronous=NORMAL")
+# secure_delete: what is deleted is written over with zeros, the free pages too - a deleted chat is not left in
+# the file to be read (the small leftovers, Х8)
+PRAGMAS = ("journal_mode=WAL", "foreign_keys=ON", "busy_timeout=5000", "synchronous=NORMAL", "secure_delete=ON")
 
 
 def utc_now() -> str:

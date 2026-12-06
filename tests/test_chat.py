@@ -224,6 +224,23 @@ def test_a_deleted_chats_words_leave_the_events_too(hub):
     assert hub.get("/v1/usage", headers=auth(hub)).json()["requests"] == 2  # the spending is counted as before
 
 
+def test_a_deleted_chats_words_leave_the_database_file_too(hub):
+    """The small leftovers, Х8 (C2): deleted rows stayed in the free pages of hub.db and in its journal (WAL) until
+    something wrote over them - the deleted chat's words could be read from the file. The hub writes zeros over what
+    it deletes and empties the journal after a chat is deleted. The real database file, read as bytes."""
+    register_fake(hub)
+    gone = hub.post("/v1/conversations", headers=auth(hub), json={}).json()["id"]
+    secret = "SECRET-of-the-deleted-chat-7731"
+    with hub.websocket_connect("/v1/events", headers={**auth(hub), **WS_HOST}) as ws:
+        ws.receive_json()
+        send(hub, gone, " ".join([secret] * 200))  # a page's worth and more
+        drain_until(ws, "chat.done")
+    path = hub.app.state.db.path
+    assert hub.delete(f"/v1/conversations/{gone}", headers=auth(hub)).status_code == 204
+    files = [p for p in (path, path.with_name(path.name + "-wal")) if p.exists()]
+    assert not [p.name for p in files if secret.encode() in p.read_bytes()]  # the old code: hub.db and its journal
+
+
 def test_a_chats_read_says_the_error_its_last_answer_ended_with(hub):
     """The «Чаты» audit, Ч2: the hub keeps an answer's error as an event only, so a chat read after it - opened
     later, or read anew - had a question with nothing under it and no word of why. The chat's read says the error
