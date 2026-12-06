@@ -1070,7 +1070,7 @@ class FilmView(QObject):
         for j in self._improved():
             status, step = j.get("status", ""), self.studio.step_of(j["id"])
             if status == "running":
-                state = improving(step)
+                state = improving(step, self.studio.waits_of(j["id"]))  # («доделки» П11) or what it waits for
             elif status == "failed":
                 state = tr("не вышло: {error}", error=j.get("error") or "")
             else:

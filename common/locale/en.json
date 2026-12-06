@@ -2860,6 +2860,7 @@
  "ждёт": "waiting",
  "ждёт вас": "waiting for you",
  "ждёт видеокарту": "waits for the graphics card",
+ "ждёт конца ответа чата": "waits for the chat's answer to end",
  "ждёт конца тихих часов ({time})": "waiting for the quiet hours to end ({time})",
  "ждёт очереди": "queued",
  "ждёт подтверждения": "waiting for approval",

@@ -46,6 +46,8 @@ SHAPE_NAMES = [("square", N_("Квадрат")), ("wide", N_("Широкая")),
 QUALITY = [("fast", N_("Быстрее")), ("quality", N_("Качественнее"))]
 STATUS = {"queued": N_("в очереди"), "running": N_("рисую"), "done": N_("готово"), "failed": N_("не вышло"),
           "cancelled": N_("остановлено")}  # fmt: skip
+# («доделки» П11) «Улучшить» or a piece of sound that waits for a local chat's answer to end (the hub's `waits`)
+WAITS_CHAT = N_("ждёт конца ответа чата")
 RECENT = 30  # the Studio's gallery (48.7в) - and its queue: the jobs going on are among the latest
 BLOBS = 16  # the chats' pictures the window keeps as the hub gave them: the last shown
 # the queue's strip and «Последние» row by row (the Studio's audit, Б19); key: the job's id
@@ -209,8 +211,11 @@ def too_long(what: str, text: str, limit: int) -> str:
     return tr("{what} длиннее {limit} знаков (сейчас {now}) — сократите его", what=what, limit=limit, now=len(text))
 
 
-def improving(step: tuple[int, int]) -> str:
-    """A video being improved, in words (54.6): how far, out of 100."""
+def improving(step: tuple[int, int], waits: str = "") -> str:
+    """A video being improved, in words (54.6): how far, out of 100. («Доделки» П11) `waits` - "chat": it waits for
+    a local chat's answer to end before the models are unloaded - it said «улучшаю…», 0 %."""
+    if waits == "chat":
+        return tr(WAITS_CHAT)
     if step[1]:
         return tr("улучшаю: {percent}%", percent=round(100 * step[0] / step[1]))
     return tr("улучшаю…")
@@ -260,6 +265,7 @@ class VisualView(QObject):
         self._shown_last = 0
         self._progress: dict[str, tuple[int, int]] = {}  # each job's step of its steps (48.7в: the queue)
         self._clock: dict[str, float] = {}  # a video's time so far, its model giving no step (48's review)
+        self._waits: dict[str, str] = {}  # («доделки» П11) what a job waits for, as its progress says: "chat"
         self._gallery = "all"  # the gallery: all, pictures or videos (48.7в)
         self._held = False  # the hub's queue waits for the person after «Выгрузить» (48.9д): its words change
         app.statusChanged.connect(self._held_changed)
@@ -613,7 +619,7 @@ class VisualView(QObject):
         if not status:
             return ""
         if status == "running" and self._job.get("enhance"):  # a video being improved (54.6)
-            return improving(self._step)
+            return improving(self._step, self._waits.get(self._job.get("id", ""), ""))
         if status == "running" and self._job.get("kind") == "video":  # its step, or its time (48's review)
             return filming(self._step, self._clock.get(self._job.get("id", ""))) or tr("снимаю видео…")
         if status == "running" and self._step[1]:
@@ -729,7 +735,7 @@ class VisualView(QObject):
             if j["status"] == "queued" and not steps:  # after «Выгрузить» it waits for the person (48.9д)
                 words = tr("видеокарта отдана — „Продолжить“") if self.app.status.get("studioHeld") else tr("в очереди")
             elif j.get("enhance"):  # a video being improved (54.6)
-                words = improving((step, steps))
+                words = improving((step, steps), self._waits.get(j["id"], ""))
             elif video:
                 words = filming((step, steps), self._clock.get(j["id"])) or tr("снимаю")
             else:
@@ -866,6 +872,7 @@ class VisualView(QObject):
         if job.get("status") not in ("queued", "running"):
             self._progress.pop(job_id, None)
             self._clock.pop(job_id, None)
+            self._waits.pop(job_id, None)
         if job_id == self._job.get("id"):
             self._job = job
             if job.get("status") != "running":
@@ -877,6 +884,10 @@ class VisualView(QObject):
     def step_of(self, job_id: str) -> tuple[int, int]:
         """A job's step out of its steps; (0, 0) - none said yet."""
         return self._progress.get(job_id, (0, 0))
+
+    def waits_of(self, job_id: str) -> str:
+        """(«Доделки» П11) What a job waits for, as its progress says: "chat" - a local chat's answer to end; ""."""
+        return self._waits.get(job_id, "")
 
     def clock_of(self, job_id: str) -> float | None:
         """The time a video has taken so far, its model giving no step."""
@@ -1046,6 +1057,7 @@ class VisualView(QObject):
             if j["status"] not in ("queued", "running"):
                 self._progress.pop(j["id"], None)
                 self._clock.pop(j["id"], None)
+                self._waits.pop(j["id"], None)
             if j["status"] == "done" and j.get("kind") != "video":  # a video plays from its file (29.8б)
                 self._fetch(j["id"])
         shown = self._job.get("id")
@@ -1401,6 +1413,7 @@ class VisualView(QObject):
         self.provider.pictures.pop(job_id, None)
         self._progress.pop(job_id, None)
         self._clock.pop(job_id, None)
+        self._waits.pop(job_id, None)
         self._making.discard(job_id)
         self._unplayable.pop(job_id, None)
         if self._source.get("from_job") == job_id:
@@ -1509,6 +1522,8 @@ class VisualView(QObject):
         if kind == "visual.progress":
             step = (int(payload.get("step") or 0), int(payload.get("steps") or 0))
             self._progress[str(payload.get("id") or "")] = step  # the queue's (48.7в)
+            # («доделки» П11) what it waits for: said while it waits, nothing with its next progress
+            self._waits[str(payload.get("id") or "")] = str(payload.get("waits") or "")
             if payload.get("seconds") is not None:
                 self._clock[str(payload.get("id") or "")] = float(payload["seconds"])
             if payload.get("id") != self._job.get("id"):

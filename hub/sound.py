@@ -253,10 +253,13 @@ class Sound:
             raise SoundError(tr("остановлено"))
 
     @contextlib.asynccontextmanager
-    async def working(self, cancel: asyncio.Event) -> AsyncIterator[None]:
+    async def working(self, cancel: asyncio.Event,
+                      told: Callable[[bool], Awaitable[None]] | None = None) -> AsyncIterator[None]:  # fmt: skip
         """The card for the pieces made inside: taken once, the models unloaded, given at the end. `cancel` - the
         work's «Стоп»: set by whoever takes the card from it («Выгрузить»), and it ends the wait for the card too -
-        a film waiting behind the Studio's video stops at once; and the wait for the engine's turn (`_turn`)."""
+        a film waiting behind the Studio's video stops at once; and the wait for the engine's turn (`_turn`).
+        («Доделки» П11) `told` - whether it waits for a local answer going on to end, before the unload
+        (`GpuCard.after_answers`)."""
         await self._turn(cancel)
         try:
             taking = asyncio.ensure_future(self._card.take(SOUND, chats=True, stop=cancel.set))
@@ -277,7 +280,7 @@ class Sound:
                 if audio_cpp.backend_of(await self.build()) != "cpu":
                     # (the Studio's audit, Б11) a local answer going on is not cut by the unload: waited for - new
                     # ones wait at the card's gate already -, and the work's «Стоп» ends the wait
-                    await self._card.after_answers(cancel)
+                    await self._card.after_answers(cancel, told)
                     if cancel.is_set():
                         raise SoundError(tr("остановлено"))
                     await self._unload()

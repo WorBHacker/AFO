@@ -20,7 +20,7 @@ from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 from common.i18n import N_, decimal, tr
 
 from .models import ITEM_ROLES, RowModel
-from .visual_view import too_long
+from .visual_view import WAITS_CHAT, too_long
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -136,16 +136,18 @@ class AudioView(QObject):
 
     @Property(list, notify=changed)
     def pieces(self) -> list:
-        """The latest pieces, the newest first: what each is, its words, how long - or how it goes. `done` - there to
-        be played; `gone` - made, and its file is not on the disk any more (the Studio's audit, А6: the hub's cleaning
-        takes the files after a time, and ▶ was offered for a piece that could not play): said in place of its
-        length."""
+        """The latest pieces, the newest first: what each is, its words, how long - or how it goes (and, «доделки» П11,
+        what it waits for: the hub's `waits`). `done` - there to be played; `gone` - made, and its file is not on the
+        disk any more (the Studio's audit, А6: the hub's cleaning takes the files after a time, and ▶ was offered for a
+        piece that could not play): said in place of its length."""
         names = dict(KINDS)
         out = []
         for p in self._pieces:
             status = p["status"]
             gone = status == "done" and self._file(p) is None
             note = length_text(p.get("seconds")) if status == "done" else tr(STATUS.get(status, status))
+            if status in ("queued", "running") and p.get("waits") == "chat":  # («доделки» П11) not «в очереди»
+                note = tr(WAITS_CHAT)
             if gone:
                 note = tr("файла нет на диске")
             if status == "failed" and p.get("error"):

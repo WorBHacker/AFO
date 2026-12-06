@@ -1444,6 +1444,32 @@ def test_a_piece_of_sound_waits_for_a_local_answer_going_on_and_its_stop_ends_th
     assert answer.result(20)[0] == "broken_off"
 
 
+def test_a_piece_of_sound_that_waits_for_a_local_answer_says_so(stand):
+    """«Доделки» П11 (problem 152, Ц3): a piece waiting for a local answer going on to end before it unloads the
+    models was «в очереди», as if others were before it. Now the hub says what it waits for - the piece, as it is
+    told and as it is listed, «waits» for the chat - and nothing once the wait is over. The answer is a real one, over
+    HTTP, from the stand-in of llama-swap."""
+    from tests.test_visual import answering
+
+    hub = stand  # noqa: F811
+    install(hub, "effects")
+    FakeDrawSwap.steps_s = 0.1
+    answer, _got = answering(hub, ["слово "] * 30)  # three seconds of an answer
+    piece = hub.post("/v1/sound/pieces", json={"kind": "effect", "words": "rain on a roof", "seconds": 2}).json()
+    piece_id = piece["piece"]["id"]
+    waiting = _piece(hub, piece_id, "queued", "running", "done", "failed")
+    deadline = time.monotonic() + 10
+    while waiting.get("waits") != "chat" and waiting["status"] == "queued" and time.monotonic() < deadline:
+        time.sleep(0.05)
+        waiting = _piece(hub, piece_id, "queued", "running", "done", "failed")
+    assert (waiting["status"], waiting.get("waits")) == ("queued", "chat")  # the old code: «в очереди», no word
+    told = [p["piece"].get("waits") for kind, p in list(hub.seen) if kind == "sound.piece"
+            and p["piece"]["id"] == piece_id]  # fmt: skip
+    assert "chat" in told
+    made = _piece(hub, piece_id, "done", "failed", "cancelled")
+    assert answer.result(20) == ("stop", "слово " * 30) and made["status"] == "done" and not made.get("waits")
+
+
 def test_a_local_answer_let_through_as_the_sound_takes_the_card_waits_for_the_sound(hub):  # noqa: F811
     """The Studio's audit, С10: a local answer waiting at the card's gate was let through when the Studio gave the card,
     and counted as going on only a loop step or more later. A piece of sound taking the card in that step looked for

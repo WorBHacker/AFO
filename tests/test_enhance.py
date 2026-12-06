@@ -619,6 +619,34 @@ def test_an_improvement_waits_for_a_local_answer_going_on_and_its_stop_ends_the_
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_an_improvement_that_waits_for_a_local_answer_says_so(stand, monkeypatch):
+    """«Доделки» П11 (problem 152, Ц3): an improvement waiting for a local answer going on to end before it unloads
+    the models was «улучшаю…», 0 % - as if it went on. Now the hub says what it waits for: the job's progress says
+    «chat» while the answer goes on, and nothing once the wait is over - the improvement's own steps follow. The
+    answer is a real one, over HTTP, from the stand-in of llama-swap."""
+    from tests.test_visual import FakeDrawSwap, answering
+
+    hub = stand  # noqa: F811
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: Path(FFMPEG))
+    source_id = a_video_job(hub)
+    install(hub, "smooth")
+    FakeDrawSwap.steps_s = 0.1
+    answer, _got = answering(hub, ["слово "] * 20)  # two seconds of an answer
+
+    def said(job_id):
+        return [p.get("waits") for kind, p in list(hub.seen) if kind == "visual.progress" and p["id"] == job_id]
+
+    job_id = hub.post("/v1/visual/improve", json={"from_job": source_id, "motion": "fps60"}).json()["job"]["id"]
+    deadline = time.monotonic() + 10
+    while "chat" not in said(job_id) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert said(job_id)[:1] == ["chat"]  # the old code: no word of it - «улучшаю…», 0 %
+    done = wait_job(hub, job_id, "done", "failed", "cancelled")
+    assert answer.result(20) == ("stop", "слово " * 20) and done["status"] == "done"
+    assert said(job_id)[1] == ""  # the wait is over: said before the improvement's own steps
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
 def test_joining_a_film_anew_leaves_its_improved_videos_and_deleting_it_takes_them(stand, monkeypatch):
     """The Studio's audit, А3: «Собрать заново» removed «the videos joined before» by the mask `film-<id>-*.mp4` -
     which is also the name of the film's improved videos («Улучшить…», 54.5: kept while the film is) and of the joined

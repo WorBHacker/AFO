@@ -1894,11 +1894,15 @@ class Visual:
         async def told(share: float) -> None:
             await self._said(job_id, round(share * 100), 100, time.monotonic() - start)
 
+        async def waits(chat: bool) -> None:  # («доделки» П11) the window says it waits - not «улучшаю…», 0 %
+            await self._bus.publish("visual.progress", {"id": job_id, "step": 0, "steps": 0, "preview": "",
+                                                        "waits": "chat" if chat else ""}, persist=False)  # fmt: skip
+
         try:
             await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
             # (the Studio's audit, Б11) a local answer going on is not cut by the unload: waited for - new ones wait
             # at the card's gate, the card is the Studio's as for a video -, and ✕ or «Выгрузить» ends the wait
-            await self.card.after_answers(cancel)
+            await self.card.after_answers(cancel, waits)
             if cancel.is_set():
                 raise VisualError(tr("остановлено"))
             with contextlib.suppress(httpx.HTTPError):

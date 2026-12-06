@@ -84,6 +84,7 @@ class Pieces:
         self._task: asyncio.Task | None = None
         self._running: str | None = None  # the piece going on
         self._stop: asyncio.Event | None = None  # its «Стоп»
+        self._waits = ""  # («доделки» П11) what it waits for before it begins: "chat" - a local answer going on
         self._stopping: set[str] = set()  # pieces ✕ was pressed for: the worker looks before it begins one
         self._closing = False
 
@@ -219,10 +220,15 @@ class Pieces:
         path = self.media / found["file"]
         return path if path.is_file() else None
 
+    def shown(self, found: dict[str, Any]) -> dict[str, Any]:
+        """A piece as the window is told it and lists it: its row and («доделки» П11) `waits` - "chat": the piece
+        waits for a local chat's answer to end before the models are unloaded (it said «в очереди»); "" - nothing."""
+        return found | {"waits": self._waits if found.get("id") == self._running else ""}
+
     async def _publish(self, piece_id: str) -> None:
         found = await self._db.acall(lambda conn: piece(conn, piece_id))
         if found is not None:
-            await self._bus.publish("sound.piece", {"piece": found})
+            await self._bus.publish("sound.piece", {"piece": self.shown(found)})
 
     async def _set(self, piece_id: str, **fields: Any) -> None:
         await self._db.acall(lambda conn: _update(conn, piece_id, **fields))
@@ -254,6 +260,7 @@ class Pieces:
                                 error=tr("внутренняя ошибка хаба — подробности в журнале"))  # fmt: skip
             finally:
                 self._running = self._stop = None
+                self._waits = ""
                 self._stopping.discard(found["id"])
 
     async def _run(self, found: dict[str, Any], stop: asyncio.Event) -> None:
@@ -262,8 +269,13 @@ class Pieces:
         target = self.media / name
         await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
         start = asyncio.get_running_loop().time()
+
+        async def waits(chat: bool) -> None:  # («доделки» П11) the window says what the piece waits for
+            self._waits = "chat" if chat else ""
+            await self._publish(piece_id)
+
         try:
-            async with self.sound.working(stop):
+            async with self.sound.working(stop, waits):
                 if stop.is_set():  # ✕ while it waited for the card
                     raise SoundError(tr("остановлено"))
                 await self._set(piece_id, status="running", error="")

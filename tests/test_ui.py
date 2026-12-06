@@ -17406,6 +17406,67 @@ def test_a_films_many_improved_videos_scroll_below_the_video(qapp):
         quick.close()
 
 
+def test_the_studio_says_when_an_improvement_or_a_sound_waits_for_a_chats_answer(qapp):
+    """«Доделки» П11 (problem 152, Ц3): «Улучшить» waiting for a local chat's answer to end, before the models are
+    unloaded, was «улучшаю…», 0 % - in the Studio's queue, on its canvas, in the film's improved videos -, and a
+    piece of sound «в очереди», as if others were before it. Now, while the hub says it waits (`waits`: «chat»), the
+    window says «ждёт конца ответа чата»; with the next progress it is as before. Real QML."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        job = {"id": "e1", "kind": "video", "prompt": "Лампа на столе", "model_id": "enhance", "status": "running",
+               "width": 64, "height": 64, "frames": 0, "fps": 24, "seed": 0, "error": "", "seconds": None, "file": "",
+               "enhance": {"size": None, "motion": "slow2"}, "film_id": "f1"}  # fmt: skip
+        client.visual_jobs_list = [dict(job)]
+        client.films_list = [{"id": "f1", "idea": "Лампа на столе", "seconds": 15, "shape": "wide", "photo": "",
+                              "director": "", "model_id": "", "status": "ready", "error": "", "file": "", "fade": 0.0,
+                              "tokens": 0, "cost_usd": 0.0, "improved": [dict(job)],
+                              "scenes": film_scenes("done", "done", "done", "done")}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films, view, audio = app.film_view, app.visual_view, app.audio_view
+        view.open("")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and films.available and view.queue)
+        view.pick("e1")  # on the canvas too
+        studio = window.findChild(QObject, "studioView")
+        window.resize(1400, 900)
+        window.grabWindow()
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.hasFilm and films.improved)
+
+        app.on_event({"type": "visual.progress", "payload": {"id": "e1", "step": 0, "steps": 0, "preview": "",
+                                                             "waits": "chat"}})  # fmt: skip
+        window.grabWindow()
+        waiting = "ждёт конца ответа чата"
+        assert item_named(studio, "filmImprovedText_e1").property("text") == f"Медленнее ×2 — {waiting}"
+        assert view.queue[0]["words"] == waiting and view.statusText == waiting  # the old code: «улучшаю…»
+        app.on_event({"type": "visual.progress", "payload": {"id": "e1", "step": 25, "steps": 100, "preview": "",
+                                                             "seconds": 3.0}})  # fmt: skip
+        window.grabWindow()
+        assert item_named(studio, "filmImprovedText_e1").property("text") == "Медленнее ×2 — улучшаю: 25%"
+        assert view.queue[0]["words"] == "улучшаю: 25%" and view.statusText == "улучшаю: 25%"
+
+        piece = {"id": "s1", "kind": "effect", "words": "rain on a roof", "voice": "", "seconds": 2.0, "take": 0,
+                 "status": "queued", "file": "", "error": "", "waits": "chat"}  # fmt: skip
+        app.on_event({"type": "sound.piece", "payload": {"piece": piece}})
+        assert audio.pieces[0]["note"] == waiting  # the old code: «в очереди»
+        app.on_event({"type": "sound.piece", "payload": {"piece": {**piece, "status": "running", "waits": ""}}})
+        assert audio.pieces[0]["note"] == "делаю…"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_only_the_object_clicked_on_a_frame_is_kept_by_clicks(qapp):
     """56.5: «Улучшить…» → «Только предмет»: «Выделение предмета» fetched by a click - what it brings and what it

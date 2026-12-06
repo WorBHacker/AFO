@@ -8,7 +8,8 @@ gone from the disk. Event: sound.changed (the same as GET /).
 («Стабилизация», portion 5) The Studio's «Аудио» - pieces of sound of their own (hub/sound_pieces.py): GET /pieces -
 the latest, the newest first; POST /pieces {kind, words, voice, seconds} - one into the queue; POST
 /pieces/<id>/cancel - ✕; DELETE /pieces/<id> - gone for good, its file too; GET /pieces/<id>/file - its WAV. Event:
-sound.piece {piece} - one asked for, going on, done, failed, removed (status «removed»).
+sound.piece {piece} - one asked for, going on, done, failed, removed (status «removed»). («Доделки» П11) A piece's
+`waits` - "chat" while it waits for a local chat's answer to end, before the models are unloaded.
 """
 
 from __future__ import annotations
@@ -50,7 +51,7 @@ class Piece(BaseModel):
 @router.get("/pieces")
 async def pieces(request: Request, client: Annotated[Client, Depends(require_app)], limit: int = 50) -> dict:
     found = await request.app.state.db.acall(lambda conn: sp.pieces(conn, max(1, min(limit, 200))))
-    return {"pieces": found}
+    return {"pieces": [_pieces(request).shown(p) for p in found]}  # («доделки» П11) with what one waits for
 
 
 @router.post("/pieces")

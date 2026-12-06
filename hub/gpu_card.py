@@ -54,7 +54,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextvars import ContextVar
 
 from common.i18n import N_, tr
@@ -228,13 +228,22 @@ class GpuCard:
             if not self._answers:
                 self._silent.set()
 
-    async def after_answers(self, cancel: asyncio.Event) -> None:
+    async def after_answers(self, cancel: asyncio.Event,
+                            told: Callable[[bool], Awaitable[None]] | None = None) -> None:  # fmt: skip
         """Until no local chat model's answer goes on - or the work's «Стоп» (the Studio's audit, Б11). For the one
         that holds the card from chats and is about to unload every model llama-swap holds - «Улучшить ролик», a
         piece of sound: new answers wait at the gate, but the unload cut the one going on in the middle of a word
-        (the live check with a real model, 2026-12-05: the stream ended with no [DONE])."""
+        (the live check with a real model, 2026-12-05: the stream ended with no [DONE]). («Доделки» П11) `told` -
+        True when it has to wait, False once the wait is over: the window says what the work waits for - it said «в
+        очереди» and «0 %»."""
+        if not self._answers or cancel.is_set():
+            return
+        if told is not None:
+            await told(True)
         while self._answers and not cancel.is_set():
             await _either(cancel, self._silent)
+        if told is not None:
+            await told(False)
 
     def person_busy(self) -> bool:
         """A local request or turn of the person goes on (portion 6)."""
