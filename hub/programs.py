@@ -12,6 +12,9 @@ Each program has a decision: allowed, denied or none - and none is no (D41: the 
 only). Only the desktop app decides. A desktop program is matched by its exact .exe (a folder such as System32 holds
 many programs), a Store app by its package folder.
 
+On a Mac (M5.2в) the look is hub/programs_mac.py's: the .app bundles of the programs' folders, known by their bundle
+id; the folders are watched for a new .app.
+
 The hub looks at start, every 10 minutes and soon after a shortcut lands in a Start menu folder. A program found
 after the first look is `fresh` until the user answers or puts it off, and goes out as `programs.found`: the window
 asks about it. The first look asks nothing; it offers the list once. A program that is gone keeps its decision:
@@ -494,6 +497,15 @@ def scan_windows() -> list[Found]:
     return found
 
 
+def scan() -> list[Found]:
+    """One look at this computer's programs: Windows' (above), a Mac's (hub/programs_mac.py, M5.2в)."""
+    if sys.platform == "darwin":
+        from .programs_mac import scan_mac
+
+        return scan_mac()
+    return scan_windows()
+
+
 FILE_FACTS = ("FileDescription", "CompanyName", "ProductVersion")
 
 
@@ -739,7 +751,7 @@ class ProgramCatalog:
         self._bus = bus
         self._db = db
         self._interval = interval_s
-        self.scan_source = scan or scan_windows
+        self.scan_source = scan or globals()["scan"]
         self._task: asyncio.Task | None = None
         self._soon: asyncio.TimerHandle | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -789,26 +801,34 @@ class ProgramCatalog:
         self._loop.call_soon_threadsafe(arm)
 
     def _watch_start_menu(self) -> None:
+        """New shortcuts in the Start menu's folders; on a Mac (M5.2в) - an .app put into a programs' folder."""
         from watchdog.events import FileSystemEventHandler
         from watchdog.observers import Observer
 
         catalog = self
+        mac = sys.platform == "darwin"
+        suffix = ".app" if mac else ".lnk"
 
         class Shortcuts(FileSystemEventHandler):
             def on_any_event(self, event) -> None:
                 path = os.fsdecode(event.dest_path or event.src_path)
-                if path.lower().endswith(".lnk") and event.event_type in ("created", "moved", "deleted"):
+                if path.lower().endswith(suffix) and event.event_type in ("created", "moved", "deleted"):
                     catalog.soon()
 
-        folders = [
-            Path(os.environ.get(name, "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
-            for name in ("ProgramData", "APPDATA")
-            if os.environ.get(name)
-        ]
+        if mac:
+            from .programs_mac import app_folders
+
+            folders = app_folders()
+        else:
+            folders = [
+                Path(os.environ.get(name, "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+                for name in ("ProgramData", "APPDATA")
+                if os.environ.get(name)
+            ]
         observer = Observer()
         watched = 0
         for folder in folders:
-            if folder.is_dir():
+            if folder.is_dir():  # a Mac's too: only there the new bundle is named (FSEvents) - its files are not .app
                 observer.schedule(Shortcuts(), str(folder), recursive=True)
                 watched += 1
         if watched:

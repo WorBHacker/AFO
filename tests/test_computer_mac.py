@@ -261,3 +261,36 @@ def test_a_macs_elements_act_by_their_own_actions_not_the_persons_mouse(mac_wind
         assert front_program() == before  # the person's program kept the front all along
     finally:
         uia.close()
+
+
+@with_access
+def test_the_agent_sees_an_allowed_programs_window_on_a_mac(tmp_path, mac_window):
+    """M5.2в, the whole way through the agent's own tools: once its program is allowed (here by hand, by its
+    executable - a bare python, as Windows' test allows python.exe), the test window is in screen_windows and
+    screen_look reads it - the password field said to be one, its text not there."""
+    from hub import programs
+
+    db = Database(tmp_path / "hub.db")
+    db.call(migrate)
+    computer = pc.Computer(db, EventBus(db), tmp_path / "computer", watch_person=False)
+    run = db.call(lambda c: store.create_conversation(c, kind="agent_run", title="Тест"))
+
+    def allow(conn):
+        found, _new = programs.add_manual(conn, mac_window["window"]["exe"], "Python (тест)", "2026-12-06T00:00:00Z")
+        programs.decide(conn, found["id"], "allow", "app", "2026-12-06T00:00:00Z")
+
+    async def go(name, **args):
+        return await computer.handle(run, {"name": name, "input": args}, asyncio.Event(), no_question)
+
+    try:
+        said, failed = asyncio.run(go("screen_windows"))
+        assert not failed and mac_window["title"] not in said  # not allowed yet: not seen
+        db.call(allow)
+        said, failed = asyncio.run(go("screen_windows"))
+        window = mac_window["window"]["id"]
+        assert not failed and f"- {window}: «{mac_window['title']}» - Python (тест)" in said, said
+        looked, failed = asyncio.run(go("screen_look", window=window))
+        assert not failed and "Сохранить" in looked and "Пароль" in looked and "секрет-123" not in looked, looked
+    finally:
+        computer.close()
+        db.close()

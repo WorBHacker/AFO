@@ -1,0 +1,204 @@
+"""A Mac's programs for the agent (the macOS plan, M5.2в): what a look finds - the .app bundles a person starts, named
+as their Mac shows them -, the windows of programs it missed, the program a link opens with, starting one, the folders
+watched for new ones and an .app added by hand. The real Mac is read; the bundles made here are real folders."""
+
+import asyncio
+import os
+import plistlib
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from starlette.testclient import TestClient
+
+from common.paths import data_paths
+from hub import computer as pc
+from hub import programs
+from hub.programs import Found
+from hub.server import create_app
+from hub.settings import HubSettings
+
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's programs")
+
+
+def user_language() -> str:
+    """The user's first language, read apart from AFO's own code."""
+    out = subprocess.run(["defaults", "read", "-g", "AppleLanguages"], capture_output=True, text=True).stdout
+    return (re.findall(r'"?([A-Za-z]{2,3})[-_"\n,]', out) or ["en"])[0]
+
+
+def bundle(folder: Path, name: str, info: dict, *, script: str = "#!/bin/sh\nexit 0\n",
+           strings: dict[str, str] | None = None, table: dict | None = None) -> Path:  # fmt: skip
+    """A real .app bundle: Info.plist, its executable, its localized names (an .lproj's InfoPlist.strings in UTF-16,
+    as Xcode writes them, or an InfoPlist.loctable, as Apple's own apps keep them)."""
+    app = folder / f"{name}.app"
+    (app / "Contents" / "MacOS").mkdir(parents=True)
+    (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps(info))
+    if info.get("CFBundleExecutable"):
+        exe = app / "Contents" / "MacOS" / info["CFBundleExecutable"]
+        exe.write_text(script)
+        exe.chmod(0o755)
+    for lang, said in (strings or {}).items():
+        lproj = app / "Contents" / "Resources" / f"{lang}.lproj"
+        lproj.mkdir(parents=True)
+        (lproj / "InfoPlist.strings").write_text(f'/* names */\n"CFBundleDisplayName" = "{said}";\n', "utf-16")
+    if table is not None:
+        (app / "Contents" / "Resources").mkdir(parents=True, exist_ok=True)
+        (app / "Contents" / "Resources" / "InfoPlist.loctable").write_bytes(plistlib.dumps(table))
+    return app
+
+
+TOOL = {"CFBundleIdentifier": "uz.example.tool", "CFBundleExecutable": "tool", "CFBundleName": "Tool",
+        "CFBundleShortVersionString": "2.5", "CFBundlePackageType": "APPL",
+        "NSHumanReadableCopyright": "Copyright © 2020–2026 Example LLC. All rights reserved."}  # fmt: skip
+
+
+def test_an_app_bundle_says_its_name_publisher_and_version(tmp_path):
+    """A program of a Mac is its .app: its bundle id (what its windows are known by), its executable (what runs), its
+    name as the user's Mac shows it - the bundle's own words in their language -, its maker from its copyright line,
+    its version. What runs only in the background, or has nothing to run, is no program a person starts."""
+    from hub import programs_mac as mac
+
+    tool = bundle(tmp_path, "Tool", TOOL, strings={"ru": "Инструмент"})
+    found = mac.mac_app(tool, ["ru", "en"])
+    exe = str(tool / "Contents" / "MacOS" / "tool")
+    assert found == Found("aumid:uz.example.tool", "Инструмент", "desktop", exe=exe, folder=str(tool),
+                          aumid="uz.example.tool", publisher="Example LLC", version="2.5")  # fmt: skip
+    assert mac.mac_app(tool, ["en"]).name == "Tool" and mac.mac_app(tool, ["uz", "en"]).name == "Tool"
+    table = {"ru": {"CFBundleDisplayName": "Телефон"}, "ru~mac": {"CFBundleDisplayName": "Настройки\xa0Mac"},
+             "en": {"CFBundleDisplayName": "Settings"}}  # Apple's: a Mac's own name before an iPhone's  # fmt: skip
+    apple = bundle(tmp_path, "Apple Like", {**TOOL, "CFBundleIdentifier": "uz.example.loc", "CFBundleExecutable": "x"},
+                   table=table)  # fmt: skip
+    assert mac.mac_app(apple, ["ru"]).name == "Настройки Mac" and mac.mac_app(apple, ["en"]).name == "Settings"
+    plain = bundle(tmp_path, "Plain", {"CFBundleIdentifier": "uz.example.plain", "CFBundleExecutable": "plain"})
+    assert mac.mac_app(plain, ["ru"]) == Found("aumid:uz.example.plain", "Plain", "desktop",
+                                               exe=str(plain / "Contents" / "MacOS" / "plain"), folder=str(plain),
+                                               aumid="uz.example.plain")  # fmt: skip
+    hidden = bundle(tmp_path, "Agent", {**TOOL, "CFBundleIdentifier": "uz.example.agent", "LSBackgroundOnly": True})
+    empty = bundle(tmp_path, "Empty", {"CFBundleIdentifier": "uz.example.empty"})
+    assert mac.mac_app(hidden, ["ru"]) is None and mac.mac_app(empty, ["ru"]) is None
+    assert mac.mac_app(tmp_path / "Nothing.app", ["ru"]) is None
+    for line, maker in (("© 2012-2024 Google LLC", "Google LLC"), ("Copyright (c) 2019 Some One", "Some One"),
+                        ("Copyright © 2026 Apple Inc. Все права защищены.", "Apple Inc."), ("", ""),
+                        ("Made with love", "")):  # fmt: skip
+        assert mac.publisher_of(line) == maker, line
+
+
+def test_a_macs_look_finds_the_programs_a_person_starts():
+    """The real look: the Mac's own programs are there with their bundle ids and executables, named as the user's
+    Mac names them (their own tables), Finder among them; each once; AFO itself never."""
+    from hub import programs_mac as mac
+
+    found = programs.scan()
+    assert found and len({f.key for f in found}) == len(found)
+    by_id = {f.aumid: f for f in found}
+    calculator = by_id["com.apple.calculator"]
+    assert calculator.key == "aumid:com.apple.calculator" and calculator.kind == "desktop"
+    assert calculator.exe == "/System/Applications/Calculator.app/Contents/MacOS/Calculator"
+    assert calculator.folder == "/System/Applications/Calculator.app" and calculator.version
+    names = plistlib.loads(Path("/System/Applications/Calculator.app/Contents/Resources/InfoPlist.loctable")
+                           .read_bytes())  # fmt: skip
+    lang = user_language()
+    said = (names.get(f"{lang}~mac") or names.get(lang) or {}).get("CFBundleDisplayName") or "Calculator"
+    assert calculator.name == " ".join(said.split())
+    assert by_id["com.apple.systempreferences"].publisher == "Apple Inc."
+    assert "com.apple.finder" in by_id and mac.BUNDLE_ID not in by_id
+    assert all(os.path.isfile(f.exe) for f in found if f.kind == "desktop")
+
+
+def test_a_window_of_a_program_the_look_missed_is_offered(tmp_path):
+    """A window open of a program no folder holds (one run from Downloads): offered as its .app, by its bundle id;
+    a bare interpreter's window (python, AFO's own window among them) is no program of its own."""
+    from hub import programs_mac as mac
+
+    tool = bundle(tmp_path, "Tool", TOOL, strings={"ru": "Инструмент"})
+    calculator = "/System/Applications/Calculator.app/Contents/MacOS/Calculator"
+    known = [Found("aumid:com.apple.calculator", "Calculator", "desktop", exe=calculator, aumid="com.apple.calculator")]
+    windows = [{"exe": str(tool / "Contents" / "MacOS" / "tool"), "aumid": "uz.example.tool"},
+               {"exe": calculator, "aumid": "com.apple.calculator"}, {"exe": sys.executable, "aumid": ""},
+               {"exe": str(tool / "Contents" / "MacOS" / "tool"), "aumid": "uz.example.tool"}]  # fmt: skip
+    offered = mac.from_mac_windows(windows, known, ["ru"])
+    assert offered == [Found("aumid:uz.example.tool", "Инструмент", "window", exe=windows[0]["exe"],
+                             folder=str(tool), aumid="uz.example.tool", publisher="Example LLC",
+                             version="2.5")]  # fmt: skip
+
+
+def test_a_link_opens_with_the_program_the_mac_gives_its_scheme():
+    """open_program's link (tg://…) may be opened only by the allowed program itself: the program the Mac opens the
+    scheme with (LaunchServices) - its executable, the one its windows' process runs; '' for a scheme nothing opens."""
+    handler = pc.link_handler("mailto")
+    app = Path(handler).parent.parent.parent
+    info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
+    assert handler == str(app / "Contents" / "MacOS" / info["CFBundleExecutable"]) and app.suffix == ".app"
+    schemes = {s.lower() for t in info.get("CFBundleURLTypes", []) for s in t.get("CFBundleURLSchemes", [])}
+    assert "mailto" in schemes
+    assert pc.link_handler("no-such-scheme-of-afo") == ""
+
+
+def test_a_mac_starts_a_program_by_its_bundle(tmp_path):
+    """open_program on a Mac: the program's .app is opened as Finder opens it (LaunchServices), not its executable
+    run by hand; a bare executable is not started. The bundle here runs in the background only - it takes nobody's
+    front - and writes that it ran."""
+    mark = tmp_path / "ran.txt"
+    probe = bundle(tmp_path, "Probe", {"CFBundleIdentifier": f"uz.example.probe{os.getpid()}",
+                                       "CFBundleExecutable": "probe", "LSBackgroundOnly": True},
+                   script=f'#!/bin/sh\necho ran > "{mark}"\n')  # fmt: skip
+    pc.start_file(str(probe / "Contents" / "MacOS" / "probe"))
+    end = time.monotonic() + 20
+    while not mark.exists() and time.monotonic() < end:
+        time.sleep(0.2)
+    assert mark.read_text().strip() == "ran"
+    with pytest.raises(pc.ScreenError):
+        pc.start_file("/usr/bin/true")
+
+
+def test_a_new_app_in_a_programs_folder_brings_a_look_soon(tmp_path, monkeypatch):
+    """The catalog watches the folders a Mac's programs are put in (the Start menu's folders on Windows): an .app
+    dropped there brings a look in a few seconds. The real file system's events (FSEvents) - a folder of the test's
+    own stands for /Applications."""
+    from hub import programs_mac as mac
+
+    monkeypatch.setattr(mac, "app_folders", lambda: [tmp_path])
+
+    async def scenario() -> list[str]:
+        catalog = programs.ProgramCatalog(None, None, 0)
+        catalog._loop = asyncio.get_running_loop()
+        asked = []
+        catalog.soon = lambda: asked.append("soon")
+        catalog._watch_start_menu()
+        try:
+            await asyncio.sleep(1.0)
+            (tmp_path / "notes.txt").write_text("not a program")
+            bundle(tmp_path, "New", TOOL)
+            for _ in range(50):
+                if asked:
+                    break
+                await asyncio.sleep(0.2)
+            return asked
+        finally:
+            await catalog.stop()
+
+    assert asyncio.run(scenario())
+
+
+def test_an_app_is_added_by_hand(tmp_path):
+    """A program the look does not see, picked by the user: on a Mac its .app - known then by its executable, named as
+    the Mac names it."""
+    from hub import programs_mac as mac
+
+    tool = bundle(tmp_path, "Tool", TOOL, strings={"ru": "Инструмент"})
+    app = create_app(HubSettings(paths=data_paths(), llama_swap_url="http://127.0.0.1:9", status_interval_s=0,
+                                 process_interval_s=0))  # fmt: skip
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        client.headers["Authorization"] = "Bearer " + (data_paths().tokens / "app.token").read_text(encoding="utf-8")
+        added = client.post("/v1/programs", json={"path": str(tool)})
+        assert added.status_code == 201, added.text
+        program = added.json()
+        assert program["kind"] == "manual" and program["exe"] == str(tool / "Contents" / "MacOS" / "tool")
+        assert program["name"] == mac.mac_app(tool, mac.languages()).name
+        assert client.post("/v1/programs", json={"path": str(tool)}).status_code == 200  # already there
+        (tmp_path / "Folder.app").mkdir()
+        assert client.post("/v1/programs", json={"path": str(tmp_path / "Folder.app")}).status_code == 422

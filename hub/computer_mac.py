@@ -22,10 +22,12 @@ import ctypes.util
 import functools
 import plistlib
 import re
+import subprocess
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+from xml.parsers.expat import ExpatError
 
 import psutil
 
@@ -142,7 +144,7 @@ def _names(table: str) -> dict[str, dict[str, str]]:
     """A table of the Privacy pane's words, every language's: {} when this macOS keeps it elsewhere."""
     try:
         found = plistlib.loads((PRIVACY_PANE / table).read_bytes())
-    except OSError, plistlib.InvalidFileException, ValueError:
+    except OSError, plistlib.InvalidFileException, ValueError, ExpatError:
         return {}
     return found if isinstance(found, dict) else {}
 
@@ -431,7 +433,7 @@ def bundle_id(exe: str) -> str:
         return ""
     try:
         info = plistlib.loads((path.parent.parent / "Info.plist").read_bytes())
-    except OSError, plistlib.InvalidFileException, ValueError:
+    except OSError, plistlib.InvalidFileException, ValueError, ExpatError:
         return ""
     return str(info.get("CFBundleIdentifier") or "") if isinstance(info, dict) else ""
 
@@ -520,9 +522,59 @@ def window_under(x: int, y: int) -> dict[str, Any] | None:
 bring_to_front = foreground = click_at = type_text = press = wheel = snapshot = _send = _lacking
 
 
+SCHEME = re.compile(r"^[a-z][a-z0-9+.-]{0,30}$", re.IGNORECASE)
+OPEN = "/usr/bin/open"
+
+
 def link_handler(scheme: str) -> str:
-    """The program a link scheme opens with: none known yet on a Mac (M5.2)."""
-    return ""
+    """The executable of the program the Mac opens a link scheme with (LaunchServices' default for it), '' when none -
+    the same file its windows' process runs, as Windows' shell\\open\\command (M5.2в)."""
+    if not SCHEME.match(scheme or ""):
+        return ""
+    cf, services = _cf(), _framework("CoreServices")
+    p = ctypes.c_void_p
+    cf.CFURLCreateWithString.argtypes, cf.CFURLCreateWithString.restype = [p, p, p], p
+    cf.CFURLGetFileSystemRepresentation.argtypes = [p, ctypes.c_bool, ctypes.c_char_p, ctypes.c_long]
+    cf.CFURLGetFileSystemRepresentation.restype = ctypes.c_bool
+    services.LSCopyDefaultApplicationURLForURL.argtypes = [p, ctypes.c_uint32, p]
+    services.LSCopyDefaultApplicationURLForURL.restype = p
+    text = cf.CFStringCreateWithCString(None, f"{scheme}:".encode(), UTF8)
+    url = cf.CFURLCreateWithString(None, text, None)
+    cf.CFRelease(text)
+    if not url:
+        return ""
+    app = services.LSCopyDefaultApplicationURLForURL(url, 0xFFFFFFFF, None)  # kLSRolesAll
+    cf.CFRelease(url)
+    if not app:
+        return ""
+    buffer = ctypes.create_string_buffer(4096)
+    got = cf.CFURLGetFileSystemRepresentation(app, True, buffer, len(buffer))
+    cf.CFRelease(app)
+    if not got:
+        return ""
+    folder = Path(buffer.value.decode())
+    try:
+        info = plistlib.loads((folder / "Contents" / "Info.plist").read_bytes())
+    except OSError, plistlib.InvalidFileException, ValueError, ExpatError:
+        return ""
+    executable = str(info.get("CFBundleExecutable") or "") if isinstance(info, dict) else ""
+    return str(folder / "Contents" / "MacOS" / executable) if executable else ""
+
+
+def start_file(target: str) -> None:
+    """A program or a link, opened as Finder opens it (LaunchServices, `open`): a program by its .app - the
+    executable inside run by hand would be no program of the Mac's (no Dock, no windows of its own) -, a link by the
+    program its scheme opens with. A bare executable is not started (M5.2в)."""
+    from .programs_mac import app_of
+
+    if target.startswith("/"):
+        app = app_of(target) or (Path(target) if target.endswith(".app") else None)
+        if app is None:
+            raise _error(f"not done: {Path(target).name} is not a Mac program (an .app) - it is not started")
+        target = str(app)
+    done = subprocess.run([OPEN, target], capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        raise _error(f"not done: the Mac did not open it - {' '.join((done.stderr or done.stdout).split())[:300]}")
 
 
 # ---------------------------------------------------------------- a window's elements: the Accessibility API
@@ -561,7 +613,7 @@ def _secure_words() -> frozenset[str]:
     programs say it only so - their password field is a text field with no subrole («secure text field»)."""
     try:
         table = plistlib.loads(ROLE_WORDS.read_bytes())
-    except OSError, plistlib.InvalidFileException, ValueError:
+    except OSError, plistlib.InvalidFileException, ValueError, ExpatError:
         table = {}
     words = {"secure text field"}
     for lang in table.values() if isinstance(table, dict) else ():

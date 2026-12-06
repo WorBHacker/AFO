@@ -492,7 +492,7 @@ def test_a_program_not_allowed_yet_is_asked_by_the_hub_itself(hub, monkeypatch):
     never asked about."""
     three_programs(hub)
     opened = []
-    monkeypatch.setattr(pc.os, "startfile", opened.append, raising=False)
+    monkeypatch.setattr(pc, "start_file", opened.append)
     agent = use(hub, Scripted("agent", [
         [PLAN], [step(1, "running")],
         [("open_program", {"program": "Telegram"})], [("open_program", {"program": "Signal"})],
@@ -528,7 +528,7 @@ def test_full_controls_any_program_the_user_did_not_deny(hub, monkeypatch):  # n
     its window is seen; a denied one is neither opened nor seen."""
     three_programs(hub)
     opened = []
-    monkeypatch.setattr(pc.os, "startfile", opened.append, raising=False)
+    monkeypatch.setattr(pc, "start_file", opened.append)
     shown = [{"id": 7, "title": "Signal", "exe": SIGNAL.lower(), "aumid": "", "pid": 70, "minimized": False},
              {"id": 8, "title": "Viber", "exe": VIBER.lower(), "aumid": "", "pid": 80, "minimized": False}]  # fmt: skip
     monkeypatch.setattr(pc, "top_windows", lambda: shown)

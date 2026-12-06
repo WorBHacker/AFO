@@ -325,6 +325,11 @@ def link_handler(scheme: str) -> str:
     return ""
 
 
+def start_file(target: str) -> None:
+    """A program's .exe or a link, opened as Explorer opens it."""
+    os.startfile(target)
+
+
 def check_link(link: str, program: dict[str, Any], handler: str) -> None:
     """A link the agent may have an allowed program open: of that program's own scheme - Windows opens it with that
     very program - never a web page, a file or the shell."""
@@ -1369,15 +1374,15 @@ class Computer:
         if why is not None:
             raise ScreenError(why)
         if link:
-            await asyncio.to_thread(os.startfile, link)
+            await asyncio.to_thread(start_file, link)
             window = {"title": "", "program": program["name"]}
             await self._db.acall(lambda conn: record(conn, run_id, window, {"action": "open", "link": link}, "opened",
                                                      ""))  # fmt: skip
             return f"«{program['name']}» opens {link}; look at its window in a moment - see screen_windows"
         if program.get("exe"):
-            await asyncio.to_thread(os.startfile, program["exe"])
+            await asyncio.to_thread(start_file, program["exe"])
         elif program.get("link"):  # a Steam game (25.2): Steam starts it
-            await asyncio.to_thread(os.startfile, program["link"])
+            await asyncio.to_thread(start_file, program["link"])
         elif program.get("aumid"):
             await asyncio.to_thread(subprocess.Popen, ["explorer.exe", f"shell:AppsFolder\\{program['aumid']}"])
         else:
@@ -1409,6 +1414,7 @@ if sys.platform == "darwin":
         parse_keys,
         press,
         snapshot,
+        start_file,
         top_windows,
         type_text,
         visible_rect,

@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -75,13 +77,22 @@ async def change(pid: str, body: Change, request: Request, client: Annotated[Cli
 
 @router.post("/programs", status_code=201)
 async def add(body: Added, request: Request, response: Response, client: Annotated[Client, Depends(require_app)]):
-    """A program the look does not see (portable, without a shortcut): an .exe the user picked."""
+    """A program the look does not see (portable, without a shortcut): an .exe the user picked; on a Mac its .app -
+    known then by its executable, named as the Mac names it (M5.2в)."""
     path = os.path.normpath(body.path)
-    if not path.lower().endswith(".exe") or not os.path.isfile(path):
-        raise HTTPException(status_code=422, detail="not a program: pick an .exe file")
-    name = (await asyncio.to_thread(programs.file_info, path)).get("FileDescription") or os.path.splitext(
-        os.path.basename(path)
-    )[0]
+    if sys.platform == "darwin" and path.lower().endswith(".app"):
+        from ..programs_mac import languages, mac_app
+
+        found = await asyncio.to_thread(lambda: mac_app(Path(path), languages()))
+        if found is None:
+            raise HTTPException(status_code=422, detail="not a program: pick an .app")
+        path, name = found.exe, found.name
+    else:
+        if not path.lower().endswith(".exe") or not os.path.isfile(path):
+            raise HTTPException(status_code=422, detail="not a program: pick an .exe file")
+        name = (await asyncio.to_thread(programs.file_info, path)).get("FileDescription") or os.path.splitext(
+            os.path.basename(path)
+        )[0]
     now = utc_now()
     found, new = await request.app.state.db.acall(lambda conn: programs.add_manual(conn, path, name, now))
     if not new:
