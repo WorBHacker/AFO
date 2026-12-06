@@ -3065,7 +3065,14 @@ def test_the_project_editors_save_button_writes_the_file(hub, repo, qapp):  # no
             QGuiApplication.sendEvent(window, QKeyEvent(kind, Qt.Key.Key_X, Qt.KeyboardModifier.NoModifier, "x"))
         wait_until(lambda: app.editor.dirty)  # a pause in typing: the button is enabled
         click(window, item_named(window.contentItem(), "saveFile"))
-        wait_until(lambda: target.read_bytes() != before and not app.editor.busy, timeout=10)
+
+        def saved() -> bool:
+            try:
+                return target.read_bytes() != before and not app.editor.busy
+            except PermissionError:  # Windows, under a full run's load: read the moment the hub puts the new file in
+                return False  # place (2026-12-06, problem 156's run) - the next look reads it
+
+        wait_until(saved, timeout=10)
         assert target.read_bytes() == before + b"x"
         assert not app.editor.dirty and quick.warnings == []
 
