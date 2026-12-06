@@ -2259,7 +2259,9 @@ class Installer:
                 backup = await asyncio.to_thread(llama_config.write, path, new)
             except OSError as exc:
                 raise InstallError(tr("config.yaml не записан: {error}", error=exc.strerror or exc), 502) from exc
-            ok, problem = await llama_config.reloaded(self._url, list(llama_config.model_blocks(new)))
+            # (the live check of 2026-12-07) until llama-swap names them no more: no model is new here, and the list
+            # read before its reread (it looks every 2 s) kept the model gone from the config and the disk
+            ok, problem = await llama_config.reloaded(self._url, list(llama_config.model_blocks(new)), gone=mine)
             if not ok and problem != tr(llama_config.NOT_ANSWERING):
                 await asyncio.to_thread(llama_config.restore, path, backup)
                 raise InstallError(tr("llama-swap не принял правку ({problem}) — конфиг возвращён",
@@ -3076,13 +3078,14 @@ class Installer:
         path = llama_config.config_path()
         async with llama_config.writing():
             text = new = await asyncio.to_thread(config_text)
-            for model_id in model_ids:
-                if model_id and model_id in llama_config.model_blocks(new):
-                    new = llama_config.remove_model(new, model_id)
+            gone = [m for m in model_ids if m and m in llama_config.model_blocks(new)]
+            for model_id in gone:
+                new = llama_config.remove_model(new, model_id)
             if new == text:
                 return
             await asyncio.to_thread(llama_config.write, path, new)
-            await llama_config.reloaded(self._url, list(llama_config.model_blocks(new)))
+            # (the live check of 2026-12-07) until llama-swap names them no more - else the list keeps them
+            await llama_config.reloaded(self._url, list(llama_config.model_blocks(new)), gone=gone)
         await self._sync()
 
 
