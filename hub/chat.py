@@ -131,6 +131,8 @@ DEFAULT_EFFORT = "medium"
 TITLE_LENGTH = 60
 MAX_TOOL_STEPS = 30  # 31.3: coder makes one call a step - 12 did not hold an app of a few files with its tests
 NOT_RUN = "not run: the run stopped before this call"
+GOAL_AT_WORK = ("the chat's goal is at work: send these words to it (POST /v1/conversations/{id}/goal/steer - read "
+                "at the start of its next turn), or pause the goal first")  # fmt: skip
 NOT_JSON = "not done: this call's arguments are not valid JSON ({why}): {sent} - call it again with one JSON object"
 READ_ONLY = "not done: this chat is read-only - the user did not allow changes. Say what you would change instead."
 CHAT_TOOLS = [
@@ -330,6 +332,12 @@ class ChatService:
         self._check_free(conversation_id)
         cancel = self._runs[conversation_id] = asyncio.Event()  # taken at once: a message sent meanwhile is refused
         try:
+            # the chat's goal at work (the audit of internal errors, ВО80): a turn of the person's beside its own was
+            # counted as the goal's, or took its turn's guard - the words go to the goal; a paused one's chat is free
+            if await self._db.acall(lambda conn: conn.execute(
+                    "SELECT 1 FROM goals WHERE conversation_id = ? AND status = 'active'",
+                    (conversation_id,)).fetchone()):  # fmt: skip
+                raise GatewayError(GOAL_AT_WORK)
             model = await self._db.acall(lambda conn: store.get_model(conn, model_id))
             if model is None:
                 raise GatewayError(f"unknown model {model_id!r}")

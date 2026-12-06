@@ -1581,6 +1581,30 @@ def test_a_goal_set_while_the_hub_starts_is_not_resumed_as_left_by_the_last_hub(
     assert (done["goal"]["status"], done["goal"]["turns_used"]) == ("achieved", 2)
 
 
+def test_the_persons_own_message_waits_while_the_goal_works(hub, repo):  # noqa: F811
+    """The audit of internal errors, ВО80: a message of the person's own in a chat whose goal works - its turn waiting
+    for the card, or its check going on - began a turn of the person's beside the goal's: its end was counted as the
+    goal's turn (the start note, with the criteria and the constraints, never read), or it took the running turn's
+    guard, so the goal's constraints held no more. The window sends such words to the goal (steering); the hub now
+    refuses the message in words too. A paused goal's chat takes messages as before."""
+    talk = use(hub, Scripted("talk", ["Привет."]))
+    worker = use(hub, Gated("agent", ["Пробую.", WRITE, "Записал done.txt."]))
+    _pid, conv = chat_with_project(hub, repo, worker)
+    run_id = card_held(hub)
+    set_goal(hub, conv)
+    wait(lambda: len(hub.app.state.goals._later) == 1)  # its first turn waits for the card: the chat is not busy
+    sent = hub.post(f"/v1/conversations/{conv}/messages", json={"content": "привет", "model_id": "talk/m"})
+    assert sent.status_code == 409, sent.text  # the old code: 202, a turn of the person's began
+    assert "goal" in sent.json()["detail"] and "steer" in sent.json()["detail"]
+    assert talk.prompts == []
+    assert hub.post(f"/v1/conversations/{conv}/goal/pause").status_code == 202
+    sent = hub.post(f"/v1/conversations/{conv}/messages", json={"content": "привет", "model_id": "talk/m"})
+    assert sent.status_code == 202, sent.text  # paused: the chat is the person's
+    wait(lambda: idle(hub, conv))
+    assert len(talk.prompts) == 1 and worker.prompts == []
+    assert hub.post(f"/v1/runs/{run_id}/cancel").json() == {"cancelled": True}
+
+
 def test_resume_that_lands_inside_the_pause_keeps_its_waiting_turn(hub, repo, monkeypatch):  # noqa: F811
     """ВО9, the two buttons at once: «Продолжить» is answered while «Пауза» is still telling of itself - the turn
     «Продолжить» queued for the card is not the one «Пауза» came to take off, and stays; the goal's one turn begins
