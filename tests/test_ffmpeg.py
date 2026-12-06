@@ -641,6 +641,32 @@ def test_ffmpeg_at_a_long_piece_is_killed_by_its_works_stop(tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_ffmpegs_short_questions_are_stopped_by_the_works_stop_too():
+    """«Мелочи» С8 - a real ffmpeg asked of a file that never comes: what ffmpeg says of a file - whether it has
+    sound, how long it is, how loud, where its energy lies - ran past the work's stop and past Windows' job of the
+    hub's programs, with a limit of ten minutes: a film's «Стоп» while its sound was measured for the mix waited for
+    it. Now each is killed by the work's stop at once, as the long pieces are."""
+    import socket
+
+    program = Path(shutil.which("ffmpeg"))
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    nobody = f"tcp://127.0.0.1:{port}?listen"  # ffmpeg waits for this input to connect: nothing ever does
+    asks = {"heard": lambda halt: ffmpeg.heard(program, nobody, cancel=halt),
+            "seconds_long": lambda halt: ffmpeg.seconds_long(program, nobody, cancel=halt),
+            "loudness": lambda halt: ffmpeg.loudness(program, nobody, ffmpeg.EFFECT_CUT, cancel=halt),
+            "bands": lambda halt: ffmpeg.bands(program, nobody, cancel=halt)}  # fmt: skip
+    for name, ask in asks.items():
+        halt = threading.Event()
+        threading.Timer(0.5, halt.set).start()
+        began = time.monotonic()
+        with pytest.raises(ffmpeg.Stopped):  # the old code: no `cancel` at all
+            ask(halt)
+        assert time.monotonic() - began < 10, name
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_the_films_own_sound_is_silent_where_a_scene_got_a_made_one(tmp_path):
     """53.14 - a real ffmpeg: a scene whose sound, as the video model filmed it, was not right gets a made one. In
     the film's sound track the scene's own sound is taken away for its stretch - down and up in a moment, as the

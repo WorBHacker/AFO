@@ -5,6 +5,7 @@ import asyncio
 import base64
 import json
 import shutil
+import threading
 import time
 from pathlib import Path
 
@@ -368,6 +369,47 @@ def test_a_take_that_does_not_come_out_leaves_the_scene_its_take_before(hub):  #
     anew = shot(only=1)
     assert anew["scenes"][0]["status"] == "done" and anew["scenes"][0]["job_id"] != take
     assert (anew["error"], anew["file"]) == ("", "") and state.card.holder == ""
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_film_joined_without_added_sound_is_stopped_by_its_stop_too(hub, monkeypatch):  # noqa: F811
+    """«Мелочи» С8: a film joined with no sound added had no «Стоп» - «ролик склеивается — это недолго» - though its
+    join, every frame a key frame, may take minutes for a long film. Now its «Стоп» kills ffmpeg as the added sound's
+    does: the film is «готов» to be joined again, nothing half-made is left."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    FakeDrawSwap.filmed = animated_webp([_solid(ORANGE), _solid((200, 120, 40)), _solid(GREEN)], 64, 64)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    state = hub.app.state
+    film_id = _film_of(hub, [{"mode": "picture", "words": "Лампа", "prompt": "a lamp", "frames": 25}], sound=False)
+    hub.portal.call(lambda: state.director.shoot(film_id))
+    _until(hub, film_id, lambda f: f["status"] == "ready" and all(s["status"] == "done" for s in f["scenes"]))
+    at, go, join, stops = threading.Event(), threading.Event(), ffmpeg.join, []
+
+    def held(program, clips, target, **how):  # the hub's own join, a real ffmpeg - begun when the test lets it
+        stops.append(how.get("cancel"))
+        at.set()
+        go.wait(30)
+        return join(program, clips, target, **how)
+
+    monkeypatch.setattr(ffmpeg, "join", held)
+    hub.portal.call(lambda: state.director.join(film_id))
+    assert at.wait(30), "the join did not begin"
+    stopping = hub.portal.start_task_soon(state.director.stop, film_id)
+    time.sleep(0.3)  # «Стоп» is said
+    go.set()
+    stopped = stopping.result(30)  # the old code: «ролик склеивается — это недолго, дождитесь конца»
+    assert (stopped["status"], stopped["error"], stopped["file"]) == ("ready", "", "")
+    assert stops[0] is not None and stops[0].is_set()
+    assert not list(state.visual.media.glob("*/*.part")) and not list(state.visual.media.glob(f"*/film-{film_id}*.mp4"))
+    monkeypatch.setattr(ffmpeg, "join", join)
+    hub.portal.call(lambda: state.director.join(film_id))  # and joined again it comes out
+    joined = _until(hub, film_id, lambda f: f["status"] == "ready" and (f["file"] or f["error"]))
+    assert joined["error"] == "" and (state.visual.media / joined["file"]).is_file()
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")

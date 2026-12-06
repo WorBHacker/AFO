@@ -180,12 +180,11 @@ def to_mp4(program: Path, source: Path, target: Path) -> None:
     _written(program, ["-i", str(source), *H264], target, N_("ffmpeg не перевёл видео в MP4: {said}"))
 
 
-def heard(program: Path, source: Path) -> bool:
-    """Whether a clip has sound (52.2, blocking): what ffmpeg says of its streams. One it cannot read has none."""
-    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+def heard(program: Path, source: Path, *, cancel: threading.Event | None = None) -> bool:
+    """Whether a clip has sound (52.2, blocking): what ffmpeg says of its streams. One it cannot read has none.
+    («Мелочи» С8) `cancel` - the work's «Стоп» (`_did`: `Stopped`); in Windows' job as the long pieces are."""
     try:
-        done = subprocess.run([str(program), "-hide_banner", "-i", str(source)], capture_output=True,
-                              timeout=CONVERT_TIMEOUT_S, creationflags=flags, check=False)  # fmt: skip
+        done = _did([str(program), "-hide_banner", "-i", str(source)], timeout=CONVERT_TIMEOUT_S, cancel=cancel)
     except OSError, subprocess.TimeoutExpired:
         return False
     return re.search(r"Stream #\d+:\d+.*: Audio:", (done.stderr or b"").decode("utf-8", "replace")) is not None
@@ -320,12 +319,11 @@ def voice_track(program: Path, source: Path, target: Path, *, seconds: float, ra
              N_("ffmpeg не взял голос: {said}"), cancel=cancel)  # fmt: skip
 
 
-def seconds_long(program: Path, source: Path) -> float | None:
-    """(57, blocking) How long a video or a sound is, in seconds, as ffmpeg says it; None - it cannot tell."""
-    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+def seconds_long(program: Path, source: Path, *, cancel: threading.Event | None = None) -> float | None:
+    """(57, blocking) How long a video or a sound is, in seconds, as ffmpeg says it; None - it cannot tell. (С8)
+    `cancel` - the work's «Стоп»."""
     try:
-        done = subprocess.run([str(program), "-hide_banner", "-i", str(source)], capture_output=True,
-                              timeout=CONVERT_TIMEOUT_S, creationflags=flags, check=False)  # fmt: skip
+        done = _did([str(program), "-hide_banner", "-i", str(source)], timeout=CONVERT_TIMEOUT_S, cancel=cancel)
     except OSError, subprocess.TimeoutExpired:
         return None
     found = re.search(r"Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?)", (done.stderr or b"").decode("utf-8", "replace"))
@@ -345,7 +343,7 @@ def join(program: Path, clips: list[tuple[Path, float]], target: Path, *, fps: i
     if fade_s > 0 and any(seconds <= fade_s * (1 if n in (0, len(clips) - 1) else 2) for n, (_c, seconds)
                           in enumerate(clips)) and len(clips) > 1:  # fmt: skip
         raise EngineError(tr("сцена короче перехода: уберите переход или сделайте сцену длиннее"))
-    sounds = [heard(program, clip) for clip, _seconds in clips]
+    sounds = [heard(program, clip, cancel=cancel) for clip, _seconds in clips]
     loud = any(sounds)
     args, graph = [], []
     for n, (clip, seconds) in enumerate(clips):
@@ -399,15 +397,14 @@ MUSIC_FADES_S = (0.5, 1.5)  # music comes in and goes out
 EFFECT_FADE_S = 0.15  # a scene's made sound comes in and goes out: no click at a cut
 
 
-def _measured(program: Path, source: Path, cut: str = "") -> tuple[float | None, float | None]:
+def _measured(program: Path, source: Path, cut: str = "", *,
+              cancel: threading.Event | None = None) -> tuple[float | None, float | None]:  # fmt: skip
     """A file's sound as ffmpeg measures it (blocking): (its mean volume in dB - `cut`: after that filter -, its
-    length in seconds); None - it has no sound, or cannot be read."""
-    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    length in seconds); None - it has no sound, or cannot be read. (С8) `cancel` - the work's «Стоп»."""
     try:
         heard = f"{cut},volumedetect" if cut else "volumedetect"
-        done = subprocess.run([str(program), "-hide_banner", "-i", str(source), "-vn", "-af", heard, "-f", "null",
-                               "-"], capture_output=True, timeout=CONVERT_TIMEOUT_S, creationflags=flags,
-                              check=False)  # fmt: skip
+        done = _did([str(program), "-hide_banner", "-i", str(source), "-vn", "-af", heard, "-f", "null", "-"],
+                    timeout=CONVERT_TIMEOUT_S, cancel=cancel)  # fmt: skip
     except OSError, subprocess.TimeoutExpired:
         return None, None
     said = (done.stderr or b"").decode("utf-8", "replace")
@@ -417,10 +414,10 @@ def _measured(program: Path, source: Path, cut: str = "") -> tuple[float | None,
     return (float(mean.group(1)), seconds) if mean else (None, None)
 
 
-def loudness(program: Path, source: Path, cut: str = "") -> float | None:
+def loudness(program: Path, source: Path, cut: str = "", *, cancel: threading.Event | None = None) -> float | None:
     """The mean volume of a file's sound, dB (blocking) - `cut`: of what that filter leaves of it; None - it has
-    none, or cannot be read."""
-    return _measured(program, source, cut)[0]
+    none, or cannot be read. (С8) `cancel` - the work's «Стоп»."""
+    return _measured(program, source, cut, cancel=cancel)[0]
 
 
 # (53.12) where a sound's energy lies: what is left of it above each of these frequencies, Hz
@@ -428,16 +425,15 @@ BAND_CUTS = (100, 1000, 4000, 8000)
 SILENCE_DB = -70.0  # a sound quieter than this is none
 
 
-def bands(program: Path, source: Path, *, at: float | None = None,
-          seconds: float | None = None) -> dict[str, float] | None:  # fmt: skip
+def bands(program: Path, source: Path, *, at: float | None = None, seconds: float | None = None,
+          cancel: threading.Event | None = None) -> dict[str, float] | None:  # fmt: skip
     """Where the energy of a file's sound lies (53.12, blocking): {level - its mean volume, dB; low - the share of
     its energy below 100 Hz, a rumble no ordinary loudspeaker gives; mid - of what is above 100 Hz, the share above
     1 kHz; top - the share above 4 kHz; air - above 8 kHz}. `at`, `seconds` - of that piece of it alone. None - no
     sound, silence, or it cannot be read. A sound as from a telephone has next to no `top` and no `air`; a hum has
     no `mid` either (53.10: the video model's «rain» - top 0.05, air 0.01, its «thunder» - mid 0.01; the rain the
     engine of sound makes - top 0.12-0.35, air 0.06-0.19). One run of ffmpeg: the sound split, each copy cut twice
-    below its frequency - a steep slope - and measured."""
-    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    below its frequency - a steep slope - and measured. (С8) `cancel` - the work's «Стоп»."""
     piece = [] if at is None else ["-ss", f"{at:.3f}", "-t", f"{seconds or 0:.3f}"]
     copies = "".join(f"[i{k}]" for k in range(len(BAND_CUTS) + 1))
     graph = [f"[0:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=mono,asplit={len(BAND_CUTS) + 1}"
@@ -445,9 +441,8 @@ def bands(program: Path, source: Path, *, at: float | None = None,
     graph += [f"[i{k}]highpass=f={hz},highpass=f={hz},volumedetect[o{k}]" for k, hz in enumerate(BAND_CUTS, start=1)]
     outs = [arg for k in range(len(BAND_CUTS) + 1) for arg in ("-map", f"[o{k}]", "-f", "null", "-")]
     try:
-        done = subprocess.run([str(program), "-hide_banner", *piece, "-i", str(source), "-vn", "-filter_complex",
-                               ";".join(graph), *outs], capture_output=True, timeout=CONVERT_TIMEOUT_S,
-                              creationflags=flags, check=False)  # fmt: skip
+        done = _did([str(program), "-hide_banner", *piece, "-i", str(source), "-vn", "-filter_complex",
+                     ";".join(graph), *outs], timeout=CONVERT_TIMEOUT_S, cancel=cancel)  # fmt: skip
     except OSError, subprocess.TimeoutExpired:
         return None
     said = (done.stderr or b"").decode("utf-8", "replace")
@@ -532,7 +527,7 @@ def dub(program: Path, source: Path, target: Path, *, seconds: float, lines: lis
     args, graph = ["-i", str(source)], []
     silence = f"anullsrc=channel_layout=stereo:sample_rate=48000:duration={seconds:.3f},aformat=sample_fmts=fltp"
     bed, said, spoken, at = [], [], [], 1
-    if heard(program, source):
+    if heard(program, source, cancel=cancel):
         graph.append(f"[0:a]{SOUND}{_silenced(mute or [])}[own]")
         bed.append("[own]")
     for clip, begins, length in effects:
@@ -540,7 +535,7 @@ def dub(program: Path, source: Path, target: Path, *, seconds: float, lines: lis
         if length <= 2 * EFFECT_FADE_S:
             continue
         args += ["-t", f"{length:.3f}", "-i", str(clip)]
-        level = _level(loudness(program, clip, EFFECT_CUT), EFFECT_DB)
+        level = _level(loudness(program, clip, EFFECT_CUT, cancel=cancel), EFFECT_DB)
         graph.append(f"[{at}:a]{EFFECT_CUT},{SOUND},{level},afade=t=in:d={EFFECT_FADE_S},"
                      f"afade=t=out:st={length - EFFECT_FADE_S:.3f}:d={EFFECT_FADE_S},"
                      f"adelay={round(begins * 1000)}:all=1[e{at}]")  # fmt: skip
@@ -548,7 +543,7 @@ def dub(program: Path, source: Path, target: Path, *, seconds: float, lines: lis
         at += 1
     if music is not None:
         cut = "" if own_music else MUSIC_CUT
-        mean, long = _measured(program, music, cut)
+        mean, long = _measured(program, music, cut, cancel=cancel)
         again = max(0, math.ceil(seconds / long) - 1) if long else 0  # times it goes round after the first
         args += [*(["-stream_loop", str(again)] if again else []), "-t", f"{seconds:.3f}", "-i", str(music)]
         come, go = MUSIC_FADES_S
@@ -560,7 +555,7 @@ def dub(program: Path, source: Path, target: Path, *, seconds: float, lines: lis
         if seconds - begins < 0.1:  # a line that would begin where the film ends
             continue
         args += ["-t", f"{seconds - begins:.3f}", "-i", str(clip)]
-        mean, long = _measured(program, clip, VOICE_CUT)
+        mean, long = _measured(program, clip, VOICE_CUT, cancel=cancel)
         graph.append(f"[{at}:a]{VOICE_CUT},{SOUND},{_level(mean, VOICE_DB)},adelay={round(begins * 1000)}:all=1"
                      f"[l{at}]")  # fmt: skip
         said.append(f"[l{at}]")

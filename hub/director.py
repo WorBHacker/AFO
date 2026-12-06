@@ -517,8 +517,9 @@ class Director:
         return await self._db.acall(mend)
 
     async def close(self) -> None:
-        """The hub stops: a film's question is let go, the film being shot is stopped, its scene's job with it; a
-        film being joined is left - ffmpeg ends by itself, and `start` puts the film right."""
+        """The hub stops: a film's question is let go, the film being shot is stopped, its scene's job with it, and
+        a film being joined - ffmpeg killed (С8); what is not stopped so is cancelled, and `start` puts the film
+        right."""
         for film_id, task in list(self._tasks.items()):
             if (stop := self._stops.get(film_id)) is not None:
                 stop.set()
@@ -901,8 +902,10 @@ class Director:
 
     async def stop(self, film_id: str) -> dict[str, Any]:
         """«Стоп»: the director's question is let go, or the scene being filmed is stopped in the engine and no next
-        one begins; the film as it is once it has stopped. A film being joined is not stopped: ffmpeg is quick -
-        but one whose added sound is being made (53.3) is: the engine of sound is killed, the pieces made stay."""
+        one begins; the film as it is once it has stopped. A film being joined is stopped too: its added sound's
+        making (53.3) - the engine of sound killed, the pieces made stay - and ffmpeg, which joins every frame as a
+        key frame and takes minutes for a long film («мелочи» С8: «это недолго» was said of a film with nothing
+        added, and its «Стоп» refused)."""
         found = await self._db.acall(lambda conn: film(conn, film_id))
         if found is None:
             raise DirectorError(tr("нет такого фильма"), 404)
@@ -1130,8 +1133,10 @@ class Director:
         if len({(job["width"], job["height"], job["fps"]) for job in jobs}) > 1:
             raise DirectorError(tr("сцены сняты в разном размере — переснимите их одной моделью"), 422)
         added = await self._added_sound(found, jobs, [seconds for _clip, seconds in clips], fade)
+        # «Стоп» of the pieces' making and of ffmpeg's join - («мелочи» С8) of a film with no sound added too: its
+        # join of every frame a key frame takes minutes for a long film, and «Стоп» said «это недолго»
+        self._stops[film_id] = asyncio.Event()
         if added is not None:
-            self._stops[film_id] = asyncio.Event()  # «Стоп» of the pieces' making
             self._sound.persons()  # (the Studio's audit, Б2) the person's own: the card given away is theirs again
         began = await self._changed(film_id, status="joining", error="")
         self._tasks[film_id] = asyncio.create_task(
@@ -1506,7 +1511,7 @@ class Director:
                     made = await self._pieces(found, added, stop)
                 if added["lips"] and made is not None:
                     await self._lips(found, added, made["lines"], clips, stop)
-            stop = self._stops.get(film_id)  # None - nothing is added: joined in a moment, there is no «Стоп»
+            stop = self._stops.get(film_id)  # the film's «Стоп» (С8: with nothing added too)
             await self._made(cut, stop, lambda program, halt: ffmpeg.join(program, clips, cut, fps=fps, fade_s=fade,
                                                                           cancel=halt))  # fmt: skip
             if stop is not None and stop.is_set():  # «Стоп» as the join ended
