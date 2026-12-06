@@ -13,6 +13,7 @@ an error result the model can read and correct, never an exception.
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -238,6 +239,31 @@ def _int(value: Any, name: str, default: int, low: int, high: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ToolError(f"`{name}` must be a whole number")
     return max(low, min(value, high))
+
+
+def number(args: dict[str, Any], name: str, default: Any, low: float, high: float,
+           error: type[Exception] = ToolError, *, whole: bool = True, clamp: bool = True) -> Any:  # fmt: skip
+    """A number of a tool's call, read leniently (A2): «5» is 5 too; a word, a list, infinity are refused in words
+    that name the argument - a ValueError or a TypeError used to reach a tool's own guard, which took it for its
+    service's failure («the mailbox did not answer») or for AFO's. Out of [low, high]: brought into it (`clamp`), or
+    refused (a number that names something - a letter, an element). Not given (None, ""): `default`."""
+    value = args.get(name)
+    if value is None or value == "":
+        return default
+    span = f"a whole number from {int(low)} to {int(high)}" if whole else f"a number from {low:g} to {high:g}"
+    said = f"`{name}`: {span}, not {str(value)[:40]!r}"
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
+        raise error(said)
+    try:
+        found = value if isinstance(value, int) else float(value)
+    except ValueError:
+        raise error(said) from None
+    if isinstance(found, float) and (not math.isfinite(found) or (whole and not found.is_integer())):
+        raise error(said)
+    if not clamp and not low <= found <= high:
+        raise error(said)
+    found = max(low, min(found, high))
+    return int(found) if whole else float(found)
 
 
 def _cut(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:

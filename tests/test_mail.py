@@ -162,6 +162,47 @@ def test_a_letter_of_an_unknown_charset_and_a_wrong_address_do_not_end_the_task(
     assert hub.get("/v1/approvals").json()["approvals"] == []  # a wrong address is asked about nowhere
 
 
+def test_a_wrong_number_in_a_mail_tool_is_said_in_words(hub, servers):  # noqa: F811
+    """«План исправлений мелочей» A2: `limit` and `uid` went through `int(...)`: a word was answered with the false
+    «the mailbox did not answer: ValueError…», a list reached the guard's «an error inside AFO». Now a wrong number is
+    refused in words that name the argument; «1» is taken as 1."""
+    headers = unlocked(hub)
+    hub.put("/v1/mail", json={**servers.account(), "password": PASSWORD}, headers=headers)
+    agent = use(hub, Scripted("agent", [
+        [("mail_list", {"limit": "many"})],
+        [("mail_list", {"limit": [5]})],
+        [("mail_list", {"limit": "1"})],
+        [("mail_read", {"uid": "first"})],
+        [("finish", {"summary": "—", "goal_met": False})],
+    ]))  # fmt: skip
+    ended(hub, start(hub))
+    said = results(agent)
+    assert said[0] == f"`limit`: a whole number from 1 to {ml.LIST_MAX}, not 'many'", said[0]
+    assert said[1] == f"`limit`: a whole number from 1 to {ml.LIST_MAX}, not '[5]'", said[1]
+    assert said[2].startswith("From the mailbox") and said[2].count("\n") == 1, said[2]  # one letter
+    assert said[3] == "`uid`: a whole number from 1 to 4294967295, not 'first'", said[3]
+
+
+def test_the_number_of_a_tools_call_is_read_leniently_and_refused_in_words():
+    """A2, the screen's part: its tools run only in tests/test_computer.py (the real desktop), so the reading they
+    share with the mail is checked here: «5» is 5, a word, a list, infinity and a fraction for a whole number are
+    refused naming the argument; a number out of range is brought into it, or - an element's, from 1 - refused (the
+    old `items[int("0") - 1]` took the last element)."""
+    from hub.computer import ScreenError
+    from hub.tools import number
+
+    assert number({"amount": "5"}, "amount", None, 1, 20, ScreenError) == 5
+    assert number({}, "amount", None, 1, 20, ScreenError) is None
+    assert number({"amount": 300}, "amount", None, 1, 20, ScreenError) == 20
+    assert number({"seconds": "2.5"}, "seconds", 1.0, 0.0, 10.0, ScreenError, whole=False) == 2.5
+    for wrong in ("abc", [5], {"n": 1}, True, float("inf"), "1e999", "nan", 2.5):
+        with pytest.raises(ScreenError, match=r"^`amount`: a whole number from 1 to 20, not "):
+            number({"amount": wrong}, "amount", None, 1, 20, ScreenError)
+    for wrong in ("0", -1, 13):
+        with pytest.raises(ScreenError, match=r"^`element`: a whole number from 1 to 12, not "):
+            number({"element": wrong}, "element", None, 1, 12, ScreenError, clamp=False)
+
+
 def test_a_cloud_model_reads_no_mail(hub, servers):  # noqa: F811
     headers = unlocked(hub)
     hub.put("/v1/mail", json={**servers.account(), "password": PASSWORD}, headers=headers)

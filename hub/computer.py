@@ -53,6 +53,7 @@ from . import model_settings, programs, store
 from .db import Database, utc_now
 from .events import EventBus
 from .secret_filter import clean
+from .tools import number
 
 log = logging.getLogger("hub.computer")
 
@@ -1190,15 +1191,13 @@ class Computer:
         items = self._looks.get((run_id, window["id"]))
         if not items:
             raise ScreenError("look at the window first (screen_look): the numbers come from it")
-        try:
-            return items[int(args["element"]) - 1]
-        except (ValueError, IndexError) as exc:
-            raise ScreenError(f"no element [{args['element']}] in your last look: look again") from exc
+        # (A2) from 1: «0» or a negative number took an element from the end of the list
+        return items[number(args, "element", None, 1, len(items), ScreenError, clamp=False) - 1]
 
     async def _act(self, run_id: str, args: dict[str, Any], cancel: asyncio.Event, ask: Ask) -> str:
         action = str(args.get("action") or "")
         if action == "wait":
-            seconds = max(0.0, min(float(args.get("seconds") or 1), WAIT_MAX_S))
+            seconds = number(args, "seconds", 1.0, 0.0, WAIT_MAX_S, ScreenError, whole=False)  # (A2) in words
             with_cancel = asyncio.ensure_future(cancel.wait())
             await asyncio.wait({with_cancel}, timeout=seconds)
             with_cancel.cancel()
@@ -1215,6 +1214,8 @@ class Computer:
             raise ScreenError(f"unknown action {action!r}")
         if action == "keys":
             parse_keys(str(args.get("keys") or ""))  # a combination that leaves the program: refused before anything
+        if (amount := number(args, "amount", None, 1, 20, ScreenError)) is not None:  # (A2) before the card, not after
+            args = {**args, "amount": amount}
         await self._hold(run_id)
         await self._check_person(run_id)
         pressed = await self._allow(run_id, window, args, item, ask)
