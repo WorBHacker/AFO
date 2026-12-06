@@ -47,9 +47,10 @@ from typing import Any
 
 from common.i18n import N_, tr
 
-from . import gpu_card, guard, judge, memory, store
+from . import cancelling, gpu_card, guard, judge, memory, store
 from .db import Database, utc_now
 from .events import EventBus
+from .gateway.base import STOP_LEFT_S
 from .projects import Project, ProjectError, get_project
 
 log = logging.getLogger("hub.autonomous")
@@ -829,10 +830,8 @@ class Autonomy:
         stopping = asyncio.create_task(cancel.wait())
         await asyncio.wait({asking, stopping}, return_when=asyncio.FIRST_COMPLETED)
         stopping.cancel()
-        if not asking.done():
-            asking.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await asking
+        if not asking.done():  # said again: a lost cancel holds no run (the audit of internal errors, ВО89)
+            await cancelling.ended(asking, limit_s=STOP_LEFT_S)
             raise AutonomyError("not done: the run was stopped while waiting for the user")
         return asking.result()
 

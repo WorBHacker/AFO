@@ -503,3 +503,50 @@ def test_a_stop_while_the_person_is_asked_ends_even_when_the_asks_cancel_was_los
     assert done, "the run waits for a question that goes on: its cancel was lost"
     assert said == NOT_RUN and lost == [True]
     assert not hub.portal.call(chat.approvals.open_of, conv)  # the request closed unanswered
+
+
+def test_a_stop_while_an_agent_asks_the_person_ends_even_when_the_asks_cancel_was_lost(hub, monkeypatch):
+    """ВО89, the third place: an autonomous run's own question to the person - its plan, a step, personal data to
+    keep - was cancelled once on «Стоп» and waited for, as the chat's was. The run's question is the real queue's,
+    deaf to its first cancel: the run ends all the same."""
+    from hub.autonomous import AutonomyError
+
+    monkeypatch.setattr("hub.cancelling.AGAIN_S", 0.05, raising=False)
+    conv = hub.post("/v1/conversations", headers=auth(hub), json={}).json()["id"]
+    approvals, lost = hub.app.state.approvals, []
+    real_ask = approvals.ask
+
+    async def deaf_once(*args, **kwargs):
+        try:
+            return await real_ask(*args, **kwargs)
+        except asyncio.CancelledError:
+            lost.append(True)  # taken for anyio's own: the question goes on
+        while True:
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                if len(lost) >= 1:
+                    raise
+                lost.append(True)
+
+    monkeypatch.setattr(approvals, "ask", deaf_once)
+
+    async def stopped() -> tuple[bool, str]:
+        cancel = asyncio.Event()
+        fact = {"fact": "мой номер телефона", "about": "я"}
+        asking = asyncio.create_task(hub.app.state.autonomy._ask_approval(conv, "remember", fact, cancel, cover=False))
+        async with asyncio.timeout(5):
+            while not await approvals.open_of(conv):  # the question is in the queue: the person is asked
+                await asyncio.sleep(0.02)
+        cancel.set()
+        done, _ = await asyncio.wait({asking}, timeout=2)
+        if not done:  # the run still waits: told once more, so that nothing is left behind
+            asking.cancel()
+            await asyncio.wait({asking}, timeout=5)
+        error = asking.exception() if done else None
+        return bool(done), str(error) if isinstance(error, AutonomyError) else repr(error)
+
+    done, said = hub.portal.call(stopped)
+    assert done, "the run waits for a question that goes on: its cancel was lost"  # the old code: it waited
+    assert said == "not done: the run was stopped while waiting for the user" and lost == [True]
+    assert not hub.portal.call(approvals.open_of, conv)  # the request closed unanswered
