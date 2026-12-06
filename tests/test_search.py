@@ -1,5 +1,9 @@
 """Searching a project (stage 2, D26): ripgrep and the walk without it give the same answers."""
 
+import sys
+import threading
+
+import psutil
 import pytest
 from starlette.testclient import TestClient
 
@@ -24,6 +28,44 @@ def tree(repo):
     (repo / "node_modules" / "lib" / "x.js").write_text("print('in a cache')\n", encoding="utf-8")
     (repo / "long.txt").write_text("x" * 500 + " needle " + "y" * 500 + "\n", encoding="utf-8")
     return repo.resolve()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a file nobody else may open is Windows' lock; a Mac has none")
+def test_a_ripgrep_whose_errors_fill_their_pipe_is_left_in_its_time(tree, monkeypatch):
+    """The small leftovers, Х3 (P4): ripgrep's errors went to a pipe nobody read while the search ran, and its time
+    was looked at only when a line came. Files another program holds unshared give an error each: the pipe filled,
+    ripgrep waited on it, the search waited on ripgrep - for ever, holding a worker of the hub. Now its errors go to a
+    file and ripgrep is ended at the search's time. A real ripgrep; the files are held by a real program."""
+    from tests.test_sandbox import a_program
+
+    if search.ripgrep() is None:
+        pytest.skip("no ripgrep: neither the checkout's tools/ripgrep, nor AFO's own, nor on PATH")
+    held = tree / "held"
+    held.mkdir()
+    for i in range(300):
+        (held / f"file{i:03}.txt").write_bytes(b"needle\n")
+    opening = ("import ctypes, os\nkernel = ctypes.WinDLL('kernel32', use_last_error=True)\n"
+               "kernel.CreateFileW.restype = ctypes.c_void_p\n"
+               "kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, "
+               "ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]\n"
+               f"folder = {str(held)!r}\n"
+               "held = [kernel.CreateFileW(os.path.join(folder, n), 0x80000000, 0, None, 3, 0, None)"
+               " for n in os.listdir(folder)]\n"
+               "assert None not in held and ctypes.c_void_p(-1).value not in held")  # fmt: skip
+    monkeypatch.setattr(search, "TIMEOUT_S", 2.0)
+    answer = {}
+    with a_program(opening, tree):
+        worker = threading.Thread(target=lambda: answer.update(search.search(tree, "needle", use_ripgrep=True)),
+                                  daemon=True)  # fmt: skip
+        worker.start()
+        worker.join(15)
+        stuck = worker.is_alive()
+        for child in psutil.Process().children(recursive=True):  # the old code's ripgrep waits on its pipe for ever
+            if child.name().lower().startswith("rg"):
+                child.kill()
+        worker.join(15)
+    assert not stuck  # the old code: still searching
+    assert "long.txt" in found(answer)
 
 
 @pytest.mark.parametrize("use_ripgrep", ENGINES)

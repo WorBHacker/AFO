@@ -19,6 +19,8 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -113,7 +115,20 @@ def _ripgrep(rg: str, root: Path, text: str, regex: bool, case: str, glob: str, 
     if glob:
         args += ["--glob", glob]
     args += ["--regexp", text, "."]
-    process = subprocess.Popen(args, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=_NO_WINDOW)
+    # (the small leftovers, Х3) its errors go to a file: a pipe nobody read while the search ran filled with an error
+    # a file (files another program holds unshared), ripgrep waited on it and the search on ripgrep, for ever; and
+    # ripgrep is ended at the search's time even when it writes nothing - the time was looked at on a new line only
+    errors = tempfile.TemporaryFile()  # noqa: SIM115 - closed in the `finally` below, after ripgrep has ended
+    process = subprocess.Popen(args, cwd=root, stdout=subprocess.PIPE, stderr=errors, creationflags=_NO_WINDOW)
+    ended = threading.Event()
+
+    def end() -> None:
+        ended.set()
+        process.kill()
+
+    timer = threading.Timer(TIMEOUT_S, end)
+    timer.daemon = True
+    timer.start()
     found: dict[str, list[dict[str, Any]]] = {}
     total, truncated = 0, False
     deadline = time.monotonic() + TIMEOUT_S
@@ -144,10 +159,16 @@ def _ripgrep(rg: str, root: Path, text: str, regex: bool, case: str, glob: str, 
                 truncated = True
                 break
     finally:
+        timer.cancel()
         if process.poll() is None:
             process.kill()
-        error = process.stderr.read().decode("utf-8", "replace").strip() if process.stderr else ""
         process.wait()
+        process.stdout.close()
+        errors.seek(0)
+        error = errors.read().decode("utf-8", "replace").strip()
+        errors.close()
+    if ended.is_set():  # ended by its time, with no line after it
+        truncated = True
     if process.returncode == 2 and not total and error:
         raise ProjectError("the search failed: " + error.splitlines()[-1][:300])
     return _grouped(found), total, truncated
