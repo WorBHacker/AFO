@@ -158,6 +158,36 @@ def test_answering_from_the_phone(bot):
     assert api.sent()[-1]["text"] == "✅ Разрешено (с телефона)"
 
 
+def test_a_request_nobody_answered_says_so_without_naming_the_window(bot):
+    """Problem 156, step Ф1: the message under a request that ended said where it was answered - «(с телефона)», else
+    «(в приложении)» - and one the hub itself let go, unanswered (its run ended, the hub stopped), said «⌛ Не дождался
+    ответа (в приложении)»: as if somebody answered it in the window. Now such an end names no place; one answered in
+    the window still does."""
+    tg, api, db, queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+
+    async def scenario():
+        sub = tg._bus.subscribe(("approval.*",))
+        asked = (("pytest -q", "c1"), ("ruff check", None))
+        asks = [asyncio.create_task(queue.ask("run_command", {"command": command}, conversation_id=chat,
+                                              project_id="p1")) for command, chat in asked]  # fmt: skip
+        for _ in asks:
+            requested = await sub.queue.get()
+            await tg._send(requested.type, requested.payload)
+        await queue.expire("c1")  # its run ended: nobody answered it
+        decided = await sub.queue.get()
+        await tg._send(decided.type, decided.payload)
+        other = next(p for p in await queue.pending() if "ruff check" in json.dumps(p))
+        await queue.decide(other["id"], allow=False, by="app")  # answered in the window
+        decided = await sub.queue.get()
+        await tg._send(decided.type, decided.payload)
+        await asyncio.gather(*asks)
+
+    asyncio.run(scenario())
+    assert [m["text"] for m in api.sent()[2:]] == ["⌛ Не дождался ответа",  # the old code: «… (в приложении)»
+                                                   "⛔ Отклонено (в приложении)"]  # fmt: skip
+
+
 def test_polling_and_a_finished_run(bot):
     tg, api, db, _queue = bot
     code = db.call(telegram.new_link_code)
@@ -399,7 +429,7 @@ def test_a_request_let_go_by_a_restart_loses_its_buttons_on_the_phone(bot):
     assert edits == [{"chat_id": CHAT, "message_id": message_id, "reply_markup": {"inline_keyboard": []}}]  # old: []
     said = api.sent()[2:]
     assert [(m["text"], m["reply_parameters"]) for m in said] == [
-        ("⌛ Не дождался ответа (в приложении)", {"message_id": message_id})]  # fmt: skip
+        ("⌛ Не дождался ответа", {"message_id": message_id})]  # fmt: skip
     kept = db.call(lambda c: telegram._setting(c, telegram.MESSAGES_KEY))
     assert list(kept) == [second["id"]]  # still asked: its answer will be shown under its message
 

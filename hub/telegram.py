@@ -449,8 +449,10 @@ class TelegramBot:
         self._tidied = True
 
     async def _decided(self, chat: int, message_id: int, approval: dict[str, Any]) -> None:
-        """The message that asked about a request, once it ended: its buttons taken away, how it ended said under it."""
-        by = tr(" (с телефона)") if approval.get("decided_by") == "telegram" else tr(" (в приложении)")
+        """The message that asked about a request, once it ended: its buttons taken away, how it ended said under it -
+        and where it was answered. (Problem 156, Ф1) One the hub let go itself, unanswered - its run ended, the hub
+        stopped - names no place: it said «(в приложении)», as if somebody answered it there."""
+        by = {"telegram": tr(" (с телефона)"), "hub": ""}.get(approval.get("decided_by") or "", tr(" (в приложении)"))
         status = approval.get("status", "")
         said = (tr(DECIDED[status]) if status in DECIDED else status) + by
         short = said
