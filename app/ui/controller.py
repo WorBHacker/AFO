@@ -258,6 +258,12 @@ class Controller(QObject):
         # made, for its first message or for `ensure_chat`; and those who wait for that chat: (done, failed)
         self._sending: set[str] = set()
         self._chat_waiters: list[tuple[Callable[[str], None], Callable[[Exception], None]]] = []
+        # (step О2 а) the chats' turns ended so far, and each chat's last end by that count: a message whose turn ended
+        # before the hub's answer to its POST came does not make the chat busy again
+        self._ends = 0
+        self._ended_at: dict[str, int] = {}
+        # (step О2 в) the files of a message that did not go out, by the drafts' keys: back when their chat is opened
+        self._held_files: dict[str, list[dict[str, Any]]] = {}
         theme.changed.connect(self._restyle)
         self.projects = Projects(self)
         self.terminals = Terminals(self)
@@ -1403,6 +1409,7 @@ class Controller(QObject):
         self._set_context([], None)
         self._set_fill(None)
         self._set_chat_question(None)
+        self._give_files_back()
         self.currentChanged.emit()
         self.headerChanged.emit()
         self.busyChanged.emit()
@@ -1563,6 +1570,7 @@ class Controller(QObject):
             self.currentChanged.emit()
             self.headerChanged.emit()
             self.busyChanged.emit()
+        self._give_files_back()
         self._read_chat(conversation_id)
 
     def _read_chat(self, conversation_id: str) -> None:
@@ -1872,6 +1880,13 @@ class Controller(QObject):
         self._files = files
         self.attachmentsChanged.emit()
 
+    def _give_files_back(self) -> None:
+        """(step О2 в) The files of the open chat's message that did not go out, before those chosen since."""
+        held = self._held_files.pop(self.current or NEW_CHAT, None)
+        if held:
+            paths = {f["path"] for f in held}
+            self._set_files([*held, *(f for f in self._files if f["path"] not in paths)])
+
     @Slot(list)
     def attachFiles(self, urls: list) -> None:
         """Files chosen in the dialog or dropped on the composer (file:// URLs or paths)."""
@@ -1957,11 +1972,14 @@ class Controller(QObject):
         self._send(text, self._model_id, self._depth(), self.current)
 
     def _send(self, text: str, model_id: str, effort: str, target: str | None, *, confirmed: bool = False,
-              sending: list[dict[str, Any]] | None = None, origin: str = "") -> None:  # fmt: skip
+              sending: list[dict[str, Any]] | None = None, origin: str = "",
+              fresh: str | None = None) -> None:  # fmt: skip
         """`origin`: the chat the message was written in, by its draft's key - a new chat's message is sent again,
-        after the budget's question, to the chat already made for it (`target`), and is the new chat's all the same."""
+        after the budget's question, to the chat already made for it (`target`), and is the new chat's all the same.
+        `fresh`: that chat, made for this message - removed when the message does not go out this time either."""
         client = self.client
         origin = origin or target or NEW_CHAT
+        ends = self._ends
         self._sending.add(origin)
         self.busyChanged.emit()
         if sending is None:  # the files go with this message; back in the composer if it does not go out
@@ -2016,8 +2034,10 @@ class Controller(QObject):
             if made:  # the chat made for a message that did not go out stays empty: remove it
                 self.bg.run(lambda: client.delete_conversation(made))
             self.restore_draft(origin, text)
-            if sending and not self._files:
-                self._set_files(sending)
+            if sending:  # (step О2 в) its files go back to the chat it was written in, not to whichever is open
+                self._held_files[origin] = sending
+                if origin == (self.current or NEW_CHAT):
+                    self._give_files_back()
 
         def settled(conversation_id: str | None, error: Exception | None = None) -> None:
             if origin == NEW_CHAT:
@@ -2027,12 +2047,13 @@ class Controller(QObject):
                 self.busyChanged.emit()
 
         def sent(conversation_id: str) -> None:
-            self._sent(conversation_id)
+            self._sent(conversation_id, ends)
             settled(conversation_id)
 
         def failed(error: Exception) -> None:
             settled(None, error)
-            made = getattr(error, "conversation_id", None) if target is None else None
+            # (step О2 б) the chat made for it on the first try is the message's still when the resend fails
+            made = getattr(error, "conversation_id", None) if target is None else fresh
             if getattr(error, "code", None) == "budget_exceeded":
                 over = error.data.get("budgets", [])
                 if error.data.get("can_confirm"):
@@ -2040,7 +2061,7 @@ class Controller(QObject):
                     def decide(yes: bool) -> None:
                         if yes:
                             self._send(text, model_id, effort, made or target, confirmed=True, sending=sending,
-                                       origin=origin)  # fmt: skip
+                                       origin=origin, fresh=made)  # fmt: skip
                         else:
                             give_up(made)
 
@@ -2054,8 +2075,11 @@ class Controller(QObject):
 
         self.bg.run(send, sent, failed)
 
-    def _sent(self, conversation_id: str) -> None:
-        self.busy.add(conversation_id)
+    def _sent(self, conversation_id: str, ends: int | None = None) -> None:
+        """The hub took the message. `ends`: the chats' turns ended when it went out - the turn's own end may have
+        come over the events' link before this answer did (step О2 а): then the chat is not busy."""
+        if ends is None or self._ended_at.get(conversation_id, 0) <= ends:
+            self.busy.add(conversation_id)
         if conversation_id == self.current:
             self._chat_seen += 1  # a history read before the hub took the message says the chat is free
         self._adopt(conversation_id)
@@ -2131,13 +2155,13 @@ class Controller(QObject):
         self._going_on[conversation_id] = dict(shown[last])
         self.messages.remove(last + 1, len(shown) - last - 1)  # the card of why it broke off: written on from here
         self.messages.update(last, **written_on(shown[last]))
-        effort = self._depth()
+        effort, ends = self._depth(), self._ends
         self._sending.add(conversation_id)  # asked of the hub: no message beside it, and a read keeps the row
         self.busyChanged.emit()
 
         def asked(_result: Any) -> None:
             self._sending.discard(conversation_id)
-            self._sent(conversation_id)
+            self._sent(conversation_id, ends)
 
         def failed(error: Exception) -> None:
             self._sending.discard(conversation_id)
@@ -2448,6 +2472,9 @@ class Controller(QObject):
         """The chat's run is over. Returns the row of the broken-off answer it was writing on (Э2), if it still was:
         nothing came of it, and `_drop_live_row` puts that answer back."""
         self.busy.discard(conversation_id)
+        if conversation_id:
+            self._ends += 1
+            self._ended_at[conversation_id] = self._ends
         self.live.pop(conversation_id, None)
         # (Ч16) an answer whose own end came - replayed after a break of the link, too - is not one the hub lost: the
         # status that says the chat is free would call it cut; and when the status came first and did (`_end_dead_run`

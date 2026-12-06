@@ -2674,6 +2674,76 @@ def test_declining_the_budget_restores_the_draft_and_removes_the_new_chat(app):
     assert drafts == ["дорогой вопрос"] and app.client.sent == []
 
 
+def held_sends(client):
+    """The stand-in's `send` waits for the returned gate: the hub has not answered the POST yet."""
+    import threading
+
+    gate, real = threading.Event(), client.send
+
+    def held(*args, **kwargs):
+        gate.wait(5)
+        return real(*args, **kwargs)
+
+    client.send = held
+    return gate
+
+
+def test_a_chat_whose_turn_ended_before_the_hub_took_the_message_is_not_busy(app):
+    """«План исправлений мелочей», step О2 а: `_sent` put the chat among the busy ones by the answer to the POST - the
+    turn's `chat.error` (or `chat.done`), come before it over the events' link, left the chat «отвечает» for good."""
+    opened(app)
+    gate = held_sends(app.client)
+    app.send("вопрос")
+    app.on_event(event("chat.run_started", model_id="anthropic/claude-opus-5-5"))
+    app.on_event(event("chat.error", detail="llama-swap: 502"))
+    assert not app.busyNow
+    gate.set()
+    wait_until(lambda: not app.bg.busy and not app.sendingNow)
+    assert not app.busyNow  # the old code: busy, with no run going at the hub
+
+
+def test_a_new_chat_made_for_a_message_is_removed_when_the_resend_after_the_budget_fails(app):
+    """«План исправлений мелочей», step О2 б: after the budget's question «Отправить» sends the message again to the
+    chat made for it; when that send failed too, nothing removed the chat - it stayed, empty, in the list."""
+    client = app.client
+    real = client.send
+
+    def refusing(cid, text, model_id, effort, confirm_over_budget=False, files=None):
+        if confirm_over_budget:
+            raise HubError("сервис не ответил")
+        return real(cid, text, model_id, effort, confirm_over_budget, files)
+
+    client.send, client.over_budget = refusing, True
+    drafts = []
+    app.draftRestored.connect(drafts.append)
+    app.chooseModel("anthropic/claude-opus-5-5")
+    app.send("дорогой вопрос")
+    wait_until(lambda: bool(app.question))
+    app.answer(True)
+    wait_until(lambda: not app.bg.busy and not app.sendingNow)
+    assert client.deleted == ["c2"]  # the old code: []
+    assert drafts == ["дорогой вопрос"] and app.current is None
+
+
+def test_files_of_a_message_that_did_not_go_out_go_back_to_its_own_chat(app, tmp_path):
+    """«План исправлений мелочей», step О2 в: the files of a message that failed came back into whatever chat was open
+    then - the window had one list of them. They wait for the chat they were sent from."""
+    paper = tmp_path / "отчёт.txt"
+    paper.write_bytes(b"x")
+    opened(app)
+    app.attachFiles([str(paper)])
+    gate = held_sends(app.client)
+    app.client.over_budget = False  # the hub refuses this one: a budget's hard limit
+    app.send("вот файл")
+    assert app.attachments == []
+    app.openChat("c0")
+    gate.set()
+    wait_until(lambda: not app.bg.busy and app.current == "c0")
+    assert app.attachments == []  # the old code: the file in «Старый»'s composer
+    app.openChat("c1")
+    assert [f["name"] for f in app.attachments] == ["отчёт.txt"]
+
+
 def test_a_new_chats_first_message_on_its_way_holds_the_next(app):
     """The «Чаты» audit, step 17 (finding Ч11): the window had no «is being sent». In a new chat a second Enter before
     the hub answered the first (with files that is seconds) made a second chat; so did a goal's card asking for the
