@@ -430,3 +430,31 @@ def test_a_schedule_whose_project_was_removed_turns_itself_off(hub, repo):  # no
     assert hub.portal.call(hub.app.state.scheduler.tick) == []
     (found,) = hub.get("/v1/schedules").json()["schedules"]
     assert (found["enabled"], found["last_error"]) == (False, said) and runs_of(hub, sid) == []
+
+
+def test_run_now_on_a_schedule_that_turned_itself_off_says_why(hub, repo):  # noqa: F811
+    """«План доделок», П15: «Запустить сейчас» on a schedule that turned itself off - its project removed (A4) -
+    answered 409 «not started: no such schedule, or its last run still goes», and the window said those words; why
+    stood only in the schedule's row. Now the refusal is its own words: off, and why. The other refusals as before;
+    a schedule the person turned off still starts by hand."""
+    use(hub, Scripted("agent", [[("finish", {"summary": "Сводка готова.", "goal_met": True})]] * 2))
+    hub.put("/v1/agent/quiet", json={"enabled": False})
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    body = {"title": "Сводка проекта", "goal": {**GOAL, "project_ids": [pid]},
+            "trigger": {"kind": "time", "every": "hours", "hours": 1}}  # fmt: skip
+    sid = hub.post("/v1/schedules", json=body).json()["id"]
+    assert hub.delete(f"/v1/projects/{pid}").status_code == 204
+    said = "убран проект задачи: «proj» — расписание выключено; выберите проекты заново и включите его"
+    refused = hub.post(f"/v1/schedules/{sid}/run")
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == said  # the old code: «not started: no such schedule, or its last run still goes»
+    assert runs_of(hub, sid) == []
+    assert hub.put(f"/v1/schedules/{sid}", json={"enabled": True}).status_code == 200  # on again, projects as they were
+    refused = hub.post(f"/v1/schedules/{sid}/run")  # turned off by this very start: the same words
+    assert (refused.status_code, refused.json()["detail"]) == (409, said) and runs_of(hub, sid) == []
+    assert not hub.get("/v1/schedules").json()["schedules"][0]["enabled"]
+
+    assert hub.post("/v1/schedules/nope/run").status_code == 409  # no such schedule: as before
+    own = hub.post("/v1/schedules", json={**body, "goal": GOAL, "enabled": False}).json()["id"]
+    run_id = hub.post(f"/v1/schedules/{own}/run").json()["run_id"]  # turned off by the person: started by hand
+    assert ended(hub, run_id)["status"] == "done"

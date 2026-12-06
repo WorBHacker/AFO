@@ -56,6 +56,11 @@ class ScheduleError(ValueError):
     pass
 
 
+class NotStarted(Exception):
+    """(«доделки» П15) A start refused, in the schedule's own words (its `last_error`): turned off, its project removed
+    (A4), or its start failed - «Запустить сейчас» says them; a tick leaves them in the schedule's row."""
+
+
 def _clock(text: Any, what: str) -> str:
     found = CLOCK.fullmatch(str(text or "").strip())
     if not found:
@@ -399,9 +404,9 @@ class Scheduler:
                     "UPDATE schedules SET next_at = ?, waiting_until = NULL WHERE id = ?",
                     (after.isoformat(timespec="minutes") if after else None, s["id"])))  # fmt: skip
             why += s["pending"]
-            run = await self._start(s, why)
-            if run:
-                started.append(run)
+            with contextlib.suppress(NotStarted):  # why stays in its row (`last_error`)
+                if run := await self._start(s, why):
+                    started.append(run)
         return started
 
     async def _wait(self, s: dict[str, Any], until: datetime) -> None:
@@ -411,9 +416,10 @@ class Scheduler:
         await self._bus.publish("schedule.waiting", {"schedule": {"id": s["id"], "title": s["title"]}, "until": stamp})
 
     async def _start(self, s: dict[str, Any], why: list[str]) -> str | None:
-        """The schedule's run - unless its last one still goes (that start is skipped). The events it tells are
+        """The schedule's run - unless its last one still goes (that start is skipped: None). The events it tells are
         taken out of the schedule's kept ones; one that came while the run was being started, or beyond the twenty
-        a run is told, stays for the next (ВО60: the kept events were cleared whole)."""
+        a run is told, stays for the next (ВО60: the kept events were cleared whole). NotStarted: turned off, its
+        project removed, or the start failed - in the words kept as its `last_error`."""
         if s["last_run_id"]:
             last = await self._db.acall(lambda conn: conn.execute(
                 "SELECT status FROM agent_runs WHERE conversation_id = ?", (s["last_run_id"],)).fetchone())  # fmt: skip
@@ -423,7 +429,7 @@ class Scheduler:
         if gone := await self._db.acall(lambda conn: removed_projects(conn, s["goal"])):  # (A4) off, in words
             found = await self._db.acall(lambda conn: _turn_off(conn, s["id"], gone))
             await self._bus.publish("schedule.changed", {"schedule": found})
-            return None
+            raise NotStarted(_projects_gone(gone))
         goal = dict(s["goal"])
         events = [w for w in why if w != "по расписанию"][:20]  # i18n: keep
         if events:
@@ -444,7 +450,7 @@ class Scheduler:
             log.warning("schedule %s did not start: %s", s["id"], exc)
             error = str(exc)[:300]
             await self._db.acall(lambda conn: told(conn, "last_error = ?", error))
-            return None
+            raise NotStarted(error) from exc
         run_id = run["conversation_id"]
         await self._db.acall(lambda conn: told(conn, "last_run_id = ?, last_run_at = ?, last_error = NULL", run_id,
                                                utc_now()))  # fmt: skip
@@ -453,7 +459,9 @@ class Scheduler:
         return run_id
 
     async def run_now(self, sid: str) -> str | None:
-        """«Запустить сейчас» from the window: not waiting for its time, nor for the morning."""
+        """«Запустить сейчас» from the window: not waiting for its time, nor for the morning; one the person turned
+        off starts too. None: no such schedule, or its last run still goes; NotStarted («доделки» П15): why, in words
+        - the window said «no such schedule, or its last run still goes» of one that turned itself off."""
         async with self._looking:  # not beside a look that is starting the same schedule
             found = await self._db.acall(lambda conn: get_schedule(conn, sid))
             return await self._start(found, ["запущено вручную"]) if found else None  # i18n: keep

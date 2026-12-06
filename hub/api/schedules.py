@@ -110,9 +110,13 @@ async def delete_schedule(sid: str, request: Request, client: Annotated[Client, 
 
 @router.post("/schedules/{sid}/run")
 async def run_schedule(sid: str, request: Request, client: Annotated[Client, Depends(require_client)]) -> dict:
-    """Now, not waiting for its time or the morning."""
+    """Now, not waiting for its time or the morning. 409 in its own words («доделки» П15) when it turned itself off or
+    its start failed."""
     _app_only(client)
-    run_id = await request.app.state.scheduler.run_now(sid)
+    try:
+        run_id = await request.app.state.scheduler.run_now(sid)
+    except sc.NotStarted as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if run_id is None:
         raise HTTPException(status_code=409, detail="not started: no such schedule, or its last run still goes")
     return {"run_id": run_id}
