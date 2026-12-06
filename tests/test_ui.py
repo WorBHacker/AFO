@@ -17352,6 +17352,60 @@ def test_a_films_improved_videos_keep_their_rows_as_they_go(qapp):
         quick.close()
 
 
+def test_a_films_many_improved_videos_scroll_below_the_video(qapp):
+    """«План доделок», П13: a film's improved videos were a column with no scroll under «Улучшить…» - with many of them
+    it grew up over the video and the scenes, its newest rows out of the window. Now it is a list of a bounded height
+    below the buttons: each row is scrolled to and clicked there, the video keeps its room. Real QML."""
+    from PySide6.QtCore import QObject, QPointF
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        jobs = [{"id": f"e{n:02d}", "kind": "video", "prompt": "Лампа на столе", "model_id": "enhance",
+                 "status": "queued", "width": 64, "height": 64, "frames": 0, "fps": 24, "seed": 0, "error": "",
+                 "seconds": None, "file": "", "enhance": {"size": None, "motion": "slow2"}, "film_id": "f1"}
+                for n in range(30)]  # fmt: skip
+        client.visual_jobs_list = [dict(j) for j in jobs]
+        client.films_list = [{"id": "f1", "idea": "Лампа на столе", "seconds": 15, "shape": "wide", "photo": "",
+                              "director": "", "model_id": "", "status": "ready", "error": "", "file": "", "fade": 0.0,
+                              "tokens": 0, "cost_usd": 0.0, "improved": [dict(j) for j in jobs],
+                              "scenes": film_scenes("done", "done", "done", "done")}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films = app.film_view
+        app.visual_view.open("")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and films.available)
+        studio = window.findChild(QObject, "studioView")
+        window.resize(1400, 900)
+        window.grabWindow()
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.hasFilm and len(films.improved) == 30)
+        window.grabWindow()
+        director, scenes = item_named(studio, "directorView"), item_named(studio, "filmScenes")
+        under_scenes = scenes.mapToScene(QPointF(0, scenes.height())).y()
+        bottom = director.mapToScene(QPointF(0, director.height())).y()
+        video = item_named(studio, "filmVideo")
+        assert video.height() > 150  # the old code: the rows took its room, its height below nothing
+        ids = [row["id"] for row in films.improved]
+        for job_id in (ids[0], ids[-1]):  # the newest, at the top; the oldest, at the bottom
+            cancel = item_named(studio, f"filmImprovedCancel_{job_id}")
+            click(window, cancel)  # the old code: the newest above the window - «not on screen»
+            middle = cancel.mapToScene(QPointF(cancel.width() / 2, cancel.height() / 2)).y()
+            assert under_scenes < middle < bottom
+            wait_until(lambda job_id=job_id: not app.bg.busy and client.visual_calls[-1] == ("cancel", job_id))
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_only_the_object_clicked_on_a_frame_is_kept_by_clicks(qapp):
     """56.5: «Улучшить…» → «Только предмет»: «Выделение предмета» fetched by a click - what it brings and what it

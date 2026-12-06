@@ -872,65 +872,78 @@ Item {
                 }
             }
         }
-        // 54.6: the film's video improved - each as the Studio's queue has it: how far, ✕; done - to the Studio
-        Column {
+        // 54.6: the film's video improved - each as the Studio's queue has it: how far, ✕; done - to the Studio.
+        // («доделки» П13) four rows in sight, the rest scrolled to: many of them grew up over the video and the scenes
+        Flickable {
             id: improvedList
+            objectName: "filmImprovedList"
             x: 20
             width: parent.width - 40
+            height: Math.min(improvedColumn.height, 4 * 28 + 3 * 6)
             anchors.top: actions.bottom
             anchors.topMargin: visible ? 10 : 0
             visible: improvedRows.count > 0
-            spacing: 6
-            Repeater {
-                id: improvedRows
-                model: Films.improvedModel
-                delegate: Item {
-                    id: better
-                    required property var row
-                    objectName: "filmImproved_" + better.row.id
-                    width: improvedList.width
-                    height: 28
-                    Text {
-                        objectName: "filmImprovedText_" + better.row.id
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: parent.width - betterDo.width - 12
-                        elide: Text.ElideRight
-                        text: better.row.what + " — " + better.row.state
-                        color: better.row.failed ? Theme.p.error : Theme.p.text_soft
-                        font.family: Theme.uiFont
-                        font.pixelSize: 12
-                    }
-                    Rectangle {
-                        visible: better.row.going
-                        anchors.bottom: parent.bottom
-                        width: parent.width - betterDo.width - 12
-                        height: 2
-                        radius: 1
-                        color: Theme.p.hairline
+            contentHeight: improvedColumn.height
+            interactive: contentHeight > height
+            clip: interactive
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ThinScrollBar {}
+            Column {
+                id: improvedColumn
+                // the scroll bar beside the rows' buttons, not over them
+                width: improvedList.width - (improvedList.interactive ? 12 : 0)
+                spacing: 6
+                Repeater {
+                    id: improvedRows
+                    model: Films.improvedModel
+                    delegate: Item {
+                        id: better
+                        required property var row
+                        objectName: "filmImproved_" + better.row.id
+                        width: improvedColumn.width
+                        height: 28
+                        Text {
+                            objectName: "filmImprovedText_" + better.row.id
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - betterDo.width - 12
+                            elide: Text.ElideRight
+                            text: better.row.what + " — " + better.row.state
+                            color: better.row.failed ? Theme.p.error : Theme.p.text_soft
+                            font.family: Theme.uiFont
+                            font.pixelSize: 12
+                        }
                         Rectangle {
-                            width: parent.width * better.row.percent / 100
-                            height: parent.height
-                            radius: 1
-                            color: Theme.p.accent
-                        }
-                    }
-                    Row {
-                        id: betterDo
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        PlainButton {
-                            objectName: "filmImprovedOpen_" + better.row.id
-                            visible: better.row.done
-                            iconName: "play"
-                            text: qsTr("Открыть в «Студии»")
-                            onClicked: Films.openImproved(better.row.id)
-                        }
-                        IconButton {
-                            objectName: "filmImprovedCancel_" + better.row.id
                             visible: better.row.going
-                            iconName: "close"
-                            tip: qsTr("Отменить")
-                            onClicked: Visual.cancelJob(better.row.id)
+                            anchors.bottom: parent.bottom
+                            width: parent.width - betterDo.width - 12
+                            height: 2
+                            radius: 1
+                            color: Theme.p.hairline
+                            Rectangle {
+                                width: parent.width * better.row.percent / 100
+                                height: parent.height
+                                radius: 1
+                                color: Theme.p.accent
+                            }
+                        }
+                        Row {
+                            id: betterDo
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            PlainButton {
+                                objectName: "filmImprovedOpen_" + better.row.id
+                                visible: better.row.done
+                                iconName: "play"
+                                text: qsTr("Открыть в «Студии»")
+                                onClicked: Films.openImproved(better.row.id)
+                            }
+                            IconButton {
+                                objectName: "filmImprovedCancel_" + better.row.id
+                                visible: better.row.going
+                                iconName: "close"
+                                tip: qsTr("Отменить")
+                                onClicked: Visual.cancelJob(better.row.id)
+                            }
                         }
                     }
                 }
