@@ -645,28 +645,33 @@ async def answers(url: str, transport: httpx.AsyncBaseTransport | None = None) -
     return response.status_code < 500
 
 
-def spawn(command: list[str] | str, cwd: Path, log_file: Path, env: dict[str, str] | None = None) -> None:
+def spawn(command: list[str] | str, cwd: Path, log_file: Path,
+          env: dict[str, str] | None = None) -> subprocess.Popen | None:  # fmt: skip
     """The command on its own, hidden: it outlives the hub (D2). Inside a job that forbids leaving, it ends with it. A
     process group of its own on Windows, a session of its own on a Mac (M1.3а): Ctrl+C to the hub is not its end.
-    `env`: variables it gets besides the hub's own (start_env)."""
+    `env`: variables it gets besides the hub's own (start_env). The process started - its end is looked at while
+    the hub waits for llama-swap to answer (ensure_llama_swap)."""
     log_file.parent.mkdir(parents=True, exist_ok=True)
     flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
     with open(log_file, "ab") as out:
         for extra in (BREAKAWAY, 0) if os.name == "nt" else (0,):
             try:
-                subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                 creationflags=flags | extra, close_fds=True, start_new_session=os.name != "nt",
-                                 env={**os.environ, **env} if env else None)  # fmt: skip
-                return
+                return subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out,
+                                        stderr=subprocess.STDOUT, creationflags=flags | extra, close_fds=True,
+                                        start_new_session=os.name != "nt",
+                                        env={**os.environ, **env} if env else None)  # fmt: skip
             except PermissionError:
                 continue
+    return None
 
 
 async def ensure_llama_swap(url: str, script: Path, wanted: bool, log_file: Path, *, starter=spawn,
                             transport: httpx.AsyncBaseTransport | None = None,
                             ready_timeout: float = READY_TIMEOUT_S) -> str:  # fmt: skip
     """running (it answered), started (and now answers), slow (started, not answering yet), off, missing, remote,
-    taken (another program holds its port: it answers there, if it does, and llama-swap could not listen)."""
+    taken (another program holds its port: it answers there, if it does, and llama-swap could not listen), exited
+    (what was started ended with a code other than 0 before it answered: the wait - and the start's lock - is not
+    held for nothing, N1 в; a script ending with 0 may have left llama-swap started on its own: waited for)."""
     if (urlsplit(url).hostname or "") not in LOCAL_HOSTS:
         return "remote"
     taken = await asyncio.to_thread(port_taken, url)
@@ -681,13 +686,22 @@ async def ensure_llama_swap(url: str, script: Path, wanted: bool, log_file: Path
     if not script.is_file():
         return "missing"
     log.info("llama-swap does not answer on %s: starting %s", url, script)
-    await asyncio.to_thread(starter, start_command(script, url), script.parent, log_file, env=start_env(script))
+    process = await asyncio.to_thread(starter, start_command(script, url), script.parent, log_file,
+                                      env=start_env(script))  # fmt: skip
     deadline = asyncio.get_running_loop().time() + ready_timeout
     while asyncio.get_running_loop().time() < deadline:
         await asyncio.sleep(0.5)
         if await answers(url, transport):
             return "started"
+        if isinstance(process, subprocess.Popen) and (code := process.poll()) not in (None, 0):
+            log.warning("llama-swap's start ended with code %s before it answered: see %s", code, log_file)
+            return "exited"
     return "slow"
+
+
+def exited_words(log_file: Path) -> str:
+    """What the person is told of a llama-swap that ended at once after its start ("exited")."""
+    return tr("llama-swap закрылся сразу после запуска — подробности в журнале {log}", log=log_file)
 
 
 KEEP_AGAIN_S = 60.0  # llama-swap brought up again at most once in this time (the settings' audit, Н46)
@@ -767,5 +781,7 @@ class SwapKeeper:
             raise ChoiceError(tr("нет программы llama-swap: {path}", path=llama_swap_script()))
         if started == "taken":
             raise ChoiceError(tr("порт llama-swap занят другой программой"))
+        if started == "exited":
+            raise ChoiceError(exited_words(self._log_file))
         await self._started("started" if started == "running" else started)
         return started

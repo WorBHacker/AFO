@@ -144,6 +144,24 @@ def test_llama_swap_is_started_only_when_it_is_down_and_wanted(tmp_path):
     assert ensure(Stuck(), tmp_path=tmp_path) == "slow"
 
 
+def test_a_llama_swap_that_ends_at_once_does_not_hold_the_start(tmp_path):
+    """N1 в: llama-swap that fell right after its start (a broken config, a missing DLL) was waited for all of
+    READY_TIMEOUT_S - 60 s, the start's lock held meanwhile. Now the wait ends when what was started ended with a
+    code other than 0; with 0 it goes on (a script may end at once, leaving llama-swap started on its own). A real
+    script, run as the hub runs it, at a port nobody listens on."""
+    port = free_port()
+    for code, timeout, said in ((1, 60, "exited"), (0, 3, "slow")):
+        script = tmp_path / str(code) / ("start-llama-swap.cmd" if os.name == "nt" else "start-llama-swap.sh")
+        script.parent.mkdir()
+        script.write_bytes(f"exit /b {code}\r\n".encode() if os.name == "nt" else f"exit {code}\n".encode())
+        begun = time.monotonic()
+        log = tmp_path / "logs" / "out.log"
+        state = asyncio.run(autostart.ensure_llama_swap(f"http://127.0.0.1:{port}", script, True, log,
+                                                        ready_timeout=timeout))  # fmt: skip
+        assert state == said, (code, state)  # the old code: "slow", after 60 s
+        assert time.monotonic() - begun < (10 if code else 30)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="a session; on Windows a process group of its own")
 def test_llama_swap_starts_in_a_session_of_its_own(tmp_path):
     """The macOS plan, M1.3а: llama-swap outlives the hub (D2) - on a Mac also when the hub's process group is ended

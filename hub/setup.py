@@ -306,6 +306,8 @@ class Setup:
                 self.job.update(status="failed", error=tr(
                     "порт {port} занят: {name} (pid {pid}) — закройте эту программу, и хаб запустит llama-swap сам",
                     port=taken["port"], name=taken["name"], pid=taken["pid"]))  # fmt: skip
+            elif started == "exited":  # N1 в: it fell at once - not waited for a minute
+                self.job.update(status="failed", error=autostart.exited_words(self._logs / "llama-swap.out.log"))
             else:
                 self.job.update(status="failed", error=tr("llama-swap не запустился ({state})", state=started))
         except engines.EngineError as exc:

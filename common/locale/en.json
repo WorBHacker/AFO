@@ -236,6 +236,7 @@
  "llama-server не ответил: {error}": "llama-server did not answer: {error}",
  "llama-swap всё время останавливал модели (перечитывал файл) — модель проверится при первом разговоре": "llama-swap kept stopping its models (it was rereading its file) — the model will be checked at the first chat",
  "llama-swap ещё не перечитал файл": "llama-swap has not reread the file yet",
+ "llama-swap закрылся сразу после запуска — подробности в журнале {log}": "llama-swap closed right after it started — details in the log {log}",
  "llama-swap запускает скрипт {script} — перезапустите llama-swap сами": "llama-swap is started by the script {script} — restart llama-swap yourself",
  "llama-swap запускает хаб": "the hub starts llama-swap",
  "llama-swap или скрипт (*.exe *.cmd *.bat)": "llama-swap or a script (*.exe *.cmd *.bat)",
