@@ -146,3 +146,20 @@ def test_the_system_check_as_rows():
                                                         ("error", "не работает")]  # fmt: skip
     assert check_view.summary(lines) == "Не работает: 1, стоит взглянуть: 1"
     assert check_view.summary(lines[:1]) == "Всё в порядке" and check_view.summary([]) == ""
+
+
+def test_a_project_only_local_models_may_see_says_what_to_do():
+    """«Доделки», found on the live check of Claude Code (П18, Б4): a chat with Claude Code over a project that only
+    local models may see ended in a card «Ошибка» over the hub's English (D10) - nothing said what to do. Now the card
+    says it: which switch of the project, or a local model, or a new chat."""
+    from hub import chat
+
+    assert chat  # the hub's own words, as it says them
+    cc = ("«Сайт»: only local models may see it (D10), and Claude Code is a cloud model. Allow the cloud in the "
+          "project's settings to work on it with Claude Code.")  # fmt: skip
+    held = ("this chat already holds data of «Сайт», which only local models may see (D10): a cloud model may not "
+            "get it. Start a new chat, or allow the cloud in the project's settings.")  # fmt: skip
+    cc, held = rows.error_row("e1", cc), rows.error_row("e2", held)
+    for said in (cc, held):
+        assert said["title"] == "Проект только для локальных моделей"  # the old code: «Ошибка»
+        assert "«Локальные и облачные»" in said["hint"] and "новый чат" in said["hint"]

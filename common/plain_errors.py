@@ -162,6 +162,15 @@ RULES: list[tuple[re.Pattern[str], str, str]] = [
         N_("Нет связи с интернетом"),
         N_("Облачная модель недоступна: проверьте интернет. Локальные модели работают и без него."),
     ),
+    (  # («доделки», the live check of Claude Code) a cloud model over a project only local ones may see (D10)
+        re.compile(r"(?i)only local models may see"),
+        N_("Проект только для локальных моделей"),
+        N_(
+            "Облачные модели и Claude Code не видят этот проект. Разрешите облако в настройках проекта: «Какие модели "
+            "могут видеть проект» → «Локальные и облачные» — или выберите локальную модель. Если в чате уже работала "
+            "локальная модель с этим проектом, облачной начните новый чат."
+        ),
+    ),
     (  # a chat's answer cut at its step limit (31.3, found live 2026-11-08): the hub's words, app/ui/rows.py
         re.compile(r"(?i)step limit for one answer"),
         N_("Модель остановилась на пределе шагов"),
