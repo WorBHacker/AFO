@@ -114,6 +114,7 @@ class Agents(QObject):
         self.app = app
         self._profiles: list[dict[str, Any]] = []
         self._tools: list[str] = []
+        self._default_tools: list[str] = []  # an agent with no tools chosen has these (the hub's DEFAULT_TOOLS)
         self._runs: list[dict[str, Any]] = []
         self._draft: dict[str, Any] = dict(BLANK)
         self._estimate = ""  # what a task of the chosen agent may cost (D12)
@@ -158,10 +159,12 @@ class Agents(QObject):
 
     @Property(list, notify=draftChanged)
     def toolChoices(self) -> list:
-        chosen = set(self._draft["tools"])
-        return [
-            {"id": t, "name": tr(TOOL_LABELS.get(t, t)), "selected": not chosen or t in chosen} for t in self._tools
-        ]
+        chosen = set(self._chosen_tools())
+        return [{"id": t, "name": tr(TOOL_LABELS.get(t, t)), "selected": t in chosen} for t in self._tools]
+
+    def _chosen_tools(self) -> list[str]:
+        """(A7) The agent's tools; none chosen - the hub's basic set (no delegation, no drawing), not every tool."""
+        return list(self._draft["tools"]) or list(self._default_tools)
 
     @Property(list, notify=draftChanged)
     def projectChoices(self) -> list:
@@ -180,6 +183,7 @@ class Agents(QObject):
         def show(answer: tuple[dict[str, Any], list[dict[str, Any]]]) -> None:
             listing, runs = answer
             self._profiles, self._tools, self._runs = listing["agents"], listing["tools"], runs
+            self._default_tools = listing.get("default_tools") or listing["tools"]  # a hub before A7: all, as it said
             if self._draft["id"] and all(p["id"] != self._draft["id"] for p in self._profiles):
                 self._draft = dict(BLANK)
             if not self._draft["id"] and not self._draft["name"] and self._profiles:
@@ -262,8 +266,12 @@ class Agents(QObject):
 
     @Slot(str)
     def toggleTool(self, tool: str) -> None:
-        chosen = list(self._draft["tools"]) or list(self._tools)  # [] means all: start from all of them
+        chosen = self._chosen_tools()  # [] means the basic set: start from it
         chosen = [t for t in chosen if t != tool] if tool in chosen else [*chosen, tool]
+        if not chosen:  # (A7) an empty list would be the basic set again, not «none»
+            self.app.flash(tr("У агента должен остаться хоть один инструмент"), error=True)
+            self.draftChanged.emit()
+            return
         self._draft["tools"] = [t for t in self._tools if t in chosen]
         self.draftChanged.emit()
 

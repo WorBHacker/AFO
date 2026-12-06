@@ -62,7 +62,9 @@ async def _db(request: Request, fn) -> Any:
 
 @router.get("/agents")
 async def list_profiles(request: Request, client: Annotated[Client, Depends(require_client)]) -> dict:
-    return {"agents": await _db(request, agents.list_profiles), "tools": agents.TOOL_NAMES}
+    # (A7) `default_tools`: what an agent with no tools chosen has - the window shows that, not every tool
+    return {"agents": await _db(request, agents.list_profiles), "tools": agents.TOOL_NAMES,
+            "default_tools": agents.DEFAULT_TOOLS}  # fmt: skip
 
 
 @router.post("/agents", status_code=201)

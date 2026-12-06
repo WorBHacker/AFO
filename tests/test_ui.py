@@ -1839,7 +1839,8 @@ class FakeClient:
         }
 
     def agents(self):
-        return {"agents": [dict(a) for a in self.agent_list], "tools": ["read_file", "edit_file", "run_command"]}
+        return {"agents": [dict(a) for a in self.agent_list], "tools": ["read_file", "edit_file", "run_command",
+                "delegate_tasks"], "default_tools": ["read_file", "edit_file", "run_command"]}  # fmt: skip
 
     def save_agent(self, body, agent_id=None):
         if not body["model_id"]:
@@ -6844,7 +6845,7 @@ def test_the_agents_panel(app):
     agents.load()
     wait_until(lambda: agents.profiles and agents.runs)
     assert agents.draft["name"] == "Ревьюер" and agents.draft["saved"] and agents.draft["modelName"] == "Coder"
-    assert [t["selected"] for t in agents.toolChoices] == [True, False, False]
+    assert [t["selected"] for t in agents.toolChoices] == [True, False, False, False]
     assert agents.projectChoices[0] == {"id": "p1", "name": "LocalChat", "selected": True}
 
     agents.toggleTool("run_command")
@@ -6871,7 +6872,15 @@ def test_the_agents_panel(app):
     wait_until(lambda: "версия 2" in app.flashText)
 
     agents.newProfile()
-    assert agents.draft["saved"] is False and all(t["selected"] for t in agents.toolChoices)  # [] means all tools
+    # «План исправлений мелочей» A7: a new agent's empty list is the hub's basic set (no delegation, no drawing), and
+    # the boxes said «all» - unticking one saved every tool but it, delegation too. Now they show the basic set
+    assert agents.draft["saved"] is False and [t["selected"] for t in agents.toolChoices] == [True, True, True, False]
+    agents.toggleTool("edit_file")
+    assert agents.draft["tools"] == ["read_file", "run_command"]  # the basic set less the one unticked
+    agents.toggleTool("read_file")
+    agents.toggleTool("run_command")  # the last one: refused in words, kept
+    assert agents.draft["tools"] == ["run_command"] and app.flashError
+    assert app.flashText == "У агента должен остаться хоть один инструмент"
     agents.save()  # no model chosen: the hub's refusal is shown
     wait_until(lambda: "Агент не сохранён" in app.flashText)
 

@@ -2276,6 +2276,7 @@
  "Тщательнее — 25 шагов, каждый кадр. На пробе разницы на глаз не было.": "More carefully — 25 steps, every frame. In the trial no difference was seen by eye.",
  "Тёмная": "Dark",
  "У «{name}» {size} тыс. контекста — описание инструментов проекта займёт около 2 тыс. из них. Для проекта лучше «Баланс» в настройках модели — 32 тыс.": "“{name}” has {size}K of context — the project's tool descriptions take about 2K of it. For a project “Balance” in the model's settings is better — 32K",
+ "У агента должен остаться хоть один инструмент": "An agent must keep at least one tool",
  "У аккаунта Google Cloud нет роли": "The Google Cloud account has no role",
  "У поставщика кончился баланс или лимит. Пополните счёт на его сайте или выберите локальную модель.": "The provider's balance or limit has run out. Top up the account on its site or choose a local model.",
  "У этой модели сняты ограничения (abliterated / uncensored): она не откажется от опасных просьб. Ставьте, только если понимаете зачем.": "This model has its restrictions removed (abliterated / uncensored): it will not refuse dangerous requests. Install it only if you understand why.",

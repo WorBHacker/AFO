@@ -337,6 +337,9 @@ def test_all_tools_by_default_means_no_delegation(hub):  # noqa: F811
     assert "delegate_task" not in names and "delegate_tasks" not in names and "web_fetch" in names
     assert "run_command" not in names and "read_file" not in names  # no projects: no project tools (2026-10-28)
     assert len(names) == len(set(names))  # one definition per name
+    listing = hub.get("/v1/agents").json()  # (A7) the window is told the basic set, to show it for []
+    assert listing["default_tools"] == agents.DEFAULT_TOOLS and "delegate_tasks" in listing["tools"]
+    assert "delegate_tasks" not in listing["default_tools"]
 
 
 def test_stopping_the_coordinator_stops_its_sub_run(hub, repo):  # noqa: F811
