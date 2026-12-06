@@ -6290,6 +6290,8 @@ def test_the_agent_at_the_desktop_frame_and_stop(qapp):
     screens = [(0, 0, 1280, 720, 1.5), (1920, 0, 1920, 1080, 1.0)]  # a 150% laptop, a 100% monitor to its right
     assert logical_rect(300, 150, 600, 450, screens) == [200, 100, 400, 300]
     assert logical_rect(2000, 100, 800, 600, screens) == [2000, 100, 800, 600]
+    assert logical_rect(300, 150, 600, 450, screens, points=True) == [300, 150, 600, 450]  # a Mac's: points as Qt's
+    mac = sys.platform == "darwin"
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
     try:
         app = quick.controller
@@ -6300,6 +6302,10 @@ def test_the_agent_at_the_desktop_frame_and_stop(qapp):
         frame = quick.window.findChild(QObject, "agentFrame")
         bar = quick.window.findChild(QObject, "agentBar")
         assert frame is not None and bar is not None and not frame.property("visible")
+        assert view.stopKeys == ("⌃⌥⌘." if mac else "Ctrl+Alt+End")
+        if mac:  # M5.3а: Qt's Tool windows - a Mac's panels - hide while AFO is not the front program: these stay
+            assert frame.property("_q_macAlwaysShowToolWindow") and bar.property("_q_macAlwaysShowToolWindow")
+            assert quick.stop_key is not None and not quick.stop_key.on  # the stop key only while the agent acts
         places = {42: (100, 120, 360, 420)}
         view.place = lambda hwnd: places.get(hwnd)  # where the window is now (the real one asks Windows)
         window = {"id": 42, "title": "Тестовое окно агента", "rect": [100, 120, 360, 420]}
@@ -6307,6 +6313,7 @@ def test_the_agent_at_the_desktop_frame_and_stop(qapp):
         app.on_event({"type": "computer.control", "payload": control})
         assert view.active and view.text == "Агент управляет компьютером · Python (тест)"
         wait_until(lambda: frame.property("visible") and bar.property("visible"))
+        assert not mac or quick.stop_key.on  # the Mac's own hot key, ⌃⌥⌘.
         start = frame.property("x")
         places[42] = (400, 120, 500, 420)  # the person moves and widens the window between the agent's steps
         wait_until(lambda: frame.property("x") != start)  # the frame follows by itself, no new step needed
@@ -6321,6 +6328,7 @@ def test_the_agent_at_the_desktop_frame_and_stop(qapp):
         assert app.flashText.startswith("Агент остановлен")
         app.on_event({"type": "computer.released", "payload": {"run_id": "r1"}})
         assert not view.active and not quick.notifier.stop_shown
+        assert not mac or not quick.stop_key.on
         wait_until(lambda: not frame.property("visible"))
         app.on_event({"type": "computer.paused", "payload": {"run_id": "r1", "why": "person"}})
         assert app.flashText.startswith("Агент ждёт")

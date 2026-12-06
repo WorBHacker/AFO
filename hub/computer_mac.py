@@ -412,8 +412,8 @@ GONE = "not done: that window is closed now; see screen_windows"  # i18n: keep
 
 
 def _listed(option: int, window: int = 0) -> list[dict[str, Any]]:
-    """The window server's list, front first: number, process, level, place - no titles (those it gives only with
-    «Screen Recording»)."""
+    """The window server's list, front first: number, process, level, place, whether it is on screen now (not
+    minimized, not on another desktop) - no titles (those it gives only with «Screen Recording»)."""
     cg = _framework("CoreGraphics")
     cg.CGWindowListCopyWindowInfo.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
     cg.CGWindowListCopyWindowInfo.restype = ctypes.c_void_p
@@ -423,7 +423,8 @@ def _listed(option: int, window: int = 0) -> list[dict[str, Any]]:
         out.append({"id": int(entry.get("kCGWindowNumber") or 0), "pid": int(entry.get("kCGWindowOwnerPID") or 0),
                     "layer": int(entry.get("kCGWindowLayer") or 0), "alpha": float(entry.get("kCGWindowAlpha", 1)),
                     "rect": (round(box.get("X", 0)), round(box.get("Y", 0)), round(box.get("Width", 0)),
-                             round(box.get("Height", 0)))})  # fmt: skip
+                             round(box.get("Height", 0))),
+                    "onscreen": bool(entry.get("kCGWindowIsOnscreen"))})  # fmt: skip
     return out
 
 

@@ -20,7 +20,7 @@ from app.hub_client import HubError
 from common.paths import DataPaths
 
 from . import snap, video_surface
-from .computer_view import install_stop_key
+from .computer_view import install_stop_key, keep_frame_shown
 from .controller import Controller
 from .icons import IconProvider
 from .notify import Notifier
@@ -154,7 +154,8 @@ class QuickApp:
         self.window: QWindow | None = roots[0]
         native_frame_touches(self.window)
         self.snap = snap.install(app, self.window)  # Windows' snapping to edges and corners, Win+arrows
-        self.stop_key = install_stop_key(app, self.window, self.controller.computer_view)  # Ctrl+Alt+End (D41)
+        keep_frame_shown(self.window)  # a Mac: the frame stays while another program is in front (M5.3а)
+        self.stop_key = install_stop_key(app, self.window, self.controller.computer_view)  # Ctrl+Alt+End, ⌃⌥⌘. (D41)
         self._maximize = restore_geometry(self.window, self.settings, show=not hidden) and hidden
         # notices outside the window (D21): an agent waits for an answer, or finished, while the window is behind
         # in front: shown and active - a window hidden in the tray (43.2) is not, its notices go to the tray
@@ -263,6 +264,8 @@ class QuickApp:
             QGuiApplication.instance().removeNativeEventFilter(self.snap)
             self.snap = None
         self.notifier.close()
+        if sys.platform == "darwin" and self.stop_key is not None:
+            self.stop_key.close()  # a Mac's hot key given back
         if self.single is not None:
             self.single.close()
             self.single = None
