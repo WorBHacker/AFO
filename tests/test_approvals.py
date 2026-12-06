@@ -827,3 +827,134 @@ def test_requests_kept_before_the_flags_are_read_after_the_migration(tmp_path, m
         assert sorted(tuple(r) for r in kept) == [("refused", None, None), ("waits", None, None)]
     finally:
         db.close()
+
+
+# the patterns as they were before ВО81: one regex each, the tails looked for from every head
+REST_BEFORE = r"[^;&|\n]*"
+GIT_BEFORE = (r"\bgit(?:\.exe)?\"?(?:\s+(?:-C\s+(?:\"[^\"]*\"|'[^']*'|\S+)|-c\s+\S+|--(?:git-dir|work-tree|namespace|"
+              r"exec-path|config-env)(?:=\S+|\s+\S+)|-p|-P|--no-pager|--paginate|--bare|--no-replace-objects|"
+              r"--(?:literal|glob|noglob|icase)-pathspecs|--no-optional-locks|--no-lazy-fetch))*\s+")  # fmt: skip
+DESTRUCTIVE_BEFORE = re.compile(
+    rf"{GIT_BEFORE}(?:push\b|reset(?={REST_BEFORE}\s--hard\b)|clean(?={REST_BEFORE}\s(?:-[a-z]*f|--force\b))"
+    rf"|branch(?:(?={REST_BEFORE}\s(?-i:-[a-zA-Z]*D))|(?={REST_BEFORE}\s(?:(?-i:-d)|--delete)\b)"
+    rf"(?={REST_BEFORE}\s(?:(?-i:-f)|--force)\b))"
+    rf"|checkout(?={REST_BEFORE}\s(?:--(?:\s|$)|(?-i:-f)\b|--force\b|\.(?:\s|$|[;&|])))"
+    rf"|switch(?={REST_BEFORE}\s(?:(?-i:-f)\b|--force\b|--discard-changes\b))|restore\b|stash\s+(?:drop|clear)\b"
+    rf"|worktree\s+remove(?={REST_BEFORE}\s(?:(?-i:-f)\b|--force\b))"
+    rf"|update-ref(?={REST_BEFORE}\s(?:(?-i:-d)\b|--delete\b))"
+    rf"|reflog\s+(?:expire|delete)\b|gc(?={REST_BEFORE}\s--prune\b)|filter-(?:branch|repo)\b)"
+    r"|\brm\s+-\w*[rf]|\b(?:rmdir|rd)\s+/s|\bdel\s+/[sq]"
+    rf"|\b(?:Remove-Item|ri|rm|del|erase|rd|rmdir)\b(?={REST_BEFORE}\s-r(?:e(?:c(?:u(?:r(?:se?)?)?)?)?)?(?:\s|$|:))"
+    rf"|\b(?:Remove-Item|ri|rm|del|erase)\b(?={REST_BEFORE}\*)|\bClear-Content\b|\bclc\b"
+    r"|\bshutil\.rmtree\b|\brimraf\b|\brmSync\b(?=[^\n]*recursive)"
+    r"|\bformat\s+[a-z]:|\b(?:Format-Volume|Clear-Disk|Initialize-Disk|Remove-Partition|diskpart)\b"
+    rf"|\breg(?:\.exe)?\s+delete\b|\bRemove-ItemProperty\b|\bRemove-Item\b(?={REST_BEFORE}\bHK(?:LM|CU|CR|U|CC):)"
+    rf"|\b(?:vssadmin|wbadmin)\b(?={REST_BEFORE}\bdelete\b)|\bbcdedit\b|\bcipher\b(?={REST_BEFORE}\s/w)"
+    r"|\bdrop\s+(?:table|database)\b|\btruncate\s+table\b|\b(?:shutdown|Stop-Computer|Restart-Computer|mkfs)\b"
+    r"|\b(?:powershell|pwsh)(?:\.exe)?\b(?=[^\n]*\s-(?:e|ec|en\w*)\s+[A-Za-z0-9+/=]{8,})"
+    r"|\b(?:iex|Invoke-Expression)\b",
+    re.IGNORECASE,
+)
+NETWORK_BEFORE = re.compile(
+    r"\b(?:pip3?|uv|poetry|pipx)\s+(?:install|add|sync|download)\b|\b(?:npm|pnpm)\s+(?:i|install|add|ci|exec|dlx)\b"
+    r"|\byarn\s+(?:add|dlx)\b|\b(?:npx|uvx|bunx)\b|\bcurl\b|\bwget\b|\bInvoke-(?:WebRequest|RestMethod)\b|\biwr\b"
+    r"|\birm\b|\bNet\.(?:WebClient|Sockets)\b|\bDownload(?:String|File|Data)\b|\bStart-BitsTransfer\b|\bbitsadmin\b"
+    rf"|\bcertutil\b(?={REST_BEFORE}-urlcache)|{GIT_BEFORE}(?:clone|pull|fetch|ls-remote|submodule\s+update)\b"
+    r"|\bdocker\s+(?:pull|push)\b|\bwinget\b|\bchoco\b|\bscoop\b|\bcargo\s+(?:install|add)\b"
+    r"|\bgo\s+(?:get|install)\b|\bssh\b|\bscp\b",
+    re.IGNORECASE,
+)
+OPAQUE_BEFORE = re.compile(
+    r"\[scriptblock\]::Create|\bNewScriptBlock\b|\.Invoke(?:Script|ReturnAsIs)?\s*\("
+    r"|\b(?:Set-Alias|New-Alias)\b|\b(?:sal|nal)\s+(?:-\w+\s+)?[\w-]+\s+[\w.\\/:-]+|\balias\s+[\w-]+="
+    r"|\b(?:function|filter)\s+[\w-]+\s*(?:\([^)]*\)\s*)?\{|\bfunction:|\b[\w-]+\s*\(\)\s*\{|\beval\s+[\"'$]"
+    r"|(?:^|[;&|]\s*)[\"']?\$\{?\w+\}?[\"']?\s+\w"
+    r"|\bgit\b[^;&|\n]*\balias\.|\bGIT_CONFIG_(?:PARAMETERS|COUNT|KEY_\d+)\b",
+    re.IGNORECASE,
+)
+# the branches ВО81 changed, at their edges: a head and its tail in one command or not, two heads, a tail before its
+# head, git's options, a function's name with dashes, cases
+READ_OR_NOT = (
+    "git reset a; b --hard", "git reset a --hard", "git reset --soft; git reset --hard", "x --hard; git reset",
+    "git reset x | y --hard", "git status; git reset --hard", "GIT RESET --HARD", "git reset\n--hard",
+    "git -C a -c b=c reset --hard", "git -C 'a b' -p reset --hard", "git -C \"git reset --hard\" status",
+    "git branch -d x -f", "git branch -d x; -f", "git branch x -D", "git branch x -d", "git branch -f x -d",
+    "git checkout -- .", "git checkout x .", "git checkout x .;", "git checkout x .y", "git checkout .\n",
+    "git -c a=b clean -fdx", "git clean x; -f", "git switch x --discard-changes", "git worktree remove -f w",
+    "git worktree  remove w --force", "git update-ref -d r", "git gc x --prune", "git gc; --prune",
+    "rm a; rm b -r", "rm b -r", "Remove-Item x -Re:$true", "ri x -recurse", "del x; *.log", "del *.log",
+    "rmSync(x); y; recursive", "rmSync(x)\nrecursive", "Remove-Item a; HKCU:\\x", "Remove-Item a HKCU:\\x",
+    "vssadmin list; delete", "vssadmin delete shadows", "cipher /w:C:", "cipher x; /w",
+    "powershell -nop -e SQBFAFgAIAAoAE4A", "powershell x; y -enc SQBFAFgAIAAoAE4A", "pwsh\n-e SQBFAFgAIAAoAE4A",
+    "certutil -urlcache -f x", "certutil x; -urlcache", "git -C x fetch", "git -C git -C git fetch",
+    "f() { x; }", "a-b() { x; }", "-x() {", "--() {", "a- () {", "x--y(){", "a.b() {", "_() {",
+    "git config alias.x y", "git x; alias.y", "git -c alias.x=!rm x", "gitx alias.y", "git\nalias.y",
+)  # fmt: skip
+
+
+def test_the_patterns_read_in_parts_answer_as_one_regex_did():
+    """ВО81, «прежние случаи дают те же ответы»: every command of this file's lists and the cases above, read in all
+    its spellings, as a request is - the patterns read head by head say what the one regex said. One spelling alone
+    may differ, and is more exact: a `git` inside an option's quoted argument (`git -C "git reset --hard" status`)
+    is no command of its own now - the spelling without quotes still reads it as the regex did."""
+    from hub.approvals import DESTRUCTIVE, NETWORK, OPAQUE, spellings
+
+    lists = (DESTRUCTIVE_COMMANDS, SAFE_COMMANDS, SPELLED_COMMANDS, OPAQUE_COMMANDS, NAMED_COMMANDS, DECODED_OR_NOT,
+             READ_OR_NOT)  # fmt: skip
+    commands = sorted({command for listed in lists for command in listed})
+    assert len(commands) > 200
+    for now, before in ((DESTRUCTIVE, DESTRUCTIVE_BEFORE), (NETWORK, NETWORK_BEFORE), (OPAQUE, OPAQUE_BEFORE)):
+        differ = [c for c in commands if any(now.search(s) for s in spellings(c)) != any(
+            before.search(s) for s in spellings(c))]  # fmt: skip
+        assert differ == []
+    inside = 'git -C "git reset --hard" status'
+    assert not DESTRUCTIVE.search(inside) and DESTRUCTIVE_BEFORE.search(inside)
+    found = [c for c in READ_OR_NOT if DESTRUCTIVE.search(c) or NETWORK.search(c) or OPAQUE.search(c)]
+    assert len(found) > 40 and len(READ_OR_NOT) - len(found) > 15  # both kinds are there
+
+
+# a command of one word or two again and again in one line - what still held the hub after ВО45 (ВО81): the tails
+# looked for from every head, a function's name from each of its letters, git's options given back two ways each
+REPEATED = ("a-" * 8000, "git " * 8000, "Remove-Item a " * 2300, "git reset " * 3200, "git -C " * 3000,
+            "rm " * 5000, "del " * 5000, "cipher " * 3000, "rmSync " * 3000, "powershell " * 2000,
+            "certutil " * 3000)  # fmt: skip
+
+
+@pytest.mark.parametrize("command", REPEATED, ids=lambda c: c[:12].strip())
+def test_a_command_repeated_in_one_line_holds_the_hub_no_more(queue, command):
+    """ВО81: in the event loop - asking reads the request's flags, its key for the chat, the trusted chat's rules -
+    each of these took up to 1.7 s on such a line, and `git -C git -C …` more than 20 s. The loop now goes on beating
+    while the request is asked: no beat waits more than a fifth of a second."""
+    from hub.approvals import grant_key, trusted_refuses
+
+    approvals, seen, _db = queue
+    data = {"command": command}
+    for read in (opaque, destructive, network, grant_key, trusted_refuses):
+        began = time.perf_counter()
+        read("Bash", data)
+        assert time.perf_counter() - began < 0.2, read.__name__
+
+    async def scenario():
+        beats, stop = [], asyncio.Event()
+
+        async def heart():
+            last = time.perf_counter()
+            while not stop.is_set():
+                await asyncio.sleep(0.01)
+                now = time.perf_counter()
+                beats.append(now - last)
+                last = now
+
+        beating = asyncio.create_task(heart())
+        await asyncio.sleep(0.05)
+        asking = asyncio.create_task(approvals.ask("Bash", data, conversation_id="c1"))
+        while seen.queue.empty():
+            await asyncio.sleep(0.005)
+        (waiting,) = await approvals.pending()
+        await approvals.decide(waiting["id"], allow=False, by="app")
+        await asking
+        stop.set()
+        await beating
+        return max(beats)
+
+    assert asyncio.run(scenario()) < 0.2

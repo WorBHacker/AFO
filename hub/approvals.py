@@ -63,54 +63,140 @@ PREVIEW_LINES = 400
 PREVIEW_CHARS = 40_000
 READ_MAX_BYTES = 2 * 1024 * 1024
 REST = r"[^;&|\n]*"  # the rest of the same command, up to the next one
+COMMAND_END = re.compile(r"[;&|\n]")
+LINE_END = re.compile(r"\n")
 # git and the options it takes before its command (`git -C ../x push` is a push all the same); flags whose letter's
 # case matters (-D, -f, -d) are matched with it, the rest of a command without
-GIT = (r"\bgit(?:\.exe)?\"?(?:\s+(?:-C\s+(?:\"[^\"]*\"|'[^']*'|\S+)|-c\s+\S+|--(?:git-dir|work-tree|namespace|"
-       r"exec-path|config-env)(?:=\S+|\s+\S+)|-p|-P|--no-pager|--paginate|--bare|--no-replace-objects|"
-       r"--(?:literal|glob|noglob|icase)-pathspecs|--no-optional-locks|--no-lazy-fetch))*\s+")  # fmt: skip
-DESTRUCTIVE = re.compile(
-    rf"{GIT}(?:push\b|reset(?={REST}\s--hard\b)|clean(?={REST}\s(?:-[a-z]*f|--force\b))"
-    rf"|branch(?:(?={REST}\s(?-i:-[a-zA-Z]*D))|(?={REST}\s(?:(?-i:-d)|--delete)\b)(?={REST}\s(?:(?-i:-f)|--force)\b))"
-    rf"|checkout(?={REST}\s(?:--(?:\s|$)|(?-i:-f)\b|--force\b|\.(?:\s|$|[;&|])))"
-    rf"|switch(?={REST}\s(?:(?-i:-f)\b|--force\b|--discard-changes\b))|restore\b|stash\s+(?:drop|clear)\b"
-    rf"|worktree\s+remove(?={REST}\s(?:(?-i:-f)\b|--force\b))|update-ref(?={REST}\s(?:(?-i:-d)\b|--delete\b))"
-    rf"|reflog\s+(?:expire|delete)\b|gc(?={REST}\s--prune\b)|filter-(?:branch|repo)\b)"
-    # deleting folders and many files: sh, cmd and PowerShell (its parameters may be cut short: -r, -rec...)
-    r"|\brm\s+-\w*[rf]|\b(?:rmdir|rd)\s+/s|\bdel\s+/[sq]"
-    rf"|\b(?:Remove-Item|ri|rm|del|erase|rd|rmdir)\b(?={REST}\s-r(?:e(?:c(?:u(?:r(?:se?)?)?)?)?)?(?:\s|$|:))"
-    rf"|\b(?:Remove-Item|ri|rm|del|erase)\b(?={REST}\*)|\bClear-Content\b|\bclc\b"
-    r"|\bshutil\.rmtree\b|\brimraf\b|\brmSync\b(?=[^\n]*recursive)"
+GIT_WORD = re.compile(r"\bgit(?:\.exe)?\"?", re.IGNORECASE)
+GIT_OPTION = re.compile(
+    r"\s+(?:-C\s+(?:\"[^\"]*\"|'[^']*'|\S+)|-c\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)"
+    r"(?:=\S+|\s+\S+)|-p|-P|--no-pager|--paginate|--bare|--no-replace-objects|"
+    r"--(?:literal|glob|noglob|icase)-pathspecs|--no-optional-locks|--no-lazy-fetch)",
+    re.IGNORECASE,
+)
+SPACE = re.compile(r"\s+")
+
+
+def git_commands(text: str) -> list[int]:
+    """Where git's commands begin in `text`, after git and its options. Read once, left to right (ВО81): as a part
+    of every pattern, each `git` of `git -C git -C …` read the options to the line's end again - and, the options
+    given back two ways each (`-C` is `-c` too, case aside), a line of 3000 held the hub for more than 20 s. A `git`
+    that is an option's argument of an earlier one (`git -C git push`) ends where that one's options end: not read
+    again."""
+    found, read_to = [], -1
+    for word in GIT_WORD.finditer(text):
+        if word.start() < read_to:
+            continue
+        at = word.end()
+        while option := GIT_OPTION.match(text, at):
+            at = option.end()
+        read_to = at
+        if space := SPACE.match(text, at):
+            found.append(space.end())
+    return found
+
+
+class Reading:
+    """A pattern of commands as plain branches, `head(?=[^;&|\n]*tail)` ones - a command's word and what it must
+    have after it in the same command (`line`: in the same line) - and git's commands, with their tails too: read in
+    time that grows as the line does (the audit of internal errors, ВО81). As one regex it looked for a tail to the
+    command's end from every head, and a line of 3000 `git reset` held the hub for a second - the regex runs in the
+    event loop, and would hold the GIL in a thread as well. Here each command's first head is looked at, once: a
+    later head of the same command finds no tail the first did not. `search` answers as the regex did."""
+
+    def __init__(self, plain: str, ahead: Sequence[tuple[str, Sequence[str], bool]] = (),
+                 git: Sequence[tuple[str, Sequence[str]]] = (), flags: int = re.IGNORECASE) -> None:  # fmt: skip
+        def tails(said: Sequence[str], line: bool = False) -> list[re.Pattern]:
+            return [re.compile(("[^\n]*" if line else REST) + tail, flags) for tail in said]
+
+        self._plain = re.compile(plain, flags)
+        self._ahead = [(re.compile(head, flags), tails(said, line), LINE_END if line else COMMAND_END)
+                       for head, said, line in ahead]  # fmt: skip
+        self._git = [(re.compile(word, flags), tails(said)) for word, said in git]
+
+    def search(self, text: str) -> bool:
+        if self._plain.search(text):
+            return True
+        for head, tails, end in self._ahead:
+            at = 0
+            while found := head.search(text, at):
+                if all(tail.match(text, found.end()) for tail in tails):
+                    return True
+                after = end.search(text, found.end())  # on to the next command (line)
+                if after is None:
+                    break
+                at = after.end()
+        starts = git_commands(text) if self._git else []
+        for word, tails in self._git:
+            skip = -1
+            for at in starts:
+                if at < skip or not (found := word.match(text, at)):
+                    continue
+                if all(tail.match(text, found.end()) for tail in tails):
+                    return True
+                after = COMMAND_END.search(text, found.end())  # the same git command later in this one: no tail
+                if after is None:
+                    break
+                skip = after.end()
+        return False
+
+
+DESTRUCTIVE = Reading(
+    # deleting folders and many files: sh, cmd and PowerShell
+    r"\brm\s+-\w*[rf]|\b(?:rmdir|rd)\s+/s|\bdel\s+/[sq]|\bClear-Content\b|\bclc\b|\bshutil\.rmtree\b|\brimraf\b"
     # disks, the registry, backups, the computer itself, databases
     r"|\bformat\s+[a-z]:|\b(?:Format-Volume|Clear-Disk|Initialize-Disk|Remove-Partition|diskpart)\b"
-    rf"|\breg(?:\.exe)?\s+delete\b|\bRemove-ItemProperty\b|\bRemove-Item\b(?={REST}\bHK(?:LM|CU|CR|U|CC):)"
-    rf"|\b(?:vssadmin|wbadmin)\b(?={REST}\bdelete\b)|\bbcdedit\b|\bcipher\b(?={REST}\s/w)"
+    r"|\breg(?:\.exe)?\s+delete\b|\bRemove-ItemProperty\b|\bbcdedit\b"
     r"|\bdrop\s+(?:table|database)\b|\btruncate\s+table\b|\b(?:shutdown|Stop-Computer|Restart-Computer|mkfs)\b"
-    # what the person cannot read before it runs: an encoded PowerShell command, a string run as code
-    r"|\b(?:powershell|pwsh)(?:\.exe)?\b(?=[^\n]*\s-(?:e|ec|en\w*)\s+[A-Za-z0-9+/=]{8,})"
+    # a string run as code
     r"|\b(?:iex|Invoke-Expression)\b",
-    re.IGNORECASE,
+    [
+        # PowerShell's parameters may be cut short: -r, -rec...
+        (r"\b(?:Remove-Item|ri|rm|del|erase|rd|rmdir)\b", [r"\s-r(?:e(?:c(?:u(?:r(?:se?)?)?)?)?)?(?:\s|$|:)"], False),
+        (r"\b(?:Remove-Item|ri|rm|del|erase)\b", [r"\*"], False),
+        (r"\brmSync\b", ["recursive"], True),
+        (r"\bRemove-Item\b", [r"\bHK(?:LM|CU|CR|U|CC):"], False),
+        (r"\b(?:vssadmin|wbadmin)\b", [r"\bdelete\b"], False),
+        (r"\bcipher\b", [r"\s/w"], False),
+        # what the person cannot read before it runs: an encoded PowerShell command
+        (r"\b(?:powershell|pwsh)(?:\.exe)?\b", [r"\s-(?:e|ec|en\w*)\s+[A-Za-z0-9+/=]{8,}"], True),
+    ],
+    git=[
+        (r"push\b|restore\b|stash\s+(?:drop|clear)\b|reflog\s+(?:expire|delete)\b|filter-(?:branch|repo)\b", []),
+        ("reset", [r"\s--hard\b"]),
+        ("clean", [r"\s(?:-[a-z]*f|--force\b)"]),
+        ("branch", [r"\s(?-i:-[a-zA-Z]*D)"]),
+        ("branch", [r"\s(?:(?-i:-d)|--delete)\b", r"\s(?:(?-i:-f)|--force)\b"]),
+        ("checkout", [r"\s(?:--(?:\s|$)|(?-i:-f)\b|--force\b|\.(?:\s|$|[;&|]))"]),
+        ("switch", [r"\s(?:(?-i:-f)\b|--force\b|--discard-changes\b)"]),
+        (r"worktree\s+remove", [r"\s(?:(?-i:-f)\b|--force\b)"]),
+        ("update-ref", [r"\s(?:(?-i:-d)\b|--delete\b)"]),
+        ("gc", [r"\s--prune\b"]),
+    ],
 )
 # commands that reach the network - installs, downloads, git's remote work, tools run from a registry: asked every
 # time (D19)
-NETWORK = re.compile(
+NETWORK = Reading(
     r"\b(?:pip3?|uv|poetry|pipx)\s+(?:install|add|sync|download)\b|\b(?:npm|pnpm)\s+(?:i|install|add|ci|exec|dlx)\b"
     r"|\byarn\s+(?:add|dlx)\b|\b(?:npx|uvx|bunx)\b|\bcurl\b|\bwget\b|\bInvoke-(?:WebRequest|RestMethod)\b|\biwr\b"
     r"|\birm\b|\bNet\.(?:WebClient|Sockets)\b|\bDownload(?:String|File|Data)\b|\bStart-BitsTransfer\b|\bbitsadmin\b"
-    rf"|\bcertutil\b(?={REST}-urlcache)|{GIT}(?:clone|pull|fetch|ls-remote|submodule\s+update)\b"
     r"|\bdocker\s+(?:pull|push)\b|\bwinget\b|\bchoco\b|\bscoop\b|\bcargo\s+(?:install|add)\b"
     r"|\bgo\s+(?:get|install)\b|\bssh\b|\bscp\b",
-    re.IGNORECASE,
+    [(r"\bcertutil\b", ["-urlcache"], False)],
+    git=[(r"(?:clone|pull|fetch|ls-remote|submodule\s+update)\b", [])],
 )
 # what runs something the line does not name (D46, step 13.11): a string made into code, a new alias or function,
 # git's aliases, a command named by a variable, decoded text run - nobody reads what it does before it runs, so it is
 # asked as a destructive command is. A computed name after `&` or `.` is CALL's, decoded text run is decoded_run's
-OPAQUE = re.compile(
+OPAQUE = Reading(
     r"\[scriptblock\]::Create|\bNewScriptBlock\b|\.Invoke(?:Script|ReturnAsIs)?\s*\("
     r"|\b(?:Set-Alias|New-Alias)\b|\b(?:sal|nal)\s+(?:-\w+\s+)?[\w-]+\s+[\w.\\/:-]+|\balias\s+[\w-]+="
-    r"|\b(?:function|filter)\s+[\w-]+\s*(?:\([^)]*\)\s*)?\{|\bfunction:|\b[\w-]+\s*\(\)\s*\{|\beval\s+[\"'$]"
+    r"|\b(?:function|filter)\s+[\w-]+\s*(?:\([^)]*\)\s*)?\{|\bfunction:|\beval\s+[\"'$]"
+    # sh's `name() {`: read from the start of the name, once (from each of its letters it was slow, ВО81)
+    r"|(?<![\w-])-*+\w[\w-]*+\s*\(\)\s*\{"
     r"|(?:^|[;&|]\s*)[\"']?\$\{?\w+\}?[\"']?\s+\w"  # sh: `$g push` (not PowerShell's `foreach ($f in ...)`)
-    r"|\bgit\b[^;&|\n]*\balias\.|\bGIT_CONFIG_(?:PARAMETERS|COUNT|KEY_\d+)\b",
-    re.IGNORECASE,
+    r"|\bGIT_CONFIG_(?:PARAMETERS|COUNT|KEY_\d+)\b",
+    [(r"\bgit\b", [r"\balias\."], False)],
 )
 # decoded text run: a line that launches something and decodes something. Two plain searches in a line - as one more
 # branch of OPAQUE they looked to the line's end from every position of it, and a long command in one line held the
