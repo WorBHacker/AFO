@@ -1652,7 +1652,7 @@ def test_a_chat_that_begins_stops_tuning_by_hand_and_it_goes_on_after(hub, setup
     conv = hub.post("/v1/conversations", json={}).json()["id"]
     hub.post(f"/v1/conversations/{conv}/messages", json={"content": "привет", "model_id": "agent/m"})
     wait(lambda: hub.get("/v1/tune").json()["job"]["status"] == "waiting", timeout=30)
-    assert "big" not in hub.get("/v1/tune").json()["results"] and not stand_ins()
+    assert "big" not in hub.get("/v1/tune").json()["results"] and not stand_ins(spec_server)
     worker.gate.set()  # the answer goes on and ends
     spec = wait(lambda: hub.get("/v1/tune").json()["results"].get("big", {}).get("spec"), timeout=60)
     assert spec["status"] == "better" and spec["kind"] == "ngram"

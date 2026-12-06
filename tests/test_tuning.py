@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import json
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -1250,7 +1251,7 @@ def test_tuning_by_hand_waits_for_the_card_and_gives_way_to_a_chat(hub, setup, s
         while found.job.get("status") != "waiting":
             assert time.monotonic() - started < 20, found.job
             await asyncio.sleep(0.05)
-        assert "big" not in found.results and not stand_ins()  # nothing by its numbers, the server let go
+        assert "big" not in found.results and not stand_ins(spec_server)  # nothing by its numbers, it let go
         found._card.asked = {}
         while "big" not in found.results:
             assert time.monotonic() - started < 30, found.job
@@ -1260,20 +1261,40 @@ def test_tuning_by_hand_waits_for_the_card_and_gives_way_to_a_chat(hub, setup, s
     assert found.results["big"]["spec"]["kind"] == "ngram"
 
 
-def stand_ins():
-    """The stand-in llama-servers still running: `spec_server`'s llama.cpp/server.py in pytest's own folder - not any
-    program whose script is a server.py (the person's E:\\…\\app\\server.py was taken for one, 0.1.18.1)."""
+def stand_ins(folder: Path):
+    """The stand-in llama-servers of this test still running: `spec_server`'s llama.cpp/server.py in `folder` (the
+    fixture's) - not any program whose script is a server.py (the person's E:\\…\\app\\server.py was taken for one,
+    0.1.18.1), nor another run's stand-in (two runs at once, the small leftovers Т3)."""
     alive = []
     for process in psutil.process_iter(["cmdline"]):
         with contextlib.suppress(psutil.Error, TypeError):
-            if any(_stand_in(part) for part in process.info["cmdline"] or []):
+            if any(_stand_in(part, folder) for part in process.info["cmdline"] or []):
                 alive.append(process.pid)
     return alive
 
 
-def _stand_in(part: str) -> bool:
+def _stand_in(part: str, folder: Path) -> bool:
     path = Path(part.strip('"'))
-    return path.name == "server.py" and path.parent.name == "llama.cpp" and "pytest-of-" in path.as_posix()
+    return path.name == "server.py" and path.parent.name == "llama.cpp" and path.parent == folder
+
+
+def test_a_stand_in_of_another_run_is_not_this_tests(tmp_path):
+    """The small leftovers, Т3 (V9): `stand_ins` took every llama.cpp/server.py under any pytest folder, and the
+    tuning's test flickered while another run of the tests went at the same time - its stand-ins counted. Only the
+    test's own folder counts now. A real program as the other run's stand-in."""
+    other = tmp_path / "other-run" / "llama.cpp"
+    other.mkdir(parents=True)
+    (other / "server.py").write_bytes(b"import time\nprint('up', flush=True)\ntime.sleep(60)\n")
+    python = getattr(sys, "_base_executable", None) or sys.executable
+    program = subprocess.Popen([python, str(other / "server.py")], stdout=subprocess.PIPE)
+    try:
+        assert program.stdout.readline().strip() == b"up"
+        assert program.pid in stand_ins(other)  # it is seen where it is
+        assert not stand_ins(tmp_path / "mine" / "llama.cpp")  # the old code: another run's stand-in counted
+    finally:
+        program.kill()
+        program.wait()
+        program.stdout.close()
 
 
 # --- where a Mixture-of-Experts model's experts go, measured by llama-server itself (44.2) ---
