@@ -405,6 +405,100 @@ def test_a_stop_during_a_tool_call_does_not_leave_the_call_in_the_next_request(h
         assert "Сейчас запишу." in sent, (name, sent)  # its text still goes back
 
 
+OPENAI_REASONING = {"type": "reasoning", "id": "rs_1", "encrypted_content": "gAAAA-opaque", "summary": []}
+
+
+class Responses:
+    """OpenAI's Responses API on 127.0.0.1: its one model «gpt-5.5». The first answer finishes its reasoning item,
+    writes a piece of text and goes on with nothing but SSE comments until the hub lets the connection go (a stopped
+    answer: OpenAI's own items of it are only the finished reasoning); later answers end properly. Each request's
+    body is kept (`bodies`)."""
+
+    TEXT = "Сейчас подумаю над этим. "
+
+    def __init__(self):
+        import json
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        self.bodies: list[dict] = []
+        api = self
+
+        def event(kind: str, **fields) -> bytes:
+            return f"event: {kind}\ndata: {json.dumps({'type': kind, **fields})}\n\n".encode()
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"  # the end of a stream is the closed connection
+
+            def log_message(self, *_args) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                data = json.dumps({"object": "list", "data": [{"id": "gpt-5.5"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_POST(self) -> None:
+                api.bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                if len(api.bodies) > 1:
+                    done = {"status": "completed", "usage": {"input_tokens": 5, "output_tokens": 2}}
+                    self.wfile.write(event("response.output_text.delta", delta="Да.") +
+                                     event("response.completed", response=done))  # fmt: skip
+                    return
+                self.wfile.write(event("response.output_item.done", item=OPENAI_REASONING) +
+                                 event("response.output_text.delta", delta=Responses.TEXT))  # fmt: skip
+                try:
+                    for _ in range(400):  # until the hub closes the connection (a stop), 20 s at most
+                        self.wfile.write(b": keep-alive\n\n")
+                        self.wfile.flush()
+                        threading.Event().wait(0.05)
+                except OSError:
+                    pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def test_a_stopped_responses_answer_goes_back_as_the_text_it_wrote(hub):
+    """The «Чаты» audit, C4: OpenAI's answer was stopped as it wrote. The adapter's end still carried its own items
+    - only the finished ones, the reasoning - the hub stored them as the answer's blocks, and the next request sent
+    them back instead of the answer's text: the model never saw what it had written."""
+    from hub.gateway.openai_responses import OpenAIProvider
+
+    api = Responses()
+    try:
+        hub.app.state.gateway.register(OpenAIProvider(lambda: "sk-test-openai-123456", name="oai", api=api.url))
+        hub.portal.call(hub.app.state.gateway.sync_catalog)
+        conv = hub.post("/v1/conversations", headers=auth(hub), json={}).json()["id"]
+        with hub.websocket_connect("/v1/events", headers={**auth(hub), **WS_HOST}) as ws:
+            ws.receive_json()
+            assert send(hub, conv, "подумай", "oai/gpt-5.5").status_code == 202
+            for _ in range(200):
+                if ws.receive_json().get("type") == "chat.delta":
+                    break
+            assert hub.post(f"/v1/conversations/{conv}/cancel", headers=auth(hub)).json()["cancelled"] is True
+            assert drain_until(ws, "chat.done")[-1]["payload"]["cancelled"] is True
+            send(hub, conv, "дальше", "oai/gpt-5.5")
+            drain_until(ws, "chat.done")
+    finally:
+        api.close()
+    assert len(api.bodies) == 2
+    sent = api.bodies[1]["input"]
+    assert {"role": "assistant", "content": Responses.TEXT} in sent, sent  # what it wrote goes back to it
+    assert OPENAI_REASONING not in sent
+
+
 def test_refusal_records_its_cost_but_not_a_message(hub):
     priced = [Model("fake/echo", "fake", "echo", "Echo", "cloud", {}, {"input": 1.0, "output": 2.0})]
     end = StreamEvent(

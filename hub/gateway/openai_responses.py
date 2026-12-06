@@ -167,6 +167,7 @@ class OpenAIProvider:
         output: list[dict[str, Any]] = []  # the answer's items as OpenAI finished them: replayed later
         refusal: list[str] = []
         final: dict[str, Any] = {}
+        whole = False  # OpenAI ended the answer itself: a stopped one has only its finished items (C4)
         timeout = httpx.Timeout(connect=10.0, read=600.0, write=30.0, pool=10.0)
         headers = {"Authorization": f"Bearer {key}"}
         try:
@@ -197,7 +198,7 @@ class OpenAIProvider:
                     elif kind == "response.output_item.done" and isinstance(event.get("item"), dict):
                         output.append(event["item"])
                     elif kind in ("response.completed", "response.incomplete"):
-                        final = event.get("response") or {}
+                        final, whole = event.get("response") or {}, True
                     elif kind == "response.failed":
                         error = ((event.get("response") or {}).get("error") or {}).get("message", "the answer failed")
                         raise ProviderError(f"{self.name}: {error}")
@@ -231,7 +232,8 @@ class OpenAIProvider:
             usage=counted,
             stats=_stats(counted["output_tokens"], started, first_at),
             stop_reason="max_tokens" if reason == "max_output_tokens" else (reason or final.get("status")),
-            raw={"output": output},
+            # a stopped answer goes back as its text: its items would hold the reasoning and not what it wrote (C4)
+            raw={"output": output} if whole else None,
             refusal=refused,
             tool_calls=calls,
         )

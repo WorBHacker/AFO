@@ -944,7 +944,7 @@ class ChatService:
             completion.window = (model.get("capabilities") or {}).get("context")  # how full it is (stage 40)
             completion.shortened = shortened
             used = completion.usage or {}
-            counted = sum(int(used.get(k) or 0) for k in ("input_tokens", "cache_read", "cache_write"))
+            counted = int(used.get("input_tokens") or 0)  # every adapter's count has the cached tokens in it
             if counted and not used.get("estimated"):  # the model's own count corrects the guess for the next step
                 scale = scales[model["id"]] = fit.calibrate(counted, prompt, tools)
             if completion.refusal:
