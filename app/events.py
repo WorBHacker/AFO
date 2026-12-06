@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 
 from PySide6.QtCore import QThread, Signal
 from websockets.exceptions import WebSocketException
@@ -71,6 +72,9 @@ TOPICS = [
     "program.*",
 ]
 RECONNECT_S = 2.0
+# (step О4) the link is up when the hub says `hub.subscribed` - after it replayed what the window missed; a hub that
+# never says it (an older one) - this long after the window asked for its events
+SUBSCRIBED_WAIT_S = 5.0
 
 
 class EventThread(QThread):
@@ -102,8 +106,13 @@ class EventThread(QThread):
                     hello = json.loads(ws.recv(timeout=5))
                     last_id = last_id or int(hello.get("payload", {}).get("last_event_id", 0))
                     ws.send(json.dumps({"op": "subscribe", "topics": self._topics, "since": last_id}))
-                    self.connected.emit(True)
+                    # (step О4) «on line» only after the replay: said before it, the window took an answer whose end
+                    # was still to be replayed for one the hub lost
+                    waiting = time.monotonic() + SUBSCRIBED_WAIT_S
                     while not self._stop.is_set():
+                        if waiting and time.monotonic() >= waiting:
+                            waiting = 0.0
+                            self.connected.emit(True)
                         try:
                             raw = ws.recv(timeout=0.5)
                         except TimeoutError:
@@ -114,7 +123,12 @@ class EventThread(QThread):
                             if event_id <= last_id:
                                 continue  # seen live before the subscription replayed it
                             last_id = event_id
-                        if event.get("type") in ("hub.subscribed", "pong"):
+                        if event.get("type") == "hub.subscribed":
+                            if waiting:
+                                waiting = 0.0
+                                self.connected.emit(True)
+                            continue
+                        if event.get("type") == "pong":
                             continue
                         self.event.emit(event)
             except (OSError, TimeoutError, ValueError, WebSocketException) as exc:

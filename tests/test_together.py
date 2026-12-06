@@ -408,6 +408,64 @@ def test_a_stream_that_breaks_tells_the_window_to_come_back_for_what_it_missed(s
     assert "1013" in caplog.text, "the window must have been told to try again"
 
 
+def test_the_window_is_on_line_again_only_after_what_it_missed(served):
+    """«План исправлений мелочей», step О4: back after a break, the window's thread said «на связи» as soon as it had
+    asked for what it missed - before the hub replayed it. The window then took every answer still shown as going for
+    one the hub lost, and «Ответ прервался» could flash for an answer whose `chat.done` was a moment behind. Now the
+    link is up with the hub's `hub.subscribed`, sent after the replay: the events stored meanwhile come first."""
+    db = served.app.state.db
+    token = db.call(lambda conn: create_client(conn, "outside", cloud=False))
+    made = served.http.post("/v1/conversations", headers={"Authorization": f"Bearer {token}"}, json={"title": ""})
+    cid = made.json()["id"]
+    seen = []  # the events and the link's ups and downs, in the order the window heard them
+    thread = EventThread(f"ws://127.0.0.1:{served.server.config.port}/v1/events", token)
+    thread.event.connect(lambda e: seen.append(e["type"]), Qt.ConnectionType.DirectConnection)
+    thread.connected.connect(seen.append, Qt.ConnectionType.DirectConnection)
+    thread.start()
+    try:
+        wait(lambda: True in seen)
+        say(served, "hub.listening", {})
+        wait(lambda: "hub.listening" in seen)
+        db.call(lambda conn: conn.execute("ALTER TABLE conversations RENAME TO conversations_away"))
+        say(served, "chat.done", {"conversation_id": cid, "message_id": 1})  # the hub breaks the stream (1013)
+        wait(lambda: False in seen, timeout=5)
+        db.call(lambda conn: conn.execute("ALTER TABLE conversations_away RENAME TO conversations"))
+        say(served, "chat.done", {"conversation_id": cid, "message_id": 2})  # stored while the window is away
+        wait(lambda: seen.count("chat.done") == 2 and seen.count(True) == 2, timeout=10)
+    finally:
+        thread.stop()
+    assert seen[seen.index(False) :] == [False, "chat.done", "chat.done", True]  # the old code: True first
+
+
+def test_a_hub_that_never_says_it_has_subscribed_the_window_is_on_line_all_the_same(monkeypatch):
+    """Step О4's spare: a hub that sends no `hub.subscribed` (one older than the window) - the link is up a few seconds
+    after the window asked for its events, not never. A real WebSocket server on 127.0.0.1 that only says hello."""
+    from websockets.sync.server import serve
+
+    from app import events as app_events
+
+    monkeypatch.setattr(app_events, "SUBSCRIBED_WAIT_S", 0.5)
+
+    def old_hub(ws):
+        ws.send(json.dumps({"type": "hub.hello", "payload": {"last_event_id": 0}}))
+        with suppress(Exception):
+            for _message in ws:  # the subscription heard, never answered
+                pass
+
+    with serve(old_hub, "127.0.0.1", 0) as server:
+        port = server.socket.getsockname()[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        links = []
+        thread = EventThread(f"ws://127.0.0.1:{port}/v1/events", "t")
+        thread.connected.connect(links.append, Qt.ConnectionType.DirectConnection)
+        thread.start()
+        try:
+            wait(lambda: links, timeout=5)
+        finally:
+            thread.stop()
+    assert links == [True]
+
+
 def test_the_window_subscribes_to_every_event_the_hub_sends_for_it():
     """TOPICS is kept by hand, and what it misses never arrives, without a word: `history.changed` did not, and
     «История файла» stood still. A new event: a topic for it in app/events.py, or a place in this list, with why."""
