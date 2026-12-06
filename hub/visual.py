@@ -806,6 +806,7 @@ class Visual:
         self._kept: Callable[[], None] | None = None
         self._lent: Callable[[], None] | None = None  # a film's «Стоп» while its director is asked (`lend`)
         self._asking: set[Callable[[], None]] = set()  # the «Стоп» of films being joined that ask now (`asking`)
+        self._note = ""  # what a chat waiting for the card is told while a film keeps it (`keep`)
         self.enhance: enhance.Enhance | None = None  # «Улучшить ролик»'s programs (54.5), set by the server
         self._enhancing: asyncio.Event | None = None  # the «Стоп» of the video being improved now
 
@@ -1211,17 +1212,22 @@ class Visual:
     def keep(self, stop: Callable[[], None], words: str) -> None:
         """A film is being shot (50.7): from now the card stays the Studio's between its scenes - given after one,
         a waiting chat's model would load, and the video model again for the next scene. `stop` - how the film is
-        stopped when the card is taken from it between two scenes; `words` - what a waiting chat is told."""
-        self._kept, self._lent = stop, None
-        self.card.note = words
+        stopped when the card is taken from it between two scenes; `words` - what a waiting chat is told.
+        («Мелочи» С7) The words are the card's while the Studio holds it - the worker says them when it takes the
+        card for the film's scene: a piece of sound holding it now has its own."""
+        self._kept, self._lent, self._note = stop, None, words
+        if self.card.holder == STUDIO:
+            self.card.note = words
 
     def unkeep(self) -> None:
         """The film's shooting is over (50.7): the card is given - by the worker when its job ends, here when none
-        goes on."""
+        goes on. (С7) The film's own words go, not another holder's."""
         self._kept = self._lent = None
         if self._running is None:
             self.card.give(STUDIO)
-        self.card.note = ""
+        if self._note and self.card.note == self._note:
+            self.card.note = ""
+        self._note = ""
 
     def lend(self, stop: Callable[[], None]) -> None:
         """The film lets the card go for a question to its director's model on this computer - the answer comes from
@@ -1308,9 +1314,10 @@ class Visual:
             if self._watching is not None:  # its next look at the progress would load the model again
                 self._watch_stop.set()
                 self._watching.cancel()
-            with contextlib.suppress(httpx.HTTPError):
-                async with httpx.AsyncClient(timeout=30.0) as http:
-                    await http.post(f"{self._url}/api/models/unload/{found['model_id']}")
+            if not found["enhance"]:  # («мелочи» С7) an improvement's programs run past llama-swap: nothing to unload
+                with contextlib.suppress(httpx.HTTPError):
+                    async with httpx.AsyncClient(timeout=30.0) as http:
+                        await http.post(f"{self._url}/api/models/unload/{found['model_id']}")
         return await self._db.acall(lambda conn: job(conn, job_id))
 
     async def remove(self, job_id: str) -> None:
@@ -1608,6 +1615,8 @@ class Visual:
             if self._closing:  # the hub began to stop while it waited for the card (48.10г): it does not begin
                 self.card.give(STUDIO)
                 return
+            if self._kept is not None and self._note:  # (С7) the card is the Studio's: the film's words are its own
+                self.card.note = self._note
             try:
                 self._running = job_id  # the worker's from now (48.10а): ✕ and «Выгрузить» stop it as one going on
                 found = await self._db.acall(functools.partial(job, job_id=job_id))  # «✕» while it waited for the card

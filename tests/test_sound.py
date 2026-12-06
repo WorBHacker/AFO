@@ -1282,6 +1282,39 @@ def test_unload_while_the_join_asks_the_director_on_this_computer_stops_the_film
         near.close()
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_waiting_chat_is_told_who_holds_the_card_and_not_a_film_that_waits_for_it(stand, monkeypatch, tmp_path):
+    """«Мелочи» С7: a film begun keeps the card for its scenes and says so to a chat that waits for it - «видеокарта
+    снимает фильм». It said it at once, whoever held the card: a piece of «Аудио» was being made, and the chat was
+    told a film was being shot. Now the film's words are the card's while the Studio holds it, and its end takes
+    away its own words alone."""
+    from hub.gpu_card import SOUND, WORDS
+    from tests.test_director import _film_of, _until
+    from tests.test_visual import _install
+
+    hub = stand  # noqa: F811
+    model = tmp_path / "film.gguf"
+    model.write_bytes(b"x")
+    _install(hub, "film", SILENT, [{"role": "diffusion-model", "repo": "test/Film-GGUF", "path": model.name,
+                                    "size": 1, "at": str(model)}])  # fmt: skip
+    install(hub, "effects")
+    state = hub.app.state
+    card, filming = state.card, "видеокарта снимает фильм — ответ начнётся после него; «Стоп» в Студии её освободит"
+    film_id = _film_of(hub, [{"mode": "text", "words": "Дождь", "prompt": "rain falls", "frames": 73}])
+    monkeypatch.setenv("FAKE_AUDIO_SLEEP", "30")
+    piece = hub.post("/v1/sound/pieces", json={"kind": "effect", "words": "rain", "seconds": 2}).json()["piece"]
+    _piece(hub, piece["id"], "running")
+    FakeDrawSwap.video_polls = 10_000  # the scene films until it is stopped
+    hub.portal.call(lambda: state.director.shoot(film_id))
+    time.sleep(0.3)
+    assert (card.holder, card.words()) == (SOUND, WORDS[SOUND])  # the old code: the film's words
+    hub.post(f"/v1/sound/pieces/{piece['id']}/cancel")
+    _until(hub, film_id, lambda f: f["scenes"][0]["status"] == "filming" and card.holder == "studio")
+    assert card.words() == filming  # the film's own, now that the Studio holds the card for it
+    hub.portal.call(state.director.stop, film_id)
+    assert (card.holder, card.note) == ("", "")
+
+
 def test_the_same_words_again_are_another_reading_and_never_the_one_made_before(stand):
     """The Studio's audit, Б7. «Прочитать» the same text by the same voice once more gave the same reading to the
     last sample: the piece's number of its making was kept and never given to the voice's engine. And that number

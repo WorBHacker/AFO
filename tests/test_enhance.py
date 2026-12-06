@@ -748,6 +748,8 @@ def test_an_improved_video_is_a_job_of_the_studios_queue_beside_its_source(stand
     stopped = wait_job(hub, stopping, "cancelled", "failed", "done")
     assert stopped["status"] == "cancelled" and stopped["error"] == "" and time.monotonic() - began < 15
     assert not list(media.glob(f"*/{stopping}*")) and not [p for p in media.rglob("*") if p.name.startswith(".")]
+    # («мелочи» С7) its programs run past llama-swap: nothing to unload there - llama-swap was asked for «enhance»
+    assert "enhance" not in FakeDrawSwap.unloaded
     monkeypatch.delenv("FAKE_ENHANCE_SLOW")
 
     db = hub.app.state.db
