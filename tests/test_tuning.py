@@ -954,6 +954,18 @@ def test_a_model_that_did_not_start_is_said_returned_only_when_it_was(hub, setup
     assert "не возвращены" in error and "конфиг возвращён" not in error, error
     assert lc.model_view(setup.read_text(encoding="utf-8"), "big")["ubatch"] == 2048  # what was written stays
 
+    setup.write_bytes(before.encode())
+
+    async def put_back(model_id):  # ВО86 б: the copy's lines put back by another (by hand) while the model loads
+        setup.write_bytes(lc.backups(setup)[-1].read_bytes())
+        return {"ok": False, "error": "out of memory"}
+
+    found = tuner(hub, measured=FASTER)
+    found._check = put_back
+    error = asyncio.run(found.tune("big"))["error"]
+    assert "прежние настройки уже на месте" in error and "не возвращены" not in error, error  # the old code: «не …»
+    assert setup.read_text(encoding="utf-8") == before
+
 
 # --- guessing ahead, measured by llama-server itself (42.4) ---
 

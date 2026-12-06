@@ -590,7 +590,7 @@ class Tuner:
             if record is None:
                 return
             try:
-                after = await self._whole(self._take_back, record)
+                after, _why = await self._whole(self._take_back, record)
             except (OSError, llama_config.ConfigError) as exc:
                 log.warning("the unchecked settings of %s are not taken back now (%s): the record waits",
                             record["model_id"], exc)  # fmt: skip
@@ -643,27 +643,29 @@ class Tuner:
         return backup
 
     @staticmethod
-    def _take_back(record: dict[str, Any]) -> str:
+    def _take_back(record: dict[str, Any]) -> tuple[str, str]:
         """Settings written and not checked taken out of the config, by their record (ВО21; blocking: in a thread,
         under the writers' lock): the whole copy back while the file is as the tuning left it; the model's own lines
         from the copy when another wrote the file since (34.4: what others wrote stays) - under its new id when it
         was renamed since (36.1). Nothing to take back - said in the log, the file as it is: the settings are back
         already (the hub's stop), the copy is gone (ten later writes pushed it out), the model is gone from the file.
-        The file's text after it. A file that is not to be read or replaced now - OSError, ConfigError: nothing is
-        done, the record is the caller's to keep."""
+        The file's text after it, and why (ВО86 б): restored, same (the model's lines are the copy's already - another
+        put them back), gone (the model is gone from the file), no copy, unreadable (the copy is not to be read or
+        merged). A file that is not to be read or replaced now - OSError, ConfigError: nothing is done, the record is
+        the caller's to keep."""
         path, model_id = Path(record["config"]), record["model_id"]
         now = llama_config.read(path)
         if not record["backup"]:
-            return now
+            return now, "no copy"
         backup = path.with_name(record["backup"])
         if not backup.is_file():
             log.warning("the settings tuning wrote for %s were not checked, and the copy %s is gone: they stay",
                         model_id, backup.name)  # fmt: skip
-            return now
+            return now, "no copy"
         if llama_config.fingerprint(now) == record.get("left"):
             llama_config.restore(path, backup)
             log.info("the unchecked settings of %s taken back: the copy %s", model_id, backup.name)
-            return llama_config.read(path)
+            return llama_config.read(path), "restored"
         try:
             source = llama_config.read(backup)
             was = record.get("copy_id") or model_id
@@ -673,14 +675,14 @@ class Tuner:
             back = llama_config.with_block(now, model_id, source)
         except llama_config.ConfigError as exc:
             log.warning("the unchecked settings of %s are not taken back: %s", model_id, exc)
-            return now
+            return now, "unreadable"
         if back == now:
             log.info("nothing of %s to take back: it is gone from the config, or its lines are as the copy %s has them",
                      model_id, backup.name)  # fmt: skip
-            return now
+            return now, "same" if _names(now, model_id) else "gone"
         llama_config.write(path, back)
         log.info("the unchecked settings of %s taken back: its own lines from the copy %s", model_id, backup.name)
-        return back
+        return back, "restored"
 
     def _kill(self) -> None:
         """The measuring program let go - with what it started (a launcher's child would keep the port and the
@@ -1060,7 +1062,7 @@ class Tuner:
             async with llama_config.writing():  # its own model's lines back; what others wrote meanwhile stays
                 record = await self._db.acall(checking)  # as a rename since left it (36.1)
                 now = await asyncio.to_thread(llama_config.read, path)
-                back = await self._whole(self._take_back, record) if record else now
+                back, why = await self._whole(self._take_back, record) if record else (now, "no copy")
                 await self._db.acall(_forget)  # the verdict: not started, taken back
                 await llama_config.reloaded(self._url, list(llama_config.model_blocks(back)))
             error = checked.get("error") or tr("нет ответа")
@@ -1071,6 +1073,9 @@ class Tuner:
             if not _names(back, (record or {}).get("model_id") or model_id):
                 raise _NotStarted(tr("с новыми настройками модель не запустилась ({error}); возвращать нечего — "
                                      "модели уже нет в config.yaml", error=error))  # fmt: skip
+            if why == "same":  # (ВО86 б) another put its lines back meanwhile - by hand, «Вернуть»
+                raise _NotStarted(tr("с новыми настройками модель не запустилась ({error}); прежние настройки уже на "
+                                     "месте", error=error))  # fmt: skip
             raise _NotStarted(tr("с новыми настройками модель не запустилась ({error}); прежние настройки не "
                                  "возвращены — подробности в журнале хаба", error=error))  # fmt: skip
         await self._db.acall(_forget)  # the verdict: started, the settings stay
