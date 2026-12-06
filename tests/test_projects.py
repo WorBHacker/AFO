@@ -154,6 +154,20 @@ def test_git_status_log_and_diff(repo, tmp_path):
     assert projects.git_log(plain.resolve()) == []
 
 
+def test_a_git_whose_hook_does_not_end_is_left_in_its_time(repo):
+    """The small leftovers, Х2 (P2): a git whose hook (here core.fsmonitor) does not end answered GitSilent only when
+    the hook ended - subprocess.run killed git at the deadline and then waited for its pipes, which the hook still
+    held: a hook that never ends held a worker of the hub for ever. Now git and what it started end at the deadline.
+    Real git, a real hook."""
+    run_git(repo, "config", "core.fsmonitor", "sleep 8 #")
+    started = time.monotonic()
+    with pytest.raises(projects.GitSilent):
+        projects.git(repo, "status", timeout=1.0)
+    assert time.monotonic() - started < 4.0  # the old code: the hook's 8 s
+    run_git(repo, "config", "--unset", "core.fsmonitor")
+    assert projects.git(repo, "status", timeout=10.0).returncode == 0
+
+
 # --- the API ---
 
 

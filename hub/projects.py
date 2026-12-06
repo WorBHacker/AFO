@@ -19,6 +19,8 @@ from pathlib import Path
 from types import EllipsisType
 from typing import Any
 
+import psutil
+
 from common import hardlinks, samepath
 from common.i18n import tr
 
@@ -282,18 +284,43 @@ def git(
     does not answer in `timeout` (GIT_TIMEOUT_S when none is given) is GitSilent."""
     env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C.UTF-8", **(env or {})}
     limit = GIT_TIMEOUT_S if timeout is None else timeout
+    command = ["git", "-C", str(root), "-c", "core.quotepath=false", *args]
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE if input is not None else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        creationflags=_NO_WINDOW,
+    )
     try:
-        return subprocess.run(
-            ["git", "-C", str(root), "-c", "core.quotepath=false", *args],
-            input=input,
-            capture_output=True,
-            timeout=limit,
-            env=env,
-            creationflags=_NO_WINDOW,
-            check=False,
-        )
+        out, err = process.communicate(input, timeout=limit)
     except subprocess.TimeoutExpired as exc:
+        # (the small leftovers, Х2) not subprocess.run: it kills git and then waits for its pipes with no limit, and a
+        # hook git started (core.fsmonitor, a hook that hangs) holds them - git and what it started end here, and
+        # what still holds a pipe is not waited for past a second (its reading threads end with the pipe)
+        _end_tree(process.pid)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.communicate(timeout=1.0)
         raise GitSilent(args[0] if args else "", limit) from exc
+    except BaseException:
+        _end_tree(process.pid)
+        raise
+    return subprocess.CompletedProcess(command, process.returncode, out, err)
+
+
+def _end_tree(pid: int) -> None:
+    """git and the programs it started, children first (git's own daemons are left alone while git answers: this is
+    only for a git past its time)."""
+    try:
+        top = psutil.Process(pid)
+        tree = [top, *top.children(recursive=True)]
+    except psutil.Error:
+        return
+    for process in reversed(tree):
+        with contextlib.suppress(psutil.Error):
+            process.kill()
+    psutil.wait_procs(tree, timeout=2.0)
 
 
 def is_repo(root: Path) -> bool:
