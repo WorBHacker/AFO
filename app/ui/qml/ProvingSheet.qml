@@ -274,7 +274,7 @@ Sheet {
                                         anchors.verticalCenter: parent.verticalCenter
                                         color: box.modelData.status === "passed" ? Theme.p.ok : Theme.p.warn
                                         font.family: Theme.uiFont
-                                        font.pixelSize: 15
+                                        font.pixelSize: Theme.font.lg
                                     }
                                     Text {
                                         width: 136

@@ -18,7 +18,7 @@ Sheet {
         implicitHeight: 24
         implicitWidth: label.implicitWidth + 26
         hoverEnabled: true
-        background: Rectangle { radius: 5; color: toggle.on ? Theme.p.item_selected : (toggle.hovered ? Theme.p.item_hover : "transparent")
+        background: Rectangle { radius: Theme.radius.md; color: toggle.on ? Theme.p.item_selected : (toggle.hovered ? Theme.p.item_hover : "transparent")
                                 border.color: toggle.on ? Theme.p.accent : Theme.p.hairline }
         contentItem: Text {
             id: label

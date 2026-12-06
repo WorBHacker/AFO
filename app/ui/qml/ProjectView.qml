@@ -1366,7 +1366,7 @@ Item {
                         ToolTip.visible: hovered
                         ToolTip.delay: 700
                         ToolTip.text: modelData.tip
-                        background: Rectangle { radius: 5; color: entry.hovered ? Theme.p.item_hover : "transparent" }
+                        background: Rectangle { radius: Theme.radius.md; color: entry.hovered ? Theme.p.item_hover : "transparent" }
                         contentItem: Item {
                             SymbolBadge {
                                 id: entryBadge

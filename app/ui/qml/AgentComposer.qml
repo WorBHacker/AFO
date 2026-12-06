@@ -138,7 +138,7 @@ Item {
                     text: qsTr("Ограничения задачи")
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 15
+                    font.pixelSize: Theme.font.lg
                     font.weight: Font.DemiBold
                 }
                 Hint { text: qsTr("Упрётся в любое — остановится и напишет, что успел. Можно оставить как есть.") }

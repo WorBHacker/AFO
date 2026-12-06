@@ -162,7 +162,7 @@ Popup {
                             text: qsTr("сейчас")
                             color: Theme.p.accent
                             font.family: Theme.uiFont
-                            font.pixelSize: 10
+                            font.pixelSize: Theme.font.xs
                         }
                     }
                 }

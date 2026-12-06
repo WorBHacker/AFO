@@ -22,7 +22,7 @@ Rectangle {
         x: 1; y: 1
         width: parent.width - 2
         height: 34
-        radius: 7
+        radius: Theme.radius.lg
         color: Theme.p.code_head
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 8; color: Theme.p.code_head }
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.p.hairline }

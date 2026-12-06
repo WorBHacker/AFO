@@ -64,7 +64,7 @@ Rectangle {
                         hoverEnabled: true
                         onClicked: { Terminals.openTerminal(modelData.id); panel.focusScreen() }
                         background: Rectangle {
-                            radius: 5
+                            radius: Theme.radius.md
                             color: tab.modelData.selected ? Theme.p.item_selected : (tab.hovered ? Theme.p.item_hover : "transparent")
                         }
                         contentItem: Item {

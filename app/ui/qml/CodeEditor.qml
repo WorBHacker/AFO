@@ -105,7 +105,7 @@ Item {
                 y: from.y
                 width: Math.max(2, to.x - from.x)
                 height: from.height
-                radius: 2
+                radius: Theme.radius.xs
                 color: modelData[2] ? Theme.p.find_current : Theme.p.find_match
             }
         }

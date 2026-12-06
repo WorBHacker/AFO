@@ -21,7 +21,7 @@ Popup {
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     Overlay.modal: Rectangle { color: Theme.dark ? Qt.rgba(0.02, 0.02, 0.03, 0.75) : Qt.rgba(0.1, 0.1, 0.12, 0.55) }
-    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 110 } }
+    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.move.normal } }
     background: Rectangle { radius: Theme.radius.xl; color: Theme.p.popup; border.color: Theme.p.hairline_strong }
 
     contentItem: Item {

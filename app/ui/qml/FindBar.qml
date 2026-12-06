@@ -70,7 +70,7 @@ Rectangle {
         focusPolicy: Qt.NoFocus  // the field keeps the focus: Enter, F3 and Esc go on working
         anchors.verticalCenter: parent.verticalCenter
         background: Rectangle {
-            radius: 5
+            radius: Theme.radius.md
             color: toggle.checked ? Theme.p.selection : toggle.hovered ? Theme.p.item_hover : "transparent"
             border.color: toggle.checked ? Theme.p.accent : "transparent"
         }

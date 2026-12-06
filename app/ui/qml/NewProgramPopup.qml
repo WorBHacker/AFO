@@ -17,8 +17,8 @@ Popup {
     padding: 18
     modal: false
     closePolicy: Popup.NoAutoClose
-    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 140 } }
-    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100 } }
+    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.move.normal } }
+    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Theme.move.fast } }
 
     // from Programs itself: this handler may run before `current` and `offering` follow the same signal. While the
     // open chat's approval card is up, the question waits: that chat stands still, a program does not
@@ -81,7 +81,7 @@ Popup {
                 elide: Text.ElideRight
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 15
+                font.pixelSize: Theme.font.xl
                 font.weight: Font.DemiBold
             }
             Text {

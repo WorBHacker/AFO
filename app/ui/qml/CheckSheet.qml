@@ -34,7 +34,7 @@ Sheet {
                 y: 6
                 width: 9
                 height: 9
-                radius: 5
+                radius: Theme.radius.md
                 color: sheet.tone(line.modelData.tone)
             }
             Column {

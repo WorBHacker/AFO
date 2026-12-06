@@ -119,7 +119,7 @@ Item {
                     text: Approvals.count
                     color: Theme.p.on_accent
                     font.family: Theme.uiFont
-                    font.pixelSize: 10
+                    font.pixelSize: Theme.font.xs
                     font.weight: Font.DemiBold
                 }
             }

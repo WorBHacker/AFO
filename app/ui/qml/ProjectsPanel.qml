@@ -102,7 +102,7 @@ Item {
                         Projects.search(searchField.text, regexToggle.checked, caseToggle.checked)
                 }
                 background: Rectangle {
-                    radius: 5
+                    radius: Theme.radius.md
                     color: toggle.checked ? Theme.p.item_selected : (toggle.hovered ? Theme.p.item_hover : "transparent")
                     border.color: toggle.checked ? Theme.p.accent : "transparent"
                 }
