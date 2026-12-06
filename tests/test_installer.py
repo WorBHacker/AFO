@@ -526,6 +526,30 @@ def test_the_code_signing_policy_and_the_privacy_policy_are_where_signpath_asks(
     assert "VersionInfoProductName=AFO" in iss and "VersionInfoProductVersion={#AppVersion}" in iss
 
 
+def test_the_readmes_say_how_a_mac_takes_afo():
+    """M4.3 (the user's answer to the plan's question 1, 2026-12-06: «Пока ad-hoc»): both READMEs tell a Mac's install
+    as the build makes it - the disk image's name, Apple's chip, the oldest macOS (installer/build.py's MIN_MACOS), the
+    first opening past Gatekeeper; that AFO.app is signed ad hoc only and macOS asks for its permissions again after
+    an update (an ad-hoc program's identity is its build's hash); how a Mac's checkout is set up and built."""
+    oldest = f"macOS {build.MIN_MACOS.removesuffix('.0')}"
+    for readme, image, gatekeeper, ad_hoc, again in (
+        ("README.md", "AFO-<версия>.dmg", "Конфиденциальность и безопасность", "ad-hoc", "снова"),
+        ("README.en.md", "AFO-<version>.dmg", "Privacy & Security", "ad hoc", "again"),
+    ):
+        text = (ROOT / readme).read_text(encoding="utf-8")
+        install = re.search(r"\n## (Install|Установка)\n(.*?)\n## ", text, re.S).group(2)
+        assert image in install and oldest in install and "Apple" in install and gatekeeper in install, readme
+        assert build.APP in install and ad_hoc in install and again in install, readme
+        assert "~/Library/Application Support/AFO" in install, readme  # where the data stays (common/paths.py)
+        policy = text.split("Code signing policy\n", 1)[1].split("\n## ", 1)[0]
+        assert ad_hoc in policy and build.APP in policy, readme
+        development = re.search(r"\n## (Development|Разработка)\n(.*?)\n## ", text, re.S).group(2)
+        assert "requirements-macos.lock" in development and ".venv/bin/python" in development, readme
+        assert "build/dist/AFO-<" in development and "xcode-select --install" in development, readme
+        licence = re.search(r"\n## (License|Лицензия)\n(.*)", text, re.S).group(2)
+        assert "Contents/Resources/python/lib/python3.14" in licence, readme
+
+
 def test_the_wizard_agrees_with_the_program():
     """installer/afo.iss: for the current user, no administrator; Russian and English; the Start menu's shortcut is
     the window's taskbar button (one app id); the login value is the one Settings turns on and off; an update replaces
