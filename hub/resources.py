@@ -16,6 +16,7 @@ import threading
 import time
 import weakref
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -239,9 +240,12 @@ def _keep_seen(conn, paths: list[str]) -> None:
 
 
 async def llama_swap_answers(url: str, transport: httpx.AsyncBaseTransport | None = None) -> bool:
-    """llama-swap answers at `url`: its /running, as the status monitor reads it - not just any program on its port."""
+    """llama-swap answers at `url`: its /running, as the status monitor reads it - not just any program on its port.
+    («Доделки», after П3) A connection to this computer itself is given as long as `autostart.answers` gives it: one
+    that is down cost ≈2 s a look."""
+    connect = autostart.CONNECT_S.get(urlsplit(url).hostname or "", ANSWER_S)
     try:
-        async with httpx.AsyncClient(timeout=ANSWER_S, transport=transport) as http:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(ANSWER_S, connect=connect), transport=transport) as http:
             response = await http.get(f"{url.rstrip('/')}/running")
         return response.status_code == 200 and isinstance(response.json().get("running"), list)
     except httpx.HTTPError, ValueError, AttributeError:

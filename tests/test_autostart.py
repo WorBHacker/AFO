@@ -199,6 +199,17 @@ def test_a_llama_swap_that_is_down_is_seen_at_once_and_a_slow_one_still_answers(
         slow.server_close()
 
 
+def test_the_resources_look_at_a_llama_swap_that_is_down_is_quick_too():
+    """«Доделки», after П3: the other look whether llama-swap answers - its /running, as the status and the wizard ask
+    (`resources.llama_swap_answers`) - waited out the same ≈2 s of Windows for a llama-swap that is down. Real socket
+    on 127.0.0.1."""
+    from hub import resources
+
+    began = time.monotonic()
+    assert not asyncio.run(resources.llama_swap_answers(f"http://127.0.0.1:{free_port()}"))
+    assert time.monotonic() - began < 1.0  # the old code: ≈2 s
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="a session; on Windows a process group of its own")
 def test_llama_swap_starts_in_a_session_of_its_own(tmp_path):
     """The macOS plan, M1.3а: llama-swap outlives the hub (D2) - on a Mac also when the hub's process group is ended
