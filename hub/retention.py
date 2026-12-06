@@ -141,15 +141,26 @@ def prune_snapshots(db: Database, folder: Path, *, days: int, max_bytes: int, no
     return _thin(found, cutoff, max_bytes, still)
 
 
+def _emptied(folder: Path, gone: list[Path]) -> None:
+    """(the Studio's audit, А5) only the folders this pruning emptied, up to `folder`. It removed every empty folder it
+    met - and a work going on makes its folders before it fills them: «Улучшить» its `.<video>.work` with the
+    frames' folders, a picture its month's folder, a message its own before the file, the agent's screen its run's
+    (computer._journal, «мелочи» С1). The folder went from under the work, and the work failed."""
+    for parent in sorted({path.parent for path in gone}, key=lambda p: len(p.parts), reverse=True):
+        while parent != folder and folder in parent.parents:
+            try:
+                parent.rmdir()  # refuses a folder that is not empty
+            except OSError:
+                break
+            parent = parent.parent
+
+
 def prune_screens(folder: Path, *, days: int, max_bytes: int, now: float | None = None) -> int:
-    """The agent's screen snapshots (data/computer/<run>/*.png); a run's folder left empty goes too."""
+    """The agent's screen snapshots (data/computer/<run>/*.png); a run's folder this pass left empty goes too."""
     now = time.time() if now is None else now
-    removed = _thin(_files(folder, "*/*.png"), now - days * 86400, max_bytes)
-    if folder.is_dir():
-        for run in folder.iterdir():
-            with contextlib.suppress(OSError):
-                if run.is_dir() and not any(run.iterdir()):
-                    run.rmdir()
+    gone: list[Path] = []
+    removed = _thin(_files(folder, "*/*.png"), now - days * 86400, max_bytes, gone=gone)
+    _emptied(folder, gone)
     return removed
 
 
@@ -188,17 +199,7 @@ def prune_copies(folder: Path, pattern: str, *, days: int, max_bytes: int, now: 
     found = [f for f in _files(folder, pattern) if not keep or owner(f[0].name) not in keep]
     gone: list[Path] = []
     removed = _thin(found, now - days * 86400, max_bytes, gone=gone)
-    # (the Studio's audit, А5) only the folders this pruning emptied, up to `folder`. It removed every empty folder it
-    # met - and a work going on makes its folders before it fills them: «Улучшить» its `.<video>.work` with the
-    # frames' folders, a picture its month's folder, a message its own before the file. The folder went from under
-    # the work, and the work failed
-    for parent in sorted({path.parent for path in gone}, key=lambda p: len(p.parts), reverse=True):
-        while parent != folder and folder in parent.parents:
-            try:
-                parent.rmdir()  # refuses a folder that is not empty
-            except OSError:
-                break
-            parent = parent.parent
+    _emptied(folder, gone)
     return removed
 
 

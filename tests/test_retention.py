@@ -67,8 +67,10 @@ def test_screens_and_logs_go_past_the_term_and_over_the_size(tmp_path):
     aged(screens / "run1" / "old.png", 120)
     aged(screens / "run2" / "a.png", 10)
     aged(screens / "run2" / "b.png", 5)
+    (screens / "run3").mkdir()  # a run's folder just made: its first snapshot is being written (computer._journal)
     assert retention.prune_screens(screens, days=90, max_bytes=10**9) == 1
     assert not (screens / "run1").exists()  # a run's folder left empty goes too
+    assert (screens / "run3").is_dir()  # not one this pass did not empty: the snapshot's write would fail
     assert retention.prune_screens(screens, days=90, max_bytes=150) == 1
     assert [p.name for p in (screens / "run2").iterdir()] == ["b.png"]
 
