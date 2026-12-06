@@ -33,9 +33,9 @@ SCRIPTS_SAID = ".exe" if os.name == "nt" else "llama-swap или .sh или .com
 
 
 def script_run(script: Path) -> list[str] | str:
-    """What runs a start script: cmd inside the quotes it keeps on Windows (the settings' audit, Н55), the shell on a
-    Mac (M1.5)."""
-    return f'cmd.exe /d /s /c "call "{script}""' if os.name == "nt" else ["/bin/sh", str(script)]
+    """What runs a start script: cmd inside the quotes it keeps on Windows (the settings' audit, Н55), the path in its
+    environment (N1 б); the shell on a Mac (M1.5)."""
+    return 'cmd.exe /d /s /c ""%AFO_START%""' if os.name == "nt" else ["/bin/sh", str(script)]
 
 
 @pytest.fixture(autouse=True)
@@ -101,6 +101,7 @@ class FakeLlamaSwap:
     def __init__(self, up=False):
         self.up = up
         self.starts = []
+        self.envs = []
 
     def transport(self):
         def answer(request):
@@ -110,8 +111,9 @@ class FakeLlamaSwap:
 
         return httpx.MockTransport(answer)
 
-    def starter(self, command, cwd, log_file):
+    def starter(self, command, cwd, log_file, env=None):
         self.starts.append((command, log_file))
+        self.envs.append(env)
         self.up = True
 
 
@@ -131,11 +133,12 @@ def test_llama_swap_is_started_only_when_it_is_down_and_wanted(tmp_path):
     assert ensure(down, wanted=False, tmp_path=tmp_path) == "off" and down.starts == []
     assert ensure(down, tmp_path=tmp_path) == "started"
     assert down.starts == [(script_run(script), tmp_path / "logs" / "out.log")]
+    assert down.envs == [{"AFO_START": str(script)} if os.name == "nt" else None]
     remote = FakeLlamaSwap()
     assert ensure(remote, url="http://192.168.0.5:8080", tmp_path=tmp_path) == "remote" and remote.starts == []
 
     class Stuck(FakeLlamaSwap):
-        def starter(self, command, cwd, log_file):
+        def starter(self, command, cwd, log_file, env=None):
             self.starts.append(command)  # started, but never answers within the wait
 
     assert ensure(Stuck(), tmp_path=tmp_path) == "slow"
@@ -452,16 +455,18 @@ def test_a_start_script_in_a_folder_with_signs_in_its_name_starts(tmp_path):
     """The settings' audit, Н55: the script that starts llama-swap was run as `cmd /c <path>`, and cmd reads `&`,
     `(`, `)` in a path as its own signs - `D:\\Tools&Co\\start.cmd` ran `D:\\Tools` and then `Co\\start.cmd`, and with
     spaces the quotes were taken off and the path split again. Now the script is called inside quotes cmd keeps.
-    Real folders, a real cmd, a real file written by each script."""
+    N1 б: a `%` in a folder's name was cmd's own sign too - `a%PATH%b` ran a folder named after the PATH; now the
+    path comes in the environment. Real folders, a real cmd, a real file written by each script."""
     import time
 
     log = tmp_path / "logs" / "out.log"
-    for folder in ("a&b", "Program Files (x86)", "с пробелом & знаком", "two  spaces (1)"):
+    for folder in ("a&b", "Program Files (x86)", "с пробелом & знаком", "two  spaces (1)", "a%PATH%b", "100%"):
         place = tmp_path / folder
         place.mkdir()
         script = place / "start llama-swap.cmd"
         script.write_bytes(b'@echo off\r\necho started> "%~dp0started.txt"\r\n')
-        autostart.spawn(autostart.start_command(script, "http://127.0.0.1:9"), place, log)
+        autostart.spawn(autostart.start_command(script, "http://127.0.0.1:9"), place, log,
+                        env=autostart.start_env(script))  # fmt: skip
         deadline = time.monotonic() + 10
         while not (place / "started.txt").is_file() and time.monotonic() < deadline:
             time.sleep(0.1)

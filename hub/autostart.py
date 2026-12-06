@@ -456,20 +456,30 @@ def is_program(path: Path) -> bool:
     return path.suffix.lower() == ".exe" if os.name == "nt" else not path.suffix
 
 
+START_VARIABLE = "AFO_START"  # a start script's path, given to Windows' cmd in its environment (start_env)
+
+
 def start_command(script: Path, url: str) -> list[str] | str:
     """The command for a script - Windows' cmd, a Mac's `/bin/sh` (it needs no x bit and no #! line) - or for
     llama-swap itself with the config and the address it should listen on.
 
-    On Windows a script is called inside quotes that cmd keeps (the settings' audit, Н55): `cmd /c <path>` read `&`,
+    On Windows a script is run inside quotes that cmd keeps (the settings' audit, Н55): `cmd /c <path>` read `&`,
     `(`, `)` of a folder's name as cmd's own signs and split the path - `/s` takes off only the outer pair, and inside
-    the inner one they are letters. (A `%` in a path cmd still reads as its own: rare in a folder's name.)"""
+    the inner one they are letters. The path itself comes in the environment (start_env, N1 б): cmd expands the
+    variable once and does not read its value again, so a `%` in a folder's name (`a%PATH%b`) is a letter too - in
+    the command, or after `call`, cmd took it for a variable of its own."""
     if not is_program(script):
-        return f'cmd.exe /d /s /c "call "{script}""' if os.name == "nt" else ["/bin/sh", str(script)]
+        return f'cmd.exe /d /s /c ""%{START_VARIABLE}%""' if os.name == "nt" else ["/bin/sh", str(script)]
     from .llama_config import config_path
 
     parts = urlsplit(url)
     listen = f"{parts.hostname or '127.0.0.1'}:{parts.port or 8080}"
     return [str(script), "--config", str(config_path()), "--listen", listen, "--watch-config"]
+
+
+def start_env(script: Path) -> dict[str, str] | None:
+    """What start_command's command needs in its environment besides the hub's own: a script's path on Windows."""
+    return {START_VARIABLE: str(script)} if os.name == "nt" and not is_program(script) else None
 
 
 def load_choices(conn: sqlite3.Connection) -> None:
@@ -635,17 +645,18 @@ async def answers(url: str, transport: httpx.AsyncBaseTransport | None = None) -
     return response.status_code < 500
 
 
-def spawn(command: list[str] | str, cwd: Path, log_file: Path) -> None:
+def spawn(command: list[str] | str, cwd: Path, log_file: Path, env: dict[str, str] | None = None) -> None:
     """The command on its own, hidden: it outlives the hub (D2). Inside a job that forbids leaving, it ends with it. A
-    process group of its own on Windows, a session of its own on a Mac (M1.3а): Ctrl+C to the hub is not its end."""
+    process group of its own on Windows, a session of its own on a Mac (M1.3а): Ctrl+C to the hub is not its end.
+    `env`: variables it gets besides the hub's own (start_env)."""
     log_file.parent.mkdir(parents=True, exist_ok=True)
     flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
     with open(log_file, "ab") as out:
         for extra in (BREAKAWAY, 0) if os.name == "nt" else (0,):
             try:
                 subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                 creationflags=flags | extra, close_fds=True,
-                                 start_new_session=os.name != "nt")  # fmt: skip
+                                 creationflags=flags | extra, close_fds=True, start_new_session=os.name != "nt",
+                                 env={**os.environ, **env} if env else None)  # fmt: skip
                 return
             except PermissionError:
                 continue
@@ -670,7 +681,7 @@ async def ensure_llama_swap(url: str, script: Path, wanted: bool, log_file: Path
     if not script.is_file():
         return "missing"
     log.info("llama-swap does not answer on %s: starting %s", url, script)
-    await asyncio.to_thread(starter, start_command(script, url), script.parent, log_file)
+    await asyncio.to_thread(starter, start_command(script, url), script.parent, log_file, env=start_env(script))
     deadline = asyncio.get_running_loop().time() + ready_timeout
     while asyncio.get_running_loop().time() < deadline:
         await asyncio.sleep(0.5)
