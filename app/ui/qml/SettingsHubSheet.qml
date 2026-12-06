@@ -14,7 +14,7 @@ Sheet {
         wrapMode: Text.Wrap
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     // 43.9: another program holds the hub's own port - where its address was typed by hand, the new one goes
     Text {
@@ -25,11 +25,11 @@ Sheet {
         wrapMode: Text.Wrap
         color: Theme.p.warn
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     Flow {
         width: parent.width
-        spacing: 8
+        spacing: Theme.gap.md
         PlainButton { iconName: "refresh"; text: qsTr("Обновить список моделей"); onClicked: App.syncModels() }
         PlainButton { iconName: "folder"; text: qsTr("Открыть папку данных"); onClicked: App.openFolder(App.dataDir) }
         PlainButton {
@@ -55,7 +55,7 @@ Sheet {
         text: qsTr("Хранение: копии файлов — до и после правок моделей и все версии файлов проектов (для отката и «Истории файла»), снимки экрана агента, журналы терминалов, картинки из «Нарисовать» и файлы проекта, заменённые при переносе правок из песочницы. Старше срока или сверх предела — удаляются, сначала самые старые; разговоры, задачи и расходы хранятся всегда.")
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     // the terms and «Сейчас: …» as they are now, not as at the connect (the settings' audit, Н49)
     onOpened: App.loadRetention()
@@ -76,8 +76,8 @@ Sheet {
 
     Flow {
         width: parent.width
-        spacing: 8
-        Text { text: qsTr("Хранить, дней"); color: Theme.p.text_soft; font.family: Theme.uiFont; font.pixelSize: 13; height: 34; verticalAlignment: Text.AlignVCenter }
+        spacing: Theme.gap.md
+        Text { text: qsTr("Хранить, дней"); color: Theme.p.text_soft; font.family: Theme.uiFont; font.pixelSize: Theme.font.md; height: 34; verticalAlignment: Text.AlignVCenter }
         Field {
             id: keepDays
             objectName: "retentionDays"
@@ -85,7 +85,7 @@ Sheet {
             enabled: !!App.retention.days  // off until the hub has said its terms
             onEditingFinished: App.setRetention(text, keepGb.text)
         }
-        Text { text: qsTr("не больше, ГБ каждого вида"); color: Theme.p.text_soft; font.family: Theme.uiFont; font.pixelSize: 13; height: 34; verticalAlignment: Text.AlignVCenter }
+        Text { text: qsTr("не больше, ГБ каждого вида"); color: Theme.p.text_soft; font.family: Theme.uiFont; font.pixelSize: Theme.font.md; height: 34; verticalAlignment: Text.AlignVCenter }
         Field {
             id: keepGb
             objectName: "retentionGb"
@@ -110,7 +110,7 @@ Sheet {
         text: qsTr("можно: от 7 до 3650 дней, от 0,1 до 1000 ГБ")
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     Text {
         objectName: "retentionUsage"
@@ -120,6 +120,6 @@ Sheet {
         text: App.retention.usage ? qsTr("Сейчас: %1").arg(App.retention.usage) : ""
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 }

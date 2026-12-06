@@ -14,7 +14,7 @@ Sheet {
         text: qsTr("Программы, которыми агент может управлять: хаб находит их сам и спрашивает о каждой новой.")
         color: Theme.p.text_soft
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
     PlainButton {
         objectName: "openPrograms"
@@ -31,12 +31,12 @@ Sheet {
     SectionTitle { text: qsTr("Тихие часы") }
     Row {
         objectName: "quietHours"
-        spacing: 8
+        spacing: Theme.gap.md
         Text {
             text: qsTr("Тихие часы: с")
             color: Theme.p.text_soft
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             anchors.verticalCenter: parent.verticalCenter
         }
         Field {
@@ -50,7 +50,7 @@ Sheet {
             text: qsTr("до")
             color: Theme.p.text_soft
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             anchors.verticalCenter: parent.verticalCenter
         }
         Field {
@@ -76,6 +76,6 @@ Sheet {
         text: Schedules.quietText + "."
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 }

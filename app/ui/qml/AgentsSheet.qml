@@ -17,13 +17,13 @@ Sheet {
         implicitHeight: 28
         implicitWidth: Math.min(checkLabel.implicitWidth + 30, parent && parent.width > 0 ? parent.width : Infinity)
         hoverEnabled: true
-        background: Rectangle { radius: 6; color: check.hovered ? Theme.p.item_hover : "transparent" }
+        background: Rectangle { radius: Theme.radius.md; color: check.hovered ? Theme.p.item_hover : "transparent" }
         contentItem: Item {
             Rectangle {
                 x: 6
                 width: 14
                 height: 14
-                radius: 3
+                radius: Theme.radius.xs
                 anchors.verticalCenter: parent.verticalCenter
                 color: check.on ? Theme.p.accent : "transparent"
                 border.color: check.on ? Theme.p.accent : Theme.p.hairline_strong
@@ -38,7 +38,7 @@ Sheet {
                 text: check.text
                 color: check.on ? Theme.p.text : Theme.p.muted
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
             }
         }
     }
@@ -48,14 +48,14 @@ Sheet {
         elide: Text.ElideRight
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
         font.weight: Font.DemiBold
     }
 
     // ---------- the profiles ----------
     Flow {
         width: parent.width
-        spacing: 6
+        spacing: Theme.gap.sm
         Repeater {
             model: Agents.profiles
             delegate: Chip {
@@ -82,7 +82,7 @@ Sheet {
     Rectangle {
         width: parent.width
         height: 120
-        radius: 6
+        radius: Theme.radius.md
         color: Theme.p.card
         border.color: instructions.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
         ScrollView {
@@ -98,7 +98,7 @@ Sheet {
                 color: Theme.p.text
                 selectionColor: Theme.p.selection
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
                 padding: 10
                 background: null
                 onEditingFinished: Agents.setField("instructions", text)
@@ -106,7 +106,7 @@ Sheet {
         }
     }
     Row {
-        spacing: 8
+        spacing: Theme.gap.md
         PlainButton {
             id: modelButton
             objectName: "agentModel"
@@ -132,7 +132,7 @@ Sheet {
     Label { text: qsTr("Инструменты") }
     Flow {
         width: parent.width
-        spacing: 2
+        spacing: Theme.gap.xxs
         Repeater {
             model: Agents.toolChoices
             delegate: Check {
@@ -146,7 +146,7 @@ Sheet {
     Label { text: qsTr("Проекты") }
     Flow {
         width: parent.width
-        spacing: 2
+        spacing: Theme.gap.xxs
         Repeater {
             model: Agents.projectChoices
             delegate: Check {
@@ -158,7 +158,7 @@ Sheet {
         }
     }
     Row {
-        spacing: 8
+        spacing: Theme.gap.md
         Field {
             objectName: "profileSteps"
             width: 150
@@ -180,7 +180,7 @@ Sheet {
         }
     }
     Row {
-        spacing: 8
+        spacing: Theme.gap.md
         PlainButton { objectName: "saveAgent"; kind: "primary"; iconName: "check"; text: qsTr("Сохранить"); onClicked: Agents.save() }
         PlainButton {
             visible: Agents.draft.saved
@@ -201,11 +201,11 @@ Sheet {
         text: qsTr("Цена задачи: %1").arg(Agents.estimate)
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     Row {
         width: parent.width
-        spacing: 8
+        spacing: Theme.gap.md
         Field {
             id: task
             objectName: "profileTask"
@@ -229,7 +229,7 @@ Sheet {
     Column {
         objectName: "agentRuns"
         width: parent.width
-        spacing: 2
+        spacing: Theme.gap.xxs
         Repeater {
             model: Agents.runs
             delegate: Item {
@@ -238,7 +238,7 @@ Sheet {
                 width: parent.width
                 height: 46
                 HoverHandler { id: runHover }
-                Rectangle { anchors.fill: parent; radius: 6; color: runHover.hovered ? Theme.p.item_hover : "transparent" }
+                Rectangle { anchors.fill: parent; radius: Theme.radius.md; color: runHover.hovered ? Theme.p.item_hover : "transparent" }
                 Icon {
                     x: 8
                     anchors.verticalCenter: parent.verticalCenter
@@ -256,7 +256,7 @@ Sheet {
                         elide: Text.ElideRight
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                     }
                     Text {
                         width: parent.width
@@ -264,7 +264,7 @@ Sheet {
                         elide: Text.ElideRight
                         color: run.modelData.level === "error" ? Theme.p.error : Theme.p.faint
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                     }
                 }
                 Row {
@@ -272,7 +272,7 @@ Sheet {
                     anchors.right: parent.right
                     anchors.rightMargin: 4
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 4
+                    spacing: Theme.gap.xs
                     PlainButton {
                         visible: run.modelData.active
                         implicitHeight: 28

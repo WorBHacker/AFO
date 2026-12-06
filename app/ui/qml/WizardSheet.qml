@@ -28,7 +28,7 @@ Sheet {
         wrapMode: Text.Wrap
         color: Theme.p.text_soft
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
         lineHeight: 1.3
     }
 
@@ -47,7 +47,7 @@ Sheet {
     }
     Note { visible: Setup.why !== ""; text: Setup.why; color: Theme.p.muted }
     Note { visible: Setup.memoryText !== ""; text: Setup.memoryText; color: Theme.p.muted }
-    Note { visible: Setup.pageAdvice !== ""; text: Setup.pageAdvice; color: Theme.p.warn; font.pixelSize: 12 }
+    Note { visible: Setup.pageAdvice !== ""; text: Setup.pageAdvice; color: Theme.p.warn; font.pixelSize: Theme.font.sm }
     Note { visible: Setup.picturesText !== ""; text: Setup.picturesText; color: Theme.p.muted }
 
     SectionTitle { text: qsTr("Движок") }
@@ -63,12 +63,12 @@ Sheet {
         visible: Setup.jobStatus === "downloading"
         width: parent.width
         height: 6
-        radius: 3
+        radius: height / 2
         color: Theme.p.hairline
         Rectangle {
             width: parent.width * Math.min(Setup.jobPercent, 100) / 100
             height: parent.height
-            radius: 3
+            radius: Theme.radius.xs
             color: Theme.p.accent
         }
     }
@@ -76,14 +76,14 @@ Sheet {
         visible: Setup.jobText !== ""
         text: Setup.jobText
         color: Setup.jobStatus === "failed" ? Theme.p.error : Setup.jobStatus === "done" ? Theme.p.ok : Theme.p.muted
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     Note {
         objectName: "wizardUpdate"
         visible: !Setup.needed && Setup.updateText !== ""
         text: Setup.updateText
         color: Theme.p.muted
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     PlainButton {
         objectName: "wizardUpdateEngine"
@@ -104,7 +104,7 @@ Sheet {
         visible: !Setup.needed && Setup.newestAvailable && Setup.jobStatus !== "downloading"
         text: Setup.newestText
         color: Theme.p.muted
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     PlainButton {
         objectName: "wizardNewestEngine"
@@ -114,7 +114,7 @@ Sheet {
         onClicked: Setup.putNewest()
     }
     Row {
-        spacing: 8
+        spacing: Theme.gap.md
         PlainButton {
             objectName: "wizardInstallEngine"
             visible: Setup.needed && Setup.jobStatus !== "downloading" && Setup.jobStatus !== "starting"
@@ -150,7 +150,7 @@ Sheet {
             required property var modelData
             width: parent ? parent.width : 600
             height: cardColumn.height + 24
-            radius: 8
+            radius: Theme.radius.lg
             color: Theme.p.card
             border.color: Theme.p.hairline
             Column {
@@ -158,26 +158,26 @@ Sheet {
                 x: 14
                 y: 12
                 width: parent.width - 28
-                spacing: 6
+                spacing: Theme.gap.sm
                 Text {
                     width: parent.width
                     wrapMode: Text.Wrap
                     text: card.modelData.title + " — " + card.modelData.what
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 14
+                    font.pixelSize: Theme.font.lg
                     font.weight: Font.DemiBold
                 }
                 Row {
-                    spacing: 6
-                    Rectangle { width: 8; height: 8; radius: 4; color: sheet.tone(card.modelData.tone); anchors.verticalCenter: parent.verticalCenter }
+                    spacing: Theme.gap.sm
+                    Rectangle { width: 8; height: 8; radius: height / 2; color: sheet.tone(card.modelData.tone); anchors.verticalCenter: parent.verticalCenter }
                     Text {
                         width: Math.max(0, Math.min(implicitWidth, cardColumn.width - 14))
                         elide: Text.ElideRight
                         text: [card.modelData.name, card.modelData.offer, card.modelData.words].filter(s => s).join(" · ")
                         color: Theme.p.text_soft
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                         anchors.verticalCenter: parent.verticalCenter
                     }
                 }
@@ -194,7 +194,7 @@ Sheet {
         }
     }
     Row {
-        spacing: 8
+        spacing: Theme.gap.md
         visible: Setup.loaded && !Setup.needed
         PlainButton {
             iconName: "layers"
@@ -205,7 +205,7 @@ Sheet {
 
     Item { width: 1; height: 6 }
     Row {
-        spacing: 8
+        spacing: Theme.gap.md
         PlainButton {
             objectName: "wizardLater"
             text: qsTr("Позже")

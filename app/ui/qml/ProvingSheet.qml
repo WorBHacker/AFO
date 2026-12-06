@@ -16,12 +16,12 @@ Sheet {
         wrapMode: Text.Wrap
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     component Line: Text {
         color: Theme.p.text
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
     component Tick: AbstractButton {
         id: tick
@@ -32,11 +32,11 @@ Sheet {
         hoverEnabled: true
         contentItem: Row {
             id: tickRow
-            spacing: 8
+            spacing: Theme.gap.md
             Rectangle {
                 width: 16
                 height: 16
-                radius: 4
+                radius: Theme.radius.sm
                 anchors.verticalCenter: parent.verticalCenter
                 color: tick.on ? Theme.p.accent : "transparent"
                 border.color: tick.on ? Theme.p.accent : Theme.p.hairline_strong
@@ -48,7 +48,7 @@ Sheet {
                 text: tick.text
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
                 anchors.verticalCenter: parent.verticalCenter
             }
         }
@@ -67,7 +67,7 @@ Sheet {
             required property int index
             width: parent.width
             height: taskBody.height + 20
-            radius: 8
+            radius: Theme.radius.lg
             color: Theme.p.card
             border.color: Theme.p.hairline
             Column {
@@ -75,15 +75,15 @@ Sheet {
                 x: 14
                 y: 10
                 width: parent.width - tryButton.width - 40
-                spacing: 4
+                spacing: Theme.gap.xs
                 Row {
-                    spacing: 8
+                    spacing: Theme.gap.md
                     Line { text: modelData.title; font.weight: Font.DemiBold }
                     Text {
                         text: modelData.level
                         color: modelData.grade === "hard" ? Theme.p.warn : Theme.p.faint
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                         anchors.verticalCenter: parent.verticalCenter
                     }
                 }
@@ -123,7 +123,7 @@ Sheet {
                 id: tryButtons
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 4
+                spacing: Theme.gap.xs
                 PlainButton { implicitHeight: 26; text: qsTr("Ход работы"); onClicked: { sheet.close(); Proving.openRun(modelData.conversation) } }
                 IconButton { iconName: "trash"; tip: qsTr("Удалить пробу вместе с копией"); onClicked: Proving.deleteRun(modelData.id) }
             }
@@ -135,7 +135,7 @@ Sheet {
     Hint { text: qsTr("Отмеченные задания на отмеченных моделях, по очереди, каждое на своей свежей копии. Сдано — цель достигнута и все скрытые проверки прошли.") }
     Flow {
         width: parent.width
-        spacing: 10
+        spacing: Theme.gap.lg
         Repeater {
             model: Proving.models
             delegate: Tick {
@@ -153,7 +153,7 @@ Sheet {
     }
     Flow {
         width: parent.width
-        spacing: 10
+        spacing: Theme.gap.lg
         Repeater {
             model: Proving.tasks
             delegate: Tick {
@@ -171,7 +171,7 @@ Sheet {
         onClicked: Proving.setJudge(!Proving.judge)
     }
     Row {
-        spacing: 10
+        spacing: Theme.gap.lg
         PlainButton {
             objectName: "examStart"
             kind: "primary"
@@ -195,15 +195,15 @@ Sheet {
         objectName: "examTable"
         visible: Proving.exam.id !== undefined
         width: parent.width
-        spacing: 8
+        spacing: Theme.gap.md
         Row {
-            spacing: 10
+            spacing: Theme.gap.lg
             Line { text: qsTr("Экзамен %1").arg(Proving.exam.when || ""); font.weight: Font.DemiBold }
             Text {
                 text: Proving.exam.state || ""
                 color: Proving.exam.status === "running" ? Theme.p.accent : Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
                 anchors.verticalCenter: parent.verticalCenter
             }
         }
@@ -216,9 +216,9 @@ Sheet {
             ScrollBar.horizontal: ThinScrollBar {}
             Column {
                 id: grid
-                spacing: 2
+                spacing: Theme.gap.xxs
                 Row {
-                    spacing: 2
+                    spacing: Theme.gap.xxs
                     Item { width: 190; height: 44 }
                     Repeater {
                         model: Proving.exam.heads || []
@@ -226,14 +226,14 @@ Sheet {
                             required property var modelData
                             width: 170
                             height: 44
-                            radius: 4
+                            radius: Theme.radius.sm
                             color: Theme.p.item_hover
                             Column {
                                 x: 8
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: parent.width - 16
-                                Text { width: parent.width; elide: Text.ElideRight; text: modelData.name; color: Theme.p.text; font.family: Theme.uiFont; font.pixelSize: 12; font.weight: Font.DemiBold }
-                                Text { text: modelData.score + " · " + modelData.spent; color: Theme.p.text_soft; font.family: Theme.uiFont; font.pixelSize: 11 }
+                                Text { width: parent.width; elide: Text.ElideRight; text: modelData.name; color: Theme.p.text; font.family: Theme.uiFont; font.pixelSize: Theme.font.sm; font.weight: Font.DemiBold }
+                                Text { text: modelData.score + " · " + modelData.spent; color: Theme.p.text_soft; font.family: Theme.uiFont; font.pixelSize: Theme.font.xs }
                             }
                         }
                     }
@@ -242,13 +242,13 @@ Sheet {
                     model: Proving.exam.rows || []
                     delegate: Row {
                         required property var modelData
-                        spacing: 2
+                        spacing: Theme.gap.xxs
                         Rectangle {
                             width: 190
                             height: 44
-                            radius: 4
+                            radius: Theme.radius.sm
                             color: Theme.p.card
-                            Text { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight; text: modelData.title; color: Theme.p.text; font.family: Theme.uiFont; font.pixelSize: 12 }
+                            Text { x: 8; width: parent.width - 16; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight; text: modelData.title; color: Theme.p.text; font.family: Theme.uiFont; font.pixelSize: Theme.font.sm }
                         }
                         Repeater {
                             model: modelData.cells
@@ -261,14 +261,14 @@ Sheet {
                                 enabled: modelData.conversation !== ""
                                 onClicked: { sheet.close(); Proving.openRun(modelData.conversation) }
                                 background: Rectangle {
-                                    radius: 4
+                                    radius: Theme.radius.sm
                                     color: box.hovered ? Theme.p.item_hover : Theme.p.card
                                     border.color: box.modelData.status === "passed" ? Theme.p.ok
                                                   : box.modelData.status === "failed" ? Theme.p.warn : Theme.p.hairline
                                 }
                                 contentItem: Row {
                                     leftPadding: 8
-                                    spacing: 6
+                                    spacing: Theme.gap.sm
                                     Text {
                                         text: box.modelData.mark
                                         anchors.verticalCenter: parent.verticalCenter
@@ -285,7 +285,7 @@ Sheet {
                                         text: box.modelData.text
                                         color: Theme.p.text_soft
                                         font.family: Theme.uiFont
-                                        font.pixelSize: 11
+                                        font.pixelSize: Theme.font.xs
                                     }
                                 }
                                 ToolTip.visible: hovered && box.modelData.why !== ""
@@ -315,12 +315,12 @@ Sheet {
                     text: "✗ " + fail.modelData.text + " — " + fail.modelData.why
                     color: fail.hovered ? Theme.p.text : Theme.p.text_soft
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
             }
         }
         Row {
-            spacing: 10
+            spacing: Theme.gap.lg
             Repeater {
                 model: Proving.exams.length > 1 ? Proving.exams : []
                 delegate: PlainButton {

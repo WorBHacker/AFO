@@ -16,7 +16,7 @@ AbstractButton {
     ToolTip.visible: hovered && label.truncated
     ToolTip.text: text
     background: Rectangle {
-        radius: 6
+        radius: Theme.radius.md
         color: chip.active ? Theme.p.item_selected : (chip.hovered ? Theme.p.item_hover : "transparent")
         border.color: chip.active ? Theme.p.hairline_strong : Theme.p.hairline
     }
@@ -24,7 +24,7 @@ AbstractButton {
         Row {
             id: row
             anchors.centerIn: parent
-            spacing: 6
+            spacing: Theme.gap.sm
             Icon { name: chip.iconName; visible: chip.iconName !== ""; size: 15; anchors.verticalCenter: parent.verticalCenter }
             Text {
                 id: label
@@ -33,7 +33,7 @@ AbstractButton {
                 text: chip.text
                 color: Theme.p.text_soft
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
                 anchors.verticalCenter: parent.verticalCenter
             }
             Icon { name: "chevron-down"; visible: chip.menu; size: 13; anchors.verticalCenter: parent.verticalCenter }

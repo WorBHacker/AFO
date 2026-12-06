@@ -52,7 +52,7 @@ Column {
             parts.append({ part: part })
     }
     ListModel { id: parts }
-    spacing: 8
+    spacing: Theme.gap.md
 
     Item {
         width: header.implicitWidth
@@ -60,10 +60,10 @@ Column {
         Row {
             id: header
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 6
+            spacing: Theme.gap.sm
             Rectangle {
                 id: thinkingDot
-                width: 7; height: 7; radius: 3.5
+                width: 7; height: 7; radius: height / 2
                 color: Theme.p.accent
                 visible: !!think.info.running
                 anchors.verticalCenter: parent.verticalCenter
@@ -75,7 +75,7 @@ Column {
                       : think.info.seconds ? qsTr("Размышления · %1").arg(think.info.seconds) : qsTr("Размышления")
                 color: hover.hovered ? Theme.p.text_soft : Theme.p.muted
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
                 anchors.verticalCenter: parent.verticalCenter
             }
             Icon {
@@ -90,9 +90,9 @@ Column {
 
     Row {
         visible: !!think.info.open
-        spacing: 12
+        spacing: Theme.gap.xl
         leftPadding: 6
-        Rectangle { width: 2; height: body.height; radius: 1; color: Theme.p.hairline_strong }
+        Rectangle { width: 2; height: body.height; radius: width / 2; color: Theme.p.hairline_strong }
         Column {
             id: body
             objectName: "thinkingParts"
@@ -111,7 +111,7 @@ Column {
                     selectionColor: Theme.p.selection
                     selectedTextColor: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                 }
             }
         }

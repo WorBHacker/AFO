@@ -17,11 +17,11 @@ Sheet {
         text: qsTr("Все настройки одним файлом: модели, бюджеты, проекты и их правила, агенты, расписания, папки и сайты агента, тихие часы, подключения без ключей, MCP-серверы — и настройки окна: тема, раскладка, крестик и меню трея, дописывание кода в редакторе, что выбрано для новых чатов и задач. Ключей, паролей и разговоров в файле нет. Перед загрузкой видно, что изменится.")
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     Flow {
         width: parent.width
-        spacing: 8
+        spacing: Theme.gap.md
         PlainButton {
             objectName: "exportSettings"
             iconName: "external"

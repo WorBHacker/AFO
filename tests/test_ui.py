@@ -7,6 +7,7 @@ import hashlib
 import itertools
 import json
 import os
+import re
 import shutil
 import struct
 import sys
@@ -2587,6 +2588,35 @@ def test_the_sizes_come_to_qml_by_name_from_one_place(qapp):
     assert {"radius", "font", "gap", "move"} == set(palette.SIZES)
     for kind, name, value in names:
         assert made.property(f"{kind}_{name}") == value, (kind, name)
+
+
+SIZE_BY_NUMBER = re.compile(
+    r"(?<!\w)(radius|pixelSize|spacing|rowSpacing|columnSpacing|duration): (\d+(?:\.\d+)?)(?=\s*(?:;|}|$|//))", re.M
+)
+# Д0.2б leaves these: no name of their own - they move to the next one at Д0.2в
+RARE_SIZES = Counter([
+    ("AgentComposer.qml", "pixelSize", "15"), ("NewProgramPopup.qml", "pixelSize", "15"),
+    ("ProvingSheet.qml", "pixelSize", "15"), ("HistorySheet.qml", "pixelSize", "10"),
+    ("CheckSheet.qml", "radius", "5"), ("FindBar.qml", "radius", "5"), ("MemorySheet.qml", "radius", "5"),
+    ("ProjectsPanel.qml", "radius", "5"), ("ProjectView.qml", "radius", "5"), ("TerminalPanel.qml", "radius", "5"),
+    ("TitleBar.qml", "pixelSize", "10"), ("CodeBlock.qml", "radius", "7"), ("CodeEditor.qml", "radius", "2"),
+    ("CommandPalette.qml", "duration", "110"), ("PictureViewer.qml", "duration", "110"),
+    ("NewProgramPopup.qml", "duration", "140"), ("NewProgramPopup.qml", "duration", "100"),
+    ("ThinScrollBar.qml", "duration", "180"),
+])  # fmt: skip
+
+
+def test_the_screens_take_their_sizes_by_name():
+    """Design.md, Д0.2: no screen sets a radius, a font size, a gap or a move by a number of its own - a name of
+    Theme, or a radius of half the item's height (a bar's round ends); 0 is no size."""
+    from pathlib import Path
+
+    found = Counter()
+    for path in sorted(Path("app/ui/qml").glob("*.qml")):
+        for match in SIZE_BY_NUMBER.finditer(path.read_text(encoding="utf-8")):
+            if float(match.group(2)):
+                found[(path.name, match.group(1), match.group(2))] += 1
+    assert found == RARE_SIZES, (found - RARE_SIZES, RARE_SIZES - found)
 
 
 def test_the_menu_bars_icon_is_the_logos_strokes(qapp):

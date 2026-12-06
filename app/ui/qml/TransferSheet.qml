@@ -28,7 +28,7 @@ Sheet {
               + " " + qsTr("Ниже — что изменится, если загрузить. Загрузка только добавляет и меняет, ничего не удаляет; MCP-серверы и расписания приходят выключенными. Ключей и паролей в файле нет — их вписывают заново.")
         color: Theme.p.text_soft
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
     Text {
         objectName: "transferError"
@@ -38,14 +38,14 @@ Sheet {
         text: Transfer.error
         color: Theme.p.error
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
     Text {
         visible: Transfer.busy
         text: qsTr("Смотрю, что изменится…")
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
 
     Repeater {
@@ -54,7 +54,7 @@ Sheet {
             id: part
             required property var modelData
             width: parent ? parent.width : 560
-            spacing: 4
+            spacing: Theme.gap.xs
             AbstractButton {
                 id: toggle
                 objectName: "part_" + part.modelData.id
@@ -64,7 +64,7 @@ Sheet {
                 enabled: !Transfer.busy
                 onClicked: Transfer.toggle(part.modelData.id)
                 background: Rectangle {
-                    radius: 6
+                    radius: Theme.radius.md
                     color: toggle.hovered ? Theme.p.item_hover : "transparent"
                 }
                 contentItem: Item {
@@ -83,7 +83,7 @@ Sheet {
                         text: part.modelData.title + " — " + part.modelData.counts
                         color: part.modelData.chosen ? Theme.p.text : Theme.p.muted
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                         font.weight: Font.DemiBold
                     }
                 }
@@ -96,7 +96,7 @@ Sheet {
                 text: qsTr("Эта часть — за паролем подключений: без него она не загрузится.")
                 color: Theme.p.warn
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
             Repeater {
                 model: part.modelData.items
@@ -105,7 +105,7 @@ Sheet {
                     required property var modelData
                     x: 26
                     width: part.width - 26
-                    spacing: 1
+                    spacing: Theme.gap.hair
                     Text {
                         width: parent.width
                         wrapMode: Text.WrapAnywhere
@@ -114,7 +114,7 @@ Sheet {
                               + (line.modelData.detail ? ": " + line.modelData.detail : "")
                         color: sheet.tone(line.modelData.tone)
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                     }
                     Text {
                         visible: line.modelData.warn !== ""
@@ -124,7 +124,7 @@ Sheet {
                         text: "⚠ " + line.modelData.warn
                         color: Theme.p.warn
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                     }
                 }
             }
@@ -133,7 +133,7 @@ Sheet {
 
     Row {
         visible: Transfer.needsPassword
-        spacing: 8
+        spacing: Theme.gap.md
         Field {
             id: password
             objectName: "transferPassword"
@@ -150,7 +150,7 @@ Sheet {
         }
     }
     Row {
-        spacing: 8
+        spacing: Theme.gap.md
         PlainButton {
             objectName: "transferApply"
             kind: "primary"

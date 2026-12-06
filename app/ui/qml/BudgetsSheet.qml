@@ -45,7 +45,7 @@ Sheet {
         wrapMode: Text.Wrap
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
         lineHeight: 1.35
     }
 
@@ -57,7 +57,7 @@ Sheet {
         wrapMode: Text.Wrap
         color: Theme.p.text_soft
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
         lineHeight: 1.35
     }
 
@@ -68,7 +68,7 @@ Sheet {
             required property var modelData
             width: parent.width
             height: cardColumn.height + 28
-            radius: 8
+            radius: Theme.radius.lg
             color: Theme.p.card
             border.color: modelData.state === "hard" ? Theme.p.error_line
                           : modelData.state === "soft" ? Theme.p.warn : Theme.p.hairline
@@ -77,7 +77,7 @@ Sheet {
                 x: 16
                 y: 14
                 width: parent.width - 32
-                spacing: 10
+                spacing: Theme.gap.lg
                 Item {
                     width: parent.width
                     height: 22
@@ -87,19 +87,19 @@ Sheet {
                         text: card.modelData.title
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                         font.weight: Font.DemiBold
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Row {
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
-                        spacing: 2
+                        spacing: Theme.gap.xxs
                         Rectangle {
                             visible: card.modelData.state !== "ok"
                             height: 20
                             width: badge.implicitWidth + 12
-                            radius: 4
+                            radius: Theme.radius.sm
                             color: "transparent"
                             border.color: card.modelData.state === "hard" ? Theme.p.error : Theme.p.warn
                             anchors.verticalCenter: parent.verticalCenter
@@ -109,7 +109,7 @@ Sheet {
                                 text: card.modelData.state === "hard" ? qsTr("лимит исчерпан") : qsTr("порог пройден")
                                 color: card.modelData.state === "hard" ? Theme.p.error : Theme.p.warn
                                 font.family: Theme.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: Theme.font.xs
                             }
                         }
                         IconButton { iconName: "edit"; tip: qsTr("Изменить"); onClicked: sheet.edit(card.modelData) }
@@ -117,30 +117,30 @@ Sheet {
                     }
                 }
                 Row {
-                    spacing: 6
+                    spacing: Theme.gap.sm
                     Text {
                         text: card.modelData.spent
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 22
+                        font.pixelSize: Theme.font.xl4
                         font.weight: Font.DemiBold
                     }
                     Text {
                         text: card.modelData.limit
                         color: Theme.p.muted
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                         anchors.baseline: parent.children[0].baseline
                     }
                 }
                 Item {
                     width: parent.width
                     height: 6
-                    Rectangle { width: parent.width; height: 6; radius: 3; color: Theme.p.hairline }
+                    Rectangle { width: parent.width; height: 6; radius: height / 2; color: Theme.p.hairline }
                     Rectangle {
                         width: parent.width * card.modelData.ratio
                         height: 6
-                        radius: 3
+                        radius: height / 2
                         color: card.modelData.state === "hard" ? Theme.p.error
                                : card.modelData.state === "soft" ? Theme.p.warn : Theme.p.accent
                     }
@@ -150,7 +150,7 @@ Sheet {
                         y: -3
                         width: 2
                         height: 12
-                        radius: 1
+                        radius: width / 2
                         color: Theme.p.muted
                     }
                 }
@@ -160,7 +160,7 @@ Sheet {
                     text: card.modelData.note
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
             }
         }
@@ -173,7 +173,7 @@ Sheet {
         text: qsTr("Бюджетов пока нет — платные модели ничем не ограничены.")
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
 
     PlainButton {
@@ -192,7 +192,7 @@ Sheet {
         visible: false
         width: parent.width
         height: formColumn.height + 32
-        radius: 8
+        radius: Theme.radius.lg
         color: Theme.p.card
         border.color: Theme.p.hairline_strong
         Column {
@@ -200,12 +200,12 @@ Sheet {
             x: 16
             y: 16
             width: parent.width - 32
-            spacing: 8
+            spacing: Theme.gap.md
             Text {
                 text: form.budgetId >= 0 ? qsTr("Изменить бюджет") : qsTr("Новый бюджет")
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 14
+                font.pixelSize: Theme.font.lg
                 font.weight: Font.DemiBold
             }
             SectionTitle { text: qsTr("Для чего") }
@@ -214,16 +214,16 @@ Sheet {
             Segmented { id: periods; width: parent.width; options: App.budgetPeriods; onPicked: (id) => periods.value = id }
             Row {
                 width: parent.width
-                spacing: 12
+                spacing: Theme.gap.xl
                 Column {
                     width: (parent.width - 12) / 2
-                    spacing: 6
+                    spacing: Theme.gap.sm
                     SectionTitle { text: qsTr("Предупредить с, $") }
                     Field { id: soft; width: parent.width; placeholderText: qsTr("нет", "no limit"); validator: DoubleValidator { bottom: 0 } }
                 }
                 Column {
                     width: (parent.width - 12) / 2
-                    spacing: 6
+                    spacing: Theme.gap.sm
                     SectionTitle { text: qsTr("Лимит, $") }
                     Field { id: hard; width: parent.width; placeholderText: qsTr("нет", "no limit"); validator: DoubleValidator { bottom: 0 } }
                 }
@@ -237,11 +237,11 @@ Sheet {
                 wrapMode: Text.Wrap
                 color: Theme.p.error
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
             Row {
                 topPadding: 6
-                spacing: 8
+                spacing: Theme.gap.md
                 PlainButton { text: qsTr("Отмена"); onClicked: form.visible = false }
                 PlainButton {
                     kind: "primary"
@@ -262,20 +262,20 @@ Sheet {
     Column {
         objectName: "modelStats"
         width: parent.width
-        spacing: 6
+        spacing: Theme.gap.sm
         Repeater {
             model: App.statsRows
             delegate: Column {
                 required property var modelData
                 width: parent.width
-                spacing: 1
+                spacing: Theme.gap.hair
                 Text {
                     width: parent.width
                     text: modelData.name
                     elide: Text.ElideRight
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                     font.weight: Font.DemiBold
                 }
                 Text {
@@ -284,7 +284,7 @@ Sheet {
                     elide: Text.ElideRight
                     color: Theme.p.muted
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 Text {
                     width: parent.width
@@ -292,7 +292,7 @@ Sheet {
                     elide: Text.ElideRight
                     color: modelData.warn ? Theme.p.warn : Theme.p.muted
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
             }
         }

@@ -11,7 +11,7 @@ Flow {
     property var options: []
     property string value
     signal picked(string id)
-    spacing: 4
+    spacing: Theme.gap.xs
     Repeater {
         model: segmented.options
         delegate: AbstractButton {
@@ -26,7 +26,7 @@ Flow {
             ToolTip.delay: 500
             ToolTip.text: option.modelData.tip || ""
             background: Rectangle {
-                radius: 6
+                radius: Theme.radius.md
                 color: option.chosen ? Theme.p.item_selected : (option.hovered ? Theme.p.item_hover : "transparent")
                 border.color: option.chosen ? Theme.p.accent : Theme.p.hairline
             }
@@ -35,7 +35,7 @@ Flow {
                 text: option.modelData.name
                 color: option.chosen ? Theme.p.text : option.modelData.tip ? Theme.p.faint : Theme.p.text_soft
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }

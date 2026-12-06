@@ -22,7 +22,7 @@ Sheet {
         text: qsTr("Подзадачи без зависимостей идут сразу: облачные — вместе, локальные — по одной, видеокарта одна. Запросы подтверждения подзадач видны и здесь, у координатора.")
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     Repeater {
         model: Tasks.rows
@@ -31,7 +31,7 @@ Sheet {
             required property var modelData
             objectName: "taskRow_" + modelData.id
             width: parent ? parent.width : 600
-            spacing: 4
+            spacing: Theme.gap.xs
             Rectangle { width: parent.width; height: 1; color: Theme.p.hairline }
             Item {
                 width: parent.width
@@ -44,7 +44,7 @@ Sheet {
                     text: "[" + entry.modelData.id + "] «" + entry.modelData.agent + "»"
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 14
+                    font.pixelSize: Theme.font.lg
                     font.weight: Font.DemiBold
                 }
                 Rectangle {
@@ -52,7 +52,7 @@ Sheet {
                     anchors.verticalCenter: parent.verticalCenter
                     width: chip.implicitWidth + 16
                     height: 20
-                    radius: 10
+                    radius: height / 2
                     color: "transparent"
                     border.color: sheet.toneColor(entry.modelData.tone)
                     Text {
@@ -62,7 +62,7 @@ Sheet {
                         text: entry.modelData.statusText
                         color: sheet.toneColor(entry.modelData.tone)
                         font.family: Theme.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.font.xs
                     }
                 }
                 PlainButton {
@@ -82,7 +82,7 @@ Sheet {
                        entry.modelData.check].filter(function (s) { return s !== "" }).join(" · ")
                 color: Theme.p.text_soft
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
             Text {
                 visible: entry.modelData.detail !== ""
@@ -91,7 +91,7 @@ Sheet {
                 text: entry.modelData.detail
                 color: entry.modelData.tone === "warn" || entry.modelData.tone === "error" ? Theme.p.warn : Theme.p.muted
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
         }
     }

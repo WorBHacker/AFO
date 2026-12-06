@@ -17,7 +17,7 @@ Rectangle {
         x: 16
         width: parent.width - 32
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 10
+        spacing: Theme.gap.lg
         Icon { name: "agent"; size: 15; tint: bar.tone; anchors.verticalCenter: parent.verticalCenter }
         Text {
             objectName: "tasksSummary"
@@ -26,7 +26,7 @@ Rectangle {
             text: Tasks.summary
             color: Theme.p.text_soft
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             anchors.verticalCenter: parent.verticalCenter
         }
         PlainButton {

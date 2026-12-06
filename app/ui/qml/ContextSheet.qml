@@ -18,14 +18,14 @@ Sheet {
         text: qsTr("Что хаб сообщает модели о проектах этого чата. Изменения действуют со следующего сообщения: отправленное остаётся в беседе как было — так модель и её кэш видят одно и то же начало.")
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 
     Text {
         text: App.contextTokens > 0 ? qsTr("В беседе ≈ %1 токенов контекста").arg(App.contextTokens) : qsTr("Контекста пока нет: он появится с первым сообщением")
         color: Theme.p.text
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
         font.weight: Font.DemiBold
     }
 
@@ -37,14 +37,14 @@ Sheet {
         width: parent ? parent.width : implicitWidth
         implicitHeight: 28
         hoverEnabled: true
-        background: Rectangle { radius: 4; color: tick.hovered ? Theme.p.item_hover : "transparent" }
+        background: Rectangle { radius: Theme.radius.sm; color: tick.hovered ? Theme.p.item_hover : "transparent" }
         contentItem: Item {
             Rectangle {
                 id: box
                 x: 4
                 width: 16
                 height: 16
-                radius: 4
+                radius: Theme.radius.sm
                 anchors.verticalCenter: parent.verticalCenter
                 color: tick.on ? Theme.p.accent : "transparent"
                 border.color: tick.on ? Theme.p.accent : Theme.p.hairline_strong
@@ -59,7 +59,7 @@ Sheet {
                 text: tick.text
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
             }
             Text {
                 id: tickNote
@@ -68,14 +68,14 @@ Sheet {
                 text: tick.note
                 color: Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
         }
     }
 
     SectionTitle { text: qsTr("Что идёт со следующими сообщениями") }
     Row {
-        spacing: 8
+        spacing: Theme.gap.md
         OnOff {
             objectName: "contextMap"
             text: qsTr("Карта проектов")
@@ -94,7 +94,7 @@ Sheet {
         objectName: "contextMapProjects"
         visible: !!App.contextSettings.map && App.contextMapRows.length > 0
         width: parent.width
-        spacing: 2
+        spacing: Theme.gap.xxs
         Text {
             width: parent.width
             wrapMode: Text.Wrap
@@ -103,7 +103,7 @@ Sheet {
                   : qsTr("На карте — проекты этого чата и связанные с ними. Отметьте другие, если они касаются чата.")
             color: Theme.p.muted
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
         Repeater {
             model: App.contextMapRows
@@ -142,14 +142,14 @@ Sheet {
               : qsTr("Каждую правку файла модель показывает карточкой над чатом с diff и ждёт ответа.")
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 
     SectionTitle { text: qsTr("Инструкции этого чата") }
     Rectangle {
         width: parent.width
         height: 96
-        radius: 6
+        radius: Theme.radius.md
         color: Theme.p.card
         border.color: chatInstructions.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
         ScrollView {
@@ -165,7 +165,7 @@ Sheet {
                 color: Theme.p.text
                 selectionColor: Theme.p.selection
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
                 padding: 10
                 background: null
                 onEditingFinished: App.setChatInstructions(text)
@@ -178,7 +178,7 @@ Sheet {
         text: qsTr("Ответ в этом чате")
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
         font.weight: Font.DemiBold
     }
     Segmented {
@@ -199,7 +199,7 @@ Sheet {
         color: Theme.p.faint
         lineHeight: 1.3
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     Repeater {
         model: App.contextSettings.pinned || []
@@ -218,7 +218,7 @@ Sheet {
                 text: pin.modelData.name
                 color: Theme.p.text_soft
                 font.family: Theme.monoFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
             IconButton {
                 anchors.right: parent.right
@@ -240,14 +240,14 @@ Sheet {
             required property var modelData
             required property int index
             width: parent ? parent.width : 0
-            spacing: 4
+            spacing: Theme.gap.xs
             AbstractButton {
                 id: head
                 width: parent.width
                 height: 32
                 hoverEnabled: true
                 onClicked: App.toggleContextBlock(block.index)
-                background: Rectangle { radius: 6; color: head.hovered ? Theme.p.item_hover : "transparent" }
+                background: Rectangle { radius: Theme.radius.md; color: head.hovered ? Theme.p.item_hover : "transparent" }
                 contentItem: Item {
                     Icon {
                         x: 6
@@ -264,7 +264,7 @@ Sheet {
                         text: block.modelData.label + (block.modelData.local ? qsTr("  · только локальным моделям") : "")
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                     }
                     Text {
                         anchors.right: parent.right
@@ -273,7 +273,7 @@ Sheet {
                         text: qsTr("≈ %1 ток.").arg(block.modelData.tokens) + (block.modelData.sent > 1 ? " · ×" + block.modelData.sent : "")
                         color: Theme.p.faint
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                     }
                 }
             }
@@ -281,7 +281,7 @@ Sheet {
                 visible: !!block.modelData.open
                 width: parent.width
                 height: Math.min(320, text.implicitHeight + 16)
-                radius: 6
+                radius: Theme.radius.md
                 color: Theme.p.code_bg
                 border.color: Theme.p.hairline
                 Flickable {
@@ -305,7 +305,7 @@ Sheet {
                         color: Theme.p.text_soft
                         selectionColor: Theme.p.selection
                         font.family: Theme.monoFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                     }
                 }
             }

@@ -18,13 +18,13 @@ Item {
         wrapMode: Text.Wrap
         color: Theme.p.text_soft
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
         lineHeight: 1.25
     }
     component Label: Text {
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
         font.weight: Font.DemiBold
     }
     component Area: Rectangle {  // a text of several lines
@@ -32,7 +32,7 @@ Item {
         property alias text: edit.text
         property alias placeholder: edit.placeholderText
         property alias edit: edit
-        radius: 6
+        radius: Theme.radius.md
         color: Theme.p.card
         border.color: edit.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
         ScrollView {
@@ -44,7 +44,7 @@ Item {
                 placeholderTextColor: Theme.p.faint
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
                 background: null
             }
         }
@@ -119,18 +119,18 @@ Item {
         onClosed: Films.setMusicWords(musicWords.text)
         Overlay.modal: Rectangle { color: Theme.dark ? Qt.rgba(0.02, 0.02, 0.03, 0.55) : Qt.rgba(0.1, 0.1, 0.12, 0.22) }
         background: Rectangle {
-            radius: 10
+            radius: Theme.radius.xl
             color: Theme.p.popup
             border.color: Theme.p.hairline_strong
             SoftShadow { corner: 10 }
         }
         contentItem: Column {
-            spacing: 10
+            spacing: Theme.gap.lg
             Text {
                 text: qsTr("Звук фильма")
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 16
+                font.pixelSize: Theme.font.xl
                 font.weight: Font.DemiBold
             }
             Label { text: qsTr("Диктор") }
@@ -171,7 +171,7 @@ Item {
             }
             Row {
                 visible: Films.music === "file"
-                spacing: 10
+                spacing: Theme.gap.lg
                 Text {
                     objectName: "filmMusicFile"
                     anchors.verticalCenter: parent.verticalCenter
@@ -180,7 +180,7 @@ Item {
                     text: Films.musicFileName
                     color: Theme.p.text_soft
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 PlainButton {
                     objectName: "filmMusicOther"
@@ -206,14 +206,14 @@ Item {
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - partDo.width - 12
-                        spacing: 2
+                        spacing: Theme.gap.xxs
                         Text {
                             width: parent.width
                             elide: Text.ElideRight
                             text: part.modelData.name + " — " + part.modelData.about
                             color: Theme.p.text
                             font.family: Theme.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                         Text {
                             objectName: "soundNote_" + part.modelData.id
@@ -222,7 +222,7 @@ Item {
                             text: part.modelData.note
                             color: part.modelData.failed ? Theme.p.error : Theme.p.faint
                             font.family: Theme.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: Theme.font.xs
                         }
                     }
                     Row {
@@ -311,18 +311,18 @@ Item {
         closePolicy: Popup.CloseOnEscape
         Overlay.modal: Rectangle { color: Theme.dark ? Qt.rgba(0.02, 0.02, 0.03, 0.55) : Qt.rgba(0.1, 0.1, 0.12, 0.22) }
         background: Rectangle {
-            radius: 10
+            radius: Theme.radius.xl
             color: Theme.p.popup
             border.color: Theme.p.hairline_strong
             SoftShadow { corner: 10 }
         }
         contentItem: Column {
-            spacing: 10
+            spacing: Theme.gap.lg
             Text {
                 text: qsTr("Сцена %1").arg(sceneSheet.n)
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 16
+                font.pixelSize: Theme.font.xl
                 font.weight: Font.DemiBold
             }
             Label { text: qsTr("Что происходит") }
@@ -395,7 +395,7 @@ Item {
             }
             Row {
                 anchors.right: parent.right
-                spacing: 8
+                spacing: Theme.gap.md
                 PlainButton { objectName: "sceneCancel"; text: qsTr("Отмена"); onClicked: sceneSheet.close() }
                 PlainButton {
                     objectName: "sceneSave"
@@ -428,11 +428,11 @@ Item {
             Column {
                 id: column
                 width: parent.width
-                spacing: 12
+                spacing: Theme.gap.xl
                 Column {  // (step О6) the films or the parts of sound that did not come: why, and «Повторить»
                     visible: Films.loadError !== ""
                     width: parent.width
-                    spacing: 6
+                    spacing: Theme.gap.sm
                     Text {
                         objectName: "filmLoadError"
                         width: parent.width
@@ -440,7 +440,7 @@ Item {
                         text: Films.loadError
                         color: Theme.p.error
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                     }
                     PlainButton {
                         objectName: "filmRetry"
@@ -469,11 +469,11 @@ Item {
                 Row {
                     objectName: "filmPhotoShown"
                     visible: Films.hasPhoto
-                    spacing: 10
+                    spacing: Theme.gap.lg
                     Rectangle {
                         width: 64
                         height: 64
-                        radius: 6
+                        radius: Theme.radius.md
                         color: Theme.p.card
                         border.color: Theme.p.hairline
                         Image {
@@ -488,7 +488,7 @@ Item {
                         }
                     }
                     Column {
-                        spacing: 6
+                        spacing: Theme.gap.sm
                         anchors.verticalCenter: parent.verticalCenter
                         PlainButton { iconName: "image"; text: qsTr("Другое…"); onClicked: photoDialog.open() }
                         PlainButton {
@@ -628,7 +628,7 @@ Item {
             elide: Text.ElideRight
             color: Films.failed ? Theme.p.error : Theme.p.text_soft
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
         Rectangle {
             visible: Films.state === "filming"
@@ -636,12 +636,12 @@ Item {
             y: filmStatus.below + 4
             width: parent.width - 40
             height: 3
-            radius: 1.5
+            radius: height / 2
             color: Theme.p.hairline
             Rectangle {
                 width: parent.width * Films.percent / 100
                 height: parent.height
-                radius: 1.5
+                radius: height / 2
                 color: Theme.p.accent
             }
         }
@@ -654,7 +654,7 @@ Item {
             height: Films.hasScenes ? (Films.anyHeard ? 228 : 212) : 0
             visible: Films.hasScenes
             orientation: ListView.Horizontal
-            spacing: 8
+            spacing: Theme.gap.md
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             model: Films.scenes
@@ -664,7 +664,7 @@ Item {
                 objectName: "filmCard_" + card.modelData.n
                 width: 220
                 height: Films.anyHeard ? 220 : 204
-                radius: 6
+                radius: Theme.radius.md
                 color: Theme.p.card
                 border.color: Films.shownScene === card.modelData.n ? Theme.p.accent : Theme.p.hairline
                 Rectangle {  // the clip's first frame; a click plays the clip
@@ -673,7 +673,7 @@ Item {
                     y: 8
                     width: parent.width - 16
                     height: 84
-                    radius: 4
+                    radius: Theme.radius.sm
                     color: Theme.p.window
                     clip: true
                     Image {
@@ -708,7 +708,7 @@ Item {
                     elide: Text.ElideRight
                     color: Theme.p.muted
                     font.family: Theme.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                     font.weight: Font.DemiBold
                 }
                 Text {
@@ -722,7 +722,7 @@ Item {
                     elide: Text.ElideRight
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 Text {
                     x: 10
@@ -732,7 +732,7 @@ Item {
                     elide: Text.ElideRight
                     color: card.modelData.failed ? Theme.p.error : Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                     ToolTip.visible: statusMouse.containsMouse && truncated
                     ToolTip.text: text
                     MouseArea { id: statusMouse; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
@@ -747,7 +747,7 @@ Item {
                     elide: Text.ElideRight
                     color: card.modelData.heardBad ? Theme.p.error : Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                     ToolTip.visible: heardMouse.containsMouse
                     ToolTip.text: card.modelData.heardHint
                     MouseArea { id: heardMouse; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
@@ -755,7 +755,7 @@ Item {
                 Row {
                     x: 6
                     y: Films.anyHeard ? 184 : 168
-                    spacing: 2
+                    spacing: Theme.gap.xxs
                     IconButton {
                         objectName: "filmEdit_" + card.modelData.n
                         iconName: "edit"
@@ -781,7 +781,7 @@ Item {
             width: parent.width - 40
             height: parent.height - y - actions.height - (player.visible ? player.height + 8 : 0)
                     - (improvedList.visible ? improvedList.height + 10 : 0) - 36
-            radius: 8
+            radius: Theme.radius.lg
             color: Theme.p.card
             border.color: Theme.p.hairline
             VideoPlayer {
@@ -803,7 +803,7 @@ Item {
                                       : qsTr("Опишите идею ролика и нажмите «Собрать сценарий» — режиссёр разложит его на сцены")
                 color: Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
             }
         }
         VideoControls {
@@ -824,7 +824,7 @@ Item {
             width: parent.width - 40
             anchors.top: player.visible ? player.bottom : canvas.bottom
             anchors.topMargin: 10
-            spacing: 8
+            spacing: Theme.gap.md
             visible: Films.hasScenes
             PlainButton {
                 objectName: "filmShootAll"
@@ -892,7 +892,7 @@ Item {
                 id: improvedColumn
                 // the scroll bar beside the rows' buttons, not over them
                 width: improvedList.width - (improvedList.interactive ? 12 : 0)
-                spacing: 6
+                spacing: Theme.gap.sm
                 Repeater {
                     id: improvedRows
                     model: Films.improvedModel
@@ -910,19 +910,19 @@ Item {
                             text: better.row.what + " — " + better.row.state
                             color: better.row.failed ? Theme.p.error : Theme.p.text_soft
                             font.family: Theme.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                         Rectangle {
                             visible: better.row.going
                             anchors.bottom: parent.bottom
                             width: parent.width - betterDo.width - 12
                             height: 2
-                            radius: 1
+                            radius: height / 2
                             color: Theme.p.hairline
                             Rectangle {
                                 width: parent.width * better.row.percent / 100
                                 height: parent.height
-                                radius: 1
+                                radius: height / 2
                                 color: Theme.p.accent
                             }
                         }

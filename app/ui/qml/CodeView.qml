@@ -114,7 +114,7 @@ Item {
     }
 
     Timer { id: next; interval: 0; onTriggered: view.step() }
-    FontMetrics { id: metrics; font.family: Theme.monoFont; font.pixelSize: 13 }
+    FontMetrics { id: metrics; font.family: Theme.monoFont; font.pixelSize: Theme.font.md }
 
     // by `numbered`, not `visible` (the view's own too: out of sight, the gutter's width went to 0, the text's width
     // changed - and 1 MB was laid out again, 0.4 s, each time the editor came over the viewer and went)
@@ -140,7 +140,7 @@ Item {
                 text: line + 1
                 color: Theme.p.faint
                 font.family: Theme.monoFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
             }
         }
     }
@@ -190,7 +190,7 @@ Item {
             selectionColor: Theme.p.selection
             selectedTextColor: Theme.p.text
             font.family: Theme.monoFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             Component.onCompleted: Readers.attach(view.reader, textDocument)
             onCursorRectangleChanged: view.follow()
         }

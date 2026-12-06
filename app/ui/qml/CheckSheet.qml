@@ -20,7 +20,7 @@ Sheet {
         text: Check.summary
         color: Theme.p.text
         font.family: Theme.uiFont
-        font.pixelSize: 14
+        font.pixelSize: Theme.font.lg
         font.weight: Font.DemiBold
     }
     Repeater {
@@ -29,7 +29,7 @@ Sheet {
             id: line
             required property var modelData
             width: parent ? parent.width : 560
-            spacing: 10
+            spacing: Theme.gap.lg
             Rectangle {
                 y: 6
                 width: 9
@@ -39,14 +39,14 @@ Sheet {
             }
             Column {
                 width: line.width - 20
-                spacing: 2
+                spacing: Theme.gap.xxs
                 Text {
                     width: parent.width
                     wrapMode: Text.Wrap
                     text: line.modelData.title + " — " + line.modelData.mark
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                 }
                 Text {
                     width: parent.width
@@ -54,7 +54,7 @@ Sheet {
                     text: line.modelData.text
                     color: Theme.p.muted
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 Text {
                     visible: line.modelData.advice !== ""
@@ -63,13 +63,13 @@ Sheet {
                     text: line.modelData.advice
                     color: sheet.tone(line.modelData.tone)
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
             }
         }
     }
     Row {
-        spacing: 8
+        spacing: Theme.gap.md
         PlainButton {
             iconName: "refresh"
             text: Check.busy ? qsTr("Проверяю…") : qsTr("Проверить ещё раз")
@@ -90,6 +90,6 @@ Sheet {
         text: qsTr("В файле — эта проверка, версии и последние записи журналов; ключи и токены из них вырезаны. Базы с вашими разговорами в нём нет.")
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 11
+        font.pixelSize: Theme.font.xs
     }
 }

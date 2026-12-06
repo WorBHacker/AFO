@@ -20,7 +20,7 @@ Rectangle {
     component Small: Text {
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
         anchors.verticalCenter: parent ? parent.verticalCenter : undefined
     }
 
@@ -28,12 +28,12 @@ Rectangle {
         id: left
         x: 12
         height: parent.height
-        spacing: 10
+        spacing: Theme.gap.lg
         // the right side of the bar stays whole: here the model's name gives way first, then the session's words
         readonly property real room: right.x - x - 16 - 82 - hubLabel.implicitWidth
                                      - (App.subscriptionText !== "" ? 21 + subscriptionLabel.implicitWidth : 0)
         Rectangle {
-            width: 7; height: 7; radius: 3.5
+            width: 7; height: 7; radius: height / 2
             color: bar.hubColour(App.hubState)
             anchors.verticalCenter: parent.verticalCenter
         }
@@ -97,22 +97,22 @@ Rectangle {
         anchors.right: installing.visible ? installing.left : right.left
         anchors.rightMargin: 14
         height: parent.height
-        spacing: 6
+        spacing: Theme.gap.sm
         HoverHandler { id: engineHover; cursorShape: Qt.PointingHandCursor }
         TapHandler { onTapped: App.openUi("setup") }
         ToolTip.visible: engineHover.hovered
         ToolTip.text: Setup.status.tip || ""
         readonly property bool roomy: (installing.visible ? installing.x : right.x) - (left.x + left.width)
                                       >= engineFull.width + 150
-        TextMetrics { id: engineFull; font.family: Theme.uiFont; font.pixelSize: 12; text: Setup.status.text || "" }
+        TextMetrics { id: engineFull; font.family: Theme.uiFont; font.pixelSize: Theme.font.sm; text: Setup.status.text || "" }
         Icon { name: "download"; size: 13; tint: Theme.p.accent; anchors.verticalCenter: parent.verticalCenter }
         Rectangle {
-            width: 44; height: 4; radius: 2
+            width: 44; height: 4; radius: height / 2
             color: Theme.p.hairline
             anchors.verticalCenter: parent.verticalCenter
             Rectangle {
                 width: parent.width * Math.max(0, Math.min(1, Setup.status.percent || 0))
-                height: 4; radius: 2
+                height: 4; radius: height / 2
                 color: Theme.p.accent
             }
         }
@@ -127,7 +127,7 @@ Rectangle {
         anchors.right: right.left
         anchors.rightMargin: 14
         height: parent.height
-        spacing: 6
+        spacing: Theme.gap.sm
         HoverHandler { id: installHover; cursorShape: Qt.PointingHandCursor }
         TapHandler { onTapped: Installer.showJobs() }
         ToolTip.visible: installHover.hovered
@@ -135,7 +135,7 @@ Rectangle {
         // a narrow bar: the name gives way first, then the speed and time left (the tooltip says it all)
         readonly property real room: right.x - (left.x + left.width) - 40
         readonly property bool roomy: room >= fullText.width + progressBar.width + 50
-        TextMetrics { id: fullText; font.family: Theme.uiFont; font.pixelSize: 12; text: Installer.status.text }
+        TextMetrics { id: fullText; font.family: Theme.uiFont; font.pixelSize: Theme.font.sm; text: Installer.status.text }
         Icon { name: "download"; size: 13; tint: Theme.p.accent; anchors.verticalCenter: parent.verticalCenter }
         Small {
             width: Math.max(0, Math.min(implicitWidth, installing.room - progressBar.width - installText.implicitWidth - 60))
@@ -145,12 +145,12 @@ Rectangle {
         }
         Rectangle {
             id: progressBar
-            width: 44; height: 4; radius: 2
+            width: 44; height: 4; radius: height / 2
             color: Theme.p.hairline
             anchors.verticalCenter: parent.verticalCenter
             Rectangle {
                 width: parent.width * Math.max(0, Math.min(1, Installer.status.percent || 0))
-                height: 4; radius: 2
+                height: 4; radius: height / 2
                 color: Theme.p.accent
             }
         }
@@ -164,13 +164,13 @@ Rectangle {
         anchors.right: parent.right
         anchors.rightMargin: 12
         height: parent.height
-        spacing: 10
+        spacing: Theme.gap.lg
         // 48.9д (the user's word): «Выгрузить» gave the card to the person - said here, with «Продолжить»
         Row {
             objectName: "statusCard"
             visible: !!App.status.given || !!App.status.studioHeld
             height: parent.height
-            spacing: 6
+            spacing: Theme.gap.sm
             HoverHandler { id: cardHover }
             ToolTip.visible: cardHover.hovered
             ToolTip.text: App.status.given

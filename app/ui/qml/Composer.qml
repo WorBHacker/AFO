@@ -67,7 +67,7 @@ Item {
         y: 4
         width: composer.column
         height: visible ? askedBody.height + 24 : 0
-        radius: 8
+        radius: Theme.radius.lg
         color: Theme.p.card
         border.color: Theme.p.warn
         Column {
@@ -75,15 +75,15 @@ Item {
             x: 14
             y: 12
             width: parent.width - 28
-            spacing: 8
+            spacing: Theme.gap.md
             Row {
-                spacing: 8
+                spacing: Theme.gap.md
                 Icon { name: "chat"; size: 15; tint: Theme.p.warn; anchors.verticalCenter: parent.verticalCenter }
                 Text {
                     text: qsTr("Модель спрашивает")
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                     font.weight: Font.DemiBold
                     anchors.verticalCenter: parent.verticalCenter
                 }
@@ -94,11 +94,11 @@ Item {
                 text: App.chatQuestion.question || ""
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 14
+                font.pixelSize: Theme.font.lg
             }
             Flow {
                 width: parent.width
-                spacing: 6
+                spacing: Theme.gap.sm
                 visible: (App.chatQuestion.options || []).length > 0
                 Repeater {
                     model: App.chatQuestion.options || []
@@ -121,7 +121,7 @@ Item {
                                                               : qsTr("Ответьте в поле ниже — Enter отправит ответ")
                 color: Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
         }
     }
@@ -135,7 +135,7 @@ Item {
         y: asked.visible ? asked.height + 10 : 4
         width: composer.column
         height: visible ? 34 : 0
-        radius: 8
+        radius: Theme.radius.lg
         color: Theme.p.item_hover
         Icon {
             id: suggestionIcon
@@ -156,14 +156,14 @@ Item {
             elide: Text.ElideRight
             color: Theme.p.text_soft
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
         }
         Row {
             id: suggestionButtons
             anchors.right: parent.right
             anchors.rightMargin: 4
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 2
+            spacing: Theme.gap.xxs
             PlainButton {
                 objectName: "attachSuggested"
                 implicitHeight: 26
@@ -192,7 +192,7 @@ Item {
         padding: 6
         closePolicy: Popup.NoAutoClose
         background: Rectangle {
-            radius: 8
+            radius: Theme.radius.lg
             color: Theme.p.popup
             border.color: Theme.p.hairline_strong
             SoftShadow {}
@@ -210,7 +210,7 @@ Item {
                     hoverEnabled: true
                     onClicked: composer.chooseMention(index, false)
                     background: Rectangle {
-                        radius: 6
+                        radius: Theme.radius.md
                         color: choice.index === composer.mentionIndex ? Theme.p.item_selected
                                : (choice.hovered ? Theme.p.item_hover : "transparent")
                     }
@@ -232,7 +232,7 @@ Item {
                             elide: Text.ElideMiddle
                             color: Theme.p.text
                             font.family: choice.modelData.kind === "file" ? Theme.monoFont : Theme.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.font.md
                         }
                         Text {
                             x: choiceName.x + choiceName.width + 10
@@ -242,7 +242,7 @@ Item {
                             elide: Text.ElideRight
                             color: Theme.p.faint
                             font.family: Theme.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                     }
                 }
@@ -255,7 +255,7 @@ Item {
                                                                                  : qsTr("Enter — выбрать, Esc — закрыть")
                 color: Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 11
+                font.pixelSize: Theme.font.xs
             }
         }
     }
@@ -273,7 +273,7 @@ Item {
         color: App.contextFill.tone === "error" ? Theme.p.error
                : App.contextFill.tone === "warn" ? Theme.p.warn : (fillMouse.hovered ? Theme.p.muted : Theme.p.faint)
         font.family: Theme.uiFont
-        font.pixelSize: 11
+        font.pixelSize: Theme.font.xs
         HoverHandler { id: fillMouse; cursorShape: Qt.PointingHandCursor }
         TapHandler { onTapped: composer.fillRequested() }
         ToolTip.visible: fillMouse.hovered
@@ -316,7 +316,7 @@ Item {
         text: App.projectWarning
         color: Theme.p.warn
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 
     Rectangle {
@@ -326,7 +326,7 @@ Item {
            : (suggestion.visible ? suggestion.y + suggestion.height + 6 : (asked.visible ? asked.height + 10 : 4))
         width: composer.column
         height: input.y + input.height + controls.height + 18
-        radius: 8
+        radius: Theme.radius.lg
         color: Theme.p.card
         border.color: dropHere.containsDrag ? Theme.p.accent : area.activeFocus ? Theme.p.hairline_strong : Theme.p.hairline
 
@@ -345,10 +345,10 @@ Item {
             x: 10
             y: 8
             width: parent.width - 20
-            spacing: 6
+            spacing: Theme.gap.sm
             Flow {
                 width: parent.width
-                spacing: 6
+                spacing: Theme.gap.sm
                 Repeater {
                     model: App.attachments
                     delegate: Rectangle {
@@ -356,14 +356,14 @@ Item {
                         required property int index
                         width: fileRow.implicitWidth + 12
                         height: 28
-                        radius: 6
+                        radius: Theme.radius.md
                         color: Theme.p.item_hover
                         border.color: Theme.p.hairline
                         Row {
                             id: fileRow
                             x: 8
                             anchors.verticalCenter: parent.verticalCenter
-                            spacing: 6
+                            spacing: Theme.gap.sm
                             Icon {
                                 name: modelData.picture ? "image" : "file"
                                 size: 14
@@ -376,14 +376,14 @@ Item {
                                 elide: Text.ElideMiddle
                                 color: Theme.p.text
                                 font.family: Theme.uiFont
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.font.sm
                                 anchors.verticalCenter: parent.verticalCenter
                             }
                             Text {
                                 text: modelData.size
                                 color: Theme.p.faint
                                 font.family: Theme.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: Theme.font.xs
                                 anchors.verticalCenter: parent.verticalCenter
                             }
                             IconButton {
@@ -406,7 +406,7 @@ Item {
                 text: App.attachWarning
                 color: Theme.p.warn
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
         }
 
@@ -430,7 +430,7 @@ Item {
                 selectionColor: Theme.p.selection
                 selectedTextColor: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 14
+                font.pixelSize: Theme.font.lg
                 leftPadding: 10
                 rightPadding: 10
                 topPadding: 8
@@ -486,7 +486,7 @@ Item {
             Flow {  // the chips wrap onto a second line when they do not fit beside the send button
                 id: chips
                 width: parent.width - sendRow.width - 12
-                spacing: 6
+                spacing: Theme.gap.sm
                 anchors.verticalCenter: parent.verticalCenter
                 Chip {
                     id: modelChip
@@ -590,7 +590,7 @@ Item {
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 1
-                spacing: 6
+                spacing: Theme.gap.sm
                 IconButton {
                     objectName: "attachButton"
                     implicitWidth: 32
@@ -612,7 +612,7 @@ Item {
                     enabled: send.stops || !App.sendingNow && (area.text.trim() !== "" || App.attachments.length > 0)
                     onClicked: composer.submit()
                     background: Rectangle {
-                        radius: 6
+                        radius: Theme.radius.md
                         color: send.stops ? "transparent"
                                : (send.enabled ? (send.hovered ? Theme.p.accent_hover : Theme.p.accent_fill) : Theme.p.item_hover)
                         border.color: send.stops ? Theme.p.error : "transparent"

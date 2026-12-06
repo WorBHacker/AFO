@@ -33,7 +33,7 @@ Sheet {
         implicitHeight: 58
         hoverEnabled: true
         background: Rectangle {
-            radius: 8
+            radius: Theme.radius.lg
             color: category.hovered ? Theme.p.item_hover : Theme.p.card
             border.color: Theme.p.hairline
         }
@@ -50,14 +50,14 @@ Sheet {
                 x: mark.x + mark.width + 14
                 width: parent.width - x - 36
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 2
+                spacing: Theme.gap.xxs
                 Text {
                     width: parent.width
                     elide: Text.ElideRight
                     text: category.text
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 14
+                    font.pixelSize: Theme.font.lg
                     font.weight: Font.DemiBold
                 }
                 Text {
@@ -66,7 +66,7 @@ Sheet {
                     text: category.summary
                     color: category.warn ? Theme.p.warn : Theme.p.muted
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
             }
             Icon {

@@ -15,7 +15,7 @@ Sheet {
         wrapMode: Text.Wrap
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     Text {
         objectName: "releaseText"
@@ -25,7 +25,7 @@ Sheet {
         text: Release.text
         color: Release.failed ? Theme.p.warn : Theme.p.text_soft
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
     Text {
         visible: text !== ""
@@ -34,19 +34,19 @@ Sheet {
         text: Release.note
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     Rectangle {
         visible: Release.downloading
         width: parent.width
         height: 4
-        radius: 2
+        radius: height / 2
         color: Theme.p.hairline_strong
-        Rectangle { width: parent.width * Release.progress; height: parent.height; radius: 2; color: Theme.p.accent }
+        Rectangle { width: parent.width * Release.progress; height: parent.height; radius: height / 2; color: Theme.p.accent }
     }
     Flow {
         width: parent.width
-        spacing: 8
+        spacing: Theme.gap.md
         // said while the hub asks GitHub, and off: one check at a time (the settings' audit, Н17)
         PlainButton {
             objectName: "releaseCheck"
@@ -83,12 +83,12 @@ Sheet {
         }
     }
     Row {
-        spacing: 8
+        spacing: Theme.gap.md
         Text {
             text: qsTr("Проверять обновления сами")
             color: Theme.p.text_soft
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             anchors.verticalCenter: parent.verticalCenter
         }
         // neither choice until the hub has said (the settings' audit, Н18: «вкл» shown with no hub)

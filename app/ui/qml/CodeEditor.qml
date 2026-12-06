@@ -67,7 +67,7 @@ Item {
                 text: line + 1
                 color: line === editor.cursorLine ? Theme.p.text_soft : Theme.p.faint
                 font.family: Theme.monoFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
             }
         }
     }
@@ -125,7 +125,7 @@ Item {
             selectionColor: Theme.p.selection
             selectedTextColor: Theme.p.text
             font.family: Theme.monoFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             readonly property string unit: Editor.unitOf(editor.tabKey)
             tabStopDistance: metrics.advanceWidth(" ") * (unit === "\t" ? 4 : Math.max(1, unit.length))
             Component.onCompleted: Editor.attach(editor.tabKey, textDocument)
@@ -255,7 +255,7 @@ Item {
         y: Math.max(4, Math.min(at.y - flick.contentY, editor.height - height - 4))
         width: editor.width - x - 16
         height: rewriteColumn.implicitHeight + 16
-        radius: 8
+        radius: Theme.radius.lg
         color: Theme.p.popup
         border.color: Theme.p.accent
         onShownChanged: {
@@ -282,9 +282,9 @@ Item {
             x: 8
             y: 8
             width: parent.width - 16
-            spacing: 6
+            spacing: Theme.gap.sm
             Row {
-                spacing: 6
+                spacing: Theme.gap.sm
                 Field {
                     id: instruction
                     objectName: "rewriteAsk"
@@ -316,7 +316,7 @@ Item {
                 text: qsTr("Модель правит…")
                 color: Theme.p.muted
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
             Text {
                 width: parent.width
@@ -325,7 +325,7 @@ Item {
                 wrapMode: Text.Wrap
                 color: Theme.p.error
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
             Flickable {  // the diff: the lines taken out, those put in
                 width: parent.width
@@ -365,7 +365,7 @@ Item {
             }
             Row {
                 visible: Rewriter.ready
-                spacing: 6
+                spacing: Theme.gap.sm
                 PlainButton {
                     objectName: "acceptEdit"
                     kind: "primary"
@@ -429,7 +429,7 @@ Item {
         x: Math.max(0, Math.min(flick.x + at.x - flick.contentX, editor.width - width - 8))
         y: at.y + at.height - flick.contentY + height + 4 > editor.height ? at.y - flick.contentY - height - 2
            : at.y + at.height - flick.contentY + 2
-        radius: 6
+        radius: Theme.radius.md
         color: Theme.p.popup
         border.color: Theme.p.hairline_strong
         ListView {
@@ -448,7 +448,7 @@ Item {
                 objectName: "completion"
                 width: completionList.width
                 height: 24
-                radius: 4
+                radius: Theme.radius.sm
                 color: index === Completer.index ? Theme.p.item_selected : "transparent"
                 Text {
                     x: 8
@@ -458,7 +458,7 @@ Item {
                     elide: Text.ElideRight
                     color: Theme.p.text
                     font.family: Theme.monoFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                 }
                 Text {
                     id: kindText
@@ -470,7 +470,7 @@ Item {
                     elide: Text.ElideLeft
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                 }
                 MouseArea {
                     anchors.fill: parent
@@ -497,7 +497,7 @@ Item {
         focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         onClosed: { Completer.closePlaces(); body.forceActiveFocus() }
-        background: Rectangle { radius: 8; color: Theme.p.popup; border.color: Theme.p.hairline_strong }
+        background: Rectangle { radius: Theme.radius.lg; color: Theme.p.popup; border.color: Theme.p.hairline_strong }
         Connections {
             target: Completer
             enabled: editor.visible
@@ -518,7 +518,7 @@ Item {
                 required property int index
                 width: placeList.width
                 height: 40
-                radius: 4
+                radius: Theme.radius.sm
                 color: placeList.currentIndex === index ? Theme.p.item_selected : "transparent"
                 Column {
                     x: 8
@@ -530,7 +530,7 @@ Item {
                         elide: Text.ElideMiddle
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                     }
                     Text {
                         width: parent.width
@@ -538,7 +538,7 @@ Item {
                         elide: Text.ElideRight
                         color: Theme.p.faint
                         font.family: Theme.monoFont
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.font.xs
                     }
                 }
                 MouseArea { anchors.fill: parent; onClicked: Completer.goTo(index) }

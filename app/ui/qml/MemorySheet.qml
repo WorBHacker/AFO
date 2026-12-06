@@ -27,7 +27,7 @@ Sheet {
             verticalAlignment: Text.AlignVCenter
             color: toggle.on ? Theme.p.text : Theme.p.muted
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
     }
 
@@ -37,7 +37,7 @@ Sheet {
         text: qsTr("Агент запоминает факты сам; каждый виден здесь — исправьте или удалите, если неверно. Личные данные (контакты, адреса, телефоны) он сохраняет только с вашего разрешения и никогда не отдаёт облачной модели. Всё хранится на этом компьютере.")
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
         lineHeight: 1.25
     }
     Field {
@@ -50,7 +50,7 @@ Sheet {
     SectionTitle { text: qsTr("Факты") }
     Row {
         width: parent.width
-        spacing: 8
+        spacing: Theme.gap.md
         Field {
             id: newFact
             objectName: "memoryNewFact"
@@ -80,12 +80,12 @@ Sheet {
         text: Memory.query ? qsTr("Ничего не найдено.") : qsTr("Пока ничего не запомнено.")
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
     Column {
         objectName: "memoryFacts"
         width: parent.width
-        spacing: 6
+        spacing: Theme.gap.sm
         Repeater {
             model: Memory.facts
             delegate: Rectangle {
@@ -94,7 +94,7 @@ Sheet {
                 property bool editing: false
                 width: parent.width
                 height: factBody.height + 20
-                radius: 6
+                radius: Theme.radius.md
                 color: Theme.p.card
                 border.color: modelData.personal ? Theme.p.warn : Theme.p.hairline
                 Column {
@@ -102,7 +102,7 @@ Sheet {
                     x: 12
                     y: 10
                     width: parent.width - 24 - trash.width
-                    spacing: 6
+                    spacing: Theme.gap.sm
                     Text {
                         visible: !factRow.editing
                         width: parent.width
@@ -110,7 +110,7 @@ Sheet {
                         text: factRow.modelData.text
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                         TapHandler { onDoubleTapped: { factEdit.text = factRow.modelData.text; factRow.editing = true } }
                     }
                     Field {
@@ -121,14 +121,14 @@ Sheet {
                         onEditingFinished: factRow.editing = false
                     }
                     Row {
-                        spacing: 6
+                        spacing: Theme.gap.sm
                         Text {
                             width: Math.max(0, Math.min(implicitWidth, 260))
                             elide: Text.ElideRight
                             text: factRow.modelData.meta
                             color: Theme.p.faint
                             font.family: Theme.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: Theme.font.xs
                             anchors.verticalCenter: parent.verticalCenter
                         }
                         Toggle {
@@ -169,19 +169,19 @@ Sheet {
         text: qsTr("Пока нет. Когда задача агента достигнет цели, в её отчёте будет «Сохранить как навык»: похожая цель получит этот план подсказкой.")
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
     Column {
         objectName: "memorySkills"
         width: parent.width
-        spacing: 6
+        spacing: Theme.gap.sm
         Repeater {
             model: Memory.skills
             delegate: Rectangle {
                 required property var modelData
                 width: parent.width
                 height: skillBody.height + 20
-                radius: 6
+                radius: Theme.radius.md
                 color: Theme.p.card
                 border.color: Theme.p.hairline
                 Column {
@@ -189,14 +189,14 @@ Sheet {
                     x: 12
                     y: 10
                     width: parent.width - 60
-                    spacing: 4
+                    spacing: Theme.gap.xs
                     Text {
                         width: parent.width
                         wrapMode: Text.Wrap
                         text: modelData.name
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                         font.weight: Font.DemiBold
                     }
                     Text {
@@ -205,7 +205,7 @@ Sheet {
                         text: modelData.steps
                         color: Theme.p.text_soft
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                     }
                     Text {
                         width: parent.width
@@ -213,7 +213,7 @@ Sheet {
                         text: modelData.meta
                         color: Theme.p.faint
                         font.family: Theme.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.font.xs
                     }
                 }
                 IconButton {

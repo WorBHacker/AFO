@@ -12,7 +12,7 @@ Row {
     property string source: ""
     readonly property bool playing: player.playbackState === MediaPlayer.PlayingState
     height: 32
-    spacing: 10
+    spacing: Theme.gap.lg
 
     function clock(ms) {
         const seconds = Math.floor(Math.max(0, ms) / 1000)
@@ -58,6 +58,6 @@ Row {
         text: root.clock(player.position) + " / " + root.clock(player.duration)
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 }

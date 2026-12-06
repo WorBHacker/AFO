@@ -21,7 +21,7 @@ Rectangle {
         Row {
             x: 16
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 10
+            spacing: Theme.gap.lg
             Image {  // AFO's logo (app/ui/brand.py)
                 objectName: "logo"
                 width: 26; height: 26
@@ -35,7 +35,7 @@ Rectangle {
                 text: "AFO"
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 14
+                font.pixelSize: Theme.font.lg
                 font.weight: Font.DemiBold
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -49,7 +49,7 @@ Rectangle {
         y: 50
         width: parent.width - 24
         height: 32
-        radius: 6
+        radius: Theme.radius.md
         color: Theme.p.window
         border.color: Theme.p.hairline
         // four modes (48.7а: «Студия»): on a narrow sidebar the chosen one says its name, the others their icon
@@ -74,14 +74,14 @@ Rectangle {
                     hoverEnabled: true
                     onClicked: App.setMode(modelData.id)
                     background: Rectangle {
-                        radius: 4
+                        radius: Theme.radius.sm
                         color: tab.chosen ? Theme.p.card_hover : (tab.hovered ? Theme.p.item_hover : "transparent")
                         border.color: tab.chosen ? Theme.p.hairline : "transparent"
                     }
                     contentItem: Item {
                         Row {
                             anchors.centerIn: parent
-                            spacing: 6
+                            spacing: Theme.gap.sm
                             Icon {
                                 name: tab.modelData.icon
                                 size: 14
@@ -93,7 +93,7 @@ Rectangle {
                                 text: tab.modelData.name
                                 color: tab.chosen ? Theme.p.text : Theme.p.muted
                                 font.family: Theme.uiFont
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.font.sm
                                 font.weight: tab.chosen ? Font.DemiBold : Font.Normal
                                 anchors.verticalCenter: parent.verticalCenter
                             }
@@ -127,7 +127,7 @@ Rectangle {
         height: 32
         hoverEnabled: true
         background: Rectangle {
-            radius: 6
+            radius: Theme.radius.md
             color: row.chosen ? Theme.p.item_selected : (row.hovered ? Theme.p.item_hover : "transparent")
         }
         contentItem: Item {
@@ -146,7 +146,7 @@ Rectangle {
                 elide: Text.ElideRight
                 color: row.chosen ? Theme.p.text : Theme.p.text_soft
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
             }
         }
     }
@@ -192,14 +192,14 @@ Rectangle {
             text: qsTr("Чаты проекта")
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             font.weight: Font.DemiBold
         }
         Column {
             id: projectChatTop
             y: 32
             width: parent.width
-            spacing: 2
+            spacing: Theme.gap.xxs
             PlainRow {
                 objectName: "projectOverviewRow"
                 width: parent.width
@@ -224,7 +224,7 @@ Rectangle {
             height: parent.height - y
             clip: true
             model: App.projectChatModel  // rows that change in place: the list keeps its place (as «Чаты» below)
-            spacing: 2
+            spacing: Theme.gap.xxs
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ThinScrollBar {}
             delegate: PlainRow {
@@ -255,7 +255,7 @@ Rectangle {
         hoverEnabled: true
         onClicked: App.newChat()
         background: Rectangle {
-            radius: 6
+            radius: Theme.radius.md
             color: newChat.hovered ? Theme.p.card_hover : Theme.p.card
             border.color: Theme.p.hairline
         }
@@ -263,13 +263,13 @@ Rectangle {
             Row {
                 x: 12
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 8
+                spacing: Theme.gap.md
                 Icon { name: "plus"; tint: Theme.p.text; anchors.verticalCenter: parent.verticalCenter }
                 Text {
                     text: qsTr("Новый чат")
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                     anchors.verticalCenter: parent.verticalCenter
                 }
             }
@@ -289,7 +289,7 @@ Rectangle {
         hoverEnabled: true
         onClicked: Autonomy.newTask()
         background: Rectangle {
-            radius: 6
+            radius: Theme.radius.md
             color: newTask.hovered || Autonomy.selectedId === "" ? Theme.p.card_hover : Theme.p.card
             border.color: Theme.p.hairline
         }
@@ -297,13 +297,13 @@ Rectangle {
             Row {
                 x: 12
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 8
+                spacing: Theme.gap.md
                 Icon { name: "plus"; tint: Theme.p.text; anchors.verticalCenter: parent.verticalCenter }
                 Text {
                     text: qsTr("Новая задача")
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                     anchors.verticalCenter: parent.verticalCenter
                 }
             }
@@ -326,7 +326,7 @@ Rectangle {
         height: footer.y - y - 8
         clip: true
         model: Autonomy.tasks
-        spacing: 2
+        spacing: Theme.gap.xxs
         boundsBehavior: Flickable.StopAtBounds
         section.property: "section"
         section.delegate: Text {
@@ -339,7 +339,7 @@ Rectangle {
             text: section
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             font.weight: Font.DemiBold
         }
         ScrollBar.vertical: ThinScrollBar {}
@@ -351,7 +351,7 @@ Rectangle {
             hoverEnabled: true
             onClicked: Autonomy.select(modelData.id)
             background: Rectangle {
-                radius: 6
+                radius: Theme.radius.md
                 color: taskRow.modelData.selected ? Theme.p.item_selected : (taskRow.hovered ? Theme.p.item_hover : "transparent")
             }
             contentItem: Item {
@@ -368,20 +368,20 @@ Rectangle {
                     x: 32
                     width: parent.width - 40
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 1
+                    spacing: Theme.gap.hair
                     Text {
                         width: parent.width
                         text: taskRow.modelData.title
                         elide: Text.ElideRight
                         color: taskRow.modelData.selected ? Theme.p.text : Theme.p.text_soft
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                     }
                     Text {
                         text: taskRow.modelData.statusLabel
                         color: taskRow.modelData.waiting ? Theme.p.warn : Theme.p.faint
                         font.family: Theme.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.font.xs
                     }
                 }
             }
@@ -399,7 +399,7 @@ Rectangle {
         // a model of rows, not a list: a list given anew with every change - an answer starting or ending in any
         // chat - took the view back to its top under a reader who had scrolled down
         model: App.chatModel
-        spacing: 2
+        spacing: Theme.gap.xxs
         boundsBehavior: Flickable.StopAtBounds
         section.property: "section"
         section.delegate: Text {
@@ -412,7 +412,7 @@ Rectangle {
             text: section
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             font.weight: Font.DemiBold
         }
         ScrollBar.vertical: ThinScrollBar {}
@@ -428,7 +428,7 @@ Rectangle {
             hoverEnabled: true
             onClicked: App.openChat(key)
             background: Rectangle {
-                radius: 6
+                radius: Theme.radius.md
                 color: chatRow.selected ? Theme.p.item_selected : (chatRow.hovered ? Theme.p.item_hover : "transparent")
             }
             contentItem: Item {
@@ -447,12 +447,12 @@ Rectangle {
                     elide: Text.ElideRight
                     color: chatRow.selected ? Theme.p.text : Theme.p.text_soft
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                 }
                 Rectangle {
                     id: busyDot
                     visible: chatRow.busy
-                    width: 7; height: 7; radius: 3.5
+                    width: 7; height: 7; radius: height / 2
                     color: Theme.p.accent
                     anchors.right: parent.right
                     anchors.rightMargin: 12
@@ -478,7 +478,7 @@ Rectangle {
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 12
         width: parent.width - 24
-        spacing: 8
+        spacing: Theme.gap.md
 
         // the local model in memory, and a way to give its VRAM and RAM back (asked first)
         Rectangle {
@@ -487,14 +487,14 @@ Rectangle {
             visible: (App.status.loaded || []).length > 0
             width: parent.width
             height: 40
-            radius: 8
+            radius: Theme.radius.lg
             color: "transparent"
             border.color: Theme.p.hairline
             Row {
                 x: 10
                 width: parent.width - unloadButton.width - 18
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 6
+                spacing: Theme.gap.sm
                 Icon { name: "cpu"; tint: Theme.p.accent; anchors.verticalCenter: parent.verticalCenter }
                 Text {
                     width: parent.width - 22
@@ -502,7 +502,7 @@ Rectangle {
                     text: App.status.local || ""
                     color: Theme.p.text_soft
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                     anchors.verticalCenter: parent.verticalCenter
                 }
             }
@@ -527,19 +527,19 @@ Rectangle {
             id: hubCard
             width: parent.width
             height: 40
-            radius: 8
+            radius: Theme.radius.lg
             color: "transparent"
             border.color: Theme.p.hairline
             Row {
                 x: 12
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 8
+                spacing: Theme.gap.md
                 Icon { name: "layers"; anchors.verticalCenter: parent.verticalCenter }
                 Text {
                     text: qsTr("Хаб · %1").arg(App.modelCountText)
                     color: Theme.p.muted
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                     anchors.verticalCenter: parent.verticalCenter
                 }
             }

@@ -6,7 +6,7 @@ import QtQuick.Controls.Basic
 Column {
     id: section
     objectName: "keysSection"
-    spacing: 8
+    spacing: Theme.gap.md
     readonly property bool unlocked: Services.state === "open"
 
     function clear() { value.text = "" }  // the sheet closed: a key typed and not saved goes (Н33)
@@ -16,7 +16,7 @@ Column {
         wrapMode: Text.Wrap
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 
     Rectangle { width: parent.width; height: 1; color: Theme.p.hairline }
@@ -29,9 +29,9 @@ Column {
         delegate: Row {
             required property var modelData
             width: section.width
-            spacing: 8
+            spacing: Theme.gap.md
             Rectangle {
-                width: 7; height: 7; radius: 3.5
+                width: 7; height: 7; radius: height / 2
                 color: modelData.set ? Theme.p.ok : Theme.p.faint
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -41,7 +41,7 @@ Column {
                 text: modelData.name + " · " + modelData.host + " · " + modelData.note
                 color: Theme.p.text_soft
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
                 anchors.verticalCenter: parent.verticalCenter
             }
             PlainButton {
@@ -56,7 +56,7 @@ Column {
     Flow {
         visible: section.unlocked
         width: parent.width
-        spacing: 6
+        spacing: Theme.gap.sm
         Field { id: name; objectName: "keyName"; width: 120; placeholderText: qsTr("Имя: weather") }
         Field { id: host; objectName: "keyHost"; width: 200; placeholderText: qsTr("Сайт: api.weather.example") }
         Field { id: header; width: 130; placeholderText: "Authorization" }
@@ -79,6 +79,6 @@ Column {
         text: AgentKeys.error
         color: Theme.p.error
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 }

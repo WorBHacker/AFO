@@ -41,7 +41,7 @@ Rectangle {
             elide: Text.ElideRight
             color: Theme.p.text
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             font.weight: Font.DemiBold
         }
         Rectangle {
@@ -51,7 +51,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             width: stateText.implicitWidth + 16
             height: 20
-            radius: 10
+            radius: height / 2
             color: "transparent"
             border.color: bar.tone
             Text {
@@ -60,14 +60,14 @@ Rectangle {
                 text: Goal.statusText
                 color: bar.tone
                 font.family: Theme.uiFont
-                font.pixelSize: 11
+                font.pixelSize: Theme.font.xs
             }
         }
         Row {
             id: buttons
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 4
+            spacing: Theme.gap.xs
             PlainButton {
                 objectName: "goalResume"
                 visible: ["paused", "blocked", "budget"].indexOf(Goal.status) >= 0
@@ -129,7 +129,7 @@ Rectangle {
             id: body
             x: mark.width + 10
             width: rest.width - x - 10
-            spacing: 4
+            spacing: Theme.gap.xs
 
             Text {
                 objectName: "goalLine"
@@ -139,21 +139,21 @@ Rectangle {
                       + (Goal.waitingWords ? qsTr("  ·  уточнений ждут: %1").arg(Goal.waitingWords) : "")
                 color: Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
             // ВО14: the last check lost tests and the goal stands over it - the user may accept the change
             Column {
                 objectName: "goalTestsLost"
                 visible: Goal.testsLost.length > 0
                 width: parent.width
-                spacing: 4
+                spacing: Theme.gap.xs
                 Text {
                     width: parent.width
                     wrapMode: Text.Wrap
                     text: qsTr("Проверка считает тесты потерянными: %1").arg(Goal.testsLost.join("; "))
                     color: Theme.p.text_soft
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 PlainButton {
                     objectName: "goalAcceptTests"
@@ -169,14 +169,14 @@ Rectangle {
                 objectName: "goalDetailsBody"
                 visible: Goal.expanded
                 width: parent.width
-                spacing: 4
+                spacing: Theme.gap.xs
                 topPadding: 6
                 // the stages (11.5): done ticked with the worker's line, the one at work marked; the rest edited here
                 Repeater {
                     model: Goal.stages
                     delegate: Row {
                         required property var modelData
-                        spacing: 8
+                        spacing: Theme.gap.md
                         width: parent.width
                         Icon {
                             name: modelData.done ? "check" : modelData.current ? "chevron-right" : "dots"
@@ -190,13 +190,13 @@ Rectangle {
                             text: modelData.text + (modelData.summary ? " — " + modelData.summary : "")
                             color: modelData.current ? Theme.p.text : Theme.p.text_soft
                             font.family: Theme.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                     }
                 }
                 Row {
                     visible: Goal.stages.length > 0 && !stageEditor.visible
-                    spacing: 8
+                    spacing: Theme.gap.md
                     PlainButton {
                         objectName: "goalEditStages"
                         iconName: "edit"
@@ -209,11 +209,11 @@ Rectangle {
                     objectName: "goalStageEditor"
                     visible: false
                     width: parent.width
-                    spacing: 6
+                    spacing: Theme.gap.sm
                     Rectangle {
                         width: parent.width
                         height: Math.min(140, Math.max(56, stageText.implicitHeight + 8))
-                        radius: 6
+                        radius: Theme.radius.md
                         color: Theme.p.card
                         border.color: stageText.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
                         ScrollView {  // a long list of stages scrolls inside its box
@@ -228,14 +228,14 @@ Rectangle {
                                 wrapMode: TextEdit.Wrap
                                 color: Theme.p.text
                                 font.family: Theme.uiFont
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.font.sm
                                 placeholderText: qsTr("этапы, что ещё не готовы, — по одному на строку")
                                 background: null
                             }
                         }
                     }
                     Row {
-                        spacing: 8
+                        spacing: Theme.gap.md
                         PlainButton {
                             objectName: "goalSaveStages"
                             kind: "primary"
@@ -253,7 +253,7 @@ Rectangle {
                     model: Goal.criteria
                     delegate: Row {
                         required property var modelData
-                        spacing: 8
+                        spacing: Theme.gap.md
                         width: parent.width
                         Icon {
                             name: modelData.met ? "check" : "close"
@@ -267,7 +267,7 @@ Rectangle {
                             text: modelData.words ? qsTr("словами: %1").arg(modelData.text) : modelData.text
                             color: Theme.p.text_soft
                             font.family: modelData.words ? Theme.uiFont : Theme.monoFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                     }
                 }
@@ -279,7 +279,7 @@ Rectangle {
                     text: qsTr("Не хватает:\n%1").arg(Goal.missing.map(m => "• " + m).join("\n"))
                     color: Theme.p.text_soft
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 Text {
                     visible: Goal.judgeWord !== ""
@@ -288,7 +288,7 @@ Rectangle {
                     text: qsTr("Проверяющая модель: «%1»").arg(Goal.judgeWord)
                     color: Theme.p.text_soft
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                     font.italic: true
                 }
             }

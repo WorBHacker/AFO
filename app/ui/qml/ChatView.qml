@@ -10,7 +10,7 @@ ListView {
     property real reserve: 0  // the approval card's room at the top: the first messages scroll out from under it
 
     model: App.messageModel
-    spacing: 28
+    spacing: Theme.gap.xl5
     topMargin: 28 + reserve
     // a conversation shorter than the view sits below the card; a longer one stays where it is
     onTopMarginChanged: if (contentHeight + topMargin + bottomMargin <= height) contentY = -topMargin
@@ -118,13 +118,13 @@ ListView {
     Column {
         anchors.centerIn: parent
         visible: list.count === 0
-        spacing: 10
+        spacing: Theme.gap.lg
         Icon { name: "chat"; size: 28; tint: Theme.p.faint; anchors.horizontalCenter: parent.horizontalCenter }
         Text {
             text: qsTr("Новый разговор")
             color: Theme.p.text_soft
             font.family: Theme.uiFont
-            font.pixelSize: 18
+            font.pixelSize: Theme.font.xl2
             font.weight: Font.DemiBold
             anchors.horizontalCenter: parent.horizontalCenter
         }
@@ -132,7 +132,7 @@ ListView {
             text: qsTr("Выберите модель внизу и спросите что-нибудь")
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             anchors.horizontalCenter: parent.horizontalCenter
         }
     }

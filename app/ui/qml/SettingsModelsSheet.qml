@@ -48,12 +48,12 @@ Sheet {
                                          : qsTr("Сколько памяти локальная модель не займёт: её держат Windows и другие программы. Больше запас — модели предлагаются поменьше, зато не замедляются.")
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     Flow {
         width: parent.width
-        spacing: 8
-        Text { text: qsTr("Видеопамять, ГБ"); color: Theme.p.text_soft; font.family: Theme.uiFont; font.pixelSize: 13; height: 34; verticalAlignment: Text.AlignVCenter }
+        spacing: Theme.gap.md
+        Text { text: qsTr("Видеопамять, ГБ"); color: Theme.p.text_soft; font.family: Theme.uiFont; font.pixelSize: Theme.font.md; height: 34; verticalAlignment: Text.AlignVCenter }
         Field {
             id: reserveVram
             objectName: "reserveVram"
@@ -61,7 +61,7 @@ Sheet {
             enabled: !!Installer.reserve.vram  // the hub has said (Н15)
             onEditingFinished: Installer.setReserve(text, reserveRam.text)
         }
-        Text { text: qsTr("ОЗУ, ГБ"); color: Theme.p.text_soft; font.family: Theme.uiFont; font.pixelSize: 13; height: 34; verticalAlignment: Text.AlignVCenter }
+        Text { text: qsTr("ОЗУ, ГБ"); color: Theme.p.text_soft; font.family: Theme.uiFont; font.pixelSize: Theme.font.md; height: 34; verticalAlignment: Text.AlignVCenter }
         Field {
             id: reserveRam
             objectName: "reserveRam"
@@ -84,7 +84,7 @@ Sheet {
         text: Installer.pending.reserve || ""
         color: Theme.p.accent
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     // the defaults and how far the reserve may be set (Н14: said only by a refusal)
     Text {
@@ -95,13 +95,13 @@ Sheet {
         text: Installer.reserve.defaults ? Installer.reserve.defaults + " · " + Installer.reserve.bounds : ""
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     // the hub has not said its reserve yet (starting, or not answering): the fields are off, and why (Н15); all the
     // tries spent, the hub's refusal and «Повторить» (step О7 б: the line waited for good)
     Row {
         width: parent.width
-        spacing: 8
+        spacing: Theme.gap.md
         visible: !Installer.reserve.vram
         Text {
             objectName: "reserveUnknown"
@@ -112,7 +112,7 @@ Sheet {
                                                 : qsTr("Хаб ещё не ответил — запас памяти покажется, когда он ответит.")
             color: Installer.reserveError !== "" ? Theme.p.error : Theme.p.muted
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
         PlainButton {
             id: reserveRetry
@@ -131,7 +131,7 @@ Sheet {
         text: qsTr("Для каждой модели: показывать ли в выборе, своё имя, параметры ответа, системный промпт, цены.")
         color: Theme.p.text_soft
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
     PlainButton {
         objectName: "openModelSettings"

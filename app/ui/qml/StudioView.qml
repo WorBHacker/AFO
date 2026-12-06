@@ -42,13 +42,13 @@ Item {
         wrapMode: Text.Wrap
         color: Theme.p.text_soft
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
         lineHeight: 1.25
     }
     component Label: Text {
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
         font.weight: Font.DemiBold
     }
 
@@ -142,11 +142,11 @@ Item {
         visible: Visual.loaded && !Visual.hasModels && !studio.audio
         anchors.centerIn: parent
         width: Math.min(460, parent.width - 48)
-        spacing: 12
+        spacing: Theme.gap.xl
         Note { text: qsTr("Моделей для картинок и видео ещё нет. AFO подберёт модель под этот компьютер и поставит вместе с движком — одной кнопкой.") }
         Flow {
             width: parent.width
-            spacing: 8
+            spacing: Theme.gap.md
             PlainButton {
                 objectName: "visualInstall"
                 kind: "primary"
@@ -173,7 +173,7 @@ Item {
             textFormat: Text.StyledText
             linkColor: Theme.p.link
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             onLinkActivated: Installer.offer("moreVideo")  // «Поиск», «Видео», «Поместится в видеопамять»
             HoverHandler { cursorShape: Qt.PointingHandCursor }
         }
@@ -185,7 +185,7 @@ Item {
         visible: !Visual.loaded && Visual.loadError !== ""
         anchors.centerIn: parent
         width: Math.min(460, parent.width - 48)
-        spacing: 12
+        spacing: Theme.gap.xl
         Note { objectName: "visualLoadError"; text: Visual.loadError; color: Theme.p.error }
         PlainButton {
             objectName: "visualReload"
@@ -213,13 +213,13 @@ Item {
             Column {
                 id: column
                 width: parent.width
-                spacing: 12
+                spacing: Theme.gap.xl
                 Label { text: qsTr("Что сделать") }
                 Rectangle {
                     visible: !studio.audio
                     width: parent.width
                     height: 120
-                    radius: 6
+                    radius: Theme.radius.md
                     color: Theme.p.card
                     border.color: promptArea.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
                     ScrollView {
@@ -234,7 +234,7 @@ Item {
                             placeholderTextColor: Theme.p.faint
                             color: Theme.p.text
                             font.family: Theme.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.font.md
                             background: null
                             onTextChanged: if (text !== Visual.prompt) Visual.setPrompt(text)
                             Keys.onReturnPressed: (event) => {
@@ -255,7 +255,7 @@ Item {
                     objectName: "audioSide"
                     visible: studio.audio
                     width: parent.width
-                    spacing: 12
+                    spacing: Theme.gap.xl
                     Segmented {
                         objectName: "audioKind"
                         options: Audio.kinds
@@ -265,7 +265,7 @@ Item {
                     Rectangle {
                         width: parent.width
                         height: 120
-                        radius: 6
+                        radius: Theme.radius.md
                         color: Theme.p.card
                         border.color: audioWords.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
                         ScrollView {
@@ -280,7 +280,7 @@ Item {
                                 placeholderTextColor: Theme.p.faint
                                 color: Theme.p.text
                                 font.family: Theme.uiFont
-                                font.pixelSize: 13
+                                font.pixelSize: Theme.font.md
                                 background: null
                                 onTextChanged: if (text !== Audio.words) Audio.setWords(text)
                             }
@@ -337,7 +337,7 @@ Item {
                 Column {  // pictures and videos, by hand
                     visible: !studio.audio
                     width: parent.width
-                    spacing: 12
+                    spacing: Theme.gap.xl
                     Chip {  // 48.7б: «Авто» or one of those installed
                         id: modelChip
                         objectName: "visualModel"
@@ -377,7 +377,7 @@ Item {
                     Rectangle {
                         width: parent.width
                         height: 34
-                        radius: 6
+                        radius: Theme.radius.md
                         visible: Visual.canSound && Visual.sound
                         color: Theme.p.card
                         border.color: soundWords.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
@@ -391,7 +391,7 @@ Item {
                             placeholderTextColor: Theme.p.faint
                             color: Theme.p.text
                             font.family: Theme.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.font.md
                             background: null
                             onTextChanged: if (text !== Visual.soundWords) Visual.setSoundWords(text)
                         }
@@ -416,15 +416,15 @@ Item {
                         id: tune
                         objectName: "visualTune"
                         width: parent.width
-                        spacing: 6
+                        spacing: Theme.gap.sm
                         visible: studio.tuneOpen && Visual.tuning.model !== undefined
                         Note { text: qsTr("Для модели %1. Пустое поле — как при установке.").arg(Visual.tuning.name || "") }
                         Row {
                             width: parent.width
-                            spacing: 8
+                            spacing: Theme.gap.md
                             Column {
                                 width: (parent.width - 8) / 2
-                                spacing: 4
+                                spacing: Theme.gap.xs
                                 Label { text: qsTr("Шаги") }
                                 TuneField {
                                     objectName: "visualSteps"
@@ -435,7 +435,7 @@ Item {
                             }
                             Column {
                                 width: (parent.width - 8) / 2
-                                spacing: 4
+                                spacing: Theme.gap.xs
                                 Label { text: qsTr("Сила подсказки") }
                                 TuneField {
                                     objectName: "visualCfg"
@@ -477,11 +477,11 @@ Item {
                     Row {
                         objectName: "visualSource"
                         visible: studio.fromPicture
-                        spacing: 10
+                        spacing: Theme.gap.lg
                         Rectangle {
                             width: 64
                             height: 64
-                            radius: 6
+                            radius: Theme.radius.md
                             color: Theme.p.card
                             border.color: Theme.p.hairline
                             Image {
@@ -495,13 +495,13 @@ Item {
                             }
                         }
                         Column {
-                            spacing: 6
+                            spacing: Theme.gap.sm
                             anchors.verticalCenter: parent.verticalCenter
                             Text {
                                 text: Visual.mode === "video" ? qsTr("Первый кадр") : qsTr("По картинке — насколько менять:")
                                 color: Theme.p.text_soft
                                 font.family: Theme.uiFont
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.font.sm
                             }
                             Segmented {
                                 objectName: "visualStrength"
@@ -528,11 +528,11 @@ Item {
                     Row {
                         objectName: "visualLast"
                         visible: Visual.mode === "video" && Visual.videoMode === "frames" && Visual.hasLast
-                        spacing: 10
+                        spacing: Theme.gap.lg
                         Rectangle {
                             width: 64
                             height: 64
-                            radius: 6
+                            radius: Theme.radius.md
                             color: Theme.p.card
                             border.color: Theme.p.hairline
                             Image {
@@ -546,13 +546,13 @@ Item {
                             }
                         }
                         Column {
-                            spacing: 6
+                            spacing: Theme.gap.sm
                             anchors.verticalCenter: parent.verticalCenter
                             Text {
                                 text: qsTr("Последний кадр")
                                 color: Theme.p.text_soft
                                 font.family: Theme.uiFont
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.font.sm
                             }
                             PlainButton {
                                 iconName: "close"
@@ -604,7 +604,7 @@ Item {
             elide: Text.ElideRight
             color: Visual.statusTone === "error" ? Theme.p.error : Theme.p.text_soft  // by the job's state (step О6)
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
         Rectangle {
             visible: Visual.busy
@@ -612,12 +612,12 @@ Item {
             y: 34
             width: parent.width - 40
             height: 3
-            radius: 1.5
+            radius: height / 2
             color: Theme.p.hairline
             Rectangle {
                 width: parent.width * Visual.percent / 100
                 height: parent.height
-                radius: 1.5
+                radius: height / 2
                 color: Theme.p.accent
             }
         }
@@ -628,7 +628,7 @@ Item {
             width: parent.width - 40
             height: parent.height - y - actions.height - latest.height - queueStrip.height
                     - (player.visible ? player.height + 8 : 0) - 36
-            radius: 8
+            radius: Theme.radius.lg
             color: Theme.p.card
             border.color: Theme.p.hairline
             VideoPlayer {  // a video (29.8б, 48.12): its MP4, the hub's WebP until that is made
@@ -667,7 +667,7 @@ Item {
                                   : (Visual.mode === "video" ? qsTr("Здесь появится видео") : qsTr("Здесь появится картинка"))
                 color: Visual.failure !== "" ? Theme.p.error : Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
                 lineHeight: 1.25
             }
         }
@@ -690,7 +690,7 @@ Item {
             width: parent.width - 40
             anchors.top: player.visible ? player.bottom : canvas.bottom
             anchors.topMargin: 10
-            spacing: 8
+            spacing: Theme.gap.md
             visible: Visual.done || Visual.failed
             PlainButton {  // (2026-11-27) the one that did not come out - «хаб перезапускался», the engine refused
                 objectName: "visualRetry"
@@ -756,7 +756,7 @@ Item {
             height: count > 0 ? 56 : 0
             visible: count > 0
             orientation: ListView.Horizontal
-            spacing: 8
+            spacing: Theme.gap.md
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             model: Visual.queueRows
@@ -770,7 +770,7 @@ Item {
                 required property bool shown
                 width: 240
                 height: 56
-                radius: 6
+                radius: Theme.radius.md
                 color: Theme.p.card
                 border.color: queued.shown ? Theme.p.accent : Theme.p.hairline
                 Icon {
@@ -787,7 +787,7 @@ Item {
                     elide: Text.ElideRight
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 Text {
                     x: 32
@@ -797,7 +797,7 @@ Item {
                     elide: Text.ElideRight
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                 }
                 Rectangle {
                     x: 10
@@ -805,12 +805,12 @@ Item {
                     anchors.bottomMargin: 6
                     width: parent.width - 20
                     height: 2
-                    radius: 1
+                    radius: height / 2
                     color: Theme.p.hairline
                     Rectangle {
                         width: parent.width * queued.percent / 100
                         height: parent.height
-                        radius: 1
+                        radius: height / 2
                         color: Theme.p.accent
                     }
                 }
@@ -834,14 +834,14 @@ Item {
             anchors.bottomMargin: 12
             width: parent.width - 40
             height: (shown ? 124 : 0) + (Visual.listError !== "" ? listProblem.height + (shown ? 6 : 0) : 0)
-            spacing: 6
+            spacing: Theme.gap.sm
             visible: height > 0
             Row {
                 id: listProblem
                 visible: Visual.listError !== ""
                 width: parent.width
                 height: 32
-                spacing: 8
+                spacing: Theme.gap.md
                 Text {
                     objectName: "visualListError"
                     width: parent.width - listRetry.width - 8
@@ -850,7 +850,7 @@ Item {
                     elide: Text.ElideRight
                     color: Theme.p.error
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 PlainButton {
                     id: listRetry
@@ -862,7 +862,7 @@ Item {
             }
             Row {
                 visible: latest.shown
-                spacing: 12
+                spacing: Theme.gap.xl
                 Label { text: qsTr("Последние"); anchors.verticalCenter: parent.verticalCenter }
                 Segmented {  // 48.7в: all, pictures or videos
                     objectName: "visualGallery"
@@ -878,7 +878,7 @@ Item {
                 width: parent.width
                 height: 84
                 orientation: ListView.Horizontal
-                spacing: 8
+                spacing: Theme.gap.md
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 model: Visual.recentRows
@@ -891,7 +891,7 @@ Item {
                     required property bool video
                     width: 84
                     height: 84
-                    radius: 6
+                    radius: Theme.radius.md
                     color: Theme.p.card
                     border.color: thumb.chosen ? Theme.p.accent : Theme.p.hairline
                     Image {
@@ -909,7 +909,7 @@ Item {
                         y: 6
                         width: 20
                         height: 20
-                        radius: 10
+                        radius: height / 2
                         color: Theme.p.window
                         opacity: 0.85
                         Icon { anchors.centerIn: parent; name: "play"; size: 12; tint: Theme.p.text }
@@ -962,7 +962,7 @@ Item {
             x: 20
             y: 14
             width: parent.width - 40
-            spacing: 12
+            spacing: Theme.gap.xl
             Text {
                 objectName: "audioPlaying"
                 width: parent.width
@@ -974,11 +974,11 @@ Item {
                       : qsTr("Здесь будут голос, музыка и звуки, которые вы сделаете, — каждый отдельным файлом.")
                 color: Audio.playingWords !== "" ? Theme.p.text : Theme.p.text_soft
                 font.family: Theme.uiFont
-                font.pixelSize: 14
+                font.pixelSize: Theme.font.lg
             }
             Row {
                 width: parent.width
-                spacing: 10
+                spacing: Theme.gap.lg
                 visible: Audio.playing !== ""
                 AudioPlayer {
                     id: audioPlayer
@@ -997,7 +997,7 @@ Item {
             Row {  // (step О6) the pieces or the parts that did not come: why, and «Повторить»
                 visible: Audio.loadError !== ""
                 width: parent.width
-                spacing: 8
+                spacing: Theme.gap.md
                 Text {
                     objectName: "audioLoadError"
                     width: parent.width - audioRetry.width - 8
@@ -1006,7 +1006,7 @@ Item {
                     text: Audio.loadError
                     color: Theme.p.error
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 PlainButton {
                     id: audioRetry
@@ -1026,7 +1026,7 @@ Item {
             width: parent.width - 40
             height: parent.height - y - 12
             clip: true
-            spacing: 4
+            spacing: Theme.gap.xs
             boundsBehavior: Flickable.StopAtBounds
             model: Audio.pieceModel
             delegate: Rectangle {
@@ -1035,21 +1035,21 @@ Item {
                 objectName: "audioPiece_" + piece.row.id
                 width: ListView.view.width
                 height: 50
-                radius: 6
+                radius: Theme.radius.md
                 color: piece.row.chosen ? Theme.p.selection : pieceHover.hovered ? Theme.p.item_hover : "transparent"
                 HoverHandler { id: pieceHover }
                 Column {
                     x: 12
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width - 24 - pieceButtons.width
-                    spacing: 2
+                    spacing: Theme.gap.xxs
                     Text {
                         width: parent.width
                         elide: Text.ElideRight
                         text: piece.row.words
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                     }
                     Text {
                         width: parent.width
@@ -1059,7 +1059,7 @@ Item {
                         color: piece.row.status === "failed" || piece.row.gone ? Theme.p.error
                                                                                            : Theme.p.muted
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                     }
                 }
                 Row {
@@ -1067,7 +1067,7 @@ Item {
                     anchors.right: parent.right
                     anchors.rightMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 4
+                    spacing: Theme.gap.xs
                     IconButton {
                         objectName: "audioPlay_" + piece.row.id
                         visible: piece.row.done

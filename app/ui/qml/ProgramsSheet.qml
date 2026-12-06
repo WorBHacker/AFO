@@ -19,13 +19,13 @@ Sheet {
         text: qsTr("Разрешённой программой автономный агент управляет сам, запрещённую не трогает. Не решённую он откроет, только спросив вас, а в режиме «Полный» управляет любой, кроме запрещённых. Хаб сам находит программы из меню «Пуск» и Microsoft Store и спрашивает о каждой новой.")
         color: Theme.p.text_soft
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
         lineHeight: 1.3
     }
 
     Row {
         width: parent.width
-        spacing: 8
+        spacing: Theme.gap.md
         Field {
             id: search
             objectName: "programSearch"
@@ -63,7 +63,7 @@ Sheet {
         text: Programs.status
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 
     Text {
@@ -74,7 +74,7 @@ Sheet {
         text: Programs.scanning ? qsTr("Ищу программы…") : qsTr("Здесь ничего нет")
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
 
     // a list of a few hundred programs: only the rows in view exist
@@ -104,7 +104,7 @@ Sheet {
             Rectangle {
                 anchors.fill: parent
                 anchors.bottomMargin: 2
-                radius: 6
+                radius: Theme.radius.md
                 color: hover.hovered ? Theme.p.item_hover : "transparent"
                 HoverHandler { id: hover }
             }
@@ -112,17 +112,17 @@ Sheet {
                 x: 10
                 width: parent.width - choice.width - (remove.visible ? remove.width + 6 : 0) - 30
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 1
+                spacing: Theme.gap.hair
                 Row {
                     width: parent.width
-                    spacing: 6
+                    spacing: Theme.gap.sm
                     Text {
                         width: Math.min(implicitWidth, parent.width - (newMark.visible ? newMark.width + 6 : 0))
                         text: row.name
                         elide: Text.ElideRight
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                         font.weight: Font.DemiBold
                     }
                     Text {
@@ -131,7 +131,7 @@ Sheet {
                         text: qsTr("новая")
                         color: Theme.p.accent
                         font.family: Theme.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.font.xs
                         anchors.verticalCenter: parent.verticalCenter
                     }
                 }
@@ -142,7 +142,7 @@ Sheet {
                     elide: Text.ElideRight
                     color: Theme.p.muted
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 Text {
                     width: parent.width
@@ -150,7 +150,7 @@ Sheet {
                     elide: Text.ElideMiddle
                     color: Theme.p.faint
                     font.family: Theme.monoFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                 }
             }
             Segmented {

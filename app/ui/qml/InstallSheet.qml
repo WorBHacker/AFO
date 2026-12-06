@@ -48,7 +48,7 @@ Sheet {
         readonly property bool starting: Installer.pending[jb.startKey] !== undefined
         readonly property bool acting: !!jb.job.id && Installer.pending["job:" + jb.job.id] !== undefined
         signal install()
-        spacing: 6
+        spacing: Theme.gap.sm
         PlainButton {
             objectName: jb.name
             visible: !jb.job.id
@@ -86,7 +86,7 @@ Sheet {
             text: jb.job.installed ? qsTr("✓ установлена") : (jb.job.line || "")
             color: jb.job.installed ? Theme.p.ok : Theme.p.muted
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             anchors.verticalCenter: parent.verticalCenter
         }
     }
@@ -95,12 +95,12 @@ Sheet {
         property var job: ({})
         visible: !!job.live
         height: 3
-        radius: 1.5
+        radius: height / 2
         color: Theme.p.hairline
         Rectangle {
             width: parent.width * Math.max(0, Math.min(1, (parent.job.percent || 0) / 100))
             height: parent.height
-            radius: 1.5
+            radius: height / 2
             color: parent.job.status === "paused" ? Theme.p.warn : Theme.p.accent
         }
     }
@@ -113,7 +113,7 @@ Sheet {
         wrapMode: Text.Wrap
         color: Theme.p.text_soft
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
         lineHeight: 1.25
     }
     // a filter of the search (32.6): its name, then the choice
@@ -124,14 +124,14 @@ Sheet {
         property alias value: filterChoice.value
         signal picked(string id)
         width: parent ? parent.width : 600
-        spacing: 8
+        spacing: Theme.gap.md
         Text {
             id: filterLabel
             width: 84
             topPadding: 7
             color: Theme.p.muted
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
         Segmented {
             id: filterChoice
@@ -144,7 +144,7 @@ Sheet {
         property color tint: Theme.p.muted
         width: badgeText.implicitWidth + 12
         height: 20
-        radius: 4
+        radius: Theme.radius.sm
         color: "transparent"
         border.color: tint
         Text {
@@ -152,7 +152,7 @@ Sheet {
             anchors.centerIn: parent
             color: parent.tint
             font.family: Theme.uiFont
-            font.pixelSize: 11
+            font.pixelSize: Theme.font.xs
         }
     }
 
@@ -160,7 +160,7 @@ Sheet {
     // П12: «Смотрю, что умеет этот компьютер…» stayed for good)
     Row {
         width: parent.width
-        spacing: 8
+        spacing: Theme.gap.md
         Note {
             objectName: "installSystem"
             width: parent.width - (systemRetry.visible ? systemRetry.width + 8 : 0)
@@ -197,7 +197,7 @@ Sheet {
     Column {
         visible: Installer.repoName === "" && Installer.tab === "catalog"
         width: parent.width
-        spacing: 10
+        spacing: Theme.gap.lg
         Segmented {
             width: parent.width
             options: Installer.purposes
@@ -220,7 +220,7 @@ Sheet {
                 readonly property bool framed: Installer.purpose === "image" && card.modelData.id === Installer.shownSet
                 width: parent ? parent.width : 600
                 height: cardColumn.height + 24
-                radius: 8
+                radius: Theme.radius.lg
                 color: Theme.p.card
                 border.color: card.framed ? Theme.p.accent : Theme.p.hairline
                 Column {
@@ -228,10 +228,10 @@ Sheet {
                     x: 14
                     y: 12
                     width: parent.width - 28
-                    spacing: 6
+                    spacing: Theme.gap.sm
                     Row {
                         width: parent.width
-                        spacing: 8
+                        spacing: Theme.gap.md
                         Text {
                             id: cardName
                             width: Math.max(0, Math.min(implicitWidth, parent.width * 0.6))
@@ -239,7 +239,7 @@ Sheet {
                             text: card.modelData.name
                             color: Theme.p.text
                             font.family: Theme.uiFont
-                            font.pixelSize: 14
+                            font.pixelSize: Theme.font.lg
                             font.weight: Font.DemiBold
                             anchors.verticalCenter: parent.verticalCenter
                         }
@@ -249,7 +249,7 @@ Sheet {
                             text: card.modelData.purposes
                             color: Theme.p.muted
                             font.family: Theme.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                             anchors.verticalCenter: parent.verticalCenter
                         }
                         Badge { id: installedBadge; visible: card.modelData.installed; text: qsTr("установлена"); tint: Theme.p.ok; anchors.verticalCenter: parent.verticalCenter }
@@ -257,8 +257,8 @@ Sheet {
                     }
                     Note { text: card.modelData.about; color: Theme.p.text_soft }
                     Row {
-                        spacing: 6
-                        Rectangle { width: 8; height: 8; radius: 4; color: sheet.tone(card.modelData.tone); anchors.verticalCenter: parent.verticalCenter }
+                        spacing: Theme.gap.sm
+                        Rectangle { width: 8; height: 8; radius: height / 2; color: sheet.tone(card.modelData.tone); anchors.verticalCenter: parent.verticalCenter }
                         Text {
                             width: Math.max(0, Math.min(implicitWidth, parent.parent.width - 14))
                             elide: Text.ElideRight
@@ -266,13 +266,13 @@ Sheet {
                                   + (card.modelData.job.live ? card.modelData.job.line : card.modelData.words)
                             color: card.modelData.job.live ? Theme.p.accent : Theme.p.text_soft
                             font.family: Theme.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                             anchors.verticalCenter: parent.verticalCenter
                         }
                     }
                     JobBar { job: card.modelData.job; width: Math.min(parent.width, 360) }
                     Row {
-                        spacing: 8
+                        spacing: Theme.gap.md
                         JobButtons {
                             name: "installRecommended_" + card.modelData.id
                             job: card.modelData.job
@@ -291,7 +291,7 @@ Sheet {
                             text: qsTr("лицензия %1").arg(card.modelData.license)
                             color: Theme.p.faint
                             font.family: Theme.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: Theme.font.xs
                             anchors.verticalCenter: parent.verticalCenter
                         }
                     }
@@ -304,7 +304,7 @@ Sheet {
     Column {
         visible: Installer.repoName === "" && Installer.tab === "search"
         width: parent.width
-        spacing: 8
+        spacing: Theme.gap.md
         Note {
             text: qsTr("Любая модель в формате GGUF для llama.cpp. Подборка выше проверена; здесь — всё подряд, включая модели со снятыми ограничениями (они помечены): решайте сами, чему доверять.")
             color: Theme.p.faint
@@ -350,7 +350,7 @@ Sheet {
             textFormat: Text.StyledText
             linkColor: Theme.p.link
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             onLinkActivated: moreFilters.visible = !moreFilters.visible
             HoverHandler { cursorShape: Qt.PointingHandCursor }
         }
@@ -359,7 +359,7 @@ Sheet {
             objectName: "installMoreFilterRows"
             visible: false
             width: parent.width
-            spacing: 8
+            spacing: Theme.gap.md
             FilterRow {
                 objectName: "installSearchBuild"
                 label: qsTr("Устройство")
@@ -411,7 +411,7 @@ Sheet {
                 required property var modelData
                 width: parent ? parent.width : 600
                 height: hit.modelData.fit ? 64 : 48
-                radius: 6
+                radius: Theme.radius.md
                 color: hitArea.containsMouse ? Theme.p.item_hover : "transparent"
                 border.color: Theme.p.hairline
                 MouseArea {
@@ -425,16 +425,16 @@ Sheet {
                     x: 12
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width - 24
-                    spacing: 2
+                    spacing: Theme.gap.xxs
                     Row {
-                        spacing: 8
+                        spacing: Theme.gap.md
                         Text {
                             width: Math.max(0, Math.min(implicitWidth, parent.parent.width * 0.7))
                             elide: Text.ElideRight
                             text: hit.modelData.repo
                             color: Theme.p.text
                             font.family: Theme.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.font.md
                         }
                         Repeater {
                             model: hit.modelData.badges
@@ -451,7 +451,7 @@ Sheet {
                         text: hit.modelData.note
                         color: Theme.p.faint
                         font.family: Theme.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.font.xs
                     }
                     Text {  // whether it fits this computer: an estimate by its count of weights (41.1)
                         objectName: "installHitFit"
@@ -461,7 +461,7 @@ Sheet {
                         text: hit.modelData.fit || ""
                         color: sheet.tone(hit.modelData.fitTone)
                         font.family: Theme.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.font.xs
                         ToolTip.visible: fitHover.hovered
                         ToolTip.delay: 600
                         ToolTip.text: qsTr("Оценка по числу весов, как обычно сжимают — Q4_K_M. Точнее — в самом репозитории: там каждый вариант.")
@@ -477,10 +477,10 @@ Sheet {
         objectName: "installLocal"
         visible: Installer.repoName === "" && Installer.tab === "local"
         width: parent.width
-        spacing: 8
+        spacing: Theme.gap.md
         Note { text: Installer.scanText; color: Theme.p.faint }
         Row {
-            spacing: 8
+            spacing: Theme.gap.md
             PlainButton {
                 objectName: "scanDrives"
                 visible: !Installer.scanning
@@ -537,7 +537,7 @@ Sheet {
                 objectName: "localRow_" + modelData.name
                 width: parent ? parent.width : 600
                 height: localColumn.height + 16
-                radius: 6
+                radius: Theme.radius.md
                 color: "transparent"
                 border.color: Theme.p.hairline
                 Column {
@@ -545,27 +545,27 @@ Sheet {
                     x: 12
                     y: 8
                     width: parent.width - 24 - localAction.width - 12 - localShow.width - 6
-                    spacing: 2
+                    spacing: Theme.gap.xxs
                     Text {
                         width: parent.width
                         elide: Text.ElideRight
                         text: local.modelData.name
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                     }
                     // in its column (34.1): what does not fit goes to the next line, each part cut if still too long
                     Flow {
                         objectName: "localNote_" + local.modelData.name
                         width: parent.width
-                        spacing: 6
+                        spacing: Theme.gap.sm
                         Text {
                             width: Math.min(implicitWidth, parent.width)
                             elide: Text.ElideRight
                             text: local.modelData.note
                             color: Theme.p.faint
                             font.family: Theme.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: Theme.font.xs
                         }
                         Text {
                             width: Math.min(implicitWidth, parent.width)
@@ -575,7 +575,7 @@ Sheet {
                             color: local.modelData.tone === "ok" ? Theme.p.ok : local.modelData.tone === "error"
                                    ? Theme.p.error : Theme.p.warn
                             font.family: Theme.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: Theme.font.xs
                         }
                     }
                     Text {
@@ -584,7 +584,7 @@ Sheet {
                         text: local.modelData.path
                         color: Theme.p.faint
                         font.family: Theme.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.font.xs
                     }
                 }
                 IconButton {
@@ -626,7 +626,7 @@ Sheet {
                         text: qsTr("в llama-swap: %1").arg(local.modelData.inConfig)
                         color: Theme.p.ok
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                         HoverHandler { id: inConfigHover }
                         ToolTip.visible: inConfig.truncated && inConfigHover.hovered
                         ToolTip.delay: 600
@@ -642,9 +642,9 @@ Sheet {
         objectName: "installRepo"
         visible: Installer.repoName !== ""
         width: parent.width
-        spacing: 10
+        spacing: Theme.gap.lg
         Row {
-            spacing: 8
+            spacing: Theme.gap.md
             PlainButton { iconName: "back"; text: qsTr("Назад"); onClicked: Installer.closeRepo() }
             Text {
                 width: Math.max(0, Math.min(implicitWidth, sheet.width - 170))
@@ -652,7 +652,7 @@ Sheet {
                 text: Installer.repoName
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 14
+                font.pixelSize: Theme.font.lg
                 font.weight: Font.DemiBold
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -686,7 +686,7 @@ Sheet {
             color: Theme.p.warn
         }
         Row {  // («Стабилизация» portion 7) its page, and the look again once its terms are accepted
-            spacing: 6
+            spacing: Theme.gap.sm
             visible: !!Installer.repo.closedPage
             PlainButton {
                 objectName: "installRepoClosedPage"
@@ -716,7 +716,7 @@ Sheet {
             text: qsTr("Куда сохранить")
             color: Theme.p.muted
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
         Segmented {
             objectName: "installPlaces"
@@ -727,7 +727,7 @@ Sheet {
         }
         Row {
             width: parent.width
-            spacing: 8
+            spacing: Theme.gap.md
             Field {
                 id: ownFolder
                 objectName: "installFolder"
@@ -757,7 +757,7 @@ Sheet {
             text: qsTr("Сохранится в: %1").arg(Installer.target)
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
         Repeater {
             model: Installer.variants
@@ -766,25 +766,25 @@ Sheet {
                 required property var modelData
                 width: parent ? parent.width : 600
                 height: 50
-                radius: 6
+                radius: Theme.radius.md
                 color: variant.modelData.recommended ? Theme.p.item_selected : "transparent"
                 border.color: variant.modelData.recommended ? Theme.p.accent : Theme.p.hairline
                 Row {
                     x: 12
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 10
-                    Rectangle { width: 8; height: 8; radius: 4; color: sheet.tone(variant.modelData.tone); anchors.verticalCenter: parent.verticalCenter }
+                    spacing: Theme.gap.lg
+                    Rectangle { width: 8; height: 8; radius: height / 2; color: sheet.tone(variant.modelData.tone); anchors.verticalCenter: parent.verticalCenter }
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
                         width: variant.width - 150
-                        spacing: 2
+                        spacing: Theme.gap.xxs
                         Text {
                             text: variant.modelData.quant + " · " + variant.modelData.size
                                   + (variant.modelData.recommended ? qsTr("  — рекомендую")
                                      : variant.modelData.pick !== "" ? "  — " + variant.modelData.pick : "")
                             color: Theme.p.text
                             font.family: Theme.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.font.md
                         }
                         Text {
                             width: parent.width
@@ -795,7 +795,7 @@ Sheet {
                             color: variant.modelData.job.live ? Theme.p.accent
                                    : variant.modelData.job.status === "failed" ? Theme.p.error : Theme.p.faint
                             font.family: Theme.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: Theme.font.xs
                             // the bits behind the words (41.3)
                             HoverHandler { id: bitsHover }
                             ToolTip.visible: bitsHover.hovered && !!variant.modelData.bitsTip
@@ -830,7 +830,7 @@ Sheet {
     Column {
         visible: Installer.repoName === "" && Installer.tab === "jobs"
         width: parent.width
-        spacing: 8
+        spacing: Theme.gap.md
         Note { objectName: "jobsPending"; visible: text !== ""; text: Installer.pendingText; color: Theme.p.accent }
         Note {
             visible: Installer.jobs.length === 0 && Installer.partLoads.length === 0 && Installer.partsHere.length === 0
@@ -846,7 +846,7 @@ Sheet {
                 required property var modelData
                 width: parent ? parent.width : 600
                 height: loadColumn.height + 20
-                radius: 8
+                radius: Theme.radius.lg
                 color: Theme.p.card
                 border.color: Theme.p.hairline
                 Column {
@@ -854,16 +854,16 @@ Sheet {
                     x: 14
                     y: 10
                     width: parent.width - 28
-                    spacing: 6
+                    spacing: Theme.gap.sm
                     Row {
-                        spacing: 8
+                        spacing: Theme.gap.md
                         Text {
                             width: Math.max(0, Math.min(implicitWidth, parent.parent.width * 0.6))
                             elide: Text.ElideRight
                             text: load.modelData.name
                             color: Theme.p.text
                             font.family: Theme.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.font.md
                             font.weight: Font.DemiBold
                             anchors.verticalCenter: parent.verticalCenter
                         }
@@ -876,12 +876,12 @@ Sheet {
                     Rectangle {
                         width: parent.width
                         height: 6
-                        radius: 3
+                        radius: height / 2
                         color: Theme.p.hairline
                         Rectangle {
                             width: parent.width * Math.min(load.modelData.percent, 100) / 100
                             height: parent.height
-                            radius: 3
+                            radius: Theme.radius.xs
                             color: Theme.p.accent
                         }
                     }
@@ -898,21 +898,21 @@ Sheet {
                 required property var modelData
                 width: parent ? parent.width : 600
                 height: 52
-                radius: 8
+                radius: Theme.radius.lg
                 color: Theme.p.card
                 border.color: Theme.p.hairline
                 Row {
                     x: 14
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width - 28 - hereRemove.width
-                    spacing: 8
+                    spacing: Theme.gap.md
                     Text {
                         width: Math.max(0, Math.min(implicitWidth, parent.width * 0.5))
                         elide: Text.ElideRight
                         text: here.modelData.name
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                         font.weight: Font.DemiBold
                         anchors.verticalCenter: parent.verticalCenter
                     }
@@ -947,7 +947,7 @@ Sheet {
                 required property var modelData
                 width: parent ? parent.width : 600
                 height: jobColumn.height + 20
-                radius: 8
+                radius: Theme.radius.lg
                 color: Theme.p.card
                 border.color: Theme.p.hairline
                 Column {
@@ -955,16 +955,16 @@ Sheet {
                     x: 14
                     y: 10
                     width: parent.width - 28
-                    spacing: 6
+                    spacing: Theme.gap.sm
                     Row {
-                        spacing: 8
+                        spacing: Theme.gap.md
                         Text {
                             width: Math.max(0, Math.min(implicitWidth, parent.parent.width * 0.6))
                             elide: Text.ElideRight
                             text: job.modelData.name
                             color: Theme.p.text
                             font.family: Theme.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.font.md
                             font.weight: Font.DemiBold
                             anchors.verticalCenter: parent.verticalCenter
                         }
@@ -979,12 +979,12 @@ Sheet {
                         visible: job.modelData.progress !== ""
                         width: parent.width
                         height: 6
-                        radius: 3
+                        radius: height / 2
                         color: Theme.p.hairline
                         Rectangle {
                             width: parent.width * Math.min(job.modelData.percent, 100) / 100
                             height: parent.height
-                            radius: 3
+                            radius: Theme.radius.xs
                             color: job.modelData.status === "downloading" ? Theme.p.accent : Theme.p.muted
                         }
                     }
@@ -994,7 +994,7 @@ Sheet {
                     Note { objectName: "jobAdvice"; visible: text !== ""; text: job.modelData.advice; color: Theme.p.warn }
                     Note { visible: job.modelData.error !== ""; text: job.modelData.error; color: Theme.p.error }
                     Row {
-                        spacing: 8
+                        spacing: Theme.gap.md
                         Repeater {
                             model: job.modelData.actions
                             delegate: PlainButton {

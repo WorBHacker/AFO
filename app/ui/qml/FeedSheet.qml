@@ -28,13 +28,13 @@ Sheet {
         text: qsTr("Здесь пока ничего нет")
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
 
     Column {
         objectName: "feedItems"
         width: parent.width
-        spacing: 2
+        spacing: Theme.gap.xxs
         Repeater {
             model: sheet.rows
             delegate: Loader {
@@ -63,7 +63,7 @@ Sheet {
             text: info.section || ""
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             font.weight: Font.DemiBold
         }
     }
@@ -86,7 +86,7 @@ Sheet {
                 x: 26
                 y: 6
                 width: parent.width - x - when.width - 12
-                spacing: 2
+                spacing: Theme.gap.xxs
                 Text {
                     width: parent.width
                     text: row.info.title || ""
@@ -95,7 +95,7 @@ Sheet {
                     elide: Text.ElideRight
                     color: row.info.level === "error" ? Theme.p.error : Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                 }
                 Text {
                     width: parent.width
@@ -104,7 +104,7 @@ Sheet {
                     elide: Text.ElideRight
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
             }
             Text {
@@ -114,7 +114,7 @@ Sheet {
                 text: row.info.time || ""
                 color: Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
         }
     }

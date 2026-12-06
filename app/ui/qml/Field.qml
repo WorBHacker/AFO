@@ -10,11 +10,11 @@ TextField {
     selectionColor: Theme.p.selection
     selectedTextColor: Theme.p.text
     font.family: Theme.uiFont
-    font.pixelSize: 13
+    font.pixelSize: Theme.font.md
     leftPadding: 10
     rightPadding: 10
     background: Rectangle {
-        radius: 6
+        radius: Theme.radius.md
         color: Theme.p.card
         border.color: field.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
     }

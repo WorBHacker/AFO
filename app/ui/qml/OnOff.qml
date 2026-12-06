@@ -10,7 +10,7 @@ AbstractButton {
     implicitWidth: label.implicitWidth + 40
     hoverEnabled: true
     background: Rectangle {
-        radius: 6
+        radius: Theme.radius.md
         color: toggle.checked ? Theme.p.item_selected : (toggle.hovered ? Theme.p.item_hover : "transparent")
         border.color: toggle.checked ? Theme.p.accent : Theme.p.hairline_strong
     }
@@ -29,7 +29,7 @@ AbstractButton {
             text: toggle.text
             color: toggle.checked ? Theme.p.text : Theme.p.muted
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
         }
     }
 }

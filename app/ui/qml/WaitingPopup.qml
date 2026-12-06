@@ -16,11 +16,11 @@ Popup {
     height: Math.min(implicitHeight, (parent ? parent.height : 800) - y - 40)
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     onAboutToShow: Approvals.load()  // fresh from the hub, and how long each waits, now
-    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 120 } }
-    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 90 } }
+    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.move.normal } }
+    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Theme.move.fast } }
 
     background: Rectangle {
-        radius: 8
+        radius: Theme.radius.lg
         color: Theme.p.popup
         border.color: Theme.p.hairline_strong
         SoftShadow {}
@@ -36,7 +36,7 @@ Popup {
         Column {
             id: list
             width: parent.width
-            spacing: 2
+            spacing: Theme.gap.xxs
 
             Text {
                 height: 28
@@ -46,7 +46,7 @@ Popup {
                 text: Approvals.count > 0 ? qsTr("Ждут ответа: %1").arg(Approvals.count) : qsTr("Подтверждения")
                 color: Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
                 font.weight: Font.DemiBold
             }
             Text {
@@ -57,7 +57,7 @@ Popup {
                 text: qsTr("Никто ничего не ждёт. Когда модель или агент захотят выполнить команду или поправить файл, карточка появится сверху их чата, а щит в заголовке покажет, сколько запросов ждёт.")
                 color: Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
             }
 
             Repeater {
@@ -71,7 +71,7 @@ Popup {
                     hoverEnabled: true
                     onClicked: { Approvals.openChat(modelData.conversationId); popup.close() }
                     background: Rectangle {
-                        radius: 6
+                        radius: Theme.radius.md
                         color: entry.hovered ? Theme.p.item_hover : "transparent"
                     }
                     contentItem: Item {
@@ -85,14 +85,14 @@ Popup {
                             x: 38
                             width: parent.width - x - age.width - 16
                             anchors.verticalCenter: parent.verticalCenter
-                            spacing: 2
+                            spacing: Theme.gap.xxs
                             Text {
                                 width: parent.width
                                 text: entry.modelData.chat + (entry.modelData.here ? qsTr(" · открыт") : "")
                                 elide: Text.ElideRight
                                 color: Theme.p.text
                                 font.family: Theme.uiFont
-                                font.pixelSize: 13
+                                font.pixelSize: Theme.font.md
                                 font.weight: Font.DemiBold
                             }
                             Text {
@@ -101,7 +101,7 @@ Popup {
                                 elide: Text.ElideRight
                                 color: Theme.p.muted
                                 font.family: Theme.uiFont
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.font.sm
                             }
                         }
                         Text {
@@ -112,7 +112,7 @@ Popup {
                             text: entry.modelData.age
                             color: Theme.p.faint
                             font.family: Theme.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                     }
                 }
@@ -127,7 +127,7 @@ Popup {
                 text: qsTr("Недавно заблокировано")
                 color: Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
                 font.weight: Font.DemiBold
             }
             Text {
@@ -140,7 +140,7 @@ Popup {
                 text: qsTr("Это «Доверенный» не стал делать без вас. «Разрешить» — следующая такая же попытка модели пройдёт один раз.")
                 color: Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
             Repeater {
                 model: Approvals.blocked
@@ -160,14 +160,14 @@ Popup {
                         x: 38
                         width: parent.width - x - allow.width - 18
                         anchors.verticalCenter: parent.verticalCenter
-                        spacing: 2
+                        spacing: Theme.gap.xxs
                         Text {
                             width: parent.width
                             text: refusal.modelData.what
                             elide: Text.ElideRight
                             color: Theme.p.text
                             font.family: Theme.monoFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                         Text {
                             objectName: "blockedState"
@@ -176,7 +176,7 @@ Popup {
                             elide: Text.ElideRight
                             color: Theme.p.muted
                             font.family: Theme.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                     }
                     PlainButton {
@@ -202,13 +202,13 @@ Popup {
                 text: qsTr("Без чата — внешние клиенты")
                 color: Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
                 font.weight: Font.DemiBold
             }
             Column {
                 objectName: "looseApprovals"
                 width: parent.width
-                spacing: 8
+                spacing: Theme.gap.md
                 Repeater {
                     model: Approvals.looseModel
                     delegate: ApprovalCard {

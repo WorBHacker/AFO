@@ -7,7 +7,7 @@ Column {
     property var row: ({})  // read as row?.x: while a delegate is torn down, its row is null for a moment
     property int rowIndex: -1
     property bool onScreen: true  // its row on the chat's screen (ChatView): its videos play only then
-    spacing: 12
+    spacing: Theme.gap.xl
     // the chat's row now shows another answer (ChatView.reuseItems): its pieces are kept where they match, so
     // their selection, a code block's sideways scroll and «Скопировано» are cleared
     function reused() {
@@ -19,9 +19,9 @@ Column {
     }
 
     Row {
-        spacing: 8
+        spacing: Theme.gap.md
         Rectangle {
-            width: 22; height: 22; radius: 6
+            width: 22; height: 22; radius: Theme.radius.md
             color: answer.row?.local ? Theme.p.item_selected : Theme.p.accent
             Icon {
                 anchors.centerIn: parent
@@ -37,7 +37,7 @@ Column {
             text: answer.row?.author || ""
             color: Theme.p.text
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             font.weight: Font.DemiBold
             anchors.verticalCenter: parent.verticalCenter
         }
@@ -47,7 +47,7 @@ Column {
             text: qsTr("· отвечает")
             color: Theme.p.muted
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             anchors.verticalCenter: parent.verticalCenter
         }
     }
@@ -59,7 +59,7 @@ Column {
         text: answer.row?.notice || ""
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 
     Thinking {
@@ -117,14 +117,14 @@ Column {
 
     Row {
         visible: !answer.row?.streaming && !!answer.row?.footer
-        spacing: 8
+        spacing: Theme.gap.md
         Text {
             width: Math.max(0, Math.min(implicitWidth, answer.width - 60 - (goOn.visible ? goOn.width + 8 : 0)))
             elide: Text.ElideRight
             text: answer.row?.footer || ""
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             anchors.verticalCenter: parent.verticalCenter
         }
         IconButton {

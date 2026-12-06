@@ -105,7 +105,7 @@ Item {
         onAboutToShow: room = Math.max(160, card.mapToItem(null, 0, 0).y - 16)
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
         background: Rectangle {
-            radius: 8
+            radius: Theme.radius.lg
             color: Theme.p.popup
             border.color: Theme.p.hairline_strong
             SoftShadow {}
@@ -115,12 +115,12 @@ Item {
             wrapMode: Text.Wrap
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
         component Name: Text {
             color: Theme.p.text_soft
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             font.weight: Font.DemiBold
         }
         contentItem: Flickable {
@@ -133,7 +133,7 @@ Item {
             Column {
                 id: limitRows
                 width: parent.width
-                spacing: 12
+                spacing: Theme.gap.xl
                 Text {
                     text: qsTr("Ограничения задачи")
                     color: Theme.p.text
@@ -144,7 +144,7 @@ Item {
                 Hint { text: qsTr("Упрётся в любое — остановится и напишет, что успел. Можно оставить как есть.") }
                 Column {
                     width: parent.width
-                    spacing: 4
+                    spacing: Theme.gap.xs
                     Name { text: Autonomy.limitFields[0].name }
                     Field {
                         objectName: "agentLimit_done_when"
@@ -159,14 +159,14 @@ Item {
                     id: numbers
                     width: parent.width
                     columns: 2
-                    columnSpacing: 16
-                    rowSpacing: 10
+                    columnSpacing: Theme.gap.xl3
+                    rowSpacing: Theme.gap.lg
                     Repeater {
                         model: Autonomy.limitFields.slice(1)
                         delegate: Column {
                             required property var modelData
                             width: (numbers.width - numbers.columnSpacing) / 2
-                            spacing: 4
+                            spacing: Theme.gap.xs
                             Name { text: modelData.name }
                             Field {
                                 objectName: "agentLimit_" + modelData.id
@@ -180,7 +180,7 @@ Item {
                 }
                 Column {
                     width: parent.width
-                    spacing: 4
+                    spacing: Theme.gap.xs
                     Name { text: qsTr("Кто планирует") }
                     PlainButton {
                         id: plannerButton
@@ -193,7 +193,7 @@ Item {
                 }
                 Column {
                     width: parent.width
-                    spacing: 4
+                    spacing: Theme.gap.xs
                     Name { text: qsTr("Скриптам Python — в сеть") }
                     Segmented {
                         objectName: "agentNetwork"
@@ -205,7 +205,7 @@ Item {
                 }
                 Column {
                     width: parent.width
-                    spacing: 4
+                    spacing: Theme.gap.xs
                     Name { text: qsTr("Облачной модели — окна программ") }
                     Segmented {
                         objectName: "agentScreenCloud"
@@ -225,7 +225,7 @@ Item {
         y: 4
         width: composer.column
         height: input.height + controls.height + 22
-        radius: 8
+        radius: Theme.radius.lg
         color: Theme.p.card
         border.color: area.activeFocus ? Theme.p.hairline_strong : Theme.p.hairline
 
@@ -246,7 +246,7 @@ Item {
                 selectionColor: Theme.p.selection
                 selectedTextColor: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 14
+                font.pixelSize: Theme.font.lg
                 leftPadding: 10
                 rightPadding: 10
                 topPadding: 8
@@ -270,7 +270,7 @@ Item {
             Flow {
                 id: chips
                 width: parent.width - buttons.width - 12
-                spacing: 6
+                spacing: Theme.gap.sm
                 anchors.verticalCenter: parent.verticalCenter
                 Chip {
                     id: modeChip
@@ -374,7 +374,7 @@ Item {
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 3
-                spacing: 8
+                spacing: Theme.gap.md
                 AbstractButton {
                     id: stop
                     objectName: "agentStop"
@@ -384,7 +384,7 @@ Item {
                     hoverEnabled: true
                     onClicked: Autonomy.stop()
                     background: Rectangle {
-                        radius: 6
+                        radius: Theme.radius.md
                         color: stop.hovered ? Theme.p.item_hover : "transparent"
                         border.color: Theme.p.error_line
                     }
@@ -402,7 +402,7 @@ Item {
                     enabled: area.text.trim() !== ""
                     onClicked: composer.submit()
                     background: Rectangle {
-                        radius: 6
+                        radius: Theme.radius.md
                         color: send.enabled ? (send.hovered ? Theme.p.accent_hover : Theme.p.accent_fill) : Theme.p.item_hover
                     }
                     contentItem: Item {
@@ -428,6 +428,6 @@ Item {
         text: qsTr("«%1» — %2").arg(Autonomy.modeName).arg(Autonomy.modeHint)
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 }

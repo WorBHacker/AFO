@@ -24,7 +24,7 @@ Item {
         Rectangle {
             anchors.fill: parent
             color: "transparent"
-            radius: 8
+            radius: Theme.radius.lg
             border.width: 3
             border.color: Theme.p.error
         }
@@ -48,10 +48,10 @@ Item {
             Row {
                 id: content
                 anchors.centerIn: parent
-                spacing: 12
+                spacing: Theme.gap.xl
                 Rectangle {
                     id: workingDot
-                    width: 8; height: 8; radius: 4
+                    width: 8; height: 8; radius: height / 2
                     color: "white"
                     anchors.verticalCenter: parent.verticalCenter
                     Pulse { target: workingDot; running: bar.visible; low: 0.3 }
@@ -60,7 +60,7 @@ Item {
                     text: AgentScreen.text
                     color: "white"
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                     font.weight: Font.DemiBold
                     anchors.verticalCenter: parent.verticalCenter
                 }
@@ -73,7 +73,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     onClicked: AgentScreen.stop()
                     background: Rectangle {
-                        radius: 13
+                        radius: height / 2
                         color: stop.hovered ? "#ffffff" : "#f2ffffff"
                     }
                     contentItem: Text {
@@ -81,7 +81,7 @@ Item {
                         text: qsTr("Стоп · %1").arg(AgentScreen.stopKeys)
                         color: Theme.p.error
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                         font.weight: Font.DemiBold
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter

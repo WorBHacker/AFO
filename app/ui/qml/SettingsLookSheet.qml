@@ -23,7 +23,7 @@ Sheet {
         text: qsTr("Окно откроется заново на выбранном языке; разговоры и агенты в хабе продолжат работу.")
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 
     SectionTitle { text: qsTr("Тема") }

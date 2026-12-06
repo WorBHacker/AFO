@@ -32,7 +32,7 @@ Item {
         visible: Projects.currentId === ""
         anchors.centerIn: parent
         width: Math.min(420, parent.width - 48)
-        spacing: 12
+        spacing: Theme.gap.xl
         Icon { anchors.horizontalCenter: parent.horizontalCenter; name: "folder"; size: 36; tint: Theme.p.faint }
         Text {
             width: parent.width
@@ -40,7 +40,7 @@ Item {
             text: qsTr("Нет открытого проекта")
             color: Theme.p.text
             font.family: Theme.uiFont
-            font.pixelSize: 16
+            font.pixelSize: Theme.font.xl
             font.weight: Font.DemiBold
         }
         Text {
@@ -51,7 +51,7 @@ Item {
             text: qsTr("Добавьте папку с кодом: её файлы, git и изменения будут видны здесь. Папка не меняется — хаб только читает её.")
             color: Theme.p.muted
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
         }
         PlainButton {
             anchors.horizontalCenter: parent.horizontalCenter
@@ -80,7 +80,7 @@ Item {
             x: (overview.width - width) / 2
             y: 28
             width: Math.min(860, overview.width - 48)
-            spacing: 18
+            spacing: Theme.gap.xl4
 
             Item {
                 width: parent.width
@@ -88,14 +88,14 @@ Item {
                 Column {
                     id: titleColumn
                     width: parent.width - actions.width - 16
-                    spacing: 4
+                    spacing: Theme.gap.xs
                     Text {
                         width: parent.width
                         text: Projects.currentName
                         elide: Text.ElideRight
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 20
+                        font.pixelSize: Theme.font.xl3
                         font.weight: Font.DemiBold
                     }
                     Text {
@@ -105,10 +105,10 @@ Item {
                         elide: Text.ElideRight
                         color: Theme.p.text_soft
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                     }
                     Row {
-                        spacing: 8
+                        spacing: Theme.gap.md
                         Text {
                             // a long path gives way (in the middle), the badge always shows
                             width: Math.min(implicitWidth, titleColumn.width - cloudBadge.width - 8)
@@ -117,7 +117,7 @@ Item {
                             elide: Text.ElideMiddle
                             color: Theme.p.faint
                             font.family: Theme.monoFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                         Rectangle {
                             id: cloudBadge
@@ -125,7 +125,7 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             width: badge.implicitWidth + 14
                             height: 20
-                            radius: 10
+                            radius: height / 2
                             color: "transparent"
                             border.color: Projects.currentCloud ? Theme.p.accent : Theme.p.hairline_strong
                             Text {
@@ -134,7 +134,7 @@ Item {
                                 text: Projects.currentCloud ? qsTr("облачные модели — можно") : qsTr("только локальные модели")
                                 color: Projects.currentCloud ? Theme.p.accent : Theme.p.muted
                                 font.family: Theme.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: Theme.font.xs
                             }
                         }
                     }
@@ -142,7 +142,7 @@ Item {
                 Row {
                     id: actions
                     anchors.right: parent.right
-                    spacing: 2
+                    spacing: Theme.gap.xxs
                     IconButton {
                         iconName: "chat"
                         tip: qsTr("Новый чат об этом проекте")
@@ -181,7 +181,7 @@ Item {
                 visible: Projects.currentMissing
                 width: parent.width
                 height: 40
-                radius: 6
+                radius: Theme.radius.md
                 color: "transparent"
                 border.color: Theme.p.error_line
                 Text {
@@ -190,7 +190,7 @@ Item {
                     text: qsTr("Папки проекта нет на месте — её переместили или удалили.")
                     color: Theme.p.error
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                 }
             }
 
@@ -198,7 +198,7 @@ Item {
             Rectangle {
                 width: parent.width
                 height: 52
-                radius: 8
+                radius: Theme.radius.lg
                 color: Theme.p.card
                 border.color: Theme.p.hairline
                 Icon {
@@ -212,14 +212,14 @@ Item {
                     x: 46
                     width: parent.width - 62
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 2
+                    spacing: Theme.gap.xxs
                     Text {
                         width: parent.width
                         text: view.git.repo === undefined ? qsTr("Читаю git…") : view.git.summary
                         elide: Text.ElideRight
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 14
+                        font.pixelSize: Theme.font.lg
                     }
                     Text {
                         width: parent.width
@@ -228,7 +228,7 @@ Item {
                         elide: Text.ElideRight
                         color: Theme.p.faint
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                     }
                 }
             }
@@ -238,7 +238,7 @@ Item {
                 id: cardBox
                 objectName: "projectCard"
                 width: parent.width
-                spacing: 8
+                spacing: Theme.gap.md
                 property bool expanded: false
                 readonly property var card: Projects.card
 
@@ -250,13 +250,13 @@ Item {
                         text: cardBox.card.confirmed ? qsTr("Карточка проекта · версия %1").arg(cardBox.card.version) : qsTr("Карточка проекта")
                         color: Theme.p.faint
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                         font.weight: Font.DemiBold
                     }
                     Row {
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
-                        spacing: 2
+                        spacing: Theme.gap.xxs
                         visible: cardBox.card.state === "confirmed"
                         IconButton {
                             iconName: "edit"
@@ -286,7 +286,7 @@ Item {
                     text: qsTr("Карточки нет. Модель составит черновик по README, зависимостям, дереву папок и истории git — вы проверите и подтвердите. Подтверждённая карточка — первое, что модели узнают о проекте.")
                     color: Theme.p.muted
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                 }
                 PlainButton {
                     visible: cardBox.card.state === "none"
@@ -303,14 +303,14 @@ Item {
                     text: qsTr("Модель «%1» составляет черновик…").arg(cardBox.card.writer)
                     color: Theme.p.muted
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                     Pulse { target: drafting; running: cardBox.card.state === "drafting"; low: 0.4 }
                 }
                 Rectangle {
                     visible: cardBox.card.state === "draft"
                     width: parent.width
                     height: 48
-                    radius: 8
+                    radius: Theme.radius.lg
                     color: "transparent"
                     border.color: Theme.p.accent
                     Text {
@@ -321,13 +321,13 @@ Item {
                         text: qsTr("Черновик от «%1» готов — проверьте и подтвердите").arg(cardBox.card.draftModel)
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                     }
                     Row {
                         anchors.right: parent.right
                         anchors.rightMargin: 8
                         anchors.verticalCenter: parent.verticalCenter
-                        spacing: 6
+                        spacing: Theme.gap.sm
                         PlainButton {
                             kind: "primary"
                             text: qsTr("Открыть черновик")
@@ -343,7 +343,7 @@ Item {
                     text: qsTr("Карточка устарела: в ней есть то, чего уже нет в проекте — %1").arg(cardBox.card.missing.join(", "))
                     color: Theme.p.warn
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 // the project moved on since the card was confirmed (D24): offer an update of what changed
                 Item {
@@ -359,7 +359,7 @@ Item {
                         text: qsTr("%1 — карточка могла устареть.").arg(cardBox.card.changes)
                         color: Theme.p.warn
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                     }
                     PlainButton {
                         id: updateButton
@@ -382,7 +382,7 @@ Item {
                     Column {
                         id: cardText
                         width: parent.width
-                        spacing: 10
+                        spacing: Theme.gap.lg
                         Repeater {
                             model: cardBox.card.segments
                             delegate: Loader {
@@ -407,13 +407,13 @@ Item {
             Column {
                 objectName: "projectNotes"
                 width: parent.width
-                spacing: 4
+                spacing: Theme.gap.xs
                 Text {
                     bottomPadding: 2
                     text: qsTr("Заметки для моделей")
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                     font.weight: Font.DemiBold
                 }
                 Repeater {
@@ -424,7 +424,7 @@ Item {
                         width: page.width
                         height: Math.max(30, noteText.implicitHeight + 10)
                         HoverHandler { id: noteHover }
-                        Rectangle { anchors.fill: parent; radius: 6; color: noteHover.hovered ? Theme.p.item_hover : "transparent" }
+                        Rectangle { anchors.fill: parent; radius: Theme.radius.md; color: noteHover.hovered ? Theme.p.item_hover : "transparent" }
                         Text {
                             id: noteText
                             x: 10
@@ -434,7 +434,7 @@ Item {
                             wrapMode: Text.Wrap
                             color: Theme.p.text_soft
                             font.family: Theme.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.font.md
                         }
                         IconButton {
                             visible: noteHover.hovered
@@ -463,13 +463,13 @@ Item {
                 objectName: "projectWrites"
                 visible: Projects.fileChanges.length > 0 || Projects.rules.length > 0
                 width: parent.width
-                spacing: 4
+                spacing: Theme.gap.xs
                 Text {
                     bottomPadding: 2
                     text: qsTr("Правки моделей")
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                     font.weight: Font.DemiBold
                 }
                 Repeater {
@@ -480,7 +480,7 @@ Item {
                         width: page.width
                         height: 40
                         HoverHandler { id: writeHover }
-                        Rectangle { anchors.fill: parent; radius: 6; color: writeHover.hovered ? Theme.p.item_hover : "transparent" }
+                        Rectangle { anchors.fill: parent; radius: Theme.radius.md; color: writeHover.hovered ? Theme.p.item_hover : "transparent" }
                         Icon { x: 10; anchors.verticalCenter: parent.verticalCenter; name: "edit"; size: 15
                                tint: write.modelData.reverted ? Theme.p.faint : Theme.p.text_soft }
                         Column {
@@ -493,7 +493,7 @@ Item {
                                 elide: Text.ElideMiddle
                                 color: write.modelData.reverted ? Theme.p.faint : Theme.p.text
                                 font.family: Theme.uiFont
-                                font.pixelSize: 13
+                                font.pixelSize: Theme.font.md
                             }
                             Text {
                                 width: parent.width
@@ -501,7 +501,7 @@ Item {
                                 elide: Text.ElideRight
                                 color: Theme.p.faint
                                 font.family: Theme.uiFont
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.font.sm
                             }
                         }
                         PlainButton {
@@ -531,7 +531,7 @@ Item {
                             elide: Text.ElideRight
                             color: Theme.p.muted
                             font.family: Theme.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.font.md
                         }
                         IconButton {
                             visible: ruleHover.hovered
@@ -553,13 +553,13 @@ Item {
                 objectName: "projectDeleted"
                 visible: Projects.deletedFiles.length > 0
                 width: parent.width
-                spacing: 2
+                spacing: Theme.gap.xxs
                 Text {
                     bottomPadding: 6
                     text: qsTr("Удалённые файлы")
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                     font.weight: Font.DemiBold
                 }
                 Repeater {
@@ -575,7 +575,7 @@ Item {
                         ToolTip.visible: hovered
                         ToolTip.delay: 700
                         ToolTip.text: qsTr("История файла: его версии, вернуть любую")
-                        background: Rectangle { radius: 6; color: gone.hovered ? Theme.p.item_hover : "transparent" }
+                        background: Rectangle { radius: Theme.radius.md; color: gone.hovered ? Theme.p.item_hover : "transparent" }
                         contentItem: Item {
                             Icon {
                                 x: 10
@@ -593,7 +593,7 @@ Item {
                                 text: gone.modelData.name
                                 color: Theme.p.text
                                 font.family: Theme.uiFont
-                                font.pixelSize: 13
+                                font.pixelSize: Theme.font.md
                                 font.strikeout: true
                             }
                             Text {
@@ -604,7 +604,7 @@ Item {
                                 elide: Text.ElideMiddle
                                 color: Theme.p.faint
                                 font.family: Theme.uiFont
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.font.sm
                             }
                             Text {
                                 anchors.right: parent.right
@@ -613,7 +613,7 @@ Item {
                                 text: gone.modelData.when
                                 color: Theme.p.faint
                                 font.family: Theme.uiFont
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.font.sm
                             }
                         }
                     }
@@ -625,7 +625,7 @@ Item {
                 id: linksBox
                 objectName: "projectLinks"
                 width: parent.width
-                spacing: 4
+                spacing: Theme.gap.xs
                 Item {
                     width: parent.width
                     height: 24
@@ -634,7 +634,7 @@ Item {
                         text: qsTr("Связи с другими проектами")
                         color: Theme.p.faint
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                         font.weight: Font.DemiBold
                     }
                     PlainButton {
@@ -658,7 +658,7 @@ Item {
                     text: qsTr("Связей нет. Хаб поищет улики — зависимости, пути, порты — и предложит, а вы подтвердите.")
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 Repeater {
                     model: view.links.confirmed
@@ -668,7 +668,7 @@ Item {
                         width: page.width
                         height: 30
                         HoverHandler { id: linkHover }
-                        Rectangle { anchors.fill: parent; radius: 6; color: linkHover.hovered ? Theme.p.item_hover : "transparent" }
+                        Rectangle { anchors.fill: parent; radius: Theme.radius.md; color: linkHover.hovered ? Theme.p.item_hover : "transparent" }
                         Text {
                             x: 10
                             width: parent.width - 50
@@ -678,7 +678,7 @@ Item {
                             elide: Text.ElideRight
                             color: Theme.p.text_soft
                             font.family: Theme.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.font.md
                         }
                         IconButton {
                             visible: linkHover.hovered
@@ -700,7 +700,7 @@ Item {
                         required property var modelData
                         width: page.width
                         height: proposalColumn.height + 20
-                        radius: 8
+                        radius: Theme.radius.lg
                         color: "transparent"
                         border.color: Theme.p.hairline_strong
                         Column {
@@ -708,14 +708,14 @@ Item {
                             x: 12
                             y: 10
                             width: parent.width - 24
-                            spacing: 6
+                            spacing: Theme.gap.sm
                             Text {
                                 width: parent.width
                                 wrapMode: Text.Wrap
                                 text: qsTr("Похоже на связь: %1").arg(proposal.modelData.title)
                                 color: Theme.p.text
                                 font.family: Theme.uiFont
-                                font.pixelSize: 13
+                                font.pixelSize: Theme.font.md
                                 font.weight: Font.DemiBold
                             }
                             Repeater {
@@ -727,11 +727,11 @@ Item {
                                     text: "• " + modelData
                                     color: Theme.p.muted
                                     font.family: Theme.uiFont
-                                    font.pixelSize: 12
+                                    font.pixelSize: Theme.font.sm
                                 }
                             }
                             Row {
-                                spacing: 6
+                                spacing: Theme.gap.sm
                                 Field {
                                     id: linkNote
                                     width: Math.min(360, proposalColumn.width - 220)
@@ -760,13 +760,13 @@ Item {
                 objectName: "projectProcesses"
                 visible: Projects.processes.length > 0
                 width: parent.width
-                spacing: 2
+                spacing: Theme.gap.xxs
                 Text {
                     bottomPadding: 6
                     text: qsTr("Процессы · %1").arg(Projects.processesSummary)
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                     font.weight: Font.DemiBold
                 }
                 Repeater {
@@ -777,7 +777,7 @@ Item {
                         width: page.width
                         height: 34
                         HoverHandler { id: procHover }
-                        Rectangle { anchors.fill: parent; radius: 6; color: procHover.hovered ? Theme.p.item_hover : "transparent" }
+                        Rectangle { anchors.fill: parent; radius: Theme.radius.md; color: procHover.hovered ? Theme.p.item_hover : "transparent" }
                         Icon {
                             id: procIcon
                             x: 10 + proc.modelData.depth * 16
@@ -796,7 +796,7 @@ Item {
                             text: proc.modelData.name
                             color: Theme.p.text
                             font.family: Theme.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.font.md
                         }
                         Text {
                             x: procName.x + procName.width + 8
@@ -806,7 +806,7 @@ Item {
                             elide: Text.ElideRight
                             color: Theme.p.faint
                             font.family: Theme.monoFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                         Row {
                             id: ports
@@ -814,7 +814,7 @@ Item {
                             anchors.right: stats.left
                             anchors.rightMargin: 12
                             anchors.verticalCenter: parent.verticalCenter
-                            spacing: 4
+                            spacing: Theme.gap.xs
                             Repeater {
                                 model: proc.modelData.ports
                                 delegate: AbstractButton {
@@ -825,7 +825,7 @@ Item {
                                     hoverEnabled: true
                                     onClicked: Projects.openPort(modelData)
                                     background: Rectangle {
-                                        radius: 4
+                                        radius: Theme.radius.sm
                                         color: port.hovered ? Theme.p.item_selected : "transparent"
                                         border.color: Theme.p.hairline_strong
                                     }
@@ -836,7 +836,7 @@ Item {
                                         horizontalAlignment: Text.AlignHCenter
                                         verticalAlignment: Text.AlignVCenter
                                         font.family: Theme.monoFont
-                                        font.pixelSize: 11
+                                        font.pixelSize: Theme.font.xs
                                     }
                                     ToolTip.visible: hovered
                                     ToolTip.delay: 600
@@ -852,7 +852,7 @@ Item {
                             text: [proc.modelData.cpu, proc.modelData.memory, proc.modelData.age].filter(s => !!s).join(" · ")
                             color: Theme.p.muted
                             font.family: Theme.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                         IconButton {
                             id: stopButton
@@ -882,13 +882,13 @@ Item {
             Column {
                 visible: !!view.git.changes && view.git.changes.length > 0
                 width: parent.width
-                spacing: 2
+                spacing: Theme.gap.xxs
                 Text {
                     bottomPadding: 6
                     text: qsTr("Изменения")
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                     font.weight: Font.DemiBold
                 }
                 Repeater {
@@ -900,7 +900,7 @@ Item {
                         height: 32
                         hoverEnabled: true
                         onClicked: Projects.openFile(modelData.path, true)
-                        background: Rectangle { radius: 6; color: change.hovered ? Theme.p.item_hover : "transparent" }
+                        background: Rectangle { radius: Theme.radius.md; color: change.hovered ? Theme.p.item_hover : "transparent" }
                         contentItem: Item {
                             GitMark {
                                 id: changeMark
@@ -918,7 +918,7 @@ Item {
                                 text: change.modelData.name
                                 color: Theme.p.text
                                 font.family: Theme.uiFont
-                                font.pixelSize: 13
+                                font.pixelSize: Theme.font.md
                                 font.strikeout: change.modelData.deleted
                             }
                             Text {
@@ -929,7 +929,7 @@ Item {
                                 elide: Text.ElideMiddle
                                 color: Theme.p.faint
                                 font.family: Theme.uiFont
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.font.sm
                             }
                             Text {
                                 anchors.right: parent.right
@@ -938,7 +938,7 @@ Item {
                                 text: change.modelData.label
                                 color: changeMark.colour
                                 font.family: Theme.uiFont
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.font.sm
                             }
                         }
                     }
@@ -950,13 +950,13 @@ Item {
                 objectName: "projectRecent"
                 visible: Feed.recent.length > 0
                 width: parent.width
-                spacing: 2
+                spacing: Theme.gap.xxs
                 Text {
                     bottomPadding: 6
                     text: qsTr("Недавно")
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                     font.weight: Font.DemiBold
                 }
                 Repeater {
@@ -981,7 +981,7 @@ Item {
                             elide: Text.ElideRight
                             color: Theme.p.text_soft
                             font.family: Theme.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.font.md
                         }
                         Text {
                             id: recentTime
@@ -991,7 +991,7 @@ Item {
                             text: recentRow.modelData.time
                             color: Theme.p.faint
                             font.family: Theme.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                     }
                 }
@@ -1001,13 +1001,13 @@ Item {
             Column {
                 visible: !!view.git.log && view.git.log.length > 0
                 width: parent.width
-                spacing: 2
+                spacing: Theme.gap.xxs
                 Text {
                     bottomPadding: 6
                     text: qsTr("Последние коммиты")
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                     font.weight: Font.DemiBold
                 }
                 Repeater {
@@ -1025,7 +1025,7 @@ Item {
                             text: commit.modelData.sha
                             color: Theme.p.muted
                             font.family: Theme.monoFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                         Text {
                             x: sha.x + 72
@@ -1035,7 +1035,7 @@ Item {
                             elide: Text.ElideRight
                             color: Theme.p.text_soft
                             font.family: Theme.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.font.md
                         }
                         Text {
                             id: who
@@ -1045,7 +1045,7 @@ Item {
                             text: commit.modelData.author + " · " + commit.modelData.when
                             color: Theme.p.faint
                             font.family: Theme.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                     }
                 }
@@ -1109,7 +1109,7 @@ Item {
                         id: tabRow
                         x: 10
                         anchors.verticalCenter: parent.verticalCenter
-                        spacing: 6
+                        spacing: Theme.gap.sm
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             width: Math.max(0, Math.min(implicitWidth, 200))
@@ -1117,7 +1117,7 @@ Item {
                             text: tabItem.name
                             color: tabItem.shown ? Theme.p.text : Theme.p.muted
                             font.family: Theme.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                             font.italic: tabItem.restored
                         }
                         Text {
@@ -1126,7 +1126,7 @@ Item {
                             text: qsTr("восстановлено")
                             color: Theme.p.warn
                             font.family: Theme.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: Theme.font.xs
                         }
                         Item {  // the dot while there are unsaved edits; its × under the mouse
                             width: 16
@@ -1137,7 +1137,7 @@ Item {
                                 visible: tabItem.dirty && !tabMouse.containsMouse && !tabClose.hovered
                                 width: 8
                                 height: 8
-                                radius: 4
+                                radius: height / 2
                                 color: Theme.p.accent
                             }
                             IconButton {
@@ -1174,7 +1174,7 @@ Item {
                 x: back.x + back.width + 6
                 width: Math.max(0, fileButtons.x - x - 12)
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 1
+                spacing: Theme.gap.hair
                 Text {
                     width: parent.width
                     textFormat: Text.StyledText
@@ -1186,7 +1186,7 @@ Item {
                     elide: Text.ElideMiddle
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                     font.weight: Font.DemiBold
                 }
                 Text {
@@ -1198,7 +1198,7 @@ Item {
                     elide: Text.ElideRight
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                 }
                 Text {  // bidi or zero-width characters: the code may read differently from what it does (D46)
                     objectName: "fileHidden"
@@ -1208,7 +1208,7 @@ Item {
                     elide: Text.ElideRight
                     color: Theme.p.error
                     font.family: Theme.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                 }
             }
             Row {
@@ -1216,7 +1216,7 @@ Item {
                 anchors.right: parent.right
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 6
+                spacing: Theme.gap.sm
                 PlainButton {
                     objectName: "editFile"
                     visible: !view.editing && !view.file.diffMode && !view.file.binary && !view.file.missing
@@ -1325,7 +1325,7 @@ Item {
             padding: 6
             closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
             background: Rectangle {
-                radius: 8
+                radius: Theme.radius.lg
                 color: Theme.p.popup
                 border.color: Theme.p.hairline_strong
                 SoftShadow {}
@@ -1343,7 +1343,7 @@ Item {
                           : qsTr("Структура · %1").arg(view.outline.rows.length)
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                     font.weight: Font.DemiBold
                 }
                 ListView {
@@ -1382,7 +1382,7 @@ Item {
                                 elide: Text.ElideRight
                                 color: Theme.p.text
                                 font.family: Theme.monoFont
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.font.sm
                             }
                             Text {
                                 anchors.right: parent.right
@@ -1391,7 +1391,7 @@ Item {
                                 text: entry.modelData.line
                                 color: Theme.p.faint
                                 font.family: Theme.monoFont
-                                font.pixelSize: 11
+                                font.pixelSize: Theme.font.xs
                             }
                         }
                     }
@@ -1424,14 +1424,14 @@ Item {
                 elide: Text.ElideRight
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
             Row {
                 id: conflictButtons
                 anchors.right: parent.right
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 6
+                spacing: Theme.gap.sm
                 PlainButton {
                     objectName: "takeDisk"
                     visible: Editor.conflict.reason === "changed"
@@ -1487,7 +1487,7 @@ Item {
                       : Ghost.everywhere && Ghost.inProject(Projects.currentId) ? qsTr("Дописывание: вкл ▾") : qsTr("Дописывание: выкл ▾")
                 color: Ghost.paused !== "" ? Theme.p.warn : Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 11
+                font.pixelSize: Theme.font.xs
                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: ghostMenu.openAt(ghostStatus) }
             }
             MenuPopup {
@@ -1514,7 +1514,7 @@ Item {
                 elide: Text.ElideRight
                 color: Editor.hidden ? Theme.p.error : Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 11
+                font.pixelSize: Theme.font.xs
             }
         }
 
@@ -1529,7 +1529,7 @@ Item {
             padding: 0
             closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
             background: Rectangle {
-                radius: 10
+                radius: Theme.radius.xl
                 color: Theme.p.popup
                 border.color: Theme.p.hairline_strong
                 SoftShadow {}
@@ -1543,7 +1543,7 @@ Item {
                           : qsTr("Что изменит сохранение: на диске → у вас")
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                     font.weight: Font.DemiBold
                 }
                 CodeView {
@@ -1582,7 +1582,7 @@ Item {
                   : qsTr("Двоичный файл (%1) — не показывается.").arg(view.file.sizeText || "")
             color: Theme.p.muted
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
         }
     }
 }

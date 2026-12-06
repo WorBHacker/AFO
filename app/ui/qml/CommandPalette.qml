@@ -47,7 +47,7 @@ Popup {
     }
 
     background: Rectangle {
-        radius: 10
+        radius: Theme.radius.xl
         color: Theme.p.popup
         border.color: Theme.p.hairline_strong
         SoftShadow { corner: 10 }
@@ -69,7 +69,7 @@ Popup {
                 color: Theme.p.text
                 selectionColor: Theme.p.selection
                 font.family: Theme.uiFont
-                font.pixelSize: 16
+                font.pixelSize: Theme.font.xl
                 background: null
                 onTextChanged: palette.refresh()
                 Keys.onUpPressed: palette.move(-1)
@@ -110,7 +110,7 @@ Popup {
             text: qsTr("Ничего не найдено")
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
         }
     }
 
@@ -126,7 +126,7 @@ Popup {
             text: info.section || ""
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             font.weight: Font.DemiBold
         }
     }
@@ -141,7 +141,7 @@ Popup {
             hoverEnabled: true
             onHoveredChanged: if (hovered) palette.current = row
             onClicked: palette.run(row)
-            background: Rectangle { radius: 6; color: entry.chosen ? Theme.p.item_selected : "transparent" }
+            background: Rectangle { radius: Theme.radius.md; color: entry.chosen ? Theme.p.item_selected : "transparent" }
             contentItem: Item {
                 Icon {
                     x: 12
@@ -158,7 +158,7 @@ Popup {
                     elide: Text.ElideRight
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                 }
                 Text {
                     id: note
@@ -170,7 +170,7 @@ Popup {
                     text: entry.info.note || ""
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 Kbd {
                     id: hint

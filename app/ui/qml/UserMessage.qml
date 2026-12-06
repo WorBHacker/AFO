@@ -13,7 +13,7 @@ Item {
         anchors.right: parent.right
         width: Math.min(message.width * 0.8, Math.max(body.visible ? body.implicitWidth : 0, sent.implicitWidth) + 32)
         height: column.height + 24
-        radius: 8
+        radius: Theme.radius.lg
         color: Theme.p.card
         border.color: Theme.p.hairline
         Column {
@@ -21,7 +21,7 @@ Item {
             x: 16
             y: 12
             width: parent.width - 32
-            spacing: 8
+            spacing: Theme.gap.md
             TextEdit {
                 id: body
                 visible: text !== ""
@@ -35,27 +35,27 @@ Item {
                 selectionColor: Theme.p.selection
                 selectedTextColor: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 14
+                font.pixelSize: Theme.font.lg
             }
             Flow {
                 id: sent
                 objectName: "sentFiles"
                 visible: message.files.length > 0
                 width: parent.width
-                spacing: 6
+                spacing: Theme.gap.sm
                 Repeater {
                     model: message.files
                     delegate: Rectangle {
                         required property var modelData
                         width: fileRow.implicitWidth + 16
                         height: 24
-                        radius: 6
+                        radius: Theme.radius.md
                         color: Theme.p.item_hover
                         Row {
                             id: fileRow
                             x: 8
                             anchors.verticalCenter: parent.verticalCenter
-                            spacing: 6
+                            spacing: Theme.gap.sm
                             Icon {
                                 name: modelData.picture ? "image" : "file"
                                 size: 13
@@ -66,7 +66,7 @@ Item {
                                 text: modelData.name
                                 color: Theme.p.text_soft
                                 font.family: Theme.uiFont
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.font.sm
                                 elide: Text.ElideMiddle
                                 width: Math.min(implicitWidth, 260)
                                 anchors.verticalCenter: parent.verticalCenter

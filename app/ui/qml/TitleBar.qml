@@ -25,7 +25,7 @@ Item {
         x: 24
         width: Math.max(0, search.x - 48)
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 1
+        spacing: Theme.gap.hair
         Text {
             width: parent.width
             text: App.showProjectChat ? App.currentTitle
@@ -35,7 +35,7 @@ Item {
             elide: Text.ElideRight
             color: Theme.p.text
             font.family: Theme.uiFont
-            font.pixelSize: 14
+            font.pixelSize: Theme.font.lg
             font.weight: Font.DemiBold
         }
         Text {
@@ -49,7 +49,7 @@ Item {
             elide: Text.ElideRight
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
     }
 
@@ -64,7 +64,7 @@ Item {
         hoverEnabled: true
         onClicked: bar.searchRequested()
         background: Rectangle {
-            radius: 6
+            radius: Theme.radius.md
             color: Theme.p.card
             border.color: search.hovered ? Theme.p.hairline_strong : Theme.p.hairline
         }
@@ -72,7 +72,7 @@ Item {
             Row {
                 x: 10
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 8
+                spacing: Theme.gap.md
                 Icon { name: "search"; size: 15; anchors.verticalCenter: parent.verticalCenter }
                 Text {
                     width: Math.max(0, Math.min(implicitWidth, search.width - 41 - (hint.visible ? hint.width + 6 : 0)))
@@ -80,7 +80,7 @@ Item {
                     text: qsTr("Поиск и команды")
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                     anchors.verticalCenter: parent.verticalCenter
                 }
             }
@@ -94,7 +94,7 @@ Item {
         anchors.right: parent.right
         anchors.rightMargin: 4
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 2
+        spacing: Theme.gap.xxs
         IconButton {
             id: approvals
             objectName: "approvalsButton"
@@ -111,7 +111,7 @@ Item {
                 y: 5
                 width: Math.max(16, count.implicitWidth + 8)
                 height: 16
-                radius: 8
+                radius: height / 2
                 color: Theme.p.warn
                 Text {
                     id: count

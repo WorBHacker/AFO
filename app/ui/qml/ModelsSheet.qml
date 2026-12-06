@@ -39,7 +39,7 @@ Sheet {
     component Label: Text {
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
         font.weight: Font.DemiBold
     }
     component Note: Text {
@@ -47,7 +47,7 @@ Sheet {
         wrapMode: Text.Wrap
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     // a field of the draft takes it when the draft changes - not the one being typed in, unless the draft was replaced
     // (another model, «Отменить», a preset): bound to the draft, a field took back what was being typed at every
@@ -71,7 +71,7 @@ Sheet {
         property string hint
         property alias field: input
         width: 170
-        spacing: 4
+        spacing: Theme.gap.xs
         Label { text: labelled.label }
         Field {
             id: input
@@ -103,7 +103,7 @@ Sheet {
         property string hint
         property alias field: launchInput
         width: 150
-        spacing: 4
+        spacing: Theme.gap.xs
         Label { text: launchField.label }
         Field {
             id: launchInput
@@ -119,7 +119,7 @@ Sheet {
         property string fieldId
         property string hint
         height: 110
-        radius: 6
+        radius: Theme.radius.md
         color: Theme.p.card
         border.color: area.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
         ScrollView {
@@ -134,7 +134,7 @@ Sheet {
                 color: Theme.p.text
                 selectionColor: Theme.p.selection
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
                 padding: 10
                 background: null
                 onEditingFinished: ModelSetup.setField(prompt.fieldId, text)
@@ -146,7 +146,7 @@ Sheet {
     // ---------- which model ----------
     Row {
         width: parent.width
-        spacing: 10
+        spacing: Theme.gap.lg
         PlainButton {
             id: chooser
             objectName: "chooseModelToSet"
@@ -162,7 +162,7 @@ Sheet {
             elide: Text.ElideRight
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
     }
     // a slow hub: the sheet says it reads the model, not an empty silence (0.1.15 step 8б)
@@ -179,7 +179,7 @@ Sheet {
     Column {
         visible: ModelSetup.general
         width: parent.width
-        spacing: 8
+        spacing: Theme.gap.md
         Note { text: qsTr("Этот промпт получает каждая модель хаба — в чатах, у агентов, в прокси OpenAI. После него идут промпт модели, инструкции чата и роль агента.") }
         Prompt { width: parent.width; fieldId: "system_prompt"; hint: qsTr("Например: «Отвечай по-русски, коротко; код — с пояснением в одну строку»") }
 
@@ -193,14 +193,14 @@ Sheet {
                 Column {
                     width: parent.width - roleButton.width - 12
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 1
+                    spacing: Theme.gap.hair
                     Text {
                         width: parent.width
                         elide: Text.ElideRight
                         text: modelData.name
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                     }
                     Text {
                         width: parent.width
@@ -208,7 +208,7 @@ Sheet {
                         elide: Text.ElideRight
                         color: Theme.p.faint
                         font.family: Theme.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.font.xs
                     }
                 }
                 PlainButton {
@@ -226,7 +226,7 @@ Sheet {
     }
     Row {
         visible: ModelSetup.general
-        spacing: 8
+        spacing: Theme.gap.md
         PlainButton {
             objectName: "exportModelSettings"
             enabled: !ModelSetup.pending.exportTo
@@ -274,11 +274,11 @@ Sheet {
     Column {
         visible: !ModelSetup.general
         width: parent.width
-        spacing: 12
+        spacing: Theme.gap.xl
 
         SectionTitle { text: qsTr("В выборе модели") }
         Row {
-            spacing: 12
+            spacing: Theme.gap.xl
             Segmented {
                 objectName: "modelShown"
                 options: [{ id: "shown", name: qsTr("Показывать") }, { id: "hidden", name: qsTr("Скрыть") }]
@@ -295,7 +295,7 @@ Sheet {
             }
         }
         Row {  // 25.5: the user's word on its Russian - the advice and the cards' writer pass it by
-            spacing: 12
+            spacing: Theme.gap.xl
             Segmented {
                 objectName: "modelRussian"
                 options: [{ id: "good", name: qsTr("По-русски пишет хорошо") },
@@ -310,17 +310,17 @@ Sheet {
                 text: qsTr("С ошибками — хаб не советует её для чатов и не берёт для карточек проектов")
                 color: Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
         }
 
         SectionTitle { text: qsTr("Возможности — если поставщик сообщает неверно") }
         Flow {
             width: parent.width
-            spacing: 12
+            spacing: Theme.gap.xl
             Labelled { id: capabilityContext; fieldId: "context"; label: qsTr("Контекст, токенов"); hint: qsTr("как у поставщика") }
             Column {
-                spacing: 4
+                spacing: Theme.gap.xs
                 Label { text: qsTr("Инструменты") }
                 Segmented {
                     options: [{ id: "", name: qsTr("как есть") }, { id: "yes", name: qsTr("да") }, { id: "no", name: qsTr("нет") }]
@@ -330,7 +330,7 @@ Sheet {
             }
             Column {  // («Стабилизация» portion 9, step 5) whether it really calls them: one short request
                 visible: ModelSetup.local
-                spacing: 4
+                spacing: Theme.gap.xs
                 width: 340
                 PlainButton {
                     objectName: "probeTools"
@@ -347,11 +347,11 @@ Sheet {
                     text: ModelSetup.toolsProbe
                     color: ModelSetup.probeFailed ? Theme.p.error : Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
             }
             Column {
-                spacing: 4
+                spacing: Theme.gap.xs
                 Label { text: qsTr("Картинки (зрение)") }
                 Segmented {
                     options: [{ id: "", name: qsTr("как есть") }, { id: "yes", name: qsTr("да") }, { id: "no", name: qsTr("нет") }]
@@ -365,7 +365,7 @@ Sheet {
         Flow {
             visible: !ModelSetup.local
             width: parent.width
-            spacing: 12
+            spacing: Theme.gap.xl
             Repeater {
                 model: ModelSetup.priceFields
                 delegate: Labelled {
@@ -385,7 +385,7 @@ Sheet {
         }
         Row {
             visible: ModelSetup.accepts.indexOf("temperature") >= 0  // the presets are temperatures and samplers
-            spacing: 10
+            spacing: Theme.gap.lg
             Label { text: qsTr("Заготовка"); anchors.verticalCenter: parent.verticalCenter }
             Segmented {
                 objectName: "modelPreset"
@@ -396,7 +396,7 @@ Sheet {
         }
         Flow {
             width: parent.width
-            spacing: 12
+            spacing: Theme.gap.xl
             Repeater {
                 model: ModelSetup.numberFields
                 delegate: Labelled {
@@ -411,13 +411,13 @@ Sheet {
         Column {
             visible: ModelSetup.accepts.indexOf("stop") >= 0
             width: parent.width
-            spacing: 4
+            spacing: Theme.gap.xs
             Label { text: qsTr("Стоп-последовательности — по одной на строку, до 4") }
             Prompt { width: parent.width; height: 64; fieldId: "stop"; hint: qsTr("Модель останавливается, дойдя до любой из них") }
         }
         Row {
             visible: ModelSetup.accepts.indexOf("thinking") >= 0
-            spacing: 10
+            spacing: Theme.gap.lg
             Label { text: qsTr("Размышления"); anchors.verticalCenter: parent.verticalCenter }
             Segmented {
                 objectName: "modelThinking"
@@ -430,9 +430,9 @@ Sheet {
         Column {
             visible: ModelSetup.accepts.indexOf("refusal_vector") >= 0
             width: parent.width
-            spacing: 4
+            spacing: Theme.gap.xs
             Row {
-                spacing: 10
+                spacing: Theme.gap.lg
                 Label { text: qsTr("Снятие отказов (abliterated)"); anchors.verticalCenter: parent.verticalCenter }
                 Segmented {
                     objectName: "modelRefusalVector"
@@ -447,12 +447,12 @@ Sheet {
                 text: qsTr("Strata накладывает на модель вектор, который убирает отказы отвечать. Выключено — обычная модель, как её выпустили: на некоторые темы может отказаться. «Как у модели» — включено. Модель не перезагружается; у новой задачи агента можно выбрать своё.")
                 color: Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
         }
         Column {
             width: parent.width
-            spacing: 4
+            spacing: Theme.gap.xs
             Label { text: qsTr("Глубина размышлений, когда выбираете эту модель") }
             Segmented {
                 objectName: "modelEffort"
@@ -473,7 +473,7 @@ Sheet {
             textFormat: Text.StyledText
             linkColor: Theme.p.link
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             onLinkActivated: budgets.visible = !budgets.visible
             HoverHandler { cursorShape: Qt.PointingHandCursor }
         }
@@ -482,11 +482,11 @@ Sheet {
             objectName: "budgetFields"
             visible: false
             width: parent.width
-            spacing: 8
+            spacing: Theme.gap.md
             Note { text: qsTr("Сколько контекста модель получает с каждым сообщением (слои L0–L4) и сколько отдают за раз её инструменты. Пусто — как у всех моделей; облачным больше — дороже каждый шаг.") }
             Flow {
                 width: parent.width
-                spacing: 12
+                spacing: Theme.gap.xl
                 Repeater {
                     model: ModelSetup.budgetFields
                     delegate: Labelled {
@@ -506,7 +506,7 @@ Sheet {
             objectName: "launchSection"
             visible: ModelSetup.launch.engine !== undefined
             width: parent.width
-            spacing: 10
+            spacing: Theme.gap.lg
             SectionTitle { text: qsTr("Запуск в llama-swap — config.yaml") }
             Note {
                 visible: ModelSetup.launch.engine === "strata" && !ModelSetup.launch.strata
@@ -517,13 +517,13 @@ Sheet {
                 objectName: "strataSettings"
                 visible: ModelSetup.launch.strata === true
                 width: parent.width
-                spacing: 8
+                spacing: Theme.gap.md
                 Note {
                     width: parent.width
                     text: qsTr("Установлена AFO через Strata. Strata подготовит модель заново с этими настройками и проверит запуск; если не запустится — вернёт прежние.")
                 }
                 Row {
-                    spacing: 10
+                    spacing: Theme.gap.lg
                     Label { width: 150; text: qsTr("Контекст, токенов"); anchors.verticalCenter: parent.verticalCenter }
                     Segmented {
                         objectName: "strata_context"
@@ -533,7 +533,7 @@ Sheet {
                     }
                 }
                 Row {
-                    spacing: 10
+                    spacing: Theme.gap.lg
                     Label { width: 150; text: qsTr("Память разговора"); anchors.verticalCenter: parent.verticalCenter }
                     Segmented {
                         objectName: "strata_kv"
@@ -543,7 +543,7 @@ Sheet {
                     }
                 }
                 Row {
-                    spacing: 10
+                    spacing: Theme.gap.lg
                     Label { width: 150; text: qsTr("Запросов сразу"); anchors.verticalCenter: parent.verticalCenter }
                     Segmented {
                         objectName: "strata_parallel"
@@ -553,7 +553,7 @@ Sheet {
                     }
                 }
                 Row {
-                    spacing: 10
+                    spacing: Theme.gap.lg
                     Label { width: 150; text: qsTr("Угадывание вперёд"); anchors.verticalCenter: parent.verticalCenter }
                     Segmented {
                         objectName: "strata_drafting"
@@ -592,7 +592,7 @@ Sheet {
                 objectName: "launchOldFast"
                 visible: ModelSetup.launch.editable === true && ModelSetup.launchOldFast
                 width: parent.width
-                spacing: 10
+                spacing: Theme.gap.lg
                 Text {
                     width: parent.width - newFast.width - parent.spacing
                     anchors.verticalCenter: parent.verticalCenter
@@ -600,7 +600,7 @@ Sheet {
                     text: qsTr("Сейчас — прежнее «Быстрее»: 8 тыс. контекста. Новое «Быстрее» — 16 тыс.")
                     color: Theme.p.text_soft
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                 }
                 PlainButton {
                     id: newFast
@@ -618,7 +618,7 @@ Sheet {
                 text: ModelSetup.launchVerdict
                 color: ModelSetup.launchVerdictTone === "error" ? Theme.p.error : ModelSetup.launchVerdictTone === "warn" ? Theme.p.warn : ModelSetup.launchVerdictTone === "ok" ? Theme.p.ok : Theme.p.text_soft
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
             }
             Note {
                 visible: ModelSetup.launch.editable === true
@@ -627,11 +627,11 @@ Sheet {
             Flow {
                 visible: ModelSetup.launch.editable === true
                 width: parent.width
-                spacing: 12
+                spacing: Theme.gap.xl
                 LaunchField { id: launchContext; fieldId: "context"; label: qsTr("Контекст, токенов"); hint: qsTr("например 32768") }
                 LaunchField { fieldId: "parallel"; label: qsTr("Параллельных запросов"); hint: "1" }
                 Column {
-                    spacing: 4
+                    spacing: Theme.gap.xs
                     Label { text: "Flash attention" }
                     Segmented {
                         options: [{ id: "on", name: qsTr("вкл") }, { id: "off", name: qsTr("выкл") }, { id: "auto", name: qsTr("авто") }]
@@ -642,7 +642,7 @@ Sheet {
             }
             Row {
                 visible: ModelSetup.launch.editable === true
-                spacing: 10
+                spacing: Theme.gap.lg
                 Label { text: qsTr("Слои на видеокарте"); anchors.verticalCenter: parent.verticalCenter }
                 Segmented {
                     objectName: "launchLayers"
@@ -661,7 +661,7 @@ Sheet {
             }
             Row {
                 visible: ModelSetup.launch.editable === true
-                spacing: 10
+                spacing: Theme.gap.lg
                 Label { text: qsTr("Сжатие KV-кэша"); anchors.verticalCenter: parent.verticalCenter }
                 Segmented {
                     objectName: "launchCache"
@@ -675,7 +675,7 @@ Sheet {
             Row {
                 objectName: "launchExperts"
                 visible: ModelSetup.launch.editable === true && ModelSetup.launchDraft.moe_mode !== undefined
-                spacing: 10
+                spacing: Theme.gap.lg
                 Label { text: qsTr("Эксперты MoE"); anchors.verticalCenter: parent.verticalCenter }
                 Segmented {
                     options: [{ id: "card", name: qsTr("на видеокарте") }, { id: "n", name: qsTr("первых слоёв — в ОЗУ") }, { id: "ram", name: qsTr("все в ОЗУ") }]
@@ -705,7 +705,7 @@ Sheet {
                 objectName: "tuneSection"
                 visible: ModelSetup.launch.editable === true
                 width: parent.width
-                spacing: 6
+                spacing: Theme.gap.sm
                 Label { text: qsTr("Подбор по замерам") }
                 Text {
                     objectName: "tuneText"
@@ -714,7 +714,7 @@ Sheet {
                     text: ModelSetup.tuneText
                     color: ModelSetup.tuneTone === "error" ? Theme.p.error : ModelSetup.tuneTone === "ok" ? Theme.p.ok : Theme.p.text_soft
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                 }
                 Text {
                     objectName: "moeText"
@@ -724,10 +724,10 @@ Sheet {
                     text: ModelSetup.moeText
                     color: ModelSetup.moeTone === "error" ? Theme.p.error : ModelSetup.moeTone === "ok" ? Theme.p.ok : Theme.p.text_soft
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                 }
                 Row {
-                    spacing: 8
+                    spacing: Theme.gap.md
                     PlainButton {
                         objectName: "tuneModel"
                         enabled: !ModelSetup.tuneBusy && !ModelSetup.launchDirty && !ModelSetup.pending.tune
@@ -750,12 +750,12 @@ Sheet {
                     }
                 }
                 Row {
-                    spacing: 8
+                    spacing: Theme.gap.md
                     Text {
                         text: qsTr("Подбирать сами — после установки модели и обновления llama.cpp")
                         color: Theme.p.text_soft
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Segmented {
@@ -776,10 +776,10 @@ Sheet {
                     text: ModelSetup.specText
                     color: ModelSetup.specTone === "error" ? Theme.p.error : ModelSetup.specTone === "ok" ? Theme.p.ok : Theme.p.text_soft
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                 }
                 Row {
-                    spacing: 8
+                    spacing: Theme.gap.md
                     PlainButton {
                         objectName: "speedUp"
                         enabled: !ModelSetup.tuneBusy && !ModelSetup.speedBusy && !ModelSetup.launchDirty
@@ -805,7 +805,7 @@ Sheet {
                     text: ModelSetup.pendingText
                     color: Theme.p.text_soft
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
             }
             Text {
@@ -816,10 +816,10 @@ Sheet {
                 text: ModelSetup.launchEstimate
                 color: ModelSetup.launchEstimateTone === "error" ? Theme.p.error : ModelSetup.launchEstimateTone === "warn" ? Theme.p.warn : Theme.p.text_soft
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
             }
             Row {
-                spacing: 8
+                spacing: Theme.gap.md
                 PlainButton {
                     objectName: "saveLaunch"
                     kind: "primary"
@@ -844,7 +844,7 @@ Sheet {
                 text: ModelSetup.launchStatus
                 color: ModelSetup.launchFailed ? Theme.p.error : Theme.p.text_soft
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
         }
     }
@@ -858,10 +858,10 @@ Sheet {
         text: ModelSetup.error
         color: Theme.p.error
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
     Row {
-        spacing: 8
+        spacing: Theme.gap.md
         PlainButton {
             objectName: "saveModelSettings"
             kind: "primary"
@@ -898,14 +898,14 @@ Sheet {
         text: ModelSetup.checkText
         color: ModelSetup.checkFailed ? Theme.p.error : Theme.p.text_soft
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
 
     SectionTitle { visible: ModelSetup.history.length > 0; text: qsTr("Версии") }
     Column {
         objectName: "modelVersions"
         width: parent.width
-        spacing: 2
+        spacing: Theme.gap.xxs
         Repeater {
             model: ModelSetup.history
             delegate: Item {
@@ -920,7 +920,7 @@ Sheet {
                     elide: Text.ElideRight
                     color: modelData.current ? Theme.p.text : Theme.p.muted
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 PlainButton {
                     id: back

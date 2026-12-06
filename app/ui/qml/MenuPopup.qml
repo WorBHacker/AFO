@@ -47,11 +47,11 @@ Popup {
         function onHeightChanged() { if (menu.visible) menu.place() }
     }
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 120 } }
-    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 90 } }
+    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.move.normal } }
+    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Theme.move.fast } }
 
     background: Rectangle {
-        radius: 8
+        radius: Theme.radius.lg
         color: Theme.p.popup
         border.color: Theme.p.hairline_strong
         SoftShadow {}
@@ -102,7 +102,7 @@ Popup {
             text: info.section || ""
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             font.weight: Font.DemiBold
         }
     }
@@ -118,7 +118,7 @@ Popup {
             opacity: enabled ? 1 : 0.5
             onClicked: { menu.chosen(info.id); menu.close() }
             background: Rectangle {
-                radius: 6
+                radius: Theme.radius.md
                 color: entry.info.selected ? Theme.p.item_selected : (entry.hovered ? Theme.p.item_hover : "transparent")
             }
             contentItem: Item {
@@ -134,14 +134,14 @@ Popup {
                     x: 36
                     width: parent.width - 80
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 1
+                    spacing: Theme.gap.hair
                     Text {
                         width: parent.width
                         text: entry.info.name || ""
                         elide: Text.ElideRight
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                     }
                     Text {
                         width: parent.width
@@ -152,7 +152,7 @@ Popup {
                         lineHeight: 1.15
                         color: entry.info.loaded ? Theme.p.ok : Theme.p.faint
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                     }
                 }
                 Icon {

@@ -6,7 +6,7 @@ import QtQuick.Controls.Basic
 Column {
     id: section
     objectName: "mcpSection"
-    spacing: 8
+    spacing: Theme.gap.md
     readonly property bool unlocked: Services.state === "open"
 
     // the sheet closed: keys typed and not saved go (Н33) - the new server's and each server's «Ключи заново»
@@ -18,7 +18,7 @@ Column {
         wrapMode: Text.Wrap
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 
     Rectangle { width: parent.width; height: 1; color: Theme.p.hairline }
@@ -38,7 +38,7 @@ Column {
             id: server
             required property var modelData
             width: parent ? parent.width : 400
-            spacing: 6
+            spacing: Theme.gap.sm
 
             AbstractButton {
                 objectName: "mcpServer_" + server.modelData.name
@@ -46,9 +46,9 @@ Column {
                 implicitHeight: 30
                 hoverEnabled: true
                 onClicked: Mcp.toggle(server.modelData.name)
-                background: Rectangle { radius: 6; color: parent.hovered ? Theme.p.item_hover : "transparent" }
+                background: Rectangle { radius: Theme.radius.md; color: parent.hovered ? Theme.p.item_hover : "transparent" }
                 contentItem: Row {
-                    spacing: 8
+                    spacing: Theme.gap.md
                     leftPadding: 4
                     Icon {
                         name: server.modelData.opened ? "chevron-down" : "chevron-right"
@@ -63,12 +63,12 @@ Column {
                         text: server.modelData.name
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 14
+                        font.pixelSize: Theme.font.lg
                         font.weight: Font.DemiBold
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Rectangle {
-                        width: 7; height: 7; radius: 3.5
+                        width: 7; height: 7; radius: height / 2
                         anchors.verticalCenter: parent.verticalCenter
                         color: server.modelData.state === "ready" ? Theme.p.ok
                              : server.modelData.state === "error" ? Theme.p.error : Theme.p.faint
@@ -79,7 +79,7 @@ Column {
                         text: server.modelData.status
                         color: Theme.p.text_soft
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                         anchors.verticalCenter: parent.verticalCenter
                     }
                 }
@@ -90,7 +90,7 @@ Column {
                 text: server.modelData.target
                 color: Theme.p.faint
                 font.family: Theme.monoFont
-                font.pixelSize: 11
+                font.pixelSize: Theme.font.xs
             }
             Note {
                 visible: server.modelData.detail !== ""
@@ -105,7 +105,7 @@ Column {
             Column {
                 visible: server.modelData.opened
                 width: parent.width
-                spacing: 4
+                spacing: Theme.gap.xs
                 Repeater {
                     model: server.modelData.tools
                     delegate: Item {
@@ -124,7 +124,7 @@ Column {
                                 text: tool.modelData.tool
                                 color: Theme.p.text
                                 font.family: Theme.monoFont
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.font.sm
                             }
                             Text {
                                 width: parent.width
@@ -133,7 +133,7 @@ Column {
                                 text: tool.modelData.description
                                 color: Theme.p.faint
                                 font.family: Theme.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: Theme.font.xs
                             }
                         }
                         PlainButton {
@@ -162,7 +162,7 @@ Column {
             Flow {
                 visible: section.unlocked
                 width: parent.width
-                spacing: 8
+                spacing: Theme.gap.md
                 PlainButton {
                     objectName: "mcpEnable_" + server.modelData.name
                     iconName: "power"
@@ -187,7 +187,7 @@ Column {
             Row {
                 visible: section.unlocked && server.modelData.opened
                 width: parent.width
-                spacing: 8
+                spacing: Theme.gap.md
                 Field {
                     id: envField
                     width: parent.width - envSave.width - 8
@@ -226,12 +226,12 @@ Column {
     Column {
         visible: section.unlocked
         width: parent.width
-        spacing: 6
+        spacing: Theme.gap.sm
         Text {
             text: qsTr("Добавить сервер")
             color: Theme.p.text
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             font.weight: Font.DemiBold
         }
         Field {
@@ -276,6 +276,6 @@ Column {
         text: Mcp.error
         color: Theme.p.error
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
 }

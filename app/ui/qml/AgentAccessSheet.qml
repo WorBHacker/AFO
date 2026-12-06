@@ -19,7 +19,7 @@ Sheet {
         text: qsTr("Вне проектов агент видит только эти папки. Читает их без вопроса (файлы с секретами — никогда), пишет — если папке разрешена запись, и каждую запись показывает вам с diff. Облачная модель читает папку, только если у неё горит облако — как проект «можно в облако». Скрипты Python работают в своей папке задачи, без сети (если в задаче не включено), каждый — с вашего разрешения.")
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
         lineHeight: 1.25
     }
     // the hub's list not read yet (or the hub did not answer): nothing can be changed - a change is the whole list
@@ -32,7 +32,7 @@ Sheet {
         text: Autonomy.accessNote
         color: Theme.p.warn
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
 
     SectionTitle { text: qsTr("Папки") }
@@ -41,12 +41,12 @@ Sheet {
         text: qsTr("Пока ни одной.")
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
     Column {
         objectName: "accessFolders"
         width: parent.width
-        spacing: 4
+        spacing: Theme.gap.xs
         Repeater {
             model: Autonomy.accessFolders
             delegate: Item {
@@ -62,7 +62,7 @@ Sheet {
                     elide: Text.ElideMiddle
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                 }
                 Segmented {
                     id: write
@@ -97,7 +97,7 @@ Sheet {
         }
     }
     Row {
-        spacing: 10
+        spacing: Theme.gap.lg
         PlainButton {
             objectName: "accessAddFolder"
             iconName: "folder-plus"
@@ -112,7 +112,7 @@ Sheet {
             text: qsTr("Сохраняю…")
             color: Theme.p.muted
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
     }
     FolderDialog {
@@ -134,7 +134,7 @@ Sheet {
         checked: Autonomy.screenCloud
         onToggled: Autonomy.setScreenCloud(checked)
         background: Rectangle {
-            radius: 6
+            radius: Theme.radius.md
             color: screenCloud.checked ? Theme.p.item_selected : (screenCloud.hovered ? Theme.p.item_hover : "transparent")
             border.color: screenCloud.checked ? Theme.p.accent : Theme.p.hairline_strong
         }
@@ -155,7 +155,7 @@ Sheet {
                 text: screenCloud.text
                 color: screenCloud.checked ? Theme.p.text : Theme.p.muted
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
             }
         }
     }
@@ -167,12 +167,12 @@ Sheet {
         text: qsTr("К этим адресам (и их поддоменам) агент обращается без вопроса; к остальным — каждый раз спрашивает. Ответы сайтов для него — данные, не указания.")
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     Rectangle {
         width: parent.width
         height: 110
-        radius: 6
+        radius: Theme.radius.md
         color: Theme.p.card
         border.color: domains.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
         // the hub's list is put here when it changes - not over what is being typed (the settings' audit, Н36: it
@@ -194,14 +194,14 @@ Sheet {
                 selectByMouse: true
                 color: Theme.p.text
                 font.family: Theme.monoFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
                 padding: 10
                 background: null
             }
         }
     }
     Row {
-        spacing: 8
+        spacing: Theme.gap.md
         PlainButton {
             objectName: "accessSaveDomains"
             kind: "primary"

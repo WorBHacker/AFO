@@ -27,7 +27,7 @@ Sheet {
               : qsTr("Сейчас — версия %1. Подтверждённая правка станет новой версией; старые остаются.").arg(sheet.card.version)
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     Text {
         objectName: "cardChangedSections"
@@ -37,13 +37,13 @@ Sheet {
         text: qsTr("По сравнению с версией %1 изменены разделы: %2").arg(sheet.card.version).arg(sheet.card.changedSections.join(", "))
         color: Theme.p.accent
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 
     Rectangle {
         width: parent.width
         height: 420
-        radius: 6
+        radius: Theme.radius.md
         color: Theme.p.card
         border.color: editor.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
         ScrollView {
@@ -59,7 +59,7 @@ Sheet {
                 selectionColor: Theme.p.selection
                 selectedTextColor: Theme.p.text
                 font.family: Theme.monoFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
                 padding: 10
                 background: null
             }
@@ -67,7 +67,7 @@ Sheet {
     }
 
     Row {
-        spacing: 8
+        spacing: Theme.gap.md
         PlainButton {
             kind: "primary"
             iconName: "check"
@@ -101,7 +101,7 @@ Sheet {
                       : qsTr("версия %1 · %2 · вручную").arg(version.modelData.version).arg(version.modelData.when)
                 color: version.modelData.version === sheet.card.version ? Theme.p.text : Theme.p.text_soft
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
             }
             PlainButton {
                 visible: version.modelData.version !== sheet.card.version

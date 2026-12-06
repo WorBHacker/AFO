@@ -23,7 +23,7 @@ Sheet {
         hoverEnabled: true
         enabled: !Sandbox.busy
         background: Rectangle {
-            radius: 4
+            radius: Theme.radius.sm
             color: tick.hovered ? Theme.p.item_hover : "transparent"
         }
         contentItem: Item {
@@ -31,7 +31,7 @@ Sheet {
                 x: 4
                 width: 15
                 height: 15
-                radius: 3
+                radius: Theme.radius.xs
                 anchors.verticalCenter: parent.verticalCenter
                 color: tick.mark !== "none" ? Theme.p.item_selected : "transparent"
                 border.color: tick.mark !== "none" ? Theme.p.accent : Theme.p.hairline_strong
@@ -47,7 +47,7 @@ Sheet {
                     visible: tick.mark === "part"
                     width: 8
                     height: 2
-                    radius: 1
+                    radius: height / 2
                     color: Theme.p.accent
                 }
             }
@@ -60,7 +60,7 @@ Sheet {
                 text: tick.label
                 color: tick.mark !== "none" ? Theme.p.text_soft : Theme.p.faint
                 font.family: Theme.monoFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
         }
     }
@@ -71,17 +71,17 @@ Sheet {
         required property var modelData
         property bool own: true
         width: parent ? parent.width : 600
-        spacing: 6
+        spacing: Theme.gap.sm
         Rectangle { width: parent.width; height: 1; color: Theme.p.hairline }
         Row {
-            spacing: 8
+            spacing: Theme.gap.md
             Text {
                 width: Math.max(0, Math.min(implicitWidth, entry.width * 0.5))
                 elide: Text.ElideRight
                 text: entry.modelData.name
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 14
+                font.pixelSize: Theme.font.lg
                 font.weight: Font.DemiBold
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -110,7 +110,7 @@ Sheet {
             text: entry.modelData.error
             color: Theme.p.error
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
         // a tick per file (17.1) over the whole diff - a hub that sends no hunks
         Repeater {
@@ -127,7 +127,7 @@ Sheet {
             visible: entry.modelData.files.length > 0
             width: parent.width
             height: Math.min(diff.implicitHeight + 16, 420)
-            radius: 6
+            radius: Theme.radius.md
             color: Theme.p.card
             border.color: Theme.p.hairline
             ScrollView {
@@ -136,14 +136,14 @@ Sheet {
                 clip: true
                 Column {
                     id: diff
-                    spacing: 2
+                    spacing: Theme.gap.xxs
                     // each file with its tick, then its hunks - each with a tick when there are two or more (17.4)
                     Repeater {
                         model: entry.modelData.hunked ? entry.modelData.files : []
                         delegate: Column {
                             id: file
                             required property var modelData
-                            spacing: 2
+                            spacing: Theme.gap.xxs
                             Tick {
                                 objectName: "sandboxFile_" + file.modelData.path
                                 mark: file.modelData.state
@@ -174,7 +174,7 @@ Sheet {
                                             color: modelData.mark === "add" ? Theme.p.ok
                                                    : modelData.mark === "del" ? Theme.p.error : Theme.p.text_soft
                                             font.family: Theme.monoFont
-                                            font.pixelSize: 12
+                                            font.pixelSize: Theme.font.sm
                                         }
                                     }
                                     Text {
@@ -182,7 +182,7 @@ Sheet {
                                         text: hunk.modelData.more
                                         color: Theme.p.muted
                                         font.family: Theme.uiFont
-                                        font.pixelSize: 12
+                                        font.pixelSize: Theme.font.sm
                                     }
                                 }
                             }
@@ -192,7 +192,7 @@ Sheet {
                                 text: qsTr("Не текст UTF-8 — переносится целиком.")
                                 color: Theme.p.muted
                                 font.family: Theme.uiFont
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.font.sm
                             }
                         }
                     }
@@ -205,7 +205,7 @@ Sheet {
                             color: modelData.mark === "add" ? Theme.p.ok : modelData.mark === "del" ? Theme.p.error
                                  : modelData.mark === "hunk" ? Theme.p.accent : Theme.p.text_soft
                             font.family: Theme.monoFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                     }
                 }
@@ -219,7 +219,7 @@ Sheet {
             text: entry.modelData.more
             color: Theme.p.muted
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
         // what git does not see in the copy (ВО34): in no diff, so it goes onto the project only with its tick
         Text {
@@ -229,7 +229,7 @@ Sheet {
             text: qsTr("Скрыты от git (.gitignore) — в проект попадут только с галочкой:")
             color: Theme.p.muted
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
         Repeater {
             model: entry.modelData.hidden
@@ -251,7 +251,7 @@ Sheet {
             : qsTr("Правок пока нет.")
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     Text {
         visible: Sandbox.count + Sandbox.taskCount > 0
@@ -260,11 +260,11 @@ Sheet {
         text: qsTr("Снимите галочку с файла или его фрагмента — он останется в песочнице, остальное перенесётся в проект.")
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     Row {
         visible: Sandbox.taskCount > 0
-        spacing: 8
+        spacing: Theme.gap.md
         PlainButton {
             objectName: "sandboxApplyAll"
             kind: "primary"

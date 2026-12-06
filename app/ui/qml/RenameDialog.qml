@@ -32,18 +32,18 @@ Popup {
     }
 
     background: Rectangle {
-        radius: 10
+        radius: Theme.radius.xl
         color: Theme.p.popup
         border.color: Theme.p.hairline_strong
         SoftShadow { corner: 10 }
     }
     contentItem: Column {
-        spacing: 14
+        spacing: Theme.gap.xl2
         Text {
             text: qsTr("Переименовать чат")
             color: Theme.p.text
             font.family: Theme.uiFont
-            font.pixelSize: 16
+            font.pixelSize: Theme.font.xl
             font.weight: Font.DemiBold
         }
         Field {
@@ -54,7 +54,7 @@ Popup {
         }
         Row {
             anchors.right: parent.right
-            spacing: 8
+            spacing: Theme.gap.md
             PlainButton { text: qsTr("Отмена"); onClicked: dialog.close() }
             PlainButton { kind: "primary"; text: qsTr("Сохранить"); enabled: title.text.trim() !== ""; onClicked: dialog.save() }
         }

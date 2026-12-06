@@ -30,7 +30,7 @@ Sheet {
         wrapMode: Text.Wrap
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 
     Note {
@@ -43,7 +43,7 @@ Sheet {
     Column {
         visible: Services.state === "new"
         width: parent.width
-        spacing: 8
+        spacing: Theme.gap.md
         SectionTitle { text: qsTr("Придумайте пароль подключений") }
         Note { text: qsTr("Он нужен, чтобы добавить, заменить или удалить ключ и привязать Telegram. Не короче 6 символов.") }
         Field {
@@ -76,7 +76,7 @@ Sheet {
     Row {
         visible: Services.state === "locked"
         width: parent.width
-        spacing: 8
+        spacing: Theme.gap.md
         Field {
             id: password
             objectName: "unlockPassword"
@@ -99,13 +99,13 @@ Sheet {
     // ---------- open ----------
     Row {
         visible: Services.state === "open"
-        spacing: 10
-        Rectangle { width: 7; height: 7; radius: 3.5; color: Theme.p.ok; anchors.verticalCenter: parent.verticalCenter }
+        spacing: Theme.gap.lg
+        Rectangle { width: 7; height: 7; radius: height / 2; color: Theme.p.ok; anchors.verticalCenter: parent.verticalCenter }
         Text {
             text: qsTr("Открыто · закроется через 10 минут без изменений")
             color: Theme.p.text_soft
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             anchors.verticalCenter: parent.verticalCenter
         }
         PlainButton { iconName: "lock"; text: qsTr("Закрыть"); onClicked: Services.lock() }
@@ -119,7 +119,7 @@ Sheet {
         text: Services.storageWarning
         color: Theme.p.error
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
 
     Text {
@@ -130,7 +130,7 @@ Sheet {
         text: Services.error
         color: Theme.p.error
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
 
     // ---------- the connections ----------
@@ -142,12 +142,12 @@ Sheet {
             id: entry
             required property var row
             width: parent ? parent.width : 400
-            spacing: 6
+            spacing: Theme.gap.sm
             topPadding: 8
 
             Rectangle { width: parent.width; height: 1; color: Theme.p.hairline }
             Row {
-                spacing: 8
+                spacing: Theme.gap.md
                 Text {
                     id: entryTitle
                     width: Math.max(0, Math.min(implicitWidth, entry.width * 0.7))
@@ -155,11 +155,11 @@ Sheet {
                     text: entry.row.title
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 14
+                    font.pixelSize: Theme.font.lg
                     font.weight: Font.DemiBold
                 }
                 Rectangle {
-                    width: 7; height: 7; radius: 3.5
+                    width: 7; height: 7; radius: height / 2
                     color: entry.row.set ? Theme.p.ok : Theme.p.faint
                     anchors.verticalCenter: parent.verticalCenter
                 }
@@ -169,7 +169,7 @@ Sheet {
                     text: entry.row.status
                     color: Theme.p.text_soft
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                     anchors.verticalCenter: parent.verticalCenter
                 }
             }
@@ -178,7 +178,7 @@ Sheet {
                 text: qsTr("Где взять →")
                 color: Theme.p.accent
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
@@ -197,7 +197,7 @@ Sheet {
             Row {
                 visible: Services.state === "open" && !entry.row.file
                 width: parent.width
-                spacing: 8
+                spacing: Theme.gap.md
                 Field {
                     id: value
                     objectName: "value_" + entry.row.name
@@ -224,7 +224,7 @@ Sheet {
             Flow {
                 visible: Services.state === "open" && entry.row.set
                 width: parent.width
-                spacing: 8
+                spacing: Theme.gap.md
                 PlainButton {
                     iconName: "refresh"
                     text: qsTr("Проверить")
@@ -260,7 +260,7 @@ Sheet {
                 objectName: "modelChooser"
                 visible: Services.state === "open" && Services.choosing === entry.row.name
                 width: parent.width
-                spacing: 6
+                spacing: Theme.gap.sm
                 Field {
                     width: parent.width
                     placeholderText: qsTr("Поиск: например, deepseek, gpt, qwen coder")
@@ -276,13 +276,13 @@ Sheet {
                         implicitHeight: 40
                         hoverEnabled: true
                         onClicked: Services.toggleModel(modelData.id)
-                        background: Rectangle { radius: 6; color: choice.hovered ? Theme.p.item_hover : "transparent" }
+                        background: Rectangle { radius: Theme.radius.md; color: choice.hovered ? Theme.p.item_hover : "transparent" }
                         contentItem: Item {
                             Rectangle {
                                 x: 6
                                 width: 14
                                 height: 14
-                                radius: 3
+                                radius: Theme.radius.xs
                                 anchors.verticalCenter: parent.verticalCenter
                                 color: choice.modelData.picked ? Theme.p.accent : "transparent"
                                 border.color: choice.modelData.picked ? Theme.p.accent : Theme.p.hairline_strong
@@ -304,7 +304,7 @@ Sheet {
                                     text: choice.modelData.name
                                     color: Theme.p.text
                                     font.family: Theme.uiFont
-                                    font.pixelSize: 13
+                                    font.pixelSize: Theme.font.md
                                 }
                                 Text {
                                     width: parent.width
@@ -312,14 +312,14 @@ Sheet {
                                     text: choice.modelData.note
                                     color: Theme.p.faint
                                     font.family: Theme.uiFont
-                                    font.pixelSize: 11
+                                    font.pixelSize: Theme.font.xs
                                 }
                             }
                         }
                     }
                 }
                 Row {
-                    spacing: 8
+                    spacing: Theme.gap.md
                     PlainButton {
                         objectName: "saveModels"
                         kind: "primary"
@@ -337,7 +337,7 @@ Sheet {
                 text: entry.row.note
                 color: entry.row.noteOk ? Theme.p.ok : Theme.p.error
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
             Text {
                 visible: entry.row.telegram && (Services.linkCode !== "" || entry.row.set)
@@ -350,7 +350,7 @@ Sheet {
                                                    : qsTr("Чат не привязан")
                 color: Theme.p.text_soft
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
         }
     }
@@ -377,7 +377,7 @@ Sheet {
     Column {
         visible: Services.state === "open"
         width: parent.width
-        spacing: 8
+        spacing: Theme.gap.md
         Rectangle { width: parent.width; height: 1; color: Theme.p.hairline }
         SectionTitle { text: qsTr("Сменить пароль") }
         Field { id: oldPassword; width: parent.width; echoMode: TextInput.Password; placeholderText: qsTr("Текущий пароль") }

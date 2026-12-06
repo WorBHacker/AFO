@@ -44,7 +44,7 @@ FocusScope {
 
     Rectangle {
         anchors.fill: parent
-        radius: 8
+        radius: Theme.radius.lg
         color: Theme.p.card
         border.color: card.destructive ? Theme.p.error_line : card.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
     }
@@ -54,7 +54,7 @@ FocusScope {
         x: 14
         y: 14
         width: parent.width - 28
-        spacing: 10
+        spacing: Theme.gap.lg
 
         Item {
             width: parent.width
@@ -69,7 +69,7 @@ FocusScope {
                 id: heading
                 x: 26
                 width: parent.width - x - side.width - 10
-                spacing: 2
+                spacing: Theme.gap.xxs
                 Text {
                     objectName: "approvalTitle"
                     width: parent.width
@@ -79,7 +79,7 @@ FocusScope {
                     elide: Text.ElideRight
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 14
+                    font.pixelSize: Theme.font.lg
                     font.weight: Font.DemiBold
                 }
                 Text {
@@ -89,7 +89,7 @@ FocusScope {
                     elide: Text.ElideRight
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
             }
             Text {
@@ -99,7 +99,7 @@ FocusScope {
                 text: [card.position, card.request.time || ""].filter(s => s !== "").join(" · ")
                 color: Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
         }
 
@@ -129,7 +129,7 @@ FocusScope {
             wrapMode: Text.Wrap
             color: Theme.p.error
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
 
         Text {
@@ -142,7 +142,7 @@ FocusScope {
             wrapMode: Text.Wrap
             color: Theme.p.warn
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
         Text {
             objectName: "approvalHidden"
@@ -152,7 +152,7 @@ FocusScope {
             wrapMode: Text.Wrap
             color: Theme.p.error
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             font.weight: Font.DemiBold
         }
         Text {
@@ -164,7 +164,7 @@ FocusScope {
             elide: Text.ElideRight
             color: Theme.p.muted
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
 
         // the command, the diff or the input: a few lines, all of them on "Показать всё" (scrolling past the height)
@@ -173,10 +173,10 @@ FocusScope {
             width: parent.width
             height: Math.min(flick.contentHeight, lines.lineHeight * card.shortLines
                                            * (card.expanded ? Math.max(1, card.previewMax / (lines.lineHeight * card.shortLines)) : 1)) + 16
-            radius: 6
+            radius: Theme.radius.md
             color: Theme.p.code_bg
             border.color: Theme.p.hairline
-            Behavior on height { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+            Behavior on height { NumberAnimation { duration: Theme.move.normal; easing.type: Easing.OutCubic } }
             Flickable {
                 id: flick
                 anchors.fill: parent
@@ -192,7 +192,7 @@ FocusScope {
                     id: lines
                     objectName: "approvalLines"
                     readonly property real lineHeight: metrics.height
-                    FontMetrics { id: metrics; font.family: Theme.monoFont; font.pixelSize: 12 }
+                    FontMetrics { id: metrics; font.family: Theme.monoFont; font.pixelSize: Theme.font.sm }
                     Repeater {
                         // closed, only the lines it shows are made; none when the hunks show instead
                         model: card.hunks.length ? [] : card.expanded ? card.lines : card.lines.slice(0, card.shortLines)
@@ -205,7 +205,7 @@ FocusScope {
                                    : modelData.mark === "hunk" ? Theme.p.accent
                                    : modelData.mark === "file" ? Theme.p.faint : Theme.p.text_soft
                             font.family: Theme.monoFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                     }
                 }
@@ -214,14 +214,14 @@ FocusScope {
                     id: parts
                     objectName: "approvalHunks"
                     visible: card.hunks.length > 0
-                    spacing: 6
+                    spacing: Theme.gap.sm
                     Repeater {
                         model: card.hunks
                         delegate: Column {
                             id: part
                             required property var modelData
                             Row {
-                                spacing: 6
+                                spacing: Theme.gap.sm
                                 AbstractButton {
                                     objectName: "approvalHunk_" + part.modelData.index
                                     width: 15
@@ -230,7 +230,7 @@ FocusScope {
                                     focusPolicy: Qt.NoFocus  // the card keeps the keyboard
                                     onClicked: Approvals.tickHunk(card.requestId, part.modelData.index)
                                     background: Rectangle {
-                                        radius: 3
+                                        radius: Theme.radius.xs
                                         color: part.modelData.ticked ? Theme.p.item_selected : "transparent"
                                         border.color: part.modelData.ticked ? Theme.p.accent : Theme.p.hairline_strong
                                     }
@@ -250,7 +250,7 @@ FocusScope {
                                     textFormat: Text.PlainText
                                     color: part.modelData.ticked ? Theme.p.accent : Theme.p.faint
                                     font.family: Theme.monoFont
-                                    font.pixelSize: 12
+                                    font.pixelSize: Theme.font.sm
                                 }
                             }
                             Repeater {
@@ -263,7 +263,7 @@ FocusScope {
                                     color: modelData.mark === "add" ? Theme.p.ok
                                            : modelData.mark === "del" ? Theme.p.error : Theme.p.text_soft
                                     font.family: Theme.monoFont
-                                    font.pixelSize: 12
+                                    font.pixelSize: Theme.font.sm
                                 }
                             }
                         }
@@ -278,7 +278,7 @@ FocusScope {
             textFormat: Text.StyledText
             linkColor: Theme.p.link
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             onLinkActivated: { card.expanded = !card.expanded; flick.contentY = 0 }
             HoverHandler { cursorShape: Qt.PointingHandCursor }
         }
@@ -302,7 +302,7 @@ FocusScope {
 
         Flow {
             width: parent.width
-            spacing: 8
+            spacing: Theme.gap.md
             PlainButton {
                 objectName: "approveOnce"
                 maxWidth: parent.width
@@ -344,7 +344,7 @@ FocusScope {
             elide: Text.ElideRight
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 11
+            font.pixelSize: Theme.font.xs
         }
     }
 }

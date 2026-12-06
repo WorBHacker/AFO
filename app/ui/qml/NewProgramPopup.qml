@@ -46,17 +46,17 @@ Popup {
     Component.onCompleted: follow()
 
     background: Rectangle {
-        radius: 10
+        radius: Theme.radius.xl
         color: Theme.p.popup
         border.color: Theme.p.hairline_strong
         SoftShadow {}
     }
 
     contentItem: Column {
-        spacing: 10
+        spacing: Theme.gap.lg
 
         Row {
-            spacing: 8
+            spacing: Theme.gap.md
             Icon { name: "shield"; size: 16; tint: Theme.p.accent; anchors.verticalCenter: parent.verticalCenter }
             Text {
                 text: popup.offering ? qsTr("Программы для автономного агента")
@@ -64,7 +64,7 @@ Popup {
                       : qsTr("Новая программа")
                 color: Theme.p.muted
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
                 font.weight: Font.DemiBold
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -73,7 +73,7 @@ Popup {
         Column {
             visible: popup.current !== null
             width: parent.width
-            spacing: 2
+            spacing: Theme.gap.xxs
             Text {
                 objectName: "newProgramName"
                 width: parent.width
@@ -91,7 +91,7 @@ Popup {
                 elide: Text.ElideRight
                 color: Theme.p.muted
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
             Text {
                 width: parent.width
@@ -100,7 +100,7 @@ Popup {
                 elide: Text.ElideMiddle
                 color: Theme.p.faint
                 font.family: Theme.monoFont
-                font.pixelSize: 11
+                font.pixelSize: Theme.font.xs
             }
         }
 
@@ -112,13 +112,13 @@ Popup {
                   : qsTr("Разрешить автономному агенту управлять этой программой? Пока не решено, агент откроет её, только спросив вас, а в режиме «Полный» — и без вопроса.")
             color: Theme.p.text_soft
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             lineHeight: 1.3
         }
 
         Row {
             visible: popup.current !== null
-            spacing: 8
+            spacing: Theme.gap.md
             PlainButton {
                 objectName: "allowProgram"
                 kind: "primary"
@@ -141,7 +141,7 @@ Popup {
         }
         Row {
             visible: popup.offering
-            spacing: 8
+            spacing: Theme.gap.md
             PlainButton {
                 objectName: "chooseProgramsOffer"
                 kind: "primary"
@@ -160,7 +160,7 @@ Popup {
             textFormat: Text.StyledText
             linkColor: Theme.p.link
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             onLinkActivated: Programs.openList()
             HoverHandler { cursorShape: Qt.PointingHandCursor }
         }

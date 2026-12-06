@@ -20,7 +20,7 @@ Sheet {
             && App.autostart.llama_swap_config_found === false && App.autostart.llama_swap_script_source === "default"
             && App.autostart.llama_swap_found === false
         width: parent.width
-        spacing: 6
+        spacing: Theme.gap.sm
         OnOff {
             objectName: "autostartLogin"
             text: Qt.platform.os === "osx" ? qsTr("Запускать AFO при входе в macOS — сразу в строку меню")
@@ -43,7 +43,7 @@ Sheet {
             text: qsTr("Запуск llama-swap не найден: %1").arg(App.autostart.llama_swap_script || "")
             color: Theme.p.warn
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
         Text {
             objectName: "engineMissing"
@@ -53,7 +53,7 @@ Sheet {
             text: qsTr("Движок локальных моделей ещё не установлен: его скачает и запустит мастер первого запуска. Если llama-swap у вас уже есть — запустите его или укажите его конфиг и программу ниже.")
             color: Theme.p.text_soft
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
         PlainButton {
             visible: startup.engineMissing
@@ -72,7 +72,7 @@ Sheet {
                 id: place
                 required property var modelData
                 width: parent ? parent.width : 400
-                spacing: 4
+                spacing: Theme.gap.xs
                 Text {
                     width: parent.width
                     wrapMode: Text.WrapAnywhere
@@ -83,10 +83,10 @@ Sheet {
                           + (place.modelData.found === false && !startup.engineMissing ? qsTr(" — файла нет") : "")
                     color: place.modelData.found === false && !startup.engineMissing ? Theme.p.warn : Theme.p.muted
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 Row {
-                    spacing: 6
+                    spacing: Theme.gap.sm
                     // a variable goes first: a choice here would change nothing, the hub refuses it (the settings'
                     // audit, Н47)
                     PlainButton {
@@ -110,7 +110,7 @@ Sheet {
                     text: qsTr("задан переменной окружения — выбор здесь не действует")
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
             }
         }
@@ -128,7 +128,7 @@ Sheet {
                      ? " " + qsTr("Перезапустить отсюда нельзя: %1.").arg(App.autostart.llama_swap_restart_why) : "")
             color: Theme.p.warn
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
         PlainButton {
             objectName: "restartLlamaSwap"

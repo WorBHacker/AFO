@@ -73,7 +73,7 @@ ListView {
     ScrollBar.vertical: ThinScrollBar {}
     ScrollBar.horizontal: ThinScrollBar {}
 
-    FontMetrics { id: metrics; font.family: Theme.monoFont; font.pixelSize: 13 }
+    FontMetrics { id: metrics; font.family: Theme.monoFont; font.pixelSize: Theme.font.md }
 
     Rectangle {
         id: mark
@@ -104,7 +104,7 @@ ListView {
             textFormat: Text.PlainText
             color: Theme.p.faint
             font.family: Theme.monoFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
         }
         TextEdit {
             id: body
@@ -119,7 +119,7 @@ ListView {
             color: Theme.p.text
             selectionColor: Theme.p.selection
             font.family: Theme.monoFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
         }
     }
 }

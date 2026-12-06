@@ -16,13 +16,13 @@ Sheet {
     Column {
         id: tray
         width: parent.width
-        spacing: 6
+        spacing: Theme.gap.sm
         component Note: Text {
             width: tray.width
             wrapMode: Text.Wrap
             color: Theme.p.muted
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
 
         OnOff {
@@ -48,7 +48,7 @@ Sheet {
         SectionTitle { text: qsTr("В меню трея") }
         Flow {
             width: parent.width
-            spacing: 6
+            spacing: Theme.gap.sm
             Repeater {
                 model: [
                     { id: "projects", name: qsTr("Проекты") },
@@ -98,7 +98,7 @@ Sheet {
                         text: row.modelData.name + " · " + row.modelData.size
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                     }
                     Text {
                         width: parent.width
@@ -106,7 +106,7 @@ Sheet {
                         text: row.modelData.text
                         color: row.modelData.where === "waits" ? Theme.p.warn : Theme.p.muted
                         font.family: Theme.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.font.xs
                     }
                 }
                 PlainButton {

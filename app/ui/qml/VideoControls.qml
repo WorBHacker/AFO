@@ -11,7 +11,7 @@ Row {
     property string note: ""
     readonly property bool loud: !!controls.target && controls.target.loud
     height: 28
-    spacing: 10
+    spacing: Theme.gap.lg
 
     function clock(ms) {
         const seconds = Math.floor(Math.max(0, ms) / 1000)
@@ -48,7 +48,7 @@ Row {
                                      + controls.clock(controls.target ? controls.target.duration : 0)
         color: Theme.p.text_soft
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     IconButton {
         id: mute

@@ -17,7 +17,7 @@ Item {
         hoverEnabled: true
         onClicked: Projects.projectList.length ? panel.projectMenuRequested(picker) : panel.addRequested()
         background: Rectangle {
-            radius: 6
+            radius: Theme.radius.md
             color: picker.hovered ? Theme.p.card_hover : Theme.p.card
             border.color: Theme.p.hairline
         }
@@ -36,7 +36,7 @@ Item {
                 elide: Text.ElideRight
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
             }
             Icon {
                 visible: Projects.projectList.length > 0
@@ -86,7 +86,7 @@ Item {
             id: toggles
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 2
+            spacing: Theme.gap.xxs
             component Toggle: AbstractButton {
                 id: toggle
                 property string tip
@@ -112,7 +112,7 @@ Item {
                     verticalAlignment: Text.AlignVCenter
                     color: toggle.checked ? Theme.p.text : Theme.p.muted
                     font.family: Theme.monoFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 ToolTip.visible: hovered
                 ToolTip.delay: 600
@@ -148,7 +148,7 @@ Item {
             elide: Text.ElideRight
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             font.weight: Font.DemiBold
         }
         IconButton {
@@ -188,7 +188,7 @@ Item {
             ToolTip.delay: 700
             ToolTip.text: modelData.tip || ""
             background: Rectangle {
-                radius: 4
+                radius: Theme.radius.sm
                 color: hit.hovered ? Theme.p.item_hover : "transparent"
             }
             contentItem: Item {
@@ -210,7 +210,7 @@ Item {
                     text: hit.modelData.name
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                     font.weight: Font.DemiBold
                 }
                 Text {
@@ -222,7 +222,7 @@ Item {
                     elide: Text.ElideMiddle
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                 }
                 Text {
                     visible: hit.isFile
@@ -232,7 +232,7 @@ Item {
                     text: hit.modelData.count
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                 }
                 // a definition from the symbol index: badge, name, its class; file and line under them
                 SymbolBadge {
@@ -251,7 +251,7 @@ Item {
                     elide: Text.ElideRight
                     color: Theme.p.text
                     font.family: Theme.monoFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                     font.weight: Font.DemiBold
                 }
                 Text {
@@ -263,7 +263,7 @@ Item {
                     elide: Text.ElideLeft
                     color: Theme.p.faint
                     font.family: Theme.monoFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                 }
                 Text {
                     visible: hit.isSymbol
@@ -274,7 +274,7 @@ Item {
                     elide: Text.ElideMiddle
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                 }
                 Text {
                     id: lineNo
@@ -286,7 +286,7 @@ Item {
                     text: hit.modelData.line
                     color: Theme.p.faint
                     font.family: Theme.monoFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                 }
                 Item {
                     visible: !hit.isFile && !hit.isSymbol
@@ -300,7 +300,7 @@ Item {
                         textFormat: Text.RichText
                         color: Theme.p.text_soft
                         font.family: Theme.monoFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                     }
                 }
             }
@@ -336,7 +336,7 @@ Item {
             hoverEnabled: true
             onClicked: dir ? Projects.toggleDir(index) : Projects.openFile(path, false)
             background: Rectangle {
-                radius: 4
+                radius: Theme.radius.sm
                 color: node.selected ? Theme.p.item_selected : (node.hovered ? Theme.p.item_hover : "transparent")
             }
             contentItem: Item {
@@ -364,7 +364,7 @@ Item {
                     color: node.status && node.status !== "•" ? mark.colour
                            : node.selected ? Theme.p.text : Theme.p.text_soft
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                     font.strikeout: node.status === "D"
                 }
                 GitMark {
@@ -391,7 +391,7 @@ Item {
         color: Theme.p.faint
         lineHeight: 1.3
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 
     Connections {

@@ -7,7 +7,7 @@ Rectangle {
     property var info: ({})
     // a string property notifies only when its value changes: the same code again is not laid out again
     property string html: info.html || ""
-    radius: 8
+    radius: Theme.radius.lg
     color: Theme.p.code_bg
     border.color: Theme.p.hairline
     implicitHeight: head.height + scroller.height + 2
@@ -32,7 +32,7 @@ Rectangle {
             text: block.info.lang || ""
             color: Theme.p.muted
             font.family: Theme.monoFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
         AbstractButton {
             id: copy
@@ -44,12 +44,12 @@ Rectangle {
             implicitWidth: copyRow.implicitWidth + 16
             hoverEnabled: true
             onClicked: { App.copy(block.info.code || ""); done = true; reset.restart() }
-            background: Rectangle { radius: 4; color: copy.hovered || copy.done ? Theme.p.item_hover : "transparent" }
+            background: Rectangle { radius: Theme.radius.sm; color: copy.hovered || copy.done ? Theme.p.item_hover : "transparent" }
             contentItem: Item {
                 Row {
                     id: copyRow
                     anchors.centerIn: parent
-                    spacing: 6
+                    spacing: Theme.gap.sm
                     Icon {
                         name: copy.done ? "check" : "copy"
                         size: 14
@@ -60,7 +60,7 @@ Rectangle {
                         text: copy.done ? qsTr("Скопировано") : qsTr("Копировать")
                         color: copy.done ? Theme.p.ok : (copy.hovered ? Theme.p.text : Theme.p.muted)
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                         anchors.verticalCenter: parent.verticalCenter
                     }
                 }
@@ -94,7 +94,7 @@ Rectangle {
             color: Theme.p.text
             selectionColor: Theme.p.selection
             font.family: Theme.monoFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
         }
     }
 }

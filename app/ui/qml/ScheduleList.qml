@@ -6,7 +6,7 @@ import QtQuick.Controls.Basic
 Column {
     id: list
     objectName: "scheduleList"
-    spacing: 2
+    spacing: Theme.gap.xxs
     visible: Schedules.items.length > 0
 
     Text {
@@ -14,7 +14,7 @@ Column {
         text: qsTr("Расписание")
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 11
+        font.pixelSize: Theme.font.xs
         font.weight: Font.DemiBold
     }
     Repeater {
@@ -27,7 +27,7 @@ Column {
             HoverHandler { id: hover }
             Rectangle {
                 anchors.fill: parent
-                radius: 6
+                radius: Theme.radius.md
                 color: hover.hovered ? Theme.p.item_hover : "transparent"
             }
             Column {
@@ -41,7 +41,7 @@ Column {
                     text: row.modelData.title
                     color: row.modelData.enabled ? Theme.p.text : Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                 }
                 Text {
                     width: parent.width
@@ -50,7 +50,7 @@ Column {
                           + (row.modelData.computer ? qsTr(" · с компьютером") : "")
                     color: row.modelData.error !== "" ? Theme.p.error : Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                 }
             }
             Row {
@@ -59,7 +59,7 @@ Column {
                 anchors.rightMargin: 4
                 anchors.verticalCenter: parent.verticalCenter
                 visible: hover.hovered
-                spacing: 2
+                spacing: Theme.gap.xxs
                 IconButton {
                     objectName: "scheduleRun_" + row.modelData.id
                     iconName: "bolt"

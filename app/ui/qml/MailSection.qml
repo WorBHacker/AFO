@@ -6,7 +6,7 @@ import QtQuick.Controls.Basic
 Column {
     id: section
     objectName: "mailSection"
-    spacing: 8
+    spacing: Theme.gap.md
     readonly property bool unlocked: Services.state === "open"
     property bool custom: false
 
@@ -19,7 +19,7 @@ Column {
         wrapMode: Text.Wrap
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 
     Rectangle { width: parent.width; height: 1; color: Theme.p.hairline }
@@ -28,9 +28,9 @@ Column {
         text: qsTr("Любой ящик по IMAP и SMTP с паролем приложения (его делают в настройках почты: Яндекс, Gmail, Mail.ru, Outlook). Письма читает только локальная модель, а отправку агент каждый раз спрашивает у вас.")
     }
     Row {
-        spacing: 8
+        spacing: Theme.gap.md
         Rectangle {
-            width: 7; height: 7; radius: 3.5
+            width: 7; height: 7; radius: height / 2
             color: Mail.connected ? Theme.p.ok : Theme.p.faint
             anchors.verticalCenter: parent.verticalCenter
         }
@@ -40,14 +40,14 @@ Column {
             text: Mail.connected ? Mail.address + " · " + Mail.servers : qsTr("не подключена")
             color: Theme.p.text_soft
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             anchors.verticalCenter: parent.verticalCenter
         }
     }
     Column {
         visible: section.unlocked
         width: parent.width
-        spacing: 6
+        spacing: Theme.gap.sm
         Field {
             id: address
             objectName: "mailAddress"
@@ -67,7 +67,7 @@ Column {
                                                                       : qsTr("Серверы почты — из её настроек:")
             color: Theme.p.accent
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
@@ -77,7 +77,7 @@ Column {
         Flow {
             visible: address.text.indexOf("@") > 0 && (section.custom || !Mail.knownProvider(address.text))
             width: parent.width
-            spacing: 6
+            spacing: Theme.gap.sm
             Field { id: imapHost; objectName: "mailImapHost"; width: 200; placeholderText: "imap.example.org" }
             Field { id: imapPort; width: 70; placeholderText: "993" }
             Field { id: smtpHost; objectName: "mailSmtpHost"; width: 200; placeholderText: "smtp.example.org" }
@@ -85,7 +85,7 @@ Column {
         }
         Flow {
             width: parent.width
-            spacing: 8
+            spacing: Theme.gap.md
             PlainButton {
                 objectName: "mailSave"
                 kind: "primary"
@@ -118,6 +118,6 @@ Column {
         text: Mail.note
         color: Mail.noteOk ? Theme.p.ok : Theme.p.error
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 }

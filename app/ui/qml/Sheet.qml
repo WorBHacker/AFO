@@ -36,7 +36,7 @@ Drawer {
                 id: headRow
                 x: sheet.backTo ? 10 : 24
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 10
+                spacing: Theme.gap.lg
                 IconButton {
                     objectName: "sheetBack"
                     visible: !!sheet.backTo
@@ -52,7 +52,7 @@ Drawer {
                     text: sheet.title
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 16
+                    font.pixelSize: Theme.font.xl
                     font.weight: Font.DemiBold
                     anchors.verticalCenter: parent.verticalCenter
                 }
@@ -82,7 +82,7 @@ Drawer {
                 id: body
                 x: 24
                 width: parent.width - 48
-                spacing: 12
+                spacing: Theme.gap.xl
             }
         }
     }
