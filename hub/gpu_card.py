@@ -190,18 +190,21 @@ class GpuCard:
             self._count(who, -1)
 
     @contextlib.contextmanager
-    def turn(self, who: str, local: bool) -> Iterator[None]:
+    def turn(self, who: str, local: bool) -> Iterator[Turn]:
         """A chat's turn - its answer with its tools - counted on the card as `who`'s from start to end when its model
         is local (48.9а); what it waits for in the middle - the person, its delegated tasks - it waits for in `aside`
-        (portion 6). In a coroutine, not an async generator (HELD is reset in the context it was set in)."""
+        (portion 6). Its model changed midway - the planner's plan made, the spare taking over - the count follows
+        (`Turn.relocal`, the agents' audit, A7). In a coroutine, not an async generator (HELD is reset in the context
+        it was set in)."""
+        counted = Turn(self, who, local)
         token = HELD.set((self, who) if local else None)
+        if local:
+            self._count(who, 1)
         try:
-            if local:
-                with self.asking(who):
-                    yield
-            else:
-                yield
+            yield counted
         finally:
+            if counted.local:
+                self._count(who, -1)
             HELD.reset(token)
 
     @contextlib.contextmanager
@@ -363,6 +366,22 @@ class GpuCard:
             return waited
         await _either(cancel, self.free)
         return True
+
+
+class Turn:
+    """A turn counted on the card (`GpuCard.turn`): whether its model is local now."""
+
+    def __init__(self, card: GpuCard, who: str, local: bool) -> None:
+        self._card, self._who, self.local = card, who, local
+
+    def relocal(self, local: bool) -> None:
+        """Its model is local now, or not: counted on the card from here on, or let go (A7). Called in the turn's
+        own context - HELD is that context's -, not while it waits aside."""
+        if local == self.local:
+            return
+        self.local = local
+        self._card._count(self._who, 1 if local else -1)
+        HELD.set((self._card, self._who) if local else None)
 
 
 @contextlib.contextmanager

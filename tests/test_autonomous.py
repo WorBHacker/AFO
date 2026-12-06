@@ -345,6 +345,78 @@ def test_a_local_planner_waits_its_turn_for_the_video_card(hub):  # noqa: F811
     assert ended(hub, last)["status"] == "cancelled"
 
 
+def test_the_card_counts_the_model_that_works_now_after_the_planner_hands_over(hub):  # noqa: F811
+    """The agents' audit, A7: a turn was counted on the video card by the model it began with. A cloud planner handing
+    over to a local model left the card «free» while that model worked - between its requests tuning or a trial
+    took the card; a local planner handing over to a cloud one kept it counted for nothing. Now the count follows
+    the model that works."""
+    card = hub.app.state.card
+
+    def asks(run_id, question):
+        """The run's model waits on its question (aside: it holds the card for itself, not against the person)."""
+        return wait(lambda: [q for q in hub.get(f"/v1/runs/{run_id}/plan").json()["questions"]
+                             if q["status"] == "pending" and q["question"] == question])[0]  # fmt: skip
+
+    cloud_planner = Scripted("cloudplan", [[PLAN]])
+    cloud_planner.models = [Model("cloudplan/m", "cloudplan", "m", "Cloudplan", "cloud", {}, {})]
+    use(hub, cloud_planner)
+    use(hub, Scripted("agent", [[("ask_user", {"question": "Какой файл?"})],
+                                [("finish", {"summary": "Сделано.", "goal_met": True})]]))  # fmt: skip
+    run_id = start(hub, model_id="agent/m", planner_model_id="cloudplan/m")
+    question = asks(run_id, "Какой файл?")
+    assert card.asked == {"agent": 1}, card.asked  # the old code: {} - free for tuning and trials
+    hub.post(f"/v1/runs/{run_id}/questions/{question['id']}", json={"answer": "README.md"})
+    assert ended(hub, run_id)["status"] == "done"
+    assert card.asked == {}
+
+    use(hub, Scripted("planner", [[PLAN]]))
+    cloudy = Scripted("cloudy", [[("ask_user", {"question": "Какую строку?"})],
+                                 [("finish", {"summary": "Сделано.", "goal_met": True})]])  # fmt: skip
+    cloudy.models = [Model("cloudy/m", "cloudy", "m", "Cloudy", "cloud", {}, {})]
+    use(hub, cloudy)
+    run_id = start(hub, model_id="cloudy/m", planner_model_id="planner/m")
+    question = asks(run_id, "Какую строку?")
+    assert card.asked == {}, card.asked  # the old code: {"agent": 1} - a cloud model counted on the card
+    hub.post(f"/v1/runs/{run_id}/questions/{question['id']}", json={"answer": "первую"})
+    assert ended(hub, run_id)["status"] == "done"
+    assert card.asked == {}
+
+
+class Failing(Scripted):
+    """A local model that does not start: every request fails before a word."""
+
+    async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+        from hub.gateway.base import ProviderError
+
+        self.prompts.append(messages)
+        raise ProviderError(f"{self.name}: the model did not start")
+        yield  # an async generator, as a provider's stream is
+
+
+def test_work_without_the_person_takes_no_spare_model_of_the_other_place(hub, caplog):  # noqa: F811
+    """The agents' audit, A7, as decided: the spare model (D39) of the other place - a cloud one for a local model,
+    or the other way round - is not taken in work without the person: a local run holds the video card's queue for
+    nothing then, a cloud one would ask a local model past that queue. The run ends with its model's error, and the
+    hub's log says why the spare did not answer. The person's own chat takes it as before."""
+    broken = use(hub, Failing("broken", []))
+    cloudy = Scripted("cloudy", ["Отвечаю вместо неё."])
+    cloudy.models = [Model("cloudy/m", "cloudy", "m", "Cloudy", "cloud", {}, {})]
+    use(hub, cloudy)
+    roles = {"model_id": "", "settings": {"roles": {"fallback": "cloudy/m"}}}
+    assert hub.put("/v1/model_settings", json=roles).status_code == 200
+    with caplog.at_level("INFO", logger="hub.chat"):
+        run = ended(hub, start(hub, model_id="broken/m"))
+    assert broken.prompts and cloudy.prompts == []  # the old code: the cloud spare worked the local run
+    assert run["status"] == "error" and "the model did not start" in run["detail"]
+    assert any("cloudy/m" in r.getMessage() and "not taken" in r.getMessage() for r in caplog.records)
+
+    cid = hub.post("/v1/conversations", json={}).json()["id"]
+    assert hub.post(f"/v1/conversations/{cid}/messages", json={"content": "привет", "model_id": "broken/m"}
+                    ).status_code == 202  # fmt: skip
+    wait(lambda: not hub.get(f"/v1/conversations/{cid}").json()["busy"])
+    assert len(cloudy.prompts) == 1  # the person's chat: the spare answers
+
+
 def test_the_users_own_plans_are_not_the_agents_new_plans(hub):  # noqa: F811
     """The agents' audit, #14: a task may plan anew a few times (`max_replans`), and the count was the plan's version -
     which the user's own edits of the plan raise too. Two edits by the user, and the agent's first new plan was

@@ -120,7 +120,7 @@ from .gateway.base import (
     until_cancelled,
 )
 from .gateway.text_calls import from_text
-from .gpu_card import AGENT, ASKER, CHAT, PERSON_WORDS, STOOD, GpuCard, Stood, aside, named, rank
+from .gpu_card import AGENT, ASKER, CHAT, PERSON_WORDS, STOOD, GpuCard, Stood, Turn, aside, named, rank
 from .projects import ProjectError, get_project, list_projects, resolve_inside
 from .secret_filter import clean
 from .symbols import SymbolIndex
@@ -685,9 +685,9 @@ class ChatService:
         stood = Stood()  # what of its time it waited for the person, or for its tasks (#9)
         STOOD.set(stood)
         try:
-            with named(asker), self.card.turn(asker, local):
+            with named(asker), self.card.turn(asker, local) as on_card:
                 await self._steps(conversation_id, model, effort, cancel, client_id, limits or Limits(), outcome,
-                                  resume)  # fmt: skip
+                                  resume, on_card)  # fmt: skip
             if outcome.status == "running":
                 outcome.status = "done"
         except GatewayError as exc:
@@ -797,9 +797,10 @@ class ChatService:
                     log.exception("the goal of %s did not take the turn's end", conversation_id)
 
     async def _steps(self, conversation_id, model: dict, effort: str, cancel, client_id, limits: Limits, outcome,
-                     going_on: store.MessageRow | None = None):  # fmt: skip
+                     going_on: store.MessageRow | None = None, on_card: Turn | None = None):  # fmt: skip
         """`going_on`: the broken-off answer this turn writes on (Э2) - till its first answer is stored; a local
-        model's server continues it from the request's end (`prefill`), unless it refused that once."""
+        model's server continues it from the request's end (`prefill`), unless it refused that once. `on_card`: the
+        turn on the video card, which follows the model that answers (A7)."""
         self._no_project.discard(conversation_id)  # «Без проекта» holds for one answer (31.2)
         prefill = True
 
@@ -811,6 +812,8 @@ class ChatService:
             provider, model_ref = self._gateway.resolve(model["id"])
             await self._use_limits(model["id"])  # the tools' portions of this model (D22, D39)
             cloud = model.get("locality") == "cloud"
+            if on_card is not None:  # the planner's plan made, the spare taking over: the card counts this one (A7)
+                on_card.relocal(not cloud)
             visible = [p for p in attached if p.cloud_ok or not cloud]
             mode = (await self._db.acall(lambda conn: store.context_settings(conn, conversation_id)))["mode"]
             if mode == "sandbox" and self.sandboxes is not None:  # its tools see each git project's worktree
@@ -1057,7 +1060,7 @@ class ChatService:
     async def _spare(self, conversation_id: str, model: dict) -> dict | None:
         """The spare model (the role «fallback», D39) when it may answer here: another, offered model, not Claude
         Code (an agent of its own); a cloud one only where the chat's projects allow the cloud (D10); a paid one
-        only within its budgets."""
+        only within its budgets; in work without the person, only one of the same place, local or cloud (A7)."""
 
         def find(conn):
             roles = model_settings.current(conn, model_settings.ALL)[1].get("roles") or {}
@@ -1072,6 +1075,12 @@ class ChatService:
             return spare
 
         spare = await self._db.acall(find)
+        moved = spare is not None and (spare["locality"] == "cloud") != (model.get("locality") == "cloud")
+        if moved and rank(ASKER.get()) > 1:  # work without the person (A7): a local run would hold the card's queue
+            # for a cloud spare, a cloud one would ask a local spare past that queue - it ends with its model's error
+            log.info("conversation %s: %s failed; the spare %s is %s - not taken in work without the person",
+                     conversation_id, model["id"], spare["id"], spare["locality"])  # fmt: skip
+            return None
         if spare is not None and spare["locality"] == "cloud":
             try:
                 await self._check_cloud(conversation_id)
