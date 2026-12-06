@@ -7903,6 +7903,64 @@ def test_the_agents_memory_in_the_window(qapp):
         quick.close()
 
 
+def test_a_fact_typed_stays_until_the_hub_has_kept_it(qapp):
+    """«План исправлений мелочей», step О9 (N5): «Запомнить» emptied its field at once - a fact the hub refused went
+    with its words - and it was on with nothing typed. Now it is off till something is typed, Enter in an empty field
+    does nothing, and the field empties only once the hub has kept that fact (another one typed meanwhile stays)."""
+    import threading
+
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        keeps = client.add_fact
+        client.add_fact = lambda text, about="", personal=False: (_ for _ in ()).throw(HubError("база занята"))
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        sheet = quick.window.findChild(QObject, "memorySheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+        field = quick.window.findChild(QObject, "memoryNewFact")
+        button = quick.window.findChild(QObject, "memoryAdd")
+        assert not button.property("enabled")  # the old code: on with nothing typed
+        click(quick.window, field)
+        typed(quick.window, [Qt.Key.Key_Space, Qt.Key.Key_Return])  # a space is nothing to keep
+        assert not button.property("enabled") and not app.bg.busy and client.memory_calls == []
+
+        field.setProperty("text", "Сервер — на 8000")
+        assert button.property("enabled")
+        click(quick.window, button)
+        wait_until(lambda: not app.bg.busy and app.flashError)
+        assert app.flashText == "Не запомнено: база занята"
+        assert field.property("text") == "Сервер — на 8000"  # the old code: emptied, the words gone
+
+        let_go = threading.Event()
+
+        def slow(text, about="", personal=False):
+            let_go.wait(10)
+            return keeps(text, about, personal)
+
+        client.add_fact = slow
+        click(quick.window, button)
+        field.setProperty("text", "Отчёты — в D:\\Отчёты")  # another fact typed while the first is on its way
+        let_go.set()
+        wait_until(lambda: not app.bg.busy and client.memory_calls)
+        assert client.memory_calls == [("add", "Сервер — на 8000", False)]
+        assert field.property("text") == "Отчёты — в D:\\Отчёты"
+        click(quick.window, field)
+        typed(quick.window, [Qt.Key.Key_Return])  # Enter keeps it; kept, the field empties
+        wait_until(lambda: not app.bg.busy and len(client.memory_calls) == 2)
+        QApplication.processEvents()
+        assert client.memory_calls[1] == ("add", "Отчёты — в D:\\Отчёты", False) and field.property("text") == ""
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_folders_and_sites_for_the_agent_in_the_window(qapp, tmp_path):
     from PySide6.QtCore import QMetaObject, QObject
 

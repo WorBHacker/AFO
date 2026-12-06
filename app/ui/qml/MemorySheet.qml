@@ -56,14 +56,23 @@ Sheet {
             objectName: "memoryNewFact"
             width: parent.width - addButton.width - 8
             placeholderText: qsTr("Запомнить самим: например, «отчёты — в папку D:\\Отчёты»")
-            onAccepted: addButton.clicked()
+            onAccepted: if (addButton.enabled) addButton.clicked()
+            // (step О9) emptied once the hub has kept what it held - a refused fact keeps its words
+            Connections {
+                target: Memory
+                function onFactKept(fact) {
+                    if (newFact.text.trim() === fact)
+                        newFact.text = ""
+                }
+            }
         }
         PlainButton {
             id: addButton
             objectName: "memoryAdd"
+            enabled: newFact.text.trim() !== ""
             iconName: "plus"
             text: qsTr("Запомнить")
-            onClicked: { Memory.addFact(newFact.text, "", false); newFact.text = "" }
+            onClicked: Memory.addFact(newFact.text, "", false)
         }
     }
     Text {
