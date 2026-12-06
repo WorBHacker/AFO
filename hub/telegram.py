@@ -102,7 +102,9 @@ def try_link(conn: sqlite3.Connection, chat_id: int, code: str) -> bool:
 
 
 def unlink(conn: sqlite3.Connection) -> None:
-    conn.execute("DELETE FROM settings WHERE key IN (?, ?)", (CHAT_KEY, LINK_KEY))
+    """The chat unlinked - and (problem 156, Ф2) the requests' messages in it forgotten: a chat linked later had them
+    edited in it at the answer. The running bot forgets its own copy when it hears `telegram.unlinked`."""
+    conn.execute("DELETE FROM settings WHERE key IN (?, ?, ?)", (CHAT_KEY, LINK_KEY, MESSAGES_KEY))
 
 
 # --- what goes to the phone ---
@@ -345,7 +347,8 @@ class TelegramBot:
 
     async def _follow(self) -> None:
         subscription = self._bus.subscribe(("approval.requested", "approval.decided", "run.finished",
-                                            "run.question", "run.answered", "run.notice", "goal.status"))  # fmt: skip
+                                            "run.question", "run.answered", "run.notice", "goal.status",
+                                            "telegram.unlinked"))  # fmt: skip
         first = True  # («доделки» П16) the first look at once, not after a minute: what the stopped hub let go is shown
         while True:
             try:
@@ -354,6 +357,9 @@ class TelegramBot:
                 event = None
             first = False
             try:
+                if event is not None and event.type == "telegram.unlinked":  # not held for the morning: no message
+                    await self._forget()
+                    continue
                 if await self._hold(event):
                     continue
                 if event is not None:
@@ -418,6 +424,12 @@ class TelegramBot:
         await self._asking()
         kept = dict(self._messages)
         await self._db.acall(lambda conn: _set(conn, MESSAGES_KEY, kept))
+
+    async def _forget(self) -> None:
+        """(Problem 156, Ф2) The chat was unlinked: the requests' messages were in it - none of them is edited in a
+        chat linked later. The database's map goes again: this bot may have written it after `unlink` took it."""
+        self._messages, self._messages_read = {}, True
+        await self._db.acall(lambda conn: conn.execute("DELETE FROM settings WHERE key = ?", (MESSAGES_KEY,)))
 
     async def _tidy(self) -> None:
         """(«доделки» П16) The requests whose messages were sent before this start and that nobody waits for now - let

@@ -209,6 +209,45 @@ def test_polling_and_a_finished_run(bot):
     assert api.sent()[-1]["text"] == "Агент «Ревьюер»: готово"
 
 
+def test_an_unlinked_chat_takes_its_requests_messages_with_it(bot):
+    """Problem 156, step Ф2: unlinking the chat left `telegram.messages` - which message asks about which request - in
+    the database and in the bot's memory; a chat linked later had the old chat's message numbers edited in it at the
+    answer, and «✅ Разрешено (в приложении)» sent there under a message it never had. Now the unlinked chat takes
+    them with it: the bot hears `telegram.unlinked` (the window's «Отвязать») and forgets them, the database too."""
+    tg, api, db, queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+
+    async def until(what, what_for):
+        for _ in range(200):
+            if what():
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError(what_for)
+
+    async def scenario():
+        tg.start()
+        await asyncio.sleep(0.1)  # its first look, and it hears the bus
+        asking = asyncio.create_task(queue.ask("run_command", {"command": "pytest -q"}, conversation_id="c1",
+                                               project_id="p1"))  # fmt: skip
+        await until(lambda: len(api.sent()) == 1, "the request is not sent to the phone")
+        await until(lambda: db.call(lambda c: telegram._setting(c, telegram.MESSAGES_KEY)), "its message not kept")
+        db.call(telegram.unlink)  # as DELETE /v1/connections/telegram/link does
+        await tg._bus.publish("telegram.unlinked", {})
+        await asyncio.sleep(0.2)
+        db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, 5151))  # another chat linked
+        [asked] = await queue.pending()
+        await queue.decide(asked["id"], allow=True, by="app")  # answered in the window
+        await asking
+        await asyncio.sleep(0.3)
+        await tg.stop()
+
+    asyncio.run(scenario())
+    assert api.sent("editMessageReplyMarkup") == []  # the old code: message 101 edited in chat 5151
+    assert [m["chat_id"] for m in api.sent()] == [CHAT]  # the old code: «✅ Разрешено (в приложении)» to 5151
+    assert db.call(lambda c: telegram._setting(c, telegram.MESSAGES_KEY)) is None
+    assert tg._messages == {}
+
+
 def test_a_dropped_connection_is_logged_by_its_kind_and_repeats_as_one_line(bot, monkeypatch, caplog):
     """23.1: a dropped connection has no text - the log said "telegram: ; again in 2 s" 29 times a night."""
     tg, api, db, _queue = bot
