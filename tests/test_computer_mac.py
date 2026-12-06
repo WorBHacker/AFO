@@ -477,6 +477,8 @@ def test_the_agent_sees_a_chrome_page_as_its_tree(tmp_path):
     chrome = snapshot.edge()
     if chrome is None:
         pytest.skip("no Edge or Chrome on this Mac")
+    if mac.screen_locked():  # a locked session shows no program's windows to the look
+        pytest.skip("the Mac's screen is locked - the page is checked once the user is back")
     mark = str(os.getpid())
     body = CHROME_PAGE.format(mark=mark).encode()
 
