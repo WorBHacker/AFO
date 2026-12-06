@@ -402,7 +402,7 @@ Item {
                     objectName: "sceneSave"
                     kind: "primary"
                     text: qsTr("Сохранить")
-                    enabled: scenePrompt.text.trim() !== ""
+                    waitsFor: scenePrompt.edit
                     onClicked: {
                         Films.saveScene(sceneSheet.n, sceneWords.text, scenePrompt.text, sceneSheet.mode,
                                         sceneSheet.length, sceneSound.text, sceneSay.text, sceneSpeaks.checked)

@@ -599,7 +599,7 @@ Item {
                     tip: qsTr("Приложить файлы или картинки — их можно и перетащить в поле, и вставить Ctrl+V")
                     onClicked: fileDialog.open()
                 }
-                AbstractButton {
+                PlainButton {
                     id: send
                     // stops the answer - unless the model asked and the input holds the user's answer to it, or the
                     // goal works and the input holds a word for it
@@ -607,23 +607,11 @@ Item {
                                                   && !App.chatQuestion.id && !Goal.steering
                     width: 32
                     height: 32
-                    hoverEnabled: true
+                    kind: send.stops ? "danger" : "primary"
+                    iconName: send.stops ? "stop" : "send"
                     // not while the message before is on its way to the hub: the next one waits in the input
                     enabled: send.stops || !App.sendingNow && (area.text.trim() !== "" || App.attachments.length > 0)
                     onClicked: composer.submit()
-                    background: Rectangle {
-                        radius: Theme.radius.md
-                        color: send.stops ? "transparent"
-                               : (send.enabled ? (send.hovered ? Theme.p.accent_hover : Theme.p.accent_fill) : Theme.p.item_hover)
-                        border.color: send.stops ? Theme.p.error : "transparent"
-                    }
-                    contentItem: Item {
-                        Icon {
-                            anchors.centerIn: parent
-                            name: send.stops ? "stop" : "send"
-                            tint: send.stops ? Theme.p.error : (send.enabled ? Theme.p.on_accent : Theme.p.faint)
-                        }
-                    }
                     ToolTip.visible: hovered
                     ToolTip.delay: 600
                     ToolTip.text: send.stops ? qsTr("Остановить ответ") : Goal.steering ? qsTr("Передать уточнение цели (Enter)")

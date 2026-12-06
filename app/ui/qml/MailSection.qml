@@ -90,7 +90,8 @@ Column {
                 objectName: "mailSave"
                 kind: "primary"
                 text: qsTr("Подключить")
-                enabled: (address.text.trim() !== "" || Mail.connected) && !Mail.busy
+                enabled: !Mail.busy
+                waitsFor: Mail.connected ? null : address
                 onClicked: Mail.save(address.text || Mail.address, password.text, imapHost.text, imapPort.text,
                                      smtpHost.text, smtpPort.text)
             }

@@ -246,7 +246,7 @@ Sheet {
                 PlainButton {
                     kind: "primary"
                     text: qsTr("Сохранить")
-                    enabled: soft.text !== "" || hard.text !== ""
+                    waitsFor: hard.text !== "" ? hard : soft
                     onClicked: {
                         sheet.saving = true
                         form.error = ""

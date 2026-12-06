@@ -56,7 +56,7 @@ Popup {
             anchors.right: parent.right
             spacing: Theme.gap.md
             PlainButton { text: qsTr("Отмена"); onClicked: dialog.close() }
-            PlainButton { kind: "primary"; text: qsTr("Сохранить"); enabled: title.text.trim() !== ""; onClicked: dialog.save() }
+            PlainButton { kind: "primary"; text: qsTr("Сохранить"); waitsFor: title; onClicked: dialog.save() }
         }
     }
 }

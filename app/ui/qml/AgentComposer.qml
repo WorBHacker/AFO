@@ -393,21 +393,15 @@ Item {
                     ToolTip.delay: 500
                     ToolTip.text: qsTr("Остановить задачу")
                 }
-                AbstractButton {
+                PlainButton {
                     id: send
                     objectName: "agentSend"
                     width: 32
                     height: 32
-                    hoverEnabled: true
+                    kind: "primary"
+                    iconName: "send"
                     enabled: area.text.trim() !== ""
                     onClicked: composer.submit()
-                    background: Rectangle {
-                        radius: Theme.radius.md
-                        color: send.enabled ? (send.hovered ? Theme.p.accent_hover : Theme.p.accent_fill) : Theme.p.item_hover
-                    }
-                    contentItem: Item {
-                        Icon { anchors.centerIn: parent; name: "send"; tint: send.enabled ? Theme.p.on_accent : Theme.p.faint }
-                    }
                     ToolTip.visible: hovered
                     ToolTip.delay: 500
                     ToolTip.text: composer.running ? qsTr("Написать агенту (Enter)") : composer.now ? qsTr("Начать задачу (Enter)")

@@ -66,7 +66,7 @@ Column {
             objectName: "keySave"
             kind: "primary"
             text: qsTr("Сохранить ключ")
-            enabled: name.text.trim() !== "" && host.text.trim() !== ""
+            waitsFor: name.text.trim() === "" ? name : host
             onClicked: AgentKeys.save(name.text, host.text, header.text, prefix.text, value.text)
         }
     }

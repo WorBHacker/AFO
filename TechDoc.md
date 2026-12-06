@@ -491,7 +491,8 @@
 - `app/ui/qml/NewProgramPopup.qml` — вопрос о новой программе
 - `app/ui/qml/OnOff.qml` — единственный выключатель окна (Д0.3а): дорожка с ползунком и название; положение —
   владельца, щелчок только просит `switched(on)`
-- `app/ui/qml/PlainButton.qml` — текстовая кнопка
+- `app/ui/qml/PlainButton.qml` — кнопка окна (Д0.3б): главная, обычная, тихая, «опасная»; без слов — квадрат со значком;
+  `waitsFor` — поле, которого ждёт главная
 - `app/ui/qml/ProgramsSheet.qml` — лист программ для агента
 - `app/ui/qml/ProjectSheet.qml` — настройки проекта
 - `app/ui/qml/ProjectView.qml` — основная область проектов

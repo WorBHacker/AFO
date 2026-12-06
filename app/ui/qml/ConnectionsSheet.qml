@@ -67,7 +67,8 @@ Sheet {
             kind: "primary"
             iconName: "lock"
             text: qsTr("Задать пароль")
-            enabled: first.text !== "" && !Services.busy
+            enabled: !Services.busy
+            waitsFor: first
             onClicked: { Services.createPassword(first.text, again.text); first.text = ""; again.text = "" }
         }
     }
@@ -91,7 +92,8 @@ Sheet {
             kind: "primary"
             iconName: "lock"
             text: qsTr("Открыть")
-            enabled: password.text !== "" && !Services.busy
+            enabled: !Services.busy
+            waitsFor: password
             onClicked: { Services.unlock(password.text); password.text = "" }
         }
     }
@@ -217,7 +219,8 @@ Sheet {
                     objectName: "save_" + entry.row.name
                     kind: "primary"
                     text: qsTr("Сохранить")
-                    enabled: value.text.trim() !== "" && !Services.busy
+                    enabled: !Services.busy
+                    waitsFor: value
                     onClicked: Services.save(entry.row.name, value.text)
                 }
             }

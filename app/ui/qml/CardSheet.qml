@@ -72,7 +72,7 @@ Sheet {
             kind: "primary"
             iconName: "check"
             text: qsTr("Подтвердить")
-            enabled: editor.text.trim() !== ""
+            waitsFor: editor
             onClicked: { Projects.confirmCard(editor.text); sheet.close() }
         }
         PlainButton { text: qsTr("Отмена"); onClicked: sheet.close() }

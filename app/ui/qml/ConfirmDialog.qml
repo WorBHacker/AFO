@@ -58,67 +58,23 @@ Popup {
             width: dialog.availableWidth
             layoutDirection: Qt.RightToLeft
             spacing: Theme.gap.md
-            AbstractButton {
+            PlainButton {
                 id: confirm
-                width: confirmText.implicitWidth + 28
-                height: 32
-                hoverEnabled: true
+                kind: "primary"
+                text: App.question.confirm || qsTr("Да")
                 onClicked: App.answer(true)
-                background: Rectangle { radius: Theme.radius.md; color: confirm.hovered ? Theme.p.accent_hover : Theme.p.accent_fill }
-                contentItem: Text {
-                    id: confirmText
-                    text: App.question.confirm || qsTr("Да")
-                    color: Theme.p.on_accent
-                    font.family: Theme.uiFont
-                    font.pixelSize: Theme.font.md
-                    font.weight: Font.DemiBold
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
             }
-            AbstractButton {
+            PlainButton {
                 id: other
                 objectName: "questionOther"
                 visible: !!App.question.other
-                width: otherText.implicitWidth + 28
-                height: 32
-                hoverEnabled: true
+                text: App.question.other || ""
                 onClicked: App.answerOther()
-                background: Rectangle {
-                    radius: Theme.radius.md
-                    color: other.hovered ? Theme.p.item_hover : "transparent"
-                    border.color: Theme.p.hairline_strong
-                }
-                contentItem: Text {
-                    id: otherText
-                    text: App.question.other || ""
-                    color: Theme.p.text
-                    font.family: Theme.uiFont
-                    font.pixelSize: Theme.font.md
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
             }
-            AbstractButton {
+            PlainButton {
                 id: cancel
-                width: cancelText.implicitWidth + 28
-                height: 32
-                hoverEnabled: true
+                text: qsTr("Отмена")
                 onClicked: App.answer(false)
-                background: Rectangle {
-                    radius: Theme.radius.md
-                    color: cancel.hovered ? Theme.p.item_hover : "transparent"
-                    border.color: Theme.p.hairline_strong
-                }
-                contentItem: Text {
-                    id: cancelText
-                    text: qsTr("Отмена")
-                    color: Theme.p.text
-                    font.family: Theme.uiFont
-                    font.pixelSize: Theme.font.md
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
             }
         }
     }

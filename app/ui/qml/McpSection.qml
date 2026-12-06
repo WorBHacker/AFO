@@ -259,7 +259,8 @@ Column {
             kind: "primary"
             iconName: "plus"
             text: Mcp.busy ? qsTr("Запускаю…") : qsTr("Добавить и запустить")
-            enabled: newName.text.trim() !== "" && newTarget.text.trim() !== "" && !Mcp.busy
+            enabled: !Mcp.busy
+            waitsFor: newName.text.trim() === "" ? newName : newTarget
             onClicked: Mcp.add(newName.text, newTarget.text, newEnv.text)
         }
         // emptied when the hub has the server: a refused one keeps what was typed (Н34)

@@ -191,7 +191,8 @@ Sheet {
             kind: "primary"
             iconName: "send"
             text: qsTr("Запустить")
-            enabled: Agents.draft.saved && task.text.trim() !== ""
+            enabled: Agents.draft.saved
+            waitsFor: task
             onClicked: { if (Agents.startRun(task.text)) task.text = "" }
         }
     }

@@ -329,7 +329,8 @@ Item {
                         width: parent.width
                         kind: "primary"
                         iconName: "play"
-                        enabled: Audio.canMake
+                        enabled: Audio.part.state === "ready"
+                        waitsFor: audioWords
                         text: Audio.makeText
                         onClicked: Audio.make()
                     }
@@ -566,7 +567,7 @@ Item {
                         width: parent.width
                         kind: Visual.busy ? "danger" : "primary"
                         iconName: Visual.busy ? "stop" : "image"
-                        enabled: Visual.busy || promptArea.text.trim() !== ""
+                        waitsFor: Visual.busy ? null : promptArea
                         text: Visual.busy ? qsTr("Стоп") : (Visual.mode === "video" ? qsTr("Снять видео") : qsTr("Нарисовать"))
                         onClicked: Visual.busy ? Visual.stop() : Visual.draw()
                     }

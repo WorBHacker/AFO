@@ -15997,6 +15997,55 @@ def test_an_on_off_shows_what_its_owner_keeps_not_the_click(qapp):
         quick.close()
 
 
+def test_a_main_button_that_waits_for_words_stays_bright_and_puts_the_cursor_there(qapp):
+    """Design.md, Д0.3б (З26): «Нарисовать» looked switched off - a pale accent - while it only waited for the
+    description. Now a main button that waits for words stays bright; a click puts the cursor into the field it waits
+    for and makes nothing. A main button switched off for another reason has a look of its own: no colour, faint
+    words, not a pale accent. One PlainButton paints every main button - the input's «Отправить» too."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtGui import QColor
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window, client = quick.controller, quick.window, FakeClient()
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1280, 900)
+        window.show()
+        window.requestActivate()
+        app.setMode("studio")
+        app.visual_view.load()
+        wait_until(lambda: not app.bg.busy and app.visual_view.hasModels)
+        studio = window.findChild(QObject, "studioView")
+        draw, prompt = item_named(studio, "visualDraw"), item_named(studio, "visualPrompt")
+        prompt.setProperty("text", "")
+        window.grabWindow()
+        accent = QColor(palette.current().accent_fill)
+        assert draw.property("enabled") and draw.property("opacity") == 1
+        assert draw.property("background").property("color") == accent  # bright while it waits
+        click(window, draw)
+        wait_until(lambda: prompt.property("activeFocus"))
+        assert client.visual_calls == []  # the cursor in the field, nothing drawn
+        prompt.setProperty("text", "рыжая лиса в снегу")
+        click(window, draw)
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+
+        app.setMode("chats")  # switched off - its own look: no accent, faint words, not see-through
+        app.newChat()
+        window.grabWindow()
+        send = next(b for b in window.findChildren(QObject) if b.metaObject().className().startswith("PlainButton")
+                    and b.property("iconName") == "send" and b.property("visible"))  # fmt: skip
+        assert not send.property("enabled") and send.property("opacity") == 1
+        assert send.property("background").property("color") == QColor(palette.current().item_hover)
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def declared_switches():
     """How many switches (Segmented, FilterRow, OnOff) each QML file declares - not the one inside an inline component
     that is itself the switch (FilterRow's own Segmented)."""
