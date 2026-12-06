@@ -3638,6 +3638,8 @@
  "текст: {text}": "text: {text}",
  "тема": "theme",
  "терминал": "terminal",
+ "тесты переименованы или переписаны, а проверяющей модели нет: {tests} — посмотрите их сами": "tests were renamed or rewritten, and there is no checking model: {tests} — look at them yourself",
+ "тесты переименованы или переписаны, а проверяющей модели нет: {tests} — посмотрите их сами и нажмите «Принять изменения тестов»": "tests were renamed or rewritten, and there is no checking model: {tests} — look at them yourself and press «Accept the changes of the tests»",
  "тип": "type",
  "тихие часы": "quiet hours",
  "тихие часы: начало и конец совпадают — такие часы ничего не держат; чтобы их не было, выключите их": "quiet hours: the start and the end are the same — such hours hold nothing; to have none, turn them off",

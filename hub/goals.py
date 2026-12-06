@@ -1784,7 +1784,7 @@ class Goals:
         start, when the caller keeps them (a coordinator's task, 16.3) - else the goal's own, from the database."""
         conversation_id = goal["conversation_id"]
         projects = await self._chat.tool_projects(conversation_id)
-        tests_bases, accepted = None, ""
+        tests_bases, accepted, own = None, "", bases is None
         if bases is None:
             rows = await self._db.acall(
                 lambda conn: conn.execute(
@@ -1826,6 +1826,13 @@ class Goals:
             said = tr("проверяющая модель не может проверить: {error}", error=exc)
             return {**found, "verdict": None, "blocked": said}
         if not judge_id:
+            if evidence.renamed:  # a test under another name: nobody looks whether it still checks (ВО103)
+                tests = "; ".join(evidence.renamed)
+                said = (tr("тесты переименованы или переписаны, а проверяющей модели нет: {tests} — посмотрите их сами "
+                           "и нажмите «Принять изменения тестов»", tests=tests) if own
+                        else tr("тесты переименованы или переписаны, а проверяющей модели нет: {tests} — посмотрите "
+                                "их сами", tests=tests))  # fmt: skip
+                return {**found, "verdict": "REGRESSED", "tests_lost": evidence.renamed, "blocked": said}
             if semantic:
                 nobody = tr("команды прошли, а критерии словами проверить некому: выберите модель для роли «Проверка "
                             "цели» и продолжите — или проверьте сами и снимите цель")  # fmt: skip

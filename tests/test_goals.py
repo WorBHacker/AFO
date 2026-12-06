@@ -1129,6 +1129,34 @@ def test_the_user_accepts_a_change_of_the_tests_and_the_goal_goes_on(hub, repo):
     assert "/tests-accepted" in refs  # the accepted tree is kept in git: nothing prunes what the tests are counted from
 
 
+def test_a_test_renamed_at_a_goal_with_no_judge_stops_it_for_the_person(hub, repo):  # noqa: F811
+    """The audit of internal errors, ВО103: a test given another name, or written anew, is no test lost by the count
+    (ВО14) - the note about it went to the judge alone. A goal with no judge and no criteria in words was «met» by
+    its commands then: a test emptied under a new name passed unseen. Now such a goal stands for the person, naming
+    the test - «Принять изменения тестов» takes the change and the goal goes on."""
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_app.py").write_text("def test_one():\n    assert 1 + 1 == 2\n", encoding="utf-8",
+                                                newline="\n")  # fmt: skip
+    emptied = [
+        ("read_file", {"project": "proj", "path": "tests/test_app.py"}),
+        ("write_file", {"project": "proj", "path": "tests/test_app.py", "content": "def test_renamed():\n    pass\n"}),
+    ]
+    worker = use(hub, Gated("agent", [emptied, "Переписал тест.", "Готово."]))
+    _pid, conv = chat_with_project(hub, repo, worker)
+    url = f"/v1/conversations/{conv}/goal"
+    set_goal(hub, conv, judge_model_id=goals.NO_JUDGE, criteria=[{"command": "exit 0"}])
+    blocked = settled(hub, conv, "blocked", "achieved")
+    assert blocked["goal"]["status"] == "blocked", blocked["goal"]["detail"]  # the old code: achieved
+    assert "test_one" in blocked["goal"]["detail"] and "Принять изменения тестов" in blocked["goal"]["detail"]
+    lost = next(r for r in blocked["checks"][-1]["results"] if r["kind"] == "tests")["lost"]
+    assert lost == ["tests/test_app.py: test(s) renamed or rewritten - test_one (new in the file: test_renamed)"]
+    accepted = hub.post(url + "/accept_tests")
+    assert accepted.status_code == 202, accepted.text
+    done = settled(hub, conv, "achieved")
+    assert [(c["route"], c["verdict"]) for c in done["checks"]] == [("blocked", "REGRESSED"), ("tests_accepted", None),
+                                                                     ("achieved", "ACHIEVED")]  # fmt: skip
+
+
 def test_a_test_lost_after_the_accepted_ones_is_lost(repo):
     """What the user accepted is where the tests are counted from - not leave to lose more: a test taken out after
     it is lost as before (real git trees; a project without git - the hub's own writes since the acceptance)."""
