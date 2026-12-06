@@ -560,7 +560,8 @@ def foreground() -> int:
 
 def bring_to_front(window: int) -> bool:
     """The window in front, its program the front one (the Accessibility API: AXFrontmost, AXMain, AXRaise - a
-    minimized one shown first); True once it is."""
+    minimized one shown first); True once it is. A locked Mac: refused in words (`LOCKED`)."""
+    _need_input()
     element, pid = Uia._window(window)
     if _attribute(element, "AXMinimized"):
         _set(element, "AXMinimized", False)
@@ -596,10 +597,25 @@ def _cg() -> ctypes.CDLL:
         ("CGEventSetFlags", [p, ctypes.c_uint64], None), ("CGEventPost", [u32, p], None),
         ("CGEventSetIntegerValueField", [p, u32, ctypes.c_int64], None),
         ("CGEventCreateScrollWheelEvent2", [p, u32, u32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32], p),
-        ("CGPreflightScreenCaptureAccess", [], ctypes.c_bool),
+        ("CGPreflightScreenCaptureAccess", [], ctypes.c_bool), ("CGSessionCopyCurrentDictionary", [], p),
     ):  # fmt: skip
         getattr(cg, fn).argtypes, getattr(cg, fn).restype = args, result
     return cg
+
+
+LOCKED = "not done: the Mac's screen is locked - the user is away; real input waits until they are back"
+
+
+def screen_locked() -> bool:
+    """Whether the Mac's screen is locked (the person away) - the session's own word."""
+    return bool((_py(_cg().CGSessionCopyCurrentDictionary(), owned=True) or {}).get("CGSSessionScreenIsLocked"))
+
+
+def _need_input() -> None:
+    """Real input only into an unlocked Mac: the lock screen's password field would take the agent's text."""
+    _need_access()
+    if screen_locked():
+        raise _error(LOCKED)
 
 
 def _post(event: int | None) -> None:
@@ -613,7 +629,7 @@ def _post(event: int | None) -> None:
 
 def press(codes: list[int]) -> None:
     """Keys held down in their order, let go in the other; what a held modifier changes goes with each key."""
-    _need_access()
+    _need_input()
     cg, flags = _cg(), 0
     for code in codes:
         flags |= FLAGS.get(code, 0)
@@ -631,7 +647,7 @@ def press(codes: list[int]) -> None:
 
 def type_text(text: str) -> None:
     """Text as the keyboard would type it - its characters themselves (Unicode), whatever the layout."""
-    _need_access()
+    _need_input()
     cg = _cg()
     units = struct.unpack(f"<{len(text.encode('utf-16-le')) // 2}H", text.encode("utf-16-le"))
     for at in range(0, len(units), UNITS_PER_EVENT):
@@ -647,7 +663,7 @@ def type_text(text: str) -> None:
 
 def click_at(x: int, y: int) -> None:
     """A left click at a screen point (in points, from the main screen's top left - as the windows' places)."""
-    _need_access()
+    _need_input()
     cg, point = _cg(), _Point(float(x), float(y))
     for kind in (MOUSE_MOVED, LEFT_DOWN, LEFT_UP):
         event = cg.CGEventCreateMouseEvent(None, kind, point, 0)
@@ -658,11 +674,14 @@ def click_at(x: int, y: int) -> None:
 
 
 def wheel(steps: int, horizontal: bool = False) -> None:
-    """The wheel where the mouse is: up (or left) for steps above 0, as Windows' notches."""
-    _need_access()
-    lines = steps * LINES_PER_STEP
-    _post(_cg().CGEventCreateScrollWheelEvent2(None, LINE, 2 if horizontal else 1, 0 if horizontal else lines,
-                                               lines if horizontal else 0, 0))  # fmt: skip
+    """The wheel where the mouse is: up (or left) for steps above 0, as Windows' notches - an event a notch, as a
+    mouse sends them (Quartz: a wheel's values are small, about -10..10; larger ones may come to nothing)."""
+    _need_input()
+    lines = LINES_PER_STEP if steps > 0 else -LINES_PER_STEP
+    for _ in range(abs(steps)):
+        _post(_cg().CGEventCreateScrollWheelEvent2(None, LINE, 2 if horizontal else 1, 0 if horizontal else lines,
+                                                   lines if horizontal else 0, 0))  # fmt: skip
+        time.sleep(0.015)
 
 
 # ---------------------------------------------------------------- snapshots: the Mac's own screencapture

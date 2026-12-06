@@ -378,10 +378,41 @@ def test_a_macs_real_input_goes_into_the_window_in_front(mac_window):
         pc.click_at(*middle(("edit", "Пароль")))
         assert wait(lambda: asyncio.run(uia.run(uia.focused_is_password)))
         pc.click_at(*middle(("text", "строка 1")))
-        pc.wheel(-5)
+
+        def rows() -> dict[str, int]:  # Qt gives a scroll area's rows with their true places, not the area itself
+            items, _hidden = asyncio.run(uia.run(uia.elements, window["id"], None))
+            return {i["name"]: i["place"][1] for i in items if i["role"] == "text" and i["name"].startswith("строка")}
+
+        start = rows()
+        pc.wheel(-5)  # down, as Windows' notches below 0
         time.sleep(0.5)
-        items, _hidden = asyncio.run(uia.run(uia.elements, window["id"], None))
-        assert ("text", "строка 1") not in {(i["role"], i["name"]) for i in items}  # scrolled away
+        down = rows()
+        shift = {start[n] - down[n] for n in start.keys() & down.keys()}
+        assert len(shift) == 1 and shift.pop() >= 100, (start, down)  # the history went down, every row as one
+        pc.wheel(5)
+        time.sleep(0.5)
+        assert rows() == start  # and back up to its top
     finally:
         uia.close()
         subprocess.run(["lsappinfo", "setfront", before.split()[0]], capture_output=True)
+
+
+def test_no_real_input_goes_into_a_locked_screen():
+    """M5.2г: a locked Mac (the person away) gets no real input - the lock screen's password field would take the
+    agent's text. Its lock is read from the Mac's own session (CGSessionCopyCurrentDictionary); locked - every kind of
+    input is refused in words before an event is made."""
+    import ctypes
+
+    from hub import computer_mac as mac
+
+    cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    cg.CGSessionCopyCurrentDictionary.restype = ctypes.c_void_p
+    locked = bool((mac._py(cg.CGSessionCopyCurrentDictionary(), owned=True) or {}).get("CGSSessionScreenIsLocked"))
+    assert mac.screen_locked() is locked
+    if not locked:
+        return  # unlocked: input goes as it did (the real-input test, by the user's word)
+    for send in (lambda: pc.press([pc.VK["esc"]]), lambda: pc.type_text("x"), lambda: pc.click_at(1, 1),
+                 lambda: pc.wheel(-1), lambda: pc.bring_to_front(1)):  # fmt: skip
+        with pytest.raises(pc.ScreenError) as refused:
+            send()
+        assert str(refused.value) == mac.LOCKED
