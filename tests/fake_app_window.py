@@ -5,9 +5,12 @@ sends, as in a chat - that writes what happened into a file, so a test sees what
 Usage: python fake_app_window.py <log file> [title]
 """
 
+import ctypes
+import os
 import sys
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -22,7 +25,24 @@ from PySide6.QtWidgets import (
 )
 
 log = Path(sys.argv[1])
+if sys.platform == "darwin":  # a Mac: not made a program of the Dock that takes the front - Qt would do it on start
+    os.environ["QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM"] = "1"
 app = QApplication([])
+
+
+def accessory() -> None:
+    """A Mac: the window is shown and seen, as a utility's, while the person's own program keeps the front and their
+    keys (NSApplicationActivationPolicyAccessory)."""
+    objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+    objc.objc_getClass.restype = objc.sel_registerName.restype = ctypes.c_void_p
+    get = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+    put = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long)(("objc_msgSend", objc))
+    shared = get(objc.objc_getClass(b"NSApplication"), objc.sel_registerName(b"sharedApplication"))
+    put(shared, objc.sel_registerName(b"setActivationPolicy:"), 1)
+
+
+if sys.platform == "darwin":
+    accessory()
 window = QWidget()
 window.setWindowTitle(sys.argv[2] if len(sys.argv) > 2 else "Тестовое окно агента")
 layout = QVBoxLayout(window)
@@ -88,7 +108,12 @@ def sent() -> None:
 message.returnPressed.connect(sent)
 layout.addWidget(message)
 window.resize(360, 560)
-window.move(-4000, -4000)  # out of the person's sight: it used to pop up over their work while the tests ran
+if sys.platform == "darwin":  # a Mac keeps a window on a screen: in a corner of it, not given the keys
+    corner = app.primaryScreen().availableGeometry()
+    window.move(corner.right() - 400, corner.bottom() - 640)
+    window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+else:
+    window.move(-4000, -4000)  # out of the person's sight: it used to pop up over their work while the tests ran
 window.show()
 write("ready")
 sys.exit(app.exec())

@@ -5,23 +5,29 @@ Windows' side does not change.
 
 M5.1: a Mac's keys - its virtual key codes (kVK_*: a key's place, whatever the layout), Cmd as the program's own
 modifier, what leaves the program; the person's last input (Quartz); the «Accessibility» permission AFO needs to see
-and touch other programs (AXIsProcessTrusted - the Mac gives it to the program, AFO.app, in System Settings). The
-windows, their elements, real input and snapshots answer in words what the Mac lacks: M5.2 gives them the Mac's own
-(CGWindowList, AXUIElement, Quartz events, screencapture).
+and touch other programs (AXIsProcessTrusted - the Mac gives it to the program, AFO.app, in System Settings; macOS 27
+calls it «Device Control and Data Access» - the words take the names from System Settings' own tables).
+M5.2а: the windows (the window server's list and the Accessibility API) and their elements (AXUIElement, in UI
+Automation's words) - through ctypes, no pyobjc. Real input, the elements' actions and snapshots answer in words what
+this AFO lacks yet (M5.2б: Quartz events, AXPress and the like, screencapture).
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ctypes
 import ctypes.util
 import functools
+import plistlib
+import re
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
-NO_ACCESSIBILITY = ("not done: AFO has no «Accessibility» permission on this Mac - without it AFO may not see or touch "
-                    "other programs' windows. Ask the user to turn AFO on in System Settings → Privacy & Security → "
-                    "Accessibility, then try again")  # fmt: skip  # i18n: keep
+import psutil
+
 NOT_YET = "not done: this AFO does not control windows on a Mac yet"  # i18n: keep
 
 # ---------------------------------------------------------------- keys: a Mac's virtual key codes (Events.h, kVK_*)
@@ -105,8 +111,8 @@ def _framework(name: str) -> ctypes.CDLL:
 
 
 def trusted() -> bool:
-    """Whether the Mac lets this program see and touch other programs (Privacy & Security → Accessibility); asked
-    without the Mac's own question."""
+    """Whether the Mac lets this program see and touch other programs (Privacy & Security → Accessibility; macOS 27:
+    Device Control and Data Access); asked without the Mac's own question."""
     ax = _framework("ApplicationServices")
     ax.AXIsProcessTrusted.restype = ctypes.c_bool
     return bool(ax.AXIsProcessTrusted())
@@ -125,13 +131,348 @@ def dpi_aware() -> None:
     """Nothing to set: a Mac's windows, elements and events all count in the same points."""
 
 
+# ---------------------------------------------------------------- System Settings' own names
+
+PRIVACY_PANE = Path("/System/Library/ExtensionKit/Extensions/SecurityPrivacyExtension.appex/Contents/Resources")
+
+
+@functools.cache
+def _names(table: str) -> dict[str, dict[str, str]]:
+    """A table of the Privacy pane's words, every language's: {} when this macOS keeps it elsewhere."""
+    try:
+        found = plistlib.loads((PRIVACY_PANE / table).read_bytes())
+    except OSError, plistlib.InvalidFileException, ValueError:
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def _language() -> str:
+    """The user's first language, as the Mac's System Settings are shown in ('ru' of 'ru-UZ')."""
+    cf = _cf()
+    languages = _py(cf.CFLocaleCopyPreferredLanguages(), owned=True) or ["en"]
+    return re.split(r"[-_]", str(languages[0]))[0]
+
+
+def settings_place(key: str, fallback: str) -> str:
+    """Where in System Settings the user gives AFO a permission, as this Mac names it - Privacy & Security, then the
+    permission (`key` in the pane's own words: macOS 27 renamed «Accessibility» to «Device Control and Data
+    Access»): in English, and as their own Mac shows it when its language is another."""
+
+    def name(table: str, word: str, lang: str, default: str) -> str:
+        return " ".join(str(_names(table).get(lang, {}).get(word) or default).split())  # no-break spaces
+
+    pane = "Privacy & Security"
+    english = f"System Settings → {name('InfoPlist.loctable', 'CFBundleDisplayName', 'en', pane)} → "
+    english += name("Localizable.loctable", key, "en", fallback)
+    lang = _language()
+    if lang == "en" or not name("Localizable.loctable", key, lang, ""):
+        return english
+    own = name("InfoPlist.loctable", "CFBundleDisplayName", lang, pane) + " → " + name("Localizable.loctable", key,
+                                                                                         lang, fallback)  # fmt: skip
+    return f"{english} («{own}» on their Mac)"
+
+
+def no_accessibility() -> str:
+    """What the agent is told when the Mac does not let AFO see and touch other programs."""
+    return ("not done: AFO has no permission to see and control other programs on this Mac - without it AFO may not "
+            "see or touch other programs' windows. Ask the user to turn AFO on in "
+            f"{settings_place('ACCESSIBILITY', 'Accessibility')}, then try again")  # fmt: skip  # i18n: keep
+
+
+def _need_access() -> None:
+    if not trusted():
+        raise _error(no_accessibility())
+
+
 def _lacking(*_args: Any, **_kwargs: Any) -> Any:
     """What the Mac's side cannot do yet: the permission first, in words."""
-    raise _error(NOT_YET if trusted() else NO_ACCESSIBILITY)
+    raise _error(NOT_YET if trusted() else no_accessibility())
 
 
-top_windows = window_under = window_rect = visible_rect = bring_to_front = foreground = _lacking
-click_at = type_text = press = wheel = snapshot = _send = _lacking
+# ---------------------------------------------------------------- Core Foundation by hand
+
+UTF8 = 0x08000100  # kCFStringEncodingUTF8
+DOUBLE = 13  # kCFNumberDoubleType
+POINT, SIZE, AX_ERROR = 1, 2, 5  # kAXValueCGPointType, kAXValueCGSizeType, kAXValueAXErrorType
+NOT_TRUSTED = -25211  # kAXErrorAPIDisabled
+
+
+class AXFailed(Exception):
+    """What the Accessibility API answered for an element instead of a value: it is gone, or its program does not
+    answer."""
+
+
+class _Point(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+
+class _Ref:
+    """A Core Foundation object held by Python (one count of it): let go when Python forgets it."""
+
+    __slots__ = ("ptr",)
+
+    def __init__(self, ptr: int) -> None:
+        self.ptr = ptr
+
+    def __del__(self) -> None:
+        with contextlib.suppress(Exception):
+            if self.ptr:
+                _cf().CFRelease(self.ptr)
+
+
+@functools.cache
+def _cf() -> ctypes.CDLL:
+    cf = _framework("CoreFoundation")
+    p, i, b = ctypes.c_void_p, ctypes.c_long, ctypes.c_bool
+    for fn, args, result in (
+        ("CFRelease", [p], None), ("CFRetain", [p], p), ("CFGetTypeID", [p], ctypes.c_ulong),
+        ("CFStringGetTypeID", [], ctypes.c_ulong), ("CFNumberGetTypeID", [], ctypes.c_ulong),
+        ("CFBooleanGetTypeID", [], ctypes.c_ulong), ("CFArrayGetTypeID", [], ctypes.c_ulong),
+        ("CFDictionaryGetTypeID", [], ctypes.c_ulong), ("CFStringCreateWithCString", [p, ctypes.c_char_p,
+                                                                                      ctypes.c_uint32], p),
+        ("CFStringGetLength", [p], i), ("CFStringGetCString", [p, ctypes.c_char_p, i, ctypes.c_uint32], b),
+        ("CFNumberGetValue", [p, i, p], b), ("CFBooleanGetValue", [p], b), ("CFArrayGetCount", [p], i),
+        ("CFArrayGetValueAtIndex", [p, i], p), ("CFDictionaryGetCount", [p], i),
+        ("CFDictionaryGetKeysAndValues", [p, p, p], None), ("CFEqual", [p, p], b),
+        ("CFArrayCreate", [p, p, i, p], p), ("CFLocaleCopyPreferredLanguages", [], p),
+    ):  # fmt: skip
+        getattr(cf, fn).argtypes, getattr(cf, fn).restype = args, result
+    return cf
+
+
+@functools.cache
+def _ax() -> ctypes.CDLL:
+    ax = _framework("ApplicationServices")
+    p, e, u = ctypes.c_void_p, ctypes.c_int32, ctypes.c_uint32
+    for fn, args, result in (
+        ("AXUIElementCreateApplication", [ctypes.c_int32], p), ("AXUIElementCreateSystemWide", [], p),
+        ("AXUIElementCopyAttributeValue", [p, p, ctypes.POINTER(p)], e),
+        ("AXUIElementCopyMultipleAttributeValues", [p, p, u, ctypes.POINTER(p)], e),
+        ("AXUIElementIsAttributeSettable", [p, p, ctypes.POINTER(ctypes.c_bool)], e),
+        ("AXUIElementSetMessagingTimeout", [p, ctypes.c_float], e), ("AXUIElementGetTypeID", [], ctypes.c_ulong),
+        ("AXValueGetTypeID", [], ctypes.c_ulong), ("AXValueGetType", [p], u),
+        ("AXValueGetValue", [p, u, p], ctypes.c_bool),
+        ("AXUIElementCopyElementAtPosition", [p, ctypes.c_float, ctypes.c_float, ctypes.POINTER(p)], e),
+        ("AXUIElementGetPid", [p, ctypes.POINTER(ctypes.c_int32)], e),
+        # the window number of a window element - private, as every window manager of a Mac uses it: no public
+        # call joins the window list and the Accessibility API
+        ("_AXUIElementGetWindow", [p, ctypes.POINTER(u)], e),
+    ):  # fmt: skip
+        getattr(ax, fn).argtypes, getattr(ax, fn).restype = args, result
+    everywhere = ax.AXUIElementCreateSystemWide()
+    ax.AXUIElementSetMessagingTimeout(everywhere, 2.0)  # a program that hangs answers nothing in 2 s, not in 6
+    _cf().CFRelease(everywhere)
+    return ax
+
+
+@functools.cache
+def _string(text: str) -> int:
+    """A Core Foundation string of ours, kept for the life of the process (attribute names, keys)."""
+    return _cf().CFStringCreateWithCString(None, text.encode(), UTF8)
+
+
+@functools.cache
+def _names_array(names: tuple[str, ...]) -> int:
+    """The attributes asked of every element at once, kept as one array (one call per element, not one per name)."""
+    cf = _cf()
+    values = (ctypes.c_void_p * len(names))(*(_string(n) for n in names))
+    callbacks = ctypes.addressof(ctypes.c_char.in_dll(cf, "kCFTypeArrayCallBacks"))
+    return cf.CFArrayCreate(None, values, len(names), callbacks)
+
+
+def _py(ptr: int | None, owned: bool = False) -> Any:
+    """A Core Foundation value as Python's: a string, a number, a bool, a list, a dict, a point or size - or an
+    element (_Ref), kept. `owned`: the value came from a Copy or Create call - let go of it here."""
+    if not ptr:
+        return None
+    cf, ax = _cf(), _ax()
+    kind = cf.CFGetTypeID(ptr)
+    if kind == ax.AXUIElementGetTypeID():
+        return _Ref(ptr if owned else cf.CFRetain(ptr))
+    try:
+        if kind == cf.CFStringGetTypeID():
+            size = cf.CFStringGetLength(ptr) * 4 + 1
+            buffer = ctypes.create_string_buffer(size)
+            return buffer.value.decode() if cf.CFStringGetCString(ptr, buffer, size, UTF8) else ""
+        if kind == cf.CFBooleanGetTypeID():
+            return bool(cf.CFBooleanGetValue(ptr))
+        if kind == cf.CFNumberGetTypeID():
+            number = ctypes.c_double()
+            cf.CFNumberGetValue(ptr, DOUBLE, ctypes.byref(number))
+            return int(number.value) if number.value.is_integer() else number.value
+        if kind == cf.CFArrayGetTypeID():
+            return [_py(cf.CFArrayGetValueAtIndex(ptr, n)) for n in range(cf.CFArrayGetCount(ptr))]
+        if kind == cf.CFDictionaryGetTypeID():
+            count = cf.CFDictionaryGetCount(ptr)
+            keys, values = (ctypes.c_void_p * count)(), (ctypes.c_void_p * count)()
+            cf.CFDictionaryGetKeysAndValues(ptr, keys, values)
+            return {_py(k): _py(v) for k, v in zip(keys, values, strict=True)}
+        if kind == ax.AXValueGetTypeID():
+            which = ax.AXValueGetType(ptr)
+            if which in (POINT, SIZE):  # a CGPoint and a CGSize: two doubles both
+                pair = _Point()
+                ax.AXValueGetValue(ptr, which, ctypes.byref(pair))
+                return round(pair.x), round(pair.y)
+            return None  # an error in place of the value (kAXValueAXErrorType): the element does not have it
+        return None
+    finally:
+        if owned:
+            cf.CFRelease(ptr)
+
+
+def _attribute(element: _Ref, name: str) -> Any:
+    """One attribute of an element; None when it has none."""
+    found = ctypes.c_void_p()
+    error = _ax().AXUIElementCopyAttributeValue(element.ptr, _string(name), ctypes.byref(found))
+    if error == NOT_TRUSTED:
+        raise _error(no_accessibility())
+    return _py(found.value, owned=True) if error == 0 else None
+
+
+def _attributes(element: _Ref, names: tuple[str, ...]) -> dict[str, Any]:
+    """Several attributes of an element in one call: those it does not have are None."""
+    found = ctypes.c_void_p()
+    error = _ax().AXUIElementCopyMultipleAttributeValues(element.ptr, _names_array(names), 0, ctypes.byref(found))
+    if error == NOT_TRUSTED:
+        raise _error(no_accessibility())
+    if error != 0:
+        raise AXFailed(f"the element answered {error}")
+    return dict(zip(names, _py(found.value, owned=True) or [None] * len(names), strict=True))
+
+
+def _application(pid: int) -> _Ref:
+    return _Ref(_ax().AXUIElementCreateApplication(pid))
+
+
+def _window_number(element: _Ref) -> int:
+    number = ctypes.c_uint32()
+    return number.value if _ax()._AXUIElementGetWindow(element.ptr, ctypes.byref(number)) == 0 else 0
+
+
+# ---------------------------------------------------------------- windows: the window list and the Accessibility API
+
+ON_SCREEN, ONE_WINDOW, NO_DESKTOP = 1, 8, 16  # kCGWindowListOptionOnScreenOnly, ...IncludingWindow, ...Exclude...
+GONE = "not done: that window is closed now; see screen_windows"  # i18n: keep
+
+
+def _listed(option: int, window: int = 0) -> list[dict[str, Any]]:
+    """The window server's list, front first: number, process, level, place - no titles (those it gives only with
+    «Screen Recording»)."""
+    cg = _framework("CoreGraphics")
+    cg.CGWindowListCopyWindowInfo.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+    cg.CGWindowListCopyWindowInfo.restype = ctypes.c_void_p
+    out = []
+    for entry in _py(cg.CGWindowListCopyWindowInfo(option, window), owned=True) or []:
+        box = entry.get("kCGWindowBounds") or {}
+        out.append({"id": int(entry.get("kCGWindowNumber") or 0), "pid": int(entry.get("kCGWindowOwnerPID") or 0),
+                    "layer": int(entry.get("kCGWindowLayer") or 0), "alpha": float(entry.get("kCGWindowAlpha", 1)),
+                    "rect": (round(box.get("X", 0)), round(box.get("Y", 0)), round(box.get("Width", 0)),
+                             round(box.get("Height", 0)))})  # fmt: skip
+    return out
+
+
+def process_exe(pid: int) -> str:
+    try:
+        return psutil.Process(pid).exe()
+    except psutil.Error, OSError:
+        return ""
+
+
+@functools.lru_cache(maxsize=256)
+def bundle_id(exe: str) -> str:
+    """The bundle id of the program a process runs (…/X.app/Contents/MacOS/x) - a Mac's AppUserModelID; '' for a
+    bare executable."""
+    path = Path(exe)
+    if not (path.parent.name == "MacOS" and path.parent.parent.name == "Contents"):
+        return ""
+    try:
+        info = plistlib.loads((path.parent.parent / "Info.plist").read_bytes())
+    except OSError, plistlib.InvalidFileException, ValueError:
+        return ""
+    return str(info.get("CFBundleIdentifier") or "") if isinstance(info, dict) else ""
+
+
+def _ax_windows(pid: int) -> list[tuple[int, _Ref, dict[str, Any]]]:
+    """A program's windows in the Accessibility API: number, element, title and whether minimized (those on this
+    desktop of the Mac, and the minimized ones)."""
+    app = _application(pid)
+    out = []
+    for element in _attribute(app, "AXWindows") or []:
+        number = _window_number(element)
+        if number:
+            out.append((number, element, _attributes(element, ("AXTitle", "AXMinimized", "AXRole"))))
+    return out
+
+
+def top_windows() -> list[dict[str, Any]]:
+    """Visible top-level windows with a title, front first, the minimized after: id (the window number), title, pid,
+    exe, aumid (the bundle id), place - as Windows' list has them."""
+    _need_access()
+    shown = {w["id"]: (n, w) for n, w in enumerate(_listed(ON_SCREEN | NO_DESKTOP))}
+    every = {w["id"]: w for w in _listed(NO_DESKTOP)}
+    pids = dict.fromkeys(w["pid"] for w in every.values() if w["layer"] == 0)
+    found = []
+    for pid in pids:
+        try:
+            windows = _ax_windows(pid)
+        except AXFailed:
+            continue  # a program that does not answer: its windows are not offered
+        exe = process_exe(pid)
+        for number, _element, facts in windows:
+            minimized = bool(facts["AXMinimized"])
+            if not facts["AXTitle"] or (number not in shown and not minimized) or number not in every:
+                continue
+            found.append((shown[number][0] if number in shown else len(shown) + len(found), {
+                "id": number, "title": str(facts["AXTitle"]), "pid": pid, "exe": exe, "aumid": bundle_id(exe),
+                "rect": every[number]["rect"], "minimized": minimized}))  # fmt: skip
+    return [w for _n, w in sorted(found, key=lambda pair: pair[0])]
+
+
+def _found(window: int) -> dict[str, Any]:
+    """The window in the window server's list: asked for alone; a minimized one is only in the whole list."""
+    for listed in (lambda: _listed(ONE_WINDOW, window), lambda: _listed(NO_DESKTOP)):
+        found = next((w for w in listed() if w["id"] == window), None)
+        if found is not None:
+            return found
+    raise _error(GONE)
+
+
+def window_rect(window: int) -> tuple[int, int, int, int]:
+    """The window's place on the screen in points, from the top left of the main screen (a minimized one's: where it
+    stands when shown)."""
+    return _found(window)["rect"]
+
+
+def visible_rect(window: int) -> tuple[int, int, int, int]:
+    """The window as the person sees it: a Mac counts no invisible borders (its shadow is not in the place)."""
+    return window_rect(window)
+
+
+def window_under(x: int, y: int) -> dict[str, Any] | None:
+    """The window a real click at a screen point goes to - asked of the Accessibility API, which finds it as a click
+    does: a window that lets clicks through is not counted (macOS 27's screencaptureui keeps one, transparent, over
+    the whole screen; the window list shows it on top of everything). Its id (0: a menu, the menu bar, the Dock - no
+    window of a program), its program's file and bundle id, whether it is AFO's own. None: nothing is there - the
+    point is off every screen."""
+    from .computer import is_localchat
+
+    _need_access()
+    ax = _ax()
+    everywhere = _Ref(ax.AXUIElementCreateSystemWide())
+    found = ctypes.c_void_p()
+    if ax.AXUIElementCopyElementAtPosition(everywhere.ptr, float(x), float(y), ctypes.byref(found)) or not found.value:
+        return None
+    element = _Ref(found.value)
+    pid = ctypes.c_int32()
+    if ax.AXUIElementGetPid(element.ptr, ctypes.byref(pid)):
+        return None
+    home = _attribute(element, "AXWindow")
+    number = _window_number(home) if isinstance(home, _Ref) else _window_number(element)
+    exe = process_exe(pid.value)
+    return {"id": number, "exe": exe, "aumid": bundle_id(exe), "ours": is_localchat(pid.value)}
+
+
+bring_to_front = foreground = click_at = type_text = press = wheel = snapshot = _send = _lacking
 
 
 def link_handler(scheme: str) -> str:
@@ -139,13 +480,276 @@ def link_handler(scheme: str) -> str:
     return ""
 
 
+# ---------------------------------------------------------------- a window's elements: the Accessibility API
+
+ROLES = {
+    "AXButton": "button", "AXMenuButton": "button", "AXDisclosureTriangle": "button", "AXColorWell": "button",
+    "AXCheckBox": "checkbox", "AXRadioButton": "radio", "AXTextField": "edit", "AXSecureTextField": "edit",
+    "AXTextArea": "edit", "AXDateField": "edit", "AXTimeField": "edit", "AXComboBox": "combobox",
+    "AXPopUpButton": "combobox", "AXLink": "link", "AXImage": "image", "AXList": "list", "AXOutline": "tree",
+    "AXBrowser": "tree", "AXTable": "table", "AXGrid": "grid", "AXRow": "listitem", "AXCell": "dataitem",
+    "AXStaticText": "text", "AXHeading": "text", "AXGroup": "group", "AXRadioGroup": "group", "AXScrollArea": "pane",
+    "AXSplitGroup": "pane", "AXLayoutArea": "pane", "AXDrawer": "pane", "AXLayoutItem": "custom", "AXRuler": "custom",
+    "AXToolbar": "toolbar", "AXTabGroup": "tabs", "AXMenuBar": "menubar", "AXMenu": "menu", "AXMenuItem": "menuitem",
+    "AXMenuBarItem": "menuitem", "AXSlider": "slider", "AXIncrementor": "spinner", "AXStepper": "spinner",
+    "AXProgressIndicator": "progressbar", "AXBusyIndicator": "progressbar", "AXLevelIndicator": "progressbar",
+    "AXRelevanceIndicator": "progressbar", "AXWindow": "window", "AXSheet": "window", "AXWebArea": "document",
+    "AXHelpTag": "tooltip", "AXPopover": "pane", "AXColumn": "header",
+}  # fmt: skip
+SUBROLES = {"AXTabButton": "tab", "AXOutlineRow": "treeitem", "AXTableRow": "dataitem", "AXSearchField": "edit",
+            "AXSwitch": "checkbox", "AXToggle": "checkbox", "AXSecureTextField": "edit"}  # fmt: skip
+# the title bar's buttons, scroll bars and their parts, splitters: noise, as Windows' SKIPPED
+SKIPPED = frozenset({"AXScrollBar", "AXValueIndicator", "AXSplitter", "AXGrowArea", "AXMatte", "AXCloseButton",
+                     "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton", "AXColumn"})  # fmt: skip
+ROWS = frozenset({"AXRow", "AXOutlineRow", "AXTableRow"})
+CELLS = frozenset({"AXCell", "AXStaticText"})
+ASKED = ("AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXEnabled", "AXPosition", "AXSize",
+         "AXChildren", "AXRoleDescription")  # fmt: skip
+MAX_CHILDREN = 2000  # a list of more is read only this far (a chat's whole history)
+ROLE_WORDS = Path("/System/Library/Frameworks/ApplicationServices.framework/Frameworks/HIServices.framework/Resources/"
+                  "RoleDescriptions.loctable")  # fmt: skip
+
+
+@functools.cache
+def _secure_words() -> frozenset[str]:
+    """How the Mac describes a password field, in every language it has (its own table of role descriptions): Qt's
+    programs say it only so - their password field is a text field with no subrole («secure text field»)."""
+    try:
+        table = plistlib.loads(ROLE_WORDS.read_bytes())
+    except OSError, plistlib.InvalidFileException, ValueError:
+        table = {}
+    words = {"secure text field"}
+    for lang in table.values() if isinstance(table, dict) else ():
+        if isinstance(lang, dict):
+            words |= {
+                " ".join(str(lang[k]).split()).casefold()
+                for k in ("AXSecureTextField", "AXTextField:AXSecureTextField")
+                if k in lang
+            }
+    return frozenset(words)
+
+
+def _password(facts: dict[str, Any]) -> bool:
+    """A password field: its role or subrole says so (AppKit, browsers), or its description does (Qt)."""
+    if "AXSecureTextField" in (facts.get("AXRole"), facts.get("AXSubrole")):
+        return True
+    said = facts.get("AXRoleDescription")
+    return isinstance(said, str) and " ".join(said.split()).casefold() in _secure_words()
+
+
+def _name(facts: dict[str, Any]) -> str:
+    """An element's name: its title, else its description; a label's text is its value on a Mac."""
+    for said in (facts["AXTitle"], facts["AXDescription"]):
+        if isinstance(said, str) and said.strip():
+            return " ".join(said.split())
+    if facts["AXRole"] == "AXStaticText" and isinstance(facts["AXValue"], str):
+        return " ".join(facts["AXValue"].split())
+    return ""
+
+
+def _row(facts: dict[str, Any]) -> tuple[str, bool]:
+    """A list's or a table's row with no name of its own is named by its cells, as UI Automation names a list item;
+    True: its cells are all it holds - they are not listed again under it."""
+    if facts["AXRole"] not in ROWS and facts["AXSubrole"] not in ROWS:
+        return "", False
+    names, whole = [], True
+    for cell in facts["AXChildren"] or []:
+        try:
+            found = _attributes(cell, ("AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue"))
+        except AXFailed:
+            continue
+        if found["AXRole"] in CELLS and _name(found):
+            names.append(_name(found))
+        else:
+            whole = False
+    return " · ".join(names), whole and bool(names)
+
+
+def _describe(facts: dict[str, Any], box: tuple[int, int, int, int], wx: int, wy: int, depth: int,
+              element: _Ref) -> dict[str, Any]:  # fmt: skip
+    """An element as UI Automation's look has it: role, name, password, enabled, place in the window, value, toggled.
+    A password field's text is never taken (its value is not even kept)."""
+    role = SUBROLES.get(facts["AXSubrole"]) or ROLES.get(facts["AXRole"], "element")
+    value = facts["AXValue"]
+    password = _password(facts)
+    name = _name(facts) or _row(facts)[0]
+    toggled = value == 1 if role in ("checkbox", "radio") and isinstance(value, int) else None
+    if password or facts["AXRole"] == "AXStaticText" or not isinstance(value, str):
+        value = None
+    return {"role": role, "name": " ".join(name.split()), "password": password,
+            "enabled": facts["AXEnabled"] is not False, "place": (box[0] - wx, box[1] - wy, box[2] - box[0],
+                                                                  box[3] - box[1]),
+            "depth": depth, "element": element, "value": value, "toggled": toggled, "focus": False}  # fmt: skip
+
+
+def _box(facts: dict[str, Any]) -> tuple[int, int, int, int]:
+    (x, y), (w, h) = facts["AXPosition"] or (0, 0), facts["AXSize"] or (0, 0)
+    return x, y, x + w, y + h
+
+
 class Uia:
-    """A window's elements on a Mac (the Accessibility API, M5.2) - the same calls as Windows' UI Automation thread."""
+    """A window's elements on a Mac through the Accessibility API - the same calls as Windows' UI Automation thread,
+    one thread of its own."""
+
+    def __init__(self) -> None:
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ax")
 
     async def run(self, fn: Callable[..., Any], *args: Any) -> Any:
-        return await asyncio.to_thread(fn, *args)
-
-    elements = at_point = focused_field = act = focused_is_password = focus_into = staticmethod(_lacking)
+        return await asyncio.get_running_loop().run_in_executor(self._pool, fn, *args)
 
     def close(self) -> None:
-        pass
+        self._pool.shutdown(wait=False, cancel_futures=True)
+
+    # --- in the thread ---
+
+    @staticmethod
+    def _window(window: int) -> tuple[_Ref, int]:
+        """The window's element and its program's process."""
+        _need_access()
+        found = _found(window)
+        element = next((e for n, e, _f in _ax_windows(found["pid"]) if n == window), None)
+        if element is None:
+            raise _error(GONE)
+        return element, found["pid"]
+
+    def elements(self, window: int, part: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], int]:
+        """The window's elements, depth first, those in sight - as Windows' (`hub.computer.Uia.elements`): one
+        outside the window, or scrolled out of its list, is counted, not listed, with all inside it. `part`: an
+        element of the last look - only what is inside it. The element with the focus is marked."""
+        from .computer import MAX_NODES, overlap
+
+        element, pid = self._window(window)
+        wx, wy, ww, wh = window_rect(window)
+        title = _attribute(element, "AXTitle")
+        out: list[dict[str, Any]] = []
+        hidden = 0
+
+        def add(parent: _Ref, children: list[Any] | None, depth: int, clip: tuple[int, int, int, int]) -> None:
+            nonlocal hidden
+            for child in (children if children is not None else _attribute(parent, "AXChildren") or [])[
+                    :MAX_CHILDREN]:  # fmt: skip
+                if len(out) >= MAX_NODES:
+                    return
+                if not isinstance(child, _Ref):
+                    continue
+                try:
+                    facts = _attributes(child, ASKED)
+                except AXFailed:
+                    continue  # gone meanwhile
+                box = _box(facts)
+                sized = box[2] > box[0] and box[3] > box[1]
+                inner = overlap(box, clip) if sized else clip  # a group of no size: its children say where they are
+                if inner is None:
+                    hidden += 1
+                elif facts["AXRole"] in SKIPPED or facts["AXSubrole"] in SKIPPED:
+                    continue
+                elif depth == 0 and part is None and facts["AXRole"] == "AXStaticText" and _name(facts) == title:
+                    continue  # the title in the title bar: the window's name, said already
+                else:
+                    out.append(_describe(facts, box, wx, wy, depth, child))
+                    if not _row(facts)[1]:
+                        add(child, facts["AXChildren"] or [], depth + 1, inner)
+
+        frame = (wx, wy, wx + ww, wy + wh)
+        if part is None:
+            add(element, None, 0, frame)
+        else:
+            x, y, w, h = part["place"]
+            add(part["element"], None, 0, overlap((wx + x, wy + y, wx + x + w, wy + y + h), frame) or frame)
+        self._mark_focus(out, pid, element, frame)
+        return out, hidden
+
+    @staticmethod
+    def _focus(pid: int, window: _Ref) -> tuple[_Ref, dict[str, Any]] | None:
+        """The program's element with the focus, when it is in this window."""
+        focused = _attribute(_application(pid), "AXFocusedUIElement")
+        if not isinstance(focused, _Ref):
+            return None
+        home = _attribute(focused, "AXWindow")
+        if not isinstance(home, _Ref) or not _cf().CFEqual(home.ptr, window.ptr):
+            return None
+        return focused, _attributes(focused, ASKED)
+
+    def _mark_focus(self, out: list[dict[str, Any]], pid: int, window: _Ref, frame: tuple[int, int, int, int]) -> None:
+        from .computer import MAX_NODES, overlap
+
+        found = self._focus(pid, window)
+        if found is None:
+            return
+        focused, facts = found
+        box = _box(facts)
+        if overlap(box, frame) is None:
+            return
+        item = _describe(facts, box, frame[0], frame[1], 0, focused)
+        same = next((i for i in out if (i["role"], i["name"], i["place"]) == (item["role"], item["name"],
+                                                                              item["place"])), None)  # fmt: skip
+        if same is not None:
+            same["focus"] = True
+        elif len(out) >= MAX_NODES:  # the cut left it out: where the keys go is worth a line all the same
+            out.append({**item, "focus": True})
+
+    def at_point(self, window: int, x: int, y: int) -> list[dict[str, Any]] | None:
+        """What is at x, y of the window (from its top left), for a click there: every element whose place holds the
+        point, the outer ones first, down the window's own tree - as Windows' `at_point`. None: the tree is too large
+        to go through."""
+        from .computer import POINT_NODES
+
+        element, _pid = self._window(window)
+        wx, wy, ww, wh = window_rect(window)
+        if not (0 <= x < ww and 0 <= y < wh):
+            raise _error(f"{x},{y} is outside the window ({ww}x{wh})")
+        px, py = wx + x, wy + y
+        found: list[dict[str, Any]] = []
+        left = POINT_NODES
+
+        def add(children: list[Any]) -> None:
+            nonlocal left
+            for child in children:
+                if left <= 0:
+                    return
+                left -= 1
+                if not isinstance(child, _Ref):
+                    continue
+                try:
+                    facts = _attributes(child, ASKED)
+                except AXFailed:
+                    continue
+                box = _box(facts)
+                sized = box[2] > box[0] and box[3] > box[1]
+                holds = sized and box[0] <= px < box[2] and box[1] <= py < box[3]
+                if holds:
+                    item = _describe(facts, box, 0, 0, 0, child)
+                    found.append({"role": item["role"], "name": item["name"], "password": item["password"]})
+                if holds or not sized:
+                    add(facts["AXChildren"] or [])
+
+        add(_attribute(element, "AXChildren") or [])
+        return found if left > 0 else None
+
+    def focused_field(self, window: int) -> dict[str, Any] | None:
+        """Where keys go in this window: None when its program's focus is not in it; else the element with the
+        focus - whether it takes text (not a password), a password field, its role, name and text (None: read-only,
+        or it does not say)."""
+        element, pid = self._window(window)
+        found = self._focus(pid, element)
+        if found is None:
+            return None
+        focused, facts = found
+        item = _describe(facts, _box(facts), 0, 0, 0, focused)
+        settable = ctypes.c_bool(False)
+        _ax().AXUIElementIsAttributeSettable(focused.ptr, _string("AXValue"), ctypes.byref(settable))
+        value = item["value"] if settable.value else None
+        text = not item["password"] and (item["role"] in ("edit", "document") or value is not None)
+        return {"text": text, "role": item["role"], "name": item["name"], "value": value,
+                "password": item["password"]}  # fmt: skip
+
+    def focused_is_password(self) -> bool:
+        """Whether the element with the Mac's focus (of the program in front) is a password field."""
+        _need_access()
+        everywhere = _Ref(_ax().AXUIElementCreateSystemWide())
+        focused = _attribute(everywhere, "AXFocusedUIElement")
+        if not isinstance(focused, _Ref):
+            return False
+        return _password(_attributes(focused, ("AXRole", "AXSubrole", "AXRoleDescription")))
+
+    act = focus_into = staticmethod(_lacking)
