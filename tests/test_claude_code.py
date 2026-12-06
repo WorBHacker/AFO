@@ -820,6 +820,51 @@ def test_a_turn_can_be_stopped(hub):
     assert done[0]["payload"]["cancelled"] is True
 
 
+def test_a_stopped_turns_tokens_are_in_the_usage(hub):
+    """ВО99: a turn stopped before its result - «Стоп», a goal's minutes - wrote no usage row: what its messages had
+    used, added up as they came, went to the goal and nowhere else; «Расход» never had it. Now it is written too,
+    an estimate, said to be a stopped turn's."""
+    cid = chat_with_project(hub)
+    send(hub, cid, "spend")
+    spent = hub.repo / "spent.txt"
+    deadline = time.monotonic() + 30
+    while not (spent.exists() and spent.read_text(encoding="utf-8") >= "2"):  # two messages of its model came
+        assert time.monotonic() < deadline, "the turn did not go on"
+        time.sleep(0.05)
+    assert hub.http.post(f"/v1/conversations/{cid}/cancel").status_code in (200, 202)
+    hub.wait_idle(cid, timeout=30)
+    rows = hub.app.state.db.call(lambda c: c.execute(
+        "SELECT input_tokens, cached_input_tokens, output_tokens, cost_usd, estimated, meta FROM usage"
+        " WHERE conversation_id = ?", (cid,)).fetchall())  # fmt: skip
+    assert len(rows) == 1, "a stopped turn wrote no usage"  # the old code: none
+    (row,) = rows
+    assert row["output_tokens"] >= 600 and row["cached_input_tokens"] >= 2000 and row["input_tokens"] >= 2200
+    assert row["cost_usd"] == 0 and row["estimated"] == 1  # the subscription pays (D12)
+    meta = json.loads(row["meta"])
+    assert meta["cancelled"] is True and meta["subscription"] is True
+
+
+def test_a_session_is_kept_when_its_new_start_failed_too(hub, monkeypatch):
+    """ВО106, the other side: a resumed turn that fails before its session begins is taken for a session Claude Code
+    no longer has, and the session was forgotten before the turn was tried in a new one. When that failed too, before
+    its own start - Claude Code not logged in, its network down - the chat had lost a session that was fine: the next
+    message began anew, the chat so far told in words. Now the session is kept until a new one begins."""
+    cid = chat_with_project(hub)
+    send(hub, cid, "one")
+    hub.wait_idle(cid)
+    old = session_of(hub, cid)["id"]
+    monkeypatch.setenv("FAKE_CLAUDE_LOGGED_OUT", "1")
+    send(hub, cid, "two")
+    hub.wait_idle(cid)
+    assert "chat.error" in hub.feed("chat.*")  # said: both tries failed
+    assert session_of(hub, cid).get("id") == old  # the old code: forgotten
+    monkeypatch.delenv("FAKE_CLAUDE_LOGGED_OUT")
+    send(hub, cid, "three")
+    hub.wait_idle(cid)
+    last = runs(hub)[-1]
+    assert last["argv"][last["argv"].index("--resume") + 1] == old and last["text"].endswith("three")
+
+
 def runs_started(hub):
     return hub.log.exists() and hub.log.read_text(encoding="utf-8").strip()
 

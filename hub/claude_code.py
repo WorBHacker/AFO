@@ -746,9 +746,10 @@ class ClaudeCodeRunner:
                 return await attempt(resume)
             except SessionGone:
                 # ВО54: the chat kept the id for good, and every message after ended in the same refusal. Once: a
-                # new session, told the chat so far in words - a refusal of that one is an error like any other
+                # new session, told the chat so far in words - a refusal of that one is an error like any other. The
+                # old one is the chat's until the new one begins (its `init` saves it): a new one failing before its
+                # start too - not logged in, no network - did not say the old one was gone (ВО106)
                 log.warning("claude code no longer has session %s of chat %s: a new one", resume, conversation_id)
-                await self._db.acall(lambda conn: _forget_session(conn, conversation_id))
                 return await attempt(None)
         finally:
             self.turns.pop(conversation_id, None)
@@ -895,11 +896,15 @@ class ClaudeCodeRunner:
             raise GatewayError(f"Claude Code: {detail[-1500:]}")
         usage = usage_of(result) if result else cut or {}
         stats = {}
+        meta = None
         if result:
             stats = {"duration_s": round((result.get("duration_ms") or 0) / 1000, 1), "turns": result.get("num_turns"),
                      "cost_estimate_usd": result.get("total_cost_usd"), "subscription": True}  # fmt: skip
             meta = {"stats": stats, "stop_reason": result.get("subtype"), "session_id": result.get("session_id"),
                     "subscription": True, "model_usage": result.get("modelUsage")}  # fmt: skip
+        elif usage:  # stopped before its result (ВО99): what its messages used, as they came - «Расход» has it too
+            meta = {"stats": {"subscription": True}, "stop_reason": None, "cancelled": True, "subscription": True}
+        if meta is not None:
             await self._db.acall(lambda conn: store.record_usage(
                 conn, client_id=client_id, conversation_id=conversation_id, message_id=last_id, model_id=model["id"],
                 usage=usage, cost_usd=0.0, estimated=True, meta=meta))  # fmt: skip
@@ -987,10 +992,6 @@ def _session_and_history(conn: sqlite3.Connection, conversation_id: str) -> tupl
     session = json.loads(row["agent_session"]) if row and row["agent_session"] else {}
     messages = store.get_messages(conn, conversation_id)
     return session, messages[:-1], messages[-1].id if messages else None
-
-
-def _forget_session(conn: sqlite3.Connection, conversation_id: str) -> None:
-    conn.execute("UPDATE conversations SET agent_session = NULL WHERE id = ?", (conversation_id,))
 
 
 def _save_session(conn: sqlite3.Connection, conversation_id: str, init: dict[str, Any], cwd: Path,
