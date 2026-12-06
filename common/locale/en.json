@@ -679,7 +679,7 @@
  "Все модели": "All models",
  "Все модели и ход установки…": "All models and install progress…",
  "Все модели — общий системный промпт": "All models — the general system prompt",
- "Все настройки одним файлом: модели, бюджеты, проекты и их правила, агенты, расписания, папки и сайты агента, тихие часы, подключения без ключей, MCP-серверы, тема окна. Ключей, паролей и разговоров в файле нет. Перед загрузкой видно, что изменится.": "All the settings in one file: models, budgets, projects and their rules, agents, schedules, the agent's folders and sites, quiet hours, connections without keys, MCP servers, the window's theme. No keys, passwords or chats are in the file. Before loading it, you see what will change.",
+ "Все настройки одним файлом: модели, бюджеты, проекты и их правила, агенты, расписания, папки и сайты агента, тихие часы, подключения без ключей, MCP-серверы — и настройки окна: тема, раскладка, крестик и меню трея, дописывание кода в редакторе, что выбрано для новых чатов и задач. Ключей, паролей и разговоров в файле нет. Перед загрузкой видно, что изменится.": "All the settings in one file: models, budgets, projects and their rules, agents, schedules, the agent's folders and sites, quiet hours, connections without keys, MCP servers — and the window's settings: the theme, the layout, the close button and the tray menu, code completion in the editor, what is chosen for new chats and tasks. No keys, passwords or chats are in the file. Before loading it, you see what will change.",
  "Все настройки — в файл и обратно, без ключей": "Every setting into a file and back, without keys",
  "Все платные модели": "All paid models",
  "Встроенная: {integrated} · видеокарта: {card}": "Integrated: {integrated} · card: {card}",

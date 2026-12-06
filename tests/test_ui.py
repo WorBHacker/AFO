@@ -7575,6 +7575,37 @@ def test_the_cross_the_trays_items_and_code_completion_go_with_the_file(app, tmp
     assert not app.editor.ghost.everywhere and app.trayItems["quiet"] is True
 
 
+def test_the_transfer_sheet_says_what_the_file_carries_of_the_window(qapp):
+    """«План исправлений мелочей», step О9 (N5): the file's window part grew - the cross and the tray's menu, code
+    completion (Н58), the layout (25.4), what a new chat or task starts with - and «Перенос настроек» named only
+    «тема окна» of it. Its line says them now."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    def said(root):
+        for child in root.childItems():
+            text = child.property("text")
+            if isinstance(text, str) and text.startswith("Все настройки одним файлом"):
+                return text
+            if (found := said(child)) is not None:
+                return found
+        return None
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        sheet = quick.window.findChild(QObject, "settingsTransfer")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened"))
+        text = said(sheet.property("contentItem"))
+        assert text is not None
+        for word in ("тема", "раскладка", "крестик", "трея", "дописывание кода", "для новых чатов"):
+            assert word in text, word  # the old code: «тема окна» alone
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_settings_file_with_a_bom_is_read_a_huge_one_is_not_and_a_failed_write_keeps_the_old(app, tmp_path):
     """The settings' audit (Н69): a file saved by PowerShell 5.1 or the old Notepad (UTF-8 with a BOM) was refused
     in English («Unexpected UTF-8 BOM»); a file of any size was read and parsed on the window's thread; the export
