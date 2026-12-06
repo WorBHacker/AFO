@@ -51,6 +51,10 @@ def wait(check, timeout=10.0):
 @pytest.fixture
 def mac_window(tmp_path):
     """The agent's own test window, a real Qt program of its own; listed by the Mac's side of the layer."""
+    from hub import computer_mac as mac
+
+    if mac.screen_locked():  # a locked Mac lists no window of the session (M5.4): nothing to see
+        pytest.skip("the Mac's screen is locked - the window is checked once the user is back")
     log = tmp_path / "window.log"
     title = f"Тестовое окно агента {os.getpid()}-{time.monotonic_ns() % 10**6}"
     env = {k: v for k, v in os.environ.items() if k != "QT_QPA_PLATFORM"}  # test_ui's offscreen: no real window
@@ -95,13 +99,15 @@ def test_the_agents_tools_say_what_a_mac_lacks_in_words(tmp_path):
         {"name": "screen_act", "input": {"window": 1, "action": "keys", "keys": "cmd+s"}},
     ]
     try:
-        allowed = mac.trusted()
+        allowed, locked = mac.trusted(), mac.screen_locked()
         assert isinstance(allowed, bool)
         for call in calls:
             said, failed = asyncio.run(computer.handle(run, call, asyncio.Event(), no_question))
             assert "AttributeError" not in said and "Error" not in said, (call, said)
             if not allowed:
                 assert failed and said == mac.no_accessibility(), call
+            elif locked:  # the person away (M5.4): the lock screen's window is not the agent's
+                assert failed and said == mac.LOCKED_SCREEN, (call, said)
             elif call["name"] == "screen_windows":  # no program is allowed in this new catalog: none of its windows
                 assert not failed and said.startswith("No window of a program you may control is open"), said
             else:
@@ -420,6 +426,33 @@ def test_no_real_input_goes_into_a_locked_screen():
         with pytest.raises(pc.ScreenError) as refused:
             send()
         assert str(refused.value) == mac.LOCKED
+
+
+@with_access
+def test_a_locked_macs_windows_are_not_the_agents(tmp_path):
+    """M5.4 (found when the Mac locked during the live check): a locked Mac lists the lock screen's own window
+    («Войти», loginwindow) - in «Полный» (any program the user did not deny) the agent would see it and press its
+    buttons through the Accessibility API. A locked Mac's windows list says it is locked, the agent's tools say so
+    in words; nothing of the lock screen is seen. Checked when the Mac is locked (the person away)."""
+    from hub import computer_mac as mac
+
+    if not mac.screen_locked():
+        pytest.skip("the Mac's screen is not locked - this is checked when the person is away")
+    with pytest.raises(pc.ScreenError) as refused:
+        pc.top_windows()
+    assert str(refused.value) == mac.LOCKED_SCREEN
+    db = Database(tmp_path / "hub.db")
+    db.call(migrate)
+    computer = pc.Computer(db, EventBus(db), tmp_path / "computer", watch_person=False)
+    run = db.call(lambda c: store.create_conversation(c, kind="agent_run", title="Тест"))
+    try:
+        for name, args in (("screen_windows", {}), ("screen_look", {"window": 1})):
+            said, failed = asyncio.run(computer.handle(run, {"name": name, "input": args}, asyncio.Event(),
+                                                       no_question))  # fmt: skip
+            assert failed and said == mac.LOCKED_SCREEN and "loginwindow" not in said and "Войти" not in said
+    finally:
+        computer.close()
+        db.close()
 
 
 def test_the_window_is_told_the_macs_permissions_in_the_macs_own_words(monkeypatch):

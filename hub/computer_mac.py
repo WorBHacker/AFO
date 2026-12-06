@@ -568,8 +568,10 @@ def _ax_windows(pid: int) -> list[tuple[int, _Ref, dict[str, Any]]]:
 
 def top_windows() -> list[dict[str, Any]]:
     """Visible top-level windows with a title, front first, the minimized after: id (the window number), title, pid,
-    exe, aumid (the bundle id), place - as Windows' list has them."""
+    exe, aumid (the bundle id), place - as Windows' list has them. A locked Mac: refused in words (`LOCKED_SCREEN`)."""
     _need_access()
+    if screen_locked():  # its list is the lock screen's own window (loginwindow): never the agent's (M5.4)
+        raise _error(LOCKED_SCREEN)
     shown = {w["id"]: (n, w) for n, w in enumerate(_listed(ON_SCREEN | NO_DESKTOP))}
     every = {w["id"]: w for w in _listed(NO_DESKTOP)}
     # programs with windows of their own: the normal level, floating and «stays on top» ones - below the Dock's
@@ -711,6 +713,7 @@ def _cg() -> ctypes.CDLL:
 
 
 LOCKED = "not done: the Mac's screen is locked - the user is away; real input waits until they are back"
+LOCKED_SCREEN = "not done: the Mac's screen is locked - the user is away; its windows are seen once they are back"
 
 
 def screen_locked() -> bool:
