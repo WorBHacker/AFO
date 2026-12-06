@@ -2570,6 +2570,25 @@ def test_the_apps_own_fonts_and_icons(qapp):
     assert 'stroke-width="1.75"' in icons.svg("shield", "#ff0000") and "currentColor" not in icons.svg("key", "#1")
 
 
+def test_the_sizes_come_to_qml_by_name_from_one_place(qapp):
+    """Design.md, Д0.2: every radius, font size, gap and move of the window is a name of app/palette.py that QML reads
+    through Theme - the look changes in one place."""
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+
+    theme = Theme("dark")
+    engine = QQmlEngine()
+    engine.rootContext().setContextProperty("Theme", theme)
+    names = [(kind, name, value) for kind, values in palette.SIZES.items() for name, value in values.items()]
+    lines = "\n".join(f"property var {kind}_{name}: Theme.{kind}.{name}" for kind, name, _ in names)
+    component = QQmlComponent(engine)
+    component.setData(f"import QtQml\nQtObject {{\n{lines}\n}}".encode(), QUrl())
+    made = component.create()
+    assert made is not None, component.errors()
+    assert {"radius", "font", "gap", "move"} == set(palette.SIZES)
+    for kind, name, value in names:
+        assert made.property(f"{kind}_{name}") == value, (kind, name)
+
+
 def test_the_menu_bars_icon_is_the_logos_strokes(qapp):
     """The macOS plan, M1.6: a Mac's menu bar draws an app's icon in one colour from its shape - black on a light bar,
     white on a dark one (a template image); the logo, white inside its bubble, would stand there as a white blot on a

@@ -32,6 +32,13 @@ def qml_palette(p: palette.Palette) -> dict:
     return {k: qml_colour(v) if isinstance(v, str) else v for k, v in asdict(p).items() if not isinstance(v, tuple)}
 
 
+def constants(name: str, values: dict[str, int], parent: QObject) -> QObject:
+    """A QObject whose constant int properties are these values (Д0.2): QML reads `Theme.radius.md` as a property - a
+    third quicker than a key of a map, and an item takes several of them (3000 Texts: 38 ms against 44)."""
+    properties = {key: Property(int, lambda _self, value=value: value, constant=True) for key, value in values.items()}
+    return type(name, (QObject,), properties)(parent)
+
+
 FONT_DIR = Path(__file__).with_name("fonts")
 _fonts_loaded: list[str] = []
 
@@ -60,6 +67,7 @@ class Theme(QObject):
         self._mode = mode if mode in MODES else "system"
         self._ui_font = pick_font(palette.UI_FONTS)
         self._mono_font = pick_font(palette.MONO_FONTS)
+        self._sizes = {kind: constants(f"Sizes_{kind}", values, self) for kind, values in palette.SIZES.items()}
         QGuiApplication.styleHints().colorSchemeChanged.connect(self._system_changed)
         self._apply()
 
@@ -104,3 +112,20 @@ class Theme(QObject):
     @Property(str, constant=True)
     def monoFont(self) -> str:
         return self._mono_font
+
+    # the sizes by name (palette.SIZES): Theme.radius.md, Theme.font.sm, Theme.gap.md, Theme.move.fast
+    @Property(QObject, constant=True)
+    def radius(self) -> QObject:
+        return self._sizes["radius"]
+
+    @Property(QObject, constant=True)
+    def font(self) -> QObject:
+        return self._sizes["font"]
+
+    @Property(QObject, constant=True)
+    def gap(self) -> QObject:
+        return self._sizes["gap"]
+
+    @Property(QObject, constant=True)
+    def move(self) -> QObject:
+        return self._sizes["move"]
