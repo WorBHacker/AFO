@@ -6,7 +6,9 @@ gets the page's picture too. Nothing is fetched from the internet."""
 import base64
 import logging
 import re
+import sys
 import time
+from pathlib import Path
 
 import pytest
 from PySide6.QtGui import QColor, QImage
@@ -19,7 +21,7 @@ from tests.test_changes import finished
 from tests.test_snapshot import pages  # noqa: F401 - the fixture: a server of this computer
 from tests.test_tools import hub  # noqa: F401 - the hub fixture
 
-needs_edge = pytest.mark.skipif(snapshot.edge() is None, reason="Microsoft Edge is not on this computer")
+needs_edge = pytest.mark.skipif(snapshot.edge() is None, reason="no browser for pages on this computer (Edge; Chrome)")
 
 STYLE = """/* a comment; with { braces } */
 .card { colr: red; display: flexbox; color: var(--ink) !important; --ink: #123; -moz-appearance: none }
@@ -51,6 +53,35 @@ def site(root):
     for name, text in files.items():
         (root / "site" / name).write_bytes(text.encode())  # LF, as written by a model
     return root / "site"
+
+
+def test_the_browser_of_the_page_tools_is_edge_and_on_a_mac_else_chrome(tmp_path):
+    """M5.3в: a Mac has no Edge of its own - the page tools take Edge from a folder of programs, else Chrome: the
+    program inside its .app, run by the hub with its own empty profile like Edge on Windows; the model is told the
+    browser it is (Windows: Edge, as always) and, when there is none, which ones would do."""
+    assert snapshot.who(Path("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")) == "Edge"
+    if sys.platform != "darwin":
+        assert snapshot.missing("page_check") == "Microsoft Edge is not found on this computer: page_check needs it"
+        return
+    assert snapshot.missing("page_check") == (
+        "neither Microsoft Edge nor Google Chrome is found on this Mac: page_check needs one of them")  # fmt: skip
+
+    def put(name: str) -> Path:  # a program of a folder of programs, as the Mac lays an .app out
+        program = tmp_path / f"{name}.app" / "Contents" / "MacOS" / name
+        program.parent.mkdir(parents=True)
+        program.write_text("#!/bin/sh\n")
+        program.chmod(0o755)
+        return program
+
+    assert snapshot.edge([tmp_path]) is None
+    chrome = put("Google Chrome")
+    assert snapshot.edge([tmp_path]) == chrome and snapshot.who(chrome) == "Chrome"
+    edge = put("Microsoft Edge")
+    assert snapshot.edge([tmp_path]) == edge and snapshot.who(edge) == "Edge"  # Edge first, as on Windows
+    real = snapshot.edge()  # this Mac's own, if it has one
+    assert real is None or (real.parent.parts[-2:] == ("Contents", "MacOS")
+                            and real.name in ("Microsoft Edge", "Google Chrome"))  # fmt: skip
+    assert "--use-mock-keychain" in snapshot.QUIET  # a Mac's Chrome asks the Keychain otherwise: the Mac's window
 
 
 def test_the_css_a_page_asks_for_is_read_piece_by_piece():

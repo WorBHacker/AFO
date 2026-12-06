@@ -24,7 +24,7 @@ from tests.folder_link import folder_link
 from tests.test_agents import ByTask, ended, outputs, plug, profile
 from tests.test_tools import hub  # noqa: F401 - the hub fixture
 
-pytestmark = pytest.mark.skipif(snapshot.edge() is None, reason="Microsoft Edge is not on this computer")
+pytestmark = pytest.mark.skipif(snapshot.edge() is None, reason="no browser for pages on this computer (Edge; Chrome)")
 
 LATE = "#00ccff"  # the colour a page's script gives it after a second
 PAGE = ("<!doctype html><html><body style='margin:0;background:#ffcc00'><h1>ждём</h1>"
@@ -127,8 +127,11 @@ def test_a_projects_html_file_is_drawn_and_no_other(tmp_path):
     (tmp_path / ".env.html").write_bytes(b"<p>TOKEN=x1y2z3</p>")
     page = snapshot.page_file(tmp_path, "site\\index.html")
     assert page == snapshot.FilePage(tmp_path, "site/index.html")  # not a file:// address (ВО2): its folder's server
+    # a full path, as the hub's tools read one (a Mac's from `/`, M1.4б): into the project - its file; else refused
+    assert snapshot.page_file(tmp_path, str(tmp_path / "site" / "index.html")) == page
+    elsewhere = "C:/Windows/x.html" if os.name == "nt" else "/etc/x.html"
     for path, said in [("app.py", "only an HTML file"), ("none.html", "no such file"), ("", "`path`"),
-                       ("../outside.html", "leaves the project"), ("C:/Windows/x.html", "leaves the project"),
+                       ("../outside.html", "leaves the project"), (elsewhere, "leaves the project"),
                        (".env.html", "a file of secrets")]:  # fmt: skip
         with pytest.raises(snapshot.SnapshotError, match=said):
             snapshot.page_file(tmp_path, path)
@@ -201,10 +204,12 @@ def test_the_server_of_a_pages_files_gives_the_projects_files_and_nothing_else(t
         files.refused.clear()  # a device of Windows is «outside» or «no such file», as the system names it
         assert asked(files, "/site/index.html", method="POST")[0] == 501 and files.refused == []
         short = _short(root / ".env")
+        # a full path: Windows' /C:/... names a drive - refused; a Mac's //Users/... is a path inside the folder
+        full = "/" + (tmp_path / "outside.html").as_posix()
         secret = ["/.env", "/.ENV", "/.env.", "/.env%20", "/.env::$DATA", "/%2eenv", "/site/../.env",
                   "/site/notes.txt", *([f"/{short}"] if short else [])]  # fmt: skip
         outside = ["/../outside.html", "/%2e%2e/outside.html", "/site/..%2f..%2foutside.html", "/..%5coutside.html",
-                   "/site\\..\\..\\outside.html", "/" + (tmp_path / "outside.html").as_posix(),
+                   "/site\\..\\..\\outside.html", *([full] if os.name == "nt" else []),
                    "/C:/Windows/win.ini", "/C%3A/Windows/win.ini", "/%5c%5c127.0.0.1%5cC$%5cWindows%5cwin.ini",
                    "/site/index.html::$DATA", "/site/index.html.", "/site/index.html%20", "/site/way-out/far.html",
                    "/data/hub.db", "/.git/config", "/.GIT/config",
@@ -214,6 +219,8 @@ def test_the_server_of_a_pages_files_gives_the_projects_files_and_nothing_else(t
             assert (status, body) == (404, b"") and why in (snapshot.SECRET, snapshot.OUTSIDE), (path, status, why)
         assert [why for _path, why in files.refused if why == snapshot.SECRET] and len(files.refused) >= len(secret)
         assert {path for path, _why in files.refused} == set(secret + outside)
+        if os.name != "nt":
+            assert asked(files, full) == (404, snapshot.NO_FILE, b"")  # not there inside: nothing of the disk given
         for name in ("localhost", "evil.example", f"127.0.0.1:{files.port + 1}"):  # another site that names this one
             assert asked(files, "/site/index.html", host=name)[:2] == (404, snapshot.OUTSIDE)
         other = snapshot.Files(tmp_path / "elsewhere")  # two pictures at once: each its own server and folder
@@ -230,7 +237,9 @@ def test_the_server_of_a_pages_files_gives_the_projects_files_and_nothing_else(t
 
 
 def _short(path):
-    """The 8.3 name Windows keeps for a file, when the disk keeps them and it differs."""
+    """The 8.3 name Windows keeps for a file, when the disk keeps them and it differs (a Mac keeps none)."""
+    if os.name != "nt":
+        return None
     buffer = ctypes.create_unicode_buffer(600)
     if not ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, 600):
         return None

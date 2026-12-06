@@ -18,6 +18,7 @@ import contextlib
 import json
 import re
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Iterable
@@ -49,7 +50,8 @@ DIALOGS = 20  # windows one opening of a page may show; more - the page opens th
 
 PAGE_CHECK: dict[str, Any] = {
     "name": NAME,
-    "description": "Check a web page you made the way a browser shows it (Edge without a window): the errors of its "
+    "description": "Check a web page you made the way a browser shows it "
+    f"({'Edge or Chrome' if sys.platform == 'darwin' else 'Edge'} without a window): the errors of its "
     "console - scripts, files not loaded; the CSS the browser dropped - an unknown property, a value it does not "
     "take, a selector it cannot read; blocks past the window's edge or of zero size; pictures not shown - at two or "
     "three window widths. A page of this computer (`url`: http://localhost:PORT/...) or an HTML file (`path`) of "
@@ -310,7 +312,7 @@ def check(page: str | snapshot.FilePage, widths: list[int], *, picture: bool, ow
     the page does not open or the time is out."""
     program = program or snapshot.edge()
     if program is None:
-        raise SnapshotError("Microsoft Edge is not found on this computer: page_check needs it")
+        raise SnapshotError(snapshot.missing("page_check"))
     with snapshot.served(page) as address:
         return _check(address, widths, picture, snapshot.closed(own_ports), program, timeout_s)
 
@@ -321,7 +323,8 @@ def _check(page: str, widths: list[int], picture: bool, rules: list[str], progra
     command = [str(program), "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
                "--disable-extensions", "--disable-sync", "--disable-background-networking",
                "--disable-component-update", "--hide-scrollbars", f"--proxy-server={snapshot.NOWHERE}", *rules,
-               f"--user-data-dir={folder / 'profile'}", "--remote-debugging-port=0", "about:blank"]  # fmt: skip
+               *snapshot.QUIET, f"--user-data-dir={folder / 'profile'}", "--remote-debugging-port=0",
+               "about:blank"]  # fmt: skip
     flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
     deadline = time.monotonic() + timeout_s
     try:
@@ -329,12 +332,13 @@ def _check(page: str, widths: list[int], picture: bool, rules: list[str], progra
                                     stderr=subprocess.DEVNULL, creationflags=flags)  # fmt: skip
     except OSError as exc:
         snapshot._remove(folder)
-        raise SnapshotError(f"Edge did not start: {exc}") from None
+        raise SnapshotError(f"{snapshot.who(program)} did not start: {exc}") from None
     closed = False
     try:
-        found, shot, closed = _checked(folder / "profile" / "DevToolsActivePort", page, widths, picture, deadline)
+        found, shot, closed = _checked(folder / "profile" / "DevToolsActivePort", page, widths, picture, deadline,
+                                       snapshot.who(program))  # fmt: skip
     except (OSError, WebSocketException) as exc:
-        raise SnapshotError(f"Edge's DevTools: {exc}") from None
+        raise SnapshotError(f"{snapshot.who(program)}'s DevTools: {exc}") from None
     finally:
         snapshot._stop(edge_run, folder.name, drawn=closed)
         snapshot._remove(folder)
@@ -345,8 +349,8 @@ class _DevTools:
     """Edge's DevTools over its socket: a command and its answer; the events that came meanwhile, kept; a window
     the page opened (alert, confirm, prompt), answered at once."""
 
-    def __init__(self, socket, deadline: float):
-        self.socket, self.deadline, self.seq = socket, deadline, 0
+    def __init__(self, socket, deadline: float, who: str = "Edge"):
+        self.socket, self.deadline, self.seq, self.who = socket, deadline, 0, who
         self.events: list[dict[str, Any]] = []
 
     def _took(self, got: dict[str, Any]) -> None:
@@ -387,10 +391,10 @@ class _DevTools:
         while True:
             got = self._next(LOAD_S)
             if got is None:
-                raise SnapshotError(f"Edge did not answer ({method})")
+                raise SnapshotError(f"{self.who} did not answer ({method})")
             if got.get("id") == mine:
                 if "error" in got:
-                    raise SnapshotError(f"Edge: {method}: {got['error'].get('message', got['error'])}")
+                    raise SnapshotError(f"{self.who}: {method}: {got['error'].get('message', got['error'])}")
                 return got.get("result") or {}
             self._took(got)
 
@@ -412,7 +416,7 @@ class _DevTools:
         return (found.get("result") or {}).get("value")
 
 
-def _checked(port_file: Path, page: str, widths: list[int], picture: bool, deadline: float
+def _checked(port_file: Path, page: str, widths: list[int], picture: bool, deadline: float, who: str = "Edge"
              ) -> tuple[dict[str, Any], bytes | None, bool]:  # fmt: skip
     opened = min(deadline, time.monotonic() + OPEN_S)
     while True:
@@ -421,14 +425,14 @@ def _checked(port_file: Path, page: str, widths: list[int], picture: bool, deadl
             if len(lines) >= 2:
                 break
         if time.monotonic() > opened:
-            raise SnapshotError("Edge did not open its DevTools in time")
+            raise SnapshotError(f"{who} did not open its DevTools in time")
         time.sleep(0.05)
     address = f"ws://127.0.0.1:{lines[0]}{lines[1]}"
     with connect(address, max_size=64 * 2**20, proxy=None, open_timeout=10, ping_interval=None) as socket:
-        tools = _DevTools(socket, deadline)
+        tools = _DevTools(socket, deadline, who)
         target = next((t for t in tools.call("Target.getTargets")["targetInfos"] if t.get("type") == "page"), None)
         if target is None:
-            raise SnapshotError("Edge opened no page")
+            raise SnapshotError(f"{who} opened no page")
         session = tools.call("Target.attachToTarget", {"targetId": target["targetId"], "flatten": True})["sessionId"]
         for domain in ("Page", "Runtime", "Log", "DOM", "CSS"):
             tools.call(f"{domain}.enable", session=session)

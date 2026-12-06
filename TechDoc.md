@@ -9502,6 +9502,28 @@ Mac ничего не запускалось, номера строк — на `
         окна — отказ, на Windows — ничего не нужно и 404; `tests/test_ui.py` — вид «Программы» и лист: блок только по
         ответу хаба, «Разрешить» только у не данного, после нажатия ответ читается снова, отказ хаба — в окне.
       - Адреса панелей на macOS 27 и то, что вопрос macOS виден человеку, — на живой проверке M5.4.
+    - M5.3в Страницы на Mac: `page_snapshot` и `page_check` (`hub/snapshot.py`, `hub/pagecheck.py`). Сделано
+      (2026-12-06):
+      - Своего Edge у Mac нет: `snapshot.edge()` на Mac берёт Microsoft Edge из папки программ (`/Applications`,
+        `~/Applications`), иначе Google Chrome — программу внутри .app (`…/Contents/MacOS/…`). Тот же запуск без
+        окна, тот же пустой профиль во временной папке, интернет и порты AFO так же отрезаны; на Mac ещё
+        `--use-mock-keychain` (`QUIET`): иначе Chrome при запуске спрашивает Связку ключей о ключе своих паролей — окно
+        самого Mac. Процессы снимка на Mac — `Microsoft Edge*` / `Google Chrome*` (помощники: Renderer, GPU) с папкой
+        профиля в командной строке; свой Chrome человека не трогается.
+      - Модели — имя того браузера, что рисует (`snapshot.who`: «Chrome did not start», «Chrome's DevTools», …; на
+        Windows — «Edge», как было); нет ни одного — «neither Microsoft Edge nor Google Chrome is found on this Mac»
+        (`snapshot.missing`); описание `page_check` на Mac — «Edge or Chrome without a window».
+      - Найдено тестами на Mac: `page_file` срезал ведущий `/` — на Mac полный путь к файлу проекта не находился, а
+        путь вне проекта получал «no such file» вместо «leaves the project». Теперь путь читается, как его читают
+        инструменты хаба (M1.4б: на Mac от `/` — полный); на Windows — как было. Сервер файлов страницы на Mac
+        `//Users/...` ищет внутри папки (там такого нет — 404, с диска ничего).
+      - Тесты: `tests/test_pagecheck.py::test_the_browser_of_the_page_tools_is_edge_and_on_a_mac_else_chrome` (сначала
+        упал) — Edge, иначе Chrome в папке программ, имя для модели, текст «нет браузера», `--use-mock-keychain`;
+        `tests/test_snapshot.py` и `tests/test_pagecheck.py` целиком теперь идут и на Mac (раньше пропускались — Edge
+        не находился) — на этом Mac настоящим Google Chrome без окна: 14 прошли, процессов и профилей не осталось.
+        Короткие имена 8.3 и `/C:/…` — только Windows.
+      - Дерево страниц Chrome и программ на Electron для агента (`AXManualAccessibility`, найдено в M5.2а) —
+        M5.3г: проверка на настоящем окне Chrome — только по слову пользователя.
   - M5.4 Живая проверка на Mac пользователя — только по его слову (`tests/test_computer.py` управляет настоящими окнами).
 - Выпуск AFO для Mac — после M1–M5 и проверки пользователя в окне, по его слову.
 
