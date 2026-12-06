@@ -527,8 +527,11 @@ class FilmView(QObject):
         seconds = (scene["frames"] - 1) / fps
         verdict, reason, tries = scene.get("verdict", ""), scene.get("reason", ""), scene.get("tries", 0)
         rejected = status == "done" and verdict == "reject"
+        lost = status == "done" and clip is None  # (step О6) filmed, its clip gone from the disk since
         if self._film.get("checking") == scene["n"]:
             words = tr("режиссёр смотрит…")
+        elif lost:
+            words = tr("клипа нет на диске — переснимите")
         elif rejected:  # the take that stays is not good: the look's retakes are used up
             words = tr("не прошла проверку: {reason}", reason=reason)
         elif status == "done":
@@ -554,7 +557,7 @@ class FilmView(QObject):
         return {"n": scene["n"], "mode": scene["mode"], "words": scene["words"], "prompt": scene["prompt"],
                 "title": title, "speaks": bool(scene.get("speaks")),
                 "length": str(whole) if abs(seconds - whole) < 0.05 else "", "status": status, "statusText": words,
-                "failed": status == "failed" or rejected, "filmed": clip is not None,
+                "failed": status == "failed" or rejected or lost, "filmed": clip is not None,
                 "sound": scene.get("sound_words") or "", "say": scene.get("say") or "",
                 "heard": heard, "heardHint": hint, "heardBad": amiss,
                 "thumb": QUrl.fromLocalFile(str(still_of(clip))).toString() if clip is not None else "",

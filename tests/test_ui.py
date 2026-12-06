@@ -11693,6 +11693,26 @@ def test_the_studios_lists_that_did_not_come_say_why(qapp):
         quick.close()
 
 
+def test_a_scene_filmed_whose_clip_is_gone_says_to_film_it_again(app):
+    """«План исправлений мелочей», step О6: a scene the hub has as filmed, whose clip is not on the disk any more (the
+    cleaning took it, it was deleted by hand), said «снята» like any other - and «Собрать ролик» failed on it. Its card
+    says so now, in the error's colour."""
+    media = app.paths.media / "2026-11"
+    media.mkdir(parents=True, exist_ok=True)
+    (media / "j2.webp").write_bytes(b"RIFF")
+    clips = {f"s{n}": {"job_id": f"j{n}", "clip": f"2026-11/j{n}.webp", "took": 60.0} for n in (1, 2, 3, 4)}
+    app.client.films_list = [{"id": "f1", "idea": "Лампа", "seconds": 15, "shape": "wide", "photo": "",
+                              "director": "", "model_id": "", "status": "ready", "error": "", "file": "", "fade": 0.0,
+                              "tokens": 0, "cost_usd": 0.0,
+                              "scenes": film_scenes("done", "done", "new", "new", **clips)}]  # fmt: skip
+    films = app.film_view
+    films.load()
+    wait_until(lambda: not app.bg.busy and films.scenes)
+    gone, here = films.scenes[:2]
+    assert (gone["statusText"], gone["failed"]) == ("клипа нет на диске — переснимите", True)  # the old code: «снята»
+    assert (here["statusText"], here["failed"]) == ("снята за 1 мин", False)
+
+
 def test_save_as_says_why_nothing_was_saved(app, tmp_path):
     """«План исправлений мелочей», step О6: «Сохранить как…» of the Studio's picture, of a sound and of a joined film
     did nothing and said nothing when what it was to save was not there (its file gone from the disk since it was

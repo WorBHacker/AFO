@@ -2985,6 +2985,7 @@
  "класс": "class",
  "класс — одно из {kinds}": "the class — one of {kinds}",
  "классы: {classes}": "classes: {classes}",
+ "клипа нет на диске — переснимите": "its clip is not on the disk — film it again",
  "клипа сцены {n} уже нет — переснимите её": "the clip of scene {n} is gone — film it again",
  "ключ {name}": "key {name}",
  "ключ в файле не читается — скачайте ключ заново": "the key in the file cannot be read — download the key again",
