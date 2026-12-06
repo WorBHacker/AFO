@@ -11239,6 +11239,25 @@ def test_another_variant_is_of_the_kind_that_is_on_the_frame(qapp):
         quick.close()
 
 
+def test_another_variant_is_of_the_description_on_the_frame(app):
+    """«План исправлений мелочей», step О5 а: «Ещё вариант» took the kind from the frame, but the words from the field -
+    a description typed for the next picture made a «variant» of a picture it never was. Now it is the frame's own."""
+    client, view = app.client, app.visual_view
+    view.open("рыжая лиса в снегу")
+    wait_until(lambda: not app.bg.busy and view.hasModels)
+    view.draw()
+    wait_until(lambda: not app.bg.busy and client.visual_calls)
+    picture = {**client.visual_jobs_list[0], "status": "done", "seconds": 4.5, "file": "2026-11/v1.png"}
+    send(app, "visual.changed", {"job": picture})
+    wait_until(lambda: not app.bg.busy and view.done)
+    view.setPrompt("серый волк в лесу")  # typed for the next one; the fox still on the frame
+    view.again()
+    wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 2)
+    assert client.visual_calls[-1][0] == "draw" and client.visual_calls[-1][1]["seed"] == -1
+    assert client.visual_calls[-1][1]["prompt"] == "рыжая лиса в снегу"  # the old code: «серый волк в лесу»
+    assert view.prompt == "серый волк в лесу"  # what was typed stays for the next one
+
+
 def test_draw_from_a_chat_opens_the_picture_mode_by_hand(qapp):
     """The Studio's audit, Б16: «Нарисовать» in a chat's input and «Нарисовать по ней» of a chat's picture opened the
     Studio as it was left - on «Аудио» the description was not even shown, on «Режиссёр» a film's screen stood in

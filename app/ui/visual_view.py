@@ -1138,25 +1138,28 @@ class VisualView(QObject):
         """«Ещё вариант»: the same description, a new seed - of the kind that is on the frame (the Studio's audit,
         Б14: it made what the switch said - a video by a picture's words, a picture under a video). The switch goes
         to that kind first: the left column shows what is being made; no model of that kind any more - «Установки»
-        offers one (`pickMode`), nothing is made of the other kind."""
+        offers one (`pickMode`), nothing is made of the other kind. Its description is the frame's too (step О5 а):
+        what the field holds may be typed for the next one."""
         if self._job.get("id"):
             wanted = "video" if self._job.get("kind") == "video" else "picture"
             if self._mode != wanted:
                 self.pickMode(wanted)
             if self._mode != wanted:
                 return
-        self._start(seed=-1)
+        self._start(seed=-1, prompt=(self._job.get("prompt") or None) if self._job.get("id") else None)
 
-    def _start(self, *, seed: int | None) -> None:
+    def _start(self, *, seed: int | None, prompt: str | None = None) -> None:
+        """`prompt`: the description to make it by - none, the field's."""
+        words = (self._prompt if prompt is None else prompt).strip()
         if self._mode == "audio":  # its own button (AudioView.make)
             return
         if self._mode == "video":
-            self._film(seed=seed)
+            self._film(seed=seed, words=words)
             return
         model, width, height, _why = self._plan()
-        if not self._prompt.strip() or model is None or self._refused(tr("Описание"), self._prompt.strip(), PROMPT):
+        if not words or model is None or self._refused(tr("Описание"), words, PROMPT):
             return
-        spec = {"prompt": self._prompt.strip(), "model": model["model_id"], "seed": seed}
+        spec = {"prompt": words, "model": model["model_id"], "seed": seed}
         if self._source:  # its shape sizes it, in the hub (29.6б)
             spec |= {k: v for k, v in self._source.items() if k != "shown"}
             spec["strength"] = next(v for k, _n, v in STRENGTHS if k == self._strength)
@@ -1213,11 +1216,11 @@ class VisualView(QObject):
         else:
             self._recent[at] = job
 
-    def _film(self, *, seed: int | None) -> None:
-        """A video (29.8б): the description, the shape, how long, «Качественнее» - the family's larger size; (48.7б)
-        its model as chosen, by a picture - the first frame as «По картинке» takes one - and by two frames."""
+    def _film(self, *, seed: int | None, words: str) -> None:
+        """A video (29.8б): the description (`words`), the shape, how long, «Качественнее» - the family's larger size;
+        (48.7б) its model as chosen, by a picture - the first frame as «По картинке» takes one - and by two frames."""
         model = self._video_model()
-        if not self._prompt.strip() or model is None or self._refused(tr("Описание"), self._prompt.strip(), PROMPT):
+        if not words or model is None or self._refused(tr("Описание"), words, PROMPT):
             return
         heard = self._sound_words.strip() if model.get("sound") and self._sound else ""  # sent only then
         if self._refused(tr("Описание звука"), heard, SOUND_WORDS):
@@ -1225,7 +1228,7 @@ class VisualView(QObject):
         if self._video_mode != "text" and not self._source:
             self.app.flash(tr("Выберите первый кадр"), ms=2500)
             return
-        spec = {"prompt": self._prompt.strip(), "model": model["model_id"], "shape": self._shape,
+        spec = {"prompt": words, "model": model["model_id"], "shape": self._shape,
                 "seconds": float(self._length), "hd": self._quality == "quality", "seed": seed}  # fmt: skip
         if model.get("sound"):  # (52.5) «Со звуком» and what is heard; a model without is not asked of it
             spec["sound"] = self._sound
