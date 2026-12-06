@@ -1287,7 +1287,8 @@ class FakeClient:
     def retention(self):
         return {"days": 90, "max_gb": 2.0, "usage": {"snapshots": {"bytes": 12 * 1024**2, "files": 3},
                                                      "screens": {"bytes": 0, "files": 0},
-                                                     "terminals": {"bytes": 3 * 1024**3, "files": 9}}}  # fmt: skip
+                                                     "terminals": {"bytes": 3 * 1024**3, "files": 9},
+                                                     "replaced": {"bytes": 5 * 1024**2, "files": 2}}}  # fmt: skip
 
     def set_retention(self, days, max_gb):
         self.log.append(("retention", days, max_gb))
@@ -13580,7 +13581,8 @@ def test_the_sidebar_is_as_wide_as_dragged(qapp):
 
 def test_what_the_hub_keeps_in_the_settings(qapp):
     """2026-10-28 (D30, Q4): «Настройки → Хаб» says how long and how much the hub keeps and what it takes now; the
-    limits are set there, and «Очистить старое сейчас» prunes at once."""
+    limits are set there, and «Очистить старое сейчас» prunes at once. («мелочи» Х17) The project's files a sandbox's
+    copy went over are kept and pruned too - the line names them."""
     from app.ui.main import QuickApp
 
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
@@ -13592,7 +13594,7 @@ def test_what_the_hub_keeps_in_the_settings(qapp):
         kept = app.retention
         assert (kept["days"], kept["maxGb"]) == ("90", "2")
         assert kept["usage"] == ("снимки файлов 12 МБ · снимки экрана 0 МБ · журналы терминалов 3,0 ГБ · "
-                                 "файлы из чатов 0 МБ · картинки 0 МБ")  # fmt: skip
+                                 "файлы из чатов 0 МБ · картинки 0 МБ · файлы, заменённые песочницей 5 МБ")  # fmt: skip
         app.setRetention("90", "2")  # nothing changed: nothing sent
         app.setRetention("тридцать", "2")
         assert app.flashError and not [e for e in client.log if e[0] == "retention"]

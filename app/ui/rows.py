@@ -70,10 +70,11 @@ CHAT_MODES = [
 
 
 def kept_text(usage: dict[str, dict[str, int]]) -> str:
-    """What the hub keeps on disk now, by kind (D30): «снимки файлов 12 МБ · снимки экрана 40 МБ · …»."""
+    """What the hub keeps on disk now, by kind (D30): «снимки файлов 12 МБ · снимки экрана 40 МБ · …»; («мелочи» Х17)
+    the project's files a sandbox's copy went over (data/replaced) are counted and pruned too."""
     names = [("snapshots", tr("снимки файлов")), ("screens", tr("снимки экрана")),
              ("terminals", tr("журналы терминалов")), ("files", tr("файлы из чатов")),
-             ("pictures", tr("картинки"))]  # fmt: skip
+             ("pictures", tr("картинки")), ("replaced", tr("файлы, заменённые песочницей"))]  # fmt: skip
     return " · ".join(f"{word} {mb((usage.get(kind) or {}).get('bytes', 0))}" for kind, word in names)
 
 
