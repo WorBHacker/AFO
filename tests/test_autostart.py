@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 from dataclasses import replace
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
@@ -160,6 +160,43 @@ def test_a_llama_swap_that_ends_at_once_does_not_hold_the_start(tmp_path):
                                                         ready_timeout=timeout))  # fmt: skip
         assert state == said, (code, state)  # the old code: "slow", after 60 s
         assert time.monotonic() - begun < (10 if code else 30)
+
+
+class SlowModels(BaseHTTPRequestHandler):
+    """A llama-swap that listens and answers /v1/models a second late."""
+
+    def log_message(self, *_args):
+        pass
+
+    def do_GET(self):
+        time.sleep(1.0)
+        data = b'{"data": []}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def test_a_llama_swap_that_is_down_is_seen_at_once_and_a_slow_one_still_answers():
+    """«Доделки» П3 (problem 155): Windows refuses a connection to a closed port of this computer only after ≈2 s - it
+    sends its first packet again -, and the look whether llama-swap answers gave up after 2 s: each look at one that is
+    down cost 2 s, a step of the wait for its start 2.6 s instead of 0.5. A port that listens accepts at once: the
+    connection to this computer's own address is given half a second; a llama-swap slow to answer still answers. Real
+    sockets on 127.0.0.1."""
+    down = f"http://127.0.0.1:{free_port()}"
+    began = time.monotonic()
+    assert not asyncio.run(autostart.answers(down))
+    assert time.monotonic() - began < 1.0  # the old code: ≈2 s
+    slow = ThreadingHTTPServer(("127.0.0.1", 0), SlowModels)
+    threading.Thread(target=slow.serve_forever, daemon=True).start()
+    try:
+        began = time.monotonic()
+        assert asyncio.run(autostart.answers(f"http://127.0.0.1:{slow.server_address[1]}"))
+        assert time.monotonic() - began >= 1.0
+    finally:
+        slow.shutdown()
+        slow.server_close()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a session; on Windows a process group of its own")

@@ -636,9 +636,18 @@ async def llama_swap_url(db, url: str) -> str:
     return _with_port(url, port)
 
 
+ANSWER_S = 2.0  # how long llama-swap may take to answer whether it is there
+# («доделки» П3) the connection to this computer itself: Windows refuses a closed port only after ≈2 s (it sends its
+# first packet again), so each look at a llama-swap that is down cost the whole ANSWER_S, and a step of the wait for
+# its start 2.6 s instead of 0.5; a port that listens accepts in milliseconds - «localhost» after its try of ::1
+# (0.25 s). One slow to answer is still given ANSWER_S
+CONNECT_S = {"127.0.0.1": 0.5, "::1": 0.5, "localhost": 1.0}
+
+
 async def answers(url: str, transport: httpx.AsyncBaseTransport | None = None) -> bool:
+    connect = CONNECT_S.get(urlsplit(url).hostname or "", ANSWER_S)
     try:
-        async with httpx.AsyncClient(timeout=2.0, transport=transport) as http:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(ANSWER_S, connect=connect), transport=transport) as http:
             response = await http.get(f"{url.rstrip('/')}/v1/models")
     except httpx.HTTPError:
         return False
