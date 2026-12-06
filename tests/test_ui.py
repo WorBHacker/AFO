@@ -11693,6 +11693,44 @@ def test_the_studios_lists_that_did_not_come_say_why(qapp):
         quick.close()
 
 
+def test_save_as_says_why_nothing_was_saved(app, tmp_path):
+    """«План исправлений мелочей», step О6: «Сохранить как…» of the Studio's picture, of a sound and of a joined film
+    did nothing and said nothing when what it was to save was not there (its file gone from the disk since it was
+    shown, a picture that never came into the window). Each says why now."""
+    client, view, audio, films = app.client, app.visual_view, app.audio_view, app.film_view
+    piece = {"id": "a1", "kind": "voice", "voice": "ryan", "words": "Звук.", "seconds": 1.0, "status": "done",
+             "error": "", "file": "2026-11/a1.wav"}  # fmt: skip
+    client.piece_list = [piece]
+    silent_wav(app.paths.media / "2026-11" / "a1.wav", 1.0)
+    joined = app.paths.media / "2026-11" / "film-f1-joined.mp4"
+    joined.write_bytes(b"MP4")
+    client.films_list = [{"id": "f1", "idea": "Лампа", "seconds": 15, "shape": "wide", "photo": "", "director": "",
+                          "model_id": "", "status": "ready", "error": "", "file": "2026-11/film-f1-joined.mp4",
+                          "fade": 0.0, "tokens": 0, "cost_usd": 0.0,
+                          "scenes": film_scenes("done", "done", "done", "done")}]  # fmt: skip
+    client.visual_jobs_list = [{"id": "v1", "prompt": "лиса", "model_id": "flux2-klein-4b", "status": "done",
+                                "width": 64, "height": 64, "seed": 7, "error": "", "seconds": 2.0,
+                                "file": "2026-11/v1.png"}]  # fmt: skip
+    client.visual_gone = {"v1"}  # its picture is not on the hub's disk any more: it never comes into the window
+    audio.load()
+    films.load()
+    view.load()
+    wait_until(lambda: not app.bg.busy and audio.playing and films.joined)
+    (app.paths.media / "2026-11" / "a1.wav").unlink()  # gone since it was shown
+    joined.unlink()
+    said = []
+    for save in (audio.saveAs, films.saveAs):
+        save(str(tmp_path / "out" / "копия"))
+        wait_until(lambda: not app.bg.busy)
+        said.append(app.flashText)
+    view.pick("v1")
+    wait_until(lambda: not app.bg.busy and view.shown_job().get("id") == "v1")
+    view.saveAs(str(tmp_path / "out" / "лиса"))
+    said.append(app.flashText)
+    assert len(set(said)) == 3 and all(w.startswith("Не сохранить: ") for w in said), said  # the old code: no word
+    assert not (tmp_path / "out").exists()  # nothing written
+
+
 def sent_size(png: str) -> QSize:
     """The size of a picture as it was sent to the hub: a PNG in base64."""
     return QImage.fromData(base64.b64decode(png), "PNG").size()

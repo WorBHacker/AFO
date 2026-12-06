@@ -311,7 +311,10 @@ class AudioView(QObject):
         """«Сохранить как…»: the piece in the player, a WAV, where the person said."""
         source = self._file(self._chosen_piece())
         target = QUrl(url).toLocalFile() if url.startswith("file:") else url
-        if source is None or not target:
+        if not target:
+            return
+        if source is None:  # said, not silent (step О6)
+            self.app.show_error(tr("Не сохранить: файла этого звука нет на диске"))
             return
         if not target.lower().endswith(".wav"):
             target += ".wav"

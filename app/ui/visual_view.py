@@ -1438,7 +1438,10 @@ class VisualView(QObject):
             return
         data = b"" if video is not None else self.provider.pictures.get(self._job.get("id", ""))
         path = QUrl(url).toLocalFile() if url.startswith("file:") else url
-        if (video is None and not data) or not path:
+        if not path:
+            return
+        if video is None and not data:  # said, not silent (step О6)
+            self.app.show_error(tr("Не сохранить: картинки нет в окне — её файл не пришёл из хаба"))
             return
         suffix = ".webp" if video is not None else ".png"
         if not path.lower().endswith(suffix):

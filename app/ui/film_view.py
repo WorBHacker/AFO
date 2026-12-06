@@ -1092,7 +1092,10 @@ class FilmView(QObject):
     def saveAs(self, url: str) -> None:
         """«Сохранить как…»: the joined film, an MP4."""
         source, target = self._joined(), QUrl(url).toLocalFile() if url.startswith("file:") else url
-        if source is None or not target:
+        if not target:
+            return
+        if source is None:  # said, not silent (step О6)
+            self.app.show_error(tr("Не сохранить: склеенного ролика нет на диске — соберите его заново"))
             return
         if not target.lower().endswith(".mp4"):
             target += ".mp4"
