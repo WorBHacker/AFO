@@ -5,7 +5,8 @@ snapshots (data/computer) and the terminals' logs
 runs, events and spending are kept always (D30; a chat the person deletes takes its own events with it,
 store.delete_conversation) - and so are the files and pictures their messages name
 (data/blobs); working copies of sent files (data/attachments, data/pasted) go like the snapshots, and so do the
-pictures «Нарисовать» keeps (data/media/<year-month>, 29.4б) - one sent into a chat is the chat's, in data/blobs.
+pictures «Нарисовать» keeps (data/media/<year-month>, 29.4б) - one sent into a chat is the chat's, in data/blobs -
+and the project's files a sandbox's copy went over (data/replaced, ВО117).
 
 The limits are the user's (`settings` row "retention", the window's «Настройки → Хаб → Хранение»); the hub prunes at
 its start and every PRUNE_EVERY_S. A snapshot still needed by a change younger than `days` stays; when it goes, the
@@ -214,7 +215,7 @@ def usage(root: Path) -> dict[str, dict[str, int]]:
     """How much each kind takes now: {kind: {bytes, files}}."""
     kinds = {"snapshots": _files(root / "snapshots", "*"), "screens": _files(root / "computer", "*/*.png"),
              "terminals": _files(root / "terminals", "*.log"), "files": _files(root / "blobs", "*"),
-             "pictures": _files(root / "media", "*/*")}  # fmt: skip
+             "pictures": _files(root / "media", "*/*"), "replaced": _files(root / "replaced", "**/*")}  # fmt: skip
     return {kind: {"bytes": sum(f[1] for f in found), "files": len(found)} for kind, found in kinds.items()}
 
 
@@ -234,6 +235,9 @@ def prune_all(db: Database, root: Path, now: float | None = None) -> dict[str, i
         "pictures": prune_copies(
             root / "media", "*/*", days=days, max_bytes=max_bytes, now=now, keep=db.call(director.kept)
         ),  # a film's files stay while the film is there (50.5)
+        # («мелочи» Х17, ВО117) the project's files a sandbox's copy went over (data/replaced/<chat>/<when>/<path>,
+        # hub/sandbox.py): nothing removed them - they go by the copies' term
+        "replaced": prune_copies(root / "replaced", "**/*", days=days, max_bytes=max_bytes, now=now),
     }
 
 

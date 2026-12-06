@@ -84,7 +84,7 @@ def test_screens_and_logs_go_past_the_term_and_over_the_size(tmp_path):
     removed = retention.prune_all(db, tmp_path)
     # 90 days by default
     assert removed == {"snapshots": 0, "screens": 0, "terminals": 1, "files": 0, "copies": 0,
-                       "pictures": 0}  # fmt: skip
+                       "pictures": 0, "replaced": 0}  # fmt: skip
     used = retention.usage(tmp_path)
     assert used["snapshots"] == {"bytes": 100, "files": 1} and used["terminals"]["files"] == 0
     db.close()
@@ -109,6 +109,21 @@ def test_files_sent_with_messages_stay_while_a_message_names_them(tmp_path):
     db.close()
 
 
+def test_files_kept_before_a_copy_went_over_them_go_by_the_copies_term(tmp_path):
+    """«Мелочи» Х17 (ВО117): «Применить» of a sandbox's copy keeps the project's own files a hidden one goes over -
+    data/replaced/<chat>/<when>/<path> - and nothing ever removed them: a `.env` lay there for good. Now they go as
+    the other copies do («Хранить копии»: the term and the size), the folders emptied with them."""
+    db = Database(tmp_path / "hub.db")
+    db.call(migrate)
+    old = aged(tmp_path / "replaced" / "c1" / "20260101-000000" / ".env", 120)
+    fresh = aged(tmp_path / "replaced" / "c1" / "20261201-000000" / "src" / "a.py", 2)
+    removed = retention.prune_all(db, tmp_path)
+    assert not old.exists() and fresh.exists()  # the old code: it stayed
+    assert removed["replaced"] == 1 and not old.parent.exists() and (tmp_path / "replaced" / "c1").is_dir()
+    assert retention.usage(tmp_path)["replaced"] == {"bytes": 100, "files": 1}
+    db.close()
+
+
 def test_pictures_drawn_go_past_the_term_and_over_the_size(tmp_path):
     """29.4б: data/media - the pictures «Нарисовать» keeps, by month - go like the snapshots (D30); a picture sent
     into a chat lives in the chat (data/blobs), kept with it."""
@@ -129,7 +144,8 @@ def test_the_database_answers_while_the_hub_walks_its_folders(tmp_path, monkeypa
     db = Database(tmp_path / "hub.db")
     db.call(migrate)
     for kept in ("snapshots/x", "computer/run/s.png", "blobs/" + "a" * 64, "attachments/c1/7/plan.txt",
-                 "pasted/p.png", "media/2026-01/old.png", "terminals/t1.log"):  # fmt: skip
+                 "pasted/p.png", "media/2026-01/old.png", "terminals/t1.log",
+                 "replaced/c1/20250101-000000/.env"):  # fmt: skip
         aged(tmp_path / kept, 400)
     db.call(lambda c: c.execute("INSERT INTO terminals (id, title, cwd, command, cols, rows, status, created_by,"
                                 " created_at, ended_at) VALUES ('t1', 'T', 'D:/', 'cmd', 80, 24, 'exited', 'app',"
@@ -155,9 +171,9 @@ def test_the_database_answers_while_the_hub_walks_its_folders(tmp_path, monkeypa
     for other in others:
         other.join()
     assert not held, f"the database waited while the hub walked data/{held[0]}"
-    assert sorted(walked) == ["attachments", "blobs", "computer", "media", "pasted", "snapshots"]
+    assert sorted(walked) == ["attachments", "blobs", "computer", "media", "pasted", "replaced", "snapshots"]
     assert removed == {"snapshots": 1, "screens": 1, "terminals": 1, "files": 1, "copies": 2, "pictures": 1,
-                       "goal_refs": 0}  # fmt: skip
+                       "replaced": 1, "goal_refs": 0}  # fmt: skip
     db.close()
 
 
@@ -206,11 +222,11 @@ def test_only_this_hubs_goals_lose_their_checkpoints(hub, repo, caplog):  # noqa
 
 def test_the_api_reads_sets_and_prunes(hub):  # noqa: F811
     found = hub.get("/v1/support/retention").json()
-    assert (found["days"], found["max_gb"]) == (90, 2.0) and set(found["usage"]) == {"snapshots", "screens",
-                                                                                      "terminals", "files",
-                                                                                      "pictures"}  # fmt: skip
+    assert (found["days"], found["max_gb"]) == (90, 2.0)
+    assert set(found["usage"]) == {"snapshots", "screens", "terminals", "files", "pictures", "replaced"}
     assert hub.put("/v1/support/retention", json={"days": 2, "max_gb": 1}).status_code == 422
     saved = hub.put("/v1/support/retention", json={"days": 30, "max_gb": 0.5}).json()
     assert (saved["days"], saved["max_gb"]) == (30, 0.5)
     pruned = hub.post("/v1/support/retention/prune").json()
-    assert set(pruned["removed"]) == {"snapshots", "screens", "terminals", "files", "copies", "pictures", "goal_refs"}
+    assert set(pruned["removed"]) == {"snapshots", "screens", "terminals", "files", "copies", "pictures", "replaced",
+                                      "goal_refs"}  # fmt: skip
