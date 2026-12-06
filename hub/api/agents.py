@@ -307,7 +307,8 @@ async def message_run(run_id: str, body: Message, request: Request,
         except autonomous.AutonomyError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"answered": waiting["id"]}
-    state.autonomy.notify(run_id, f"The user writes to you now - take it into account from your next step: {text}")
+    said = f"The user writes to you now - take it into account from your next step: {text}"
+    await state.autonomy.notify(run_id, said)  # kept in the database till read (A8): a restart loses no word
     await state.bus.publish("agent.run", {"run_id": run_id, "message": text})
     return {"noted": True}
 

@@ -1848,6 +1848,7 @@ class AgentRunner:
                 (status, outcome.detail or None, steps_made(conn, run_id), money_spent(conn, run_id), worked,
                  utc_now(), run_id),
             )  # fmt: skip
+            autonomous.drop_notices(conn, run_id)  # (A8) what it was to hear is nobody's now
             conn.execute(  # a batch's task: the board says how it ended (16.1); one with criteria - checked next (16.3)
                 "UPDATE delegated_tasks SET status = CASE WHEN ? = 'done' AND criteria IS NOT NULL THEN 'checking'"
                 " ELSE ? END, answer = ?, detail = ?, ended_at = ? WHERE run_id = ? AND status IN ('running',"

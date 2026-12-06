@@ -877,7 +877,7 @@ class ChatService:
                                                                   cancelled=True))  # fmt: skip
                     outcome.status = "cancelled"
                     return
-                for notice in self.autonomy.take_notices(conversation_id):
+                for notice in await self.autonomy.take_notices(conversation_id):  # kept in the database (A8)
                     await self._hub_note(conversation_id, notice)
             if not cloud and rank(ASKER.get()) > 1 and self.card.person_busy():  # work without the person waits
                 # while their local turn goes on (portion 6): llama-swap would swap the two models at each request

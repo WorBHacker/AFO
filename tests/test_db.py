@@ -29,6 +29,7 @@ def test_fresh_database_gets_every_migration(db):
         r[0] for r in db.call(lambda c: c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall())
     }
     assert {"clients", "settings", "models", "conversations", "messages", "usage", "events"} <= tables
+    assert "run_notices" in tables  # 073 (A8): what a task is to hear, kept through a restart
 
 
 def test_second_run_applies_nothing(db):

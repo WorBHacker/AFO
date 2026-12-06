@@ -2,9 +2,11 @@
 failures that call for another way, the user approving the plan (or each step), a question and its answer, nudges
 when the model stops before its report, a pause, the user's own plan, the planner handing over to the run's model."""
 
+import asyncio
 import json
 import sqlite3
 import sys
+import threading
 import time
 
 import pytest
@@ -540,6 +542,45 @@ def test_a_step_is_checked_against_what_it_changed(hub, repo):  # noqa: F811
     assert report["goal_met"] is False and report["changed"] == ["README.md", "count.txt"]
     assert report["unlisted"] == ["README.md"] and report["unchanged"] == ["docs/guide.md"]
     assert report["broken"] == ["условие «не трогать: README.md» — изменён README.md"]
+
+
+class Gate(Scripted):
+    """A Scripted model whose first request waits till the test opens the gate."""
+
+    def __init__(self, name, script):
+        super().__init__(name, script)
+        self.gate = threading.Event()
+
+    async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+        while not self.gate.is_set() and not cancel.is_set():
+            await asyncio.sleep(0.02)
+        async for event in super().stream_chat(model_ref, messages, effort, cancel, tools):
+            yield event
+
+
+def test_the_persons_plan_before_the_agents_keeps_where_the_run_began(hub, repo):  # noqa: F811
+    """«План исправлений мелочей» A8 (A9): where the files stood as the run began (`baselines`) was written only with
+    the agent's own first plan. The person made the plan first - while the agent was looking around - and it was never
+    written: the run's diff at «finish» was empty, a file the condition «готово» forbids was changed and «goal met»
+    was taken, the report saying nothing changed. Now the person's first plan writes it too."""
+    agent = use(hub, Gate("agent", [
+        [("run_command", {"project": "proj", "command": shell("Add-Content README.md 'more'",
+                                                              "echo more >> README.md")})],  # unseen at the call
+        [("finish", {"summary": "Посчитал.", "goal_met": True})],  # not taken: README.md changed
+        [("finish", {"summary": "Посчитал, но README изменён.", "goal_met": False})],
+        "Готово.",
+    ]))  # fmt: skip
+    condition = "число строк названо; не трогать: README.md"
+    run_id = start(hub, profile_id=trusted_agent(hub, repo), done_when=condition, project_ids=None)
+    wait(lambda: agent.prompts == [] and hub.get(f"/v1/runs/{run_id}").json()["status"] == "running")
+    made = hub.put(f"/v1/runs/{run_id}/plan", json={"steps": [{"title": "Посчитать строки", "check": "число"}],
+                                                    "reason": "мой план"})  # fmt: skip
+    assert made.status_code == 200 and made.json()["version"] == 1 and made.json()["made_by"] == "app"
+    agent.gate.set()
+    run = ended(hub, run_id)
+    said = results(agent)
+    assert said[1].startswith("not saved: the condition «не трогать: README.md» is broken"), said[1]  # old: saved
+    assert run["report"]["goal_met"] is False and run["report"]["changed"] == ["README.md"]
 
 
 def test_questions_come_with_answers_to_pick_in_a_task_and_in_a_chat(hub):  # noqa: F811

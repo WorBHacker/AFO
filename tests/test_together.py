@@ -1507,6 +1507,51 @@ def test_a_tasks_check_the_hub_stopped_under_gives_no_verdict(served, repo, tmp_
         last.close()
 
 
+def test_the_persons_word_to_a_task_outlives_a_restart(served, monkeypatch):
+    """«План исправлений мелочей» A8 (A9): what the person writes to a running task is read before its next step - and
+    was kept in the hub's memory only. The person wrote, the hub stopped (closed, an update) before the task's next
+    step, and after the restart the task went on without the word. Now it is kept in the database (073) till the task
+    reads it. The hub really stops, the next starts on the same data."""
+
+    class Waits(Scripted):
+        """Its first request waits - the person writes and the hub stops there; then it reports."""
+
+        def __init__(self):
+            super().__init__("agent", [[("finish", {"summary": "Посчитано.", "goal_met": False})]])
+            self.waiting = threading.Event()
+
+        async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+            if not self.prompts:
+                self.prompts.append(messages)
+                self.waiting.set()
+                while not cancel.is_set():
+                    await asyncio.sleep(0.02)
+                return
+            async for event in super().stream_chat(model_ref, messages, effort, cancel, tools):
+                yield event
+
+    agent = Waits()
+    the_next_hub_has(monkeypatch, agent)
+    served.app.state.gateway.register(agent)
+    assert served.http.post("/v1/models/sync").status_code == 200
+    body = {"goal": "Посчитать строки в README", "done_when": "число строк названо", "model_id": "agent/m",
+            "autonomy": "free", "project_ids": []}  # fmt: skip
+    run_id = served.http.post("/v1/runs/autonomous", json=body).json()["id"]
+    assert agent.waiting.wait(20)
+    written = served.http.post(f"/v1/runs/{run_id}/message", json={"text": "Считай только непустые строки"})
+    assert written.json() == {"noted": True}
+    served.close()
+
+    after = cc.LiveHub()
+    try:
+        wait(lambda: after.http.get(f"/v1/runs/{run_id}").json()["status"] in ("done", "error", "cancelled"),
+             timeout=30)  # fmt: skip
+        heard = [m["content"] for m in agent.prompts[-1] if m["role"] == "user"]
+        assert len(agent.prompts) > 1 and any("Считай только непустые строки" in str(h) for h in heard), heard
+    finally:
+        after.close()
+
+
 def test_a_paused_task_is_paused_still_after_the_restart(served, monkeypatch):
     """The agents' audit, #8: an autonomous task's pause lived in the hub's memory only. The user paused a task and
     closed AFO (or an update restarted the hub): at the next start the task went on by itself, as any run under way -
