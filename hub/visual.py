@@ -813,6 +813,13 @@ class Visual:
         self._note = ""  # what a chat waiting for the card is told while a film keeps it (`keep`)
         self.enhance: enhance.Enhance | None = None  # «Улучшить ролик»'s programs (54.5), set by the server
         self._enhancing: asyncio.Event | None = None  # the «Стоп» of the video being improved now
+        self._waits_chat: str | None = None  # («доделки» П11) the improvement waiting for a local answer to end
+
+    def shown(self, found: dict[str, Any]) -> dict[str, Any]:
+        """A job as the window is given it in a list or alone: its row and («доделки» П11) `waits` - "chat" while
+        the improvement waits for a local chat's answer to end; "" - nothing. The event alone said it: a window that
+        read the list meanwhile - opened, reconnected - showed «улучшаю…» till the next progress."""
+        return found | {"waits": "chat" if found.get("id") == self._waits_chat else ""}
 
     async def start(self) -> int:
         """Pictures and videos a stopped hub left going or waiting are failed: llama-swap let them go with it - each in
@@ -1895,6 +1902,7 @@ class Visual:
             await self._said(job_id, round(share * 100), 100, time.monotonic() - start)
 
         async def waits(chat: bool) -> None:  # («доделки» П11) the window says it waits - not «улучшаю…», 0 %
+            self._waits_chat = job_id if chat else None  # and a list read meanwhile says it too (`shown`)
             await self._bus.publish("visual.progress", {"id": job_id, "step": 0, "steps": 0, "preview": "",
                                                         "waits": "chat" if chat else ""}, persist=False)  # fmt: skip
 
@@ -1927,6 +1935,7 @@ class Visual:
             return
         finally:
             self._enhancing = None
+            self._waits_chat = None
         poster = target.with_suffix(POSTER_SUFFIX)
         try:
             await self.with_ffmpeg(poster, lambda program: ffmpeg.poster(program, target, poster))

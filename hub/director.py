@@ -504,6 +504,13 @@ class Director:
         self._stops: dict[str, asyncio.Event] = {}  # «Стоп» of a film's question or filming
         self._tasks: dict[str, asyncio.Task] = {}  # the films at work in the background: written, shot, joined
         self._locks: dict[str, asyncio.Lock] = {}  # a film's change, one at a time (`one_at_a_time`)
+        self._waits_chat: set[str] = set()  # («доделки», after П11) films whose sound waits for a local answer
+
+    def shown(self, found: dict[str, Any]) -> dict[str, Any]:
+        """A film as the window is told it and reads it: its row and («доделки», after П11) `waits` - "chat" while its
+        sound waits for a local chat's answer to end before the models are unloaded; "" - nothing. It said «делаю
+        звук и склеиваю ролик…» all the while."""
+        return found | {"waits": "chat" if found.get("id") in self._waits_chat else ""}
 
     async def start(self) -> int:
         """Films a stopped hub left being written, shot or joined are ready again - the scenes not filmed are
@@ -562,6 +569,7 @@ class Director:
 
         found = await self._db.acall(write)
         if found is not None:
+            found = self.shown(found)
             await self._bus.publish("film.changed", {"film": found}, persist=False)
         return found
 
@@ -852,6 +860,7 @@ class Director:
                                 error=tr("внутренняя ошибка хаба — подробности в журнале"))  # fmt: skip
         finally:
             self._tasks.pop(film_id, None)
+            self._waits_chat.discard(film_id)  # a wait a failure ended without its word
 
     @one_at_a_time
     async def edit_scene(self, film_id: str, n: int, spec: dict[str, Any]) -> dict[str, Any]:
@@ -1417,6 +1426,11 @@ class Director:
             return listens and fx["scene"]["heard"].get("made", {}).get("file") != fx["path"].name
 
         going = [fx for fx in sounds if not fx["path"].is_file() or unheard(fx)]
+
+        async def waits(chat: bool) -> None:  # («доделки», after П11) the window says what the film's sound waits for
+            (self._waits_chat.add if chat else self._waits_chat.discard)(film_id)
+            await self._changed(film_id)
+
         try:
             for fx in going:  # a sound made before, not heard yet: its first take
                 if fx["path"].is_file():
@@ -1424,7 +1438,7 @@ class Director:
             for n in range(FX_TAKES if listens else 1):
                 making = [fx for fx in going if not take(fx, n).is_file()]
                 if making or todo:
-                    async with self._sound.working(stop):
+                    async with self._sound.working(stop, waits):
                         for path, make in todo:
                             if stop.is_set():
                                 raise SoundError(tr("остановлено"))

@@ -26,7 +26,7 @@ from ..hub_client import HubError
 from .enhance_view import improvement
 from .install_view import gb, part_loading
 from .models import ITEM_ROLES, RowModel
-from .visual_view import STATUS, improving, seconds_text, still_of
+from .visual_view import SOUND_WORDS, STATUS, WAITS_CHAT, improving, seconds_text, still_of, too_long
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -434,6 +434,8 @@ class FilmView(QObject):
         if status == "writing":
             return tr("режиссёр пишет сценарий…")
         if status == "joining":
+            if film.get("waits") == "chat":  # («доделки», after П11) its sound waits for a chat's answer to end
+                return tr(WAITS_CHAT)
             if self.voice and any(s.get("speaks") and s.get("say") for s in scenes):  # (57.4) MuseTalk: minutes
                 return tr("делаю звук, губы под голос и склеиваю ролик…")
             return tr("делаю звук и склеиваю ролик…") if self.addsSound else tr("склеиваю ролик…")
@@ -853,6 +855,11 @@ class FilmView(QObject):
         """What music the film needs, in words: the engine makes it by them."""
         words = " ".join(words.split())
         if words == self.musicWords or self.busy:
+            return
+        # («доделки», after П7) longer than the hub keeps: said before it is sent, as «Аудио» does - the hub's refusal
+        # came after the sheet was closed
+        if said := too_long(tr("Описание музыки"), words, SOUND_WORDS):
+            self.app.flash(said, error=True, ms=6000)
             return
         self._music_words = words
         self._added({"music_words": words}, N_("Описание музыки не сохранить: {error}"))

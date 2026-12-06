@@ -213,14 +213,15 @@ async def improve_frame(request: Request, client: Annotated[Client, Depends(requ
 
 @router.get("/jobs")
 async def jobs(request: Request, client: Annotated[Client, Depends(require_app)], limit: int = 50) -> dict:
-    return {"jobs": await request.app.state.db.acall(lambda conn: v.jobs(conn, max(1, min(limit, 500))))}
+    found = await request.app.state.db.acall(lambda conn: v.jobs(conn, max(1, min(limit, 500))))
+    return {"jobs": [_visual(request).shown(j) for j in found]}  # («доделки» П11) with what one waits for
 
 
 async def _job(request: Request, job_id: str) -> dict:
     found = await request.app.state.db.acall(lambda conn: v.job(conn, job_id))
     if found is None:
         raise HTTPException(status_code=404, detail=tr("нет такой картинки"))
-    return found
+    return _visual(request).shown(found)
 
 
 @router.get("/jobs/{job_id}")

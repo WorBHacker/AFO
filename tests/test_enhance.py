@@ -641,9 +641,13 @@ def test_an_improvement_that_waits_for_a_local_answer_says_so(stand, monkeypatch
     while "chat" not in said(job_id) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert said(job_id)[:1] == ["chat"]  # the old code: no word of it - «улучшаю…», 0 %
+    # and a window that reads the list meanwhile - opened, reconnected - hears it too, not only from the event
+    listed = next(j for j in hub.get("/v1/visual/jobs").json()["jobs"] if j["id"] == job_id)
+    assert listed.get("waits") == "chat" and hub.get(f"/v1/visual/jobs/{job_id}").json()["job"].get("waits") == "chat"
     done = wait_job(hub, job_id, "done", "failed", "cancelled")
     assert answer.result(20) == ("stop", "слово " * 20) and done["status"] == "done"
     assert said(job_id)[1] == ""  # the wait is over: said before the improvement's own steps
+    assert hub.get(f"/v1/visual/jobs/{job_id}").json()["job"].get("waits") == ""
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")

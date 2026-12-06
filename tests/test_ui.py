@@ -16715,6 +16715,12 @@ def test_the_directors_film_gets_a_narrator_music_and_the_parts_of_sound_by_clic
         wait_until(lambda: not sheet.property("opened") and not app.bg.busy)
         assert client.film_calls[-1] == ("update", "f1", {"music_words": "calm warm piano"})
         assert summary.property("text") == "диктор: Серена — женский · музыка по описанию"
+        # («доделки», after П7) longer than the hub keeps: said before it is sent, as in «Аудио» - it was sent, and
+        # the hub's refusal came after the sheet was closed
+        calls = len(client.film_calls)
+        films.setMusicWords("piano " * 120)
+        wait_until(lambda: "длиннее 600 знаков" in app.flashText)
+        assert len(client.film_calls) == calls and films.musicWords == "calm warm piano"
 
         click(window, item_named(director, "filmAdded"))  # the user's own music
         wait_until(lambda: sheet.property("opened"))
@@ -17462,6 +17468,43 @@ def test_the_studio_says_when_an_improvement_or_a_sound_waits_for_a_chats_answer
         assert audio.pieces[0]["note"] == waiting  # the old code: «в очереди»
         app.on_event({"type": "sound.piece", "payload": {"piece": {**piece, "status": "running", "waits": ""}}})
         assert audio.pieces[0]["note"] == "делаю…"
+
+        # («доделки», after П11) the film's join whose sound waits for the chat: it said «делаю звук и склеиваю…»
+        joining = {**client.films_list[0], "status": "joining", "voice": "", "music": "", "waits": "chat"}
+        app.on_event({"type": "film.changed", "payload": {"film": joining}})
+        wait_until(lambda: films.statusText == waiting)
+        app.on_event({"type": "film.changed", "payload": {"film": {**joining, "waits": ""}}})
+        wait_until(lambda: films.statusText != waiting)
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_studio_list_read_while_an_improvement_waits_for_a_chats_answer_says_so(qapp):
+    """«Доделки», after П11: the wait of «Улучшить» for a local chat's answer was said by the progress event alone - a
+    window that read the Studio's list meanwhile (opened, its hub reconnected) said «улучшаю…» till the next
+    progress. Now the hub's list says it too (`waits`), and the window takes it from there. Real QML."""
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.visual_jobs_list = [{"id": "e1", "kind": "video", "prompt": "Лампа на столе", "model_id": "enhance",
+                                    "status": "running", "width": 64, "height": 64, "frames": 0, "fps": 24, "seed": 0,
+                                    "error": "", "seconds": None, "file": "", "film_id": "",
+                                    "enhance": {"size": None, "motion": "slow2"}, "waits": "chat"}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.visual_view
+        view.open("")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and view.queue)
+        view.pick("e1")
+        waiting = "ждёт конца ответа чата"
+        assert view.queue[0]["words"] == waiting and view.statusText == waiting  # the old code: «улучшаю…»
         assert quick.warnings == []
     finally:
         quick.close()

@@ -50,7 +50,7 @@ async def _film(request: Request, film_id: str) -> dict:
     found = await request.app.state.db.acall(lambda conn: d.film(conn, film_id))
     if found is None:
         raise HTTPException(status_code=404, detail=tr("нет такого фильма"))
-    return found
+    return _director(request).shown(found)  # («доделки», after П11) with what its sound waits for
 
 
 class Photo(BaseModel):
@@ -116,7 +116,8 @@ class Join(BaseModel):
 
 @router.get("")
 async def films(request: Request, client: Annotated[Client, Depends(require_app)], limit: int = 50) -> dict:
-    return {"films": await request.app.state.db.acall(lambda conn: d.films(conn, max(1, min(limit, 200))))}
+    found = await request.app.state.db.acall(lambda conn: d.films(conn, max(1, min(limit, 200))))
+    return {"films": [_director(request).shown(f) for f in found]}
 
 
 @router.post("")

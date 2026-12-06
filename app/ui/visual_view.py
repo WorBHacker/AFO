@@ -873,6 +873,8 @@ class VisualView(QObject):
             self._progress.pop(job_id, None)
             self._clock.pop(job_id, None)
             self._waits.pop(job_id, None)
+        elif job.get("waits"):  # («доделки», after П11) one asked for alone says its wait too
+            self._waits[job_id] = str(job["waits"])
         if job_id == self._job.get("id"):
             self._job = job
             if job.get("status") != "running":
@@ -1058,6 +1060,8 @@ class VisualView(QObject):
                 self._progress.pop(j["id"], None)
                 self._clock.pop(j["id"], None)
                 self._waits.pop(j["id"], None)
+            elif j.get("waits"):  # («доделки», after П11) the hub's list says the wait too: a window opened meanwhile
+                self._waits[j["id"]] = str(j["waits"])
             if j["status"] == "done" and j.get("kind") != "video":  # a video plays from its file (29.8б)
                 self._fetch(j["id"])
         shown = self._job.get("id")

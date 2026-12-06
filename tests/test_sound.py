@@ -1470,6 +1470,48 @@ def test_a_piece_of_sound_that_waits_for_a_local_answer_says_so(stand):
     assert answer.result(20) == ("stop", "слово " * 30) and made["status"] == "done" and not made.get("waits")
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_films_join_whose_sound_waits_for_a_local_answer_says_so(stand, monkeypatch, tmp_path):
+    """«Доделки», after П11: a film's join whose sound waits for a local answer going on to end before it unloads the
+    models said «делаю звук и склеиваю ролик…» all the while - the film's sound work took the card without telling
+    the wait. Now the film, as it is told and as it is read, «waits» for the chat - and nothing once the wait is over.
+    The answer is a real one, over HTTP, from the stand-in of llama-swap; ffmpeg is the real one."""
+    from hub import ffmpeg
+    from tests.test_director import _film_of, _until
+    from tests.test_ffmpeg import _solid, animated_webp
+    from tests.test_visual import _install, answering
+
+    hub = stand  # noqa: F811
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    model = tmp_path / "film.gguf"
+    model.write_bytes(b"x")
+    _install(hub, "film", SILENT, [{"role": "diffusion-model", "repo": "test/Film-GGUF", "path": model.name,
+                                    "size": 1, "at": str(model)}])  # fmt: skip
+    FakeDrawSwap.filmed = animated_webp([_solid((20, 40, 30 + 3 * k)) for k in range(73)], 64, 64)
+    install(hub, "effects")
+    film_id = _film_of(hub, [{"mode": "text", "words": "Дождь", "prompt": "rain falls", "frames": 73,
+                              "sound_words": "thunder"}])  # fmt: skip
+    assert hub.post(f"/v1/films/{film_id}/shoot").status_code == 200
+    _until(hub, film_id, lambda f: f["status"] == "ready" and all(s["status"] == "done" for s in f["scenes"]))
+    FakeDrawSwap.steps_s = 0.1
+    answer, _got = answering(hub, ["слово "] * 30)  # three seconds of an answer
+    assert hub.post(f"/v1/films/{film_id}/join").status_code == 200
+
+    def told() -> list:
+        return [p["film"].get("waits") for kind, p in list(hub.seen) if kind == "film.changed"
+                and p["film"]["id"] == film_id]  # fmt: skip
+
+    deadline = time.monotonic() + 10
+    while "chat" not in told() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert "chat" in told()  # the old code: no word of the wait
+    assert hub.get(f"/v1/films/{film_id}").json()["film"].get("waits") == "chat"  # and as it is read meanwhile
+    joined = _until(hub, film_id, lambda f: f["status"] == "ready", 60)
+    assert answer.result(20) == ("stop", "слово " * 30) and joined["file"] and not joined["error"]
+    assert hub.get(f"/v1/films/{film_id}").json()["film"].get("waits") == "" and told()[-1] == ""
+
+
 def test_a_local_answer_let_through_as_the_sound_takes_the_card_waits_for_the_sound(hub):  # noqa: F811
     """The Studio's audit, С10: a local answer waiting at the card's gate was let through when the Studio gave the card,
     and counted as going on only a loop step or more later. A piece of sound taking the card in that step looked for

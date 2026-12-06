@@ -1478,6 +1478,7 @@
  "Описание": "Description",
  "Описание для модели видео (по-английски)": "Description for the video model (in English)",
  "Описание звука": "The sound's description",
+ "Описание музыки": "Music description",
  "Описание музыки не сохранить: {error}": "Could not save the music's description: {error}",
  "Описание, например: REST /api, порт 8000": "Description, for example: REST /api, port 8000",
  "Опишите идею ролика и нажмите «Собрать сценарий» — режиссёр разложит его на сцены": "Describe the film's idea and press “Write the storyboard” — the director will lay it out in scenes",
