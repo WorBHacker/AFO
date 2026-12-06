@@ -136,7 +136,9 @@ FILM_FIELDS = ("idea", "seconds", "shape", "photo", "director", "model_id", "sta
                "tokens", "cost_usd", "checks", "checking", "sound", "voice", "music", "music_words",
                "music_file")  # fmt: skip
 SCENE_FIELDS = ("mode", "words", "prompt", "frames", "seed", "job_id", "status", "error", "cfg", "tries", "verdict",
-                "reason", "sound_words", "say", "heard", "speaks", "lips")  # fmt: skip
+                "reason", "sound_words", "say", "heard", "speaks", "lips", "before")  # fmt: skip
+# («мелочи» С9) what of a scene's take before a new one is kept in its row (`before`, JSON) and given back
+BEFORE = ("status", "job_id", "heard", "tries", "verdict", "reason")
 UNLOOKED = {"cfg": None, "tries": 0, "verdict": "", "reason": ""}  # a scene the look has said nothing of (51.1)
 
 
@@ -159,7 +161,7 @@ def _film(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
         "LEFT JOIN visual_jobs j ON j.id = s.job_id WHERE s.film_id = ? ORDER BY s.n", (row["id"],),
     ).fetchall()  # fmt: skip
     # (57.4) `lips`: {job, key} of the clip with its lips made - JSON as `heard` is
-    listed = [{k: s[k] for k in s.keys() if k != "film_id"} | {"heard": heard_of(s["heard"]),  # noqa: SIM118
+    listed = [{k: s[k] for k in s.keys() if k not in ("film_id", "before")} | {"heard": heard_of(s["heard"]),  # noqa: SIM118
               "speaks": bool(s["speaks"]), "lips": heard_of(s["lips"])} for s in scenes]  # fmt: skip
     # (54.5) its joined video improved: the Studio's jobs, the newest first
     improved = [dict(j) | {"enhance": json.loads(j["enhance"])} for j in conn.execute(
@@ -464,7 +466,11 @@ def kept(conn: sqlite3.Connection) -> set[str]:
     names = {f"film-{row[0]}" for row in conn.execute("SELECT id FROM films")}
     lipped = {str(heard_of(row[0]).get("job") or "") for row in conn.execute(
         "SELECT lips FROM film_scenes WHERE lips != ''")} - {""}  # (57.4) the clips with their lips made  # fmt: skip
-    return names | lipped | {row[0] for row in conn.execute("SELECT job_id FROM film_scenes WHERE job_id IS NOT NULL")}
+    # («мелочи» С9) a scene's take before the new one being filmed: given back if that one does not come out
+    before = {str(heard_of(row[0]).get("job_id") or "") for row in conn.execute(
+        "SELECT before FROM film_scenes WHERE before != ''")} - {""}  # fmt: skip
+    clips = {row[0] for row in conn.execute("SELECT job_id FROM film_scenes WHERE job_id IS NOT NULL")}
+    return names | lipped | before | clips
 
 
 def one_at_a_time(method: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
@@ -501,7 +507,9 @@ class Director:
 
     async def start(self) -> int:
         """Films a stopped hub left being written, shot or joined are ready again - the scenes not filmed are
-        «not filmed»: «Продолжить» goes on from them. How many."""
+        «not filmed»: «Продолжить» goes on from them. How many. («Мелочи» С9) A scene that was being filmed anew has
+        its take before back (`before`), when its clip is here - as `_take` gives it back to a take that does not
+        come out."""
 
         def mend(conn: sqlite3.Connection) -> int:
             left = [
@@ -511,7 +519,15 @@ class Director:
                 has = conn.execute("SELECT 1 FROM film_scenes WHERE film_id = ?", (film_id,)).fetchone()
                 update_film(conn, film_id, status="ready" if has else "draft", checking=0,
                             error=tr("хаб перезапускался — «Продолжить» снимет то, что не снято"))  # fmt: skip
+            for scene in conn.execute("SELECT film_id, n, before FROM film_scenes WHERE status = 'filming' AND "
+                                      "before != ''").fetchall():  # fmt: skip
+                was = heard_of(scene["before"])
+                clip = visual.job(conn, str(was.get("job_id") or ""))
+                if clip is not None and self._studio.file(clip) is not None:
+                    update_scene(conn, scene["film_id"], scene["n"], **{k: was[k] for k in BEFORE if k in was},
+                                 error="")  # fmt: skip
             conn.execute("UPDATE film_scenes SET status = 'new', error = '' WHERE status = 'filming'")
+            conn.execute("UPDATE film_scenes SET before = '' WHERE before != ''")
             return len(left)
 
         return await self._db.acall(mend)
@@ -978,7 +994,7 @@ class Director:
             """The take before is the scene's again - if there was one and its clip is here."""
             if clip is None or self._studio.file(clip) is None:
                 return False
-            fields = {**before, "error": "", **(looked or {})}
+            fields = {**before, "error": "", **(looked or {}), "before": ""}
             film_file = joined if self.own(joined) is not None else ""
 
             def write(conn: sqlite3.Connection) -> None:
@@ -996,20 +1012,23 @@ class Director:
                 await self._scene(film_id, n, status="failed", error=str(exc))
             return None, tr("сцена {n} не снята: {error}", n=n, error=exc)
         await self._db.acall(lambda conn: update_film(conn, film_id, file=""))  # the joined film is of the old
-        await self._scene(film_id, n, status="filming", error="", job_id=job["id"], heard="")
+        # («мелочи» С9) the take before is kept in the scene's row too, not in memory alone: the cleanup of old
+        # pictures leaves its clip, and a hub that dies meanwhile gives it back when it starts (`start`)
+        kept_before = json.dumps({**before, **(looked or {})}, ensure_ascii=False) if clip is not None else ""
+        await self._scene(film_id, n, status="filming", error="", job_id=job["id"], heard="", before=kept_before)
         await self._bus.publish("film.progress", {"id": film_id, "scene": n, "job": job["id"]}, persist=False)
         done = await self._studio.until_done(job["id"], stop)
         if done is not None and done["status"] == "done":
             await self._db.acall(lambda conn: _stale_after(conn, film_id, n))
-            await self._scene(film_id, n, status="done")
+            await self._scene(film_id, n, status="done", before="")
             return done, ""
         if stop.is_set():
             if not await back():
-                await self._scene(film_id, n, status="new", error="")
+                await self._scene(film_id, n, status="new", error="", before="")
             return None, ""
         said = (done or {}).get("error") or tr("видео не снято")
         if not await back():
-            await self._scene(film_id, n, status="failed", error=said)
+            await self._scene(film_id, n, status="failed", error=said, before="")
         return None, tr("сцена {n} не снята: {error}", n=n, error=said)
 
     async def _look(self, found: dict[str, Any], model: dict[str, Any], n: int, job: dict[str, Any],

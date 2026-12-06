@@ -278,3 +278,29 @@ def test_the_games_remembered_before_are_forgotten_once(tmp_path, monkeypatch):
         assert {key: after.get(key) for key in kept} == kept
     finally:
         database.close()
+
+
+def test_a_scenes_take_before_gets_its_place_in_the_scenes_row(tmp_path, monkeypatch):
+    """«Мелочи» С9: migration 074 gives a film's scene the place for its take before a new one (`before`, JSON; ''
+    - none), kept there while the new take is filmed: a hub that dies meanwhile gives it back when it starts. The
+    scenes filmed before it are as they were. (073 is another step's, on its own branch.)"""
+    every = available_migrations()
+    monkeypatch.setattr(migrate_module, "available_migrations", lambda: [m for m in every if m[0] < 74])
+    database = Database(tmp_path / "hub.db")
+    try:
+        database.call(migrate)
+
+        def filmed(conn):
+            conn.execute("INSERT INTO films (id, idea, seconds) VALUES ('f1', 'Лампа', 5)")
+            conn.execute("INSERT INTO film_scenes (film_id, n, mode, prompt, frames, job_id, status) VALUES "
+                         "('f1', 1, 'picture', 'a lamp', 25, 'j1', 'done')")  # fmt: skip
+
+        database.call(filmed)
+        monkeypatch.setattr(migrate_module, "available_migrations", lambda: every)
+        assert 74 in database.call(migrate)
+        row = database.call(lambda conn: conn.execute("SELECT job_id, status, before FROM film_scenes").fetchone())
+        assert tuple(row) == ("j1", "done", "")
+        assert dict(database.call(lambda conn: conn.execute(
+            "SELECT version, name FROM schema_migrations").fetchall()))[74] == "scene_before"  # fmt: skip
+    finally:
+        database.close()

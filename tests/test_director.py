@@ -365,6 +365,18 @@ def test_a_take_that_does_not_come_out_leaves_the_scene_its_take_before(hub):  #
     stopped = hub.portal.call(state.director.stop, film_id)
     assert first(stopped) == ("done", take, "") and (stopped["error"], stopped["file"]) == ("", joined)
 
+    # («мелочи» С9) the take before was kept in memory alone: a hub that died while the new one was filmed came back
+    # with the scene «не снята», the new job's - and meanwhile the cleanup of old pictures no longer knew the take
+    # before as the film's. Now it is in the scene's row: kept, and given back when the hub starts again
+    hub.portal.call(lambda: state.director.shoot(film_id, only=1))
+    filming = _until(hub, film_id, lambda f: f["scenes"][0]["status"] == "filming" and f["scenes"][0]["job_id"] != take)
+    assert take in state.db.call(director.kept)  # the old code: not the film's while the new take is filmed
+    hub.portal.call(state.director.start)  # as a hub started again after it died: the film is mended
+    mended = state.db.call(lambda conn: director.film(conn, film_id))
+    assert first(mended) == ("done", take, "")  # the old code: ('new', <the new job>, '')
+    assert mended["status"] == "ready" and filming["scenes"][0]["job_id"] not in state.db.call(director.kept)
+    hub.portal.call(state.director.stop, film_id)  # the shooting this test's hub still has going
+
     FakeDrawSwap.video_polls = 3  # a take that comes out is the scene's, and the joined film is of the old one
     anew = shot(only=1)
     assert anew["scenes"][0]["status"] == "done" and anew["scenes"][0]["job_id"] != take
