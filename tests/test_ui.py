@@ -11617,6 +11617,82 @@ def test_a_films_status_is_said_whole_and_the_studios_colour_follows_the_state(q
         quick.close()
 
 
+def test_the_studios_lists_that_did_not_come_say_why(qapp):
+    """«План исправлений мелочей», step О6: «Аудио»'s pieces and parts, «Режиссёр»'s films, the Studio's latest jobs
+    and «Улучшить ролик»'s parts were asked of the hub with nothing done when it refused - an empty list, not a word.
+    Each view says why now, with «Повторить», and the word goes when they come. Real QML."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    class Busy(FakeClient):
+        down = True
+
+        def _refuse(self):
+            if self.down:
+                raise HubError("хаб занят")
+
+        def sound(self):
+            self._refuse()
+            return super().sound()
+
+        def sound_pieces(self, limit=50):
+            self._refuse()
+            return super().sound_pieces(limit)
+
+        def films(self):
+            self._refuse()
+            return super().films()
+
+        def visual_jobs(self, limit=30):
+            self._refuse()
+            return super().visual_jobs(limit)
+
+        def enhance(self):
+            self._refuse()
+            return super().enhance()
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = Busy()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, audio, films, improve = app.visual_view, app.audio_view, app.film_view, app.enhance_view
+        view.open("")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and view.hasModels)
+        audio.load()
+        films.load()
+        improve.load_parts()
+        wait_until(lambda: not app.bg.busy)
+        window.grabWindow()
+        said = {"list": view.listError, "audio": audio.loadError, "films": films.loadError,
+                "improve": improve.loadError}  # fmt: skip
+        assert all("хаб занят" in words for words in said.values()), said  # the old code: no such words at all
+        shown = item_named(studio, "visualListError")
+        assert shown.isVisible() and "хаб занят" in shown.property("text")
+
+        client.down = False  # the hub answers again: «Повторить»
+        click(window, item_named(studio, "visualListRetry"))
+        wait_until(lambda: not app.bg.busy and view.listError == "")
+        audio.load()
+        films.load()
+        improve.load_parts()
+        wait_until(lambda: not app.bg.busy)
+        assert (audio.loadError, films.loadError, improve.loadError) == ("", "", "")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def sent_size(png: str) -> QSize:
     """The size of a picture as it was sent to the hub: a PNG in base64."""
     return QImage.fromData(base64.b64decode(png), "PNG").size()

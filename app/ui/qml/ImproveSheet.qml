@@ -263,6 +263,28 @@ Popup {
                 text: Improve.note
             }
             Label { text: qsTr("Что для этого нужно") }
+            Row {  // (step О6) the parts that did not come: why, and «Повторить»
+                visible: Improve.loadError !== ""
+                width: sheet.availableWidth
+                spacing: 8
+                Text {
+                    objectName: sheet.prefix + "LoadError"
+                    width: parent.width - partsRetry.width - 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    wrapMode: Text.Wrap
+                    text: Improve.loadError
+                    color: Theme.p.error
+                    font.family: Theme.uiFont
+                    font.pixelSize: 12
+                }
+                PlainButton {
+                    id: partsRetry
+                    objectName: sheet.prefix + "Retry"
+                    iconName: "refresh"
+                    text: qsTr("Повторить")
+                    onClicked: Improve.load_parts()
+                }
+            }
             Repeater {
                 model: Improve.parts
                 delegate: Item {

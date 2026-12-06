@@ -231,6 +231,7 @@ class VisualView(QObject):
         self._default = ""
         self._loaded = False
         self._load_error = ""  # why the models did not come at the last `load` (the Studio's audit, А1)
+        self._list_error = ""  # (step О6) why the latest jobs did not come
         self._job: dict[str, Any] = {}  # the picture shown
         self._step = (0, 0)
         self._preview = 0  # bumped with each preview: QML asks the provider again
@@ -569,6 +570,12 @@ class VisualView(QObject):
         """Why the Studio is not loaded, in words - the hub did not give its models (the Studio's audit, А1: the
         screen stayed empty with no word); "" - loaded, or not asked yet."""
         return tr("Студия не загрузилась: {error}", error=self._load_error) if self._load_error else ""
+
+    @Property(str, notify=changed)
+    def listError(self) -> str:
+        """(step О6) Why «Последние» and the queue are empty, in words - the hub did not give its jobs; "" - they
+        came, or not asked yet."""
+        return tr("Последние не загрузились: {error}", error=self._list_error) if self._list_error else ""
 
     @Property(bool, notify=changed)
     def hasModels(self) -> bool:
@@ -998,13 +1005,16 @@ class VisualView(QObject):
             self.changed.emit()
 
         def jobs(data: dict[str, Any]) -> None:
+            self._list_error = ""
             self._listed(data.get("jobs") or [])
             self.changed.emit()
 
-        def no_jobs(_error: Exception) -> None:
+        def no_jobs(error: Exception) -> None:
             self._listing -= 1
             if not self._listing:
                 self._heard = {}
+            self._list_error = str(error)
+            self.changed.emit()
 
         def no_models(error: Exception) -> None:
             self._load_error = str(error)

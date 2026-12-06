@@ -76,6 +76,7 @@ class FilmView(QObject):
         self.improved_model = RowModel(self, ITEM_ROLES)
         self.changed.connect(lambda: self.improved_model.arrange([{"key": j["id"], "row": j} for j in self.improved]))
         self._kind = "manual"
+        self._load_errors: dict[str, str] = {}  # (step О6) what the hub refused at the last `load`: «films», «sound»
         self._films: list[dict[str, Any]] = []
         self._film: dict[str, Any] = {}  # the film open; {} - a new one, not begun in the hub
         self._idea = ""
@@ -632,17 +633,31 @@ class FilmView(QObject):
             return
 
         def films(data: dict[str, Any]) -> None:
+            self._load_errors.pop("films", None)
             self._listed(data.get("films") or [])
             self.changed.emit()
 
-        def no_films(_error: Exception) -> None:
+        def no_films(error: Exception) -> None:
             self._listing -= 1
             if not self._listing:
                 self._came = {}
+            self._load_errors["films"] = str(error)
+            self.changed.emit()
 
         self._listing += 1
         self.app._call(lambda: self.app.client.films(), films, no_films)
-        self.app._call(lambda: self.app.client.sound(), self._take_sound, lambda _e: None)
+        self.load_sound()
+
+    @Property(str, notify=changed)
+    def loadError(self) -> str:
+        """(step О6) Why the films or the parts of sound are not shown, in words - the hub did not give them; "" -
+        they came."""
+        said = list(dict.fromkeys(self._load_errors.values()))
+        return tr("«Режиссёр» не загрузился: {error}", error="; ".join(said)) if said else ""
+
+    def _no_sound(self, error: Exception) -> None:
+        self._load_errors["sound"] = str(error)
+        self.changed.emit()
 
     def _listed(self, films: list[dict[str, Any]]) -> None:
         """The hub's films, read: each taken as any other answer is (`_take`: not over a later state of it that an
@@ -670,10 +685,11 @@ class FilmView(QObject):
     def load_sound(self) -> None:
         """The engine of sound and its parts, asked of the hub - «Установки» lists those that are here (portion 5)."""
         if self.app.client is not None:
-            self.app._call(lambda: self.app.client.sound(), self._take_sound, lambda _e: None)
+            self.app._call(lambda: self.app.client.sound(), self._take_sound, self._no_sound)
 
     def _take_sound(self, state: dict[str, Any]) -> None:
         """The engine of sound and its parts as the hub has them now (53.6)."""
+        self._load_errors.pop("sound", None)
         self._sounds = state or {}
         parts = self._parts_now()
         if parts != self._parts:

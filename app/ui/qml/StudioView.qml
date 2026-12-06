@@ -827,14 +827,41 @@ Item {
         }
         Column {
             id: latest
+            // (step О6) the latest jobs that did not come say why, with «Повторить», above the strip's place
+            readonly property bool shown: recentStrip.count > 0 || Visual.gallery !== "all"
             x: 20
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 12
             width: parent.width - 40
-            height: recentStrip.count > 0 || Visual.gallery !== "all" ? 124 : 0
+            height: (shown ? 124 : 0) + (Visual.listError !== "" ? listProblem.height + (shown ? 6 : 0) : 0)
             spacing: 6
             visible: height > 0
             Row {
+                id: listProblem
+                visible: Visual.listError !== ""
+                width: parent.width
+                height: 32
+                spacing: 8
+                Text {
+                    objectName: "visualListError"
+                    width: parent.width - listRetry.width - 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: Visual.listError
+                    elide: Text.ElideRight
+                    color: Theme.p.error
+                    font.family: Theme.uiFont
+                    font.pixelSize: 12
+                }
+                PlainButton {
+                    id: listRetry
+                    objectName: "visualListRetry"
+                    iconName: "refresh"
+                    text: qsTr("Повторить")
+                    onClicked: Visual.load()
+                }
+            }
+            Row {
+                visible: latest.shown
                 spacing: 12
                 Label { text: qsTr("Последние"); anchors.verticalCenter: parent.verticalCenter }
                 Segmented {  // 48.7в: all, pictures or videos
@@ -847,6 +874,7 @@ Item {
             ListView {  // rows of a model, as the queue's strip (the Studio's audit, Б19)
                 id: recentStrip
                 objectName: "visualRecent"
+                visible: latest.shown
                 width: parent.width
                 height: 84
                 orientation: ListView.Horizontal
@@ -964,6 +992,28 @@ Item {
                     iconName: "download"
                     text: qsTr("Сохранить как…")
                     onClicked: audioSaveDialog.open()
+                }
+            }
+            Row {  // (step О6) the pieces or the parts that did not come: why, and «Повторить»
+                visible: Audio.loadError !== ""
+                width: parent.width
+                spacing: 8
+                Text {
+                    objectName: "audioLoadError"
+                    width: parent.width - audioRetry.width - 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    wrapMode: Text.Wrap
+                    text: Audio.loadError
+                    color: Theme.p.error
+                    font.family: Theme.uiFont
+                    font.pixelSize: 12
+                }
+                PlainButton {
+                    id: audioRetry
+                    objectName: "audioRetry"
+                    iconName: "refresh"
+                    text: qsTr("Повторить")
+                    onClicked: Audio.load()
                 }
             }
             Label { text: qsTr("Сделанные звуки"); visible: audioList.count > 0 }

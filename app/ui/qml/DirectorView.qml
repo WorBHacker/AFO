@@ -429,6 +429,26 @@ Item {
                 id: column
                 width: parent.width
                 spacing: 12
+                Column {  // (step О6) the films or the parts of sound that did not come: why, and «Повторить»
+                    visible: Films.loadError !== ""
+                    width: parent.width
+                    spacing: 6
+                    Text {
+                        objectName: "filmLoadError"
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        text: Films.loadError
+                        color: Theme.p.error
+                        font.family: Theme.uiFont
+                        font.pixelSize: 12
+                    }
+                    PlainButton {
+                        objectName: "filmRetry"
+                        iconName: "refresh"
+                        text: qsTr("Повторить")
+                        onClicked: Films.load()
+                    }
+                }
                 Chip {
                     id: filmChip
                     objectName: "filmChoice"

@@ -104,6 +104,7 @@ class EnhanceView(QObject):
         super().__init__(app)
         self.app = app
         self._state: dict[str, Any] = {}  # the parts as the hub has them (/v1/enhance)
+        self._load_error = ""  # (step О6) why the hub did not give them at the last asking
         self._parts: list[dict[str, Any]] = []
         self._target: dict[str, str] = {}  # what is improved: {"from_job": id} or {"film": id}
         self._title = ""
@@ -382,10 +383,27 @@ class EnhanceView(QObject):
                           "needed": p["id"] in wanted, "getText": tr("Скачать {size}", size=size)})  # fmt: skip
         return parts
 
+    @Slot()
     def load_parts(self) -> None:
-        """The parts, asked of the hub - «Установки» lists those that are here (portion 5)."""
-        if self.app.client is not None:
-            self.app._call(lambda: self.app.client.enhance(), self._take, lambda _e: None)
+        """The parts, asked of the hub - «Установки» lists those that are here (portion 5); «Повторить» of the sheet
+        when they did not come (step О6)."""
+        if self.app.client is None:
+            return
+
+        def came(state: dict[str, Any]) -> None:
+            self._load_error = ""
+            self._take(state)
+
+        def refused(error: Exception) -> None:
+            self._load_error = str(error)
+            self.changed.emit()
+
+        self.app._call(lambda: self.app.client.enhance(), came, refused)
+
+    @Property(str, notify=changed)
+    def loadError(self) -> str:
+        """(step О6) Why the parts are not listed, in words - the hub did not give them; "" - they came."""
+        return tr("Не узнать, что нужно для улучшения: {error}", error=self._load_error) if self._load_error else ""
 
     def _take(self, state: dict[str, Any]) -> None:
         self._state = state or {}
@@ -406,7 +424,7 @@ class EnhanceView(QObject):
         self._camera, self._wide = "", wide
         self._asked += 1  # a frame of the video before is not this one's
         self._take(self._state)
-        self.app._call(lambda: self.app.client.enhance(), self._take, lambda _e: None)
+        self.load_parts()
 
     @Slot()
     def openStudio(self) -> None:

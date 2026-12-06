@@ -11,6 +11,7 @@ let go before it is deleted - Windows keeps a file being played.
 from __future__ import annotations
 
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -58,6 +59,7 @@ class AudioView(QObject):
         self._pieces: list[dict[str, Any]] = []
         self._sounds: dict[str, Any] = {}  # the engine of sound and its parts (/v1/sound)
         self._chosen = ""  # the piece in the player
+        self._load_errors: dict[str, str] = {}  # (step О6) what the hub refused at the last `load`: «sound», «pieces»
         # (step О5 б) the list's rows change in place: a list handed to the view whole took it back to its top at a
         # piece's every change
         self.piece_model = RowModel(self, ITEM_ROLES)
@@ -323,15 +325,30 @@ class AudioView(QObject):
             return
 
         def pieces(data: dict[str, Any]) -> None:
+            self._load_errors.pop("pieces", None)
             self._pieces = list(data.get("pieces") or [])[:RECENT]
             if self._file(self._chosen_piece()) is None:  # the newest that is there to play: in the player, silent
                 self._chosen = next((p["id"] for p in self._pieces if self._file(p) is not None), "")
             self.changed.emit()
 
-        self.app._call(lambda: self.app.client.sound(), self._take_sound, lambda _e: None)
-        self.app._call(lambda: self.app.client.sound_pieces(RECENT), pieces, lambda _e: None)
+        def refused(what: str) -> Callable[[Exception], None]:
+            def said(error: Exception) -> None:
+                self._load_errors[what] = str(error)
+                self.changed.emit()
+
+            return said
+
+        self.app._call(lambda: self.app.client.sound(), self._take_sound, refused("sound"))
+        self.app._call(lambda: self.app.client.sound_pieces(RECENT), pieces, refused("pieces"))
+
+    @Property(str, notify=changed)
+    def loadError(self) -> str:
+        """(step О6) Why the pieces or the parts are not shown, in words - the hub did not give them; "" - they came."""
+        said = list(dict.fromkeys(self._load_errors.values()))
+        return tr("«Аудио» не загрузилось: {error}", error="; ".join(said)) if said else ""
 
     def _take_sound(self, state: dict[str, Any]) -> None:
+        self._load_errors.pop("sound", None)
         self._sounds = state or {}
         self.changed.emit()
 
