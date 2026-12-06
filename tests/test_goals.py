@@ -1605,6 +1605,27 @@ def test_the_persons_own_message_waits_while_the_goal_works(hub, repo):  # noqa:
     assert hub.post(f"/v1/runs/{run_id}/cancel").json() == {"cancelled": True}
 
 
+def test_a_checks_wait_for_the_card_is_not_the_goals_minutes(hub, repo):  # noqa: F811
+    """The audit of internal errors, ВО101: the check's own time goes into the goal's minutes (ВО13) - and with it the
+    time its local judge waited for the card (other work without the person on it) or for the person's own local
+    turn, while no model worked. Only the check's work is counted now: the judge here waits 4 s for an agent's run,
+    and the goal's minutes do not hold them."""
+    referee = use(hub, Timed("judge", [verdict("ACHIEVED")]))  # a local judge: it waits for the card
+    worker = use(hub, Cloudy("agent", [WRITE, "Записал done.txt."]))  # a cloud worker: its turn does not
+    pid, conv = chat_with_project(hub, repo, worker)
+    assert hub.patch(f"/v1/projects/{pid}", json={"cloud_ok": True}).status_code == 200
+    run_id = card_held(hub)
+    set_goal(hub, conv, model_id="agent/m", judge_model_id="judge/m",
+             criteria=[{"command": DONE}, {"rule": "done.txt не пустой"}])  # fmt: skip
+    wait(lambda: goal(hub, conv)["checking"] and (repo / "done.txt").exists(), timeout=60)
+    time.sleep(4.0)
+    assert referee.at == []  # the judge still waits for the card
+    assert hub.post(f"/v1/runs/{run_id}/cancel").json() == {"cancelled": True}
+    done = settled(hub, conv, "achieved")
+    assert len(referee.at) == 1
+    assert done["goal"]["seconds_used"] < 3.5, done["goal"]["seconds_used"]  # the old code: 4 s and more
+
+
 def test_resume_that_lands_inside_the_pause_keeps_its_waiting_turn(hub, repo, monkeypatch):  # noqa: F811
     """ВО9, the two buttons at once: «Продолжить» is answered while «Пауза» is still telling of itself - the turn
     «Продолжить» queued for the card is not the one «Пауза» came to take off, and stays; the goal's one turn begins

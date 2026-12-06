@@ -1445,8 +1445,10 @@ class Goals:
         found["turn_files"] = changed
         if not check.stopped and (stage := await self._stage(goal, found)) is not None:  # «STAGE DONE» (11.5)
             found["stage"] = stage
-        took = round(time.monotonic() - checking, 3)  # the check's own time is the goal's too (ВО13): its commands
-        await self._db.acall(lambda conn: conn.execute(  # - up to ten, five minutes each - and its judge
+        # the check's own time is the goal's too (ВО13): its commands - up to ten, five minutes each - and its judge,
+        # not the judge's wait for the card or for the person's local turn (ВО101)
+        took = round(max(time.monotonic() - checking - found.pop("waited_s", 0.0), 0.0), 3)
+        await self._db.acall(lambda conn: conn.execute(
             "UPDATE goals SET seconds_used = seconds_used + ? WHERE id = ?", (took, goal["id"])))  # fmt: skip
         goal = await self._db.acall(lambda conn: get_goal(conn, goal["id"]))  # the judge's use counted
         if check.stopped or goal["status"] != "active":
@@ -1832,9 +1834,12 @@ class Goals:
         await self._bus.publish("goal.judging", {"conversation_id": conversation_id, "goal_id": goal["id"],
                                                  "model_id": judge_id}, persist=False)  # fmt: skip
         try:
+            began = time.monotonic()
             async with self._chat.card.unattended(local):  # a local judge after the work before it (61.8)
                 if local:  # and after the person's own local turn going on now (portion 6)
                     await self._chat.card.after_person(asyncio.Event())
+                # no model worked while it waited: not the goal's minutes (the audit of internal errors, ВО101)
+                found["waited_s"] = time.monotonic() - began
                 said = await self._judge.ask(judge_id, judge.goal_prompt(goal, results, evidence, words),
                                              conversation_id=conversation_id, meta={"goal_id": goal["id"]})  # fmt: skip
         except judge.JudgeError as exc:
