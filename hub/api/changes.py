@@ -79,8 +79,9 @@ async def revert(
     try:
         await asyncio.to_thread(changes.revert, change, project, request.app.state.settings.paths.snapshots,
                                 force=body.force)  # fmt: skip
-    except WriteError as exc:
-        raise HTTPException(status_code=409, detail=changes.for_window(exc)) from exc
+    except WriteError as exc:  # «changed»: the window asks whether to lose what changed since (Х4: by the code)
+        said = changes.for_window(exc)
+        raise HTTPException(status_code=409, detail={"message": said, "code": exc.code} if exc.code else said) from exc
     except (ProjectError, OSError) as exc:  # the path leads out of the project now; the disk refused the write
         raise HTTPException(status_code=422, detail=changes.for_window(exc)) from exc
     done = await request.app.state.db.acall(lambda conn: changes.mark_reverted(conn, change_id))

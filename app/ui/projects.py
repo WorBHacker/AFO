@@ -928,7 +928,7 @@ class Projects(QObject):
 
         def undo(force: bool) -> None:
             def failed(error: Exception) -> None:
-                if not force and "changed since" in str(error):
+                if not force and getattr(error, "code", None) == "changed":  # by the hub's code (Х4), not its words
                     self.app._ask(
                         tr("{path} изменился после этой правки", path=path),
                         tr(

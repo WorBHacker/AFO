@@ -1860,7 +1860,8 @@ class FakeClient:
 
     def revert_change(self, change_id, *, force=False):
         if self.stale and not force:
-            raise HubError("src/app.py has changed since: undoing would lose those changes")
+            # the hub's answer (Х4): its code, the words in the window's language
+            raise HubError("src/app.py изменился после этой правки: откат потерял бы эти изменения", code="changed")
         self.log.append(("revert", change_id, force))
         self.change_list = [{**c, "reverted_at": "2026-10-27T05:00:00Z"} for c in self.change_list]
         return self.change_list[0]
