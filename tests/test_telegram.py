@@ -364,6 +364,46 @@ def test_what_waited_the_night_outlives_a_restart(bot):
     assert [m["text"] for m in api.sent()] == ["<b>Агент сообщает</b>\nСводка готова"]  # the old code: nothing
 
 
+def test_a_request_let_go_by_a_restart_loses_its_buttons_on_the_phone(bot):
+    """«План доделок», П16: which message asks about which request lived in the bot's memory only. A request sent to
+    the phone, then let go at the hub's stop (expired), kept «Разрешить / Отклонить» after the restart - nothing edited
+    it, a press said only «уже ответили». Now the map is kept in the database: the bot started again takes its buttons
+    away at its first look and says how it ended, as an answer does; once. One still asked stays known."""
+    tg, api, db, queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+
+    def again():  # the hub started again: a bot of its own, the same database
+        return telegram.TelegramBot(db, tg._bus, ApprovalQueue(db, tg._bus), tg._store, http=tg._http,
+                                    api="https://bot.test")  # fmt: skip
+
+    async def scenario():
+        sub = tg._bus.subscribe(("approval.requested",))
+        asks = [asyncio.create_task(queue.ask("run_command", {"command": command}, conversation_id="c1",
+                                              project_id="p1")) for command in ("pytest -q", "ruff check")]  # fmt: skip
+        for _ in asks:
+            event = await sub.queue.get()
+            await tg._send(event.type, event.payload)  # by day: sent, with its buttons
+        await tg.stop()
+        second = next(p for p in await queue.pending() if "ruff check" in json.dumps(p))
+        await queue.release()  # the hub stops: its open requests are let go - its bot no longer hears it
+        await asyncio.gather(*asks)
+        db.call(lambda c: c.execute("UPDATE approvals SET status = 'pending' WHERE id = ?", (second["id"],)))
+        assert await again()._hold(None) is False  # the hub started again: its bot's first look
+        assert await again()._hold(None) is False  # and once only
+        return second
+
+    second = asyncio.run(scenario())
+    # the BotAPI numbers its messages from 101, in the order sent
+    message_id = 101 + next(i for i, m in enumerate(api.sent()[:2]) if "pytest" in m["text"])
+    edits = api.sent("editMessageReplyMarkup")
+    assert edits == [{"chat_id": CHAT, "message_id": message_id, "reply_markup": {"inline_keyboard": []}}]  # old: []
+    said = api.sent()[2:]
+    assert [(m["text"], m["reply_parameters"]) for m in said] == [
+        ("⌛ Не дождался ответа (в приложении)", {"message_id": message_id})]  # fmt: skip
+    kept = db.call(lambda c: telegram._setting(c, telegram.MESSAGES_KEY))
+    assert list(kept) == [second["id"]]  # still asked: its answer will be shown under its message
+
+
 def test_what_was_not_sent_by_day_waits_for_the_next_try(bot, caplog):
     """The internal errors' audit, ВО112, the part left after Н37: by day - no quiet hours, nothing held - a message
     that failed passingly (the network, Telegram's 429 or 5xx) was logged «not sent» and gone; a request for approval

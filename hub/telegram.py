@@ -47,6 +47,9 @@ API = "https://api.telegram.org"
 CHAT_KEY = "telegram.chat_id"
 LINK_KEY = "telegram.link"
 HELD_KEY = "telegram.held"  # what waits for the morning, or for the next try (N3: it outlives a restart)
+# a request's id -> the message that asks about it («доделки» П16: it outlives a restart, so a request the stopped
+# hub let go loses its buttons on the phone)
+MESSAGES_KEY = "telegram.messages"
 LINK_TTL_S = 600
 POLL_S = 25  # getUpdates long poll
 IDLE_S = 30.0  # without a token: look again this often
@@ -203,6 +206,15 @@ def _open(conn: sqlite3.Connection, approval_id: Any) -> bool:
     return found is not None and found["status"] == "pending"
 
 
+def _ended(conn: sqlite3.Connection, approval_id: Any) -> dict[str, Any] | None:
+    """How a request ended, as `approval.decided` tells it: {status, decided_by, comment}; None while it is asked. One
+    gone from the database ended for good: «не дождался»."""
+    found = conn.execute("SELECT status, decided_by, comment FROM approvals WHERE id = ?", (approval_id,)).fetchone()
+    if found is None:
+        return {"status": "expired", "decided_by": "hub", "comment": None}
+    return None if found["status"] == "pending" else dict(found)
+
+
 def _project(conn: sqlite3.Connection, project_id: str | None) -> dict[str, Any] | None:
     found = project_id and conn.execute("SELECT name, cloud_ok FROM projects WHERE id = ?", (project_id,)).fetchone()
     return {"name": found["name"], "cloud_ok": bool(found["cloud_ok"])} if found else None
@@ -218,7 +230,9 @@ class TelegramBot:
         self._http = http
         self._api = api
         self._tasks: list[asyncio.Task] = []
-        self._messages: dict[str, int] = {}  # approval id -> the message that asks about it
+        self._messages: dict[str, int] = {}  # approval id -> the message that asks about it (MESSAGES_KEY)
+        self._messages_read = False  # the map as the database has it read into `_messages`
+        self._tidied = False  # the messages of requests let go before this start shown so (П16)
         self._offset = 0
         self._quiet = quiet  # the quiet hours now: their end, or None (9.7, Q23)
         self._held: list[tuple[str, dict[str, Any]]] = []  # what waits for the morning
@@ -325,11 +339,13 @@ class TelegramBot:
     async def _follow(self) -> None:
         subscription = self._bus.subscribe(("approval.requested", "approval.decided", "run.finished",
                                             "run.question", "run.answered", "run.notice", "goal.status"))  # fmt: skip
+        first = True  # («доделки» П16) the first look at once, not after a minute: what the stopped hub let go is shown
         while True:
             try:
-                event = await asyncio.wait_for(subscription.queue.get(), 60)
+                event = None if first else await asyncio.wait_for(subscription.queue.get(), 60)
             except TimeoutError:
                 event = None
+            first = False
             try:
                 if await self._hold(event):
                     continue
@@ -361,6 +377,8 @@ class TelegramBot:
             stored = await self._db.acall(lambda conn: _setting(conn, HELD_KEY)) or []
             self._held = [(kind, payload) for kind, payload in stored] + self._held
             self._kept = json.dumps(stored)
+        if not self._tidied:
+            await self._tidy()
         held = await self._holding(event)
         await self._keep()
         return held
@@ -380,6 +398,60 @@ class TelegramBot:
 
         await self._db.acall(write)
         self._kept = now
+
+    async def _asking(self) -> dict[str, int]:
+        """The requests' messages (П16): the database's map read once, beside those sent since."""
+        if not self._messages_read:
+            stored = await self._db.acall(lambda conn: _setting(conn, MESSAGES_KEY)) or {}
+            self._messages = {**stored, **self._messages}
+            self._messages_read = True
+        return self._messages
+
+    async def _keep_messages(self) -> None:
+        await self._asking()
+        kept = dict(self._messages)
+        await self._db.acall(lambda conn: _set(conn, MESSAGES_KEY, kept))
+
+    async def _tidy(self) -> None:
+        """(«доделки» П16) The requests whose messages were sent before this start and that nobody waits for now - let
+        go at the hub's stop, answered while the bot was away: each message loses its buttons and says how it ended,
+        as `approval.decided` does, and is forgotten. A trouble that passes leaves the rest for the next look; it is
+        not raised - the event of this look would be lost with it."""
+        if not await self._asking():
+            self._tidied = True
+            return
+        chat = await self._db.acall(linked_chat)
+        if chat is None or not self._store.get(TOKEN):
+            return
+        for approval_id, message_id in list(self._messages.items()):
+            ended = await self._db.acall(lambda conn, i=approval_id: _ended(conn, i))
+            if ended is None:
+                continue  # still asked: its answer will be shown under it
+            try:
+                await self._decided(chat, message_id, ended)
+            except Refused as exc:
+                if not exc.lasting:
+                    log.warning("telegram: a let go request's message not edited, again later: %s", why(exc))
+                    return
+                log.warning("telegram: a let go request's message not edited, forgotten: %s", why(exc))
+            except (httpx.HTTPError, ValueError, LookupError) as exc:
+                log.warning("telegram: a let go request's message not edited, again later: %s", why(exc))
+                return
+            self._messages.pop(approval_id, None)
+            await self._keep_messages()
+        self._tidied = True
+
+    async def _decided(self, chat: int, message_id: int, approval: dict[str, Any]) -> None:
+        """The message that asked about a request, once it ended: its buttons taken away, how it ended said under it."""
+        by = tr(" (с телефона)") if approval.get("decided_by") == "telegram" else tr(" (в приложении)")
+        status = approval.get("status", "")
+        said = (tr(DECIDED[status]) if status in DECIDED else status) + by
+        short = said
+        if approval.get("comment") and status == "denied":
+            said += f": {html.escape(fitted(str(approval['comment']), LIMIT - units(said) - SPARE))}"
+        await self._call("editMessageReplyMarkup", chat_id=chat, message_id=message_id,
+                         reply_markup={"inline_keyboard": []})  # fmt: skip
+        await self._say(chat, said, short, reply_parameters={"message_id": message_id})
 
     async def _holding(self, event: Any) -> bool:
         quiet = await self._quiet() if self._quiet is not None else None
@@ -472,15 +544,10 @@ class TelegramBot:
             extra = {"reply_markup": buttons(approval)} if buttons(approval) else {}
             sent = await self._say(chat, request_text(approval, project),
                                    request_text(approval, project, short=True), **extra)  # fmt: skip
+            await self._asking()
             self._messages[approval["id"]] = sent["message_id"]
-        elif kind == "approval.decided" and approval.get("id") in self._messages:
+            await self._keep_messages()  # (П16) a restart before its answer still finds its message
+        elif kind == "approval.decided" and approval.get("id") in await self._asking():
             message_id = self._messages.pop(approval["id"])
-            by = tr(" (с телефона)") if approval.get("decided_by") == "telegram" else tr(" (в приложении)")
-            status = approval.get("status", "")
-            said = (tr(DECIDED[status]) if status in DECIDED else status) + by
-            short = said
-            if approval.get("comment") and approval.get("status") == "denied":
-                said += f": {html.escape(fitted(str(approval['comment']), LIMIT - units(said) - SPARE))}"
-            await self._call("editMessageReplyMarkup", chat_id=chat, message_id=message_id,
-                             reply_markup={"inline_keyboard": []})  # fmt: skip
-            await self._say(chat, said, short, reply_parameters={"message_id": message_id})
+            await self._keep_messages()
+            await self._decided(chat, message_id, approval)
