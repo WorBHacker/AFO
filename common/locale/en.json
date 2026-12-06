@@ -2411,6 +2411,7 @@
  "Хаб не отвечает на {address}": "The hub is not answering at {address}",
  "Хаб не отвечает — подключения не прочитаны: {error}": "The hub does not answer — the connections were not read: {error}",
  "Хаб не показал, что загрузится: {error}": "The hub did not show what would load: {error}",
+ "Хаб не сказал запас памяти: {error}": "The hub did not report the memory reserve: {error}",
  "Хаб остановлен": "Hub stopped",
  "Хаб отказал: {status} {text}": "The hub refused: {status} {text}",
  "Хаб работает. Остановите его (python -m hub stop) и закройте окно AFO: оно запускает хаб само": "The hub is running. Stop it (python -m hub stop) and close the AFO window: it starts the hub by itself",

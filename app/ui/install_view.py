@@ -658,6 +658,7 @@ class InstallView(QObject):
         self._pending: dict[str, str] = {}  # an action asked of the hub, not answered yet -> its word (0.1.16 step 9а)
         self._reserve_next: tuple[float, float] | None = None  # a reserve typed while one was on its way: after it
         self._reserve_asked = False  # «Настройки → Модели» has been opened: its reserve is read when the hub comes
+        self._reserve_error = ""  # (step О7 б) the hub's refusal once all the tries are spent: the sheet says why
 
     # ================= for QML =================
 
@@ -681,6 +682,14 @@ class InstallView(QObject):
                                ram=decimal(f"{default.get('ram_gib', 0):g}")),
                 "bounds": tr("можно: видеопамять {vram} ГБ, ОЗУ {ram} ГБ", vram=span("vram_gib"),
                              ram=span("ram_gib"))}  # fmt: skip
+
+    @Property(str, notify=reserveChanged)
+    def reserveError(self) -> str:
+        """(step О7 б) The hub did not say what it knows of this computer, all the tries spent: why - the reserve's
+        fields stayed off under «Хаб ещё не ответил…» for good. "" while it is asked, or once it has said."""
+        if self._system.get("reserve") or not self._reserve_error:
+            return ""
+        return tr("Хаб не сказал запас памяти: {error}", error=self._reserve_error)
 
     @Property(str, notify=changed)
     def systemText(self) -> str:
@@ -1032,8 +1041,7 @@ class InstallView(QObject):
             self.changed.emit()
         if self.app.client is None:
             return  # the window came up before the hub (after an update: by 16 s): `connected` loads it (35.1)
-        self._system_tries = 0
-        self._load_system()
+        self._ask_system()
         self._load_jobs()
         self.app.film_view.load_sound()  # the parts that are here (portion 5), the sheets of their own not opened
         self.app.enhance_view.load_parts()
@@ -1046,8 +1054,7 @@ class InstallView(QObject):
         there (`connected`; the settings' audit, Н15: the sheet says they come when the hub answers)."""
         self._reserve_asked = True
         if self.app.client is not None:
-            self._system_tries = 0
-            self._load_system()
+            self._ask_system()  # «Повторить» under a reserve the hub did not say (step О7 б) comes here too
 
     @Slot(str, str)
     def setReserve(self, vram: str, ram: str) -> None:
@@ -1137,19 +1144,33 @@ class InstallView(QObject):
         else:
             self.load_jobs()
             if self._reserve_asked:  # «Настройки → Модели» was opened: its reserve (Н15)
-                self._system_tries = 0
-                self._load_system()
+                self._ask_system()
+
+    def _ask_system(self) -> None:
+        """What the hub knows of this computer, asked anew: the tries from the start, a refusal said before forgotten
+        (the line under the reserve says the hub has not answered yet meanwhile)."""
+        self._system_tries = 0
+        if self._reserve_error:
+            self._reserve_error = ""
+            self.reserveChanged.emit()
+        self._load_system()
 
     def _load_system(self) -> None:
         def system(data: dict[str, Any]) -> None:
             self._system = data  # no drive chosen: LocalChat's own `model` folder (2026-10-28, the user's word)
+            self._reserve_error = ""
             self.changed.emit()
             self.reserveChanged.emit()
 
-        def failed(_error: Exception) -> None:  # the hub still starting: its word is asked again
+        def failed(error: Exception) -> None:  # the hub still starting: its word is asked again
             self._system_tries += 1
-            if not self._system and self._system_tries < RETRIES:
+            if self._system:
+                return
+            if self._system_tries < RETRIES:
                 QTimer.singleShot(RETRY_MS, self._load_system)
+            else:  # all the tries spent: the reserve's sheet says why, with «Повторить» (step О7 б)
+                self._reserve_error = str(error)
+                self.reserveChanged.emit()
 
         if self.app.client is not None:
             self.app._call(lambda: self.app.client.install_system(), system, failed)

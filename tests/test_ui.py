@@ -13819,6 +13819,51 @@ def test_the_reserve_with_no_hub_and_a_word_that_is_no_number(qapp):
         quick.close()
 
 
+def test_a_reserve_the_hub_did_not_say_says_why_and_is_asked_again(qapp, monkeypatch):
+    """«План исправлений мелочей», step О7 б (N4 б): a hub that answered but did not say what it knows of this computer,
+    all the tries, left the reserve's fields off under «Хаб ещё не ответил…» for good - no word why, nothing to ask
+    again with. Now the line says why, and «Повторить» asks once more."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui import install_view
+    from app.ui.main import QuickApp
+
+    monkeypatch.setattr(install_view, "RETRY_MS", 0)
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, view = quick.controller, quick.controller.install_view
+        client = FakeClient()
+        answer, tries = client.install_system, []
+
+        def refusing():
+            tries.append(1)
+            raise HubError("база занята")
+
+        client.install_system = refusing
+        app.attach(client, start_events=False)
+        sheet = quick.window.findChild(QObject, "settingsModels")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened"))
+        wait_until(lambda: len(tries) >= install_view.RETRIES and not app.bg.busy)
+        qapp.processEvents()
+        vram = quick.window.findChild(QObject, "reserveVram")
+        note = quick.window.findChild(QObject, "reserveUnknown")
+        assert not vram.property("enabled") and note.property("visible")
+        assert note.property("text") == "Хаб не сказал запас памяти: база занята"  # the old code: «Хаб ещё не ответил…»
+        retry = item_named(quick.window.contentItem(), "reserveRetry")
+        assert retry is not None and retry.isVisible()
+
+        client.install_system = answer  # the hub answers now: «Повторить» asks again
+        asked = len(tries)
+        click(quick.window, retry)
+        wait_until(lambda: not app.bg.busy and view.reserve)
+        assert vram.property("enabled") and not note.property("visible") and not retry.isVisible()
+        assert len(tries) == asked
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_changed_reserve_reaches_the_wizard_the_search_and_the_open_repository(qapp, tmp_path):
     """The settings' audit, Н13: after the memory reserve was saved only the curated catalog was read again - the
     wizard went on recommending a model judged with the old reserve (its models were read once in the window's

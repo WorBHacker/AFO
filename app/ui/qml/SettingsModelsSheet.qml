@@ -97,16 +97,31 @@ Sheet {
         font.family: Theme.uiFont
         font.pixelSize: 12
     }
-    // the hub has not said its reserve yet (starting, or not answering): the fields are off, and why (Н15)
-    Text {
-        objectName: "reserveUnknown"
+    // the hub has not said its reserve yet (starting, or not answering): the fields are off, and why (Н15); all the
+    // tries spent, the hub's refusal and «Повторить» (step О7 б: the line waited for good)
+    Row {
         width: parent.width
-        wrapMode: Text.Wrap
+        spacing: 8
         visible: !Installer.reserve.vram
-        text: qsTr("Хаб ещё не ответил — запас памяти покажется, когда он ответит.")
-        color: Theme.p.muted
-        font.family: Theme.uiFont
-        font.pixelSize: 12
+        Text {
+            objectName: "reserveUnknown"
+            width: parent.width - (reserveRetry.visible ? reserveRetry.width + 8 : 0)
+            anchors.verticalCenter: parent.verticalCenter
+            wrapMode: Text.Wrap
+            text: Installer.reserveError !== "" ? Installer.reserveError
+                                                : qsTr("Хаб ещё не ответил — запас памяти покажется, когда он ответит.")
+            color: Installer.reserveError !== "" ? Theme.p.error : Theme.p.muted
+            font.family: Theme.uiFont
+            font.pixelSize: 12
+        }
+        PlainButton {
+            id: reserveRetry
+            objectName: "reserveRetry"
+            visible: Installer.reserveError !== ""
+            iconName: "refresh"
+            text: qsTr("Повторить")
+            onClicked: Installer.loadReserve()
+        }
     }
 
     SectionTitle { text: qsTr("Модели") }
