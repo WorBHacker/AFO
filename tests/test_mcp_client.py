@@ -368,6 +368,47 @@ def test_a_server_that_stopped_answering_is_seen_too(hub, monkeypatch, tmp_path)
         end([*hung, *server_processes()])
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="a stopped child stops the hub's loop on a Mac (M1.7)")
+def test_a_disconnect_whose_caller_is_cancelled_ends_the_session_and_is_cancelled(hub):  # noqa: F811
+    """«Доделки» П4 (problem 155): the wait for a session's end swallowed a cancel said to the one that waited - a
+    start again of the server, a request of the window, the hub's own stop: it went on as if nothing was said, and a
+    start again went on to start the server it was told to leave. Now the session is ended all the same - its program
+    with it, the server's state out, the window told - and the cancel goes on to the caller. The real
+    fake_mcp_server.py, its program stopped (hung): the SDK waits for it a while before it ends it - the old code
+    cancelled that wait, and the hung program and its session were left behind."""
+    headers = unlocked(hub)
+    mcp = hub.app.state.mcp
+    heard = hub.app.state.bus.subscribe(("mcp.status",))
+    hung = []
+    try:
+        new = {"name": "notes", "target": f'"{sys.executable}" "{SERVER}"'}
+        assert hub.post("/v1/mcp/servers", json=new, headers=headers).json()["state"] == "ready"
+        first = server_processes()
+        assert len(first) == 1
+        hung = [*first[0].children(recursive=True), first[0]]
+        for process in hung:
+            process.suspend()
+        told(hub, heard)
+
+        async def cancelled_meanwhile():
+            going = asyncio.create_task(mcp.disconnect("notes"))
+            await asyncio.sleep(0.3)
+            waiting = not going.done()  # for the session's end: its program does not end
+            going.cancel()
+            try:
+                await going
+            except asyncio.CancelledError:
+                return waiting, "cancelled"
+            return waiting, "finished"
+
+        assert hub.portal.call(cancelled_meanwhile) == (True, "cancelled")  # the old code: «finished»
+        assert "notes" not in mcp._held and "notes" not in mcp.status and watchers_left(hub) == []
+        assert told(hub, heard)[-1:] == ["stopped"] and not any(p.is_running() for p in hung)
+    finally:
+        hub.app.state.bus.unsubscribe(heard)
+        end([*hung, *server_processes()])
+
+
 def test_a_server_busy_with_a_long_call_is_not_taken_for_a_dead_one(hub, monkeypatch):  # noqa: F811
     """Step 3.7 (ВО51), what the watching must not do: a server that answers nobody while it works on a call (one
     thread, a long tool) is not asked meanwhile - the call's own end says what became of it. Else the check would

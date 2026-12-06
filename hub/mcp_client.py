@@ -473,13 +473,25 @@ class McpServers:
         task, closing, look = held
         closing.set()
         look.set()  # the watcher's wait ends at once
-        with contextlib.suppress(asyncio.CancelledError):
-            await asyncio.wait({task}, timeout=10)
+        # («доделки» П4) a cancel said to the caller - a start again cut by the hub's stop - was swallowed here, and
+        # the start went on to start the server anew: it goes on to the caller now, once the session has ended. Its
+        # end is waited for all the same - the SDK's shutdown is bounded, it ends a program that does not end; cut
+        # by a cancel, it left a hung server's program running and the session held by its pipe
+        cancelled: asyncio.CancelledError | None = None
+        loop = asyncio.get_running_loop()
+        until = loop.time() + 10
+        while not task.done() and (left := until - loop.time()) > 0:
+            try:
+                await asyncio.wait({task}, timeout=left)
+            except asyncio.CancelledError as exc:
+                cancelled = exc
         if not task.done():  # cancelled, and told again until it ends (ВО89: wait_for waited for it for good)
             await cancelling.ended(task, limit_s=LEFT_S)
         self.status.pop(name, None)
         await self._bus.publish("mcp.status", {"server": name, "state": "stopped", "detail": "", "tools": 0},
                                 persist=False)  # fmt: skip
+        if cancelled is not None:
+            raise cancelled
 
     def _register(self, server: str) -> None:
         """The approval queue shows and asks each tool as its class says."""
