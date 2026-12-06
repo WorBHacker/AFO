@@ -1415,6 +1415,50 @@ def test_a_piece_of_sound_waits_for_a_local_answer_going_on_and_its_stop_ends_th
     assert answer.result(20)[0] == "broken_off"
 
 
+def test_a_local_answer_let_through_as_the_sound_takes_the_card_waits_for_the_sound(hub):  # noqa: F811
+    """The Studio's audit, С10: a local answer waiting at the card's gate was let through when the Studio gave the card,
+    and counted as going on only a loop step or more later. A piece of sound taking the card in that step looked for
+    the answers going on (`after_answers`), saw none and unloaded every model - and the answer went to llama-swap
+    under it. Now an answer passes the gate only in the step it is counted in: the card taken again before that, it
+    waits again. The answer is the hub's own llama-swap provider's, over real HTTP."""
+    from hub import gpu_card
+
+    card = hub.app.state.card
+    FakeDrawSwap.says = ["слово "] * 5
+    provider, got = hub.app.state.gateway.provider("llama-swap"), []
+    hub.portal.call(lambda: card.take(gpu_card.STUDIO, chats=True))
+
+    async def answer():
+        with gpu_card.named(gpu_card.CHAT):
+            asked = provider.stream_chat("chat", [{"role": "user", "content": "привет"}], "low", asyncio.Event())
+            async for event in asked:
+                if event.kind == "content":
+                    got.append(event.text)
+                if event.kind == "end":
+                    return event.stop_reason, "".join(got)
+
+    going = hub.portal.start_task_soon(answer)
+    deadline = time.monotonic() + 10
+    while not card.asked.get(gpu_card.CHAT):  # it asks, and waits at the gate
+        assert time.monotonic() < deadline, "the answer did not ask"
+        time.sleep(0.02)
+    time.sleep(0.3)
+
+    async def the_sound_takes_the_card():  # in one step: the Studio's job gives it, a piece of sound takes it
+        card.give(gpu_card.STUDIO)
+        assert card.try_take(gpu_card.SOUND, chats=True)
+        await card.after_answers(asyncio.Event())  # the piece waits for the answers going on - then unloads
+        return card._answers
+
+    try:
+        assert hub.portal.call(the_sound_takes_the_card) == 0
+        time.sleep(1.0)
+        assert got == [] and not going.done()  # the old code: the answer went on under the sound
+    finally:
+        hub.portal.call(card.give, gpu_card.SOUND)
+    assert going.result(20) == ("stop", "слово " * 5)
+
+
 def _piece(hub, piece_id, *statuses, timeout=20.0):  # noqa: F811
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

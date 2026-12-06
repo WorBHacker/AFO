@@ -306,6 +306,10 @@ class OpenAICompatProvider:
                 said = self.gate_words() if self.gate_words is not None else ""
                 yield StreamEvent("loading", said or tr("видеокарта снимает видео — ответ начнётся после него"))
             await waiting
+            # it went through a loop step or more ago: the card may be taken again since (a piece of sound unloading
+            # every model sees no answer going on). It passes in the step it is counted in, `answering` below (С10)
+            while not cancel.is_set() and await self.gate(cancel):
+                pass
             if cancel.is_set():
                 yield StreamEvent("end", usage=self.priced(model_ref, _usage({}, 0), {}),
                                   stats=_stats({}, {}, started, None), stop_reason=None, tool_calls=[],
