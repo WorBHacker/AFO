@@ -82,6 +82,19 @@ Sheet {
         }
         DraftText { input: input; fieldId: labelled.fieldId }
     }
+    // a field of the launch draft, as DraftText (step О7 а: bound to the draft, it took back a number being typed at
+    // every signal of the sheet's)
+    component LaunchText: Connections {
+        required property Item input
+        required property string fieldId
+        function fill(whole) {
+            if (whole || !input.activeFocus)
+                input.text = ModelSetup.launchDraft[fieldId] || ""
+        }
+        target: ModelSetup
+        function onLaunchFieldsChanged(whole) { fill(whole) }
+        Component.onCompleted: fill(true)
+    }
     // a launch setting of llama-swap's config: the same field, its value from the launch draft
     component LaunchField: Column {
         id: launchField
@@ -97,9 +110,9 @@ Sheet {
             objectName: "launch_" + launchField.fieldId
             width: parent.width
             placeholderText: launchField.hint
-            text: ModelSetup.launchDraft[launchField.fieldId] || ""
             onEditingFinished: ModelSetup.setLaunch(launchField.fieldId, text)
         }
+        LaunchText { input: launchInput; fieldId: launchField.fieldId }
     }
     component Prompt: Rectangle {
         id: prompt
@@ -638,11 +651,12 @@ Sheet {
                     onPicked: (id) => ModelSetup.setLaunch("gpu_mode", id)
                 }
                 Field {
+                    id: gpuLayers
                     visible: ModelSetup.launchDraft.gpu_mode === "n"
                     width: 90
                     placeholderText: qsTr("слоёв")
-                    text: ModelSetup.launchDraft.gpu_n || ""
                     onEditingFinished: ModelSetup.setLaunch("gpu_n", text)
+                    LaunchText { input: gpuLayers; fieldId: "gpu_n" }
                 }
             }
             Row {
@@ -669,18 +683,20 @@ Sheet {
                     onPicked: (id) => ModelSetup.setLaunch("moe_mode", id)
                 }
                 Field {
+                    id: moeLayers
                     visible: ModelSetup.launchDraft.moe_mode === "n"
                     width: 90
                     placeholderText: qsTr("слоёв")
-                    text: ModelSetup.launchDraft.moe_n || ""
                     onEditingFinished: ModelSetup.setLaunch("moe_n", text)
+                    LaunchText { input: moeLayers; fieldId: "moe_n" }
                 }
                 Field {
+                    id: moeCache
                     visible: ModelSetup.launchDraft.moe_mode === "ram"
                     width: 170
                     placeholderText: qsTr("кэш на видеокарте, МБ")
-                    text: ModelSetup.launchDraft.moe_cache || ""
                     onEditingFinished: ModelSetup.setLaunch("moe_cache", text)
+                    LaunchText { input: moeCache; fieldId: "moe_cache" }
                 }
             }
             LaunchField { fieldId: "ttl_min"; label: qsTr("Выгружать без запросов, мин"); hint: qsTr("0 — никогда"); width: 210 }

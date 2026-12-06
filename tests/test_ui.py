@@ -4808,6 +4808,22 @@ def test_what_is_typed_in_the_models_sheet_stays_while_the_hub_answers(qapp):
         assert setup.draft["name"] == "mya" and setup.dirty
         setup.discard()  # the draft replaced: the field being typed in takes it too
         assert name.property("text") == "" and setup.draft["system_prompt"] == "Б"
+
+        # «План исправлений мелочей», step О7 а: a launch field was bound to the launch draft through the sheet's
+        # common signal too - a check, a probe, the tuning took back a number being typed in «Контекст»
+        app._set_models([*MODELS, {"id": "llama-swap/big", "model_ref": "big", "name": "Big", "locality": "local",
+                                   "provider": "llama-swap", "prices": {}}])  # fmt: skip
+        QMetaObject.invokeMethod(sheet, "openFor", Q_ARG("QVariant", "llama-swap/big"))
+        wait_until(lambda: setup.modelId == "llama-swap/big" and setup.launch.get("editable") and not app.bg.busy)
+        context = visible("launch_context")
+        assert context.property("text") == "32768"
+        click(quick.window, context)
+        typed(quick.window, [SELECT_ALL, Qt.Key.Key_6, Qt.Key.Key_5])
+        setup.check()  # «Спрашиваю модель…», then its answer: the sheet's common signal twice
+        wait_until(lambda: not app.bg.busy and not setup.checking)
+        assert context.property("text") == "65"  # the old code: «32768»
+        setup.applyLaunchPreset("quality")  # the launch draft replaced: the field being typed in takes it too
+        assert context.property("text") == "65536"
         assert quick.warnings == []
     finally:
         quick.close()

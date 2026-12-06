@@ -729,6 +729,9 @@ class ModelSetup(QObject):
     # launch read - each took back a name or a number being typed. `whole`: the draft replaced (another model,
     # «Отменить», a preset, a version brought back) - the field being typed in takes it too
     fieldsChanged = Signal(bool)
+    # (step О7 а) the launch draft's fields alone, as `fieldsChanged`: bound to `changed`, a launch field took back a
+    # number being typed at a check, a probe, the tuning; `whole` - the launch draft replaced (read, a preset)
+    launchFieldsChanged = Signal(bool)
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -926,6 +929,7 @@ class ModelSetup(QObject):
                                               self._reserve_gib)  # fmt: skip
             self._launch_status, self._launch_failed = "", False
             self.changed.emit()
+            self.launchFieldsChanged.emit(True)
 
     @Property(str, notify=changed)
     def launchVerdict(self) -> str:
@@ -982,6 +986,7 @@ class ModelSetup(QObject):
         model = self.app.models.get(model_id) or {}
         self._launch, self._launch_draft, self._launch_status, self._launch_failed = {}, {}, "", False
         self._strata_draft, self._config_problem = {}, ""
+        self.launchFieldsChanged.emit(True)  # another model: the fields empty till its launch is read
         self._launch_asked = model.get("provider", model_id.partition("/")[0]) == "llama-swap"
         if not self._launch_asked:
             return
@@ -998,6 +1003,7 @@ class ModelSetup(QObject):
             self._config_problem = listing.get("problem") or ""
             self._launch_asked = False
             self.changed.emit()
+            self.launchFieldsChanged.emit(True)
 
         def failed(_error: Exception) -> None:
             if self._model == model_id:
@@ -1091,6 +1097,7 @@ class ModelSetup(QObject):
                 self._seen_down = self.app.llama_reachable is False
             self._launch_failed = False
             self.changed.emit()
+            self.launchFieldsChanged.emit(False)  # as written; the field typed in meanwhile keeps what it has
             self.app.load_models()
 
         def failed(error: Exception) -> None:
