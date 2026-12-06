@@ -90,6 +90,7 @@ class Completion:
     fallback: dict[str, Any] | None = None  # the spare answered instead of {from, from_name, reason} (D39)
     window: int | None = None  # the context window of the model asked (stage 40)
     shortened: int = 0  # old messages the request was shortened by to fit that window (hub/fit.py)
+    provider_error: str = ""  # the service's words when its error cut the answer after it began (C1): BROKE_OFF
 
     def blocks(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []

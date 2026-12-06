@@ -1914,38 +1914,48 @@ class ChatService:
         stream = until_cancelled(provider.stream_chat(model_ref, prompt, effort, cancel, **extra), cancel)
         memory: str | None = None  # other programs hold the memory the loading model needs (38.2): once a request
         async with contextlib.aclosing(stream):
-            async for event in stream:
-                if event.kind == "loading":
-                    clock_from = time.monotonic()
-                    if memory is None:
-                        memory = await self._memory_now(provider.name, model_ref)
-                    await self._bus.publish(
-                        "chat.loading",
-                        {"conversation_id": conversation_id, "text": event.text, "memory": memory},
-                        persist=False,
-                    )
-                elif event.kind == "reasoning":
-                    reasoning.append(event.text)
-                    await self._bus.publish(
-                        "chat.delta",
-                        {"conversation_id": conversation_id, "kind": "reasoning", "text": event.text},
-                        persist=False,
-                    )
-                elif event.kind == "content":
-                    answer_at = answer_at or time.monotonic()
-                    content.append(event.text)
-                    await self._bus.publish(
-                        "chat.delta",
-                        {"conversation_id": conversation_id, "kind": "content", "text": event.text},
-                        persist=False,
-                    )
-                elif event.kind == "end":
-                    completion.usage = event.usage or {}
-                    completion.stats = dict(event.stats or {})
-                    completion.stop_reason = event.stop_reason
-                    completion.raw = event.raw
-                    completion.refusal = event.refusal
-                    completion.tool_calls = list(event.tool_calls or [])
+            try:
+                async for event in stream:
+                    if event.kind == "loading":
+                        clock_from = time.monotonic()
+                        if memory is None:
+                            memory = await self._memory_now(provider.name, model_ref)
+                        await self._bus.publish(
+                            "chat.loading",
+                            {"conversation_id": conversation_id, "text": event.text, "memory": memory},
+                            persist=False,
+                        )
+                    elif event.kind == "reasoning":
+                        reasoning.append(event.text)
+                        await self._bus.publish(
+                            "chat.delta",
+                            {"conversation_id": conversation_id, "kind": "reasoning", "text": event.text},
+                            persist=False,
+                        )
+                    elif event.kind == "content":
+                        answer_at = answer_at or time.monotonic()
+                        content.append(event.text)
+                        await self._bus.publish(
+                            "chat.delta",
+                            {"conversation_id": conversation_id, "kind": "content", "text": event.text},
+                            persist=False,
+                        )
+                    elif event.kind == "end":
+                        completion.usage = event.usage or {}
+                        completion.stats = dict(event.stats or {})
+                        completion.stop_reason = event.stop_reason
+                        completion.raw = event.raw
+                        completion.refusal = event.refusal
+                        completion.tool_calls = list(event.tool_calls or [])
+            except ProviderError as exc:
+                if not (content or reasoning) or cancel.is_set():  # before a word: the spare may answer (D39)
+                    raise
+                # the service's error or its silence after the answer had begun (C1, as a broken connection - Ч13):
+                # what came is kept as a broken-off answer, «Продолжить» writes it on; its calls were never whole
+                log.info("conversation %s: %s failed midway (%s): what came is kept", conversation_id, model_ref,
+                         exc.detail)  # fmt: skip
+                completion.usage, completion.stats, completion.raw, completion.tool_calls = {}, {}, None, []
+                completion.stop_reason, completion.provider_error = BROKE_OFF, exc.detail
         completion.reasoning = "".join(reasoning)
         completion.text = "".join(content)
         completion.cancelled = cancel.is_set()
@@ -1993,6 +2003,7 @@ class ChatService:
                 **({"settings_version": completion.settings_version} if completion.settings_version else {}),
                 **({"fallback": completion.fallback} if completion.fallback else {}),
                 **({"shortened": completion.shortened} if completion.shortened else {}),  # how full (stage 40)
+                **({"provider_error": completion.provider_error} if completion.provider_error else {}),  # C1
             },
         )
         return message, cost, budgets.crossed(conn, model["id"], cost)

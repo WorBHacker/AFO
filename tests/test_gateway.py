@@ -91,9 +91,11 @@ class BrokeOff:
     to go on from (portion 9, step 6). `fail`: that many next requests are answered 500 (a model that did not
     start). `as_is`: the piece's text goes unescaped, as llama.cpp writes it. `torn`: the connection breaks after
     the piece - a chunked answer left without its end, as a network that dropped: an error to the reader, not a clean
-    close."""
+    close. `error_after`: the service's error comes after the piece, in the stream (OpenRouter's way); `stall`: after
+    the piece not a word more, until the reader lets the connection go (`released` is set then)."""
 
     PIECE = "При"
+    FAILED = "Provider returned error: upstream overloaded"
 
     def __init__(self):
         self.whole = False
@@ -102,6 +104,9 @@ class BrokeOff:
         self.fail = 0
         self.as_is = False
         self.torn = False
+        self.error_after = False
+        self.stall = False
+        self.released = threading.Event()
         self.bodies: list[dict] = []
         broke = self
 
@@ -152,7 +157,17 @@ class BrokeOff:
                 if broke.whole:
                     end = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
                     self.wfile.write(f"data: {json.dumps(end)}\n\ndata: [DONE]\n\n".encode())
+                if broke.error_after:
+                    failed = {"error": {"message": BrokeOff.FAILED, "code": 502}}
+                    self.wfile.write(f"data: {json.dumps(failed)}\n\n".encode())
                 self.wfile.flush()
+                if broke.stall:
+                    try:  # not a word more: only the reader closing the connection ends this
+                        while self.connection.recv(1024):
+                            pass
+                    except OSError:
+                        pass
+                    broke.released.set()
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -398,18 +413,27 @@ def test_cancel_stops_the_stream_but_still_ends():
 def test_a_stream_that_went_silent_is_given_up_after_its_read_timeout(stalled, monkeypatch):
     """A llama-server that hung, a half-open connection to the cloud: the answer stops midway and the socket says
     nothing more. There was no read timeout, so whoever read the stream waited for ever - a goal's turn with nobody
-    to press «Стоп», the judge. Now it fails as the provider's error after READ_TIMEOUT_S (the spare model may
-    answer), and the connection is let go."""
+    to press «Стоп», the judge. Now the stream ends with the provider's error after READ_TIMEOUT_S, and the connection
+    is let go. The piece that came before it was handed on first: the chat keeps it as a broken-off answer (C1); with
+    no word yet the error is the model's failure (the spare model may answer)."""
     from hub.gateway.base import ProviderError
 
     monkeypatch.setattr(OpenAICompatProvider, "READ_TIMEOUT_S", 0.5, raising=False)
     provider = OpenAICompatProvider("llama-swap", stalled.url)
+    came: list[str] = []
 
     async def read():
-        return await asyncio.wait_for(collect(provider), 10)
+        async def each():
+            async for event in provider.stream_chat("coder", [{"role": "user", "content": "hi"}], "medium",
+                                                    asyncio.Event()):  # fmt: skip
+                if event.kind == "content":
+                    came.append(event.text)
+
+        return await asyncio.wait_for(each(), 10)
 
     with pytest.raises(ProviderError, match="nothing came"):
         asyncio.run(read())
+    assert came == [Stalled.PIECE]
     assert stalled.closed.wait(5), "the silent connection was kept"
 
 
