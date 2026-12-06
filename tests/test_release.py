@@ -146,6 +146,58 @@ def test_the_newest_release_and_its_installer(github):
     assert asyncio.run(newest()) is None  # no release yet
 
 
+class OddGitHub(BaseHTTPRequestHandler):
+    """Every release asked for, of the tag asked (AFO's newest: v0.2.0), its assets of another shape: a word, and one
+    with no name and no address."""
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        tag = self.path.rsplit("/", 1)[-1] if "/releases/tags/" in self.path else "v0.2.0"
+        data = json.dumps({"tag_name": tag, "assets": ["x", {"size": 1}]}).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def test_a_release_whose_assets_are_of_another_shape_is_said_in_words(monkeypatch):
+    """ВО-мельче (after ВО93): only the engines' and the pictures' readers of GitHub's releases passed over an asset of
+    another shape (engines._assets); ffmpeg's, ripgrep's, Strata's, audio.cpp's, the video enhancer's and AFO's own
+    update's took `asset["name"]` as it came - a TypeError, a KeyError or an AttributeError, a 500 or a silent end of
+    a fetch. Each says in words now that the release has no file it needs. A real HTTP stand-in for GitHub."""
+    from hub import audio_cpp, enhance, ffmpeg, ripgrep, strata
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), OddGitHub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{server.server_port}")
+
+    async def read(reader):
+        async with httpx.AsyncClient(timeout=10) as http:
+            return await reader(http)
+
+    readers = {"ffmpeg": (ffmpeg.latest, engines.EngineError), "ripgrep": (ripgrep.latest, engines.EngineError),
+               "strata": (strata.release, strata.StrataError),
+               "audio.cpp": (lambda http: audio_cpp.latest(http, "cpu"), engines.EngineError),
+               "enhance": (lambda http: enhance.assets(http, "smooth", False), engines.EngineError),
+               "release": (release.latest, release.ReleaseError)}  # fmt: skip
+    said = {}
+    try:
+        for name, (reader, words) in readers.items():
+            try:
+                asyncio.run(read(reader))
+                said[name] = "nothing said"
+            except words as exc:
+                said[name] = "words" if "нет" in str(exc) else str(exc)
+            except Exception as exc:  # the old code: TypeError, KeyError or AttributeError
+                said[name] = type(exc).__name__
+    finally:
+        server.shutdown()
+    assert said == dict.fromkeys(readers, "words")
+
+
 def wait_for(hub, status, timeout=15.0):  # noqa: F811
     deadline = time.monotonic() + timeout
     while True:

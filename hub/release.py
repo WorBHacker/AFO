@@ -107,7 +107,7 @@ async def latest(http: httpx.AsyncClient) -> dict[str, Any] | None:
     if number is None:
         return None
     name = f"AFO-Setup-{number}.exe"
-    assets = {a.get("name"): a for a in data.get("assets") or []}
+    assets = {a["name"]: a for a in engines._assets(data)}  # (ВО93) those of their shape
     setup = assets.get(name)
     if setup is None:
         raise ReleaseError(tr("в выпуске {tag} нет установщика {name}", tag=data["tag_name"], name=name))

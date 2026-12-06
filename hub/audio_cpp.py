@@ -137,7 +137,7 @@ def pick(release: dict[str, Any], build: str) -> dict[str, Any] | None:
     """The pinned release's archives for this build: {tag, build, assets}; None - another release, or one lacks."""
     if release.get("tag_name") != TAG or build not in ARCHIVES:
         return None
-    named = {a["name"]: a for a in release.get("assets") or []}
+    named = {a["name"]: a for a in engines._assets(release)}  # (ВО93) those of their shape
     wanted = [named.get(f"audio-{TAG}-{kind}.zip") for kind in ARCHIVES[build]]
     if any(a is None for a in wanted):
         return None

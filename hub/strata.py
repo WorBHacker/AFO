@@ -239,7 +239,7 @@ def run_json(base: Path, args: list[str], **kwargs: Any) -> dict[str, Any]:
 async def release(http: httpx.AsyncClient) -> dict[str, dict[str, Any]]:
     """The pinned release's files as GitHub has them, by name - the control program and the feed with their sha256."""
     found = await engines.github(http, REPO, f"releases/tags/{TAG}")
-    assets = {a["name"]: engines._asset(a) for a in found.get("assets") or []}
+    assets = {a["name"]: engines._asset(a) for a in engines._assets(found)}  # (ВО93) those of their shape
     for name in (CONTROL, *FEED):
         if name not in assets:
             raise StrataError(tr("в выпуске Strata {tag} нет файла {name}", tag=TAG, name=name))

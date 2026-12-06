@@ -244,7 +244,7 @@ async def assets(http: httpx.AsyncClient, part: str, linked: bool) -> list[dict[
         if spec.get("runtime") and linked:
             continue
         release = await engines.github(http, spec["repo"], f"releases/tags/{spec['tag']}")
-        asset = next((a for a in release.get("assets") or [] if a.get("name") == spec["name"]), None)
+        asset = next((a for a in engines._assets(release) if a["name"] == spec["name"]), None)  # (ВО93) of their shape
         if asset is None:
             raise EngineError(tr("в выпуске {repo} {tag} нет {name}", repo=spec["repo"], tag=spec["tag"],
                                  name=spec["name"]))  # fmt: skip

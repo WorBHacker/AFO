@@ -57,7 +57,7 @@ def home() -> Path:
 
 def pick(release: dict[str, Any]) -> dict[str, Any] | None:
     """The pinned Windows build of the release: {version, asset}; None when it is not there."""
-    asset = next((a for a in release.get("assets") or [] if a["name"] == ASSET), None)
+    asset = next((a for a in engines._assets(release) if a["name"] == ASSET), None)  # (ВО93) of their shape
     return {"version": VERSION, "asset": engines._asset(asset)} if asset else None
 
 
