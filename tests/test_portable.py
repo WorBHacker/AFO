@@ -512,6 +512,33 @@ def test_a_file_of_settings_far_too_big_is_refused_unread(hubs):
     assert small.status_code == 200
 
 
+def test_a_file_of_settings_sent_without_its_length_is_counted_too():
+    """N1 а: a body sent without its length (chunked) went past the limit unlooked at - read whole and parsed. Now it
+    is counted as it comes, over a real hub's HTTP: past the limit - 413 in words; within it - read as before."""
+    import time
+
+    from tests import test_claude_code as cc
+
+    def pieces(total):
+        yield b'{"data": {"kind": "localchat-settings", "notes": "'
+        for _ in range(total // (1024 * 1024)):
+            yield b"a" * (1024 * 1024)
+        yield b'"}}'
+
+    hub = cc.LiveHub()
+    try:
+        headers = {"Content-Type": "application/json"}
+        begun = time.monotonic()
+        refused = hub.http.post("/v1/settings/import/preview", content=pieces(65 * 1024 * 1024), headers=headers)
+        assert refused.status_code == 413 and "МБ" in refused.json()["detail"], refused.status_code  # the old: 422
+        assert time.monotonic() - begun < 10
+        halves = [b'{"data": {"kind": "localchat-settings",', b' "version": 1}}']
+        small = hub.http.post("/v1/settings/import/preview", content=iter(halves), headers=headers)
+        assert small.status_code == 200, small.text
+    finally:
+        hub.close()
+
+
 @PROGRAMS
 def test_the_decisions_on_programs_go_without_the_list(hubs, tmp_path):
     """25.4 (the audit): which programs the agent may control went nowhere. The file takes the user's decisions - not
