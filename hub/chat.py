@@ -855,8 +855,12 @@ class ChatService:
         own_steps = max(limits.max_steps - limits.spent_steps, 0)  # this launch's: the task's, less what it used
         for step in range(own_steps + 2 + last_words):
             if limits.autonomous and self.autonomy is not None:  # paused by the user; what it should hear first
-                with waiting():  # a pause is the person's time, not the task's (#9)
-                    await self.autonomy.wait_resumed(conversation_id, cancel)
+                if self.autonomy.paused(conversation_id):  # a pause is the person's time, not the task's (#9); the
+                    # card's queue goes to the next local task meanwhile (A10)
+                    standing = self.agents.standing if self.agents is not None else None
+                    with aside():
+                        async with standing(conversation_id, cancel) if standing else contextlib.nullcontext():
+                            await self.autonomy.wait_resumed(conversation_id, cancel)
                 if cancel.is_set():  # stopped while paused, or between steps: the window hears the answer ended
                     await self._bus.publish("chat.done", run.done(conversation_id, message_id, completion,
                                                                   cancelled=True))  # fmt: skip

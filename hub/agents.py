@@ -29,12 +29,14 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import json
 import logging
 import re
 import sqlite3
 import time
 import uuid
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -258,17 +260,31 @@ RUN_SELECT = (
 )
 
 
+def steps_made(conn: sqlite3.Connection, run_id: str) -> int:
+    """The steps the task has made: each of its turns of tools is a message of its chat, so the count holds through
+    its rounds and the hub's restarts."""
+    return conn.execute("SELECT COUNT(*) FROM messages WHERE conversation_id = ? AND role = 'tool'",
+                        (run_id,)).fetchone()[0]  # fmt: skip
+
+
+def money_spent(conn: sqlite3.Connection, run_id: str) -> float:
+    """What the task's requests have cost: each is in the usage table from the moment it ended - the run's end may
+    never be written, a hub killed (the agents' audit, A10). The judge's look at its report is not the task's."""
+    row = conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE conversation_id = ?"
+                       " AND COALESCE(json_extract(meta, '$.purpose'), '') <> 'judge'", (run_id,))  # fmt: skip
+    return round(row.fetchone()[0], 6)
+
+
 def used_up(conn: sqlite3.Connection, run: dict[str, Any]) -> tuple[int, str | None]:
-    """The steps the task has made - each of its turns of tools is a message of its chat, so the count holds through
-    its rounds and the hub's restarts - and which of its limits is used up, in the words its end says (None: it may
-    go on). The limits are the whole task's (the agents' audit, #3, #10): every launch of its run - a round of its
-    check, the going on after a restart - used to get them from zero."""
-    steps = conn.execute("SELECT COUNT(*) FROM messages WHERE conversation_id = ? AND role = 'tool'",
-                         (run["conversation_id"],)).fetchone()[0]  # fmt: skip
+    """The steps the task has made (`steps_made`) and which of its limits is used up, in the words its end says
+    (None: it may go on). The limits are the whole task's (the agents' audit, #3, #10): every launch of its run - a
+    round of its check, the going on after a restart - used to get them from zero."""
+    steps = steps_made(conn, run["conversation_id"])
     if steps >= run["max_steps"]:
         return steps, f"the step limit ({run['max_steps']}) was reached"
-    if run["budget_usd"] is not None and run["cost_usd"] >= run["budget_usd"]:
-        return steps, f"the task's budget (${run['budget_usd']:g}) was reached at ${run['cost_usd']:.4f}"
+    spent = money_spent(conn, run["conversation_id"])
+    if run["budget_usd"] is not None and spent >= run["budget_usd"]:
+        return steps, f"the task's budget (${run['budget_usd']:g}) was reached at ${spent:.4f}"
     if run["seconds"] >= run["max_minutes"] * 60:  # the time it worked, its waits for the person left out (#9)
         return steps, TIME_LIMIT
     return steps, None
@@ -1681,6 +1697,29 @@ class AgentRunner:
             self._held.discard(run_id)
             self._gpu.release()
 
+    @contextlib.asynccontextmanager
+    async def standing(self, run_id: str, cancel: asyncio.Event) -> AsyncIterator[None]:
+        """The run paused by the person (hub/chat.py `_steps`): the card's queue goes to the next local run meanwhile
+        (the agents' audit, A10), and the run takes its turn in it again when it goes on - unless stopped while it
+        waits for that turn. A run ended in the middle - the hub stopping - takes nothing again."""
+        gave_up = run_id in self._held
+        if gave_up:
+            self._held.discard(run_id)
+            self._gpu.release()
+        yield
+        if not gave_up or cancel.is_set():
+            return
+        taking = asyncio.ensure_future(self._gpu.acquire())
+        stopping = asyncio.ensure_future(cancel.wait())
+        try:
+            await asyncio.wait({taking, stopping}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            stopping.cancel()
+            taking.cancel()  # stopped in the queue: its place there is given up (the semaphore keeps its count)
+            await asyncio.wait({taking})
+            if not taking.cancelled() and taking.exception() is None:  # taken - the stop may have come just after:
+                self._held.add(run_id)  # let go at the run's end (`_record_end`)
+
     async def _go(self, run: dict[str, Any], *, local: bool, resume: bool, text: str | None = None) -> None:
         """The run begins (`_begin`). Whatever fails before its chat run is under way ends it here, so the GPU it
         took goes on to the next run (`_finish`); a stop till then cancels this task (`cancel`)."""
@@ -1706,10 +1745,10 @@ class AgentRunner:
         steps, used = await self._db.acall(lambda conn: used_up(conn, get_run(conn, run_id)))
         if used:  # (#3, #10) it goes on within what its launches before this one left: here, nothing
             raise GatewayError(used)
-        now = await self._db.acall(lambda conn: get_run(conn, run_id))
+        now, spent = await self._db.acall(lambda conn: (get_run(conn, run_id), money_spent(conn, run_id)))
         left_s = run["max_minutes"] * 60 - now["seconds"]  # the minutes are the task's too: less what it has worked
         limits = Limits(max_steps=run["max_steps"], deadline=time.monotonic() + left_s, budget_usd=run["budget_usd"],
-                        autonomous=auto, spent_steps=steps, spent_usd=now["cost_usd"])  # fmt: skip
+                        autonomous=auto, spent_steps=steps, spent_usd=spent)  # fmt: skip
         model_id = run["model_id"]
         if auto and run.get("planner_model_id"):  # the planner plans; once the plan is made, the run's model goes on
             planned = await self._db.acall(lambda conn: autonomous.current_plan(conn, run_id) is not None)
@@ -1739,17 +1778,16 @@ class AgentRunner:
         if run_id in self._held:
             self._held.discard(run_id)
             self._gpu.release()
+        worked = max(outcome.seconds - outcome.waited, 0.0)
         if self._chat.stopping:  # the hub stops, not the run: it goes on after the restart as it was left (start)
-            # (#10) ... with what it has spent so far written: it went on with its limits from zero
-            spent, worked = outcome.totals, max(outcome.seconds - outcome.waited, 0.0)
+            # (#10) ... with what it has spent so far written: it went on with its limits from zero. Its steps are
+            # its turns of tools, as its limit counts them, its money its requests' (A10)
             await self._db.acall(lambda conn: conn.execute(
-                "UPDATE agent_runs SET steps = steps + ?, cost_usd = cost_usd + ?, seconds = seconds + ?"
-                " WHERE conversation_id = ?",
-                (spent.steps if spent else 0, spent.cost if spent else 0.0, worked, run_id)))  # fmt: skip
+                "UPDATE agent_runs SET steps = ?, cost_usd = ?, seconds = seconds + ? WHERE conversation_id = ?",
+                (steps_made(conn, run_id), money_spent(conn, run_id), worked, run_id)))  # fmt: skip
             return
         if (why := self._why.pop(run_id, None)) and not outcome.detail:
             outcome.detail = why
-        totals = outcome.totals
         status = outcome.status if outcome.status in ("done", "error", "cancelled") else "done"
         if self._chat.computer is not None:  # its hold on the desktop goes with it (D41)
             await self._chat.computer.release(run_id)
@@ -1764,10 +1802,10 @@ class AgentRunner:
 
         def write(conn):
             conn.execute(
-                "UPDATE agent_runs SET status = ?, detail = ?, steps = steps + ?, cost_usd = cost_usd + ?,"
-                " seconds = seconds + ?, ended_at = ?, paused = 0 WHERE conversation_id = ?",
-                (status, outcome.detail or None, totals.steps if totals else 0, totals.cost if totals else 0.0,
-                 max(outcome.seconds - outcome.waited, 0.0), utc_now(), run_id),
+                "UPDATE agent_runs SET status = ?, detail = ?, steps = ?, cost_usd = ?, seconds = seconds + ?,"
+                " ended_at = ?, paused = 0 WHERE conversation_id = ?",
+                (status, outcome.detail or None, steps_made(conn, run_id), money_spent(conn, run_id), worked,
+                 utc_now(), run_id),
             )  # fmt: skip
             conn.execute(  # a batch's task: the board says how it ended (16.1); one with criteria - checked next (16.3)
                 "UPDATE delegated_tasks SET status = CASE WHEN ? = 'done' AND criteria IS NOT NULL THEN 'checking'"

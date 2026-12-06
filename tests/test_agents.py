@@ -107,7 +107,8 @@ def test_a_run_works_within_its_profile(hub, repo):  # noqa: F811
     assert asked["conversation_id"] == run_id and run_of(hub, run_id)["shown_status"] == "waiting"
     hub.post(f"/v1/approvals/{asked['id']}", json={"allow": True})
     run = ended(hub, run_id)
-    assert run["status"] == "done" and run["steps"] == 2 and run["profile_version"] == 1
+    # its steps are its turns of tools, as its limit counts them (A10); the old code: 2 - its requests
+    assert run["status"] == "done" and run["steps"] == 1 and run["profile_version"] == 1
     assert (repo / "src" / "app.py").read_text(encoding="utf-8").startswith("print('привет')")
 
     sent_tools = [t["name"] for t in provider.calls[0][1]]
@@ -152,6 +153,39 @@ def test_the_limits_of_a_run(hub, repo):  # noqa: F811
     hub.portal.call(go)
     wait(lambda: ends)
     assert ends[0].status == "error" and "time limit" in ends[0].detail
+
+
+def test_a_runs_money_is_what_its_requests_cost_even_when_its_end_was_not_written(hub, repo):  # noqa: F811
+    """The agents' audit, A10: a run's money was written only at its end - its requests' costs were in the usage table
+    from the first step. The hub killed before that end, the run went on after the restart with its budget whole and
+    spent it again. Now what it spent is read from the usage table (the judge's checks are not the task's)."""
+    looping = [[{"id": f"r{n}", "name": "read_file", "input": {"project": "proj", "path": "README.md"}}]
+               for n in range(20)]  # fmt: skip
+    paid = register(hub, ToolProvider(looping), name="paid", prices={"input": 1000.0, "output": 1000.0})
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    made = profile(hub, name="Дорогой", model_id="paid/echo", project_ids=[pid], budget_usd=0.03)
+    run_id = hub.post(f"/v1/agents/{made['id']}/runs", json={"task": "читай"}).json()["id"]
+    run = ended(hub, run_id)
+    assert run["status"] == "error" and "budget ($0.03) was reached" in run["detail"]
+    spent, asked = run["cost_usd"], len(paid.calls)
+    assert spent == pytest.approx(0.036)  # three steps of $0.012
+
+    def judged(conn):  # the judge's look at it: its own row, not the task's money
+        store.record_usage(conn, client_id=None, conversation_id=run_id, message_id=None, model_id="paid/echo",
+                           usage={"input_tokens": 100, "output_tokens": 10}, cost_usd=0.5,
+                           meta={"purpose": "judge"})  # fmt: skip
+
+    def killed_before_its_end(conn):  # as a hub killed before the run's end was written
+        conn.execute("UPDATE agent_runs SET status = 'running', cost_usd = 0, ended_at = NULL"
+                     " WHERE conversation_id = ?", (run_id,))  # fmt: skip
+
+    hub.app.state.db.call(judged)
+    hub.app.state.db.call(killed_before_its_end)
+    assert hub.portal.call(hub.app.state.agents.start) == [run_id]
+    run = ended(hub, run_id)
+    assert len(paid.calls) == asked  # the old code: it went on and spent its budget again
+    assert run["status"] == "error" and "budget ($0.03) was reached at $0.0360" in run["detail"], run["detail"]
+    assert run["cost_usd"] == pytest.approx(spent)  # the judge's $0.5 is not in it
 
 
 def test_waiting_for_the_person_is_not_the_tasks_time(hub, repo):  # noqa: F811
@@ -1118,7 +1152,7 @@ def test_the_board_says_what_the_window_shows_and_tells_it_live(hub, repo, monke
     hub.post(f"/v1/approvals/{asked['id']}", json={"allow": True})
     assert ended(hub, run_id)["status"] == "done"
     a = hub.get(f"/v1/runs/{run_id}/tasks").json()["tasks"][0]
-    assert (a["model_id"], a["steps"], a["cost_usd"], a["run_status"], a["waiting"]) == ("fake/echo", 2, 0.0, "done",
+    assert (a["model_id"], a["steps"], a["cost_usd"], a["run_status"], a["waiting"]) == ("fake/echo", 1, 0.0, "done",
                                                                                         False)  # fmt: skip
     assert told and {t["run_id"] for t in told} == {run_id}  # the window hears each change of the board
     assert len(told) >= 5  # saved, a running, a done, r running, r done

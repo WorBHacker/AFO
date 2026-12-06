@@ -1479,7 +1479,8 @@ def test_a_runs_limits_go_on_counting_after_the_hub_restarts(served, repo, monke
     with closing(sqlite3.connect(data_paths().db)) as conn:
         kept = conn.execute("SELECT status, steps, cost_usd, seconds FROM agent_runs WHERE conversation_id = ?",
                             (run_id,)).fetchone()  # fmt: skip
-    assert kept[0] == "running" and kept[1] >= 2 and kept[2] == pytest.approx(0.024)  # the old code: 0 and 0.0
+    # its steps are its turns of tools, as its limit counts them (A10: they were its requests, the stopped one too - 3)
+    assert kept[0] == "running" and kept[1] == 2 and kept[2] == pytest.approx(0.024)  # the old code: 0 and 0.0
     assert kept[3] > 0  # ... and how long it worked (#9: its minutes are the task's too)
 
     reader.hold = False
@@ -1492,6 +1493,7 @@ def test_a_runs_limits_go_on_counting_after_the_hub_restarts(served, repo, monke
         steps = [m for m in after.http.get(f"/v1/conversations/{run_id}").json()["messages"] if m["role"] == "tool"]
         done = [m for m in steps if not m["content"][0]["error"]]
         assert len(done) == 4  # two before the stop, two after it; the old code: two and four
+        assert run["steps"] == len(steps)  # A10: the turns of tools its limit counted
     finally:
         after.close()
 

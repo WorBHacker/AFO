@@ -382,6 +382,38 @@ def test_the_card_counts_the_model_that_works_now_after_the_planner_hands_over(h
     assert card.asked == {}
 
 
+def test_a_paused_local_task_lets_the_cards_queue_go(hub):  # noqa: F811
+    """The agents' audit, A10: a local task paused by the person held the video card's queue for as long as it stood
+    - the next local task stayed «queued» behind one that did nothing. Now a paused task lets the queue go, and takes
+    its turn in it again when it goes on; stopped while it waits for that turn, it ends there, and the queue is as it
+    was - nobody's turn given twice."""
+    use(hub, Scripted("holder", [[PLAN], [("finish", {"summary": "Не стал.", "goal_met": False})]]))
+    use(hub, Scripted("other", [[PLAN], [("finish", {"summary": "Тоже не стал.", "goal_met": False})]]))
+    card, runner = hub.app.state.card, hub.app.state.agents
+
+    def plan_of(run_id):
+        return wait(lambda: [a for a in hub.get("/v1/approvals").json()["approvals"] if a["conversation_id"] == run_id
+                             and a["tool"] == "set_plan"])[0]  # fmt: skip
+
+    first = start(hub, model_id="holder/m", autonomy="plan")
+    asked = plan_of(first)  # its plan waits for the person: it has the card's queue
+    assert hub.post(f"/v1/runs/{first}/pause").status_code == 202
+    hub.post(f"/v1/approvals/{asked['id']}", json={"allow": True})  # its step ends: it stands, paused
+    wait(lambda: first not in runner._held)
+    second = start(hub, model_id="other/m", autonomy="plan")
+    other = plan_of(second)  # the old code: «queued» behind the paused task
+    assert hub.get(f"/v1/runs/{second}").json()["status"] == "running"
+
+    hub.post(f"/v1/runs/{first}/resume")  # it waits for its turn again: the second task has the queue now
+    time.sleep(0.5)
+    assert first not in runner._held and hub.get(f"/v1/runs/{first}").json()["status"] == "running"
+    assert hub.post(f"/v1/runs/{first}/cancel").json() == {"cancelled": True}  # «Стоп» while it waits for its turn
+    assert ended(hub, first)["status"] == "cancelled"
+    hub.post(f"/v1/approvals/{other['id']}", json={"allow": True})
+    assert ended(hub, second)["status"] == "done"
+    assert runner._held == set() and card.lane._value == 1  # the queue free, its one turn not given twice
+
+
 class Failing(Scripted):
     """A local model that does not start: every request fails before a word."""
 
