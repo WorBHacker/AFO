@@ -278,13 +278,34 @@ def test_no_terminal_outlives_the_hub_stopping(db, tmp_path):
 
 def test_a_flood_of_output_wakes_the_hub_rarely(db, tmp_path, monkeypatch):
     """ConPTY hands output over a line or two at a time: each piece flushed the log and woke the event loop - 55 000
-    times for 200 000 lines, most of the hub's CPU (D46, step 13.7). Pieces read back to back go on as one."""
+    times for 200 000 lines, most of the hub's CPU (D46, step 13.7). Pieces read back to back go on as one. (The
+    small leftovers, Т1: judged by that rule - a wake at a pause in the output or at GATHER_CHARS - not by a number:
+    how often the system pauses the output depends on how busy the computer is, 517 wakes against 400 under load.)"""
+    import threading
+
+    from hub import terminals as term
+
     lines = 20_000
     (tmp_path / "chatty.py").write_text(f"for i in range({lines}):\n    print('строка', i)\n", encoding="utf-8")
     woken = []
     queue = TerminalManager._queue_output
     monkeypatch.setattr(TerminalManager, "_queue_output",
                         lambda self, *args: (woken.append(1), queue(self, *args)))  # fmt: skip
+    read, guard = term.consoles.Console.read, threading.Lock()
+    seen = {"pieces": 0, "pauses": 0, "chars": 0, "had": False}
+
+    def watched(self):
+        data = read(self)
+        with guard:
+            if data:
+                seen["pieces"] += 1
+                seen["chars"] += len(data)
+            elif seen["had"]:
+                seen["pauses"] += 1  # an empty read right after data: the output paused
+            seen["had"] = bool(data)
+        return data
+
+    monkeypatch.setattr(term.consoles.Console, "read", watched)
 
     async def scenario():
         bus = Bus()
@@ -299,7 +320,9 @@ def test_a_flood_of_output_wakes_the_hub_rarely(db, tmp_path, monkeypatch):
         await terminals.stop()
 
     asyncio.run(scenario())
-    assert len(woken) < lines / 50, len(woken)
+    # a wake only where the output paused or GATHER_CHARS gathered (and the last piece at the end): never one a piece
+    assert len(woken) <= seen["pauses"] + seen["chars"] // term.GATHER_CHARS + 2, (len(woken), seen)
+    assert len(woken) < seen["pieces"] or seen["pieces"] == seen["pauses"], (len(woken), seen)
 
 
 def hub_app():
