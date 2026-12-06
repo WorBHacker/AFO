@@ -1503,6 +1503,10 @@ class FakeClient:
         self._open(ticket)
         return {"code": "123456", "valid_s": 600}
 
+    def telegram_unlink(self, ticket):
+        self._open(ticket)
+        return {"linked": False}
+
     def provider_models(self, name):
         models = [
             {"id": "qwen/qwen3.8-coder", "name": "Qwen3.8 Coder", "input": 0.2, "output": 0.8, "context": 262144},
@@ -1550,6 +1554,20 @@ class FakeClient:
     def cancel(self, cid):
         self.cancelled.append(cid)
         return True
+
+    def chat_questions(self, cid):  # the model's questions to the user in a chat that answers: none waiting
+        return {"questions": []}
+
+    def continue_answer(self, cid, effort):  # «Продолжить» (Э2): taken, as the hub takes it
+        self.log.append(("continue", cid, effort))
+        return {"goes_on": self.histories.get(cid, HISTORY)["messages"][-1]["id"]}
+
+    def sync_models(self):  # «Обновить список» of the models
+        return {"synced": len(MODELS), "errors": []}
+
+    def probe_tools(self, model_id):  # «Проверить», whether the model calls tools
+        self.model_calls.append(("probe", model_id))
+        return {"result": "native", "at": "2026-10-27T18:00:00.000Z"}
 
     def delete_conversation(self, cid):
         self.deleted.append(cid)
@@ -2809,6 +2827,36 @@ def test_the_stand_in_hub_answers_what_a_new_window_asks(qapp, caplog):
     try:
         quick.controller.attach(FakeClient(), start_events=False)
         wait_until(lambda: not quick.controller.bg.busy)
+    finally:
+        quick.close()
+    assert [r.getMessage() + ": " + (r.exc_text or "") for r in caplog.records if r.name == "app.tasks"] == []
+
+
+def test_the_stand_in_hub_answers_what_a_window_asks_on_its_clicks(qapp, caplog):
+    """«План исправлений мелочей», step О1: the stand-in had no `chat_questions` (asked whenever a chat that answers is
+    opened), `continue_answer`, `probe_tools`, `sync_models` nor `telegram_unlink` - each an AttributeError logged as
+    the window's bug. A busy chat opened, «Продолжить», «Проверить» tools, «Обновить список», Telegram unlinked."""
+    from app.ui.main import QuickApp
+
+    broken = copy.deepcopy(HISTORY) | {"id": "cb"}
+    broken["messages"][-1]["usage"] = {"output_tokens": 12, "stop_reason": "broken_off"}
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client = quick.controller, FakeClient()
+        client.histories |= {"c1": {**HISTORY, "busy": True}, "cb": broken}
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.openChat("c1")
+        wait_until(lambda: not app.bg.busy and len(app.messages.rows) >= 2)
+        app.openChat("cb")
+        wait_until(lambda: not app.bg.busy and any(r.get("broken") for r in app.messages.rows))
+        app.continueAnswer()
+        app.syncModels()
+        app.model_setup.open("llama-swap/coder")
+        wait_until(lambda: not app.bg.busy)
+        app.model_setup.probeTools()
+        app.connections.unlinkTelegram()
+        wait_until(lambda: not app.bg.busy)
     finally:
         quick.close()
     assert [r.getMessage() + ": " + (r.exc_text or "") for r in caplog.records if r.name == "app.tasks"] == []
