@@ -1428,19 +1428,24 @@ class Director:
             hears["off"] = "no model" if not chosen else "spent"
             return None
         system, prompt, form = hearing.question(scene, labels)
-        local = bool(hears.get("kept")) and self._judge.local(chosen)
-        if local:  # while the film is shot the card is kept for it: let go for the answer, as for a look (51.3)
+        local, kept = self._judge.local(chosen), bool(hears.get("kept"))
+        if local and kept:  # the film is shot, the card kept for it: let go for the answer, as for a look (51.3)
             self._studio.lend(stop.set)
+        # («мелочи» С3) a film being joined: «Выгрузить» while its director here answers stops it - the question, the
+        # person's, would take the card back at its gate
+        asking = self._studio.asking(stop.set) if local and not kept else contextlib.nullcontext()
         try:
-            said = await self._judge.complete(chosen, system, prompt, hearing.reader(), conversation_id=None,
-                                              meta={"purpose": "director", "film_id": found["id"], "scene": scene["n"]},
-                                              form=form, timeout_s=HEAR_TIMEOUT_S, cancel=stop)  # fmt: skip
+            with asking:
+                said = await self._judge.complete(
+                    chosen, system, prompt, hearing.reader(), conversation_id=None,
+                    meta={"purpose": "director", "film_id": found["id"], "scene": scene["n"]}, form=form,
+                    timeout_s=HEAR_TIMEOUT_S, cancel=stop)  # fmt: skip
         except JudgeError as exc:
             hears["off"] = str(exc)
             log.warning("film %s: the sounds are judged by their measure alone: %s", found["id"], exc)
             return None
         finally:
-            if local:
+            if local and kept:
                 self._keep_card(stop)
         hears["spent"] += said["cost_usd"]
         await self._db.acall(lambda conn: conn.execute(

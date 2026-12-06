@@ -1194,6 +1194,61 @@ def test_a_films_stop_while_its_sound_waits_behind_a_studio_piece_answers_at_onc
     assert not [a for a in hub.asked() if a["text"] == "Дождь не страшен."] and card.holder == ""
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_unload_while_the_join_asks_the_director_on_this_computer_stops_the_film(stand, monkeypatch, tmp_path):
+    """«Мелочи» С3: a film joined with its scenes' sounds heard asks its director's model whether a sound is right -
+    the card given between the rounds. A director on this computer answers from the card, and «Выгрузить» in that
+    time stopped nobody: the question ended, the film made the sound again - or waited for the person for ever - and
+    a question passing the card's gate as the person's took the card back. Now the join lends its «Стоп» for the
+    question as the shooting does: «Выгрузить» stops the film, nothing more is made, the card stays the person's."""
+    from app.hub_client import HubClient
+    from hub import director, ffmpeg
+    from hub.gateway.openai_compat import OpenAICompatProvider
+    from tests.test_autonomous import use
+    from tests.test_director import _film_of, _until
+    from tests.test_ffmpeg import _solid, animated_webp
+    from tests.test_judge import SeeingCloud, roles
+    from tests.test_visual import _install
+
+    hub = stand  # noqa: F811
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    monkeypatch.setattr(director, "HEAR_TIMEOUT_S", 3.0)
+    model = tmp_path / "film.gguf"
+    model.write_bytes(b"x")
+    _install(hub, "film", SILENT, [{"role": "diffusion-model", "repo": "test/Film-GGUF", "path": model.name,
+                                    "size": 1, "at": str(model)}])  # fmt: skip
+    FakeDrawSwap.filmed = animated_webp([_solid((20, 40, 30 + 3 * k)) for k in range(73)], 64, 64)
+    install(hub, "effects", "listener")
+    near = SeeingCloud([])  # the director's model on this computer: asked, it has said nothing yet
+    try:
+        use(hub, OpenAICompatProvider("studio-near", near.url, locality="local", api_key="k"))
+        roles(hub, director="studio-near/eye")
+        film_id = _film_of(hub, [{"mode": "text", "words": "Дождь", "prompt": "rain falls", "frames": 73,
+                                  "sound_words": "rain"}])  # fmt: skip
+        client = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+        card = hub.app.state.card
+        client.shoot_film(film_id)
+        _until(hub, film_id, lambda f: f["status"] == "ready" and all(s["status"] == "done" for s in f["scenes"]))
+        monkeypatch.setenv("FAKE_AUDIO_WRONG", "1")  # the scene's sound comes as music: not right, made again
+        client.join_film(film_id)
+        deadline = time.monotonic() + 20
+        while not near.asked:
+            assert time.monotonic() < deadline, "the director was not asked"
+            time.sleep(0.02)
+        made = [a for a in hub.asked() if a["family"] == "moss_soundeffect"]
+        assert len(made) == 1 and card.holder == ""  # the card given for the question
+        assert hub.post("/v1/models/unload").status_code == 200
+        stopped = _until(hub, film_id, lambda f: f["status"] == "ready", timeout=10)  # old: «joining», or joined
+        assert (stopped["error"], stopped["file"]) == ("", "")
+        time.sleep(0.5)
+        assert [a for a in hub.asked() if a["family"] == "moss_soundeffect"] == made  # nothing more is made
+        assert card.given and card.holder == "" and not list(hub.app.state.visual.media.glob("*/*.take*"))
+        assert hub.post("/v1/gpu/continue").status_code == 200
+    finally:
+        near.close()
+
+
 def test_the_same_words_again_are_another_reading_and_never_the_one_made_before(stand):
     """The Studio's audit, Б7. «Прочитать» the same text by the same voice once more gave the same reading to the
     last sample: the piece's number of its making was kept and never given to the voice's engine. And that number

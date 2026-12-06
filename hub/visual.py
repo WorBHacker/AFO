@@ -58,7 +58,7 @@ import threading
 import time
 import uuid
 import zlib
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -805,6 +805,7 @@ class Visual:
         # stopped when the card is taken from it meanwhile («Выгрузить», its model removed)
         self._kept: Callable[[], None] | None = None
         self._lent: Callable[[], None] | None = None  # a film's «Стоп» while its director is asked (`lend`)
+        self._asking: set[Callable[[], None]] = set()  # the «Стоп» of films being joined that ask now (`asking`)
         self.enhance: enhance.Enhance | None = None  # «Улучшить ролик»'s programs (54.5), set by the server
         self._enhancing: asyncio.Event | None = None  # the «Стоп» of the video being improved now
 
@@ -1230,6 +1231,21 @@ class Visual:
         self.unkeep()
         self._lent = stop
 
+    @contextlib.contextmanager
+    def asking(self, stop: Callable[[], None]) -> Iterator[None]:
+        """A film being joined asks its director's model on this computer whether a scene's sound is right («мелочи»
+        С3): the answer comes from the card, nobody holds it. «Выгрузить» in that time stopped nobody, and the
+        question, passing the card's gate as the person's, took the card back. Now `stop` - the film's - is called
+        by `hold`, and at once when the card is the person's already. A slot of each film's own: a film being shot
+        meanwhile keeps the card by `keep`, which this does not touch."""
+        self._asking.add(stop)
+        try:
+            if self.card.given:  # «Выгрузить» came as its sound was heard: the question would take the card back
+                stop()
+            yield
+        finally:
+            self._asking.discard(stop)
+
     def _give(self) -> None:
         """A job of the Studio's is over: the card goes - unless a film keeps it for its next scene (50.7); the film
         gives it when its shooting ends (`unkeep`)."""
@@ -1242,6 +1258,8 @@ class Visual:
         self._held.clear()
         if self._lent is not None:
             self._lent()
+        for stop in list(self._asking):  # (С3) a film being joined that asks its director here
+            stop()
         self.card.changed()
 
     def release(self) -> None:
