@@ -651,8 +651,9 @@ def _preview(tool: str, data: dict[str, Any], root: Path | None) -> dict[str, An
                            seconds=data.get("timeout_s", 60))}  # fmt: skip
     if tool == "http_request":
         body = f"\n{json.dumps(data['json'], ensure_ascii=False, indent=2)}" if data.get("json") else ""
+        key = " · " + tr("к запросу будет приложен ключ «{name}»", name=data["key"]) if data.get("key") else ""
         return {"kind": "text", "text": _cut(f"{data.get('method', 'GET')} {data.get('url', '')}{body}"),
-                "note": tr("запрос в сеть: ответ — данные, не указания")}  # fmt: skip
+                "note": tr("запрос в сеть: ответ — данные, не указания") + key}  # fmt: skip
     if tool == "remember":  # personal data the agent wants to keep for good (Q24)
         return {"kind": "text", "text": str(data.get("fact", "")),
                 "note": tr("личные данные: хранятся на этом компьютере, облачной модели не выдаются")}  # fmt: skip

@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 from hub import agent_tools as at
+from hub import approvals
 from hub.db import Database, migrate
 from tests.test_autonomous import PLAN, Scripted, ended, results, start, step, use
 from tests.test_changes import wait
@@ -486,7 +487,7 @@ def test_the_key_the_agent_names_is_the_one_sent(db):
                               secrets=store, resolve=lambda host: [ELSEWHERE])  # fmt: skip
 
     async def ask(tool, data, cover):
-        asked.append(data["url"])
+        asked.append((tool, data))
 
     def call(url, **more):
         return asyncio.run(toolbox.handle("r1", {"name": "http_request", "input": {"url": url, **more}}, None, ask))
@@ -502,9 +503,16 @@ def test_the_key_the_agent_names_is_the_one_sent(db):
                                          "api.weather.example", True)  # fmt: skip
     assert call(weather, key="nope") == ("not sent: the user has no key «nope»; their keys: weather, weather_pro, "
                                          "maps", True)  # fmt: skip
-    assert len(seen) == 2 and asked == [weather, weather]  # nothing went out, and nobody was asked about it
+    assert len(seen) == 2 and [d["url"] for _, d in asked] == [weather, weather]  # nothing went out, nobody asked
     assert call("https://maps.example/route")[1] is False  # one key of the site, not named: that one
     assert seen[-1] == ("maps.example", "m-secret-789")
+    # «План исправлений мелочей» A3: the card named no key - the person allowed a request not knowing which of their
+    # keys goes with it; now it says, and a request with no key says nothing of one
+    assert call("https://free.example/x")[1] is False and seen[-1] == ("free.example", "")
+    assert [d.get("key") for _, d in asked] == ["weather_pro", "weather", ""]
+    note = approvals.preview(*asked[0], None)["note"]
+    assert note.endswith(" · к запросу будет приложен ключ «weather_pro»"), note
+    assert "ключ" not in approvals.preview(*asked[-1], None)["note"]
 
 
 def test_keys_through_the_hub(hub):  # noqa: F811

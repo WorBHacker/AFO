@@ -577,7 +577,8 @@ class AgentToolbox:
                     f"{url.split(':', 1)[0]}://"), True  # fmt: skip
         allowed = await self._db.acall(domains)
         if not host_allowed(host, allowed):  # the network: asked every time (D19)
-            refused = await ask("http_request", {"method": method, "url": url, "json": args.get("json")}, False)
+            asked = {"method": method, "url": url, "json": args.get("json"), "key": key["name"] if key else ""}
+            refused = await ask("http_request", asked, False)  # (A3) the card names the key that goes with it
             if refused:
                 return refused, True
         headers = {"User-Agent": "AFO-agent"}

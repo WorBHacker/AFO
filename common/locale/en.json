@@ -2956,6 +2956,7 @@
  "исчерпан": "used up",
  "июля": "July",
  "июня": "June",
+ "к запросу будет приложен ключ «{name}»": "the key «{name}» goes with the request",
  "к фото": "to the photo",
  "кавычка переходит на другую строку — правьте config.yaml вручную": "a quote runs on to the next line — edit config.yaml by hand",
  "кадр задания не прочитан: {error}": "the job's frame was not read: {error}",
