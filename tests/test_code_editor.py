@@ -925,6 +925,7 @@ def test_the_models_grey_text(app, monkeypatch):  # noqa: F811
     grey.typed(APP, tabs[APP].characterCount() - 1, "")
     wait_until(lambda: client.completions[count]["stopped"] and not app.bg.busy)
     client.complete_delay = 0.0
+    quiet()  # that key set the pause going again: its request comes and goes before the counting below
 
     client.complete_paused = ("not_loaded", "Дописывание на паузе: модель не загружена рядом с моделью чата")
     typing(" ")
