@@ -309,7 +309,9 @@ class Setup:
             elif started == "exited":  # N1 в: it fell at once - not waited for a minute
                 self.job.update(status="failed", error=autostart.exited_words(self._logs / "llama-swap.out.log"))
             else:
-                self.job.update(status="failed", error=tr("llama-swap не запустился ({state})", state=started))
+                # («доделки» П14) why, in words: the state's English word was shown («remote»)
+                self.job.update(status="failed", error=tr("llama-swap не запустился: {why}",
+                                                          why=autostart.state_words(started)))  # fmt: skip
         except engines.EngineError as exc:
             self.job.update(status="failed", error=str(exc))
         except Exception as exc:

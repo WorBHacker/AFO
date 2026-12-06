@@ -38,7 +38,7 @@ import httpx
 import psutil
 
 from common import samepath
-from common.i18n import tr
+from common.i18n import N_, tr
 from common.paths import PROJECT_ROOT, engines_home
 
 from . import processes
@@ -702,6 +702,23 @@ async def ensure_llama_swap(url: str, script: Path, wanted: bool, log_file: Path
 def exited_words(log_file: Path) -> str:
     """What the person is told of a llama-swap that ended at once after its start ("exited")."""
     return tr("llama-swap закрылся сразу после запуска — подробности в журнале {log}", log=log_file)
+
+
+# («доделки» П14) ensure_llama_swap's states that are no start, in the person's words: the wizard said «llama-swap не
+# запустился (remote)»
+STATE_WORDS = {
+    "slow": N_("он запущен, но ещё не отвечает"),
+    "off": N_("его запуск выключен в настройках"),
+    "missing": N_("нет файла, которым он запускается"),
+    "remote": N_("его адрес — не этого компьютера"),
+    "taken": N_("его порт занят другой программой"),
+    "exited": N_("он закрылся сразу после запуска"),
+}
+
+
+def state_words(state: str) -> str:
+    """What a state of ensure_llama_swap means, in words; one not known - as it is."""
+    return tr(STATE_WORDS[state]) if state in STATE_WORDS else state
 
 
 KEEP_AGAIN_S = 60.0  # llama-swap brought up again at most once in this time (the settings' audit, Н46)
