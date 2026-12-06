@@ -179,6 +179,22 @@ def test_a_call_read_from_text_is_asked_even_in_a_trusted_chat(hub, repo, textua
     finished(hub, conv)
     assert not (repo / "example.txt").exists()
 
+    # (the small leftovers, Х5: C3) the chat switched to «Доверенный» while that card is open: the switch lets go the
+    # cards trust would not have asked, and this one trust asks too - it stays the person's; the old code wrote the file
+    conv = new_chat(hub, pid, mode="ask")
+    assert hub.post(f"/v1/conversations/{conv}/messages", json=asking).status_code == 202
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline and not hub.get("/v1/approvals").json()["approvals"]:
+        time.sleep(0.05)
+    (card,) = hub.get("/v1/approvals").json()["approvals"]
+    assert hub.put(f"/v1/conversations/{conv}/context", json={"mode": "trusted"}).status_code == 200
+    time.sleep(0.5)
+    assert [a["id"] for a in hub.get("/v1/approvals").json()["approvals"]] == [card["id"]]
+    assert not (repo / "example.txt").exists()
+    assert hub.post(f"/v1/approvals/{card['id']}", json={"allow": False}).status_code == 200
+    finished(hub, conv)
+    assert not (repo / "example.txt").exists()
+
     # a model the person's probe found to write its calls as text: that is how its real calls come - trust holds
     from hub import tool_probe
 

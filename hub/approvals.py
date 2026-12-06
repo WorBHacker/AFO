@@ -801,6 +801,7 @@ class ApprovalQueue:
         self._bus = bus
         self._waiting: dict[str, asyncio.Future[Decision]] = {}
         self._outside: dict[str, bool] = {}  # a waiting write: does it land outside the chat's projects (ВО72)
+        self._guessed: set[str] = set()  # waiting requests of calls read from the model's text (Ч6, Х5)
         self._stopping = False  # the hub stops (release): nobody will answer, so nothing waits for an answer
         self.unsaved = Unsaved()  # the window's editor's (PUT /v1/editor/dirty)
         # set by the server: has this chat read what others wrote - a page, a search, a letter (ChatService's, D19)
@@ -834,6 +835,7 @@ class ApprovalQueue:
         confined: bool = False,
         cover: bool = True,
         unasked: bool = False,
+        guessed: bool = False,
     ) -> Decision:
         """Queues the request and waits for the user's answer - or answers at once when an earlier answer "for this
         chat", or a rule of the project, covers it (unless `cover` is off: the coordinator's check commands; nor over
@@ -842,7 +844,8 @@ class ApprovalQueue:
         itself keeps where the person let it write, `confined`: an agent's in its allowed folders). A chat that has
         read the web is covered too since 0.1.17: its cards say it (`tainted`). `unasked`: an autonomous run in
         «Полный» (D56) - kept as allowed by the level, nobody waits; what it may not do unasked the caller refused
-        before (beyond_full)."""
+        before (beyond_full). `guessed`: a call read from the model's text (Ч6) - a switch of the chat's mode to
+        «Доверенный» does not let it go (mode_changed, the small leftovers Х5)."""
         unsaved = self.unsaved.holds(tool, data, root)
         wipes, hidden = flags(tool, data)  # read once, here: kept with the row for every list of it (ВО45)
         key = grant_key(tool, data, root, wipes=wipes) if cover and not unsaved else None
@@ -884,6 +887,8 @@ class ApprovalQueue:
         future: asyncio.Future[Decision] = asyncio.get_running_loop().create_future()
         self._waiting[approval_id] = future
         self._outside[approval_id] = outside  # the lists say it while it waits: they do not know the chat's projects
+        if guessed:
+            self._guessed.add(approval_id)
         try:
             row = _row(await self._db.acall(write)) | {"preview": shown, "hub_data": hub_data(tool, data, root),
                                                        "unsaved": unsaved, "outside": outside,
@@ -905,9 +910,11 @@ class ApprovalQueue:
         finally:
             self._waiting.pop(approval_id, None)
             self._outside.pop(approval_id, None)
+            self._guessed.discard(approval_id)
 
     async def open_of(self, conversation_id: str) -> list[dict]:
-        """This chat's requests nobody has answered yet, oldest first: the tool, its input, the project's folder."""
+        """This chat's requests nobody has answered yet, oldest first: the tool, its input, the project's folder,
+        whether the call was read from the model's text (`guessed`)."""
         rows = await self._db.acall(
             lambda conn: conn.execute(
                 "SELECT a.id, a.tool, a.input, a.project_id, p.path FROM approvals a LEFT JOIN projects p"
@@ -916,7 +923,8 @@ class ApprovalQueue:
             ).fetchall()
         )
         return [{"id": r["id"], "tool": r["tool"], "input": json.loads(r["input"]), "project_id": r["project_id"],
-                 "root": Path(r["path"]) if r["path"] else None} for r in rows]  # fmt: skip
+                 "root": Path(r["path"]) if r["path"] else None, "guessed": r["id"] in self._guessed}
+                for r in rows]  # fmt: skip
 
     async def settle(self, approval_id: str) -> bool:
         """An open request the chat's new mode would not have asked (0.1.17): allowed by the hub, whoever waits goes

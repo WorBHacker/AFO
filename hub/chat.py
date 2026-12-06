@@ -1734,6 +1734,8 @@ class ChatService:
         web_ok, let_go = None, 0
         for asked in await self.approvals.open_of(conversation_id):
             tool, data, root = asked["tool"], asked["input"], asked["root"]
+            if asked.get("guessed"):  # read from the model's text: trust asks it too (Ч6; the small leftovers, Х5)
+                continue
             if tool in WRITE_TOOLS:
                 passes = not destructive(tool, data) and not self.approvals.unsaved.holds(tool, data, root)
             elif tool in COMMAND_TOOLS:
@@ -1869,7 +1871,7 @@ class ChatService:
             return never
         asking = asyncio.create_task(self.approvals.ask(
             tool, args, conversation_id=conversation_id, project_id=project.id if project else None, root=root,
-            confined=confined, cover=cover, unasked=unasked))  # fmt: skip
+            confined=confined, cover=cover, unasked=unasked, guessed=GUESSED.get()))  # fmt: skip
         stopping = asyncio.create_task(cancel.wait())
         await asyncio.wait({asking, stopping}, return_when=asyncio.FIRST_COMPLETED)
         stopping.cancel()
