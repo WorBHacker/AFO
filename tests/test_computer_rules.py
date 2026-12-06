@@ -310,3 +310,25 @@ def test_a_macs_keys_that_leave_the_program_are_refused_however_they_are_written
     assert not pc.enter_only("shift+enter") and not pc.enter_only("cmd+s") and not pc.enter_only("")
     assert pc.enter_or_space("cmd+return") == "enter" and pc.enter_or_space("option+space") == "space"
     assert pc.SELECT_ALL == "cmd+a"  # what clears a field before typing into it: a Mac's Select All
+
+
+def test_the_window_asks_the_hub_what_the_desktop_needs_only_on_a_mac():
+    """M5.3б: Windows needs no permission for the agent at the desktop - the window shows none (its sheet as it was);
+    a Mac names its two. Only AFO's window may ask: another client is refused."""
+    from starlette.testclient import TestClient
+
+    from common.paths import data_paths
+    from hub.server import create_app
+    from hub.settings import HubSettings
+
+    app = create_app(HubSettings(paths=data_paths(), llama_swap_url="http://127.0.0.1:9", status_interval_s=0,
+                                 process_interval_s=0))  # fmt: skip
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        assert client.get("/v1/computer/access").status_code in (401, 403)  # no token: not the window
+        client.headers["Authorization"] = "Bearer " + (data_paths().tokens / "app.token").read_text(encoding="utf-8")
+        answer = client.get("/v1/computer/access").json()
+        if sys.platform == "darwin":
+            assert answer["needed"] is True and len(answer["permissions"]) == 2
+        else:
+            assert answer == {"needed": False, "permissions": []}
+            assert client.post("/v1/computer/access/accessibility").status_code == 404

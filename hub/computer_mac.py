@@ -159,23 +159,70 @@ def _language() -> str:
     return re.split(r"[-_]", str(languages[0]))[0]
 
 
+def _word(table: str, word: str, lang: str, default: str) -> str:
+    """A word of the Privacy pane's own tables in a language (`default` when it has none)."""
+    return " ".join(str(_names(table).get(lang, {}).get(word) or default).split())  # no-break spaces
+
+
 def settings_place(key: str, fallback: str) -> str:
     """Where in System Settings the user gives AFO a permission, as this Mac names it - Privacy & Security, then the
     permission (`key` in the pane's own words: macOS 27 renamed «Accessibility» to «Device Control and Data
     Access»): in English, and as their own Mac shows it when its language is another."""
-
-    def name(table: str, word: str, lang: str, default: str) -> str:
-        return " ".join(str(_names(table).get(lang, {}).get(word) or default).split())  # no-break spaces
-
     pane = "Privacy & Security"
-    english = f"System Settings → {name('InfoPlist.loctable', 'CFBundleDisplayName', 'en', pane)} → "
-    english += name("Localizable.loctable", key, "en", fallback)
+    english = f"System Settings → {_word('InfoPlist.loctable', 'CFBundleDisplayName', 'en', pane)} → "
+    english += _word("Localizable.loctable", key, "en", fallback)
     lang = _language()
-    if lang == "en" or not name("Localizable.loctable", key, lang, ""):
+    if lang == "en" or not _word("Localizable.loctable", key, lang, ""):
         return english
-    own = name("InfoPlist.loctable", "CFBundleDisplayName", lang, pane) + " → " + name("Localizable.loctable", key,
-                                                                                         lang, fallback)  # fmt: skip
+    own = _word("InfoPlist.loctable", "CFBundleDisplayName", lang, pane) + " → "
+    own += _word("Localizable.loctable", key, lang, fallback)
     return f"{english} («{own}» on their Mac)"
+
+
+# the agent at the desktop's two permissions: the Privacy pane's word for each, and the pane System Settings opens at
+PERMISSIONS = {"accessibility": ("ACCESSIBILITY", "Accessibility"),
+               "screen_recording": ("SCREEN_CAPTURE_HEADER", "Screen Recording")}  # fmt: skip
+PANE = "x-apple.systempreferences:com.apple.preference.security?"
+PANES = {"accessibility": PANE + "Privacy_Accessibility", "screen_recording": PANE + "Privacy_ScreenCapture"}
+
+
+def access_now() -> list[dict[str, Any]]:
+    """For AFO's window (M5.3б): each permission as this Mac names it in its own language, where it is, whether it is
+    given (asked without the Mac's question); «Screen Recording» works only once AFO is started again."""
+    lang = _language()
+    where = _word("InfoPlist.loctable", "CFBundleDisplayName", lang, "") or _word(
+        "InfoPlist.loctable", "CFBundleDisplayName", "en", "Privacy & Security")  # fmt: skip
+    given = {"accessibility": trusted(), "screen_recording": screen_recording()}
+    return [{"kind": kind, "name": _word("Localizable.loctable", key, lang, "") or _word("Localizable.loctable", key,
+                                                                                        "en", fallback),
+             "where": where, "given": given[kind], "restart": kind == "screen_recording"}
+            for kind, (key, fallback) in PERMISSIONS.items()]  # fmt: skip
+
+
+def ask_access(kind: str) -> None:
+    """The person's click in AFO's window, never without it: the Mac's own question - it puts AFO in the setting's
+    list - then System Settings at that setting's pane."""
+    if kind == "accessibility":
+        cf, ax = _cf(), _ax()
+        cf.CFDictionaryCreate.restype = ctypes.c_void_p
+        cf.CFDictionaryCreate.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long,
+                                          ctypes.c_void_p, ctypes.c_void_p]  # fmt: skip
+        keys = (ctypes.c_void_p * 1)(ctypes.c_void_p.in_dll(ax, "kAXTrustedCheckOptionPrompt").value)
+        values = (ctypes.c_void_p * 1)(ctypes.c_void_p.in_dll(cf, "kCFBooleanTrue").value)
+        key_calls = ctypes.addressof(ctypes.c_char.in_dll(cf, "kCFTypeDictionaryKeyCallBacks"))
+        value_calls = ctypes.addressof(ctypes.c_char.in_dll(cf, "kCFTypeDictionaryValueCallBacks"))
+        options = cf.CFDictionaryCreate(None, keys, values, 1, key_calls, value_calls)
+        ax.AXIsProcessTrustedWithOptions.argtypes = [ctypes.c_void_p]
+        ax.AXIsProcessTrustedWithOptions.restype = ctypes.c_bool
+        try:
+            ax.AXIsProcessTrustedWithOptions(options)
+        finally:
+            cf.CFRelease(options)
+    elif kind == "screen_recording":
+        _cg().CGRequestScreenCaptureAccess()
+    else:
+        raise ValueError(f"no such permission: {kind}")
+    subprocess.run([OPEN, PANES[kind]], capture_output=True, timeout=30)
 
 
 def no_screen_recording() -> str:
@@ -599,6 +646,7 @@ def _cg() -> ctypes.CDLL:
         ("CGEventSetIntegerValueField", [p, u32, ctypes.c_int64], None),
         ("CGEventCreateScrollWheelEvent2", [p, u32, u32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32], p),
         ("CGPreflightScreenCaptureAccess", [], ctypes.c_bool), ("CGSessionCopyCurrentDictionary", [], p),
+        ("CGRequestScreenCaptureAccess", [], ctypes.c_bool),
     ):  # fmt: skip
         getattr(cg, fn).argtypes, getattr(cg, fn).restype = args, result
     return cg

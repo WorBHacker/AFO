@@ -416,3 +416,42 @@ def test_no_real_input_goes_into_a_locked_screen():
         with pytest.raises(pc.ScreenError) as refused:
             send()
         assert str(refused.value) == mac.LOCKED
+
+
+def test_the_window_is_told_the_macs_permissions_in_the_macs_own_words(monkeypatch):
+    """M5.3б: AFO's window shows the two permissions the agent at the desktop needs - each named as this Mac names it
+    in its own language (the Privacy pane's own tables), given or not (asked without the Mac's question); «Запись
+    экрана» works only once AFO is started again. Asking is the person's click, and only the window's: the Mac's own
+    question (it puts AFO in its list), then the setting's pane."""
+    from starlette.testclient import TestClient
+
+    from common.paths import data_paths
+    from hub import computer_mac as mac
+    from hub.server import create_app
+    from hub.settings import HubSettings
+    from tests.test_programs_mac import user_language
+
+    table = plistlib.loads((PRIVACY / "Localizable.loctable").read_bytes())
+
+    def own(key: str) -> str:
+        return " ".join((table.get(user_language(), {}).get(key) or table["en"][key]).split())
+
+    asked = []
+    monkeypatch.setattr(mac, "ask_access", asked.append)  # AFO's own step: the Mac's question would show its window
+    app = create_app(HubSettings(paths=data_paths(), llama_swap_url="http://127.0.0.1:9", status_interval_s=0,
+                                 process_interval_s=0))  # fmt: skip
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        client.headers["Authorization"] = "Bearer " + (data_paths().tokens / "app.token").read_text(encoding="utf-8")
+        answer = client.get("/v1/computer/access")
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["needed"] is True
+        kinds = {p["kind"]: p for p in answer.json()["permissions"]}
+        assert list(kinds) == ["accessibility", "screen_recording"]
+        assert kinds["accessibility"]["given"] is trusted() and kinds["screen_recording"]["given"] is screen_recording()
+        assert kinds["accessibility"]["name"] == own("ACCESSIBILITY")
+        assert kinds["screen_recording"]["name"] == own("SCREEN_CAPTURE_HEADER")
+        assert kinds["accessibility"]["restart"] is False and kinds["screen_recording"]["restart"] is True
+        assert client.post("/v1/computer/access/screen_recording").status_code == 204 and asked == ["screen_recording"]
+        assert client.post("/v1/computer/access/camera").status_code == 404 and asked == ["screen_recording"]
+    assert mac.PANES["accessibility"].endswith("?Privacy_Accessibility")
+    assert mac.PANES["screen_recording"].endswith("?Privacy_ScreenCapture")

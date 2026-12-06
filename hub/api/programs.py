@@ -111,6 +111,30 @@ async def remove(pid: str, request: Request, client: Annotated[Client, Depends(r
     return Response(status_code=204)
 
 
+@router.get("/computer/access")
+async def computer_access(client: Annotated[Client, Depends(require_app)]) -> dict[str, Any]:
+    """What the agent at the desktop needs of this computer's own settings (M5.3б): on a Mac its two permissions,
+    each as the Mac names it, given or not; Windows needs none."""
+    if sys.platform != "darwin":
+        return {"needed": False, "permissions": []}
+    from .. import computer_mac
+
+    return {"needed": True, "permissions": await asyncio.to_thread(computer_mac.access_now)}
+
+
+@router.post("/computer/access/{kind}", status_code=204)
+async def ask_computer_access(kind: str, client: Annotated[Client, Depends(require_app)]) -> Response:
+    """The person's click in the window: the Mac's own question (AFO put in the setting's list), then the pane."""
+    if sys.platform != "darwin":
+        raise HTTPException(status_code=404, detail="this computer needs no permission for that")
+    from .. import computer_mac
+
+    if kind not in computer_mac.PANES:
+        raise HTTPException(status_code=404, detail=f"no such permission: {kind}")
+    await asyncio.to_thread(computer_mac.ask_access, kind)
+    return Response(status_code=204)
+
+
 @router.post("/programs/offer/dismiss", status_code=204)
 async def dismiss_offer(request: Request, client: Annotated[Client, Depends(require_app)]) -> Response:
     """The list was offered after the first look: not again."""

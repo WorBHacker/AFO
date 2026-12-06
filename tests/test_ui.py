@@ -373,6 +373,7 @@ class FakeClient:
         self.program_list = [dict(p) for p in PROGRAMS]
         self.program_offer = None
         self.program_calls = []
+        self.access_answer = {"needed": False, "permissions": []}  # Windows: the desktop needs no permission
         self.answers = []
         self.claude_terminals = []
         self.model_saved = {}  # model id -> [settings of each version]
@@ -1751,6 +1752,15 @@ class FakeClient:
     def dismiss_programs_offer(self):
         self.program_calls.append(("dismiss",))
         self.program_offer = None
+
+    def computer_access(self):
+        self.program_calls.append(("access?",))
+        return json.loads(json.dumps(self.access_answer))
+
+    def ask_computer_access(self, kind):
+        self.program_calls.append(("access", kind))
+        if kind not in {p["kind"] for p in self.access_answer["permissions"]}:
+            raise HubError(f"no such permission: {kind}")
 
     def advice(self, *, conversation_id=None, project_ids=None, priority="balanced"):
         self.advice_calls.append((conversation_id, project_ids, priority))  # apart from `log`: it comes often
@@ -3569,6 +3579,13 @@ def test_program_rows_filters_and_questions():
 SHOWN = "Показать в Finder" if sys.platform == "darwin" else "Показать в проводнике"  # a file's button (M1.6)
 
 
+MAC_ACCESS = {"needed": True, "permissions": [
+    {"kind": "accessibility", "name": "Универсальный доступ", "where": "Конфиденциальность и безопасность",
+     "given": True, "restart": False},
+    {"kind": "screen_recording", "name": "Запись экрана", "where": "Конфиденциальность и безопасность",
+     "given": False, "restart": True}]}  # fmt: skip
+
+
 def picked(windows: str, mac: str) -> tuple[str, str]:
     """A file dialog's answer - a file:// address - and the path the window takes from it, as the system writes one:
     Windows' or a Mac's (the macOS plan, M1.7; `file:///D:/x` is `/D:/x` on a Mac)."""
@@ -3629,6 +3646,28 @@ def test_the_programs_window_part(app):
     progs.scan()
     assert progs.scanning
     wait_until(lambda: ("scan",) in client.program_calls)
+
+    # the desktop's own permissions (M5.3б): Windows needs none; a Mac names its two in its own words
+    progs.loadAccess()
+    wait_until(lambda: ("access?",) in client.program_calls)
+    assert progs.accessNeeded is False and progs.access == []
+    client.access_answer = MAC_ACCESS
+    client.program_calls.clear()
+    progs.loadAccess()
+    wait_until(lambda: progs.accessNeeded)
+    assert [(a["kind"], a["name"], a["given"]) for a in progs.access] == [
+        ("accessibility", "Универсальный доступ", True),
+        ("screen_recording", "Запись экрана", False),
+    ]
+    assert progs.access[0]["note"] == "разрешено"
+    assert progs.access[1]["note"] == "не разрешено · заработает, когда AFO запустится заново: «Выход» в строке меню"
+    assert progs.accessIntro == ("Чтобы агент видел окна и нажимал в них, macOS должна разрешить это AFO: "
+                                 "«Системные настройки» → «Конфиденциальность и безопасность».")  # fmt: skip
+    progs.askAccess("screen_recording")  # the Mac's own question, then its settings; the answer read again
+    wait_until(lambda: ("access", "screen_recording") in client.program_calls)
+    wait_until(lambda: client.program_calls.count(("access?",)) == 2)
+    progs.askAccess("camera")  # the hub refuses: said in the window
+    wait_until(lambda: app.flashError and "Разрешение не запрошено: no such permission: camera" in app.flashText)
     from app.ui import feed_rows
 
     found = feed_rows.describe({"type": "programs.found", "payload": {"programs": [{"name": "Telegram"}]}},
@@ -3677,6 +3716,25 @@ def test_the_program_question_and_list_in_the_window(qapp):
         drawn(lambda: sheet.property("opened"))
         listed = quick.window.findChild(QObject, "programList")
         assert listed.property("count") == 1  # the undecided: Блокнот
+        mac = sys.platform == "darwin"  # a Mac's programs are .app bundles, Windows' .exe files
+        assert quick.window.findChild(QObject, "programsAdd").property("text") == (
+            "Добавить .app…" if mac else "Добавить .exe…")  # fmt: skip
+        assert ("*.app" in str(quick.window.findChild(QObject, "programDialog").property("nameFilters"))) is mac
+        access = quick.window.findChild(QObject, "computerAccess")
+        assert access.property("visible") is False  # Windows' answer: nothing to allow
+        QMetaObject.invokeMethod(sheet, "close")
+        drawn(lambda: not sheet.property("visible"))
+
+        client.access_answer = MAC_ACCESS  # a Mac's: the block, «Разрешить» only for what is not given
+        QMetaObject.invokeMethod(sheet, "open")
+        drawn(lambda: sheet.property("opened") and access.property("visible"))
+        from PySide6.QtQuick import QQuickItem
+
+        rows = quick.window.findChild(QQuickItem, "computerAccess").childItems()  # a Repeater's: by the visual tree
+        allow = [b for row in rows for b in row.childItems() if b.objectName() == "allowAccess"]
+        assert len(allow) == 2 and [b.isVisible() for b in allow] == [False, True]
+        allow[1].clicked.emit()
+        wait_until(lambda: ("access", "screen_recording") in client.program_calls)
         QMetaObject.invokeMethod(sheet, "close")
         assert quick.warnings == []
     finally:

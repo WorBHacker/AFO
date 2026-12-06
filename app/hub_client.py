@@ -1155,6 +1155,15 @@ class HubClient:
     def dismiss_programs_offer(self) -> None:
         self._call("POST", "/v1/programs/offer/dismiss")
 
+    def computer_access(self) -> dict:
+        """{needed, permissions}: what the agent at the desktop needs of this computer's settings - on a Mac its two
+        permissions as the Mac names them, each given or not (M5.3б); Windows needs none."""
+        return self._call("GET", "/v1/computer/access")
+
+    def ask_computer_access(self, kind: str) -> None:
+        """The person's «Разрешить»: the Mac's own question, then its settings at that permission."""
+        self._call("POST", f"/v1/computer/access/{kind}")
+
     def claude_code(self) -> dict:
         """{installed, command, detail, running}: is the user's Claude Code CLI there."""
         return self._call("GET", "/v1/claude-code")

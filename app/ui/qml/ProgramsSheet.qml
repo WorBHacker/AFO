@@ -4,22 +4,91 @@ import QtQuick.Dialogs
 
 // The programs of this computer and what the autonomous agent may control (D43): search, a filter by decision, and
 // per program "allowed" / "denied" (choosing the chosen one again takes the decision back). Not decided is no.
+// On a Mac, first the Mac's own two permissions in its words, each with «Разрешить» while not given (M5.3б).
 Sheet {
     id: sheet
     objectName: "programsSheet"
     title: qsTr("Программы для агента")
     iconName: "shield"
     width: Math.min(680, (parent ? parent.width : 960) * 0.92)
-    onAboutToShow: Programs.load()
+    onAboutToShow: { Programs.load(); Programs.loadAccess() }
+
+    // back from the Mac's settings: what it allows now
+    Connections {
+        target: Qt.application
+        function onStateChanged() {
+            if (sheet.visible && Qt.application.state === Qt.ApplicationActive)
+                Programs.loadAccess()
+        }
+    }
 
     Text {
         width: parent.width
         wrapMode: Text.Wrap
-        text: qsTr("Автономный агент сможет управлять только разрешёнными программами. Хаб сам находит программы из меню «Пуск» и Microsoft Store и спрашивает о каждой новой.")
+        text: Qt.platform.os === "osx"
+              ? qsTr("Автономный агент сможет управлять только разрешёнными программами. Хаб сам находит программы в папках «Программы» и спрашивает о каждой новой.")
+              : qsTr("Автономный агент сможет управлять только разрешёнными программами. Хаб сам находит программы из меню «Пуск» и Microsoft Store и спрашивает о каждой новой.")
         color: Theme.p.text_soft
         font.family: Theme.uiFont
         font.pixelSize: 13
         lineHeight: 1.3
+    }
+
+    Column {
+        id: access
+        objectName: "computerAccess"
+        visible: Programs.accessNeeded
+        width: parent.width
+        spacing: 4
+        Text {
+            width: parent.width
+            wrapMode: Text.Wrap
+            text: Programs.accessIntro
+            color: Theme.p.text
+            font.family: Theme.uiFont
+            font.pixelSize: 13
+        }
+        Repeater {
+            model: Programs.access
+            delegate: Item {
+                id: permission
+                required property var modelData
+                width: access.width
+                height: 36
+                Column {
+                    x: 10
+                    width: parent.width - allow.width - 30
+                    anchors.verticalCenter: parent.verticalCenter
+                    Text {
+                        width: parent.width
+                        text: permission.modelData.name
+                        elide: Text.ElideRight
+                        color: Theme.p.text
+                        font.family: Theme.uiFont
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        width: parent.width
+                        text: permission.modelData.note
+                        elide: Text.ElideRight
+                        color: permission.modelData.given ? Theme.p.muted : Theme.p.accent
+                        font.family: Theme.uiFont
+                        font.pixelSize: 12
+                    }
+                }
+                PlainButton {
+                    id: allow
+                    objectName: "allowAccess"
+                    visible: !permission.modelData.given
+                    anchors.right: parent.right
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("Разрешить")
+                    onClicked: Programs.askAccess(permission.modelData.kind)
+                }
+            }
+        }
     }
 
     Row {
@@ -43,8 +112,9 @@ Sheet {
         }
         PlainButton {
             id: addButton
+            objectName: "programsAdd"
             iconName: "plus"
-            text: qsTr("Добавить .exe…")
+            text: Qt.platform.os === "osx" ? qsTr("Добавить .app…") : qsTr("Добавить .exe…")
             onClicked: exeDialog.open()
         }
     }
@@ -177,8 +247,10 @@ Sheet {
 
     FileDialog {
         id: exeDialog
+        objectName: "programDialog"
         title: qsTr("Программа для агента")
-        nameFilters: [qsTr("Программы (*.exe)")]
+        nameFilters: Qt.platform.os === "osx" ? [qsTr("Программы (*.app)")] : [qsTr("Программы (*.exe)")]
+        currentFolder: Qt.platform.os === "osx" ? "file:///Applications" : ""
         onAccepted: Programs.addProgram(selectedFile.toString())
     }
 }
