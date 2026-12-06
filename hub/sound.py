@@ -69,6 +69,7 @@ class Sound:
         self.machine = build
         self._build: str | None = None
         self._one = asyncio.Lock()  # one holder of the engine at a time
+        self._listens = 0  # («доделки» П9) the listener's runs going on now: they need no holder (`listen`)
         self._engine = asyncio.Lock()  # one fetch of the engine
         self._loads: dict[str, dict[str, Any]] = {}  # part -> its download: got, total, going, error...
 
@@ -200,9 +201,10 @@ class Sound:
     async def remove(self, part: str, *, needed: bool = False) -> dict[str, Any]:
         """A part's model gone from the disk (the engine stays: it is small and the other parts' too). («Мелочи» С5)
         Not while a piece is being made - its model would go from under it - nor while one waits for this part
-        (`needed`, the caller's look at the queue): refused in words."""
+        (`needed`, the caller's look at the queue): refused in words. («Доделки» П9) Nor the listener while it listens
+        - a film's join hears its sounds without the engine's holder."""
         self._known(part)
-        if needed or self._one.locked():
+        if needed or self._one.locked() or (part == "listener" and self._listens):
             raise SoundError(tr("звук сейчас делается — дождитесь конца или нажмите «Стоп», потом удалите"))
         await self.stop(part)
         self._loads.pop(part, None)
@@ -327,7 +329,12 @@ class Sound:
         """What is heard in a sound file (a WAV): the listener's labels, the surest first - [(AudioSet's name, how
         sure: 0..1)]. On the processor: the card is not taken, and `working` is not needed."""
         args = audio_cpp.listen_args(self.models, audio=path)
-        return await self._run("listener", cancel, lambda program, _backend, halt: audio_cpp.hear(program, args, halt))
+        self._listens += 1  # («доделки» П9) its model is not removed meanwhile (`remove`)
+        try:
+            return await self._run("listener", cancel,
+                                   lambda program, _backend, halt: audio_cpp.hear(program, args, halt))  # fmt: skip
+        finally:
+            self._listens -= 1
 
     async def speak(self, target: Path, cancel: asyncio.Event, *, text: str, voice: str, take: int = 0) -> Path:
         """A line read by a voice into `target` (WAV). Inside `working`. (53.8) A reading that came in another

@@ -378,6 +378,35 @@ def test_the_listener_says_what_is_heard_in_a_sound_without_the_card(stand, tmp_
     assert failed.value.status == 502 and card.holder == ""
 
 
+def test_the_listener_is_not_removed_while_it_listens(stand, tmp_path, monkeypatch):
+    """«Доделки» П9: the listener works without the engine's holder (`working`) - it needs no card -, and «Удалить»
+    of a part was refused only while the engine was held or a piece waited for the part: while a film's join listened
+    to its sounds, the listener's model went from under it. Now it is refused in the same words while one listens,
+    and removed once the listening is over."""
+    hub = stand  # noqa: F811
+    service = hub.app.state.sound
+    rain = tone(tmp_path / "rain.wav", 1760)
+    install(hub, "listener")
+    monkeypatch.setenv("FAKE_AUDIO_SLEEP", "30")  # the program listens until it is stopped
+    stop = asyncio.Event()
+    listening = hub.portal.start_task_soon(lambda: service.listen(rain, stop))
+    deadline = time.monotonic() + 20
+    while not any(a.get("task") == "cls" for a in hub.asked()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert any(a.get("task") == "cls" for a in hub.asked()), "the listener did not begin"
+    try:
+        refused = hub.delete("/v1/sound/parts/listener")
+        assert refused.status_code == 409, refused.text  # the old code: 200, the model gone from under the program
+        assert "звук сейчас делается" in refused.json()["detail"]
+        assert audio_cpp.model_file(service.models, "listener").is_file()
+    finally:
+        hub.portal.call(stop.set)
+        with pytest.raises(sound.SoundError):
+            listening.result(20)
+    removed = hub.delete("/v1/sound/parts/listener")
+    assert removed.status_code == 200 and part(removed.json(), "listener")["state"] == "missing"
+
+
 def test_a_part_broken_on_the_way_stopped_and_removed(stand):
     """53.2: a model that comes with another sha256 is not kept and says so; a download stopped keeps what came and
     goes on from there; «Удалить» takes the model's file away, the engine stays."""
