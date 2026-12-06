@@ -554,6 +554,7 @@ VK = {"enter": 0x0D, "tab": 0x09, "esc": 0x1B, "space": 0x20, "backspace": 0x08,
 KEY_NAMES = {"return": "enter", "escape": "esc", "control": "ctrl", "del": "delete", "lwin": "win", "rwin": "win",
              "windows": "win", "meta": "win", "super": "win", "cmd": "win"}  # fmt: skip
 MODIFIERS = {"ctrl", "shift", "alt"}
+SELECT_ALL = "ctrl+a"  # what selects a field's text before typing over it
 
 
 class _KeyInput(ctypes.Structure):
@@ -1293,7 +1294,7 @@ class Computer:
                 return "typed where the focus is"
             # the element did not take the text the quick way (Telegram's message field, 33.3): the keyboard, all of
             # the field selected first - the text replaces what is there, as `type` says
-            await asyncio.to_thread(press, parse_keys("ctrl+a"))
+            await asyncio.to_thread(press, parse_keys(SELECT_ALL))
             await asyncio.to_thread(type_text, text)
             return f"typed into [{args['element']}] «{item['name']}» with the keyboard (the quick way kept nothing)"
         _wx, _wy, ww, wh = window["rect"]
@@ -1384,3 +1385,34 @@ class Computer:
         window = {"title": "", "program": program["name"]}
         await self._db.acall(lambda conn: record(conn, run_id, window, {"action": "open"}, "started", ""))
         return f"started «{program['name']}»; its window shows in a moment - see screen_windows"
+
+
+# a Mac's side of the layer (the macOS plan, M5): the same names, the rules above as they are
+if sys.platform == "darwin":
+    from .computer_mac import (
+        BLOCKED_COMBOS,
+        BLOCKED_KEYS,
+        KEY_NAMES,
+        SELECT_ALL,
+        VK,
+        Uia,
+        _send,
+        bring_to_front,
+        click_at,
+        dpi_aware,
+        enter_only,
+        enter_or_space,
+        foreground,
+        key_names,
+        last_input_ms,
+        link_handler,
+        parse_keys,
+        press,
+        snapshot,
+        top_windows,
+        type_text,
+        visible_rect,
+        wheel,
+        window_rect,
+        window_under,
+    )

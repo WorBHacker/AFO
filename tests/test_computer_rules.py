@@ -3,8 +3,9 @@ code of `hub/computer.py` (`Computer.handle` down to the question to the person 
 what the screen says is given as data - the allowed window, the elements under a point, the element with the focus,
 where the window stands now. Nothing here reads or touches a real window, moves the mouse or presses a key: the
 functions that would are replaced by ones that write down what they were asked to do, and the one under them all
-(`_send`, Windows' SendInput) fails the test if it is ever reached. The live window is `tests/test_computer.py`, not
-run on the person's computer."""
+(`_send`, Windows' SendInput, a Mac's posted events) fails the test if it is ever reached. The rules are one for both
+systems (the macOS plan, M5.1): these tests run on Windows and on a Mac, each with its own layer under the rules. The
+live window is `tests/test_computer.py`, not run on the person's computer."""
 
 import asyncio
 import sys
@@ -17,7 +18,7 @@ from hub import programs, store
 from hub.db import Database, migrate
 from hub.events import EventBus
 
-pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows UI Automation")
+pytestmark = pytest.mark.skipif(sys.platform not in ("win32", "darwin"), reason="the layers are Windows' and a Mac's")
 
 NO = "not done: the user said no"
 
@@ -225,6 +226,7 @@ def test_a_real_click_lands_where_the_window_stands_after_the_card(desk):
     assert [r["action"].get("element_name") for r in rows] == ["Сохранить"] * 3  # a click at a point names it too
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' keys")
 def test_keys_that_leave_the_program_are_refused_however_they_are_written():
     """The audit of internal errors, ВО66: the ban on the keys that leave the program compared the names as typed,
     in their order - `ctrl+esc` and `alt+tab` were refused while `ctrl+escape`, `control+esc`, `tab+alt`,
@@ -261,6 +263,50 @@ def test_keys_that_leave_the_program_are_refused_however_they_are_written():
     assert not pc.enter_only("shift+enter") and not pc.enter_only("ctrl+s") and not pc.enter_only("")
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' window under a point; a Mac's - M5.2")
 def test_no_window_is_under_a_point_off_every_screen():
     """The real question to Windows behind `window_under` (a point far outside every screen: no window is read)."""
     assert pc.window_under(-30000, -30000) is None
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's keys")
+def test_a_macs_keys_that_leave_the_program_are_refused_however_they_are_written():
+    """The macOS plan, M5.1: on a Mac Cmd is the program's own modifier (Cmd+S saves, Cmd+Q quits it, as Alt+F4 on
+    Windows) - what leaves the program is the switcher (Cmd+Tab), Spotlight (Cmd+Space), Force Quit (Cmd+Opt+Esc),
+    Mission Control and the Spaces (Ctrl+arrows), locking the screen (Ctrl+Cmd+Q), logging out (Cmd+Shift+Q): refused
+    by what the keys are, as on Windows - any spelling of a key (the Windows key is Cmd), any order, anything held
+    besides. The codes are a Mac's virtual keys (kVK_*: the place of a key, whatever the layout)."""
+    leaving = [
+        "cmd+tab", "command+tab", "tab+cmd", "meta+tab", "win+tab", "super+tab", "Cmd + Tab", "cmd+shift+tab",
+        "cmd+space", "space+command", "cmd+option+esc", "cmd+alt+escape", "opt+cmd+esc", "escape+option+command",
+        "ctrl+up", "control+down", "ctrl+left", "ctrl+right", "right+ctrl", "ctrl+shift+right", "ctrl+cmd+q",
+        "cmd+control+q", "cmd+shift+q", "shift+command+q", "cmd+option+shift+q",
+    ]  # fmt: skip
+    passed = []
+    for keys in leaving:
+        try:
+            pc.parse_keys(keys)
+        except pc.ScreenError:
+            continue
+        passed.append(keys)
+    assert passed == []
+    for keys in leaving:
+        with pytest.raises(pc.ScreenError, match="leaves the program"):
+            pc.parse_keys(keys)
+    # the program's own keys, by any spelling: Command 0x37, Shift 0x38, Option 0x3A, Control 0x3B
+    assert pc.parse_keys("Cmd+S") == pc.parse_keys("command + s") == pc.parse_keys("win+s") == [0x37, 0x01]
+    assert pc.parse_keys("cmd+shift+z") == [0x37, 0x38, 0x06] and pc.parse_keys("cmd+q") == [0x37, 0x0C]
+    assert pc.parse_keys("alt+left") == pc.parse_keys("option+left") == pc.parse_keys("opt+left") == [0x3A, 0x7B]
+    assert pc.parse_keys("ctrl+a") == pc.parse_keys("control+a") == [0x3B, 0x00]
+    assert pc.parse_keys("escape") == pc.parse_keys("esc") == [0x35] and pc.parse_keys("return") == [0x24]
+    assert pc.parse_keys("backspace") == [0x33] and pc.parse_keys("delete") == pc.parse_keys("del") == [0x75]
+    assert pc.parse_keys("tab") == [0x30] and pc.parse_keys("space") == [0x31] and pc.parse_keys("f5") == [0x60]
+    assert pc.parse_keys("cmd+1") == [0x37, 0x12] and pc.parse_keys("pagedown") == [0x79]
+    for bad, said in (("cmd+щ", "unknown key"), ("insert", "unknown key"), ("", "a combination")):
+        with pytest.raises(pc.ScreenError, match=said):
+            pc.parse_keys(bad)
+    # Enter that sends: by any name, with Ctrl or Cmd (a Mac's chats send with Cmd+Enter); with Shift - a new line
+    assert pc.enter_only("enter") and pc.enter_only("Command+Return") and pc.enter_only("enter+ctrl")
+    assert not pc.enter_only("shift+enter") and not pc.enter_only("cmd+s") and not pc.enter_only("")
+    assert pc.enter_or_space("cmd+return") == "enter" and pc.enter_or_space("option+space") == "space"
+    assert pc.SELECT_ALL == "cmd+a"  # what clears a field before typing into it: a Mac's Select All

@@ -79,7 +79,9 @@
 - `hub/commands.py` — команды, которые запускают модели
 - `hub/compact.py` — определения инструментов по размеру модели
 - `hub/completion.py` — автодополнение кода для редактора окна
-- `hub/computer.py` — управление окнами программ через UI Automation
+- `hub/computer.py` — управление окнами программ: правила для обеих систем, сторона Windows (UI Automation)
+- `hub/computer_mac.py` — сторона Mac управления окнами: клавиши Mac, разрешение «Универсальный доступ», ввод
+  человека (M5)
 - `hub/connections.py` — ключи, токены и адреса за паролем подключений
 - `hub/context.py` — что модель узнаёт о проектах
 - `hub/delegate.py` — инструменты координатора: раздача задач агентам, чтение их правок (`task_diff`)
@@ -583,7 +585,8 @@
 - `tests/test_compact.py` — размер определений инструментов
 - `tests/test_completion.py` — автодополнение
 - `tests/test_computer.py` — управление настоящими окнами, на компьютере пользователя не запускать
-- `tests/test_computer_rules.py` — правила управления окнами: решение без настоящего ввода и окон
+- `tests/test_computer_rules.py` — правила управления окнами: решение без настоящего ввода и окон, на Windows и Mac
+- `tests/test_computer_mac.py` — сторона Mac управления окнами: настоящие вызовы Mac
 - `tests/test_connections.py` — подключения
 - `tests/test_context.py` — слои контекста
 - `tests/test_db.py` — база и миграции
@@ -9254,6 +9257,38 @@ Mac ничего не запускалось, номера строк — на `
 - M5. Агент за компьютером на Mac (после M4: разрешения Mac держатся за программой).
   - M5.1 Под правилами `hub/computer.py` — слой «окна и ввод» с двумя сторонами, Windows и Mac; правила и их тесты
     (`tests/test_computer_rules.py`) — общие.
+    Сделано (2026-12-06; аудит M5 — ответ пользователя «Да, начни аудит», на вопрос о разрешениях — «Дам
+    разрешения»: «Универсальный доступ» и «Запись экрана» приложению Claude на время M5.2, снять после M5):
+    - Слой — имена, которые зовут правила: окна (`top_windows`, `window_under`, `window_rect`, `visible_rect`,
+      `bring_to_front`, `foreground`), ввод (`click_at`, `type_text`, `press`, `wheel`, `_send`), снимок
+      (`snapshot`), ввод человека (`last_input_ms`), дерево элементов (`Uia`), ссылки (`link_handler`), клавиши
+      (`VK`, `KEY_NAMES`, `BLOCKED_*`, `key_names`, `parse_keys`, `enter_only`, `enter_or_space`, `SELECT_ALL`).
+      Сторона Windows осталась в `hub/computer.py` строка в строку (её живой тест `tests/test_computer.py` здесь не
+      запустить, перенос мог бы сломать её незаметно); единственная правка — «выделить всё» перед вводом названо
+      (`SELECT_ALL` = `ctrl+a`, как было). На Mac (`sys.platform == "darwin"`) `hub/computer.py` в конце берёт эти
+      имена из `hub/computer_mac.py`; правила выше — как есть.
+    - Найдено аудитом: на Mac агенту уже предлагались `screen_*` и `open_program`, а ответ был «the window changed or
+      closed (AttributeError)» — функций Win32 на Mac нет, модели говорилось, что окно закрылось. Теперь сторона Mac
+      отвечает словами: без «Универсального доступа» (`AXIsProcessTrusted`, без системного вопроса) — какое разрешение
+      и где его дать (`NO_ACCESSIBILITY`); с ним — что управлять окнами на Mac эта AFO ещё не умеет (до M5.2).
+    - Клавиши Mac (`kVK_*` — место клавиши, при любой раскладке): Cmd — модификатор самой программы (Cmd+S, Cmd+Q —
+      как Alt+F4 на Windows); клавиша Windows, Meta, Super — это Cmd, Alt — Option; Delete — прямое удаление (как на
+      Windows), Backspace — «delete» Mac; Insert на Mac нет. Запрещено (то, что уводит из программы): Cmd+Tab,
+      Cmd+Space, Cmd+Option+Esc, Ctrl+стрелки (Mission Control, рабочие столы), Ctrl+Cmd+Q, Cmd+Shift+Q — по смыслу,
+      как на Windows (любое написание, любой порядок, что бы ни держалось ещё). Enter, который отправляет, — и с Cmd
+      (чаты Mac шлют по Cmd+Enter). «Выделить всё» — Cmd+A.
+    - Ввод человека на Mac — `CGEventSourceSecondsSinceLastEventType` (Quartz, без разрешений): «человек первый» (D41)
+      работает так же.
+    - Тесты (сначала упали): `test_computer_rules` идёт на Windows и на Mac (правила — на подставном слое; клавиши
+      Windows и «окно под точкой» Windows — только Windows), `test_a_macs_keys_that_leave_the_program_are_refused_
+      however_they_are_written`; `tests/test_computer_mac.py` — настоящий Mac: инструменты агента отвечают словами о
+      разрешении, а не `AttributeError` (по настоящему `AXIsProcessTrusted`), ввод человека Quartz сходится с
+      `HIDIdleTime` из `ioreg`.
+    - Замечено при прогоне: четыре теста `test_together` (`unload`/`continue`, проба и подбор ждут, пока карта
+      «затихнет») падают на этом Mac и без правок M5.1 (проверено с отложенными правками): графика чипа в это время
+      занята другой работой Mac на 18 % («Device Utilization %» в `ioreg`), а затихшей карта считается ниже 15 %
+      (`gpu_card.BUSY_PCT`) — это настоящая нагрузка, не ошибка; в прогоне M4.2 и в CI они прошли. Остальной pytest
+      (без `tests/test_computer.py`) — прошёл.
   - M5.2 Сторона Mac: окна, дерево элементов, ввод, снимки, запретные клавиши Mac, своё сочетание «стоп»; программы —
     `/Applications` по Info.plist.
   - M5.3 Окно AFO просит «Универсальный доступ» и «Запись экрана» словами и ведёт в настройки Mac; страницы — Edge или
