@@ -46,6 +46,7 @@ TOKEN = "telegram_bot_token"
 API = "https://api.telegram.org"
 CHAT_KEY = "telegram.chat_id"
 LINK_KEY = "telegram.link"
+HELD_KEY = "telegram.held"  # what waits for the morning, or for the next try (N3: it outlives a restart)
 LINK_TTL_S = 600
 POLL_S = 25  # getUpdates long poll
 IDLE_S = 30.0  # without a token: look again this often
@@ -196,6 +197,12 @@ def _repeated(trouble: str, times: int) -> None:
         log.warning("telegram: %s - %s more times in a row", trouble, times)
 
 
+def _open(conn: sqlite3.Connection, approval_id: Any) -> bool:
+    """Whether the request still waits for an answer: one answered, or let go by a hub that stopped, does not."""
+    found = conn.execute("SELECT status FROM approvals WHERE id = ?", (approval_id,)).fetchone()
+    return found is not None and found["status"] == "pending"
+
+
 def _project(conn: sqlite3.Connection, project_id: str | None) -> dict[str, Any] | None:
     found = project_id and conn.execute("SELECT name, cloud_ok FROM projects WHERE id = ?", (project_id,)).fetchone()
     return {"name": found["name"], "cloud_ok": bool(found["cloud_ok"])} if found else None
@@ -215,6 +222,7 @@ class TelegramBot:
         self._offset = 0
         self._quiet = quiet  # the quiet hours now: their end, or None (9.7, Q23)
         self._held: list[tuple[str, dict[str, Any]]] = []  # what waits for the morning
+        self._kept: str | None = None  # the held list as the database has it (HELD_KEY); None - not read yet
         self._trouble = ""  # why the night's list did not go through last time (said once)
 
     def start(self) -> None:
@@ -332,6 +340,7 @@ class TelegramBot:
                         if isinstance(exc, Refused) and exc.lasting:  # 5xx - does not lose it: it joins the held
                             raise  # list, for the next event or minute; one Telegram refuses for good is dropped
                         self._wait(event, event.type, exc, held="")
+                        await self._keep()
             except (httpx.HTTPError, ValueError, LookupError) as exc:
                 log.warning("telegram: %s not sent: %s", getattr(event, "type", "the night's"), why(exc))
             except Exception:
@@ -343,7 +352,36 @@ class TelegramBot:
 
         Each held one leaves the list only once sent (the settings' audit, Н37: the list was taken out before sending,
         and the first network error lost all of it): on a network error the rest - and this event behind them - wait
-        for the next event or minute; one Telegram itself refuses is dropped, it would be refused at any try."""
+        for the next event or minute; one Telegram itself refuses is dropped, it would be refused at any try.
+
+        The list is kept in the database (N3: in memory only, a restart at night lost it): read at the first look,
+        written at each change. A held request nobody waits for an answer to any more - answered, or let go by a hub
+        that stopped - is dropped when its turn comes."""
+        if self._kept is None:
+            stored = await self._db.acall(lambda conn: _setting(conn, HELD_KEY)) or []
+            self._held = [(kind, payload) for kind, payload in stored] + self._held
+            self._kept = json.dumps(stored)
+        held = await self._holding(event)
+        await self._keep()
+        return held
+
+    async def _keep(self) -> None:
+        """The held list into the database, when it changed since it was written."""
+        now = json.dumps(self._held)
+        if now == self._kept:
+            return
+
+        def write(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET"
+                " value = excluded.value, updated_at = excluded.updated_at",
+                (HELD_KEY, now, utc_now()),
+            )
+
+        await self._db.acall(write)
+        self._kept = now
+
+    async def _holding(self, event: Any) -> bool:
         quiet = await self._quiet() if self._quiet is not None else None
         if event is not None and event.type in ANSWERED:
             kept = [h for h in self._held if not _answers(event, h)]
@@ -358,6 +396,11 @@ class TelegramBot:
             return True
         while self._held:
             kind, payload = self._held[0]
+            asked = (payload.get("approval") or {}).get("id")
+            if kind == "approval.requested" and not await self._db.acall(lambda conn, i=asked: _open(conn, i)):
+                self._held.pop(0)  # answered, or let go by a hub that stopped: nobody waits for its answer (N3)
+                await self._keep()
+                continue
             try:
                 await self._send(kind, payload)
             except Refused as exc:
@@ -367,6 +410,7 @@ class TelegramBot:
             except (httpx.HTTPError, ValueError, LookupError) as exc:  # the network, an answer that is no JSON
                 return self._wait(event, kind, exc)
             self._held.pop(0)
+            await self._keep()  # sent: a restart now does not send it again
         self._trouble = ""
         return False
 

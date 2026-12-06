@@ -330,6 +330,40 @@ def test_what_waited_the_night_outlives_a_dropped_connection(bot, caplog):
                     "entities"]  # fmt: skip
 
 
+def test_what_waited_the_night_outlives_a_restart(bot):
+    """N3: the night's list lived in the hub's memory only - the hub started again at night (an update, Windows'
+    own restart) lost it: the agent's words, its questions, requests for approval. It is kept in the database now and
+    goes in the morning from the hub started again, once; a request the stopped hub let go - nobody waits for its
+    answer - is not sent."""
+    tg, api, db, queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+    night = {"quiet": True}
+
+    async def quiet():
+        return "08:00" if night["quiet"] else None
+
+    def again():  # the hub started again: a bot of its own, the same database
+        return telegram.TelegramBot(db, tg._bus, ApprovalQueue(db, tg._bus), tg._store, http=tg._http,
+                                    api="https://bot.test", quiet=quiet)  # fmt: skip
+
+    async def scenario():
+        tg._quiet = quiet
+        sub = tg._bus.subscribe(("approval.*", "run.*"))
+        ask = asyncio.create_task(queue.ask("run_command", {"command": "pytest -q"}, conversation_id="c1",
+                                            project_id="p1"))  # fmt: skip
+        assert await tg._hold(await sub.queue.get()) is True  # requested at night: held
+        await tg._bus.publish("run.notice", {"run_id": "r1", "text": "Сводка готова"})
+        assert await tg._hold(await sub.queue.get()) is True
+        await queue.release()  # the hub stops: its open request is let go (its bot no longer hears it)
+        await ask
+        night["quiet"] = False
+        assert await again()._hold(None) is False  # morning, the hub started again: what waited goes
+        assert await again()._hold(None) is False  # and once only
+
+    asyncio.run(scenario())
+    assert [m["text"] for m in api.sent()] == ["<b>Агент сообщает</b>\nСводка готова"]  # the old code: nothing
+
+
 def test_what_was_not_sent_by_day_waits_for_the_next_try(bot, caplog):
     """The internal errors' audit, ВО112, the part left after Н37: by day - no quiet hours, nothing held - a message
     that failed passingly (the network, Telegram's 429 or 5xx) was logged «not sent» and gone; a request for approval
