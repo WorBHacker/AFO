@@ -1,0 +1,331 @@
+"""The window's every screen, sheet, dialog and menu as pictures, to compare its look before and after a step of
+Design.md (Д0.1). Drawn offscreen with the tests' fake hub in a data folder of its own - nothing of the person's:
+
+    python -m tests.shots <folder>                   every shot (about 90), about two minutes; one run at a time
+    python -m tests.shots compare <before> <after>   the shots that differ, in how many points and where;
+                                                     <after>/diff/ shows the changed points in magenta
+
+tests/test_shots.py takes three of them in the ordinary run."""
+
+import contextlib
+import os
+import shutil
+import sys
+import tempfile
+import time
+import traceback
+from collections import Counter
+from collections.abc import Callable
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QMetaObject, QObject, QSettings
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter
+
+SIZE = (1440, 900)  # a usual screen
+NARROWEST = (900, 560)  # the smallest the window allows
+WAN = {"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832, "steps": 4, "cfg": 1.0}
+CHANGED = QColor("#ff00ff")
+
+
+def pump(seconds: float) -> None:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        QGuiApplication.processEvents()
+        time.sleep(0.01)
+
+
+@contextlib.contextmanager
+def steady():
+    """A text field's caret does not blink while the shots are taken: else two shots of one screen differ by it."""
+    hints = QGuiApplication.styleHints()
+    flash = hints.cursorFlashTime()
+    hints.setCursorFlashTime(0)
+    try:
+        yield
+    finally:
+        hints.setCursorFlashTime(flash)
+
+
+class Shots:
+    """Takes the shots of one window (a QuickApp on the tests' FakeClient) into a folder, one PNG a shot."""
+
+    def __init__(self, quick, folder: Path) -> None:
+        self.quick = quick
+        self.app = quick.controller
+        self.folder = folder
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self.taken: list[str] = []
+        self.failed: list[str] = []
+
+    def settle(self) -> None:
+        """The window's requests to the fake hub answered, its moves played out."""
+        end = time.monotonic() + 5
+        while self.app.bg.busy and time.monotonic() < end:
+            QGuiApplication.processEvents()
+            time.sleep(0.01)
+        pump(0.35)
+
+    def popups(self) -> list[QObject]:
+        return [
+            child
+            for child in self.quick.window.findChildren(QObject)
+            if child.inherits("QQuickPopup") and not child.inherits("QQuickToolTip")
+        ]
+
+    def close_all(self) -> None:
+        for popup in self.popups():
+            if popup.property("opened") or popup.property("visible"):
+                QMetaObject.invokeMethod(popup, "close")
+        pump(0.4)
+
+    def shot(self, name: str, clean: bool = True) -> None:
+        """`clean` - a screen's own shot: the question about a new program, which comes over every mode, closed first
+        (its own shot is among the popups)."""
+        if clean:
+            self.close_all()
+        self.quick.window.grabWindow()  # offscreen, the window lays its items out only when it is drawn
+        pump(0.15)
+        self.quick.window.grabWindow().save(str(self.folder / f"{name}.png"))
+        self.taken.append(name)
+
+    def step(self, what: str, take: Callable[[], None]) -> None:
+        """One part of the shots: what fails is written down, the rest is still taken."""
+        try:
+            take()
+        except Exception:
+            self.failed.append(what)
+            traceback.print_exc()
+
+    def chats(self) -> None:
+        self.app.setMode("chats")
+        self.app.newChat()  # the mode remembers the chat opened last
+        self.settle()
+        self.shot("01-chats-new")
+        self.app.openChat("c1")
+        self.settle()
+        self.shot("02-chats-open")
+
+    def projects(self) -> None:
+        self.app.setMode("projects")
+        self.settle()
+        self.shot("03-projects-start")
+        self.app.projects.openProject("p1")
+        self.settle()
+        self.shot("04-project-overview")
+        self.app.projects.openFile("src/app.py")
+        self.settle()
+        self.shot("05-project-file")
+        self.app.terminals.setPanelOpen(True)
+        self.settle()
+        self.shot("06-project-terminal")
+        self.app.terminals.setPanelOpen(False)
+
+    def agent(self) -> None:
+        self.app.setMode("agent")
+        self.settle()
+        self.shot("07-agent")
+
+    def studio(self) -> None:
+        self.app.setMode("studio")
+        self.settle()
+        view = self.app.visual_view
+        view.load()
+        self.settle()
+        self.shot("08-studio-picture")
+        for number, mode in ((9, "video"), (10, "audio")):
+            view.pickMode(mode)
+            self.settle()
+            self.shot(f"{number:02d}-studio-{mode}")
+        view.pickMode("picture")
+        self.app.film_view.setKind("director")
+        self.settle()
+        self.shot("11-studio-director")
+        self.app.film_view.setKind("hand")
+        self.settle()
+
+    def every_popup(self) -> None:
+        """Every sheet, dialog, menu and popup of the window, one at a time over an open chat."""
+        self.app.setMode("chats")
+        self.app.openChat("c1")
+        self.settle()
+        for popup, name in named(self.popups()):
+            self.step(f"popup {name}", lambda popup=popup, name=name: self.one_popup(popup, name))
+        self.close_all()
+
+    def one_popup(self, popup: QObject, name: str) -> None:
+        self.close_all()
+        QMetaObject.invokeMethod(popup, "open")
+        end = time.monotonic() + 1.5
+        while not popup.property("opened") and time.monotonic() < end:
+            QGuiApplication.processEvents()
+            time.sleep(0.01)
+        if popup.property("opened"):  # one that needs its own data to open stays out
+            self.settle()
+            self.shot(f"p-{name}", clean=False)
+
+    def light(self) -> None:
+        self.app.setTheme("light")
+        try:
+            self.settle()
+            self.app.setMode("chats")
+            self.app.openChat("c1")
+            self.settle()
+            self.shot("L1-chats-light")
+            self.app.setMode("projects")
+            self.settle()
+            self.shot("L2-project-light")
+            self.app.setMode("studio")
+            self.settle()
+            self.shot("L3-studio-light")
+        finally:
+            self.app.setTheme("dark")
+
+    def narrowest(self) -> None:
+        width, height = NARROWEST
+        self.quick.window.setWidth(width)
+        self.quick.window.setHeight(height)
+        try:
+            for number, mode in enumerate(("chats", "projects", "agent", "studio"), 1):
+                self.app.setMode(mode)
+                self.settle()
+                self.shot(f"N{number}-{mode}-{width}x{height}")
+        finally:
+            self.quick.window.setWidth(SIZE[0])
+            self.quick.window.setHeight(SIZE[1])
+
+    def every(self) -> None:
+        if any(popup.property("opened") for popup in self.popups()):  # what opened by itself at the start
+            self.shot("00-at-start", clean=False)
+        for what, take in (("chats", self.chats), ("projects", self.projects), ("agent", self.agent),
+                           ("studio", self.studio), ("popups", self.every_popup), ("light", self.light),
+                           ("narrowest", self.narrowest)):  # fmt: skip
+            self.step(what, take)
+
+
+def named(popups: list[QObject]) -> list[tuple[QObject, str]]:
+    """Each popup with a name that stays the same from run to run: its own objectName, else the nearest named owner's
+    and its kind, counted within that owner - not its place among all the window's popups, which a new menu moves."""
+    seen: Counter[str] = Counter()
+    found = []
+    for popup in popups:
+        name = popup.objectName()
+        if not name:
+            kind = popup.metaObject().className().split("_QML")[0]
+            owner = popup.parent()
+            while owner is not None and not owner.objectName():
+                owner = owner.parent()
+            base = f"{owner.objectName() if owner is not None else 'window'}-{kind}"
+            seen[base] += 1
+            name = f"{base}-{seen[base]}"
+        found.append((popup, name))
+    return found
+
+
+def window(qapp, size: tuple[int, int] = SIZE):
+    """The window on the tests' fake hub, as the person sees it at first: the dark theme, a usual screen."""
+    from app.ui.main import QuickApp
+    from common.paths import data_paths
+    from tests.test_ui import FakeClient
+
+    paths = data_paths().ensure()
+    ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
+    ini.setValue("ui/theme", "dark")
+    ini.sync()
+    quick = QuickApp(qapp, paths, connect=False)
+    client = FakeClient()
+    client.visual_videos = [dict(WAN)]  # the Studio's video tab with a model to show
+    quick.controller.attach(client, start_events=False)
+    quick.window.setWidth(size[0])
+    quick.window.setHeight(size[1])
+    return quick
+
+
+def difference(before: QImage, after: QImage) -> tuple[int, tuple[int, int, int, int], QImage]:
+    """How many points differ, the box around them (left, top, right, bottom) and `after` dimmed with them in
+    magenta. Rows are compared whole first: only a changed row is gone through point by point."""
+    one = before.convertToFormat(QImage.Format.Format_ARGB32)
+    other = after.convertToFormat(QImage.Format.Format_ARGB32)
+    width, height, stride = one.width(), one.height(), one.bytesPerLine()
+    bits_one, bits_other = bytes(one.constBits()), bytes(other.constBits())
+    shown = other.copy()
+    painter = QPainter(shown)
+    painter.fillRect(shown.rect(), QColor(0, 0, 0, 150))
+    painter.end()
+    count, left, top, right, bottom = 0, width, height, -1, -1
+    for y in range(height):
+        start = y * stride
+        row_one, row_other = bits_one[start : start + width * 4], bits_other[start : start + width * 4]
+        if row_one == row_other:
+            continue
+        for x in range(width):
+            if row_one[x * 4 : x * 4 + 4] != row_other[x * 4 : x * 4 + 4]:
+                count += 1
+                left, top, right, bottom = min(left, x), min(top, y), max(right, x), max(bottom, y)
+                shown.setPixelColor(x, y, CHANGED)
+    return count, (left, top, right, bottom), shown
+
+
+def compare(before: Path, after: Path) -> list[str]:
+    """A line for each shot that is not the same in the two folders; the changed points drawn into <after>/diff/."""
+    lines = []
+    diff = after / "diff"
+    names = sorted({p.stem for p in before.glob("*.png")} | {p.stem for p in after.glob("*.png")})
+    for name in names:
+        one, other = before / f"{name}.png", after / f"{name}.png"
+        if not one.exists() or not other.exists():
+            lines.append(f"{name}: only in {'after' if not one.exists() else 'before'}")
+            continue
+        image_one, image_other = QImage(str(one)), QImage(str(other))
+        if image_one.size() != image_other.size():
+            lines.append(f"{name}: the size {image_one.width()}x{image_one.height()} -> "
+                         f"{image_other.width()}x{image_other.height()}")  # fmt: skip
+            continue
+        count, (left, top, right, bottom), shown = difference(image_one, image_other)
+        if count:
+            diff.mkdir(exist_ok=True)
+            shown.save(str(diff / f"{name}.png"))
+            lines.append(f"{name}: {count} points differ, within x {left}..{right}, y {top}..{bottom}")
+    return lines
+
+
+def main(args: list[str]) -> int:
+    if len(args) == 3 and args[0] == "compare":
+        app = QGuiApplication.instance() or QGuiApplication([])  # noqa: F841 - QImage and QPainter want one
+        lines = compare(Path(args[1]), Path(args[2]))
+        print("\n".join(lines) if lines else "the same, point for point")
+        return 1 if lines else 0
+    if len(args) != 1:
+        print(__doc__)
+        return 2
+    from hub.gpu_prefs import KEY_ENV as GPU_PREFS_KEY_ENV
+    from tests.conftest import drop_key, isolation
+
+    folder = Path(args[0]).resolve()
+    own = Path(tempfile.gettempdir()) / "afo-shots"  # one name for every run: the hub's sheet shows the data folder
+    shutil.rmtree(own, ignore_errors=True)
+    env = isolation(own)
+    os.environ.update(env)  # before anything reads a path of the person's
+    from app.ui.main import use_software_rendering
+
+    use_software_rendering()
+    qapp = QGuiApplication.instance() or QGuiApplication([])
+    with steady():
+        quick = window(qapp)
+        shots = Shots(quick, folder)
+        shots.settle()
+        shots.every()
+        warnings = list(quick.warnings)
+        quick.close()
+    print(f"{len(shots.taken)} shots in {folder}; failed: {shots.failed or 'none'}; QML warnings: {len(warnings)}")
+    for warning in warnings[:20]:
+        print("  warning:", warning)
+    drop_key(env[GPU_PREFS_KEY_ENV])
+    shutil.rmtree(own, ignore_errors=True)
+    sys.stdout.flush()
+    os._exit(1 if shots.failed or warnings else 0)  # past whatever the fake client's threads still hold
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

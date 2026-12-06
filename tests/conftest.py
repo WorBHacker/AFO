@@ -50,27 +50,35 @@ def pytest_runtest_logreport(report):
         out.write(f"{head}FAILED {report.nodeid} ({report.when})\n{report.longreprtext}\n\n")
 
 
+def isolation(folder: Path) -> dict[str, str]:
+    """The environment that keeps a test - or the shots of the window (tests/shots.py) - off the person's own things:
+    its own data folder and in-memory secrets, so nothing touches the real data/ folder, the Windows Credential
+    Manager or the user's Claude Code (subprocesses inherit all three through the environment)."""
+    return {
+        DATA_DIR_ENV: str(folder / "data"),
+        STORE_ENV: "memory",
+        RUN_STORE_ENV: "memory",  # nor the Windows registry's Run key (autostart)
+        CLI_ENV: str(folder / "no-claude.exe"),  # the user's Claude Code CLI is never found or run
+        HF_ENV: "http://127.0.0.1:9",  # nor Hugging Face: a test that forgets its stand-in fails fast
+        GITHUB_ENV: "http://127.0.0.1:9",  # nor GitHub (the wizard's engines, the system check)
+        # nor the user's llama-swap (its config, its start script) or LocalChat's own folder in %LOCALAPPDATA% (10.3)
+        LLAMA_SWAP_CONFIG_ENV: str(folder / "no-llama-swap" / "config.yaml"),
+        LLAMA_SWAP_START_ENV: str(folder / "no-llama-swap" / "start-llama-swap.cmd"),
+        HOME_ENV: str(folder / "localchat-home"),
+        MODELS_ENV: str(folder / "localchat-model"),  # nor models into the checkout's `model` folder
+        # nor Windows' «Графика» setting of the person's programs (43.5): a key of its own, gone afterwards (drop_key)
+        GPU_PREFS_KEY_ENV: rf"Software\AFO-tests\{uuid.uuid4().hex}\UserGpuPreferences",
+    }
+
+
 @pytest.fixture(autouse=True)
 def isolated_data_dir(tmp_path, monkeypatch):
-    """Every test gets its own data folder and in-memory secrets, so no test touches the real data/ folder, the
-    Windows Credential Manager or the user's Claude Code (subprocesses inherit all three through the environment)."""
-    data = tmp_path / "data"
-    monkeypatch.setenv(DATA_DIR_ENV, str(data))
-    monkeypatch.setenv(STORE_ENV, "memory")
-    monkeypatch.setenv(RUN_STORE_ENV, "memory")  # nor the Windows registry's Run key (autostart)
-    monkeypatch.setenv(CLI_ENV, str(tmp_path / "no-claude.exe"))  # the user's Claude Code CLI is never found or run
-    monkeypatch.setenv(HF_ENV, "http://127.0.0.1:9")  # nor Hugging Face: a test that forgets its stand-in fails fast
-    monkeypatch.setenv(GITHUB_ENV, "http://127.0.0.1:9")  # nor GitHub (the wizard's engines, the system check)
-    # nor the user's llama-swap (its config, its start script) or LocalChat's own folder in %LOCALAPPDATA% (10.3)
-    monkeypatch.setenv(LLAMA_SWAP_CONFIG_ENV, str(tmp_path / "no-llama-swap" / "config.yaml"))
-    monkeypatch.setenv(LLAMA_SWAP_START_ENV, str(tmp_path / "no-llama-swap" / "start-llama-swap.cmd"))
-    monkeypatch.setenv(HOME_ENV, str(tmp_path / "localchat-home"))
-    monkeypatch.setenv(MODELS_ENV, str(tmp_path / "localchat-model"))  # nor models into the checkout's `model` folder
-    # nor Windows' «Графика» setting of the person's programs (43.5): a key of the test's own, gone afterwards
-    gpu_key = rf"Software\AFO-tests\{uuid.uuid4().hex}\UserGpuPreferences"
-    monkeypatch.setenv(GPU_PREFS_KEY_ENV, gpu_key)
-    yield data
-    _drop_key(gpu_key)
+    """Every test gets the environment of `isolation`."""
+    env = isolation(tmp_path)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    yield Path(env[DATA_DIR_ENV])
+    drop_key(env[GPU_PREFS_KEY_ENV])
 
 
 PERSONS_KEYS = (  # the person's own registry values a stray hub could write: «Графика» (43.5), AFO at sign-in (43.4)
@@ -185,7 +193,7 @@ def persons_registry_untouched():
     assert not changed, f"tests changed the person's registry (put back): {changed}"
 
 
-def _drop_key(path: str) -> None:
+def drop_key(path: str) -> None:
     """A test's registry key and the keys above it the test made (the topmost only when empty)."""
     if sys.platform != "win32":
         return
