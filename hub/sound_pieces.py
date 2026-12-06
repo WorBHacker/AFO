@@ -59,6 +59,14 @@ def piece(conn, piece_id: str) -> dict[str, Any] | None:
     return _row(found) if found else None
 
 
+def needs(conn, part: str) -> bool:
+    """Whether a piece waiting or going on is made with this part of the engine («мелочи» С5)."""
+    kinds = [kind for kind, its in PARTS.items() if its == part]
+    marks = ", ".join("?" * len(kinds))
+    return bool(kinds) and conn.execute(f"SELECT 1 FROM sound_pieces WHERE status IN ('queued', 'running') AND kind "
+                                        f"IN ({marks}) LIMIT 1", kinds).fetchone() is not None  # fmt: skip
+
+
 def _update(conn, piece_id: str, **fields: Any) -> None:
     fields["updated_at"] = utc_now()
     names = ", ".join(f"{k} = ?" for k in fields)

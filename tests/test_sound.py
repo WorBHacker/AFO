@@ -302,6 +302,18 @@ def test_a_piece_stopped_or_failed_leaves_nothing_and_gives_the_card(stand, tmp_
         hub.portal.call(behind_a_video)
     assert card.holder == "" and len(hub.asked()) == 2
 
+    # («мелочи» С5) the program says it did well, and its file is no WAV: said in words, as a failure of the engine,
+    # nothing of it left - it went on as a piece made, and whoever read its length failed «внутренняя ошибка хаба»
+    monkeypatch.delenv("FAKE_AUDIO_FAIL")
+    monkeypatch.setenv("FAKE_AUDIO_BAD", "qwen3_tts")
+    with pytest.raises(sound.SoundError, match="нечитаемый") as bad:
+        hub.portal.call(lambda: piece("speak", text="Речь", voice="ryan"))
+    assert bad.value.status == 502 and not list(tmp_path.glob("speak*")) and card.holder == ""
+    made = hub.post("/v1/sound/pieces", json={"kind": "voice", "words": "Речь", "voice": "ryan"}).json()["piece"]
+    failed = _piece(hub, made["id"], "failed", "done", "cancelled")
+    assert failed["status"] == "failed" and "нечитаемый" in failed["error"]  # old: «внутренняя ошибка хаба»
+    assert not list(hub.app.state.pieces.media.glob(f"*/{made['id']}*"))
+
 
 def tone(path, pitch, seconds=1.0, rate=48000):
     """A WAV of one tone, as the engine writes a sound."""
@@ -1424,6 +1436,11 @@ def test_the_studios_pieces_of_sound_are_made_listed_stopped_and_removed(stand, 
     long = hub.post("/v1/sound/pieces", json={"kind": "voice", "words": "Долгая речь.", "voice": "ryan"}).json()
     behind = hub.post("/v1/sound/pieces", json={"kind": "effect", "words": "wind", "seconds": 1}).json()["piece"]
     _piece(hub, long["piece"]["id"], "running")
+    # («мелочи» С5) the part a piece is made with, or waits for, is not removed under it: refused in words
+    for name in ("voice", "effects"):
+        refused = hub.delete(f"/v1/sound/parts/{name}")
+        assert refused.status_code == 409 and "Стоп" in refused.json()["detail"], name  # old: 200, the file gone
+        assert part(hub.get("/v1/sound").json(), name)["state"] == "ready", name
     assert hub.post(f"/v1/sound/pieces/{behind['id']}/cancel").json()["piece"]["status"] == "cancelled"
     began = time.monotonic()
     hub.post(f"/v1/sound/pieces/{long['piece']['id']}/cancel")
@@ -1431,6 +1448,14 @@ def test_the_studios_pieces_of_sound_are_made_listed_stopped_and_removed(stand, 
     assert stopped["status"] == "cancelled" and stopped["file"] == "" and time.monotonic() - began < 10
     assert not [a for a in hub.asked() if a["text"] == "wind"] and card.holder == ""  # never made
     monkeypatch.setenv("FAKE_AUDIO_SLEEP", "0")
+    deadline = time.monotonic() + 15
+    while not hub.app.state.pieces._task.done():  # the worker finds nothing more and ends
+        assert time.monotonic() < deadline, "the worker did not end"
+        time.sleep(0.05)
+    hub.app.state.db.call(lambda conn: conn.execute(
+        "INSERT INTO sound_pieces (id, kind, words, status) VALUES ('waits', 'music', 'x', 'queued')"))  # fmt: skip
+    assert hub.delete("/v1/sound/parts/music").status_code == 409  # a piece waits for it in the queue
+    hub.app.state.db.call(lambda conn: conn.execute("DELETE FROM sound_pieces WHERE id = 'waits'"))
 
     path = hub.app.state.pieces.media / by_id[voice["id"]]["file"]
     assert path.is_file()

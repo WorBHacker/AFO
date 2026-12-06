@@ -118,7 +118,8 @@ async def stop(request: Request, part: str, client: Annotated[Client, Depends(re
 
 @router.delete("/parts/{part}")
 async def remove(request: Request, part: str, client: Annotated[Client, Depends(require_app)]) -> dict:
+    needed = await request.app.state.db.acall(lambda conn: sp.needs(conn, part))  # a piece waits for it (С5)
     try:
-        return await _sound(request).remove(part)
+        return await _sound(request).remove(part, needed=needed)
     except s.SoundError as exc:
         raise _refusal(exc) from exc

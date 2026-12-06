@@ -197,8 +197,13 @@ class Sound:
                 await load["task"]
         return await self.state()
 
-    async def remove(self, part: str) -> dict[str, Any]:
-        """A part's model gone from the disk (the engine stays: it is small and the other parts' too)."""
+    async def remove(self, part: str, *, needed: bool = False) -> dict[str, Any]:
+        """A part's model gone from the disk (the engine stays: it is small and the other parts' too). («Мелочи» С5)
+        Not while a piece is being made - its model would go from under it - nor while one waits for this part
+        (`needed`, the caller's look at the queue): refused in words."""
+        self._known(part)
+        if needed or self._one.locked():
+            raise SoundError(tr("звук сейчас делается — дождитесь конца или нажмите «Стоп», потом удалите"))
         await self.stop(part)
         self._loads.pop(part, None)
         await asyncio.to_thread(audio_cpp.remove, audio_cpp.model_file(self.models, part))
@@ -308,6 +313,14 @@ class Sound:
         await self._run(
             part, cancel, lambda program, backend, halt: audio_cpp.run(program, args(backend), target, halt)
         )
+        # («мелочи» С5) the engine said it did well, and its file is no WAV: a failure of the engine, in words - it
+        # went on as a piece made, and whoever read its length failed «внутренняя ошибка хаба»
+        try:
+            await asyncio.to_thread(seconds_of, target)
+        except (wave.Error, EOFError, OSError) as exc:
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(target.unlink, True)
+            raise SoundError(tr("движок звука записал нечитаемый файл: {error}", error=exc), 502) from None
         return target
 
     async def listen(self, path: Path, cancel: asyncio.Event) -> list[tuple[str, float]]:
