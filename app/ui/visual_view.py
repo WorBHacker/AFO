@@ -1441,18 +1441,15 @@ class VisualView(QObject):
             path += ".png"
 
         def keep(data: bytes) -> None:
-            if not data.startswith(b"\x89PNG"):
+            def write() -> None:  # off the window's thread (step О5 в), as the Studio's other saves (Б12)
+                if data.startswith(b"\x89PNG"):
+                    Path(path).write_bytes(data)
+                    return
                 image = QImage()
                 if not image.loadFromData(data) or not image.save(path, "PNG"):
-                    self.app.show_error(tr("Не сохранить: картинку не прочесть"))
-                    return
-            else:
-                try:
-                    Path(path).write_bytes(data)
-                except OSError as exc:
-                    self.app.show_error(tr("Не сохранить: {error}", error=exc.strerror or exc))
-                    return
-            self.app.flash(tr("Сохранено: {path}", path=path))
+                    raise OSError(tr("картинку не прочесть"))
+
+            self.app.save_copy(write, path)
 
         def failed(error: Exception) -> None:
             self.app.show_error(tr("Не сохранить: {error}", error=error))
@@ -1466,13 +1463,8 @@ class VisualView(QObject):
         """MP4 (29.8в): made in the hub with ffmpeg - the first time it fetches ffmpeg, ~86 MB."""
         self.app.flash(tr("Готовлю MP4… В первый раз AFO скачает ffmpeg (~86 МБ)"))
 
-        def keep(data: bytes) -> None:
-            try:
-                Path(path).write_bytes(data)
-            except OSError as exc:
-                self.app.show_error(tr("Не сохранить: {error}", error=exc.strerror or exc))
-                return
-            self.app.flash(tr("Сохранено: {path}", path=path))
+        def keep(data: bytes) -> None:  # written off the window's thread (step О5 в)
+            self.app.save_copy(lambda: Path(path).write_bytes(data), path)
 
         def failed(error: Exception) -> None:
             self.app.show_error(tr("Не сделать MP4: {error}", error=error))

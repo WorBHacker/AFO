@@ -11258,6 +11258,31 @@ def test_another_variant_is_of_the_description_on_the_frame(app):
     assert view.prompt == "серый волк в лесу"  # what was typed stays for the next one
 
 
+def test_a_chats_picture_and_an_mp4_are_written_off_the_windows_thread(app, tmp_path, monkeypatch):
+    """«План исправлений мелочей», step О5 в: «Сохранить как…» of a chat's picture and of a video's MP4 wrote the file
+    on the window's thread - a slow or network disk held the window. Now each goes as the Studio's other saves do
+    (`save_copy`, the Studio's audit Б12). The thread each file is written on is noted by a wrapper around the real
+    `Path.write_bytes`."""
+    import pathlib
+    import threading
+
+    written, real = {}, pathlib.Path.write_bytes
+
+    def noting(path, data):
+        written[path.name] = threading.current_thread() is threading.main_thread()
+        return real(path, data)
+
+    monkeypatch.setattr(pathlib.Path, "write_bytes", noting)
+    view = app.visual_view
+    view.saveChatPicture("ab" * 32, str(tmp_path / "лиса"))  # from the hub: not shown in the chat
+    wait_until(lambda: not app.bg.busy and (tmp_path / "лиса.png").exists())
+    assert (tmp_path / "лиса.png").read_bytes() == PICTURE and app.flashText.startswith("Сохранено: ")
+    view._save_mp4("v1", str(tmp_path / "лиса.mp4"))
+    wait_until(lambda: not app.bg.busy and (tmp_path / "лиса.mp4").exists())
+    assert (tmp_path / "лиса.mp4").read_bytes() == b"MP4 of v1"
+    assert written == {"лиса.png": False, "лиса.mp4": False}  # the old code: True - the window's thread
+
+
 def test_draw_from_a_chat_opens_the_picture_mode_by_hand(qapp):
     """The Studio's audit, Б16: «Нарисовать» in a chat's input and «Нарисовать по ней» of a chat's picture opened the
     Studio as it was left - on «Аудио» the description was not even shown, on «Режиссёр» a film's screen stood in
