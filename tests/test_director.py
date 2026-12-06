@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import threading
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -373,6 +374,44 @@ def test_a_films_photo_changed_is_a_new_file_and_a_change_that_fails_leaves_the_
     new = state.visual.media / changed["photo"]
     assert changed["photo"] != made["film"]["photo"] and new.read_bytes() == GREY and not old.exists()
     assert retention.owner(new.name) == f"film-{film_id}" and hub.get(f"/v1/films/{film_id}/photo").content == GREY
+
+
+def test_a_film_begun_is_written_with_its_photo_at_once_or_not_at_all(hub):  # noqa: F811
+    """Problem 156, step Ф3: a new film's row was written first and its photo after it, a write of its own. A photo
+    that could not be kept left a film begun without it - the request answered an error, and a draft stood in the
+    list -, and a row that could not take the photo's name left the photo on the disk till the cleanup of old
+    pictures. Now the photo is kept first, under the film's number chosen beforehand, and the film is written with
+    its name in one step: what does not come out leaves neither."""
+    from tests.test_visual import PICTURE
+
+    state = hub.app.state
+    photo = {"idea": "Ролик", "photo_png": base64.b64encode(PICTURE).decode()}
+    month = state.visual.media / f"{datetime.now(UTC):%Y-%m}"
+    assert not month.exists()
+    month.parent.mkdir(parents=True, exist_ok=True)
+    month.write_bytes(b"")  # a file where the month's folder goes: no photo can be written there
+    try:
+        with pytest.raises(OSError):
+            hub.portal.call(lambda: state.director.create(photo))
+    finally:
+        month.unlink()
+    assert hub.get("/v1/films").json()["films"] == []  # the old code: a draft without its photo
+
+    other = sqlite3.connect(state.db.path, isolation_level=None)  # another writer holds the database a moment
+    state.db.call(lambda conn: conn.execute("PRAGMA busy_timeout = 300"))  # the hub's own wait for it: short
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            hub.portal.call(lambda: state.director.create(photo))
+    finally:
+        other.execute("ROLLBACK")
+        other.close()
+        state.db.call(lambda conn: conn.execute("PRAGMA busy_timeout = 5000"))
+    assert list(state.visual.media.glob("*/film-*")) == [] and hub.get("/v1/films").json()["films"] == []
+
+    made = hub.post("/v1/films", json=photo).json()["film"]  # and as before, when nothing is in its way
+    assert made["photo"].startswith(f"{month.name}/film-{made['id']}-photo-")
+    assert hub.get(f"/v1/films/{made['id']}/photo").content == PICTURE
 
 
 def test_a_take_that_does_not_come_out_leaves_the_scene_its_take_before(hub):  # noqa: F811

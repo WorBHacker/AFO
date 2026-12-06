@@ -183,13 +183,17 @@ def films(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str, Any]]:
     return [_film(conn, row) for row in rows]
 
 
+def new_film_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
 def new_film(conn: sqlite3.Connection, *, idea: str, seconds: int, shape: str = "wide", photo: str = "",
              director: str = "", model_id: str = "", checks: bool = True, sound: bool = True, voice: str = "",
-             music: str = "", music_words: str = "") -> dict[str, Any]:  # fmt: skip
+             music: str = "", music_words: str = "", film_id: str | None = None) -> dict[str, Any]:  # fmt: skip
     """A film begun: a draft, no scenes yet. `checks` (51.1) - its scenes are looked at once filmed; `sound` (52.6)
     - they are filmed with sound, when the video model films it; `voice` (53.3) - the narrator's, '' - none;
-    `music` (53.4) - '' none, 'made' by `music_words`."""
-    film_id = uuid.uuid4().hex[:12]
+    `music` (53.4) - '' none, 'made' by `music_words`. `film_id`: chosen beforehand - its photo is kept under it."""
+    film_id = film_id or new_film_id()
     conn.execute(
         "INSERT INTO films (id, idea, seconds, shape, photo, director, model_id, checks, sound, voice, music, "
         "music_words) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -619,7 +623,10 @@ class Director:
 
     async def create(self, spec: dict[str, Any]) -> dict[str, Any]:
         """A film begun (50.8): {idea, seconds, shape, director, model, checks, sound, voice, music, music_words}
-        and the product's photo, if there is one (`_picture`). A draft, no scenes yet."""
+        and the product's photo, if there is one (`_picture`). A draft, no scenes yet. (Problem 156, Ф3) The photo is
+        kept first, under the film's number chosen beforehand, and the film is written with its name in one step:
+        the row was written first, and a photo not kept left a film begun without it, a row that did not take the
+        photo's name left the photo on the disk - neither stays now."""
         idea = str(spec.get("idea") or "").strip()
         if not idea:
             raise DirectorError(tr("нужна идея ролика: о чём он"), 422)
@@ -627,12 +634,20 @@ class Director:
         if added.get("music") == "file":
             raise DirectorError(tr("свой файл музыки добавляется к начатому фильму"), 422)
         photo = await self._picture(spec)
-        made = await self._db.acall(lambda conn: new_film(
-            conn, idea=idea, seconds=int(spec.get("seconds") or 15), shape=str(spec.get("shape") or "wide"),
-            director=str(spec.get("director") or ""), model_id=str(spec.get("model") or ""),
-            checks=spec.get("checks") is not False, sound=spec.get("sound") is not False, **added))  # fmt: skip
-        kept = {"photo": await self._keep_photo(made["id"], photo)} if photo is not None else {}
-        return await self._changed(made["id"], **kept)
+        film_id = new_film_id()
+        kept = await self._keep_photo(film_id, photo) if photo is not None else ""
+        try:
+            made = await self._db.acall(lambda conn: new_film(
+                conn, idea=idea, seconds=int(spec.get("seconds") or 15), shape=str(spec.get("shape") or "wide"),
+                photo=kept, director=str(spec.get("director") or ""), model_id=str(spec.get("model") or ""),
+                checks=spec.get("checks") is not False, sound=spec.get("sound") is not False, film_id=film_id,
+                **added))  # fmt: skip
+        except BaseException:
+            if kept:
+                with contextlib.suppress(OSError):
+                    await asyncio.to_thread((self.media / kept).unlink, True)
+            raise
+        return await self._changed(made["id"])
 
     @staticmethod
     def _added(spec: dict[str, Any]) -> dict[str, Any]:
