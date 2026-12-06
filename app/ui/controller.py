@@ -2395,6 +2395,7 @@ class Controller(QObject):
             self.projects.on_event(kind, payload)
             if kind == "project.removed":
                 self.agents.on_event(kind, payload)  # an agent's draft keeps no project that is gone (#7)
+                self.autonomy_view.project_removed(str(payload.get("id") or ""))  # nor the «Агент» form's (A4)
             if kind.startswith(("file.", "history.")):
                 self.history_view.on_event(kind, payload)
         elif kind.startswith("terminal."):

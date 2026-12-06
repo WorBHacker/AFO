@@ -715,6 +715,13 @@ class AutonomyView(QObject):
                        else [*ids, project_id]}  # fmt: skip
         self.changed.emit()
 
+    def project_removed(self, project_id: str) -> None:
+        """(A4) A project the user removed leaves the form's draft - a task's, or a schedule's made from it: it had no
+        box to untick there, and the hub refused it."""
+        if project_id in self._draft["project_ids"]:
+            self._draft = {**self._draft, "project_ids": [p for p in self._draft["project_ids"] if p != project_id]}
+            self.changed.emit()
+
     @Slot(str)
     def applyTemplate(self, template: str) -> None:
         found = next((t for t in TEMPLATES if t[0] == template), None)

@@ -221,6 +221,37 @@ def delete_schedule(conn: sqlite3.Connection, sid: str) -> bool:
     return found
 
 
+def _projects_gone(names: list[str]) -> str:
+    return tr("убран проект задачи: {names} — расписание выключено; выберите проекты заново и включите его",
+              names=", ".join(f"«{n}»" for n in names))  # fmt: skip
+
+
+def _turn_off(conn: sqlite3.Connection, sid: str, names: list[str]) -> dict[str, Any] | None:
+    conn.execute("UPDATE schedules SET enabled = 0, last_error = ? WHERE id = ?", (_projects_gone(names), sid))
+    forget_mail_unwatched(conn)  # the last mail schedule turned off
+    return get_schedule(conn, sid)
+
+
+def project_removed(conn: sqlite3.Connection, project_id: str, name: str) -> list[dict[str, Any]]:
+    """(A4) The schedules whose task names a project the user removed are turned off, saying which and why: they
+    stayed on, and every start failed with the hub's «no such project: <id>». The schedules turned off."""
+    return [_turn_off(conn, s["id"], [name]) for s in schedules(conn)
+            if project_id in (s["goal"].get("project_ids") or [])]  # fmt: skip
+
+
+def removed_projects(conn: sqlite3.Connection, goal: dict[str, Any]) -> list[str]:
+    """The projects the goal names that are gone, by name (the feed keeps the name of a removed one; else its id) -
+    a schedule turned on again without its projects chosen anew (A4)."""
+    names = []
+    for pid in goal.get("project_ids") or []:
+        if conn.execute("SELECT 1 FROM projects WHERE id = ?", (pid,)).fetchone() is not None:
+            continue
+        row = conn.execute("SELECT payload FROM events WHERE type = 'project.removed' AND project_id = ? ORDER BY id"
+                           " DESC LIMIT 1", (pid,)).fetchone()  # fmt: skip
+        names.append(str(json.loads(row["payload"]).get("name") or pid) if row else str(pid))
+    return names
+
+
 def mail_watched(conn: sqlite3.Connection) -> bool:
     return any(s["enabled"] and s["trigger"]["kind"] == "mail" for s in schedules(conn))
 
@@ -389,6 +420,10 @@ class Scheduler:
             if last is not None and last["status"] in ("queued", "running"):  # a time: skipped; events: kept
                 log.info("schedule %s: its last run still goes, not started over it", s["id"])
                 return None
+        if gone := await self._db.acall(lambda conn: removed_projects(conn, s["goal"])):  # (A4) off, in words
+            found = await self._db.acall(lambda conn: _turn_off(conn, s["id"], gone))
+            await self._bus.publish("schedule.changed", {"schedule": found})
+            return None
         goal = dict(s["goal"])
         events = [w for w in why if w != "по расписанию"][:20]  # i18n: keep
         if events:

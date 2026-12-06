@@ -17,7 +17,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from .. import changes, projects, search, symbols
+from .. import changes, projects, schedule, search, symbols
 from ..auth import APP_CLIENT, Client
 from ..projects import ProjectError
 from ..secret_filter import clean
@@ -107,8 +107,15 @@ async def remove_project(project_id: str, request: Request, client: Annotated[Cl
     _app_only(client)
     name = (await _project(request, project_id)).name  # the log keeps it: the row is about to go
     await request.app.state.terminals.end_project(project_id)
-    if not await request.app.state.db.acall(lambda conn: projects.remove_project(conn, project_id)):
+
+    def remove(conn) -> list[dict] | None:  # (A4) its schedules turned off with it, saying why
+        return schedule.project_removed(conn, project_id, name) if projects.remove_project(conn, project_id) else None
+
+    turned_off = await request.app.state.db.acall(remove)
+    if turned_off is None:
         raise HTTPException(status_code=404, detail="no such project")
+    for found in turned_off:
+        await request.app.state.bus.publish("schedule.changed", {"schedule": found})
     await request.app.state.terminals.end_project(project_id)  # one started while the first ones were ending
     request.app.state.watcher.unwatch(project_id)
     request.app.state.symbols.forget(project_id)

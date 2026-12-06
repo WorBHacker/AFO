@@ -6909,6 +6909,24 @@ def test_a_removed_project_leaves_the_agents_draft(app):
     assert next(e for e in client.log if e[0] == "save_agent")[2]["project_ids"] == []  # the old code: ["p1"]
 
 
+def test_a_removed_project_leaves_the_agent_tasks_draft(app):
+    """«План исправлений мелочей» A4, the window's part: the «Агент» form's draft - a task, or a schedule made from
+    it - kept a project the user removed meanwhile, with no box to untick, and the hub refused the task or started a
+    schedule that failed. Now the removal takes it out of the draft, and the form is drawn again."""
+    from app.ui.autonomy import goal_body
+
+    view = app.autonomy_view
+    view.newTask()
+    view.setField("goal", "Собрать сводку")
+    view.toggleProject("p1")
+    assert goal_body(view._draft)["project_ids"] == ["p1"]
+    redrawn = []
+    view.changed.connect(lambda: redrawn.append(1))
+    send(app, "project.removed", {"id": "p1", "name": "LocalChat"})
+    assert goal_body(view._draft)["project_ids"] == [] and redrawn  # the old code: ["p1"], not redrawn
+    assert goal_body(view._draft)["goal"] == "Собрать сводку"  # the rest of the draft as it was
+
+
 # --- stage 5.5: notices outside the window ---
 
 

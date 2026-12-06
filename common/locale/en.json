@@ -3725,6 +3725,7 @@
  "у сборки ripgrep нет sha256 — непроверенное не ставлю": "the ripgrep build has no sha256 — nothing unchecked gets installed",
  "у фильма нет фото товара": "the film has no product photo",
  "у фильма нет фото товара — добавьте его или смените режим сцены": "the film has no product photo — add one or change the scene's mode",
+ "убран проект задачи: {names} — расписание выключено; выберите проекты заново и включите его": "a project of the task was removed: {names} - the schedule is off; choose its projects again and turn it on",
  "угадывание вперёд: none или {kinds}": "guessing ahead: none or {kinds}",
  "угадыванию черновой моделью нужен файл черновой модели": "guessing ahead with a draft model needs the draft model's file",
  "удалена": "deleted",

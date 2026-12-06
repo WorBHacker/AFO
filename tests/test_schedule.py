@@ -405,3 +405,28 @@ def test_a_schedule_changed_after_its_morning_came_but_before_the_tick_still_sta
         asyncio.run(scheduler.stop())
     assert (renamed["next_at"], renamed["waiting_until"]) == ("2026-10-28T03:00", "2026-10-28T08:00"), renamed
     assert started == ["run-1"]  # on the old code: nothing, the next time counted a day on
+
+
+def test_a_schedule_whose_project_was_removed_turns_itself_off(hub, repo):  # noqa: F811
+    """«План исправлений мелочей» A4 (A5): a schedule's task named a project the user then removed - every start
+    failed with the hub's «no such project: <id>» in its `last_error`, and it stayed on, failing at each time. Now the
+    removal turns it off, saying in words which project went and that its projects are to be chosen again; one turned
+    on again without that is turned off at its next start, the same words, nothing started."""
+    use(hub, Scripted("agent", [[("finish", {"summary": "Сводка готова.", "goal_met": True})]] * 2))
+    hub.put("/v1/agent/quiet", json={"enabled": False})
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    body = {"title": "Сводка проекта", "goal": {**GOAL, "project_ids": [pid]},
+            "trigger": {"kind": "time", "every": "hours", "hours": 1}}  # fmt: skip
+    sid = hub.post("/v1/schedules", json=body).json()["id"]
+    assert hub.delete(f"/v1/projects/{pid}").status_code == 204
+    (found,) = hub.get("/v1/schedules").json()["schedules"]
+    said = "убран проект задачи: «proj» — расписание выключено; выберите проекты заново и включите его"
+    assert (found["enabled"], found["last_error"]) == (False, said), found  # the old code: on, no word
+    changed = hub.get("/v1/feed", params={"types": "schedule.changed"}).json()["events"]
+    assert changed and changed[-1]["payload"]["schedule"]["id"] == sid  # the window hears it
+
+    assert hub.put(f"/v1/schedules/{sid}", json={"enabled": True}).status_code == 200  # on again, projects as they were
+    hub.app.state.db.call(lambda c: c.execute("UPDATE schedules SET next_at = '2026-01-01T00:00' WHERE id = ?", (sid,)))
+    assert hub.portal.call(hub.app.state.scheduler.tick) == []
+    (found,) = hub.get("/v1/schedules").json()["schedules"]
+    assert (found["enabled"], found["last_error"]) == (False, said) and runs_of(hub, sid) == []
