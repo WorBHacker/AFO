@@ -134,11 +134,13 @@ Sheet {
     }
 
     // ---------- the connections ----------
+    // (step О9) rows changed in place, by name: a list handed over whole made every row anew at a row's change, and
+    // what was typed in another row's field went
     Repeater {
-        model: Services.items
+        model: Services.itemModel
         delegate: Column {
             id: entry
-            required property var modelData
+            required property var row
             width: parent ? parent.width : 400
             spacing: 6
             topPadding: 8
@@ -150,7 +152,7 @@ Sheet {
                     id: entryTitle
                     width: Math.max(0, Math.min(implicitWidth, entry.width * 0.7))
                     elide: Text.ElideRight
-                    text: entry.modelData.title
+                    text: entry.row.title
                     color: Theme.p.text
                     font.family: Theme.uiFont
                     font.pixelSize: 14
@@ -158,20 +160,20 @@ Sheet {
                 }
                 Rectangle {
                     width: 7; height: 7; radius: 3.5
-                    color: entry.modelData.set ? Theme.p.ok : Theme.p.faint
+                    color: entry.row.set ? Theme.p.ok : Theme.p.faint
                     anchors.verticalCenter: parent.verticalCenter
                 }
                 Text {
                     width: Math.max(0, Math.min(implicitWidth, entry.width - entryTitle.width - 23))
                     elide: Text.ElideRight
-                    text: entry.modelData.status
+                    text: entry.row.status
                     color: Theme.p.text_soft
                     font.family: Theme.uiFont
                     font.pixelSize: 13
                     anchors.verticalCenter: parent.verticalCenter
                 }
             }
-            Note { text: entry.modelData.purpose }
+            Note { text: entry.row.purpose }
             Text {
                 text: qsTr("Где взять →")
                 color: Theme.p.accent
@@ -180,83 +182,83 @@ Sheet {
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: Services.openSite(entry.modelData.name)
+                    onClicked: Services.openSite(entry.row.name)
                 }
             }
             PlainButton {
-                objectName: "pickFile_" + entry.modelData.name
-                visible: Services.state === "open" && entry.modelData.file
+                objectName: "pickFile_" + entry.row.name
+                visible: Services.state === "open" && entry.row.file
                 kind: "primary"
                 iconName: "folder"
-                text: entry.modelData.set ? qsTr("Заменить файл ключа…") : qsTr("Выбрать файл ключа…")
+                text: entry.row.set ? qsTr("Заменить файл ключа…") : qsTr("Выбрать файл ключа…")
                 enabled: !Services.busy
-                onClicked: { keyFile.connection = entry.modelData.name; keyFile.open() }
+                onClicked: { keyFile.connection = entry.row.name; keyFile.open() }
             }
             Row {
-                visible: Services.state === "open" && !entry.modelData.file
+                visible: Services.state === "open" && !entry.row.file
                 width: parent.width
                 spacing: 8
                 Field {
                     id: value
-                    objectName: "value_" + entry.modelData.name
+                    objectName: "value_" + entry.row.name
                     width: parent.width - save.width - 8
-                    echoMode: entry.modelData.secret ? TextInput.Password : TextInput.Normal
-                    placeholderText: entry.modelData.set ? qsTr("Новое значение, чтобы заменить") : entry.modelData.hint
+                    echoMode: entry.row.secret ? TextInput.Password : TextInput.Normal
+                    placeholderText: entry.row.set ? qsTr("Новое значение, чтобы заменить") : entry.row.hint
                     onAccepted: if (save.enabled) save.clicked()
                     Connections { target: sheet; function onCleared() { value.text = "" } }
                     // emptied when the hub has it: a refused save (the ticket lapsed) keeps the key typed (Н34)
                     Connections {
                         target: Services
-                        function onSaved(name) { if (name === entry.modelData.name) value.text = "" }
+                        function onSaved(name) { if (name === entry.row.name) value.text = "" }
                     }
                 }
                 PlainButton {
                     id: save
-                    objectName: "save_" + entry.modelData.name
+                    objectName: "save_" + entry.row.name
                     kind: "primary"
                     text: qsTr("Сохранить")
                     enabled: value.text.trim() !== "" && !Services.busy
-                    onClicked: Services.save(entry.modelData.name, value.text)
+                    onClicked: Services.save(entry.row.name, value.text)
                 }
             }
             Flow {
-                visible: Services.state === "open" && entry.modelData.set
+                visible: Services.state === "open" && entry.row.set
                 width: parent.width
                 spacing: 8
                 PlainButton {
                     iconName: "refresh"
                     text: qsTr("Проверить")
                     enabled: !Services.busy
-                    onClicked: Services.check(entry.modelData.name)
+                    onClicked: Services.check(entry.row.name)
                 }
                 PlainButton {
                     kind: "danger"
                     iconName: "trash"
                     text: qsTr("Удалить")
-                    onClicked: Services.remove(entry.modelData.name)
+                    onClicked: Services.remove(entry.row.name)
                 }
                 PlainButton {
                     objectName: "chooseModels"
-                    visible: entry.modelData.choose
+                    visible: entry.row.choose
                     iconName: "cpu"
                     text: qsTr("Модели…")
-                    onClicked: Services.openModels(entry.modelData.name)
+                    onClicked: Services.openModels(entry.row.name)
                 }
                 PlainButton {
-                    visible: entry.modelData.telegram
+                    visible: entry.row.telegram
                     iconName: "chat"
                     text: Services.telegramLinked ? qsTr("Привязать другой чат") : qsTr("Привязать чат")
                     onClicked: Services.linkTelegram()
                 }
                 PlainButton {
-                    visible: entry.modelData.telegram && Services.telegramLinked
+                    visible: entry.row.telegram && Services.telegramLinked
                     text: qsTr("Отвязать")
                     onClicked: Services.unlinkTelegram()
                 }
             }
             Column {
                 objectName: "modelChooser"
-                visible: Services.state === "open" && Services.choosing === entry.modelData.name
+                visible: Services.state === "open" && Services.choosing === entry.row.name
                 width: parent.width
                 spacing: 6
                 Field {
@@ -266,7 +268,7 @@ Sheet {
                 }
                 Note { text: Services.choicesNote }
                 Repeater {
-                    model: Services.choosing === entry.modelData.name ? Services.choices : []
+                    model: Services.choosing === entry.row.name ? Services.choices : []
                     delegate: AbstractButton {
                         id: choice
                         required property var modelData
@@ -329,16 +331,16 @@ Sheet {
                 }
             }
             Text {
-                visible: entry.modelData.note !== ""
+                visible: entry.row.note !== ""
                 width: parent.width
                 wrapMode: Text.Wrap
-                text: entry.modelData.note
-                color: entry.modelData.noteOk ? Theme.p.ok : Theme.p.error
+                text: entry.row.note
+                color: entry.row.noteOk ? Theme.p.ok : Theme.p.error
                 font.family: Theme.uiFont
                 font.pixelSize: 12
             }
             Text {
-                visible: entry.modelData.telegram && (Services.linkCode !== "" || entry.modelData.set)
+                visible: entry.row.telegram && (Services.linkCode !== "" || entry.row.set)
                 width: parent.width
                 wrapMode: Text.Wrap
                 textFormat: Text.StyledText

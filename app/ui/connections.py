@@ -19,6 +19,7 @@ from common.i18n import tr
 from hub.connections import MIN_PASSWORD
 
 from .install_view import with_hint
+from .models import ITEM_ROLES, RowModel
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -94,6 +95,10 @@ class Connections(QObject):
         self._choices: list[dict[str, Any]] = []
         self._picked: set[str] = set()
         self._query = ""
+        # (step О9) the rows change in place, by name: the list handed to its Repeater whole made every row anew at
+        # a row's change (a check's «Проверяю…») - what was typed in another row's field went
+        self.item_model = RowModel(self, ITEM_ROLES)
+        self.changed.connect(lambda: self.item_model.arrange([{"key": r["name"], "row": r} for r in self.items]))
 
     @property
     def ticket(self) -> str:
@@ -114,6 +119,11 @@ class Connections(QObject):
     @Property(list, notify=changed)
     def items(self) -> list:
         return connection_rows(self._data, self._notes)
+
+    @Property(QObject, constant=True)
+    def itemModel(self) -> RowModel:
+        """`items` for the sheet's Repeater: each row stays itself while it changes (step О9)."""
+        return self.item_model
 
     @Property(str, notify=changed)
     def error(self) -> str:

@@ -3982,7 +3982,7 @@ def test_a_refused_save_keeps_what_was_typed(qapp):
         QMetaObject.invokeMethod(value, "accepted")
         QMetaObject.invokeMethod(value, "accepted")  # Enter twice: once
         wait_until(lambda: not conns.busy and not app.bg.busy)
-        wait_until(lambda: item_named(body, "value_anthropic_api_key").property("text") == "")  # the row made anew
+        wait_until(lambda: item_named(body, "value_anthropic_api_key").property("text") == "")  # the hub has it
         assert client.secret_calls == [("set", "anthropic_api_key", "sk-ant-long")]
         for button in ("keySave", "mailSave", "mcpAdd"):
             press(button)
@@ -3991,6 +3991,16 @@ def test_a_refused_save_keeps_what_was_typed(qapp):
                                ("keyValue", "mailPassword", "mcpNewName", "mcpNewTarget", "mcpNewEnv")))  # fmt: skip
         assert client.key_calls[0][1]["value"] == "w-1" and client.mail_calls[0][1]["password"] == "app-pass"
         assert client.mcp_calls[0] == ("add", "notes", "python server.py", "TOKEN=t-1")
+
+        # «План исправлений мелочей», step О9 (N5): the list went to its Repeater whole - a row's change (a check's
+        # «Проверяю…», its answer) made every row anew, and what was typed in another row's field was gone
+        address = item_named(body, "value_searxng_url")
+        address.setProperty("text", "http://127.0.0.1:8888")
+        conns.check("anthropic_api_key")
+        wait_until(lambda: not conns.busy and not app.bg.busy)
+        QApplication.processEvents()
+        assert "ключ работает" in next(r["note"] for r in conns.items if r["name"] == "anthropic_api_key")
+        assert item_named(body, "value_searxng_url").property("text") == "http://127.0.0.1:8888"  # the old code: ""
         assert quick.warnings == []
     finally:
         quick.close()
