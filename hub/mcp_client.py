@@ -260,6 +260,12 @@ def _first_error(exc: BaseException) -> BaseException:
 # ---------------------------------------------------------------- the sessions
 
 
+async def _cut_when(closing: asyncio.Event, scope: Any) -> None:
+    """The session's anyio cancel scope cancelled once the hub closes it (`_hold`, problem 156 Ф4)."""
+    await closing.wait()
+    scope.cancel()
+
+
 class McpServers:
     """One session per enabled server, held open in a task of its own; the tools they offer and their classes."""
 
@@ -335,7 +341,14 @@ class McpServers:
                     *, again: bool = True) -> None:  # fmt: skip
         """A server's session, open until the hub closes it (`closing`) - or until the server is lost (`_watch`):
         then it is said, and started again once (`again`: not a session that is itself such a start, until it has
-        worked for STEADY_S)."""
+        worked for STEADY_S).
+
+        (Problem 156, Ф4) `closing` cuts the session wherever it waits - its handshake, its first list of tools, the
+        watch - through an anyio cancel scope: the SDK's shutdown (stdin closed, a grace, the program's tree ended) is
+        shielded from that, and goes through whole. «Close it» was seen only by the watch over a ready session: a
+        server that never answered its handshake was cancelled as a task after 10 s (`_disconnect`) - a cancel that
+        shield does not hold - and its session and hung program were left behind."""
+        import anyio
         from mcp.client import Client
         from mcp.client.stdio import StdioServerParameters
 
@@ -350,26 +363,31 @@ class McpServers:
             else:  # the SDK's safe environment (PATH, the user's folders), with the server's own keys - not the hub's
                 target = StdioServerParameters(command=server["command"], args=server["args"],
                                                env=self.env(name) or None)  # fmt: skip
-            async with Client(target, read_timeout_seconds=CALL_TIMEOUT_S) as client:
-                listed = await client.list_tools()
-                self._tools[name] = [
-                    {"tool": t.name, "name": tool_name(name, t.name), "description": t.description or "",
-                     "schema": t.input_schema or {"type": "object", "properties": {}},
-                     "default": default_class(t.annotations), "closed": closed_world(t.annotations)}
-                    for t in getattr(listed, "tools", listed)
-                ]  # fmt: skip
-                self._classes[name] = await self._db.acall(lambda conn: tool_classes(conn, name))
-                self._clients[name] = client
-                self._register(name)
-                await self._say(name, "ready")
-                ready.set()
-                since = time.monotonic()
-                lost = await self._watch(server, client, closing, look)
-                if lost and not closing.is_set():  # said before the session closes: the SDK waits for a stopped
-                    # program to end, and a Mac's waits seconds (SIGTERM waits for SIGCONT; SIGKILL after its 2 s) -
-                    # the silent server's tools were in new chats meanwhile (the macOS plan, M1.7)
-                    await self._out(name, lost)
-                    said = True
+            with anyio.CancelScope() as scope:
+                cut = asyncio.ensure_future(_cut_when(closing, scope))
+                try:
+                    async with Client(target, read_timeout_seconds=CALL_TIMEOUT_S) as client:
+                        listed = await client.list_tools()
+                        self._tools[name] = [
+                            {"tool": t.name, "name": tool_name(name, t.name), "description": t.description or "",
+                             "schema": t.input_schema or {"type": "object", "properties": {}},
+                             "default": default_class(t.annotations), "closed": closed_world(t.annotations)}
+                            for t in getattr(listed, "tools", listed)
+                        ]  # fmt: skip
+                        self._classes[name] = await self._db.acall(lambda conn: tool_classes(conn, name))
+                        self._clients[name] = client
+                        self._register(name)
+                        await self._say(name, "ready")
+                        ready.set()
+                        since = time.monotonic()
+                        lost = await self._watch(server, client, closing, look)
+                        if lost and not closing.is_set():  # said before the session closes: the SDK waits for a
+                            # stopped program to end, and a Mac's waits seconds (SIGTERM waits for SIGCONT; SIGKILL
+                            # after its 2 s) - the silent server's tools were in new chats meanwhile (M1.7)
+                            await self._out(name, lost)
+                            said = True
+                finally:
+                    cut.cancel()
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # a server that does not start, or breaks: said, never a crash of the hub

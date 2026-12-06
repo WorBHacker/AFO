@@ -409,6 +409,34 @@ def test_a_disconnect_whose_caller_is_cancelled_ends_the_session_and_is_cancelle
         end([*hung, *server_processes()])
 
 
+def test_a_server_hung_from_its_start_is_ended_by_the_sdks_own_shutdown(hub, monkeypatch):  # noqa: F811
+    """Problem 156, step Ф4: «close it» was seen only by the watch over a ready session. A server that never answered
+    its handshake was waited for 10 s at its removal, and then its session was cancelled as a task - a cancel the SDK's
+    shield does not hold (mcp/client/stdio.py: «Native task.cancel() … can still defeat it»), so its shutdown - stdin
+    closed, a grace, the process tree ended - could be cut short and the hung program left running. Now «close it»
+    cancels the session in the SDK's own way: its shutdown goes through whole, in seconds. The real
+    fake_mcp_server.py, mute from its start."""
+    headers = unlocked(hub)
+    mcp = hub.app.state.mcp
+    monkeypatch.setattr(mcp, "_wait", 1.0)  # the request does not wait the start's 30 s for a server that never answers
+    started = []
+    try:
+        new = {"name": "notes", "target": f'"{sys.executable}" "{SERVER}"', "env": "NOTES_MUTE=1"}
+        assert hub.post("/v1/mcp/servers", json=new, headers=headers).json()["state"] == "starting"
+        first = wait(server_processes)
+        assert len(first) == 1
+        time.sleep(0.5)  # a venv's python has started the real one under it
+        started = [*first[0].children(recursive=True), first[0]]
+        began = time.monotonic()
+        assert hub.delete("/v1/mcp/servers/notes", headers=headers).json() == {"removed": "notes"}
+        took = time.monotonic() - began
+        assert took < 8.0, f"the removal took {took:.1f} s"  # the old code: 10 s, then the session cancelled as a task
+        wait(lambda: not any(process.is_running() for process in started), 5.0)
+        assert "notes" not in mcp._held and "notes" not in mcp.status and watchers_left(hub) == []
+    finally:
+        end([*started, *server_processes()])
+
+
 def test_a_server_busy_with_a_long_call_is_not_taken_for_a_dead_one(hub, monkeypatch):  # noqa: F811
     """Step 3.7 (ВО51), what the watching must not do: a server that answers nobody while it works on a call (one
     thread, a long tool) is not asked meanwhile - the call's own end says what became of it. Else the check would
