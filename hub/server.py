@@ -120,7 +120,7 @@ from .settings import HubSettings
 from .setup import Setup
 from .sound import Sound
 from .sound_pieces import Pieces
-from .system_status import StatusMonitor
+from .system_status import StatusMonitor, StillCard
 from .telegram import TelegramBot
 from .terminals import TerminalManager
 from .tuning import Tuner
@@ -296,7 +296,9 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.telegram = TelegramBot(db, bus, app.state.approvals, secrets_store,
                                          quiet=app.state.scheduler.quiet_now)  # fmt: skip
         # another program let llama-swap's port go: llama-swap starts, as the hub's start does it (23.4)
+        # the tests' hub sees a card at rest with nothing of others on it (Т2): the person's game holds no test
         app.state.status = StatusMonitor(bus, settings.llama_swap_url, settings.status_interval_s,
+                                         gpu=None if settings.real_gpu else StillCard(),
                                          freed=lambda: _initial_sync(app))  # fmt: skip
         app.state.card = GpuCard()  # who holds the graphics card: the Studio, an install's trial (48's review)
         # who asks its local models (48.9а): a local model's turn and the editor's completion count as a whole
@@ -327,7 +329,12 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.installer.on_renamed = app.state.tuner.rename  # what was measured stays the model's (36.1)
         # programs on the graphics card go to the integrated graphics, its memory stays the models' (43.6)
         app.state.gpu = GpuWatcher(
-            db, bus, GpuPrefs(db), interval_s=settings.gpu_interval_s, own=lambda: own_pids(settings.llama_swap_url)
+            db,
+            bus,
+            GpuPrefs(db),
+            interval_s=settings.gpu_interval_s,
+            own=lambda: own_pids(settings.llama_swap_url),
+            look=None if settings.real_gpu else (lambda luids: []),  # the tests' hub: no programs of others (Т2)
         )  # AFO's own on the card (after 45.5)
         # the card is still (48.9б2): its load low - the status monitor's look - and no game on it, even at low load,
         # nor another program's model (after 45.5): what the card holds, by the same look, says it is real

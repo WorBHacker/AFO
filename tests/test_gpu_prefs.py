@@ -515,6 +515,22 @@ def test_a_program_drawing_now_is_named_so_not_a_game(key, hub):  # noqa: F811
     assert model_install.card_words(held(delta)) == "ждёт: на видеокарте игра delta"
 
 
+def test_a_tests_hub_does_not_look_at_this_computers_card(hub):  # noqa: F811
+    """The small leftovers, Т2 (C8, recommendation О3): a hub with the tests' settings read the real card's load and
+    the programs on it, and the tests of trials and installs failed or hung while a game or a video ran on the
+    person's card (the card «busy» at 15 %). Such a hub now sees the card's name and memory as they are, its load
+    nothing and no programs of others on it; AFO's own hub (HubSettings.from_env) still looks at the real card."""
+    from common.paths import data_paths
+    from hub.settings import HubSettings
+
+    state = hub.app.state
+    gpu = hub.portal.call(state.status.sample)["gpu"]
+    assert gpu is None or gpu["util_pct"] == 0  # the old code: the card's real load
+    assert hub.get("/v1/gpu").json()["programs"] == []  # the old code: what runs on this computer's card
+    assert state.card.other() is None and state.card.still()
+    assert HubSettings.from_env().real_gpu and not HubSettings(paths=data_paths()).real_gpu
+
+
 def test_the_api(hub):  # noqa: F811
     """43.6: GET /v1/gpu - the state; PUT - the switch; PUT /v1/gpu/programs - the person's choice for a program;
     POST /v1/gpu/give-back - «Вернуть как было». The desktop app only."""

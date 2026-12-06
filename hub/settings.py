@@ -39,6 +39,9 @@ class HubSettings:
     fetch_ripgrep: bool = False  # ripgrep from its GitHub release when there is none (hub/ripgrep.py); not in tests
     fetch_engines: bool = False  # llama.cpp and llama-swap fetched when AFO's own are missing (39.1); not in tests
     gpu_interval_s: float = 0.0  # programs on the card looked at (43.6); 0: never by themselves - tests never move
+    # the card's load and the programs on it as they are (48.9б2, 43.6); off - its name and memory as they are, its load
+    # nothing and no programs of others: a game on the person's card does not hold the tests' trials (Т2, О3)
+    real_gpu: bool = False
 
     @classmethod
     def from_env(cls) -> HubSettings:
@@ -56,4 +59,5 @@ class HubSettings:
             fetch_ripgrep=True,
             fetch_engines=True,
             gpu_interval_s=30.0,
+            real_gpu=True,
         )

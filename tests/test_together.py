@@ -3560,6 +3560,17 @@ def test_a_sum_hidden_before_the_token_came_does_not_spoil_the_download(installs
     assert model.stat().st_mtime_ns == before  # the model's 12 GB stayed: only the encoder came again
 
 
+def received(ws, seconds: float = 120.0) -> dict:
+    """The hub's next event within `seconds` - an install that never ends fails its test, not the whole run after
+    ten minutes (the small leftovers, Т2)."""
+    box: list[dict] = []
+    reader = threading.Thread(target=lambda: box.append(ws.receive_json()), daemon=True)
+    reader.start()
+    reader.join(seconds)
+    assert box, f"no event from the hub in {seconds:.0f} s"
+    return box[0]
+
+
 @pytest.mark.filterwarnings("ignore:You should not use the .timeout. argument")  # the window's client
 def test_the_time_said_while_the_engine_comes_from_github_is_the_engines(installs, qapp, monkeypatch):  # noqa: F811
     """The user's complaint (2026-11-18, AFO 0.1.16): «0,3 ГБ из 22,1 ГБ · 1,0 МБ/с · ещё ≈ 359 мин» - the video
@@ -3595,7 +3606,7 @@ def test_the_time_said_while_the_engine_comes_from_github_is_the_engines(install
             assert answer.status_code == 200, answer.text
             job_id, progress, said = answer.json()["job"]["id"], [], []
             for _ in range(5000):
-                message = ws.receive_json()
+                message = received(ws)  # not a wait for ever when the install never ends (Т2)
                 kind, payload = message.get("type") or "", message.get("payload") or {}
                 if kind.startswith("install."):
                     view.on_event(kind, payload)
