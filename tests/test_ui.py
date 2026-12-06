@@ -11693,6 +11693,24 @@ def test_the_studios_lists_that_did_not_come_say_why(qapp):
         quick.close()
 
 
+def test_the_palettes_draw_a_picture_opens_the_studio_on_a_picture(app):
+    """«План исправлений мелочей», step О6: the palette's «Нарисовать картинку…» opened the Studio as it was left - on
+    «Аудио», on «Режиссёр». It opens drawing a picture by hand now, as «Нарисовать» of a chat does."""
+    asked = []
+    app.uiRequested.connect(asked.append)
+    view = app.visual_view
+    app.client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+    view.load()
+    wait_until(lambda: not app.bg.busy and view.hasModels)
+    view.setMode("audio")
+    app.film_view.setKind("director")
+    app.runCommand("action:draw")
+    wait_until(lambda: not app.bg.busy)
+    assert asked == ["draw"]
+    assert (view.mode, app.film_view.kind) == ("picture", "manual")  # the old code: ("audio", "director")
+
+
 def test_a_scene_filmed_whose_clip_is_gone_says_to_film_it_again(app):
     """«План исправлений мелочей», step О6: a scene the hub has as filmed, whose clip is not on the disk any more (the
     cleaning took it, it was deleted by hand), said «снята» like any other - and «Собрать ролик» failed on it. Its card

@@ -1829,6 +1829,8 @@ class Controller(QObject):
                 "setup",
                 "check-system",
             ):
+                if value == "draw":  # (step О6) a picture by hand, as a chat's «Нарисовать» - not the Studio as left
+                    self.visual_view.open("")
                 self.uiRequested.emit(value)
             elif value == "search-project":
                 self.setMode("projects")
