@@ -76,10 +76,17 @@ HELD: ContextVar[tuple[GpuCard, str] | None] = ContextVar("held", default=None)
 
 class Stood:
     """How long a turn has stood aside (`aside`), in seconds: waiting for the person or for its delegated tasks is
-    not its work, and its time limit does not count it (the agents' audit, #9)."""
+    not its work, and its time limit does not count it (the agents' audit, #9). Apart (`gate_s`): how long its local
+    requests waited at the card's gate (`GpuCard.gate`) - nor is that a goal's minutes (ВО101)."""
 
     def __init__(self) -> None:
         self.seconds = 0.0
+        self.gate_s = 0.0
+        self.gating: float | None = None  # since when a request of it waits at the gate now
+
+    def gated(self) -> float:
+        """Its time at the gate so far, a wait going on now in it (a goal's watch reads it as the turn goes on)."""
+        return self.gate_s + (time.monotonic() - self.gating if self.gating is not None else 0.0)
 
 
 STOOD: ContextVar[Stood | None] = ContextVar("stood", default=None)  # the turn's own (hub/chat.py `_run`)
@@ -352,7 +359,19 @@ class GpuCard:
         before each); whether it waited. A junior holding it - tuning, an install's trial - is stopped first (48.9б1,
         48.9в), a chat model's trial too, which does not hold the card from chats: its question is let go and
         llama-swap's queue is the asker's. Given to the person (48.9г): their own request takes it back, their work
-        without them waits until they do. The user's «Стоп» ends the wait."""
+        without them waits until they do. The user's «Стоп» ends the wait. The wait is the turn's `Stood.gate_s`
+        (ВО101); two requests of it waiting at once - one clock."""
+        stood = STOOD.get()
+        if stood is None or stood.gating is not None:
+            return await self._gate(cancel)
+        stood.gating = time.monotonic()
+        try:
+            return await self._gate(cancel)
+        finally:
+            stood.gate_s += time.monotonic() - stood.gating
+            stood.gating = None
+
+    async def _gate(self, cancel: asyncio.Event) -> bool:
         who, waited = ASKER.get(), False
         if self.given and rank(who) == 1:
             self.take_back()

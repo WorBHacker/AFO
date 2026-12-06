@@ -21,6 +21,7 @@ from hub.auth import create_client
 from hub.claude_code import ClaudeCodeProvider
 from hub.gateway import ProviderError
 from hub.gateway.base import Model, StreamEvent
+from hub.gateway.openai_compat import OpenAICompatProvider
 from hub.projects import Project
 from hub.store import MessageRow
 from tests.test_agents import ByTask, ended, plug, profile, run_of
@@ -29,6 +30,7 @@ from tests.test_changes import wait
 from tests.test_chat import WS_HOST
 from tests.test_claude_code import FAKE
 from tests.test_commands import shell
+from tests.test_gateway import broke_off  # noqa: F401 - the broke_off fixture
 from tests.test_tools import hub  # noqa: F401 - the hub fixture
 
 DONE = shell("if (Test-Path done.txt) { exit 0 } else { exit 1 }", "test -f done.txt")  # the terminal's shell (M1.7)
@@ -1690,6 +1692,31 @@ def test_a_checks_wait_for_the_card_is_not_the_goals_minutes(hub, repo):  # noqa
     assert hub.post(f"/v1/runs/{run_id}/cancel").json() == {"cancelled": True}
     done = settled(hub, conv, "achieved")
     assert len(referee.at) == 1
+    assert done["goal"]["seconds_used"] < 3.5, done["goal"]["seconds_used"]  # the old code: 4 s and more
+
+
+def test_a_turns_wait_at_the_cards_gate_is_not_the_goals_minutes(hub, repo, broke_off):  # noqa: F811
+    """The audit of internal errors, ВО101, inside the goal's own turn: its local model's request waited at the video
+    card's gate - the Studio filming - while no model worked, and the wait went into the goal's minutes (and its
+    watch's). The model here is a real OpenAI-compatible server on this computer, behind the card's gate as llama-swap
+    is (hub/server.py); the card is held 4 s."""
+    state = hub.app.state
+    broke_off.whole = True  # its answers end properly
+    worker = OpenAICompatProvider("swap", broke_off.url)
+    worker.gate, worker.gate_words = state.card.gate, state.card.words
+    worker.asking, worker.answering = state.card.asking, state.card.answering
+    _pid, conv = chat_with_project(hub, repo, worker)
+    hub.portal.call(lambda: state.card.take("film", chats=True))
+    try:
+        set_goal(hub, conv, model_id="swap/coder")
+        wait(lambda: not idle(hub, conv))
+        time.sleep(4.0)
+        assert broke_off.bodies == []  # its request still waits at the gate
+        (repo / "done.txt").write_bytes(b"ok\n")
+    finally:
+        hub.portal.call(state.card.give, "film")
+    done = settled(hub, conv, "achieved")
+    assert len(broke_off.bodies) == 1
     assert done["goal"]["seconds_used"] < 3.5, done["goal"]["seconds_used"]  # the old code: 4 s and more
 
 

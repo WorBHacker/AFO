@@ -263,6 +263,7 @@ class ChatService:
         self._runs: dict[str, asyncio.Event] = {}  # conversation_id -> cancel flag of its active run
         self._at_limit: dict[str, str] = {}  # runs stopped at a limit of their own, not by the user: which (ВО13)
         self._watches: dict[str, asyncio.Task] = {}  # a run's watch (a goal's minutes, ВО13): it ends with the run
+        self._stood: dict[str, Stood] = {}  # a run's time aside, as it goes on (`gated`)
         self._tasks: set[asyncio.Task] = set()  # the answers going on: the hub waits for them when it stops
         self._answers: dict[str, asyncio.Task] = {}  # conversation_id -> its answer's task: deleting waits for it
         self.end_wait_s = STOP_WAIT_S  # how long (`ended`)
@@ -535,6 +536,12 @@ class ChatService:
             return
         self._watches[conversation_id] = task
 
+    def gated(self, conversation_id: str) -> float:
+        """How long the chat's run has waited at the card's gate so far (ВО101: a goal's watch does not count it); no
+        run there - 0."""
+        stood = self._stood.get(conversation_id)
+        return stood.gated() if stood is not None else 0.0
+
     def stop_at_limit(self, conversation_id: str, why: str) -> bool:
         """The chat's run is stopped as by «Стоп», and its outcome says it was a limit of its own (`Outcome.limit`:
         `why`) - a goal's minutes or tokens ran out in the middle of its turn (ВО13). False: nothing runs there, or
@@ -682,8 +689,9 @@ class ChatService:
         outcome = outcome or Outcome()
         began = time.monotonic()
         local = model.get("locality") != "cloud"
-        stood = Stood()  # what of its time it waited for the person, or for its tasks (#9)
+        stood = Stood()  # what of its time it waited for the person, or for its tasks (#9); at the card's gate (ВО101)
         STOOD.set(stood)
+        self._stood[conversation_id] = stood
         try:
             with named(asker), self.card.turn(asker, local) as on_card:
                 await self._steps(conversation_id, model, effort, cancel, client_id, limits or Limits(), outcome,
@@ -709,6 +717,9 @@ class ChatService:
             outcome.limit = self._at_limit.pop(conversation_id, "")
             outcome.seconds = time.monotonic() - began
             outcome.waited = min(stood.seconds, outcome.seconds)
+            outcome.gated = min(stood.gated(), outcome.seconds)
+            if self._stood.get(conversation_id) is stood:
+                del self._stood[conversation_id]
             await self._after_turn(conversation_id)
             self._runs.pop(conversation_id, None)
             if on_end is not None:
@@ -2147,6 +2158,7 @@ class Outcome:
     totals: RunTotals | None = None
     seconds: float = 0.0  # how long the run took
     waited: float = 0.0  # ... and how long of that it waited for the person or for its delegated tasks (#9)
+    gated: float = 0.0  # ... and at the card's gate, a video or a trial holding it (ВО101: not a goal's minutes)
     limited: bool = False  # it ended at its step limit (an error for a chat, a turn's end for a goal)
     subscription: float | None = None  # Claude Code's subscription limit was reached: when it resets (0 - unsaid)
     limit: str = ""  # stopped at a limit of its own, not by the user (`stop_at_limit`): «time» or «tokens» (ВО13)

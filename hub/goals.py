@@ -1883,7 +1883,7 @@ class Goals:
     async def _count(self, goal: dict[str, Any], outcome: Outcome) -> dict[str, Any]:
         """What the turn used: a turn, its tokens (not those read from the cache), its money - and its time, less
         what it waited for the human's answer to a card (19.7: the limit is the model's work, not the user's
-        absence)."""
+        absence) and at the video card's gate (ВО101: a video or a trial held it, no model worked)."""
         totals = outcome.totals
         usage = totals.usage if totals is not None else {}  # input_tokens is the whole prompt, the cache inside it
         tokens = spent_tokens(usage)
@@ -1893,7 +1893,7 @@ class Goals:
         def write(conn):
             asked = conn.execute("SELECT created_at, decided_at FROM approvals WHERE conversation_id = ? AND"
                                  " created_at >= ?", (goal["conversation_id"], _iso(since))).fetchall()  # fmt: skip
-            seconds = max(outcome.seconds - waiting([tuple(r) for r in asked], since, until), 0.0)
+            seconds = max(outcome.seconds - waiting([tuple(r) for r in asked], since, until) - outcome.gated, 0.0)
             conn.execute(
                 "UPDATE goals SET turns_used = turns_used + ?, tokens_used = tokens_used + ?, seconds_used ="
                 " seconds_used + ?, cost_usd = cost_usd + ?, updated_at = ? WHERE id = ?",
@@ -2127,17 +2127,19 @@ class Goals:
         """The watch on a goal's turn (ВО13; the user's word 2026-12-02: «Останавливать»): when the goal's minutes
         run out while the turn goes on, the turn is stopped as by «Стоп» - the goal then stands at its limit
         (`_turn_ended`). The minutes are the model's work, as `_count` counts them: what the turn waited for the
-        human's answer to a card is not in them (19.7). It looks again every few seconds at most - a card may have
-        waited meanwhile - and ends with the turn: the chat cancels it then (`ChatService.watch`)."""
+        human's answer to a card is not in them (19.7), nor its wait at the video card's gate (ВО101). It looks again
+        every few seconds at most - a card may have waited meanwhile - and ends with the turn: the chat cancels it then
+        (`ChatService.watch`)."""
         conversation_id = goal["conversation_id"]
         left = goal["max_seconds"] - goal["seconds_used"]
-        began = datetime.now(UTC)
+        began, gated = datetime.now(UTC), self._chat.gated(conversation_id)
         while conversation_id in self._chat.busy and not self._chat.stopping:
             now = datetime.now(UTC)
             asked = await self._db.acall(lambda conn: conn.execute(
                 "SELECT created_at, decided_at FROM approvals WHERE conversation_id = ? AND created_at >= ?",
                 (conversation_id, _iso(began))).fetchall())  # fmt: skip
             worked = (now - began).total_seconds() - waiting([tuple(r) for r in asked], began, now)
+            worked -= self._chat.gated(conversation_id) - gated
             if worked >= left:
                 if self._chat.stop_at_limit(conversation_id, "time"):
                     log.info("goal %s: its minutes ran out in the middle of its turn: the turn is stopped", goal["id"])
