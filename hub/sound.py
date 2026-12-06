@@ -225,12 +225,33 @@ class Sound:
             async with httpx.AsyncClient(timeout=60.0) as http:
                 await http.post(f"{self._url}/api/models/unload")
 
+    async def _turn(self, cancel: asyncio.Event) -> None:
+        """The engine's one holder: this work's turn, or SoundError when `cancel` comes first («мелочи» С2: a film's
+        «Стоп» while a piece of «Аудио» was being made answered when the piece was made - tens of seconds)."""
+        turn = asyncio.ensure_future(self._one.acquire())
+        waiting = asyncio.ensure_future(cancel.wait())
+        mine = False
+        try:
+            await asyncio.wait({turn, waiting}, return_when=asyncio.FIRST_COMPLETED)
+            mine = turn.done()
+        finally:
+            waiting.cancel()
+            if not mine:  # «Стоп» came first - or the hub closes
+                turn.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await turn
+                if not turn.cancelled():  # the turn came in that very instant
+                    self._one.release()
+        if not mine:
+            raise SoundError(tr("остановлено"))
+
     @contextlib.asynccontextmanager
     async def working(self, cancel: asyncio.Event) -> AsyncIterator[None]:
         """The card for the pieces made inside: taken once, the models unloaded, given at the end. `cancel` - the
         work's «Стоп»: set by whoever takes the card from it («Выгрузить»), and it ends the wait for the card too -
-        a film waiting behind the Studio's video stops at once."""
-        async with self._one:
+        a film waiting behind the Studio's video stops at once; and the wait for the engine's turn (`_turn`)."""
+        await self._turn(cancel)
+        try:
             taking = asyncio.ensure_future(self._card.take(SOUND, chats=True, stop=cancel.set))
             waiting = asyncio.ensure_future(cancel.wait())
             try:
@@ -256,6 +277,8 @@ class Sound:
                 yield
             finally:
                 self._card.give(SOUND)
+        finally:
+            self._one.release()
 
     async def _run[T](self, part: str, cancel: asyncio.Event,
                       work: Callable[[Path, str, threading.Event], T]) -> T:  # fmt: skip

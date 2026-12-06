@@ -1152,6 +1152,48 @@ def test_a_films_stop_while_its_scenes_are_joined_stops_the_join(stand, monkeypa
     assert joined["error"] == "" and (media / joined["file"]).is_file() and len(hub.asked()) == before
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_films_stop_while_its_sound_waits_behind_a_studio_piece_answers_at_once(stand, monkeypatch, tmp_path):
+    """«Мелочи» С2: the engine of sound has one holder at a time - a film joined while a piece of «Аудио» is being
+    made waits for its turn. The film's «Стоп» ended the wait for the card, not the wait for the turn: it answered
+    when the piece was made, tens of seconds later. Now it answers at once, and nothing of the film's is made."""
+    from app.hub_client import HubClient
+    from hub import ffmpeg
+    from tests.test_director import _film_of, _until
+    from tests.test_ffmpeg import _solid, animated_webp
+    from tests.test_visual import _install
+
+    hub = stand  # noqa: F811
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    model = tmp_path / "film.gguf"
+    model.write_bytes(b"x")
+    _install(hub, "film", SILENT, [{"role": "diffusion-model", "repo": "test/Film-GGUF", "path": model.name,
+                                    "size": 1, "at": str(model)}])  # fmt: skip
+    FakeDrawSwap.filmed = animated_webp([_solid((20, 40, 30 + 3 * k)) for k in range(73)], 64, 64)
+    install(hub, "voice")
+    film_id = _film_of(hub, [{"mode": "text", "words": "Дождь", "prompt": "rain falls", "frames": 73,
+                              "say": "Дождь не страшен."}], voice="serena")  # fmt: skip
+    client = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+    card = hub.app.state.card
+    client.shoot_film(film_id)
+    _until(hub, film_id, lambda f: f["status"] == "ready" and all(s["status"] == "done" for s in f["scenes"]))
+
+    monkeypatch.setenv("FAKE_AUDIO_SLEEP", "30")
+    long = hub.post("/v1/sound/pieces", json={"kind": "voice", "words": "Долгая речь.", "voice": "ryan"}).json()
+    _piece(hub, long["piece"]["id"], "running")
+    assert client.join_film(film_id)["film"]["status"] == "joining"
+    time.sleep(0.5)  # the film's sound waits for its turn behind the piece
+    began = time.monotonic()
+    stopped = client.stop_film(film_id)["film"]
+    took = time.monotonic() - began
+    hub.post(f"/v1/sound/pieces/{long['piece']['id']}/cancel")
+    assert took < 3, f"«Стоп» answered in {took:.1f} s"  # the old code: when the piece was made, ≈ 30 s
+    assert _piece(hub, long["piece"]["id"], "cancelled", "failed", "done")["status"] == "cancelled"
+    assert (stopped["status"], stopped["error"], stopped["file"]) == ("ready", "", "")
+    assert not [a for a in hub.asked() if a["text"] == "Дождь не страшен."] and card.holder == ""
+
+
 def test_the_same_words_again_are_another_reading_and_never_the_one_made_before(stand):
     """The Studio's audit, Б7. «Прочитать» the same text by the same voice once more gave the same reading to the
     last sample: the piece's number of its making was kept and never given to the voice's engine. And that number
