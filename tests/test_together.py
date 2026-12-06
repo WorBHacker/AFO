@@ -2224,7 +2224,14 @@ def test_the_project_editors_save_button_writes_the_file(hub, repo, qapp):  # no
             QGuiApplication.sendEvent(window, QKeyEvent(kind, Qt.Key.Key_X, Qt.KeyboardModifier.NoModifier, "x"))
         wait_until(lambda: app.editor.dirty)  # a pause in typing: the button is enabled
         click(window, item_named(window.contentItem(), "saveFile"))
-        wait_until(lambda: target.read_bytes() != before and not app.editor.busy, timeout=10)
+
+        def written() -> bool:
+            try:
+                return target.read_bytes() != before
+            except PermissionError:  # Windows: the save puts the new file in the old one's place at this very moment
+                return False
+
+        wait_until(lambda: written() and not app.editor.busy, timeout=10)
         assert target.read_bytes() == before + b"x"
         assert not app.editor.dirty and quick.warnings == []
 
