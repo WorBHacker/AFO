@@ -604,17 +604,29 @@ class Director:
             fields["music_words"] = " ".join(str(spec["music_words"]).split())[: visual.SOUND_WORDS]
         return fields
 
-    async def _keep_music(self, film_id: str, path: str) -> str:
-        """The user's own music, a file on this computer, copied beside the film (53.4): film-<id>-own-<x>.<ext>."""
+    @staticmethod
+    async def _music_source(path: str) -> Path:
+        """The user's own music, a file on this computer (53.4): looked at - a sound, not too large."""
         source = Path(path)
         if source.suffix.lower() not in MUSIC_FILES or not await asyncio.to_thread(source.is_file):
             raise DirectorError(tr("файл музыки не найден или это не звук: {formats}",
                                    formats=", ".join(f[1:] for f in MUSIC_FILES)), 422)  # fmt: skip
         if (await asyncio.to_thread(source.stat)).st_size > MUSIC_BYTES:
             raise DirectorError(tr("файл музыки больше {mb} МБ", mb=MUSIC_BYTES >> 20), 413)
+        return source
+
+    async def _keep_music(self, film_id: str, source: Path) -> str:
+        """The user's own music copied beside the film (53.4): film-<id>-own-<x>.<ext>. («Мелочи» С4) A copy that
+        does not come out - a player holds the file, the disk is full - is said in words, and no half of it stays."""
         name = f"{datetime.now(UTC):%Y-%m}/film-{film_id}-own-{uuid.uuid4().hex[:6]}{source.suffix.lower()}"
-        await asyncio.to_thread((self.media / name).parent.mkdir, parents=True, exist_ok=True)
-        await asyncio.to_thread(shutil.copyfile, source, self.media / name)
+        target = self.media / name
+        try:
+            await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
+            await asyncio.to_thread(shutil.copyfile, source, target)
+        except OSError as exc:
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(target.unlink, True)
+            raise DirectorError(tr("файл музыки не скопирован: {error}", error=exc.strerror or exc)) from None
         return name
 
     @one_at_a_time
@@ -627,11 +639,15 @@ class Director:
         found = await self._film(film_id)
         fields = {k: spec[k] for k in ("idea", "seconds", "shape", "director", "fade") if spec.get(k) is not None}
         fields |= self._added(spec)
-        if spec.get("music_path"):
-            fields |= {"music_file": await self._keep_music(film_id, str(spec["music_path"])), "music": "file"}
-        if fields.get("music", found["music"]) == "file" and not fields.get("music_file", found["music_file"]):
+        # («мелочи» С4) the user's own music is looked at here and copied last, just before the film is written: it
+        # was copied first, and a check after it refused the change - the copy stayed nobody's, kept with the film
+        music = await self._music_source(str(spec["music_path"])) if spec.get("music_path") else None
+        if music is not None:
+            fields["music"] = "file"
+        if fields.get("music", found["music"]) == "file" and music is None and not found["music_file"]:
             raise DirectorError(tr("выберите файл музыки"), 422)
-        heard = any(k in fields and fields[k] != found[k] for k in ("voice", "music", "music_words", "music_file"))
+        heard = music is not None or any(k in fields and fields[k] != found[k] for k in ("voice", "music",
+                                                                                         "music_words"))  # fmt: skip
         if "idea" in fields:
             fields["idea"] = str(fields["idea"]).strip()
             if not fields["idea"]:
@@ -643,11 +659,10 @@ class Director:
         if spec.get("sound") is not None:  # (52.6) the scenes filmed stay as they are: the next ones are filmed so
             fields["sound"] = int(bool(spec["sound"]))
         photo = await self._picture(spec)
-        if photo is not None:
-            fields["photo"] = await self._keep_photo(film_id, photo)
-        elif spec.get("photo") == "":
+        if photo is None and spec.get("photo") == "":
             fields["photo"] = ""
-        look = "photo" in fields or any(k in fields and fields[k] != found[k] for k in ("shape", "model_id"))
+        look = photo is not None or "photo" in fields or any(k in fields and fields[k] != found[k]
+                                                             for k in ("shape", "model_id"))  # fmt: skip
 
         def write(conn: sqlite3.Connection) -> None:
             update_film(conn, film_id, **fields, **({"file": ""} if look or heard else {}))
@@ -655,7 +670,19 @@ class Director:
                 conn.execute("UPDATE film_scenes SET status = 'stale' WHERE film_id = ? AND status = 'done'",
                              (film_id,))  # fmt: skip
 
-        await self._db.acall(write)
+        copied: Path | None = None
+        try:
+            if photo is not None:
+                fields["photo"] = await self._keep_photo(film_id, photo)
+            if music is not None:
+                fields["music_file"] = await self._keep_music(film_id, music)
+                copied = self.media / fields["music_file"]
+            await self._db.acall(write)
+        except BaseException:  # not the film's: the copy goes
+            if copied is not None:
+                with contextlib.suppress(OSError):
+                    await asyncio.to_thread(copied.unlink, True)
+            raise
         for kept in ("photo", "music_file"):  # the file before: the film has another now
             if found[kept] and fields.get(kept, found[kept]) != found[kept]:
                 with contextlib.suppress(OSError):

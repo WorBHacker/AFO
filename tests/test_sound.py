@@ -557,6 +557,22 @@ def test_a_film_gets_its_narrator_music_and_silent_scenes_sounds_when_it_is_join
             client.update_film(film_id, {"music_path": str(tmp_path / "missing.mp3")})
         with pytest.raises(HubError):
             client.update_film(film_id, {"music_path": str(model)})  # not a sound file
+        # («мелочи» С4) the copy was made first, the checks after: refused, it stayed - nobody's, kept with the film
+        with pytest.raises(HubError, match="идея"):
+            client.update_film(film_id, {"music_path": str(own), "idea": ""})
+        assert not list(media.glob(f"*/film-{film_id}-own-*"))
+        if sys.platform == "win32":  # a file the copy cannot read (a player holds it): words, and no half of it
+            import msvcrt
+
+            with open(own, "rb+") as held:
+                msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1000)
+                try:
+                    with pytest.raises(HubError, match="не скопирован"):  # the old code: the hub's 500
+                        client.update_film(film_id, {"music_path": str(own)})
+                finally:
+                    held.seek(0)
+                    msvcrt.locking(held.fileno(), msvcrt.LK_UNLCK, 1000)
+            assert not list(media.glob(f"*/film-{film_id}-own-*"))
         mine = client.update_film(film_id, {"music_path": str(own)})["film"]
         assert mine["music"] == "file" and (media / mine["music_file"]).read_bytes() == own.read_bytes()
         assert mine["file"] == ""

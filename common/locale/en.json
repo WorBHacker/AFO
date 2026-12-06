@@ -3751,6 +3751,7 @@
  "файл модели не прочитан": "the model's file was not read",
  "файл музыки больше {mb} МБ": "the music file is larger than {mb} MB",
  "файл музыки не найден или это не звук: {formats}": "the music file is not found or is not sound: {formats}",
+ "файл музыки не скопирован: {error}": "the music file was not copied: {error}",
  "файл настроек моделей повреждён: {part}": "the models' settings file is damaged: {part}",
  "файл не выбран": "no file chosen",
  "файл не записан: {why}": "the file was not written: {why}",
