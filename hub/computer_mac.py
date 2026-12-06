@@ -456,6 +456,10 @@ def _window_number(element: _Ref) -> int:
 DOCK_LEVEL = 20  # kCGDockWindowLevel: the Dock, the menu bar, menus and the like stand at it and above
 ON_SCREEN, ONE_WINDOW, NO_DESKTOP = 1, 8, 16  # kCGWindowListOptionOnScreenOnly, ...IncludingWindow, ...Exclude...
 GONE = "not done: that window is closed now; see screen_windows"  # i18n: keep
+# a window the window server has, not on this screen and not minimized: a full-screen window's own desktop, another
+# Space - the Accessibility API gives no element of it there (M5.4)
+ELSEWHERE = ("not done: that window is on another desktop of the Mac (a full-screen window or another Space), "
+             "not on this screen now; see screen_windows")  # fmt: skip
 
 
 def _listed(option: int, window: int = 0) -> list[dict[str, Any]]:
@@ -498,22 +502,56 @@ def bundle_id(exe: str) -> str:
 
 # programs asked for the whole tree of their pages: pid -> the process's start (a pid used again is another program)
 _ASKED: dict[int, float] = {}
-TREE_S = 0.5  # a program that took the question just now builds its tree meanwhile
+TREE_S = 3.0  # Chrome builds a page's tree about 2 s after it is asked (M5.4): the look waits for it, no longer
+RENDERER = "--type=renderer"  # Chromium's process that draws a page
+
+
+def _chromium(pid: int) -> bool:
+    """A program on Chromium - Chrome, Edge, Brave, a program on Electron: it draws its pages in renderer processes of
+    its own."""
+    try:
+        children = psutil.Process(pid).children()
+    except psutil.Error:
+        return False
+    for child in children:
+        with contextlib.suppress(psutil.Error):
+            if RENDERER in child.cmdline():
+                return True
+    return False
 
 
 def _ask_tree(pid: int) -> bool:
     """Chrome, Edge and programs on Electron build the tree of a page only for one who asks for it (M5.2а: a window
-    of 8 empty groups): `AXManualAccessibility` on the program - the others do not have it and refuse; once per
-    process, only when the agent looks into one of its windows (the tree costs the program while it is on). True when
-    the program took it just now."""
+    of 8 empty groups). Asked once per process, only a program on Chromium, only when the agent looks into one of its
+    windows (the tree costs the program while it is on): Electron takes `AXManualAccessibility`; Chrome refuses it and
+    takes `AXEnhancedUserInterface` - what VoiceOver sets (M5.4). True when the program took one just now."""
     try:
         began = psutil.Process(pid).create_time()
     except psutil.Error:
         return False
-    if _ASKED.get(pid) == began:
+    if _ASKED.get(pid) == began or not _chromium(pid):
         return False
     _ASKED[pid] = began
-    return _set(_application(pid), "AXManualAccessibility", True)
+    app = _application(pid)
+    if _set(app, "AXManualAccessibility", True):
+        return True
+    _set(app, "AXEnhancedUserInterface", True)  # Chrome takes it and answers an error all the same: read it back
+    return _attribute(app, "AXEnhancedUserInterface") is True
+
+
+def _has_page(element: _Ref, most: int = 400) -> bool:
+    """A page's area in the window, among its first `most` elements: Chromium's tree of the page is there."""
+    todo = [element]
+    while todo and most > 0:
+        most -= 1
+        try:
+            facts = _attributes(todo.pop(0), ("AXRole", "AXChildren"))
+        except AXFailed:
+            continue
+        if facts["AXRole"] == "AXWebArea":
+            return True
+        todo.extend(child for child in facts["AXChildren"] or [] if isinstance(child, _Ref))
+    return False
 
 
 def _ax_windows(pid: int) -> list[tuple[int, _Ref, dict[str, Any]]]:
@@ -918,14 +956,54 @@ def _row(facts: dict[str, Any]) -> tuple[str, bool]:
     names, whole = [], True
     for cell in facts["AXChildren"] or []:
         try:
-            found = _attributes(cell, ("AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue"))
+            found = _attributes(cell, ("AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXChildren",
+                                       "AXRoleDescription"))  # fmt: skip
         except AXFailed:
             continue
+        inner = _cell_texts(found["AXChildren"]) if found["AXRole"] == "AXCell" and not _name(found) else None
         if found["AXRole"] in CELLS and _name(found):
             names.append(_name(found))
+        elif inner is not None:  # a cell of a view-based table (Finder's list): its labels and text fields say it
+            names.extend(inner)
         else:
             whole = False
     return " · ".join(names), whole and bool(names)
+
+
+def _page(area: _Ref, across: bool) -> float:
+    """A page of a scroll area in its scroll bar's units (0 - the start, 1 - the end): nine tenths of what is in sight,
+    a line of the last page seen again; a tenth when the area does not say what it holds."""
+    try:
+        facts = _attributes(area, ("AXSize", "AXContents"))
+    except AXFailed:
+        return 0.1
+    seen = (facts["AXSize"] or (0, 0))[0 if across else 1]
+    held = 0.0
+    for content in facts["AXContents"] or []:
+        size = _attribute(content, "AXSize") if isinstance(content, _Ref) else None
+        if size:
+            held = max(held, size[0 if across else 1])
+    return 0.9 * seen / (held - seen) if 0 < seen < held else 0.1
+
+
+def _cell_texts(children: list[Any] | None) -> list[str] | None:
+    """A cell's own labels and text fields, when that is all it holds: an image beside them is no word, nor a folder
+    row's triangle (the row opens and closes itself - `AXDisclosing`, M5.4)."""
+    texts = []
+    for child in children or []:
+        try:
+            found = _attributes(child, ("AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue",
+                                        "AXRoleDescription"))  # fmt: skip
+        except AXFailed:
+            continue
+        if found["AXRole"] in ("AXImage", "AXDisclosureTriangle"):
+            continue
+        if found["AXRole"] not in ("AXStaticText", "AXTextField") or _password(found):
+            return None
+        said = _name(found) or (found["AXValue"] if isinstance(found["AXValue"], str) else "")
+        if said.strip():
+            texts.append(" ".join(said.split()))
+    return texts
 
 
 def _row_cell(element: _Ref) -> _Ref | None:
@@ -981,11 +1059,13 @@ class Uia:
         """The window's element and its program's process."""
         _need_access()
         found = _found(window)
-        if _ask_tree(found["pid"]):  # a page of Chrome, a program on Electron: its tree from now on
-            time.sleep(TREE_S)
+        asked = _ask_tree(found["pid"])  # a page of Chrome, a program on Electron: its tree from now on
         element = next((e for n, e, _f in _ax_windows(found["pid"]) if n == window), None)
         if element is None:
-            raise _error(GONE)
+            raise _error(GONE if found["onscreen"] else ELSEWHERE)
+        end = time.monotonic() + TREE_S
+        while asked and not _has_page(element) and time.monotonic() < end:
+            time.sleep(0.1)
         return element, found["pid"]
 
     def elements(self, window: int, part: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], int]:
@@ -1161,7 +1241,7 @@ class Uia:
         if action in ("expand", "collapse"):
             for name in ("AXDisclosing", "AXExpanded"):  # a tree's row; a disclosure
                 if _settable(element, name) and _set(element, name, action == "expand"):
-                    return action + "ed"
+                    return "expanded" if action == "expand" else "collapsed"
             return ""
         if action == "scroll":
             return self._scroll(element, can, direction or "down", max(1, min(amount, 20)))
@@ -1169,20 +1249,19 @@ class Uia:
 
     @staticmethod
     def _scroll(element: _Ref, can: list[str], direction: str, amount: int) -> str:
-        """A scroll area's own scrolling: by its pages, else its scroll bar's place (0 - the start, 1 - the end)."""
+        """A scroll area's own scrolling, by pages: its scroll bar moved by what is in sight of what it holds (0 - the
+        start, 1 - the end), else its page actions. Finder answers its page actions with an error and scrolls all the
+        same, a moment later - a scroll bar set meanwhile was undone (M5.4): the bar first, the actions only without
+        one."""
+        across = direction in ("left", "right")
+        bar = _attribute(element, "AXHorizontalScrollBar" if across else "AXVerticalScrollBar")
+        now = _attribute(bar, "AXValue") if isinstance(bar, _Ref) and _settable(bar, "AXValue") else None
+        if isinstance(now, int | float):
+            step = _page(element, across) * amount * (-1 if direction in ("up", "left") else 1)
+            return "scrolled" if _set(bar, "AXValue", min(1.0, max(0.0, float(now) + step))) else ""
         page = {"up": "AXScrollUpByPage", "down": "AXScrollDownByPage", "left": "AXScrollLeftByPage",
                 "right": "AXScrollRightByPage"}.get(direction)  # fmt: skip
-        if page in can:
-            done = all(_perform(element, page) for _ in range(amount))
-            return "scrolled" if done else ""
-        bar = _attribute(element, "AXHorizontalScrollBar" if direction in ("left", "right") else "AXVerticalScrollBar")
-        if not isinstance(bar, _Ref) or not _settable(bar, "AXValue"):
-            return ""
-        now = _attribute(bar, "AXValue")
-        if not isinstance(now, int | float):
-            return ""
-        step = 0.1 * amount * (-1 if direction in ("up", "left") else 1)
-        return "scrolled" if _set(bar, "AXValue", min(1.0, max(0.0, float(now) + step))) else ""
+        return "scrolled" if page in can and all(_perform(element, page) for _ in range(amount)) else ""
 
     def focus_into(self, item: dict[str, Any]) -> bool:
         """The focus put into the element - its program's, the program not brought in front: True when it is there

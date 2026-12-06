@@ -8,8 +8,10 @@ import contextlib
 import os
 import plistlib
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -466,8 +468,10 @@ CHROME_PAGE = """<!doctype html><html><head><title>AFO page {mark}</title></head
 @with_input  # Chrome's window comes in front of the person's: by the user's word
 def test_the_agent_sees_a_chrome_page_as_its_tree(tmp_path):
     """M5.3г: Chrome (Edge, programs on Electron) builds the tree of a page only for one who asks for it (M5.2а: the
-    window's 8 empty groups) - the agent's look asks the program once (`AXManualAccessibility`), and the page's field
-    and button are in the look as any program's. Chrome with its own empty profile, a page of this computer."""
+    window's 8 empty groups) - the agent's look asks the program once, and the page's field and button are in its
+    very first look as any program's. M5.4 (the live check): Chrome refuses `AXManualAccessibility` (Electron's) and
+    takes `AXEnhancedUserInterface`, and builds the page's tree about 2 s after it. Chrome with its own empty
+    profile, a page of this computer."""
     import http.server
     import threading
 
@@ -510,8 +514,8 @@ def test_the_agent_sees_a_chrome_page_as_its_tree(tmp_path):
             items, _hidden = asyncio.run(uia.run(uia.elements, window["id"], None))
             return {(i["role"], i["name"]) for i in items}
 
-        named = wait(lambda: (seen := look()) and ("button", "Найти билет") in seen and seen, 15)
-        assert ("edit", "Город") in named
+        named = look()  # the first look: the page's tree asked for and waited for
+        assert ("button", "Найти билет") in named and ("edit", "Город") in named
         assert browser.pid in mac._ASKED  # asked once: the next look does not ask again
     finally:
         uia.close()
@@ -523,3 +527,138 @@ def test_the_agent_sees_a_chrome_page_as_its_tree(tmp_path):
                 left.kill()
         server.shutdown()
         server.server_close()
+
+
+def test_only_a_program_on_chromium_is_asked_for_its_page_tree():
+    """M5.4: a program on Chromium (Chrome, Edge, a program on Electron) is known by its own renderer processes - only
+    it is asked to build its pages' tree; any other program is not touched (that switch changes how a program runs).
+    A real Chrome without a window, and this test's own process."""
+    from hub import computer_mac as mac
+    from hub import snapshot
+
+    assert mac._chromium(os.getpid()) is False
+    assert mac._ask_tree(os.getpid()) is False and os.getpid() not in mac._ASKED
+    chrome = snapshot.edge()
+    if chrome is None:
+        pytest.skip("no Edge or Chrome on this Mac")
+    profile = Path(tempfile.mkdtemp(prefix="afo-chrome-"))
+    browser = subprocess.Popen([str(chrome), "--headless", f"--user-data-dir={profile}", "--no-first-run",
+                                *snapshot.QUIET, "about:blank"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # fmt: skip
+    try:
+        assert wait(lambda: mac._chromium(browser.pid), 30)
+    finally:
+        browser.terminate()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            browser.wait(10)
+        for left in snapshot._left(profile.name):
+            with contextlib.suppress(psutil.Error):
+                left.kill()
+        shutil.rmtree(profile, ignore_errors=True)
+
+
+def _close(window: int) -> None:
+    """A window of the test's own closed by its own close button."""
+    from hub import computer_mac as mac
+
+    with contextlib.suppress(pc.ScreenError, mac.AXFailed):
+        element, _pid = pc.Uia._window(window)
+        close = mac._attribute(element, "AXCloseButton")
+        if isinstance(close, mac._Ref):
+            mac._perform(close, "AXPress")
+
+
+@with_input  # Finder comes in front for «as List» (Cmd+2): by the user's word
+def test_a_mac_programs_own_list_is_clipped_scrolled_and_opened_by_the_agent(tmp_path):
+    """M5.4, on a real program of the Mac (Finder's list - an NSOutlineView in an NSScrollView): a row is one line named
+    by its cells (their labels and text fields, not five lines with empty names); the rows scrolled out of the list
+    are counted, not listed; the list scrolls by its scroll bar where its page scrolling is offered but refused;
+    a folder's row opens and closes, said so. A folder of the test's own, its Finder window closed at the end."""
+    from hub import computer_mac as mac
+
+    if mac.screen_locked():
+        pytest.skip("the Mac's screen is locked - the list is checked once the user is back")
+    folder = tmp_path / f"AFO список {os.getpid()}"
+    folder.mkdir()
+    for n in range(1, 4):
+        (folder / f"Папка {n}").mkdir()
+        for k in range(1, 4):
+            (folder / f"Папка {n}" / f"вложенный {n}-{k}.txt").write_text("x")
+    for n in range(1, 81):
+        (folder / f"файл {n:02}.txt").write_text("x")
+    subprocess.run([mac.OPEN, str(folder)], check=True)
+    window = wait(lambda: next((w for w in pc.top_windows() if w["title"] == folder.name), None))
+    uia = pc.Uia()
+    try:
+        assert pc.bring_to_front(window["id"])
+        pc.press(pc.parse_keys("cmd+2"))  # «as List»
+
+        def look():
+            items, hidden = asyncio.run(uia.run(uia.elements, window["id"], None))
+            return [i for i in items if i["role"] == "treeitem" and i["name"].startswith(("Папка", "файл", "влож"))], \
+                hidden, items  # fmt: skip
+
+        rows, hidden, items = wait(lambda: (seen := look())[0] and seen)
+        names = [r["name"].split(" · ")[0] for r in rows]
+        assert names[:4] == ["Папка 1", "Папка 2", "Папка 3", "файл 01.txt"]
+        assert " · " in rows[0]["name"]  # its other cells too: the date, the size, the kind
+        assert not any(i["role"] == "edit" and i["value"] == "файл 01.txt" for i in items)  # not again under the row
+        assert hidden > 0 and len(rows) < 83  # the rest of the list: scrolled out, counted
+        listed = next(i for i in items if i["role"] == "pane" and i["place"][0] > 0 and any(
+            r["place"][1] >= i["place"][1] for r in rows))  # fmt: skip
+        assert all(listed["place"][1] <= r["place"][1] < listed["place"][1] + listed["place"][3] for r in rows)
+
+        assert uia.act(listed, "scroll", direction="down", amount=2) == "scrolled"
+        later = wait(lambda: (seen := look()[0]) and seen[0]["name"].split(" · ")[0] != "Папка 1" and seen)
+        assert later[0]["name"].startswith("файл")
+        top = next(i for i in look()[2] if i["role"] == "pane" and i["place"] == listed["place"])
+        assert uia.act(top, "scroll", direction="up", amount=5) == "scrolled"
+        rows = wait(lambda: (seen := look()[0]) and seen[0]["name"].startswith("Папка 1") and seen)
+
+        assert uia.act(rows[0], "expand") == "expanded"
+        opened = wait(lambda: [r["name"] for r in look()[0] if r["name"].startswith("вложенный 1-")])
+        assert [n.split(" · ")[0] for n in opened] == ["вложенный 1-1.txt", "вложенный 1-2.txt", "вложенный 1-3.txt"]
+        assert uia.act(look()[0][0], "collapse") == "collapsed"
+        wait(lambda: not [r for r in look()[0] if r["name"].startswith("вложенный")])
+    finally:
+        uia.close()
+        _close(window["id"])
+
+
+@with_input  # TextEdit's window goes full screen - the Mac moves the person to its own desktop: by the user's word
+def test_a_window_on_another_desktop_of_the_mac_is_said_so_not_closed(tmp_path):
+    """M5.4: a window in full screen is on a desktop (Space) of its own; the windows of the desktop left are not on
+    this screen - not listed, as on Windows another virtual desktop's are not. An earlier look's window there is not
+    «closed»: the agent is told it is on another desktop. A document and a folder of the test's own; TextEdit quit
+    at the end (the test runs only when it is not open - the person's documents are not touched)."""
+    from hub import computer_mac as mac
+
+    if mac.screen_locked():
+        pytest.skip("the Mac's screen is locked - the desktops are checked once the user is back")
+    if any(p.info["name"] == "TextEdit" for p in psutil.process_iter(["name"])):
+        pytest.skip("TextEdit is open: the person's documents are not touched")
+    folder = tmp_path / f"AFO стол {os.getpid()}"
+    folder.mkdir()
+    note = tmp_path / f"AFO полный экран {os.getpid()}.txt"
+    note.write_text("Окно на весь экран\n")
+    subprocess.run([mac.OPEN, str(folder)], check=True)
+    desk = wait(lambda: next((w for w in pc.top_windows() if w["title"] == folder.name), None))
+    subprocess.run([mac.OPEN, "-a", "TextEdit", str(note)], check=True)
+    text = wait(lambda: next((w for w in pc.top_windows() if w["title"].startswith(note.stem)), None))
+    element, _pid = pc.Uia._window(text["id"])
+    try:
+        assert mac._set(element, "AXFullScreen", True)
+        wait(lambda: desk["id"] not in {w["id"] for w in pc.top_windows()})
+        with pytest.raises(pc.ScreenError, match="on another desktop of the Mac"):
+            pc.bring_to_front(desk["id"])
+    finally:
+        if mac._attribute(element, "AXFullScreen"):
+            mac._set(element, "AXFullScreen", False)
+            with contextlib.suppress(AssertionError):
+                wait(lambda: desk["id"] in {w["id"] for w in pc.top_windows()})
+        _close(text["id"])
+        _close(desk["id"])
+        for proc in psutil.process_iter(["name"]):
+            if proc.info["name"] == "TextEdit":
+                with contextlib.suppress(psutil.Error):
+                    proc.terminate()
