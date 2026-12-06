@@ -3,7 +3,6 @@ against the computer's memory, the download that goes on after a broken connecti
 sha256, the model's block in the config, the trial run that tries smaller settings, and removal. A stand-in
 Hugging Face serves a tiny GGUF model; the stand-in llama-swap of the 8.5 tests reads the same config."""
 
-import _winapi
 import asyncio
 import base64
 import contextlib
@@ -38,6 +37,7 @@ from hub.auth import create_client
 from hub.gpu_card import TUNE
 from hub.server import create_app
 from hub.settings import HubSettings
+from tests.folder_link import folder_link, remove_folder_link
 from tests.test_chat import WS_HOST, drain_until
 from tests.test_llama_config import CONFIG, FakeLlamaSwap
 
@@ -1861,7 +1861,7 @@ def test_room_is_counted_on_the_disk_each_file_really_goes_to(hub, monkeypatch, 
     other = tmp_path / "other-disk"  # another disk, by the stand-in
     (other / "models").mkdir(parents=True)
     link = tmp_path / "models-link"
-    _winapi.CreateJunction(str(other / "models"), str(link))
+    folder_link(other / "models", link)
     room = {"models": 10**12, "engines": 10**12, "other": 10**12}  # bytes free above the margin AFO keeps
     numbers = {"models": 1, "engines": 2, "other": 3}
 
@@ -2821,7 +2821,7 @@ def test_a_found_picture_models_file_stays_inside_its_installs_folder(hub, monke
 
     elsewhere.mkdir()
     link = folder / "linked"
-    _winapi.CreateJunction(str(elsewhere), str(link))  # a folder of the install's that leads to another place
+    folder_link(elsewhere, link)  # a folder of the install's that leads to another place
     try:
         answer, ended = install(deep, "draw-deep Q8_0")
         assert answer.status_code == 200, answer.text  # its name is an ordinary one: the disk says where it leads
@@ -2837,7 +2837,7 @@ def test_a_found_picture_models_file_stays_inside_its_installs_folder(hub, monke
         assert hub.delete(f"/v1/install/jobs/{ended['id']}").status_code == 200
         assert mine.read_bytes() == b"the person's own"  # nothing is deleted through the link either
     finally:
-        os.rmdir(link)  # the link alone
+        remove_folder_link(link)  # the link alone
 
 
 def test_two_files_of_an_install_that_are_one_file_on_this_computer_are_refused(hub, monkeypatch):

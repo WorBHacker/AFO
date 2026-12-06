@@ -4,7 +4,9 @@ app's alone). The real look at Windows is never run here: a stand-in source is."
 
 import json
 import os
+import sys
 
+import pytest
 from starlette.testclient import TestClient
 
 from common.paths import data_paths
@@ -14,6 +16,8 @@ from hub.db import Database, migrate
 from hub.programs import Found
 from hub.server import create_app
 from hub.settings import HubSettings
+
+PROGRAMS = pytest.mark.skipif(sys.platform != "win32", reason="Windows' programs (the registry, .exe); a Mac's - M5")
 
 PF = "C:\\Program Files"
 
@@ -59,6 +63,7 @@ def test_what_the_start_menu_holds(tmp_path):
     assert programs.from_start([{"Name": "x", "AppID": "Microsoft.Office.WINWORD.EXE.15"}], [], resolver({})) != []
 
 
+@PROGRAMS
 def test_publisher_and_version_from_the_registry_and_the_file(tmp_path):
     chrome = tmp_path / "chrome.exe"
     chrome.write_bytes(b"MZ")
@@ -143,6 +148,7 @@ def test_steam_games_from_steams_own_libraries(tmp_path):
                                                                                           "c": {}}}  # fmt: skip
 
 
+@PROGRAMS
 def test_a_program_seen_by_its_window_is_offered(tmp_path):
     """25.2: a window of a program no look knows - a portable one, or a launcher's real window (Git Bash's shortcut
     runs git-bash.exe, the window is mintty.exe's) - is offered like a new program. Not a host of others, not
@@ -173,6 +179,7 @@ def test_a_program_seen_by_its_window_is_offered(tmp_path):
                                                                  "3.8.3")  # fmt: skip
 
 
+@PROGRAMS
 def test_games_and_programs_seen_by_their_window_in_the_catalog(tmp_path):
     """25.2: a game is allowed by its folder; a program seen by its window stays in the catalog when it is closed
     (no look sees it then) and goes only when its .exe is gone; a hand-added one stays hand-added."""
@@ -247,6 +254,7 @@ def test_the_catalog_remembers_decisions_and_asks_only_about_new_programs(tmp_pa
         pass
 
 
+@PROGRAMS
 def test_what_the_agent_may_control(tmp_path):
     """A desktop program by its exact .exe (allowing Notepad does not allow System32); a Store app by its folder or
     its windows' id; denied and undecided are no."""

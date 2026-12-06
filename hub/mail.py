@@ -24,8 +24,10 @@ import json
 import logging
 import re
 import smtplib
+import socket
 import sqlite3
 import ssl
+import sys
 from collections.abc import Iterator
 from email.message import EmailMessage
 from html.parser import HTMLParser
@@ -387,11 +389,15 @@ class Mailbox:
     def _smtp(self) -> Iterator[smtplib.SMTP]:
         """The SMTP server, logged in."""
         s = self.settings
+        # smtplib greets the server by socket.getfqdn() - on a Mac a lookup in the network, 5 s and more each time
+        # (M1.7): there the computer's own name; Windows as before
+        name = socket.gethostname() if sys.platform == "darwin" else None
         if s["smtp_security"] == "ssl":
-            server: smtplib.SMTP = smtplib.SMTP_SSL(s["smtp_host"], s["smtp_port"], timeout=TIMEOUT_S,
+            server: smtplib.SMTP = smtplib.SMTP_SSL(s["smtp_host"], s["smtp_port"], local_hostname=name,
+                                                    timeout=TIMEOUT_S,
                                                     context=ssl.create_default_context())  # fmt: skip
         else:
-            server = smtplib.SMTP(s["smtp_host"], s["smtp_port"], timeout=TIMEOUT_S)
+            server = smtplib.SMTP(s["smtp_host"], s["smtp_port"], local_hostname=name, timeout=TIMEOUT_S)
         try:
             if s["smtp_security"] == "starttls":
                 server.starttls(context=ssl.create_default_context())

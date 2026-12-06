@@ -28,6 +28,7 @@ class Box:
         self.validity = 1
         self.folders: set[str] = set()  # the folders there are beside INBOX (each shows the same letters)
         self.selected: list[str] = []  # the folders opened, by their names as people read them
+        self.greeted: list[str] = []  # the names SMTP clients gave themselves (EHLO)
 
     def add(self, raw: bytes, seen: bool = False) -> int:
         uid = len(self.letters) + 1
@@ -146,6 +147,7 @@ class _Smtp(socketserver.StreamRequestHandler):
             text = line.decode().rstrip("\r\n")
             verb = text.split(" ", 1)[0].upper()
             if verb in ("EHLO", "HELO"):
+                self.box.greeted.append(text.split(" ", 1)[1] if " " in text else "")  # the client's name for itself
                 self.say("250-fake\r\n250-AUTH PLAIN LOGIN\r\n250 OK\r\n")
             elif verb == "AUTH":
                 parts = text.split(" ")

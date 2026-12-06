@@ -6,6 +6,7 @@ is shown.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -20,8 +21,9 @@ SHOW_MS = 10_000
 
 
 def tray_icon() -> QIcon:
-    """The notification area's icon: AFO's logo, as on the taskbar (app/ui/brand.py)."""
-    return brand.icon()
+    """The notification area's icon: AFO's logo, as on the taskbar (app/ui/brand.py); in a Mac's menu bar - its lines
+    as a template image the bar colours itself (M1.6)."""
+    return brand.menu_bar_icon() if sys.platform == "darwin" else brand.icon()
 
 
 class Notifier(QObject):

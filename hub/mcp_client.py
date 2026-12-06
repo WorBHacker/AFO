@@ -341,6 +341,7 @@ class McpServers:
         name = server["name"]
         since: float | None = None  # ready since then
         lost = ""  # why a session that was ready is no more, when it is not the hub that closed it
+        said = False  # its tools are out and the window told already
         await self._say(name, "starting")
         try:
             if server["transport"] == "http":
@@ -363,6 +364,11 @@ class McpServers:
                 ready.set()
                 since = time.monotonic()
                 lost = await self._watch(server, client, closing, look)
+                if lost and not closing.is_set():  # said before the session closes: the SDK waits for a stopped
+                    # program to end, and a Mac's waits seconds (SIGTERM waits for SIGCONT; SIGKILL after its 2 s) -
+                    # the silent server's tools were in new chats meanwhile (the macOS plan, M1.7)
+                    await self._out(name, lost)
+                    said = True
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # a server that does not start, or breaks: said, never a crash of the hub
@@ -380,7 +386,7 @@ class McpServers:
             self._clients.pop(name, None)
             ready.set()
         if lost and since is not None and not closing.is_set():  # closed by the hub meanwhile: that says its own
-            await self._lost(server, lost, again=again or time.monotonic() - since >= STEADY_S)
+            await self._lost(server, lost, again=again or time.monotonic() - since >= STEADY_S, said=said)
 
     async def _watch(self, server: dict[str, Any], client: Any, closing: asyncio.Event, look: asyncio.Event) -> str:
         """Beside a ready session (ВО51: nothing looked at it, a dead server stayed «ready» for good): every WATCH_S,
@@ -418,16 +424,21 @@ class McpServers:
                 exc = _first_error(exc)
                 return f"{type(exc).__name__}: {exc}"[:300]
 
-    async def _lost(self, server: dict[str, Any], why: str, *, again: bool) -> None:
-        """A server that was ready is gone or silent: its tools out of new chats (a chat that has them hears «not
-        connected»), the window told, and - `again` - one start of it anew, as a task of its own: the session's task
-        ends here, and the start waits for it in the server's queue."""
-        name = server["name"]
-        log.warning("MCP server %s does not answer: %s%s", name, why, "; started again" if again else "")
+    async def _out(self, name: str, why: str) -> None:
+        """A lost server's tools out of new chats (a chat that has them hears «not connected»), the window told."""
         self._clients.pop(name, None)
         for t in self._tools.pop(name, []):
             approvals.CLASSED.pop(t["name"], None)
         await self._say(name, LOST, why)
+
+    async def _lost(self, server: dict[str, Any], why: str, *, again: bool, said: bool = False) -> None:
+        """A server that was ready is gone or silent: out of new chats (_out; `said` - already), and - `again` - one
+        start of it anew, as a task of its own: the session's task ends here, and the start waits for it in the
+        server's queue."""
+        name = server["name"]
+        log.warning("MCP server %s does not answer: %s%s", name, why, "; started again" if again else "")
+        if not said:
+            await self._out(name, why)
         session = asyncio.current_task()
         if again and session is not None and self._held.get(name, (None,))[0] is session:
             self._retries[name] = asyncio.create_task(self._again(server, session))

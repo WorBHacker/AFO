@@ -215,12 +215,9 @@ Rectangle {
                     lines.positionViewAtEnd()
                 }
             }
-            // the terminal takes keys the window would use (Ctrl+L, Ctrl+C, F5...), except the window's own panels
-            Keys.onShortcutOverride: (event) => {
-                const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
-                const windowKeys = [Qt.Key_K, Qt.Key_J, Qt.Key_QuoteLeft, Qt.Key_1, Qt.Key_2, Qt.Key_Comma, Qt.Key_B]
-                event.accepted = Terminals.currentRunning && !(ctrl && windowKeys.indexOf(event.key) >= 0)
-            }
+            // the terminal takes keys the window would use (Ctrl+L, Ctrl+C, F5...), except the window's own panels -
+            // and on a Mac every Cmd key but Cmd+V (app/ui/terminals.py, window_keeps)
+            Keys.onShortcutOverride: (event) => { event.accepted = Terminals.takes(event.key, event.modifiers) }
         }
 
         Column {

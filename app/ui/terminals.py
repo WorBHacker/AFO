@@ -6,11 +6,14 @@ the raw output and play it when they show (D46: parsing costs the window's threa
 per terminal) - up to WAITING_MAX, past that the hub's memory has it. A terminal opened for the first time reads its
 last output first and then takes the events after it (`offset` tells which it already has); output the window missed
 (events lost in a break of its link to the hub) shows as a gap in the offsets and is read from the hub by offset.
-Keys become the sequences a console expects and go to the hub through one worker thread, in order.
+Keys become the sequences a console expects and go to the hub through one worker thread, in order. On a Mac (the
+macOS plan, M1.2b) Qt gives Cmd as Control and the key marked Control as Meta: the console's Control is the key marked
+so, Cmd is the window's (Cmd+V pastes), and Option gives the letter the keyboard's layout makes, as in Terminal.app.
 """
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -32,9 +35,13 @@ RECENT_ENDED = 5  # ended terminals shown as tabs besides the running ones
 WAITING_MAX = 256 * 1024  # raw output kept for a terminal off screen; past that it is read from the hub when it shows
 
 K = Qt.Key
-CTRL = Qt.KeyboardModifier.ControlModifier.value
+MAC = sys.platform == "darwin"
+CTRL = Qt.KeyboardModifier.ControlModifier.value  # on a Mac: Cmd
+META = Qt.KeyboardModifier.MetaModifier.value  # on a Mac: the key marked Control
 ALT = Qt.KeyboardModifier.AltModifier.value
 SHIFT = Qt.KeyboardModifier.ShiftModifier.value
+# the window's own panels (Ctrl+K, Ctrl+J, Ctrl+`, Ctrl+1, Ctrl+2, Ctrl+,, Ctrl+B - ⌘ on a Mac): never the terminal's
+WINDOW_KEYS = frozenset(k.value for k in (K.Key_K, K.Key_J, K.Key_QuoteLeft, K.Key_1, K.Key_2, K.Key_Comma, K.Key_B))
 ARROWS = {K.Key_Up.value: "A", K.Key_Down.value: "B", K.Key_Right.value: "C", K.Key_Left.value: "D"}
 HOME_END = {K.Key_Home.value: "H", K.Key_End.value: "F"}
 TILDE = {
@@ -45,8 +52,27 @@ TILDE = {
 SS3 = {K.Key_F1.value: "P", K.Key_F2.value: "Q", K.Key_F3.value: "R", K.Key_F4.value: "S"}
 
 
-def key_sequence(key: int, modifiers: int, text: str, *, app_cursor: bool = False) -> str:
-    """What a console expects for a key press ('' for keys it does not take)."""
+def console_modifiers(modifiers: int, *, mac: bool) -> int:
+    """Qt's modifiers as a console means them: on a Mac the key marked Control (Qt's Meta) is the console's Control,
+    and Cmd (Qt's Control) is none of its."""
+    if not mac:
+        return modifiers
+    rest = modifiers & ~(CTRL | META)
+    return rest | CTRL if modifiers & META else rest
+
+
+def window_keeps(key: int, modifiers: int, *, mac: bool) -> bool:
+    """Is the key the window's, not the terminal's: the window's panels' shortcuts; on a Mac every Cmd key - Cmd+Q
+    quits AFO rather than being typed into the shell - but Cmd+V, which pastes into the terminal."""
+    if not modifiers & CTRL:
+        return False
+    return key != K.Key_V.value if mac else key in WINDOW_KEYS
+
+
+def key_sequence(key: int, modifiers: int, text: str, *, app_cursor: bool = False, mac: bool = False) -> str:
+    """What a console expects for a key press ('' for keys it does not take); `modifiers` as the console means them
+    (console_modifiers). Alt with a letter is Meta (Esc first) - but on a Mac Option makes the letter itself (@ and
+    brackets on many layouts), and that goes as it is."""
     ctrl, alt, shift = bool(modifiers & CTRL), bool(modifiers & ALT), bool(modifiers & SHIFT)
     mod = 1 + shift + 2 * alt + 4 * ctrl
     if key in ARROWS or key in HOME_END:
@@ -76,7 +102,7 @@ def key_sequence(key: int, modifiers: int, text: str, *, app_cursor: bool = Fals
         if key in special:
             return special[key]
     if text and text.isprintable():
-        return ("\x1b" + text) if alt and not ctrl else text
+        return ("\x1b" + text) if alt and not ctrl and not mac else text
     return ""
 
 
@@ -549,15 +575,22 @@ class Terminals(QObject):
     def key(self, key: int, modifiers: int, text: str) -> bool:
         """A key pressed in the terminal; True when it was sent (the view then keeps it)."""
         emu = self._emus.get(self._current)
-        if emu is None or not self.currentRunning:
+        if emu is None or not self.currentRunning or window_keeps(key, modifiers, mac=MAC):
             return False
         if (modifiers & CTRL and key == K.Key_V.value) or (modifiers & SHIFT and key == K.Key_Insert.value):
-            self.paste()
+            self.paste()  # Ctrl+V; on a Mac Cmd+V
             return True
-        data = key_sequence(key, modifiers, text, app_cursor=emu.screen.app_cursor_keys)
+        data = key_sequence(key, console_modifiers(modifiers, mac=MAC), text, app_cursor=emu.screen.app_cursor_keys,
+                            mac=MAC)  # fmt: skip
         if data:
             self._send(data)
         return bool(data)
+
+    @Slot(int, int, result=bool)
+    def takes(self, key: int, modifiers: int) -> bool:
+        """Does the terminal take a key the window would use as a shortcut (Ctrl+L, Ctrl+C, F5...): while it runs,
+        every one but the window's own."""
+        return self.currentRunning and not window_keeps(key, modifiers, mac=MAC)
 
     @Slot()
     def paste(self) -> None:

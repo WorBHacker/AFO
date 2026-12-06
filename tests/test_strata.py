@@ -24,6 +24,10 @@ from hub import llama_config as lc
 from tests.test_llama_config import CONFIG, FakeLlamaSwap
 from tests.test_model_install import fake_hub, hub, tiny_gguf, wait_for  # noqa: F401 - the installer's hub fixture
 
+STRATA = pytest.mark.skipif(
+    sys.platform != "win32", reason="Strata's package is Windows' (python.exe); on a Mac it is refused in words - M2.3"
+)
+
 ENGINE = "strata-engine-0.1.64-windows-x86_64-cuda-cuda13.tar.gz"
 ENGINE_BYTES = b"engine " * 1000
 
@@ -261,6 +265,7 @@ def assets() -> dict:
     return asyncio.run(run())
 
 
+@STRATA
 def test_strata_is_put_in_with_folders_of_its_own(github, persons_strata, tmp_path):
     base = tmp_path / "engines" / "strata"
     reported = []
@@ -286,6 +291,7 @@ def test_strata_is_put_in_with_folders_of_its_own(github, persons_strata, tmp_pa
     assert again == ready and len(json.loads((strata.data(base) / "seen.json").read_text())) == 3
 
 
+@STRATA
 def test_an_engine_not_of_the_release_or_unchecked_is_not_put_in(github, tmp_path):
     github.files = release_files(feed_sha="0" * 64)  # the feed names another file than the release's
     base = tmp_path / "strata"
@@ -315,6 +321,7 @@ def scanner(enabled=True) -> resources.Resources:
     return resources.Resources(None, SimpleNamespace(), url="http://127.0.0.1:9", enabled=enabled)
 
 
+@STRATA
 def test_the_scanner_puts_strata_in_where_its_smallest_model_fits(github, monkeypatch, tmp_path):
     """45.2б (the user's word 2026-11-12: «AFO ставит её сам там, где её модели помещаются»): an NVIDIA card of 16 GB
     and 63.4 GB of RAM - the Coder's 32 GB fit - Strata is fetched by itself, once; its models stay a click."""
@@ -379,6 +386,7 @@ def downloading(client, job_id: str, timeout: float = 30.0) -> dict:
     raise AssertionError(f"{job_id}: {found['status']} ({found['error']})")
 
 
+@STRATA
 def test_a_strata_model_installed_tried_and_removed(github, hub, persons_strata, small_models, monkeypatch,  # noqa: F811
                                                     tmp_path):  # fmt: skip
     """45.2в: a model of AFO's Strata. Strata downloads it into the install's folder and prepares it without starting
@@ -441,6 +449,7 @@ def test_a_strata_model_installed_tried_and_removed(github, hub, persons_strata,
     assert refused.status_code == 409 and "NVIDIA" in refused.json()["detail"]
 
 
+@STRATA
 def test_a_model_from_the_disk_is_added_beside_a_strata_install(github, hub, small_models, monkeypatch,  # noqa: F811
                                                                 tmp_path):  # fmt: skip
     """ВО26: a Strata install names no files of its own (Strata fetches them itself), and «Добавить» of a model from
@@ -462,6 +471,7 @@ def test_a_model_from_the_disk_is_added_beside_a_strata_install(github, hub, sma
     assert again.status_code == 409 and "уже добавлена" in again.json()["detail"]  # and its own row is still seen
 
 
+@STRATA
 def test_a_strata_install_paused_resumed_cancelled_and_failing_in_words(github, hub, small_models,  # noqa: F811
                                                                        monkeypatch, tmp_path):  # fmt: skip
     """45.2в: «Приостановить» stops Strata with every process it started - its file grows no more - and «Продолжить»
@@ -500,6 +510,7 @@ def test_a_strata_install_paused_resumed_cancelled_and_failing_in_words(github, 
     assert "Hugging Face did not answer." in failed["error"] and hub.config.read_text(encoding="utf-8") == CONFIG
 
 
+@STRATA
 def test_a_strata_model_bigger_than_the_disk_is_refused_before_anything_starts(github, hub, monkeypatch,  # noqa: F811
                                                                                 tmp_path):  # fmt: skip
     a_computer(monkeypatch, tmp_path)
@@ -510,6 +521,7 @@ def test_a_strata_model_bigger_than_the_disk_is_refused_before_anything_starts(g
     assert hub.get("/v1/install/jobs").json()["jobs"] == []
 
 
+@STRATA
 def test_a_strata_models_settings_are_prepared_again_and_the_earlier_come_back_if_they_do_not_start(
         github, hub, small_models, monkeypatch, tmp_path):  # noqa: F811  # fmt: skip
     """45.1в: an installed model of AFO's Strata with other KV, requests at once, context or drafter - Strata prepares
@@ -566,6 +578,7 @@ def test_a_strata_models_settings_are_prepared_again_and_the_earlier_come_back_i
     assert hub.put("/v1/install/strata/big", json={"changes": {"kv": "q4_0"}}).status_code == 404
 
 
+@STRATA
 def test_new_settings_are_tried_once_llama_swap_has_read_them_and_an_empty_answer_is_no_trial(
         github, hub, small_models, monkeypatch, tmp_path):  # noqa: F811  # fmt: skip
     """45.5, found on the stand: other settings of a Strata model were tried while llama-swap still served the file it
@@ -592,6 +605,7 @@ def test_new_settings_are_tried_once_llama_swap_has_read_them_and_an_empty_answe
     assert failed["status"] == "failed" and "модель ничего не ответила — ответ оборвался" in failed["error"]
 
 
+@STRATA
 def test_two_looks_at_once_put_strata_in_once(github, monkeypatch, tmp_path):
     """ВО24: two looks that came together (the window asked twice: its own `load()` and the wizard's as it opened)
     both passed «is it being fetched already?» - the disk and the card are read in threads between that look and the

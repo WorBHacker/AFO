@@ -28,6 +28,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from common import samepath
 from common.i18n import N_, tr
 
 from . import projects, search
@@ -112,7 +113,7 @@ def package_name(project: Project) -> str | None:
 
 def _inside(path: Path, root: Path) -> bool:
     try:
-        return path.resolve().is_relative_to(root.resolve())
+        return samepath.inside(path.resolve(), root.resolve())
     except OSError:
         return False
 

@@ -31,10 +31,12 @@ import contextlib
 import fnmatch
 import hashlib
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from common import samepath
 from common.i18n import tr
 
 FINGERPRINT_CHARS = 16
@@ -226,16 +228,23 @@ def _name(part: str) -> str:
     return part.split(":", 1)[0].rstrip(". ") or part
 
 
+def _letters(text: str) -> str:
+    """A path's letters as the rules compare them: without case, and on a Mac in NFC - its disk takes «é» written
+    either way for one name (M1.4б)."""
+    text = text.casefold()
+    return unicodedata.normalize("NFC", text) if samepath.MAC else text
+
+
 def _path(path: str) -> str:
     """A path as the rules are matched with it: `/`, no case, each name as Windows opens it (ВО12). Which file a
     path leads to - through `..`, a link, a full path - is the caller's to say first: claude_call() for Claude Code,
     the chat for the hub's own tools."""
-    parts = path.replace("\\", "/").strip().removeprefix("./").strip("/").casefold().split("/")
+    parts = _letters(path.replace("\\", "/").strip().removeprefix("./").strip("/")).split("/")
     return "/".join(_name(part) for part in parts)
 
 
 def _matches(path: str, item: str) -> bool:
-    item = item.replace("\\", "/").strip().removeprefix("./").casefold()
+    item = _letters(item.replace("\\", "/").strip().removeprefix("./"))
     if any(ch in item for ch in "*?["):
         return fnmatch.fnmatch(path, item) or ("/" not in item and fnmatch.fnmatch(path.rsplit("/", 1)[-1], item))
     item = item.strip("/")
@@ -262,8 +271,10 @@ def claude_call(tool_name: str, data: dict[str, Any], root: Path | None) -> tupl
     path = str(data.get(key) or "")
     if root is not None and path:
         full = Path(path) if Path(path).is_absolute() else Path(root) / path
-        with contextlib.suppress(ValueError, OSError):
-            return "write", full.resolve().relative_to(Path(root).resolve()).as_posix()
+        with contextlib.suppress(ValueError, OSError):  # inside, as the disk compares names: a Mac's case too (M1.4б)
+            names = samepath.below(full.resolve(), Path(root).resolve())
+            if names is not None:
+                return "write", "/".join(names)
     return "write", path
 
 

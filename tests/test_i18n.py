@@ -3,6 +3,10 @@ catalog. The language is the person's choice in Settings, else the installer's, 
 languages AFO speaks, else English. The catalog has every text the code marks and nothing else, with the same fields,
 and the translated code has no Russian text left unmarked."""
 
+import re
+import subprocess
+import sys
+
 import pytest
 
 from common import i18n, i18n_catalog
@@ -81,6 +85,17 @@ def test_the_language_chosen(monkeypatch):
 def test_windows_says_which_languages_the_person_reads():
     found = i18n.preferred_languages()
     assert isinstance(found, list) and all(isinstance(tag, str) and tag for tag in found)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's languages")
+def test_a_mac_says_which_languages_the_person_reads(monkeypatch):
+    """The macOS plan, M1.5: a Mac's languages are its settings' («Язык и регион»: AppleLanguages), in their order -
+    AFO read only LANG there, which a program started from Finder or at login does not have, and spoke the fallback."""
+    monkeypatch.delenv("LANG", raising=False)
+    monkeypatch.delenv("LC_ALL", raising=False)
+    said = subprocess.run(["defaults", "read", "-g", "AppleLanguages"], capture_output=True, text=True).stdout
+    expected = re.findall(r'"?([A-Za-z]{2,3}(?:-[A-Za-z0-9]+)*)"?,?\s*$', said, re.M)
+    assert expected and i18n.preferred_languages() == expected
 
 
 def test_the_catalog_has_every_marked_text_and_nothing_else():

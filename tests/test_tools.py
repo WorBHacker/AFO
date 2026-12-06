@@ -4,7 +4,9 @@ import asyncio
 import itertools
 import json
 import os
+import sys
 import time
+import unicodedata
 
 import httpx
 import pytest
@@ -96,6 +98,27 @@ def test_the_hubs_own_data_and_the_names_windows_opens_as_secret(ctx, repo, monk
         assert error and "holds secrets" in said, name
 
 
+def test_the_hubs_data_in_another_case_or_spelling_is_the_hubs_data(ctx, repo, monkeypatch):
+    """The macOS plan, M1.4б: a Mac's disk (APFS as it comes) takes `DATA` for `data` and a name in NFD for the one in
+    NFC, as Windows' takes the case - and a project's path compared as written let `DATA/tokens/app.token` read the
+    hub's token on a Mac. However spelled, the hub's data is not read or written through a project."""
+    data = repo / "мой-хаб"
+    (data / "tokens").mkdir(parents=True)
+    (data / "tokens" / "app.token").write_text("token-of-the-window\n", encoding="utf-8")
+    if not (repo / "МОЙ-ХАБ").exists():
+        pytest.skip("a disk that tells a name's case apart (Linux)")
+    monkeypatch.setattr(projects, "HUB_DATA", data.resolve())
+    spellings = ["МОЙ-ХАБ/tokens/app.token", "Мой-Хаб/TOKENS/App.Token", "src/../МОЙ-хаб/hub.db"]
+    if sys.platform == "darwin":
+        spellings.append(unicodedata.normalize("NFD", "мой-хаб/tokens/app.token"))
+    for path in spellings:
+        said, error = tool("read_file", {"project": "proj", "path": path}, ctx)
+        assert error and "hub's own data" in said, path
+        with pytest.raises(changes.WriteError, match="hub's own data"):
+            changes.plan("write_file", ctx.projects[0], {"path": path, "content": "x"})
+    assert projects.private_part(repo.parent / repo.name.upper()) == "мой-хаб/"  # the project spelled otherwise
+
+
 def test_a_link_to_a_secret_file_is_one(ctx, repo, monkeypatch):
     """A link named notes.txt that leads to .env is .env (D46). Where Windows lets no test make a symbolic link
     (Developer Mode off), the path resolves as the link would."""
@@ -146,9 +169,12 @@ def test_a_hard_link_is_every_file_it_is(ctx, repo, tmp_path, monkeypatch):
     os.link(elsewhere / ".env", repo / "helpers.py")
     os.link(data / "tokens" / "app.token", repo / "copy.txt")
     names = hardlinks.other_names(repo / "memo.txt")
-    assert sorted(os.path.normcase(n) for n in names) == sorted(
-        os.path.normcase(os.path.realpath(p)) for p in (elsewhere / ".env", repo / "helpers.py")
-    )
+    if os.name == "nt":
+        assert sorted(os.path.normcase(n) for n in names) == sorted(
+            os.path.normcase(os.path.realpath(p)) for p in (elsewhere / ".env", repo / "helpers.py")
+        )
+    else:  # a Mac lists no file's names (no call of the system does): one with several is taken as a secret
+        assert names is None
     assert hardlinks.other_names(repo / "README.md") == [] and hardlinks.other_names(repo / "src") == []
 
     for path in ("memo.txt", "helpers.py", "copy.txt"):

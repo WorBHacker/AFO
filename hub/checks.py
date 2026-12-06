@@ -20,7 +20,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from . import projects
+from . import projects, shellwords
 
 TIMEOUT_S = 600  # a project's tests may take long: commands.MAX_TIMEOUT_S
 ENVIRONMENTS = (".venv", "venv", "env")
@@ -29,16 +29,17 @@ NPM = "npm.cmd" if os.name == "nt" else "npm"  # not npm.ps1: PowerShell may ref
 
 
 def _scripts(root: Path) -> Path | None:
-    """The programs of the project's own Python environment, when it has one."""
-    return next((root / name / "Scripts" for name in ENVIRONMENTS if (root / name / "Scripts").is_dir()), None)
+    """The programs of the project's own Python environment, when it has one (Scripts on Windows, bin on a Mac)."""
+    found = (root / name / shellwords.ENVIRONMENT for name in ENVIRONMENTS)
+    return next((folder for folder in found if folder.is_dir()), None)
 
 
 def _program(scripts: Path | None, name: str) -> str | None:
-    """How a PowerShell line calls a program: the project environment's by its full path, else one on PATH by its
-    name; None - neither is here."""
-    own = scripts / f"{name}.exe" if scripts is not None else None
+    """How the terminal's shell calls a program - PowerShell, a Mac's zsh (M1.6): the project environment's by its full
+    path, else one on PATH by its name; None - neither is here."""
+    own = shellwords.program(scripts, name) if scripts is not None else None
     if own is not None and own.is_file():
-        return f'& "{own}"'
+        return shellwords.call(own)
     return name if shutil.which(name) else None
 
 

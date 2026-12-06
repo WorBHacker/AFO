@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import glob
 import hashlib
 import itertools
 import logging
@@ -1081,18 +1082,25 @@ def shown(path: Path) -> tuple[str, str]:
 
 def free_copy(path: Path, now: datetime | None = None) -> Path:
     """A name for a copy of the file - `config.yaml.bak-<date-time>`, to the second -, taken by making the file
-    (exclusive create): one taken already gets `-2`, `-3`… (the audit of internal errors, ВО87: two writes in one
-    second shared the name, the second's copy wrote over the first's). The names still go in time order. Empty until
-    `write` fills it."""
-    stamp, n = (now or datetime.now()).strftime("%Y-%m-%d-%H%M%S"), 1
-    while True:
-        backup = path.with_name(f"{path.name}.bak-{stamp}" + (f"-{n}" if n > 1 else ""))
+    (exclusive create): a second write in the same second gets `-02`, `-03`… (the audit of internal errors, ВО87, and
+    found at M1.7 on a Mac: two writes in one second shared the name, the second's copy wrote over the first's - a
+    failed trial took back the wrong one). After the last number of that second, not in a gap the oldest copies left:
+    the order of the names, as `backups` sorts them, is the order of the writes. Empty until `write` fills it."""
+    first = f"{path.name}.bak-{(now or datetime.now()).strftime('%Y-%m-%d-%H%M%S')}"
+
+    def named(n: int) -> str:
+        return first + (f"-{n:02d}" if n > 1 else "")
+
+    taken = {copy.name for copy in path.parent.glob(glob.escape(first) + "*")}
+    after = max((n for n in range(1, 100) if named(n) in taken), default=0)
+    for n in range(after + 1, 100):
+        backup = path.with_name(named(n))
         try:
             os.close(os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
         except FileExistsError:
-            n += 1
             continue
         return backup
+    raise ConfigError(tr("слишком много копий config.yaml за одну секунду"))
 
 
 def write(path: Path, text: str, *, now: datetime | None = None, backup: Path | None = None) -> Path:

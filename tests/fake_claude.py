@@ -1,10 +1,11 @@
 """A stand-in for the `claude` CLI in tests: speaks its stream-json, asks for permission through the hub's MCP.
 
-What it does depends on the user's message: "edit" - asks to edit notes.txt through --permission-prompt-tool and
-edits it if allowed ("edit every": `x = 1` to `x = 2` all through conf.py); "run" - asks to run a PowerShell
-command ("run push": a destructive one) and says the verdict; "question" - asks the user (AskUserQuestion, through
-the same tool) and says what was picked; "fetch" - first reads a page (WebFetch, asked the same way), then goes on
-as the rest of the message says; "agent" - a subagent reads a file (its texts with --forward-subagent-text);
+What it does depends on the user's words (not the paths of files sent with them): "edit" - asks to edit notes.txt
+through --permission-prompt-tool and edits it if allowed ("edit every": `x = 1` to `x = 2` all through conf.py);
+"run" - asks to run a PowerShell command ("run push": a destructive one) and says the verdict; "question" - asks the
+user (AskUserQuestion, through the same tool) and says what was picked; "fetch" - first reads a page (WebFetch, asked
+the same way), then goes on as the rest of the message says; "agent" - a subagent reads a file (its texts with
+--forward-subagent-text);
 `--version` says $FAKE_CLAUDE_VERSION (2.1.300 by default); with $FAKE_CLAUDE_WRITE ({path: content}) it writes
 those files (Write, asked through the same tool) whatever the message;
 "limit" - hits a subscription limit; "nearly" - is told a limit is near, and answers; "hang" - waits until stopped;
@@ -67,6 +68,9 @@ def main() -> int:
         return 0
     message = json.loads(sys.stdin.readline())
     text = message["message"]["content"]
+    # its cue is in what the person said: the paths of the files sent with it are not - the temporary folder of
+    # GitHub's machines, «pytest-of-runner», was taken for «run» and the turn waited for an approval (M1.7)
+    words = text.split("Files sent with this message (read them):")[0]
     if log := os.environ.get("FAKE_CLAUDE_LOG"):
         env = {k: os.environ.get(k) for k in ("ANTHROPIC_API_KEY", "MCP_TOOL_TIMEOUT",
                                               "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT",
@@ -85,9 +89,9 @@ def main() -> int:
     usage = {"input_tokens": 10, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20,
              "output_tokens": 30}  # fmt: skip
     turns = 1
-    if "hang" in text:
+    if "hang" in words:
         time.sleep(120)
-    if "nearly" in text:  # a limit near: the other spelling of its documentation, the reset in milliseconds
+    if "nearly" in words:  # a limit near: the other spelling of its documentation, the reset in milliseconds
         emit(
             {
                 "type": "rate_limit_event",
@@ -99,7 +103,7 @@ def main() -> int:
                 },
             }
         )
-    if "limit" in text:
+    if "limit" in words:
         emit(
             {
                 "type": "rate_limit_event",
@@ -114,7 +118,7 @@ def main() -> int:
         emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": session,
               "errors": ["You've hit your session limit"], "usage": usage, "num_turns": 1})  # fmt: skip
         return 1
-    if "fetch" in text:
+    if "fetch" in words:
         page = {"url": "https://example.com/doc", "prompt": "what does it say"}
         emit({"type": "assistant", "parent_tool_use_id": None,
               "message": {"id": "m0", "content": [{"type": "tool_use", "id": "toolu_0", "name": "WebFetch",
@@ -146,14 +150,14 @@ def main() -> int:
             said.append(f"{name}: {verdict['behavior']}")
         emit({"type": "assistant", "parent_tool_use_id": None,
               "message": {"id": "m1", "content": [{"type": "text", "text": "; ".join(said)}]}})  # fmt: skip
-    elif "edit" in text:
+    elif "edit" in words:
         for delta in ({"type": "thinking_delta", "thinking": "Нужно поправить."},
                       {"type": "text_delta", "text": "Правлю файл."}):  # fmt: skip
             emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": delta},
                   "parent_tool_use_id": None})  # fmt: skip
         edit = (
             {"file_path": "conf.py", "old_string": "x = 1", "new_string": "x = 2", "replace_all": True}
-            if "every" in text
+            if "every" in words
             else {"file_path": "notes.txt", "old_string": "свежий", "new_string": "правленый"}
         )
         for block in ({"type": "thinking", "thinking": "Нужно поправить."}, {"type": "text", "text": "Правлю файл."},
@@ -173,14 +177,14 @@ def main() -> int:
         emit({"type": "assistant", "parent_tool_use_id": None,
               "message": {"id": "m2", "content": [{"type": "text", "text": answer}]}})  # fmt: skip
         turns = 2
-    elif "run" in text:
-        command = "git push --force origin main" if "push" in text else "node make_docx.js"
+    elif "run" in words:
+        command = "git push --force origin main" if "push" in words else "node make_docx.js"
         verdict = ask_permission(option(argv, "--mcp-config"), option(argv, "--permission-prompt-tool"),
                                  "PowerShell", {"command": command, "description": "run it"})  # fmt: skip
         said = f"Выполнил: {command}" if verdict["behavior"] == "allow" else f"Не стал: {verdict['message']}"
         emit({"type": "assistant", "parent_tool_use_id": None,
               "message": {"id": "m1", "content": [{"type": "text", "text": said}]}})  # fmt: skip
-    elif "agent" in text:  # a subagent (21.3): its steps carry the call that started it
+    elif "agent" in words:  # a subagent (21.3): its steps carry the call that started it
         task = {"description": "Найти конфиг", "subagent_type": "Explore", "prompt": "Где конфиг?"}
         emit({"type": "assistant", "parent_tool_use_id": None,
               "message": {"id": "m1", "content": [{"type": "tool_use", "id": "toolu_a", "name": "Agent",
@@ -200,7 +204,7 @@ def main() -> int:
         emit({"type": "assistant", "parent_tool_use_id": None,
               "message": {"id": "m2", "content": [{"type": "text", "text": "Нашёл: conf.py."}]}})  # fmt: skip
         turns = 2
-    elif "question" in text:
+    elif "question" in words:
         options = [{"label": "Синий", "description": "спокойный"}, {"label": "Красный", "description": "яркий"}]
         asked = {"questions": [{"question": "Какой цвет?", "header": "Цвет", "multiSelect": False, "options": options}]}
         verdict = ask_permission(option(argv, "--mcp-config"), option(argv, "--permission-prompt-tool"),

@@ -273,6 +273,15 @@ def link_packages(root: Path, path: Path) -> bool:
     return True
 
 
+def add_all(path: Path) -> list[str]:
+    """`git add -A` of a copy, without its packages' link: git's `node_modules/` ignores a junction (a folder to
+    git), not a Mac's symbolic link (a file to git) - the link was a change of the copy there, and applied, the
+    project's (the macOS plan, M1.7)."""
+    if os.name != "nt" and (path / "node_modules").is_symlink():
+        return ["add", "-A", "--", ".", ":(exclude)node_modules"]
+    return ["add", "-A"]
+
+
 # a command that changes a Node project's packages (portion 9, step 8): npm, pnpm and bun's installs, updates and
 # removals, yarn's - and a bare `yarn`, which installs
 PACKAGES_CHANGED = re.compile(
@@ -333,7 +342,7 @@ def snapshot(folder: Path, conversation_id: str, project: Project) -> str | None
     path = place(folder, conversation_id, project)
     if not (path / ".git").exists():
         return None
-    _git(path, "add", "-A")
+    _git(path, *add_all(path))
     tree = _git(path, "write-tree").strip()
     head = _git(path, "rev-parse", "HEAD").strip()
     if tree == _git(path, "rev-parse", "HEAD^{tree}").strip():
@@ -446,7 +455,7 @@ def changes(folder: Path, conversation_id: str, project: Project) -> dict[str, A
     if not (path / ".git").exists():
         return {"project_id": project.id, "name": project.name, "files": [], "hidden": [], "diff": "",
                 "exists": False}  # fmt: skip
-    _git(path, "add", "-A")  # new files count too; the index is the sandbox's own
+    _git(path, *add_all(path))  # new files count too; the index is the sandbox's own
     base = base_of(path, conversation_id)
     names = _git(path, "diff", "--cached", "--name-status", "--no-renames", "-z", base).split("\0")
     files = [{"path": name, "status": STATUS.get(status[:1], "changed")}

@@ -9,6 +9,8 @@ The hub does the work (hub/model_install.py); this only shows it and asks. Words
 from __future__ import annotations
 
 import math
+import os
+import sys
 from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -62,7 +64,8 @@ ACTIONS = {
     "done": [("remove", N_("Удалить"), "danger")],
     "added": [("trial", N_("Пробный запуск"), "primary"), ("remove", N_("Удалить"), "danger")],  # 34.5
 }
-SHOW = ("show", N_("Показать в проводнике"), "plain")  # 34.3: an install whose files are there
+SHOW = ("show", N_("Показать в Finder") if sys.platform == "darwin" else N_("Показать в проводнике"),
+        "plain")  # 34.3: an install whose files are there (a Mac's Finder, M1.6)  # fmt: skip
 SOUND = ("sound", N_("Добавить звук"), "plain")  # 52.4: a video model installed before its family had sound
 SHOWN = ("done", "added", "failed", "paused", "trialwait")
 LIVE = ("queued", "downloading", "trialwait", "configuring", "trial")
@@ -394,7 +397,7 @@ def target_folder(system: dict[str, Any], chosen: str, own: str, repo: str) -> s
         base = (system.get("home") or {}).get("folder") or system.get("folder") or ""
     if not base:
         return ""
-    return base + ("\\" + repo.replace("/", "\\") if repo else "")
+    return base + (os.sep + repo.replace("/", os.sep) if repo else "")  # a Mac's `/` (M1.7: it was `\\` there too)
 
 
 def progress_text(job: dict[str, Any]) -> str:

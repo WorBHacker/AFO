@@ -14,7 +14,10 @@ from hub import computer as pc
 from hub.db import Database, available_migrations, migrate
 from hub.gateway.base import Model, StreamEvent
 from tests.test_changes import wait
+from tests.test_commands import shell
 from tests.test_tools import hub  # noqa: F401 - the hub fixture
+
+PROGRAMS = pytest.mark.skipif(sys.platform != "win32", reason="Windows' programs (the registry, .exe); a Mac's - M5")
 
 
 class Scripted:
@@ -403,7 +406,8 @@ def test_a_step_is_checked_against_what_it_changed(hub, repo):  # noqa: F811
         [("write_file", {"project": "proj", "path": "README.md", "content": "x\n"})],  # refused at the call
         [("write_file", {"project": "proj", "path": "count.txt", "content": "12\n"})],
         [step(1, "done", result="прочитан", check="README не трогал")],
-        [("run_command", {"project": "proj", "command": "Add-Content README.md 'more'"})],  # unseen at the call
+        [("run_command", {"project": "proj", "command": shell("Add-Content README.md 'more'",
+                                                              "echo more >> README.md")})],  # unseen at the call
         [step(2, "done", result="12", check="посчитал")],  # never «running»: from where step 1 ended
         [("finish", {"summary": "12 строк.", "goal_met": True, "files": ["count.txt"]})],  # not taken
         [("finish", {"summary": "12 строк, но README изменён.", "goal_met": False,
@@ -537,9 +541,9 @@ def test_full_asks_nothing_and_refuses_what_is_never_done_unasked(hub, repo):  #
     agent = use(hub, Scripted("agent", [
         [PLAN], [step(1, "running")],
         [("write_file", {"project": "proj", "path": "count.txt", "content": "12\n"})],
-        [("run_command", {"project": "proj", "command": "Add-Content count.txt '13'"})],
+        [("run_command", {"project": "proj", "command": shell("Add-Content count.txt '13'", "echo 13 >> count.txt")})],
         [("run_command", {"project": "proj", "command": "git push origin main"})],
-        [("run_command", {"project": "proj", "command": "Get-Content ..\\data\\hub.db"})],
+        [("run_command", {"project": "proj", "command": shell("Get-Content ..\\data\\hub.db", "cat ../data/hub.db")})],
         [("remember", {"fact": "Телефон Анны +998 90 123 45 67", "personal": True})],
         [("finish", {"summary": "Записал и запомнил.", "goal_met": True})],
         "Готово.",
@@ -641,6 +645,7 @@ def test_a_program_not_allowed_yet_is_asked_by_the_hub_itself(hub, monkeypatch):
     assert len(hub.get(f"/v1/runs/{run_id}/plan").json()["questions"]) == 2  # Viber and Skype: no question
 
 
+@PROGRAMS
 def test_full_controls_any_program_the_user_did_not_deny(hub, monkeypatch):  # noqa: F811
     """«Полный» (33.2, D56): a program nobody decided opens with no question - its decision stays the user's to make;
     its window is seen; a denied one is neither opened nor seen."""

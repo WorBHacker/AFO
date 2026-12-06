@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -121,7 +122,7 @@ def test_changed_files_must_still_parse(tmp_path):
     (tmp_path / "bad.js").write_text("function f() {\n  return 1;\n}\nconst a = ;\n", encoding="utf-8")
     (tmp_path / "notes.txt").write_text("(((", encoding="utf-8")
     found = syntax.check([tmp_path / n for n in ("bad.py", "ok.py", "bad.js", "notes.txt")])
-    assert [(e["path"].rsplit("\\", 1)[-1], e["line"]) for e in found] == [("bad.py", 1), ("bad.js", 4)]
+    assert [(Path(e["path"]).name, e["line"]) for e in found] == [("bad.py", 1), ("bad.js", 4)]
 
 
 def test_the_evidence_from_a_git_project(repo):

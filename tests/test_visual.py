@@ -547,11 +547,12 @@ def test_a_picture_deleted_with_its_own_files_and_what_must_stay_refused(hub):
     assert hub.delete(f"/v1/visual/jobs/{going['id']}").status_code == 200
 
     path = media / second["file"]
-    with path.open("rb"):  # another program holds it all the while the hub tries (Windows: no deleting an open file)
-        held = hub.delete(f"/v1/visual/jobs/{second['id']}")
-    assert held.status_code == 409
-    assert held.json()["detail"] == f"файл занят другой программой — закройте её и удалите снова: {path.name}"
-    assert hub.get(f"/v1/visual/jobs/{second['id']}").status_code == 200 and path.is_file()
+    if os.name == "nt":  # a Mac deletes a file another program has open (M1.7)
+        with path.open("rb"):  # another program holds it all the while the hub tries (no deleting an open file)
+            held = hub.delete(f"/v1/visual/jobs/{second['id']}")
+        assert held.status_code == 409
+        assert held.json()["detail"] == f"файл занят другой программой — закройте её и удалите снова: {path.name}"
+        assert hub.get(f"/v1/visual/jobs/{second['id']}").status_code == 200 and path.is_file()
     handle = path.open("rb")  # the window's player letting it go a moment later
     threading.Timer(0.4, handle.close).start()
     assert hub.delete(f"/v1/visual/jobs/{second['id']}").status_code == 200 and not path.exists()

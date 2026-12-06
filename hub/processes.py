@@ -22,9 +22,12 @@ import os
 import subprocess
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import psutil
+
+from common import samepath
 
 from . import links
 from .db import utc_now
@@ -36,29 +39,41 @@ DEFAULT_INTERVAL_S = 3.0
 STOP_WAIT_S = 3.0
 CMDLINE_MAX = 500
 HUB_HELPERS = {"git.exe", "git", "conhost.exe", "openconsole.exe"}  # what the hub runs for itself (consoles too)
+TERMINAL_HELPER = ("-I", "-S", "-c")  # a Mac's terminal leader (hub/pty_mac.py STAY): the hub's Python with its code
 
 
 @dataclass(frozen=True)
 class Root:
     project_id: str
-    path: str  # normalized (os.path.normcase), no trailing separator
+    path: str  # as its disk compares names (common/samepath.py: Windows' case, a Mac's case and NFC), normalized
+    fold: bool  # its disk takes names without case
+    depth: int  # how many names it has
 
 
 def roots_of(projects: list[Any]) -> list[Root]:
     """Project folders, deepest first, so the first match is the most specific project."""
-    found = [Root(p.id, os.path.normcase(os.path.normpath(p.path))) for p in projects]
-    return sorted(found, key=lambda r: len(r.path), reverse=True)
+    found = []
+    for p in projects:
+        path = os.path.normpath(p.path)
+        fold = samepath.folds(path)
+        found.append(Root(p.id, samepath.spelled(path, fold), fold, len(Path(path).parts)))
+    return sorted(found, key=lambda r: r.depth, reverse=True)
 
 
 def owner(roots: list[Root], *paths: str) -> tuple[str, str] | None:
-    """(project id, path relative to it) of the first of `paths` that lies inside a project."""
+    """(project id, path relative to it) of the first of `paths` that lies inside a project - as the project's disk
+    compares names: Windows' and a Mac's without case, a Mac's NFD as NFC (the macOS plan, M1.4б)."""
     for path in paths:
         if not path:
             continue
-        norm = os.path.normcase(os.path.normpath(path))
+        norm = os.path.normpath(path)
+        spelled: dict[bool, str] = {}
         for root in roots:
-            if norm == root.path or norm.startswith(root.path + os.sep):
-                return root.project_id, os.path.normpath(path)[len(root.path) + 1 :].replace("\\", "/")
+            if root.fold not in spelled:
+                spelled[root.fold] = samepath.spelled(norm, root.fold)
+            key = spelled[root.fold]
+            if key == root.path or key.startswith(root.path + os.sep):
+                return root.project_id, "/".join(Path(norm).parts[root.depth :])
     return None
 
 
@@ -73,6 +88,17 @@ class _Known:
     cmdline: str
     args: str  # the command line without the program
     started_at: str
+    leader: bool = False  # the hub's helper leading a Mac terminal's session (M1.6): not the project's process
+
+
+def _leader(argv: list[str]) -> bool:
+    """The hub's helper that leads a Mac terminal's session and waits for its command (M1.3в) - shown, it stood in
+    «Процессы» as `python3.14 -I -S -c …` beside the command (M1.6)."""
+    if os.name == "nt" or len(argv) < 5 or tuple(argv[1:4]) != TERMINAL_HELPER:
+        return False
+    from .pty_mac import STAY
+
+    return argv[4] == STAY
 
 
 def _command(argv: list[str]) -> str:
@@ -107,6 +133,7 @@ class ProcessScanner:
             cmdline=_command(argv),
             args=_command(argv[1:]),
             started_at=datetime.fromtimestamp(started, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            leader=_leader(argv),
         )
 
     def scan(self, projects: list[Any]) -> dict[str, list[dict[str, Any]]]:
@@ -121,10 +148,8 @@ class ProcessScanner:
         with contextlib.suppress(psutil.Error):
             under = {parent.pid for parent in psutil.Process(self.own_pid).parents()}
         listening: dict[int, set[int]] = {}
-        with contextlib.suppress(psutil.Error, OSError):
-            for conn in psutil.net_connections(kind="tcp"):
-                if conn.status == psutil.CONN_LISTEN and conn.pid and conn.laddr:
-                    listening.setdefault(conn.pid, set()).add(conn.laddr.port)
+        for pid, _address, port in listening_sockets():
+            listening.setdefault(pid, set()).add(port)
         alive: set[tuple[int, float]] = set()
         found: dict[str, list[dict[str, Any]]] = {}
         for process in psutil.process_iter(["pid", "ppid", "create_time"]):
@@ -138,7 +163,7 @@ class ProcessScanner:
             known = self._known[key]
             if known is None:
                 continue
-            if info["ppid"] == self.own_pid and known.name.lower() in HUB_HELPERS:
+            if info["ppid"] == self.own_pid and (known.name.lower() in HUB_HELPERS or known.leader):
                 continue
             place = owner(roots, known.cwd, known.exe)
             if place is None:
@@ -170,6 +195,29 @@ class ProcessScanner:
         for key in [k for k in self._known if k not in alive]:
             del self._known[key]
         return {pid: as_tree(without_launchers(found[pid])) for pid in sorted(found)}
+
+
+def listening_sockets() -> list[tuple[int, str, int]]:
+    """(pid, address, port) of each TCP socket listening on this computer, of the processes that can be read. The
+    system's list where it gives one; a Mac gives it to root alone - psutil's AccessDenied, and the ports were none,
+    silently (the macOS plan, M1.3б) - and there each process is asked for its own sockets: all of them in ~10 ms,
+    root's are not read, as on Windows what cannot be read is not said."""
+    try:
+        return [(conn.pid, conn.laddr.ip, conn.laddr.port) for conn in psutil.net_connections(kind="tcp")
+                if conn.status == psutil.CONN_LISTEN and conn.pid and conn.laddr]  # fmt: skip
+    except psutil.AccessDenied:
+        pass
+    except psutil.Error, OSError:
+        return []
+    found = []
+    for process in psutil.process_iter():
+        try:
+            sockets = process.net_connections(kind="tcp")
+        except psutil.Error, OSError:
+            continue
+        found += [(process.pid, conn.laddr.ip, conn.laddr.port) for conn in sockets
+                  if conn.status == psutil.CONN_LISTEN and conn.laddr]  # fmt: skip
+    return found
 
 
 def _ports(found: dict[str, list[dict[str, Any]]]) -> dict[tuple[str, int], dict[str, Any]]:
@@ -359,12 +407,11 @@ def is_alive(pid: int) -> bool:
 def listener(port: int) -> dict[str, Any] | None:
     """Who listens on this TCP port of this computer: {pid, name, exe} ('' for what cannot be read); None when nobody
     does, or it cannot be seen (23.4: llama-swap's port held by another program)."""
-    with contextlib.suppress(psutil.Error, OSError):
-        for conn in psutil.net_connections(kind="tcp"):
-            if conn.status == psutil.CONN_LISTEN and conn.laddr and conn.laddr.port == port and conn.pid:
-                found = {"pid": conn.pid, "name": "", "exe": ""}
-                for key in ("name", "exe"):
-                    with contextlib.suppress(psutil.Error, OSError):
-                        found[key] = getattr(psutil.Process(conn.pid), key)()
-                return found
+    for pid, _address, held in listening_sockets():
+        if held == port:
+            found = {"pid": pid, "name": "", "exe": ""}
+            for key in ("name", "exe"):
+                with contextlib.suppress(psutil.Error, OSError):
+                    found[key] = getattr(psutil.Process(pid), key)()
+            return found
     return None

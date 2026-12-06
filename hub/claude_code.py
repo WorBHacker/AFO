@@ -40,6 +40,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -47,6 +48,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from common import samepath
 from common.i18n import tr
 from common.paths import DataPaths
 
@@ -103,6 +105,7 @@ APPEND_PROMPT = (
     "events. Use them when the task touches another project or what is running. The user answers your permission "
     "requests in the AFO app; a denial may carry their comment - follow it."
 )
+MAC_BUNDLED = "claude.app/Contents/MacOS/claude"  # the Claude app's own copy on a Mac, in its build's folder
 NO_PROJECT_PROMPT = (
     " This chat has no project attached: you start in an empty folder of the chat's own, and the user's files are "
     "not there. Ask the user (AskUserQuestion) before you go looking for files elsewhere on their computer."
@@ -116,13 +119,21 @@ def find_cli(environ: dict[str, str] | None = None) -> list[str] | None:
     env = os.environ if environ is None else environ
     if chosen := env.get(CLI_ENV, "").strip():
         return _runnable(Path(chosen))
-    home = Path(env.get("USERPROFILE") or Path.home())
-    appdata = Path(env.get("APPDATA") or home / "AppData" / "Roaming")
-    candidates = [shutil.which("claude"), home / ".local" / "bin" / "claude.exe", appdata / "npm" / "claude.cmd"]
+    on_path = shutil.which("claude", path=env.get("PATH"))
+    if sys.platform == "darwin":  # a Mac's places (the macOS plan, M1.5)
+        home = Path(env.get("HOME") or Path.home())
+        candidates = [on_path, home / ".local" / "bin" / "claude", home / ".claude" / "local" / "claude",
+                      Path("/opt/homebrew/bin/claude"), Path("/usr/local/bin/claude")]  # fmt: skip
+        bundled_root, bundled_name = home / "Library" / "Application Support" / "Claude" / "claude-code", MAC_BUNDLED
+    else:
+        home = Path(env.get("USERPROFILE") or Path.home())
+        appdata = Path(env.get("APPDATA") or home / "AppData" / "Roaming")
+        candidates = [on_path, home / ".local" / "bin" / "claude.exe", appdata / "npm" / "claude.cmd"]
+        bundled_root, bundled_name = appdata / "Claude" / "claude-code", "claude.exe"
     for found in candidates:
         if found and Path(found).is_file():
             return _runnable(Path(found))
-    bundled = _newest_bundled(appdata / "Claude" / "claude-code")
+    bundled = _newest_bundled(bundled_root, bundled_name)
     return [str(bundled)] if bundled else None
 
 
@@ -137,13 +148,14 @@ def _runnable(path: Path) -> list[str] | None:
     return [str(path)]
 
 
-def _newest_bundled(root: Path) -> Path | None:
-    """The Claude desktop app keeps the CLI as claude-code/<version>/<build>/claude.exe: the newest version."""
+def _newest_bundled(root: Path, name: str = "claude.exe") -> Path | None:
+    """The Claude desktop app keeps the CLI as claude-code/<version>/<build>/claude.exe (a Mac's:
+    …/<build>/claude.app/Contents/MacOS/claude): the newest version."""
 
     def version(path: Path) -> tuple[int, ...]:
-        return tuple(int(part) for part in re.findall(r"\d+", path.parent.parent.name))
+        return tuple(int(part) for part in re.findall(r"\d+", path.relative_to(root).parts[0]))
 
-    found = sorted(root.glob("*/*/claude.exe"), key=version) if root.is_dir() else []
+    found = sorted(root.glob(f"*/*/{name}"), key=version) if root.is_dir() else []
     return found[-1] if found else None
 
 
@@ -403,17 +415,21 @@ def private_rules(root: Path | None = None) -> list[str]:
     data = projects.HUB_DATA
     if data is None:
         return []
-    if root is None or not root.resolve().is_relative_to(data.resolve()) or root.resolve() == data.resolve():
+    way = samepath.below(root.resolve(), data.resolve()) if root is not None else None
+    if not way:  # outside the folder, or the folder itself (as its disk compares names: the macOS plan, M1.4б)
         return _denied(data, folder=True)
     rules, here = [], data.resolve()
-    for part in root.resolve().relative_to(data.resolve()).parts:
+    fold = samepath.folds(here)
+    for part in way:
         try:
-            beside = sorted(e for e in here.iterdir() if e.name.casefold() != part.casefold())
+            entries = sorted(here.iterdir())
         except OSError:
-            beside = []
-        for entry in beside:
-            rules += _denied(entry, folder=entry.is_dir())
-        here = here / part
+            entries = []
+        name = samepath.spelled(part, fold)
+        for entry in entries:
+            if samepath.spelled(entry.name, fold) != name:
+                rules += _denied(entry, folder=entry.is_dir())
+        here = next((e for e in entries if samepath.spelled(e.name, fold) == name), here / part)  # as the disk has it
     return rules
 
 

@@ -8,10 +8,11 @@ import struct
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
-from PySide6.QtGui import QIcon, QImage, QPixmap
+from PySide6.QtGui import QColor, QIcon, QImage, QPixmap
 
 LOGO = Path(__file__).with_name("logo.png")  # 512x512, transparent around the bubble
 SIDES = (16, 24, 32, 48, 64, 128, 256)  # what Windows asks an .ico for: lists, the taskbar, the desktop, large views
+MENU_BAR_SIDES = (18, 36)  # a Mac's menu bar icon, and on Retina
 
 
 def picture(side: int) -> QImage:
@@ -47,4 +48,26 @@ def icon() -> QIcon:
     made = QIcon()
     for side in SIDES:
         made.addPixmap(QPixmap.fromImage(picture(side)))
+    return made
+
+
+def strokes(side: int) -> QImage:
+    """The logo's lines alone, in black (the macOS plan, M1.6): the white inside the bubble and the transparency
+    around it go, each pixel as opaque as it is far from white."""
+    image = picture(side).convertToFormat(QImage.Format.Format_ARGB32)
+    for y in range(image.height()):
+        for x in range(image.width()):
+            color = image.pixelColor(x, y)
+            ink = 255 - min(color.red(), color.green(), color.blue())
+            image.setPixelColor(x, y, QColor(0, 0, 0, min(255, color.alpha() * ink // 230)))
+    return image
+
+
+def menu_bar_icon() -> QIcon:
+    """A Mac's menu bar icon: the logo's lines as a template image - the menu bar colours it as its own icons, black
+    on a light bar, white on a dark one. 18 points high, as the system's are, and twice that for Retina."""
+    made = QIcon()
+    for side in MENU_BAR_SIDES:
+        made.addPixmap(QPixmap.fromImage(strokes(side)))
+    made.setIsMask(True)
     return made

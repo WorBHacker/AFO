@@ -35,6 +35,8 @@ from hub.gateway.base import Model, StreamEvent
 from hub.server import create_app
 from hub.settings import HubSettings
 
+PROGRAMS = pytest.mark.skipif(sys.platform != "win32", reason="Windows' programs (the registry, .exe); a Mac's - M5")
+
 BASE = "http://127.0.0.1:8765"
 PASSWORD = "пароль подключений"
 KEY = "sk-ant-api03-" + "x" * 40
@@ -510,6 +512,7 @@ def test_a_file_of_settings_far_too_big_is_refused_unread(hubs):
     assert small.status_code == 200
 
 
+@PROGRAMS
 def test_the_decisions_on_programs_go_without_the_list(hubs, tmp_path):
     """25.4 (the audit): which programs the agent may control went nowhere. The file takes the user's decisions - not
     the list the hub found: the other computer has its own look. There a program is the same by its key, by the id

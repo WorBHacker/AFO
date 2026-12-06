@@ -16,6 +16,8 @@ import copy
 import re
 from typing import Any
 
+from . import shellwords
+
 SMALL_WINDOW = 32768  # tokens: below it, short descriptions
 DESCRIPTION_CHARS = 160
 PARAM_CHARS = 60
@@ -28,7 +30,8 @@ SHORT = {
     "ask the vision model about a snapshot.",
     "open_program": "Start a program the user allowed. `link` opens its own link: Telegram "
     "tg://resolve?domain=NAME for an @username the goal gives - never make one up from a name.",
-    "run_command": "Run a PowerShell command in a project's folder (the user may be asked); returns the exit code and "
+    "run_command": f"Run a {shellwords.name()} command in a project's folder (the user may be asked); returns the exit "
+    "code and "
     "the last lines; one still running goes on (terminal_output).",
     "edit_file": "In a project's file, replace old_text (exactly once, or replace_all) with new_text; the user sees "
     "the diff.",

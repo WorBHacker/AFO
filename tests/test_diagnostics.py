@@ -2,6 +2,7 @@
 систему» line by line, and the logs for support - without keys or tokens in them."""
 
 import asyncio
+import sys
 import types
 import zipfile
 from datetime import datetime
@@ -81,7 +82,8 @@ models:
     assert "secrets" not in lines  # the store keeps: nothing to say (ВО48)
     state.secrets = Masking(MemorySecretStore(lost="no usable keyring backend"))  # Windows' store did not open
     kept = next(line for line in asyncio.run(diagnostics.check(state)) if line["id"] == "secrets")
-    assert kept["ok"] is False and kept["text"] == "хранилище паролей Windows недоступно: no usable keyring backend"
+    store = "Связка ключей недоступна" if sys.platform == "darwin" else "хранилище паролей Windows недоступно"  # M1.6
+    assert kept["ok"] is False and kept["text"] == f"{store}: no usable keyring backend"
     assert "до перезапуска AFO" in kept["advice"]
     state.secrets = Masking(MemorySecretStore())
     assert lines["ripgrep"]["ok"] is None and "обходом файлов" in lines["ripgrep"]["text"]
@@ -94,11 +96,12 @@ models:
     # pictures and videos (29.2): what this computer can make, before the engine is there
     assert lines["pictures"]["ok"] is True
     assert lines["pictures"]["text"] == "RTX 4060: картинки 1024 × 1024 за секунды; видео — здесь, минуты на ролик"
-    assert (
-        lines["disk-F"]["ok"] is None
-        and "SSD" in lines["disk-F"]["advice"]
-        and "мало места" in lines["disk-F"]["advice"]
-    )
+    if sys.platform == "win32":  # a disk by the letter in a model's path: a Mac's volumes are not letters (M1.7)
+        assert (
+            lines["disk-F"]["ok"] is None
+            and "SSD" in lines["disk-F"]["advice"]
+            and "мало места" in lines["disk-F"]["advice"]
+        )
     assert lines["files"]["ok"] is False and "F:/models/a.gguf" in lines["files"]["text"].replace("\\", "/")
     assert lines["net-hf"]["ok"] is False and lines["net-github"]["ok"] is False
 

@@ -11,7 +11,7 @@ python -m hub mcp --client NAME       the stdio adapter to the hub's MCP, for cl
 python -m hub telegram link           a one-time code: "/link <code>" to your bot links your chat (D21)
 python -m hub telegram status | unlink
 python -m hub key status              which API keys and tokens are set (never their values)
-python -m hub key set NAME            store one in the Windows Credential Manager (typed hidden; the connections'
+python -m hub key set NAME            store one in the system's secret store (typed hidden; the connections'
                                       password first, once there is one)
 python -m hub key delete NAME         remove it
 python -m hub connections reset       a forgotten password: remove it together with every saved connection
@@ -32,7 +32,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from common import __version__, crashes, i18n
+from common import __version__, crashes, i18n, shellpath
 from common.i18n import tr
 from common.logging_setup import setup_logging
 from common.paths import DataPaths
@@ -52,10 +52,12 @@ ASK_TIMEOUT_S = 30
 # how long the server waits for its requests in work once it is told to end; then they are cut off. What waits for a
 # person is let go before that (server.release_waiting): without a limit one request held the hub for ever (ВО43)
 GRACE_S = 5
+MAC = sys.platform == "darwin"  # the system's secret store is the Keychain (M1.6)
 
 
 def serve(settings: HubSettings) -> int:
     log = setup_logging("hub", redact=clean)
+    shellpath.adopt()  # a Mac: the login shell's PATH - git, node, claude (M1.5в); started by the window, it has it
     paths = settings.paths.ensure()
     lock = InstanceLock(paths.hub_lock)
     try:
@@ -166,8 +168,10 @@ def _hub_process(settings: HubSettings):
 
 def _ended(process, lock_path: Path) -> bool:
     """Has the hub asked to stop ended: its process gone, and hub.lock free for the next hub. The lock is tried only
-    once the process is gone, and let go at once - a hub starting meanwhile is not turned away by this look."""
-    if process is not None and process.is_running():
+    once the process is gone, and let go at once - a hub starting meanwhile is not turned away by this look. A hub
+    that has ended, and whose end the process that started it has not collected yet (a zombie: on a Mac, not on
+    Windows), is gone: psutil calls it running (the macOS plan, M1.3а)."""
+    if process is not None and _runs(process):
         return False
     lock = InstanceLock(lock_path)
     try:
@@ -176,6 +180,15 @@ def _ended(process, lock_path: Path) -> bool:
         return False
     lock.release()
     return True
+
+
+def _runs(process) -> bool:
+    import psutil
+
+    try:
+        return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+    except psutil.Error:
+        return False
 
 
 def stop(settings: HubSettings) -> int:
@@ -354,7 +367,9 @@ def key_command(settings: HubSettings, args: argparse.Namespace) -> int:
               file=sys.stderr)  # fmt: skip
         return 1
     if not isinstance(store, KeyringSecretStore):
-        print(tr("Хранилище секретов Windows недоступно, ключ не сохранён (подробности в логе)"), file=sys.stderr)
+        said = (tr("Связка ключей недоступна, ключ не сохранён (подробности в логе)") if MAC else
+                tr("Хранилище секретов Windows недоступно, ключ не сохранён (подробности в логе)"))  # fmt: skip
+        print(said, file=sys.stderr)
         return 1
     if not _password_given(store):
         return 1
@@ -371,7 +386,8 @@ def key_command(settings: HubSettings, args: argparse.Namespace) -> int:
             print(tr("Не сохранено: {error}", error=exc), file=sys.stderr)
             return 1
         store.set(args.name, value)
-        print(tr("Ключ {name} сохранён в диспетчере учётных данных Windows", name=args.name))
+        print(tr("Ключ {name} сохранён в Связке ключей", name=args.name) if MAC else
+              tr("Ключ {name} сохранён в диспетчере учётных данных Windows", name=args.name))  # fmt: skip
     else:
         print(tr("Ключ {name} удалён", name=args.name) if store.delete(args.name) else
               tr("Ключ {name} и не был задан", name=args.name))  # fmt: skip
@@ -399,7 +415,8 @@ def connections_command(settings: HubSettings, args: argparse.Namespace) -> int:
 
     store = default_secret_store()
     if not isinstance(store, KeyringSecretStore):
-        print(tr("Хранилище секретов Windows недоступно (подробности в логе)"), file=sys.stderr)
+        print(tr("Связка ключей недоступна (подробности в логе)") if MAC else
+              tr("Хранилище секретов Windows недоступно (подробности в логе)"), file=sys.stderr)  # fmt: skip
         return 1
     titles = ", ".join(tr(c.title) for c in CONNECTIONS)
     print(tr("Будут удалены пароль подключений и все сохранённые подключения ({titles}).", titles=titles))
@@ -532,7 +549,8 @@ def main(argv: list[str] | None = None) -> int:
     telegram.add_argument("action", choices=("link", "status", "unlink"))
     mcp = commands.add_parser("mcp", help="the stdio adapter to the hub's MCP (D32)")
     mcp.add_argument("--client", required=True, help="the client whose token data/tokens/NAME.token holds")
-    key = commands.add_parser("key", help="API keys in the Windows Credential Manager (D13)")
+    key = commands.add_parser("key", help="API keys in the system's store: Windows' Credential Manager, a Mac's "
+                              "Keychain (D13)")  # fmt: skip
     key_actions = key.add_subparsers(dest="action", required=True)
     key_actions.add_parser("status", help="which keys are set")
     key_set = key_actions.add_parser("set", help="store a key (typed hidden, or one line from a pipe)")

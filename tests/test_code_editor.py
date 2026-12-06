@@ -8,7 +8,9 @@ Ctrl+I (14.7)."""
 
 import json
 import re
+import sys
 import time
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QEvent, QObject, Qt
@@ -723,6 +725,29 @@ def test_drafts_and_tabs_restored_after_a_crash(app):  # noqa: F811
     assert client.files["src/app.py"] == "x = 1\n" + FILES["src/app.py"]
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's places")
+def test_vs_code_is_found_in_a_macs_places(tmp_path, monkeypatch):
+    """The macOS plan, M1.5: on a Mac VS Code is an app - its `code` (a shell script that hands the file to the VS
+    Code that is open) is on PATH when the person put it there, else inside «Visual Studio Code.app» in the person's
+    Applications or the Mac's; Windows' Code.exe was all it looked for."""
+    from app import vscode
+
+    def made(path: Path) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    mine = made(tmp_path / "me" / "Applications" / "Visual Studio Code.app" / "Contents" / "Resources" / "app" / "bin"
+                / "code")  # fmt: skip
+    monkeypatch.setenv("HOME", str(tmp_path / "me"))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert vscode.find() == mine  # the person's own Applications before the Mac's
+    on_path = made(tmp_path / "bin" / "code")
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    assert vscode.find() == on_path
+
+
 def test_open_in_vs_code(app, tmp_path, monkeypatch):  # noqa: F811
     """«Открыть в VS Code»: its Code.exe (beside `code` on PATH, or where its installers put it) with -g path:line -
     not code.cmd, whose cmd.exe would take a `&` in a file's name for a command. Not found: said so."""
@@ -730,17 +755,18 @@ def test_open_in_vs_code(app, tmp_path, monkeypatch):  # noqa: F811
 
     from app import vscode
 
-    (tmp_path / "VS" / "bin").mkdir(parents=True)
-    (tmp_path / "VS" / "bin" / "code.cmd").write_text("@echo off", encoding="utf-8")
-    (tmp_path / "VS" / "Code.exe").write_bytes(b"")
-    monkeypatch.setenv("PATH", str(tmp_path / "VS" / "bin"))
-    assert vscode.find() == tmp_path / "VS" / "Code.exe"
-    installed = tmp_path / "local" / "Programs" / "Microsoft VS Code"
-    installed.mkdir(parents=True)
-    (installed / "Code.exe").write_bytes(b"")
-    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
-    assert vscode.find() == installed / "Code.exe"
+    if sys.platform != "darwin":  # a Mac's places: test_vs_code_is_found_in_a_macs_places
+        (tmp_path / "VS" / "bin").mkdir(parents=True)
+        (tmp_path / "VS" / "bin" / "code.cmd").write_text("@echo off", encoding="utf-8")
+        (tmp_path / "VS" / "Code.exe").write_bytes(b"")
+        monkeypatch.setenv("PATH", str(tmp_path / "VS" / "bin"))
+        assert vscode.find() == tmp_path / "VS" / "Code.exe"
+        installed = tmp_path / "local" / "Programs" / "Microsoft VS Code"
+        installed.mkdir(parents=True)
+        (installed / "Code.exe").write_bytes(b"")
+        monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+        assert vscode.find() == installed / "Code.exe"
     started = []
     assert vscode.open_at(Path("D:/p/a & b.py"), 0, exe=Path("C:/VS/Code.exe"),
                           popen=lambda argv, **_options: started.append(argv))  # fmt: skip

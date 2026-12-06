@@ -291,3 +291,31 @@ def repo(tmp_path):
     (root / "src" / "app.py").write_text("print('hi')\nprint('new line')\n", encoding="utf-8", newline="\n")
     (root / "notes.txt").write_text("свежий файл\n", encoding="utf-8", newline="\n")
     return root
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    """A failed test with a hub says what each goal check found: its turn, time, route, fingerprint and each command's
+    exit code and output - GitHub's Mac now and then took the same failure for another, and the routes alone did not
+    say why (M1.7)."""
+    report = yield
+    hub = item.funcargs.get("hub") if report.when == "call" and report.failed else None
+    state = getattr(getattr(hub, "app", None), "state", None)
+    if state is not None and hasattr(state, "db"):
+        with contextlib.suppress(Exception):
+            rows = state.db.call(lambda conn: conn.execute(
+                "SELECT goal_id, turn, route, verdict, created_at, fingerprint, failing, results, missing "
+                "FROM goal_checks ORDER BY id").fetchall())  # fmt: skip
+            if rows:
+                report.sections.append(("Captured goal checks", "\n".join(_check_line(row) for row in rows)))
+    return report
+
+
+def _check_line(row) -> str:
+    goal_id, turn, route, verdict, at, fingerprint, failing, results, missing = row
+    said = [(r.get("n"), r.get("kind"), r.get("met"), r.get("exit_code"), r.get("why"), (r.get("tail") or "")[-300:])
+            for r in json.loads(results)]  # fmt: skip
+    return (
+        f"{goal_id} turn {turn} {route} {verdict} at {at} fingerprint {fingerprint} failing {failing}: {said} "
+        f"missing {json.loads(missing)}"
+    )

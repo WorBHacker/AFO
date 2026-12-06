@@ -3,9 +3,12 @@ with its port and stopped through the API."""
 
 import asyncio
 import os
+import signal
 import socket
 import subprocess
 import sys
+import time
+import unicodedata
 from types import SimpleNamespace
 
 import pytest
@@ -39,6 +42,29 @@ SERVER = (
 )
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a Mac's terminal helper")
+def test_a_terminals_own_helper_is_not_the_projects_process(tmp_path):
+    """The macOS plan, M1.6: a command in a Mac's terminal runs under the hub's helper that leads its session (STAY,
+    M1.3в), and `python3.14 -I -S -c …` stood in the project's «Процессы» beside it. The command is there, the
+    helper is not. A real terminal; this test is the hub."""
+    from hub import pty_mac
+
+    project = SimpleNamespace(id="p1", path=str(tmp_path))
+    console = pty_mac.spawn(pty_mac.program_launch(["sleep", "30"]), tmp_path, None, 80, 24)
+    try:
+        scanner = ProcessScanner()
+        deadline = time.monotonic() + 10
+        while True:
+            found = scanner.scan([project]).get("p1", [])
+            if any(p["name"] == "sleep" for p in found) or time.monotonic() > deadline:
+                break
+            time.sleep(0.1)
+        assert [p["name"] for p in found] == ["sleep"], found
+    finally:
+        os.killpg(console.pid, signal.SIGKILL)
+        console.close()
+
+
 def test_who_listens_on_a_port():
     """23.4: llama-swap's port held by another program - the hub names it."""
     with socket.socket() as held:
@@ -51,12 +77,19 @@ def test_who_listens_on_a_port():
 
 
 def test_which_project_owns_a_process():
-    roots = roots_of([SimpleNamespace(id="outer", path="C:\\work"), SimpleNamespace(id="inner", path="C:\\work\\api")])
-    assert owner(roots, "C:\\work\\api\\src") == ("inner", "src")  # the deepest project wins
-    assert owner(roots, "C:\\WORK\\web") == ("outer", "web")  # Windows paths ignore case
-    assert owner(roots, "C:\\work") == ("outer", "")
-    assert owner(roots, "C:\\workshop\\x") is None  # a neighbour that starts the same way
-    assert owner(roots, "", "C:\\work\\.venv\\python.exe") == ("outer", ".venv/python.exe")  # by its program
+    """By the project's folder, the deepest first; a path in another case is the project's where the disk takes names
+    without case - Windows', a Mac's (APFS as it comes; the macOS plan, M1.4б) - and a Mac's takes NFD for NFC."""
+    work = "C:\\work" if os.name == "nt" else "/Мой work"
+    api, sep = os.path.join(work, "api"), os.sep
+    roots = roots_of([SimpleNamespace(id="outer", path=work), SimpleNamespace(id="inner", path=api)])
+    assert owner(roots, os.path.join(api, "src")) == ("inner", "src")  # the deepest project wins
+    if os.name == "nt" or sys.platform == "darwin":  # a disk without case (the root's: a Mac's / is APFS)
+        assert owner(roots, os.path.join(work.upper(), "Web", "x")) == ("outer", "Web/x")
+    if sys.platform == "darwin":
+        assert owner(roots, unicodedata.normalize("NFD", os.path.join(work, "web"))) == ("outer", "web")
+    assert owner(roots, work) == ("outer", "")
+    assert owner(roots, work + "shop" + sep + "x") is None  # a neighbour that starts the same way
+    assert owner(roots, "", os.path.join(work, ".venv", "python.exe")) == ("outer", ".venv/python.exe")  # its program
 
 
 def test_processes_as_a_tree():
@@ -101,7 +134,8 @@ def test_a_server_in_a_project_is_found_with_its_port(repo, server):
     row = by_pid[server.pid]
     assert server.port in row["ports"] and row["hub"] and row["cwd"] == ""
     assert row["args"].startswith("-c ") and "socket" in row["args"]
-    assert server.process.pid not in by_pid  # the launcher is folded into its interpreter
+    if server.process.pid != server.pid:  # Windows: the venv's python.exe is a launcher (a Mac's is a link)
+        assert server.process.pid not in by_pid  # the launcher is folded into its interpreter
     assert any(p["depth"] > row["depth"] for p in found)  # the child, under it
     assert all(p["memory_mb"] > 0 for p in found)
     assert scanner.scan([]) == {}

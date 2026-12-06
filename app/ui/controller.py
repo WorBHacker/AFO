@@ -1089,6 +1089,8 @@ class Controller(QObject):
             self._set_autostart(found)
             if what == "login":
                 self.flash(
+                    (tr("AFO будет запускаться при входе в macOS — сразу в строку меню") if on
+                     else tr("Автозапуск при входе в macOS выключен")) if sys.platform == "darwin" else
                     tr("AFO будет запускаться при входе в Windows — сразу в трей") if on
                     else tr("Автозапуск при входе в Windows выключен")
                 )  # fmt: skip
@@ -1123,11 +1125,13 @@ class Controller(QObject):
 
     @Slot(str)
     def showFile(self, path: str) -> None:
-        """«Показать в проводнике» (34.3): Explorer with the file picked out; a file not there (a download on pause
-        has only its .part) - its folder; neither - words."""
+        """«Показать в проводнике» (34.3): Explorer with the file picked out - a Mac's Finder (`open -R`, M1.6); a file
+        not there (a download on pause has only its .part) - its folder; neither - words."""
         file = Path(path)
         if file.is_file() and sys.platform == "win32":
             subprocess.Popen(["explorer", "/select,", str(file)])
+        elif file.is_file() and sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", str(file)])
         elif file.is_file() or file.parent.is_dir():
             self.openFolder(str(file.parent))
         else:

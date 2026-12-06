@@ -33,7 +33,7 @@ import psutil
 
 from common.i18n import tr
 
-from . import sandbox
+from . import sandbox, shellwords
 from .limits import limit
 from .projects import Project, ProjectError, resolve_inside
 from .secret_filter import clean
@@ -75,17 +75,18 @@ ASKS = re.compile(
 
 RUN_COMMAND: dict[str, Any] = {
     "name": "run_command",
-    "description": "Run a shell command (PowerShell) in a project's folder, in a terminal of the hub that the user "
-    f"sees in the app. The user is asked first, unless the project allows this exact command. Waits up to timeout_s "
+    "description": f"Run a shell command ({shellwords.name()}) in a project's folder, in a terminal of the hub that "
+    "the user sees in the app. The user is asked first, unless the project allows this exact command. Waits up to "
+    f"timeout_s "
     f"seconds (default {DEFAULT_TIMEOUT_S}, at most {MAX_TIMEOUT_S}) and returns the exit code and the last "
     f"{TERMINAL_LINES} lines. A command still running then (a server) keeps running: read it later with "
     "terminal_output. Destructive commands and commands that use the network are asked every time. Nobody types "
-    "into it: pass -y / --yes / -Confirm:$false; a command that waits for an answer ([y/N], a password) is stopped.",
+    f"into it: pass {shellwords.NO_QUESTIONS}; a command that waits for an answer ([y/N], a password) is stopped.",
     "parameters": {
         "type": "object",
         "properties": {
             "project": PROJECT,
-            "command": {"type": "string", "description": "The command line, as typed in PowerShell."},
+            "command": {"type": "string", "description": f"The command line, as typed in {shellwords.name()}."},
             "path": {"type": "string", "description": "A folder inside the project to run it in (default: its root)."},
             "timeout_s": {"type": "integer", "description": f"How long to wait for it (default {DEFAULT_TIMEOUT_S})."},
         },
@@ -161,7 +162,7 @@ async def run(terminals: Any, project: Project, args: dict[str, Any], *, by: str
                 f"user. {shown}:")  # fmt: skip
     elif done["status"] == "asked":
         head = (f"stopped: it waited for an answer ({done['question']!r}), and nobody types into this terminal. Run "
-                "it so that it does not ask - -y, --yes, --force, -Confirm:$false, a --non-interactive flag, the "
+                f"it so that it does not ask - {shellwords.NO_QUESTIONS}, --force, a --non-interactive flag, the "
                 "password in the tool's own settings - or ask the user to run it in their own terminal. "
                 f"{shown}:")  # fmt: skip
     else:

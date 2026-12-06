@@ -58,6 +58,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from common import samepath
 from common.i18n import tr
 from common.logging_setup import log_task_exception
 
@@ -1521,7 +1522,7 @@ class ChatService:
     async def _sandbox_write(self, conversation_id: str, project, planned) -> tuple[str, bool]:
         if why := self.sandbox_broken.get(conversation_id, {}).get(project.id):
             return _no_sandbox(project, why), True
-        if self.sandboxes is None or not project.root.is_relative_to(self.sandboxes):
+        if self.sandboxes is None or not samepath.inside(project.root, self.sandboxes):
             return (f"not done: «{project.name}» is not a git repository, and the sandbox needs one - the user may "
                     "switch the chat to «Спрашивать»"), True  # fmt: skip  # i18n: keep
         if self.snapshots is None:
@@ -2257,8 +2258,9 @@ def _written(ctx: ToolContext, args: dict) -> str:
     path as written when the write will refuse it itself: no such project, a path out of the project."""
     path = str(args.get("path") or "")
     try:
-        root = ctx.project(args.get("project")).root
-        return resolve_inside(root, path).relative_to(root).as_posix()
+        root = ctx.project(args.get("project")).root.resolve()
+        names = samepath.below(resolve_inside(root, path), root)  # as the disk compares names: a Mac's case too
+        return path if names is None else "/".join(names)
     except ToolError, ProjectError, ValueError, OSError:
         return path
 

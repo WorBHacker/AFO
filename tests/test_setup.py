@@ -7,6 +7,7 @@ import functools
 import hashlib
 import io
 import json
+import sys
 import threading
 import time
 import zipfile
@@ -25,6 +26,8 @@ from hub.settings import HubSettings
 from tests.test_engines import yaml_reads
 from tests.test_llama_config import HELP
 from tests.test_tools import BASE, hub  # noqa: F401 - the hub fixture
+
+ENGINES = pytest.mark.skipif(sys.platform != "win32", reason="llama-swap's program for Windows (.exe); a Mac's - M2.3")
 
 
 def archive(*names):
@@ -140,6 +143,7 @@ def test_the_wizard_shows_the_card_afo_runs_on_first(hub, monkeypatch):  # noqa:
         ("NVIDIA GeForce RTX 5080", 15.9), ("Radeon RX 7900 XTX", 24.0), ("Intel(R) Graphics", 0.0)]  # fmt: skip
 
 
+@ENGINES
 def test_the_engine_for_a_computer_that_has_none(hub, github, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(hardware, "adapters", lambda: [{"name": "Radeon RX 9070", "vendor": "amd", "vram_gib": 16.0,
                                                         "driver": "32.0"}])  # fmt: skip

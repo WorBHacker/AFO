@@ -1,10 +1,10 @@
-"""Starting by itself (Q8): the hub at Windows login, llama-swap together with the hub.
+"""Starting by itself (Q8): AFO at login (Windows' Run key, a Mac's LaunchAgent), llama-swap together with the hub.
 
 - At login: a value in the user's Run key (HKCU\\...\\CurrentVersion\\Run, "AFO") that runs `pythonw -m app --tray` -
   AFO in the tray (43.4, the user's word 2026-11-13), its window starts the hub; no console, no administrator rights.
   Off until the user turns it on in Settings (or the installer's task); off again removes the value. A value under an
   old name ("AFO hub" - the hub alone, before 43.4; "LocalChat hub", before 10.4b) becomes this one when the hub
-  starts.
+  starts. On a Mac the same value is the user's LaunchAgent (LaunchAgentStore, M1.5а).
 - llama-swap: when the hub starts and llama-swap does not answer on this computer, the hub starts it hidden and on
   its own - it keeps running when the hub stops, as the hub does when the window closes (D2). What it starts:
   LOCALCHAT_LLAMA_SWAP_START, else the script or llama-swap.exe chosen in Settings (10.3), else the start script beside
@@ -37,6 +37,7 @@ from urllib.parse import urlsplit
 import httpx
 import psutil
 
+from common import samepath
 from common.i18n import tr
 from common.paths import PROJECT_ROOT, engines_home
 
@@ -49,15 +50,19 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "AFO"
 OLD_RUN_VALUES = ("AFO hub", "LocalChat hub")  # the hub alone (before 43.4), and before the name AFO (10.4b)
 RUN_STORE_ENV = "LOCALCHAT_RUN_KEY"  # "memory": tests and throwaway runs never touch the registry
+LAUNCH_AGENTS_ENV = "LOCALCHAT_LAUNCH_AGENTS"  # a Mac's LaunchAgents folder elsewhere: tests
+LAUNCH_LABEL = "local.afo.tray"  # AFO's LaunchAgent on a Mac (M1.5а)
 LLAMA_SWAP_START_ENV = "LOCALCHAT_LLAMA_SWAP_START"
-DEFAULT_LLAMA_SWAP_START = PROJECT_ROOT.parent / "llama-swap" / "start-llama-swap.cmd"
+SWAP_PROGRAM = "llama-swap.exe" if os.name == "nt" else "llama-swap"  # llama-swap's own program (the wizard's, 10.2)
+SCRIPTS = (".cmd", ".bat") if os.name == "nt" else (".sh", ".command")  # a start script (M1.5б: a Mac's - the shell's)
+DEFAULT_LLAMA_SWAP_START = PROJECT_ROOT.parent / "llama-swap" / ("start-llama-swap" + SCRIPTS[0])
 LLAMA_SWAP_SETTING = "autostart.llama_swap"
 START_SETTING = "llama_swap.start"  # the script or llama-swap.exe chosen in the window (10.3)
 configured_start: Path | None = None  # the chosen one, as the hub read it from its settings
 FOUND_START_SETTING = "llama_swap.found_start"  # the running llama-swap's program, kept
 found_start: Path | None = None
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
-START_KINDS = (".exe", ".cmd", ".bat")  # what may start llama-swap
+START_KINDS = (".exe" if os.name == "nt" else "", *SCRIPTS)  # what may start llama-swap ("" - a Mac's program)
 CONFIG_KINDS = (".yaml", ".yml")
 READY_TIMEOUT_S = 60.0  # llama-swap itself starts in a second; models load only when asked
 PORT_SETTING = "llama_swap.port"  # where AFO's own llama-swap moved when another program held its port (39.2)
@@ -119,10 +124,54 @@ class MemoryRunStore:
         self.value = None
 
 
+class LaunchAgentStore:
+    """AFO at a Mac's login (the macOS plan, M1.5а): the user's LaunchAgent - ~/Library/LaunchAgents/<label>.plist,
+    which launchd runs at login (RunAtLoad); what the program started - the hub, llama-swap - stays when it ends
+    (AbandonProcessGroup). The value is the command as the Run key holds it (`"<python>" -m app --tray`); the file
+    gives it back. Written whole, as the registry's value is: a half-written file is never read."""
+
+    def __init__(self, folder: Path | None = None) -> None:
+        self.folder = folder or Path(os.environ.get(LAUNCH_AGENTS_ENV) or Path.home() / "Library" / "LaunchAgents")
+        self.path = self.folder / f"{LAUNCH_LABEL}.plist"
+
+    def get(self) -> str | None:
+        import plistlib
+
+        try:
+            args = plistlib.loads(self.path.read_bytes()).get("ProgramArguments") or []
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as exc:  # a file that is not a plist: there, but not AFO's to read
+            log.warning("the LaunchAgent %s could not be read: %s", self.path, exc)
+            return f'"{self.path}"'
+        return f'"{args[0]}" ' + " ".join(args[1:]) if args else None
+
+    def set(self, command: str) -> None:
+        import plistlib
+
+        value = command.strip()
+        rest = value.split('"', 2)[2] if value.startswith('"') else value.partition(" ")[2]
+        job = {"Label": LAUNCH_LABEL, "ProgramArguments": [str(login_program(value)), *rest.split()],
+               "RunAtLoad": True, "AbandonProcessGroup": True, "ProcessType": "Interactive",
+               "WorkingDirectory": str(PROJECT_ROOT)}  # fmt: skip
+        self.folder.mkdir(parents=True, exist_ok=True)
+        part = self.path.with_name(self.path.name + ".part")
+        part.write_bytes(plistlib.dumps(job))
+        os.replace(part, self.path)
+
+    def delete(self) -> None:
+        self.path.unlink(missing_ok=True)
+
+
 def default_run_store(name: str = RUN_VALUE) -> RunStore:
-    if os.environ.get(RUN_STORE_ENV, "").lower() == "memory" or os.name != "nt":
+    """The registry's Run key on Windows; a Mac's LaunchAgent - for AFO's own name only, the old names have none."""
+    if os.environ.get(RUN_STORE_ENV, "").lower() == "memory":
         return MemoryRunStore()
-    return RegistryRunStore(name)
+    if os.name == "nt":
+        return RegistryRunStore(name)
+    if sys.platform == "darwin" and name == RUN_VALUE:
+        return LaunchAgentStore()
+    return MemoryRunStore()
 
 
 def renamed(store: RunStore, olds: list[RunStore]) -> None:
@@ -161,9 +210,9 @@ def login_program(value: str) -> Path:
 
 def copy_folder(program: Path) -> Path:
     """The AFO copy a Python belongs to: <copy>\\python\\pythonw.exe (installed), <copy>\\.venv\\Scripts\\pythonw.exe (a
-    checkout)."""
+    checkout; a Mac's: <copy>/.venv/bin/python3)."""
     folder = program.parent
-    if folder.name.lower() == "scripts":
+    if folder.name.lower() in ("scripts", "bin"):
         folder = folder.parent
     return folder.parent if folder.name.lower() in ("python", ".venv", "venv") else folder
 
@@ -177,7 +226,7 @@ def login_other(value: str | None) -> Path | None:
         return None
     theirs = login_program(value).parent
     ours = Path(sys.executable).parent
-    if os.path.normcase(os.path.abspath(theirs)) == os.path.normcase(os.path.abspath(ours)):
+    if samepath.key(os.path.abspath(theirs)) == samepath.key(os.path.abspath(ours)):  # as the disk compares names
         return None
     return copy_folder(login_program(value))
 
@@ -200,7 +249,7 @@ def llama_swap_script() -> Path:
         return configured_start
     if DEFAULT_LLAMA_SWAP_START.is_file():
         return DEFAULT_LLAMA_SWAP_START
-    return found_start if found_start is not None else engines_home() / "llama-swap" / "llama-swap.exe"
+    return found_start if found_start is not None else engines_home() / "llama-swap" / SWAP_PROGRAM
 
 
 def start_source() -> str:
@@ -260,15 +309,12 @@ def _listening_pythons() -> list[int]:
     """The ports Python programs other than this hub listen on here, loopback or every address: where another AFO
     hub may be (the installed copy and the development folder each run one - the audit of complaint 16, point 3)."""
     me, ports = os.getpid(), set()
-    with contextlib.suppress(psutil.Error, OSError):
-        for conn in psutil.net_connections(kind="tcp"):
-            if conn.status != psutil.CONN_LISTEN or not conn.laddr or not conn.pid or conn.pid == me:
-                continue
-            if conn.laddr.ip not in ("127.0.0.1", "0.0.0.0", "::1", "::"):
-                continue
-            with contextlib.suppress(psutil.Error, OSError):
-                if psutil.Process(conn.pid).name().lower().startswith("python"):
-                    ports.add(conn.laddr.port)
+    for pid, address, port in processes.listening_sockets():
+        if pid == me or address not in ("127.0.0.1", "0.0.0.0", "::1", "::"):
+            continue
+        with contextlib.suppress(psutil.Error, OSError):
+            if psutil.Process(pid).name().lower().startswith("python"):
+                ports.add(port)
     return sorted(ports)
 
 
@@ -360,7 +406,8 @@ def checked_choice(path: str, kinds: tuple[str, ...], what: str, *, here_only: b
     if not found.is_absolute() or not found.is_file():
         raise ChoiceError(tr("{what}: нет такого файла — {path}", what=what, path=path))
     if found.suffix.lower() not in kinds:
-        raise ChoiceError(tr("{what}: нужен файл {kinds}", what=what, kinds=tr(" или ").join(kinds)))
+        shown = [kind or SWAP_PROGRAM for kind in kinds]  # "" - a Mac's program, without an extension
+        raise ChoiceError(tr("{what}: нужен файл {kinds}", what=what, kinds=tr(" или ").join(shown)))
     if kinds == CONFIG_KINDS:
         try:
             llama_config.model_blocks(llama_config.read(found))
@@ -403,14 +450,21 @@ async def find_running(db, url: str) -> bool:
     return True
 
 
-def start_command(script: Path, url: str) -> list[str] | str:
-    """The command for a script, or for llama-swap.exe with the config and the address it should listen on.
+def is_program(path: Path) -> bool:
+    """llama-swap itself - told its config and where to listen - not a script that says them: an .exe on Windows, a
+    file without an extension on a Mac (llama-swap's builds for it)."""
+    return path.suffix.lower() == ".exe" if os.name == "nt" else not path.suffix
 
-    A script is called inside quotes that cmd keeps (the settings' audit, Н55): `cmd /c <path>` read `&`, `(`, `)`
-    of a folder's name as cmd's own signs and split the path - `/s` takes off only the outer pair, and inside the
-    inner one they are letters. (A `%` in a path cmd still reads as its own: rare in a folder's name.)"""
-    if script.suffix.lower() != ".exe":
-        return f'cmd.exe /d /s /c "call "{script}""'
+
+def start_command(script: Path, url: str) -> list[str] | str:
+    """The command for a script - Windows' cmd, a Mac's `/bin/sh` (it needs no x bit and no #! line) - or for
+    llama-swap itself with the config and the address it should listen on.
+
+    On Windows a script is called inside quotes that cmd keeps (the settings' audit, Н55): `cmd /c <path>` read `&`,
+    `(`, `)` of a folder's name as cmd's own signs and split the path - `/s` takes off only the outer pair, and inside
+    the inner one they are letters. (A `%` in a path cmd still reads as its own: rare in a folder's name.)"""
+    if not is_program(script):
+        return f'cmd.exe /d /s /c "call "{script}""' if os.name == "nt" else ["/bin/sh", str(script)]
     from .llama_config import config_path
 
     parts = urlsplit(url)
@@ -501,6 +555,10 @@ def free_port(host: str, ports: list[int]) -> int | None:
         if processes.listener(port) is not None:
             continue
         with socket.socket() as probe:
+            if os.name != "nt":  # bound as the server binds there (asyncio, uvicorn): the closed connections a stopped
+                # hub left on its port (TIME_WAIT) do not hold it - a Mac took its own port, freed a moment ago, for
+                # taken, and the hub moved its address at a restart (M1.7); on Windows the flag would take a held port
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 probe.bind((host, port))
             except OSError:
@@ -543,7 +601,7 @@ def keep_hub_port(conn: sqlite3.Connection, wanted: int | None, port: int) -> No
 
 async def llama_swap_url(db, url: str) -> str:
     """Where llama-swap listens (39.2): its default port - or, when another program holds it (Tomcat on 8080) and the
-    llama-swap AFO starts is a program it tells where to listen (an .exe, not a script), a free port after it, kept
+    llama-swap AFO starts is a program it tells where to listen (is_program, not a script), a free port after it, kept
     in the database. AFO's llama-swap still running on the kept port (it outlives the hub, D2) is found there; with
     nothing there and the default free, back on the default."""
     from .resources import llama_swap_answers
@@ -554,7 +612,7 @@ async def llama_swap_url(db, url: str) -> str:
     kept = await db.acall(_kept_port)
     if kept and await llama_swap_answers(_with_port(url, kept)):
         return _with_port(url, kept)
-    if await asyncio.to_thread(port_taken, url) is None or llama_swap_script().suffix.lower() != ".exe":
+    if await asyncio.to_thread(port_taken, url) is None or not is_program(llama_swap_script()):
         await db.acall(lambda conn: _keep_port(conn, None))
         return url
     default = parts.port or 8080
@@ -578,14 +636,16 @@ async def answers(url: str, transport: httpx.AsyncBaseTransport | None = None) -
 
 
 def spawn(command: list[str] | str, cwd: Path, log_file: Path) -> None:
-    """The command on its own, hidden: it outlives the hub (D2). Inside a job that forbids leaving, it ends with it."""
+    """The command on its own, hidden: it outlives the hub (D2). Inside a job that forbids leaving, it ends with it. A
+    process group of its own on Windows, a session of its own on a Mac (M1.3а): Ctrl+C to the hub is not its end."""
     log_file.parent.mkdir(parents=True, exist_ok=True)
     flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
     with open(log_file, "ab") as out:
         for extra in (BREAKAWAY, 0) if os.name == "nt" else (0,):
             try:
                 subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                 creationflags=flags | extra, close_fds=True)  # fmt: skip
+                                 creationflags=flags | extra, close_fds=True,
+                                 start_new_session=os.name != "nt")  # fmt: skip
                 return
             except PermissionError:
                 continue
@@ -673,7 +733,7 @@ class SwapKeeper:
         if not await self._db.acall(llama_swap_wanted):
             return tr("выключено «Хаб сам запускает llama-swap»")
         script = llama_swap_script()
-        if script.suffix.lower() != ".exe":
+        if not is_program(script):
             return tr("llama-swap запускает скрипт {script} — перезапустите llama-swap сами", script=script)
         if sharing := await hubs_sharing(self.url):
             return tr("через этот llama-swap работает другой хаб AFO (порт {port}) — его не трогаю",

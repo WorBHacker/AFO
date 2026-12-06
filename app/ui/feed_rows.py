@@ -8,6 +8,7 @@ catalog syncs). Each item belongs to a group the feed can be filtered by.
 
 from __future__ import annotations
 
+import sys
 from datetime import datetime
 from typing import Any
 
@@ -230,7 +231,9 @@ def describe(event: dict[str, Any], *, projects: dict[str, str], chats: dict[str
         case "telegram.unlinked":
             return item("all", "chat", tr("Telegram-чат отвязан"))
         case "autostart.changed":
-            login = tr("AFO запускается при входе в Windows") if p.get("login") else tr("без автозапуска при входе")
+            on = tr("AFO запускается при входе в macOS") if sys.platform == "darwin" else \
+                tr("AFO запускается при входе в Windows")  # fmt: skip
+            login = on if p.get("login") else tr("без автозапуска при входе")
             swap = tr("llama-swap запускает хаб") if p.get("llama_swap") else tr("llama-swap — вручную")
             return item("all", "power", tr("Запуск изменён"), f"{login}; {swap}")
         case "editor.command":

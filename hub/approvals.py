@@ -24,7 +24,6 @@ import contextlib
 import difflib
 import json
 import ntpath
-import os
 import re
 import sqlite3
 import uuid
@@ -35,7 +34,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from common import invisible
+from common import invisible, samepath
 from common.i18n import N_, tr
 
 from . import changes, gpu_card, projects
@@ -148,6 +147,17 @@ DESTRUCTIVE = Reading(
     r"|\bformat\s+[a-z]:|\b(?:Format-Volume|Clear-Disk|Initialize-Disk|Remove-Partition|diskpart)\b"
     r"|\breg(?:\.exe)?\s+delete\b|\bRemove-ItemProperty\b|\bbcdedit\b"
     r"|\bdrop\s+(?:table|database)\b|\btruncate\s+table\b|\b(?:shutdown|Stop-Computer|Restart-Computer|mkfs)\b"
+    # a Mac's (the macOS plan, M1.4в): root's rights; AppleScript, which drives any program; the keychain's passwords
+    # and trust; settings; the system's protection, Time Machine; the computer itself. `security` and `defaults` -
+    # where a command begins. What a Mac's command must have after its word is among the heads and tails below
+    r"|\b(?:sudo|doas)\b|\bosascript\b"
+    r"|(?:^|[;&|({`]|\$\(|\b(?:sudo|exec|xargs)\s)\s*(?:security\s+(?:delete-|dump-|export\b|unlock-|set-|import\b"
+    r"|add-|remove-|authorizationdb\b|trust-settings-|find-(?:generic|internet)-password\b)"
+    r"|defaults\s+(?:-currentHost\s+|-host\s+\S+\s+)?(?:write|delete|remove|import|rename)\b)"
+    r"|\bcsrutil\s+(?:disable|enable|clear|authenticated-root)\b"
+    r"|\bfdesetup\s+(?:disable|enable|changerecovery|removerecovery|remove|add)\b"
+    r"|\bnvram\s+(?:-[cd]|(?!-)[^\s;&|=]+=)|\btmutil\s+(?:delete\w*|thinlocalsnapshots|disable\w*|removedestination)\b"
+    r"|\bpmset\s+-[abcu]\b|\bsystemsetup\s+-set|\b(?:reboot|halt)\b"
     # a string run as code
     r"|\b(?:iex|Invoke-Expression)\b",
     [
@@ -160,6 +170,38 @@ DESTRUCTIVE = Reading(
         (r"\bcipher\b", [r"\s/w"], False),
         # what the person cannot read before it runs: an encoded PowerShell command
         (r"\b(?:powershell|pwsh)(?:\.exe)?\b", [r"\s-(?:e|ec|en\w*)\s+[A-Za-z0-9+/=]{8,}"], True),
+        # a Mac's (M1.4в): disks, services and what starts at login, the system's protection, users, many files
+        # deleted by find - each command's word with what it must have after it in the same command
+        (
+            r"\bdiskutil\b",
+            [
+                r"\b(?:erase\w*|zeroDisk|randomDisk|secureErase|partitionDisk|reformat"
+                r"|delete(?:Volume|Container|Partition|Snapshot)|splitPartition|mergePartitions"
+                r"|resize(?:Volume|Container))\b"
+            ],
+            False,
+        ),
+        (r"\bdd\b", [r"\bof=/dev/"], False),
+        (
+            r"\blaunchctl\b",
+            [
+                r"\b(?:load|unload|bootstrap|bootout|enable|disable|remove|kickstart|kill|submit|setenv"
+                r"|unsetenv|config|reboot)\b"
+            ],
+            False,
+        ),
+        (r"\bspctl\b", [r"\s--(?:master-|global-)?(?:disable|enable|add|remove)\b"], False),
+        (r"\bdscl\b", [r"\s-(?:delete|create|passwd|append|merge|change)\b"], False),
+        (
+            r"\bsysadminctl\b",
+            [
+                r"\s-(?:delete|addUser|resetPasswordFor|secureToken(?:On|Off)|guestAccount|autologin"
+                r"|screenLock|\w+GuestAccess)"
+            ],
+            False,
+        ),
+        (r"\bxattr\b", [r"\s(?:-[a-z]*c|-[a-z]*d\s+com\.apple\.quarantine)"], False),
+        (r"\bfind\b", [r"\s-(?:delete\b|exec(?:dir)?\s+rm\b)"], False),
     ],
     git=[
         (r"push\b|restore\b|stash\s+(?:drop|clear)\b|reflog\s+(?:expire|delete)\b|filter-(?:branch|repo)\b", []),
@@ -181,7 +223,9 @@ NETWORK = Reading(
     r"|\byarn\s+(?:add|dlx)\b|\b(?:npx|uvx|bunx)\b|\bcurl\b|\bwget\b|\bInvoke-(?:WebRequest|RestMethod)\b|\biwr\b"
     r"|\birm\b|\bNet\.(?:WebClient|Sockets)\b|\bDownload(?:String|File|Data)\b|\bStart-BitsTransfer\b|\bbitsadmin\b"
     r"|\bdocker\s+(?:pull|push)\b|\bwinget\b|\bchoco\b|\bscoop\b|\bcargo\s+(?:install|add)\b"
-    r"|\bgo\s+(?:get|install)\b|\bssh\b|\bscp\b",
+    r"|\bgo\s+(?:get|install)\b|\bssh\b|\bscp\b"
+    r"|\bbrew\s+(?:install|reinstall|upgrade|update|fetch|tap|bundle)\b|\bsoftwareupdate\b|\bport\s+(?:install|"
+    r"selfupdate|upgrade)\b|\bgem\s+install\b|\bmas\s+(?:install|upgrade)\b",  # a Mac's (M1.4в)
     [(r"\bcertutil\b", ["-urlcache"], False)],
     git=[(r"(?:clone|pull|fetch|ls-remote|submodule\s+update)\b", [])],
 )
@@ -201,7 +245,8 @@ OPAQUE = Reading(
 # decoded text run: a line that launches something and decodes something. Two plain searches in a line - as one more
 # branch of OPAQUE they looked to the line's end from every position of it, and a long command in one line held the
 # hub for seconds (the audit of internal errors, ВО45)
-LAUNCH = re.compile(r"\b(?:exec|eval|system|popen|subprocess|spawn\w*|execSync|child_process|Start-Process)\b",
+LAUNCH = re.compile(r"\b(?:exec|eval|system|popen|subprocess|spawn\w*|execSync|child_process|Start-Process)\b"
+                    r"|\|\s*(?:ba|z|da|k)?sh\b(?!\s+-n\b)|\b(?:ba|z|da|k)?sh\s+-c\b",  # a shell given the text (M1.4в)
                     re.IGNORECASE)  # fmt: skip
 DECODING = re.compile(r"b64decode|base64|fromhex|unhexlify|decompress|\batob\b|\bchr\s*\(|fromCharCode|\[char\]",
                       re.IGNORECASE)  # fmt: skip
@@ -350,7 +395,7 @@ def hub_data(tool: str, data: dict[str, Any], root: Path | None = None) -> bool:
     folder = projects.HUB_DATA
     inside = projects.private_part(root) if root is not None else ""
     own = ""
-    if folder is not None and root is not None and root.resolve().is_relative_to(folder.resolve()):
+    if folder is not None and root is not None and samepath.inside(root.resolve(), folder.resolve()):
         own = root.resolve().as_posix().casefold()
     for text in spellings(str(data.get("command", ""))):
         flat = text.replace("\\", "/")
@@ -406,6 +451,8 @@ def written(tool: str, data: dict[str, Any], root: Path | None) -> Path | None:
     name = _named(tool, data)
     if not name:
         return None
+    if tool in HUB_WRITES and root is not None:  # as the hub's own tools read it: `\` a folder's on a Mac too
+        return projects.joined(root, name.strip())
     path = Path(name.strip())
     if not path.is_absolute():
         if root is None:
@@ -448,7 +495,7 @@ def in_project(tool: str, data: dict[str, Any], root: Path | None, others: Seque
             if path.drive.casefold() != folder.drive.casefold():
                 continue  # another drive or a share: not looked at
             real, home = real or path.resolve(), folder.resolve()
-            if real.is_relative_to(home) and not projects.private(home, real):
+            if samepath.inside(real, home) and not projects.private(home, real):
                 return True
         return False
     except projects.ProjectError, OSError, ValueError:
@@ -465,7 +512,7 @@ def trusted_write(tool: str, data: dict[str, Any], root: Path | None, others: Se
         return None
     path, folder = written(tool, data, root), projects.HUB_DATA
     try:
-        if path is not None and folder is not None and path.resolve().is_relative_to(folder.resolve()):
+        if path is not None and folder is not None and samepath.inside(path.resolve(), folder.resolve()):
             return TRUSTED_NEVER
     except OSError, ValueError:
         pass
@@ -504,9 +551,10 @@ def _lands(tool: str, data: dict[str, Any], root: Path | None, others: Sequence[
 
 
 def _same(path: Path) -> str:
-    """One spelling for one file: resolved, in Windows' case ('' for a path that does not resolve)."""
+    """One spelling for one file: resolved, as its disk compares names - Windows' case, a Mac's case and NFC
+    (common/samepath.py; '' for a path that does not resolve)."""
     try:
-        return os.path.normcase(path.resolve())
+        return samepath.key(path.resolve())
     except OSError, ValueError:
         return ""
 

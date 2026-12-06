@@ -17,7 +17,7 @@ from PySide6 import __version__ as pyside_version
 from PySide6.QtCore import QSettings, QtMsgType, qInstallMessageHandler
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
-from common import __version__, crashes
+from common import __version__, crashes, shellpath
 from common.logging_setup import setup_logging
 from common.paths import data_paths
 from hub.secret_filter import clean
@@ -39,6 +39,7 @@ def main(argv: list[str] | None = None) -> int:
     log = setup_logging("app", redact=clean)
     logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per hub call is noise
     log.info("AFO app %s (PySide6 %s)", __version__, pyside_version)
+    shellpath.adopt()  # a Mac started from the Finder: the login shell's PATH, for the hub and VS Code too (M1.5в)
     paths = data_paths().ensure()
     # one AFO (43.1): who holds the lock is the window, and only the window reads and writes app-crash.log (ВО4) - a
     # second start found there the living window's record of an exception Windows had caught, with no end of its

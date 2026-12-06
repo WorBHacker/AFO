@@ -2,6 +2,10 @@
 and read without being marked read, as data; a letter sent only through a card, every time; a cloud model reads no
 mail (D10); a new letter starts a schedule's task (9.7)."""
 
+import socket
+import sys
+import time
+
 import pytest
 
 from hub import mail as ml
@@ -51,6 +55,18 @@ def test_the_mailbox_itself(servers):
     assert sent["message"]["Subject"] == "Re: Встреча" and sent["message"].get_content().strip() == "Буду."
     with pytest.raises(ml.MailError, match="refused the login"):
         ml.Mailbox(ml.check_account(servers.account()), "wrong").letters()
+
+
+def test_the_smtp_server_is_greeted_without_a_lookup_of_the_computers_name(servers):
+    """Found at M1.7: smtplib greets the server by the computer's full name, `socket.getfqdn()` - on a Mac a lookup
+    in the network of 5 s here, more on GitHub's Mac: each check and each letter waited for it, and a run's letter
+    outlasted its wait. The name is the computer's own; on Windows as before."""
+    box = ml.Mailbox(ml.check_account(servers.account()), PASSWORD)
+    started = time.monotonic()
+    box.check()
+    box.send(["ivan@example.org"], "Встреча", "Буду.")
+    assert time.monotonic() - started < 2.0
+    assert servers.box.greeted[-1] == (socket.gethostname() if sys.platform == "darwin" else socket.getfqdn())
 
 
 def test_mail_through_an_autonomous_run(hub, servers):  # noqa: F811

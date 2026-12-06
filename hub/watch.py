@@ -43,6 +43,8 @@ from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 from watchdog.observers.api import ObservedWatch
 
+from common import samepath
+
 from . import projects
 from .projects import CACHES, Project, ProjectError
 
@@ -93,32 +95,37 @@ class Batch:
         self.git = self.git or other.git
 
 
-def _norm(path: str) -> str:
-    return os.path.normcase(os.path.normpath(path))
+def _norm(path: str, fold: bool) -> str:
+    """`path` as its disk compares names (common/samepath.py): Windows' normcase; on a Mac NFC, and without case where
+    the disk takes names so (M1.7: a project added as `~/proj` and its folder `Proj`, or a name the person typed in NFC
+    and the folder's in NFD - the events came for a path that was not the project's, and none were reported)."""
+    return samepath.spelled(os.path.normpath(path), fold)
 
 
-def relative(root: str, path: str, ignore: Iterable[str] = ()) -> str | None:
-    """`path` relative to `root` (posix), or None when it is outside the root or inside an ignored folder.
-    `root` and `ignore` are normalized (_norm)."""
-    norm = _norm(path)
-    if any(norm == i or norm.startswith(i + os.sep) for i in ignore):
+def relative(root: str, path: str, ignore: Iterable[str] = (), *, fold: bool | None = None) -> str | None:
+    """`path` relative to `root` (posix, its names as `path` spells them), or None when it is outside the root or inside
+    an ignored folder. `fold` - the root's disk takes names without case (None: asked of the disk)."""
+    if fold is None:
+        fold = samepath.folds(root)
+    norm, root = _norm(path, fold), _norm(root, fold)
+    if any(norm == i or norm.startswith(i + os.sep) for i in (_norm(i, fold) for i in ignore)):
         return None
     if norm == root:
         return ""
     if not norm.startswith(root + os.sep):
         return None
-    return os.path.normpath(path)[len(root) + 1 :].replace("\\", "/")
+    # by names, not letters: a name in NFD is longer than in NFC
+    return "/".join(os.path.normpath(path).split(os.sep)[root.count(os.sep) + 1 :])
 
 
-def sort_event(
-    root: str, kind: str, src: str, dest: str = "", *, is_dir: bool = False, ignore: Iterable[str] = ()
-) -> Batch:
+def sort_event(root: str, kind: str, src: str, dest: str = "", *, is_dir: bool = False, ignore: Iterable[str] = (),
+               fold: bool | None = None) -> Batch:  # fmt: skip
     """One raw file-system event as a Batch (empty when it is noise)."""
     batch = Batch()
     if kind not in CHANGES:
         return batch
     for path in (src, dest) if kind == "moved" else (src,):
-        rel = relative(root, path, ignore)
+        rel = relative(root, path, ignore, fold=fold)
         if not rel:
             continue
         if rel == ".git" or rel.startswith(".git/"):
@@ -144,7 +151,8 @@ class _Handler(FileSystemEventHandler):
     def __init__(self, watcher: ProjectWatcher, project_id: str, root: str):
         self._watcher = watcher
         self._project_id = project_id
-        self._root = _norm(root)
+        self._fold = samepath.folds(root)  # asked of the disk once: the observer's thread sorts every event
+        self._root = _norm(root, self._fold)
 
     def on_any_event(self, event: FileSystemEvent) -> None:
         batch = sort_event(
@@ -154,6 +162,7 @@ class _Handler(FileSystemEventHandler):
             os.fsdecode(event.dest_path) if event.dest_path else "",
             is_dir=event.is_directory,
             ignore=self._watcher.ignore,
+            fold=self._fold,
         )
         if batch:
             self._watcher.from_thread(self._project_id, batch)
@@ -174,7 +183,7 @@ class ProjectWatcher:
         self._anew: set[str] = set()  # watched anew at the last check: another folder under the same name
         self._unsteady: set[str] = set()  # their disk gives a folder another id each time: ids are not compared
         self._missing: set[str] = set()
-        self.ignore = tuple(_norm(str(p)) for p in ignore)  # folders never reported, e.g. the hub's own data
+        self.ignore = tuple(os.path.normpath(p) for p in ignore)  # folders never reported, e.g. the hub's own data
         self._flush_s, self._flush_max_s = flush_s, flush_max_s
         self._last: dict[str, float] = {}  # project -> when its latest event came (the loop's clock)
         self._loop: asyncio.AbstractEventLoop | None = None

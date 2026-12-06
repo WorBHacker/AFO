@@ -54,8 +54,14 @@ def test_paths_stay_inside_the_project(repo):
     root = repo.resolve()
     assert projects.resolve_inside(root, "src/app.py") == root / "src" / "app.py"
     assert projects.resolve_inside(root, "\\src\\app.py") == root / "src" / "app.py"
-    # "C:" alone would be the current folder of the project's own drive - inside; another drive is not
-    for escape in ("../outside.txt", "src/../../outside.txt", str(root.parent / "outside.txt"), "Z:/elsewhere"):
+    # a full path into the project is that file - on a Mac it was taken from the project's root, a folder of the
+    # path's names made inside it (the macOS plan, M1.4б: a goal's «не трогать» did not hold it)
+    assert projects.resolve_inside(root, str(root / "src" / "app.py")) == root / "src" / "app.py"
+    # "C:" alone would be the current folder of the project's own drive - inside; another drive is not; a Mac's path
+    # from its root is a full one
+    escapes = ["../outside.txt", "src/../../outside.txt", str(root.parent / "outside.txt")]
+    escapes += ["Z:/elsewhere"] if os.name == "nt" else ["/src/app.py"]
+    for escape in escapes:
         with pytest.raises(ProjectError, match="leaves the project"):
             projects.resolve_inside(root, escape)
 
@@ -300,6 +306,9 @@ def test_a_models_search_and_diff_leave_the_hub_free(api, tmp_path):
     searched, in_search = longest_pause(lambda: api.get(f"/v1/projects/{pid}/search", headers=model,
                                                         params={"q": "two", "limit": 5000}))  # fmt: skip
     diffed, in_diff = longest_pause(lambda: api.get(f"/v1/projects/{pid}/diff", headers=model))
-    assert len(searched["files"]) == len(files) and ".env" not in {f["path"] for f in searched["files"]}
-    assert diffed["diff"].count("+two") > 1000 and "a/.env" not in diffed["diff"]
+    if os.name == "nt":
+        assert len(searched["files"]) == len(files) and ".env" not in {f["path"] for f in searched["files"]}
+        assert diffed["diff"].count("+two") > 1000 and "a/.env" not in diffed["diff"]
+    else:  # a Mac lists no file's other names: one that has several is left out, as a secret's might be (M1.7)
+        assert searched["files"] == [] and "+two" not in diffed["diff"]
     assert max(in_search, in_diff) < 0.5, f"the hub stood still: {in_search:.2f} s, {in_diff:.2f} s"  # it was 3.4 s

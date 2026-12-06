@@ -1,0 +1,84 @@
+# AFO's tests on GitHub's machines (the macOS plan, M1.0; the user's word 2026-12-04: «Да, CI сначала»): each push of
+# the Mac working branch runs ruff and the whole set of tests (M1.7) - on Windows with a real ConPTY and
+# requirements.lock, on a Mac with Apple Silicon and requirements-macos.lock, Python 3.14.7 on both. Each system's set
+# goes in three parts at once (the whole was 28 minutes on the author's Mac, module by module - longer on GitHub's
+# machines than a job's 40). tests/test_computer.py drives the real windows of the machine: not here (M5.4). The
+# whole pytest on the developer's Windows still closes a stage.
+name: tests
+
+on:
+  push:
+    branches: ["claude/mac-version-286b50"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:  # a newer push of the same branch: the older run is of no use
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} - ${{ matrix.part }}
+    strategy:
+      fail-fast: false  # one system or part failing does not hide what the others say
+      matrix:
+        os: [windows-2025, macos-26]  # macos-26: Apple Silicon; macos-14 is retired (GitHub, 2026-11)
+        part: [window, goals, rest]
+        include:
+          - os: windows-2025
+            lock: requirements.lock
+          - os: macos-26
+            lock: requirements-macos.lock
+          - part: window  # the window's tests, the Studio, installs and tuning: about 10 minutes on a Mac
+            # tuning first: a hang's dump shows its threads, not a hundred left by the window's tests before it
+            tests: >-
+              tests/test_tuning.py tests/test_model_install.py tests/test_ui.py tests/test_ui_bounds.py
+              tests/test_visual.py
+          - part: goals  # goals and the hub's parts together: about 8 minutes
+            tests: tests/test_goals.py tests/test_together.py
+          - part: rest  # every other module: about 10 minutes
+            tests: >-
+              tests --ignore=tests/test_computer.py --ignore=tests/test_ui.py --ignore=tests/test_ui_bounds.py
+              --ignore=tests/test_visual.py --ignore=tests/test_model_install.py --ignore=tests/test_tuning.py
+              --ignore=tests/test_goals.py --ignore=tests/test_together.py
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      QT_QPA_PLATFORM: offscreen  # the window's tests draw without a screen
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14.7"
+      # the tests take a program's files from beside its Python, and its pyvenv.cfg: as on the developer's computer
+      - name: The program's own environment, .venv (Windows)
+        if: runner.os == 'Windows'
+        run: python -m venv .venv
+      # on a Mac uv's own CPython, as the developer's: python.org's is a framework build - a copy of its program starts
+      # Python.app, a process the hub does not take for the program it copied (test_tray, M1.7)
+      - name: The program's own environment, .venv (Mac)
+        if: runner.os != 'Windows'
+        run: |
+          python -m pip install --disable-pip-version-check uv==0.13.12
+          uv=$(python -c "import uv; print(uv.find_uv_bin())")  # itself: `python -m uv` takes the Python it ran on
+          "$uv" python install 3.14.7
+          "$uv" venv --seed --python "$("$uv" python find --managed-python 3.14.7)" .venv
+          .venv/bin/python -c "import sys; print(sys.base_prefix); assert '/uv/python/' in sys.base_prefix"
+      - name: Its Python first (Windows)
+        if: runner.os == 'Windows'
+        run: Add-Content $env:GITHUB_PATH "$env:GITHUB_WORKSPACE\.venv\Scripts"
+      - name: Its Python first (Mac)
+        if: runner.os != 'Windows'
+        run: echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+      - name: The libraries at their tested versions
+        run: python -m pip install --disable-pip-version-check -r ${{ matrix.lock }} -e . --no-deps
+      - name: ruff
+        if: matrix.part == 'rest'  # once a system
+        run: |
+          python -m ruff check hub tests app common
+          python -m ruff format --check hub tests app common
+      - name: The tests
+        run: python -m pytest ${{ matrix.tests }}

@@ -166,7 +166,7 @@ Item {
                         tip: Terminals.panelOpen ? qsTr("Скрыть терминалы (Ctrl+J)") : qsTr("Терминалы проекта (Ctrl+J)")
                         onClicked: Terminals.setPanelOpen(!Terminals.panelOpen)
                     }
-                    IconButton { iconName: "external"; tip: qsTr("Открыть в проводнике"); onClicked: Projects.openFolder("") }
+                    IconButton { iconName: "external"; tip: Qt.platform.os === "osx" ? qsTr("Открыть в Finder") : qsTr("Открыть в проводнике"); onClicked: Projects.openFolder("") }
                     IconButton { iconName: "copy"; tip: qsTr("Копировать путь"); onClicked: Projects.copyPath("") }
                     IconButton { iconName: "refresh"; tip: qsTr("Обновить (F5)"); onClicked: Projects.refresh() }
                     IconButton {
@@ -1295,7 +1295,7 @@ Item {
                 IconButton {
                     anchors.verticalCenter: parent.verticalCenter
                     iconName: "external"
-                    tip: qsTr("Показать в проводнике")
+                    tip: Qt.platform.os === "osx" ? qsTr("Показать в Finder") : qsTr("Показать в проводнике")
                     onClicked: Projects.openFolder(view.file.path)
                 }
                 IconButton {

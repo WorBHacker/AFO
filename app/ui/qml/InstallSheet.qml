@@ -577,7 +577,7 @@ Sheet {
                     anchors.rightMargin: 6
                     anchors.verticalCenter: parent.verticalCenter
                     iconName: "folder"
-                    tip: qsTr("Показать в проводнике")
+                    tip: Qt.platform.os === "osx" ? qsTr("Показать в Finder") : qsTr("Показать в проводнике")
                     onClicked: App.showFile(local.modelData.path)
                 }
                 Item {

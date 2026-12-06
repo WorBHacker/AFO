@@ -7,8 +7,9 @@ a sandbox, HTTP requests to allowed addresses with the user's keys, and a word t
         through the secret filter. Writing asks, with the diff (D17).
     run_python - a script in the run's own folder (data/sandbox/<run>), a time limit and a memory limit for it and
         every process it starts (a Windows job: the limit stops them all, D46), in a Windows AppContainer (D46, step
-        13.14; hub/appcontainer.py): the standard library of a copy of the hub's Python, its own folder only, no
-        network unless allowed and never this computer's addresses. Still always asked, with its code.
+        13.14; hub/appcontainer.py) - on a Mac in its session and sandbox (M1.3г, M1.4г; hub/macsandbox.py): the
+        standard library of the hub's Python, its own folder only, no network unless allowed and never this
+        computer's addresses. Still always asked, with its code.
     http_request - GET or POST to an address: asked each time (D19) unless its host is on the allowed list (settings
         «agent.domains», a few documentation sites at first); `key` names one of the user's own API keys from
         Connections - the hub adds it to the request, the model never sees it, and only for that key's own host.
@@ -29,10 +30,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import psutil
+
+from common import samepath
 from common.i18n import N_, tr
 from common.paths import app_home
 
-from . import appcontainer, changes, projects, winjob
+from . import appcontainer, changes, macsandbox, projects, winjob
 from .db import utc_now
 from .secret_filter import clean, is_secret_file
 
@@ -76,7 +80,7 @@ TOOLS: list[dict[str, Any]] = [
      "parameters": {"type": "object", "properties": {"path": PATH, "content": {"type": "string"}},
                     "required": ["path", "content"]}},
     {"name": "run_python", "description": "Run a Python script in your own sandbox folder (its working directory; "
-     "files you make there stay for this task). It runs in a Windows container: the standard library only, no files "
+     "files you make there stay for this task). It runs in the system's sandbox: the standard library only, no files "
      "outside that folder (read others with folder_read and put what you need into the script), no network unless "
      "the task allows it, and never this computer's own addresses; a time limit and 2 GB of memory for it and what "
      "it starts. The user approves each script, seeing its code. Print what you need: the output comes back (its "
@@ -185,11 +189,11 @@ def _new_folder(typed: str) -> str:
     if not path.is_absolute() or not path.is_dir():
         raise AgentToolError(tr("«{path}»: такой папки на этом компьютере нет", path=str(path)))
     resolved = path.resolve()
-    if resolved == Path(resolved.anchor):
+    if _whole_drive(resolved):
         raise AgentToolError(tr("весь диск — слишком много: выберите папку"))
     # (the settings' audit, Н7) the user's folder whole is as much as a drive: every program's data and keys
     home = Path.home().resolve()
-    if home.is_relative_to(resolved):
+    if samepath.inside(home, resolved):
         raise AgentToolError(tr(WHOLE_PROFILE, path=str(resolved)))
     if home / "AppData" in (resolved, resolved.parent):
         raise AgentToolError(tr(ALL_PROGRAMS, path=str(resolved)))
@@ -206,6 +210,21 @@ def site(text: Any) -> str | None:
     except UnicodeError:
         return None
     return host if re.fullmatch(r"(?:[a-z0-9-]+\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)", host) else None
+
+
+def _whole_drive(path: Path) -> bool:
+    """A drive's root - or, where disks are mounted in folders (a Mac's: /System/Volumes/Data, /Volumes/…; the macOS
+    plan, M1.4б), a folder a disk is mounted in. A Mac's stat gives its volumes one device number, so the system's
+    list of mounts is asked, not `os.path.ismount`."""
+    if path == Path(path.anchor):
+        return True
+    if os.name == "nt":
+        return False
+    try:
+        mounts = {samepath.key(found.mountpoint) for found in psutil.disk_partitions(all=True)}
+    except psutil.Error, OSError:
+        return False
+    return samepath.key(path) in mounts
 
 
 def check_domains(value: Any) -> list[str]:
@@ -254,7 +273,8 @@ Allowed = sqlite3.Connection | list[dict[str, Any]]  # the database, or the fold
 def allowed_path(where: Allowed, raw: str, *, write: bool = False, cloud: bool = False) -> Path:
     """The path, if it lies inside an allowed folder (for writing: one allowed for writing; for a cloud model's
     reading: one the user let the cloud see - by default none is, as a project is local-only, D10, D46). Never in the
-    hub's data folder, even inside an allowed one, and never a hard link of a secret file (D46, step 13.12).
+    hub's data folder, even inside an allowed one, and never a hard link of a secret file (D46, step 13.12). As the
+    disk compares names (common/samepath.py: on a Mac `DATA/hub.db` is the hub's database too).
 
     `where`: the database, or the list of folders read from it - the agent's tools read the list under the
     database's lock and look at the disk without it (the settings' audit, Н29)."""
@@ -264,12 +284,12 @@ def allowed_path(where: Allowed, raw: str, *, write: bool = False, cloud: bool =
     if not path.is_absolute():
         raise AgentToolError("give a full path inside an allowed folder")
     resolved = path.resolve()
-    if projects.HUB_DATA is not None and resolved.is_relative_to(projects.HUB_DATA):
+    if projects.HUB_DATA is not None and samepath.inside(resolved, projects.HUB_DATA):
         raise AgentToolError("not done: the hub's own data (its database, tokens, logs) is not for agents")
     if projects.linked_secret(resolved):  # a hard link (D46, step 13.12)
         raise AgentToolError("not done: this file has another name that is a file of secrets or the hub's own data")
     rows = folders(where) if isinstance(where, sqlite3.Connection) else where
-    inside = [f for f in rows if resolved.is_relative_to(Path(f["path"]))]
+    inside = [f for f in rows if samepath.inside(resolved, f["path"])]
     for folder in inside:
         if (folder["write"] or not write) and (folder.get("cloud") or not cloud):
             return resolved
@@ -325,10 +345,11 @@ def sandbox_dir(root: Path, run_id: str) -> Path:
 
 
 def run_python(folder: Path, code: str, timeout_s: int, *, network: bool) -> tuple[str, bool]:
-    """The script in its folder, in the scripts' AppContainer (hub/appcontainer.py, D46, step 13.14): the standard
-    library, its own folder only, no network unless the task allows it - Windows keeps it closed - and no environment
-    secrets. Where the container cannot be made, the hub's Python with the socket guard alone, and the output says
-    so. Its output's last lines, and whether it failed."""
+    """The script in its folder, in the scripts' AppContainer (hub/appcontainer.py, D46, step 13.14) - on a Mac in its
+    sandbox (hub/macsandbox.py, M1.4г): the standard library, its own folder only, no network unless the task allows
+    it - the system keeps it closed - and no environment secrets. Where the container or the sandbox cannot be made,
+    the hub's Python with the socket guard alone, and the output says so. Its output's last lines, and whether it
+    failed."""
     script = folder / "_script.py"
     env = {
         k: v
@@ -338,17 +359,27 @@ def run_python(folder: Path, code: str, timeout_s: int, *, network: bool) -> tup
     }
     env["PYTHONIOENCODING"] = "utf-8"
     note = ""
-    try:
-        python: Path | None = appcontainer.runtime(app_home())
-        appcontainer.grant(folder, "M")
-    except appcontainer.ContainerError as exc:
-        log.warning("run_python outside its container: %s", exc)
-        python, note = None, f"\n[not in its container ({exc}): the network is closed by a guard only]"
+    python: Path | None = None
+    argv = ["-I", "-X", "utf8", str(script)]
+    command = [sys.executable, *argv]
+    if sys.platform == "darwin":  # a Mac's sandbox (hub/macsandbox.py, M1.4г): the script by its name, from its folder
+        try:
+            command = macsandbox.command(folder, [*argv[:-1], script.name], network=network)
+            env["HOME"] = env["TMPDIR"] = macsandbox.on_disk(folder)
+        except macsandbox.SandboxError as exc:
+            log.warning("run_python outside its sandbox: %s", exc)
+            note = f"\n[not in its sandbox ({exc}): the network is closed by a guard only]"
+    else:
+        try:
+            python = appcontainer.runtime(app_home())
+            appcontainer.grant(folder, "M")
+        except appcontainer.ContainerError as exc:
+            log.warning("run_python outside its container: %s", exc)
+            note = f"\n[not in its container ({exc}): the network is closed by a guard only]"
     script.write_text(("" if network else NO_NETWORK) + code, encoding="utf-8")  # the guard says why, in words
     try:
         # the time limit stops what it started too, and its memory is bounded (a Windows job)
         with winjob.Job(SCRIPT_MEMORY) as job, tempfile.TemporaryFile() as output:
-            argv = ["-I", "-X", "utf8", str(script)]
             if python is not None:
                 try:
                     code_ = appcontainer.run([str(python), *argv], folder, env, network=network, job=job,
@@ -357,9 +388,11 @@ def run_python(folder: Path, code: str, timeout_s: int, *, network: bool) -> tup
                     log.warning("run_python: %s", exc)
                     return f"not run: {exc}", True
             else:
-                process = subprocess.Popen([sys.executable, *argv], cwd=folder, env=env, stdin=subprocess.DEVNULL,
+                # a session of its own elsewhere than Windows: a Mac's job is the session (M1.3г)
+                process = subprocess.Popen(command, cwd=folder, env=env, stdin=subprocess.DEVNULL,
                                            stdout=output, stderr=subprocess.STDOUT,
-                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))  # fmt: skip
+                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                           start_new_session=os.name != "nt")  # fmt: skip
                 job.add(process)
                 try:
                     code_ = process.wait(timeout_s)
@@ -377,6 +410,8 @@ def run_python(folder: Path, code: str, timeout_s: int, *, network: bool) -> tup
         script.unlink(missing_ok=True)
     if code_ is None:
         return _tail(out) + f"\n[stopped: longer than {timeout_s} s]" + note, True
+    if job.over_memory:  # a Mac stops it (M1.3г); Windows refuses the allocation - its MemoryError says so
+        return _tail(out) + f"\n[stopped: more memory than {SCRIPT_MEMORY // 1024**2} MB]" + note, True
     return _tail(out) + f"\n[exit code {code_}]" + note, code_ != 0
 
 

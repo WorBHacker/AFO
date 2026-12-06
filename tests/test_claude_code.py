@@ -3,6 +3,7 @@ hub over HTTP - with a stand-in CLI (tests/fake_claude.py), never the user's Cla
 
 import json
 import logging
+import os
 import socket
 import sys
 import threading
@@ -47,6 +48,7 @@ NO = "not done: the user said no - "  # how a «no» with a comment reaches a mo
 # --- finding the CLI ---
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="Windows' places; a Mac's are the test after it (M1.5)")
 def test_the_cli_is_found_where_its_installers_put_it(tmp_path):
     empty = {"USERPROFILE": str(tmp_path / "home"), "APPDATA": str(tmp_path / "roaming"), "PATH": ""}
     assert find_cli({**empty, "LOCALCHAT_CLAUDE": str(tmp_path / "missing.exe")}) is None
@@ -182,6 +184,14 @@ def test_a_limits_info_in_either_spelling():
     assert [s["window"] for s in current_limits(known, now=90.0 + 601)] == ["seven_day"]
 
 
+def rule_form(path):
+    """A path as Claude Code's rules name it: an absolute path //path; on Windows its POSIX form - D:\\x is //d/x."""
+    if os.name != "nt":
+        return "/" + path.as_posix()
+    form = "//" + path.as_posix().replace(":", "", 1)
+    return form[:2] + form[2].lower() + form[3:]
+
+
 def test_the_data_folder_closed_but_the_way_to_a_copy_inside_it(tmp_path, monkeypatch):
     """20.5: a project outside the hub's data folder - the whole folder closed; one inside it (a proving ground's
     copy) - every entry beside the way down to it closed, the way itself open; a command there may name its own
@@ -191,19 +201,52 @@ def test_the_data_folder_closed_but_the_way_to_a_copy_inside_it(tmp_path, monkey
         (data / folder).mkdir(parents=True)
     (data / "hub.db").write_bytes(b"")
     monkeypatch.setattr(projects, "HUB_DATA", data.resolve())
-    form = "//" + data.resolve().as_posix().replace(":", "", 1)
-    form = form[:2] + form[2].lower() + form[3:]
+    form = rule_form(data.resolve())
     assert private_rules(tmp_path / "elsewhere") == [f"Read({form}/**)", f"Edit({form}/**)"]
     assert private_rules() == private_rules(data)  # the folder itself is no copy
     rules = private_rules(data / "proving" / "r1")
     assert rules == [f"Read({form}/hub.db)", f"Edit({form}/hub.db)", f"Read({form}/logs/**)", f"Edit({form}/logs/**)",
                      f"Read({form}/tokens/**)", f"Edit({form}/tokens/**)", f"Read({form}/proving/r2/**)",
                      f"Edit({form}/proving/r2/**)"]  # fmt: skip
+    if (tmp_path / "DATA").exists():  # a disk without case (Windows', a Mac's: M1.4б) - the copy spelled otherwise
+        assert private_rules(tmp_path / "DATA" / "Proving" / "R1") == rules
     copy = data / "proving" / "r1"
     own = f'python "{copy}\\fizz.py"'
     assert not approvals.hub_data("Bash", {"command": own}, copy)
     assert approvals.hub_data("Bash", {"command": f'type "{copy}\\..\\..\\tokens\\x"'}, copy)
     assert approvals.hub_data("Bash", {"command": own}, tmp_path / "elsewhere")  # from outside: the hub's data
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's places")
+def test_claude_code_is_found_in_a_macs_places(tmp_path):
+    """The macOS plan, M1.5: Claude Code where a Mac keeps it - on PATH (the login shell's: a program started from
+    Finder has the system's alone, M1.5), the native installer's ~/.local/bin/claude, the old ~/.claude/local, and the
+    Claude app's own copy, ~/Library/Application Support/Claude/claude-code/<version>/<build>/claude.app/…/claude, the
+    newest. Windows' places (claude.exe, npm's claude.cmd, %APPDATA%) were all it looked in."""
+    from hub.claude_code import find_cli
+
+    if any(Path(p).exists() for p in ("/opt/homebrew/bin/claude", "/usr/local/bin/claude")):
+        pytest.skip("a Claude Code of this Mac's own in Homebrew's place")
+    home = tmp_path / "me"
+    env = {"HOME": str(home), "PATH": str(tmp_path / "empty")}
+    assert find_cli(env) is None
+
+    def made(path: Path) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    bundled = home / "Library" / "Application Support" / "Claude" / "claude-code"
+    for version in ("2.1.9", "2.1.10"):
+        made(bundled / version / "b86f" / "claude.app" / "Contents" / "MacOS" / "claude")
+    assert find_cli(env) == [str(bundled / "2.1.10" / "b86f" / "claude.app" / "Contents" / "MacOS" / "claude")]
+    old = made(home / ".claude" / "local" / "claude")
+    assert find_cli(env) == [str(old)]
+    native = made(home / ".local" / "bin" / "claude")
+    assert find_cli(env) == [str(native)]
+    on_path = made(tmp_path / "bin" / "claude")
+    assert find_cli({**env, "PATH": str(tmp_path / "bin")}) == [str(on_path)]
 
 
 def message(seq, role, content, model_id=None):
@@ -343,8 +386,7 @@ def test_a_turn_asks_the_user_and_edits_when_allowed(hub):
     assert first["cwd"] == str(hub.repo) and "--resume" not in first["argv"]
     assert first["argv"][first["argv"].index("--permission-prompt-tool") + 1] == PERMISSION_TOOL
     # its own file tools stay out of the hub's data folder (D46, step 13.12): the last flag, the rules after it
-    data = "//" + data_paths().root.resolve().as_posix().replace(":", "", 1)
-    data = data[:2] + data[2].lower() + data[3:]
+    data = rule_form(data_paths().root.resolve())
     assert first["argv"][-3:] == ["--disallowedTools", f"Read({data}/**)", f"Edit({data}/**)"]
     assert first["env"]["ANTHROPIC_API_KEY"] is None  # the subscription, never an API key (D8)
     assert int(first["env"]["MCP_TOOL_TIMEOUT"]) > 60_000
@@ -759,8 +801,7 @@ def test_claude_code_sits_an_exam_in_its_copy(hub, monkeypatch):
     assert run["cost_usd"] == 0 and run["tokens"] > 0
     (argv,) = [r["argv"] for r in runs(hub)]
     rules = argv[argv.index("--disallowedTools") + 1 :]
-    data = "//" + data_paths().root.resolve().as_posix().replace(":", "", 1)
-    data = data[:2] + data[2].lower() + data[3:]
+    data = rule_form(data_paths().root.resolve())
     assert f"Read({data}/tokens/**)" in rules and f"Edit({data}/tokens/**)" in rules
     assert not any(r.startswith((f"Read({data}/**", f"Read({data}/proving/**")) for r in rules)  # the way is open
     assert not any(Path(run["folder"]).name in r for r in rules)  # and its own copy
@@ -899,7 +940,8 @@ def test_a_chat_with_no_project_its_rights_and_claude_codes_questions(hub):
 
 # --- a goal's worker (11.7, D44) ---
 
-X_IS_2 = "if ((Get-Content conf.py -Raw) -match 'x = 2') { exit 0 } else { exit 1 }"
+X_IS_2 = ("if ((Get-Content conf.py -Raw) -match 'x = 2') { exit 0 } else { exit 1 }" if os.name == "nt"
+          else "grep -q 'x = 2' conf.py")  # the terminal's shell: PowerShell, a Mac's zsh (M1.7)  # fmt: skip
 
 
 def goal_settled(hub, cid, *statuses, timeout=90):

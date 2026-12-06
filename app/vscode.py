@@ -7,14 +7,26 @@ Code.exe is run itself, with `-g path:line` - an open VS Code takes the file in 
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 FOLDER = "Microsoft VS Code"
+MAC_APP = "Visual Studio Code.app"
+MAC_CODE = Path("Contents", "Resources", "app", "bin", "code")
 
 
 def find() -> Path | None:
-    """Code.exe: beside the `code` on PATH (…/bin/code.cmd), else where its installers put it."""
+    """Code.exe: beside the `code` on PATH (…/bin/code.cmd), else where its installers put it. On a Mac its `code` - a
+    shell script that hands the file to the open VS Code (no cmd.exe there): on PATH, else in «Visual Studio Code.app»
+    of the person's Applications, then the Mac's (the macOS plan, M1.5)."""
+    if sys.platform == "darwin":
+        on_path = shutil.which("code")
+        if on_path:
+            return Path(on_path)
+        apps = (Path(os.environ.get("HOME") or Path.home()) / "Applications", Path("/Applications"))
+        return next((code for root in apps if (code := root / MAC_APP / MAC_CODE).is_file()), None)
     for folder in os.environ.get("PATH", "").split(os.pathsep):
         if folder and (Path(folder) / "code.cmd").is_file():
             exe = Path(folder).parent / "Code.exe"

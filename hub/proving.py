@@ -31,6 +31,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import stat
@@ -45,7 +46,7 @@ from common import i18n
 from common.i18n import tr
 from common.logging_setup import log_task_exception
 
-from . import commands, projects, store
+from . import commands, projects, shellwords, store
 from .db import Database, utc_now
 from .events import EventBus
 from .goals import ASK_PERSON, GoalError, Goals
@@ -55,6 +56,7 @@ from .secret_filter import clean
 log = logging.getLogger("hub.proving")
 
 TASKS_DIR = Path(__file__).with_name("proving_tasks")
+TEMPLATE = re.compile(r"\{(exam|exists):([^{}]+)\}")  # a task's words for its shell's own (M1.6): see substitute
 LEVELS = {"лёгкое": 1, "среднее": 2, "трудное": 3}  # task.json's level, as it is written there  # i18n: keep
 GRADES = {1: "easy", 2: "medium", 3: "hard"}  # the level without words: the window colours the hard ones
 GRACE_S = 120  # a run's hard time: the task's minutes and this
@@ -75,11 +77,12 @@ class ProvingMissing(ProvingError):
 
 
 def python_command() -> str:
-    """This program's own Python, as PowerShell runs it - the console one, not pythonw (it has no output)."""
+    """This program's own Python, as the terminal's shell runs it - PowerShell, a Mac's zsh (M1.6) - the console one,
+    not pythonw (it has no output)."""
     exe = Path(sys.executable)
     if exe.name.lower() == "pythonw.exe" and (exe.parent / "python.exe").exists():
         exe = exe.parent / "python.exe"
-    return f'& "{exe}"'
+    return shellwords.call(exe)
 
 
 def _spec(folder: Path) -> dict[str, Any]:
@@ -119,7 +122,15 @@ def task(task_id: str) -> dict[str, Any]:
 
 
 def substitute(text: str, task_id: str) -> str:
-    return text.replace("{python}", python_command()).replace("{exam}", str(TASKS_DIR / task_id / "exam"))
+    """A task's text filled in for the terminal's shell (M1.6): `{python}` - this program's Python, `{exam:NAME}` - a
+    hidden check's file as one word, `{exists:NAME}` - «the file is there» as a command, `{exam}` - the hidden checks'
+    folder."""
+    exam = TASKS_DIR / task_id / "exam"
+
+    def fill(found: re.Match[str]) -> str:
+        return shellwords.quoted(exam / found[2]) if found[1] == "exam" else shellwords.file_check(found[2])
+
+    return TEMPLATE.sub(fill, text).replace("{python}", python_command()).replace("{exam}", str(exam))
 
 
 def contract(spec: dict[str, Any], project_name: str, model_id: str, *, judge: bool) -> dict[str, Any]:

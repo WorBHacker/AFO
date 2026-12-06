@@ -133,9 +133,13 @@ class _AdapterDesc1(ctypes.Structure):
 DXGI_SOFTWARE = 2  # DXGI_ADAPTER_FLAG_SOFTWARE: Windows' own renderer on the processor
 
 
+MICROSOFT = 0x1414  # Windows' own adapters - its renderer on the processor, the basic display: none is a card; a
+# virtual machine's share of a real card goes under the card's maker
+
+
 def _dxgi_card(name: str, vendor: int, dedicated: int, shared: int, flags: int) -> dict[str, Any] | None:
-    if flags & DXGI_SOFTWARE:
-        return None
+    if flags & DXGI_SOFTWARE or vendor == MICROSOFT:  # a machine with no card gives the renderer without the flag
+        return None  # (GitHub's windows-2025, M1.7)
     return {"name": name, "vendor": VENDORS.get(f"{vendor:04x}", "other"), "dedicated_gib": round(dedicated / GIB, 1),
             "shared_gib": round(shared / GIB, 1)}  # fmt: skip
 

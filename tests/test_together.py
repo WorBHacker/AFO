@@ -18,7 +18,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -63,7 +63,8 @@ from tests.test_tuning import setup, spec_server  # noqa: F401 - the tuning's fi
 from tests.test_ui import click, item_named, item_saying, qapp, wait_until  # noqa: F401 - the qapp fixture
 from tests.test_web import fetch_call, site  # noqa: F401 - the site fixture
 
-A_TXT = "if (Test-Path a.txt) { exit 0 } else { exit 1 }"
+A_TXT = tc.shell("if (Test-Path a.txt) { exit 0 } else { exit 1 }", "test -f a.txt")  # the terminal's shell (M1.7)
+GRAPHICS = pytest.mark.skipif(sys.platform != "win32", reason="Windows' «Графика» and registry; a Mac's - M2.1")
 
 
 def written(path, content):
@@ -125,7 +126,12 @@ def test_stages_that_go_on_are_not_going_round_in_circles(hub, repo):  # noqa: F
     set_goal(hub, conv, milestones=["Создать a.txt", "Создать b.txt", "Создать done.txt"])
     done = settled(hub, conv, "achieved", "blocked")
     routes = [c["route"] for c in done["checks"]]
-    assert routes == ["continue", "continue", "achieved"], f"routes {routes}, the goal {done['goal']['detail']!r}"
+    # each check as it was: a stage not taken says why (an extra turn on GitHub's Mac once, M1.7)
+    seen = [(c["turn"], c["route"], c["verdict"], c["detail"][:120],
+             [r for r in c["results"] if r.get("kind") in ("stage", "found")]) for c in done["checks"]]  # fmt: skip
+    assert routes == ["continue", "continue", "achieved"], (
+        f"routes {routes}, the goal {done['goal']['detail']!r}, the checks {seen}, {len(worker.prompts)} answers"
+    )
 
 
 def test_the_strong_models_plan_outlives_the_first_stage(hub, repo):  # noqa: F811
@@ -1483,7 +1489,7 @@ def test_a_goal_checking_its_turn_while_the_hub_stops_is_not_blocked(served, rep
     cid = served.http.post("/v1/conversations", json={}).json()["id"]
     assert served.http.put(f"/v1/conversations/{cid}/projects", json={"project_ids": [pid]}).status_code == 200
     body = {"objective": "Дождаться проверки", "model_id": "agent/m",
-            "criteria": [{"command": "Start-Sleep -Seconds 5; exit 1"}]}  # fmt: skip
+            "criteria": [{"command": tc.shell("Start-Sleep -Seconds 5; exit 1", "sleep 5; exit 1")}]}  # fmt: skip
     assert served.http.put(f"/v1/conversations/{cid}/goal", json=body).status_code == 201
     wait(lambda: served.http.get(f"/v1/conversations/{cid}/goal").json()["checking"])  # its first turn is checked
     served.close()
@@ -1550,6 +1556,15 @@ def test_shutdown_lets_go_of_the_cards_and_questions_its_requests_wait_for(live,
     assert asked == "expired"
 
 
+def lives(pid: int) -> bool:
+    """The process runs: one that has ended and whose end the test has not collected yet (a zombie - a Mac's, not
+    Windows') does not (M1.7)."""
+    try:
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+
+
 def test_stop_waits_for_the_hubs_process_to_end_and_the_next_hub_starts(isolated_data_dir, tmp_path):
     """ВО43, the real processes: a client's approval_prompt waits for a person, `python -m hub stop` asks the hub to
     stop. It said «Хаб остановлен» as soon as /v1/health went silent, while the process lived on with the card - and
@@ -1572,7 +1587,7 @@ def test_stop_waits_for_the_hubs_process_to_end_and_the_next_hub_starts(isolated
         assert stopped.returncode == 0 and "Хаб остановлен" in stopped.stdout, stopped.stderr
         with closing(sqlite3.connect(database)) as conn:
             card = conn.execute("SELECT status FROM approvals").fetchone()[0]
-        assert not psutil.pid_exists(pid), (
+        assert not lives(pid), (
             f"«Хаб остановлен» was said {took:.1f} s after the stop was asked, and the hub's process still runs: "
             f"its card is {card}"
         )
@@ -1802,7 +1817,10 @@ def test_a_chat_models_trial_does_not_wait_for_itself(installs):  # noqa: F811
     done = wait_for(installs, job["id"], "done", "failed", timeout=20.0)
     assert done["status"] == "done", done["error"]
     assert time.monotonic() - started < 20.0 and done["trial"]["tries"][-1]["ok"]  # its request through the gate
-    assert not installs.app.state.visual.holding and not installs.app.state.card.holder
+    # the card is let go as the install's work ends, a moment after «done» is written - GitHub's Windows asked between
+    # the two (M1.7)
+    wait(lambda: not installs.app.state.card.holder, timeout=5.0)
+    assert not installs.app.state.visual.holding
 
 
 def test_a_chat_stops_a_chat_models_trial_and_it_waits_for_quiet(installs, monkeypatch):  # noqa: F811
@@ -2088,6 +2106,7 @@ EPIC = [_on_card(r"C:\Program Files (x86)\Epic Games\Epic Online Services\manage
                  35.2)]  # fmt: skip
 
 
+@GRAPHICS
 def test_a_launcher_does_not_break_the_quiet_a_known_game_paused_does(installs, monkeypatch):  # noqa: F811
     """48.9б3 (found before 48.9е): the quiet took any program 43.6 keeps on the card as a game for a game on the card -
     Epic's launcher, its helper and overlay are «game» by their folder («Epic Games») and drew nothing, and background
@@ -2159,6 +2178,7 @@ def test_a_launcher_does_not_break_the_quiet_a_known_game_paused_does(installs, 
     wait(lambda: measured == ["big"], timeout=10)
 
 
+@GRAPHICS
 def test_another_program_s_model_keeps_background_work_waiting_as_a_game_does(installs, monkeypatch):  # noqa: F811
     """Found at 45.5 (the stand; the user's word after it - «Ждать, как игру»): another program's model on the card -
     the person's own AFO on 8080 with gemma, 15,8 GB - was not seen by the card's queue: not a game, and its
@@ -2317,6 +2337,7 @@ def test_a_trial_waits_while_another_program_s_model_holds_the_card_and_names_it
     assert done["status"] == "done" and not done["error"], done["error"]
 
 
+@GRAPHICS
 def test_the_trial_s_own_model_is_not_read_as_another_s_that_has_just_left(installs, monkeypatch):  # noqa: F811
     """Found by the live check after 45.5 (the stand, the 7B): another program's model left the card, the card's use
     fell at once - the trial went; it loaded its own model and the use rose again while 43.6's last look (up to
@@ -2668,7 +2689,7 @@ def test_the_project_editors_save_button_writes_the_file(hub, repo, qapp):  # no
     project's editor called `Editor.check()` without its tab - the slot has wanted one since 14.4 - and QML threw
     before `Editor.save()`: the file stayed as it was (the user's window, 24.11). Ctrl+S in the editor saved. A
     person's click on the button, through the real hub: the file on the disk is the text typed."""
-    from PySide6.QtCore import QEvent, QObject, Qt
+    from PySide6.QtCore import QEvent, QObject, QPointF, Qt
     from PySide6.QtGui import QGuiApplication, QKeyEvent
 
     pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
@@ -2683,14 +2704,26 @@ def test_the_project_editors_save_button_writes_the_file(hub, repo, qapp):  # no
         app.setMode("projects")
         app.projects.openProject(pid)
         app.projects.openFile("src/app.py", False)
-        wait_until(lambda: app.projects.file.get("path") == "src/app.py", timeout=10)
+        # the row of buttons as the person sees it: git's mark of the changed file puts «Файл | Изменения» beside
+        # «Править» - come after the click, it took the click (GitHub's Windows, M1.7)
+        wait_until(lambda: app.projects.file.get("path") == "src/app.py" and app.projects.file.get("hasDiff"),
+                   timeout=10)  # fmt: skip
         # ВО94 (timed out in full runs only): «Править» clicked before it was shown and enabled is a click lost; the
         # editor's open goes through the window's pool and the hub, slow under a full run's load
         edit = item_named(window.contentItem(), "editFile")
         wait_until(lambda: edit.isVisible() and edit.isEnabled(), timeout=10, message="«Править» not shown, enabled")
         click(window, edit)
-        wait_until(lambda: app.editor.busy or app.editor.editing, timeout=10, message="click not taken")
-        wait_until(lambda: app.editor.editing and not app.editor.busy, timeout=30, message="the file not opened")
+        try:
+            wait_until(lambda: app.editor.busy or app.editor.editing, timeout=10, message="click not taken")
+            wait_until(lambda: app.editor.editing and not app.editor.busy, timeout=30, message="the file not opened")
+        except AssertionError as exc:  # what the window was at: on GitHub's Windows the file was not taken (M1.7)
+            spot = edit.mapToScene(QPointF(edit.width() / 2, edit.height() / 2))
+            file = {k: app.projects.file.get(k) for k in ("path", "editBlock", "binary", "missing", "diffMode")}
+            raise AssertionError(
+                f"{exc}: «Править» visible {edit.property('visible')}, enabled {edit.property('enabled')}, at "
+                f"{spot.x():.0f},{spot.y():.0f} of {window.width()}x{window.height()}; the editor opening "
+                f"{app.editor._opening}, busy {app.editor.busy}; the file {file}; said {quick.warnings}"
+            ) from None
         body = item_named(window.contentItem(), "editorText")
         wait_until(lambda: body.property("text") == before.decode("utf-8"), timeout=10)
         window.requestActivate()
@@ -2996,6 +3029,7 @@ def test_a_package_command_in_a_tasks_copy_leaves_the_projects_packages(hub, rep
     from hub import commands
     from hub import sandbox as sb
     from tests.conftest import run_git
+    from tests.folder_link import is_folder_link
     from tests.test_sandbox import project_of
 
     (repo / "package.json").write_text('{"name": "proj", "version": "1.0.0", "scripts": {"lint": "node -e 0"}}',
@@ -3011,19 +3045,19 @@ def test_a_package_command_in_a_tasks_copy_leaves_the_projects_packages(hub, rep
     project = project_of(repo, hub.post("/v1/projects", json={"path": str(repo)}).json()["id"])
     copy = sb.ensure(tmp_path / "worktrees", "conv-y", project)
     link = copy.root / "node_modules"
-    assert os.path.isjunction(link)
+    assert is_folder_link(link)
 
     def run(command: str) -> str:
         return hub.portal.call(partial(commands.run, hub.app.state.terminals, copy, {"command": command}, by="model"))
 
     said = run(f"{tool} run lint")  # changes no packages
-    assert os.path.isjunction(link) and "was a link" not in said
+    assert is_folder_link(link) and "was a link" not in said
     said = run(f"{tool} install --offline" + (" --non-interactive" if tool == "yarn" else ""))
     assert "the link was taken away first" in said, said
-    assert not os.path.isjunction(link)  # the old code: the link, and yarn writing through it
+    assert not is_folder_link(link)  # the old code: the link, and yarn writing through it
     assert sorted(os.listdir(repo / "node_modules")) == ["tiny"] and (package / "index.js").is_file()
     sb.link_packages(repo, copy.root)  # as the next turn's ensure does
-    assert not os.path.isjunction(link)  # its packages are its own now
+    assert not is_folder_link(link)  # its packages are its own now
     sb.discard(tmp_path / "worktrees", "conv-y", project)
     assert (package / "index.js").is_file()
 
@@ -3877,6 +3911,20 @@ def test_a_second_copy_of_afo_finds_its_own_hub_not_the_first_ones(isolated_data
             client.shutdown()
             client.close()
         ep.stop_tree(first)
-        if mine.hub_info.exists():  # a hub left by a failed check
-            pid = json.loads(mine.hub_info.read_text(encoding="utf-8"))["pid"]
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, check=False)
+        stop_left_hub(mine)
+
+
+def stop_left_hub(paths) -> None:
+    """A hub left by a failed check - or one still stopping (GitHub's Mac, M1.7): it has a while to end on its own,
+    then it is stopped with what it started; on any system."""
+    try:
+        pid = json.loads(paths.hub_info.read_text(encoding="utf-8"))["pid"]
+        left = psutil.Process(pid)
+    except OSError, ValueError, KeyError, psutil.Error:  # none, or gone meanwhile
+        return
+    try:
+        left.wait(15)
+    except psutil.TimeoutExpired:
+        for process in [*left.children(recursive=True), left]:
+            with suppress(psutil.Error):
+                process.kill()

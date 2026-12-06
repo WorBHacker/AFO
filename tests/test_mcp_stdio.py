@@ -1,8 +1,10 @@
 """The stdio adapter to the hub's MCP (stage 4.2, D32): forwarding, errors, and the real process end to end."""
 
 import asyncio
+import contextlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -234,6 +236,29 @@ def test_the_hub_outlives_a_job_that_does_not_let_it_leave(env, isolated_data_di
             assert starter.communicate(timeout=90)[0].strip() == base
         time.sleep(1)
         assert probe(base) == "ok"  # the job and the adapter in it are gone, the hub is not
+    finally:
+        hub_cli(env, "stop")
+        deadline = time.monotonic() + 30
+        while probe(base) != "absent" and time.monotonic() < deadline:
+            time.sleep(0.2)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a process group; Windows' job is the test above")
+def test_the_hub_outlives_the_process_group_it_was_started_in(env, isolated_data_dir):
+    """The macOS plan, M1.3а - 23.3 on a Mac: the MCP client of the Python SDK starts the adapter in a process group of
+    its own and, closing, ends the whole group (`killpg`), and the hub the adapter started there ended with it; Ctrl+C
+    in the Terminal the window was started from did the same. The hub starts in a session of its own."""
+    base = f"http://127.0.0.1:{env[PORT_ENV]}"
+    assert probe(base) == "absent"
+    code = "from common.paths import data_paths\nfrom hub.locate import running_hub\nprint(running_hub(data_paths()))\n"
+    try:
+        starter = subprocess.Popen([sys.executable, "-c", code], cwd=PROJECT_ROOT, env={**os.environ, **env},
+                                   stdout=subprocess.PIPE, text=True, start_new_session=True)  # fmt: skip
+        assert starter.communicate(timeout=90)[0].strip() == base
+        with contextlib.suppress(ProcessLookupError):  # nobody left in the group: the hub is not in it
+            os.killpg(starter.pid, signal.SIGKILL)  # as the SDK's client does, after its polite SIGTERM
+        time.sleep(1)
+        assert probe(base) == "ok"
     finally:
         hub_cli(env, "stop")
         deadline = time.monotonic() + 30

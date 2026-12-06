@@ -19,6 +19,8 @@ def test_a_card_as_dxgi_describes_it():
     assert hardware._dxgi_card("Some card", 0x1AB8, GIB, GIB, 0)["vendor"] == "other"
     # Windows' own software renderer is no card: it draws on the processor
     assert hardware._dxgi_card("Microsoft Basic Render Driver", 0x1414, 0, 8 * GIB, 2) is None
+    # a machine with no card (GitHub's windows-2025, M1.7): DXGI gives Microsoft's renderer without the flag
+    assert hardware._dxgi_card("Microsoft Basic Render Driver", 0x1414, 0, 8 * GIB, 0) is None
 
 
 @windows

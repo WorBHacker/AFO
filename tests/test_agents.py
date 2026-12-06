@@ -9,13 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from hub import agents, checks, store
+from hub import agents, checks, shellwords, store
 from hub import projects as projects_module
 from hub import sandbox as sandbox_module
 from hub.chat import Limits
 from hub.gateway.base import Model, StreamEvent
 from tests.conftest import run_git
 from tests.test_changes import edit, wait
+from tests.test_commands import shell
 from tests.test_tools import ToolProvider, hub  # noqa: F401 - the hub fixture
 
 INSTRUCTIONS = "Правь аккуратно, по одному файлу."
@@ -906,7 +907,7 @@ def test_a_task_runs_on_the_model_it_names(hub, repo):  # noqa: F811
 
 # --- a task checked before the coordinator gets it (stage 16.3, D50) ---
 
-DONE = "if (Test-Path done.txt) { exit 0 } else { exit 1 }"
+DONE = shell("if (Test-Path done.txt) { exit 0 } else { exit 1 }", "test -f done.txt")  # the terminal's shell (M1.7)
 WRITE_DONE = {"name": "write_file", "input": {"project": "proj", "path": "done.txt", "content": "ok\n"}}
 
 
@@ -989,16 +990,17 @@ def test_a_projects_own_checks_run_in_a_tasks_copy_unasked(hub, repo):  # noqa: 
     """61.4: {"checks": true} - the commands the hub found by the project's files (here ruff of its own environment);
     one card for the batch, then the check runs in the copy round after round, and the task's agent runs it there
     itself with no card; a project with no checks the hub knows is refused before anything starts."""
-    scripts = repo / ".venv" / "Scripts"
+    scripts = repo / ".venv" / shellwords.ENVIRONMENT  # Scripts, a Mac's bin (M1.7)
     scripts.mkdir(parents=True)
-    shutil.copy2(Path(sys.executable).parent / "ruff.exe", scripts / "ruff.exe")
+    ruff = shellwords.program(scripts, "ruff")
+    shutil.copy2(Path(sys.executable).parent / ruff.name, ruff)
     (repo / "pyproject.toml").write_text("[tool.ruff]\nline-length = 100\n", encoding="utf-8", newline="\n")
     with (repo / ".gitignore").open("a", encoding="utf-8", newline="\n") as ignored:
         ignored.write(".venv/\n")
     run_git(repo, "add", ".")
     run_git(repo, "commit", "-q", "-m", "ruff")
     (check,) = checks.found(repo)
-    assert check == f'& "{scripts / "ruff.exe"}" check .'
+    assert check == f"{shellwords.call(ruff)} check ."
     other = repo.parent / "other"
     other.mkdir()
     run_git(other, "init", "-q", "-b", "main")

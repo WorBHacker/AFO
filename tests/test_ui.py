@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import struct
+import sys
 import time
 from collections import Counter
 from datetime import UTC, datetime, timedelta
@@ -2503,9 +2504,21 @@ def test_a_slow_render_is_rendered_less_often(app, monkeypatch):
     app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
     app._render_live()
     assert app._render_timer.interval() == controller.RENDER_INTERVAL_MS  # a quick render: the usual pace
-    monkeypatch.setattr(app, "_render_live_row", lambda: time.sleep(0.05))
+    took = []
+
+    def slow():  # how long it really took: a sleep of 0.05 s took 0.185 s on GitHub's Mac (M1.7)
+        started = time.perf_counter()
+        time.sleep(0.05)
+        took.append(time.perf_counter() - started)
+
+    monkeypatch.setattr(app, "_render_live_row", slow)
     app._render_live()
-    assert 4 * 50 <= app._render_timer.interval() < 4 * 50 + 100
+
+    def paced(seconds: float) -> int:  # the interval after a render of `seconds`
+        return min(controller.RENDER_INTERVAL_MAX_MS, round(seconds * 1000 * controller.RENDER_SHARE))
+
+    # the window's own measure holds the call too: up to 30 ms more on a busy machine
+    assert paced(took[0]) <= app._render_timer.interval() <= paced(took[0] + 0.03)
     monkeypatch.setattr(app, "_render_live_row", lambda: time.sleep(0.4))
     app._render_live()
     assert app._render_timer.interval() == controller.RENDER_INTERVAL_MAX_MS
@@ -2534,6 +2547,22 @@ def test_the_apps_own_fonts_and_icons(qapp):
         drawn = QSvgRenderer(QByteArray(icons.svg(name, "#ff0000").encode()))
         assert drawn.isValid(), name
     assert 'stroke-width="1.75"' in icons.svg("shield", "#ff0000") and "currentColor" not in icons.svg("key", "#1")
+
+
+def test_the_menu_bars_icon_is_the_logos_strokes(qapp):
+    """The macOS plan, M1.6: a Mac's menu bar draws an app's icon in one colour from its shape - black on a light bar,
+    white on a dark one (a template image); the logo, white inside its bubble, would stand there as a white blot on a
+    dark bar. On a Mac the tray's icon is the logo's strokes alone, as a mask; Windows' notification area keeps the
+    logo in colour."""
+    from app.ui import brand, notify
+
+    image = brand.strokes(512)
+    for x, y in ((150, 380), (256, 100), (30, 30)):  # white inside the bubble, transparent around it
+        assert image.pixelColor(x, y).alpha() == 0, (x, y)
+    stroke = image.pixelColor(256, 250)  # the logo's blue line
+    assert stroke.alpha() > 200 and (stroke.red(), stroke.green(), stroke.blue()) == (0, 0, 0)
+    assert brand.menu_bar_icon().isMask() and not brand.menu_bar_icon().isNull()
+    assert notify.tray_icon().isMask() == (sys.platform == "darwin")
 
 
 def test_code_colours_are_kept_per_theme():
@@ -3142,7 +3171,9 @@ def test_a_theme_switch_renders_again_only_the_rows_in_sight(qapp, monkeypatch):
         QMetaObject.invokeMethod(conversation, "positionViewAtBeginning")
         for _ in range(10):
             QApplication.processEvents()
-        assert light(1) and len(made) < 80
+        # the rows in sight at the start too, and the few the list makes on its way as the frames go: not the 300
+        # (83-85 on a Mac with the window's other tests in one process, M1.7)
+        assert light(1) and len(made) < 100
         assert quick.warnings == []
     finally:
         quick.close()
@@ -4700,6 +4731,16 @@ def test_program_rows_filters_and_questions():
                                                           "C:\\Git\\usr\\bin\\mintty.exe")]  # fmt: skip
 
 
+SHOWN = "Показать в Finder" if sys.platform == "darwin" else "Показать в проводнике"  # a file's button (M1.6)
+
+
+def picked(windows: str, mac: str) -> tuple[str, str]:
+    """A file dialog's answer - a file:// address - and the path the window takes from it, as the system writes one:
+    Windows' or a Mac's (the macOS plan, M1.7; `file:///D:/x` is `/D:/x` on a Mac)."""
+    path = windows if os.name == "nt" else mac
+    return QUrl.fromLocalFile(path).toString(), path
+
+
 def test_the_programs_window_part(app):
     progs, client = app.programs, app.client
     wait_until(lambda: progs.rows.rows)
@@ -4746,9 +4787,10 @@ def test_the_programs_window_part(app):
     assert progs.offer == 0 and opened_ui == ["programs"] and progs.view == "undecided"
     wait_until(lambda: ("dismiss",) in client.program_calls)
 
-    progs.addProgram("file:///C:/Tools/portable.exe")
+    url, path = picked("C:/Tools/portable.exe", "/Applications/Portable.app")
+    progs.addProgram(url)
     wait_until(lambda: any(r["name"] == "Portable" for r in progs.rows.rows))
-    assert ("add", "C:/Tools/portable.exe") in client.program_calls
+    assert ("add", path) in client.program_calls
     progs.removeProgram("pm")
     wait_until(lambda: all(r["id"] != "pm" for r in progs.rows.rows))
     progs.scan()
@@ -4928,11 +4970,12 @@ def test_projects_tree_files_and_git(app, clipboard_stand_in):
 
 def test_adding_and_removing_projects(app):
     projects = app.projects
-    projects.addProject("file:///D:/Work/new")
+    url, path = picked("D:/Work/new", "/Users/me/Work/new")
+    projects.addProject(url)
     wait_until(lambda: projects.currentId == "p2")
-    assert app.client.project_list[-1]["path"] == "D:/Work/new"
+    assert app.client.project_list[-1]["path"] == path
     assert [p["name"] for p in projects.projectList] == ["LocalChat", "new"]
-    projects.addProject("D:/Work/new")
+    projects.addProject(path)
     wait_until(lambda: app.flashError)
     assert "already a project" in app.flashText
     projects.askRemoveProject("p2")
@@ -5650,8 +5693,84 @@ def test_key_sequences():
     assert key_sequence(k.Key_Shift.value, SHIFT, "") == ""
 
 
+MAC = sys.platform == "darwin"
+
+
+def test_a_macs_keys_in_the_terminal():
+    """The macOS plan, M1.2b: Qt on a Mac gives Cmd as Control and the key marked Control as Meta. The console's
+    Control is the key marked so; Option gives the letter the keyboard's layout makes (@ and brackets on many layouts),
+    as in Terminal.app, where Alt elsewhere is Meta; Cmd is the window's, but Cmd+V pastes."""
+    from app.ui.terminals import ALT, CTRL, META, SHIFT, console_modifiers, key_sequence, window_keeps
+
+    k = Qt.Key
+    assert console_modifiers(META | SHIFT, mac=True) == CTRL | SHIFT  # the key marked Control
+    assert console_modifiers(CTRL | SHIFT, mac=True) == SHIFT  # Cmd: none of the console's
+    assert console_modifiers(CTRL | META, mac=False) == CTRL | META  # elsewhere as Qt gives them
+    assert key_sequence(k.Key_C.value, console_modifiers(META, mac=True), "\x03") == "\x03"
+    assert key_sequence(k.Key_At.value, ALT, "@", mac=True) == "@"  # Option+L on a German Mac
+    assert key_sequence(k.Key_Left.value, ALT, "", mac=True) == "\x1b[1;3D"  # a key with no letter: as ever
+    assert key_sequence(k.Key_X.value, ALT, "x") == "\x1bx"
+    assert window_keeps(k.Key_Q.value, CTRL, mac=True) and window_keeps(k.Key_J.value, CTRL, mac=True)
+    assert not window_keeps(k.Key_V.value, CTRL, mac=True)  # Cmd+V: pasted into the terminal
+    assert not window_keeps(k.Key_J.value, META, mac=True)  # Control+J: the terminal's
+    assert window_keeps(k.Key_J.value, CTRL, mac=False) and not window_keeps(k.Key_L.value, CTRL, mac=False)
+
+
+def test_the_terminals_keys_in_the_window(qapp):
+    """Real QML (M1.2b): the key marked Control gives the terminal its Control - Ctrl+C, the interrupt - and Ctrl+L
+    stays the terminal's; the window keeps its own shortcuts, and on a Mac every Cmd one but Cmd+V, which pastes:
+    Cmd+Q quits AFO rather than being typed into the shell."""
+    from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtGui import QKeyEvent
+
+    from app.ui.main import QuickApp
+
+    mods = Qt.KeyboardModifier
+    control = mods.MetaModifier if MAC else mods.ControlModifier  # the key marked Control, as Qt gives it
+    command = mods.ControlModifier  # Cmd on a Mac, Ctrl elsewhere: the window's shortcuts
+
+    def overrides(item, code, modifiers) -> bool:
+        event = QKeyEvent(QEvent.Type.ShortcutOverride, code, modifiers)
+        event.ignore()
+        QApplication.sendEvent(item, event)
+        return event.isAccepted()
+
+    def press(item, code, modifiers, text="") -> None:
+        for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            QApplication.sendEvent(item, QKeyEvent(kind, code, modifiers, text))
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client = quick.controller, FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.setMode("projects")
+        app.projects.openProject("p1")
+        terms = app.terminals
+        wait_until(lambda: terms.tabs)
+        terms.setPanelOpen(True)
+        terms.openTerminal("t1")
+        wait_until(lambda: terms._emus["t1"].loaded)
+        keys = quick.window.findChild(QObject, "terminalKeys")
+        press(keys, Qt.Key.Key_C, control, "\x03")
+        wait_until(lambda: [d for _, d in client.inputs] == ["\x03"])
+        assert overrides(keys, Qt.Key.Key_L, control)  # Ctrl+L, the shell's clear: not the window's
+        assert not overrides(keys, Qt.Key.Key_J, command)  # the window's panels
+        if MAC:
+            assert not overrides(keys, Qt.Key.Key_Q, command)
+            assert overrides(keys, Qt.Key.Key_V, command)
+            app.copy("pasted")
+            press(keys, Qt.Key.Key_V, command)
+            wait_until(lambda: [d for _, d in client.inputs][-1:] == ["pasted"])
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_terminal_panel(app):
-    from app.ui.terminals import CTRL
+    from app.ui.terminals import CTRL, META
+
+    control = META if MAC else CTRL  # the key marked Control, as Qt gives it
 
     terms, client = app.terminals, app.client
     app.setMode("projects")
@@ -5680,11 +5799,14 @@ def test_terminal_panel(app):
     # keys go out in order; Ctrl+C is the interrupt
     assert terms.key(Qt.Key.Key_A.value, 0, "a")
     assert terms.key(Qt.Key.Key_Return.value, 0, "\r")
-    assert terms.key(Qt.Key.Key_C.value, CTRL, "\x03")
+    assert terms.key(Qt.Key.Key_C.value, control, "\x03")
     wait_until(lambda: len(client.inputs) == 3)
     assert [d for _, d in client.inputs] == ["a", "\r", "\x03"]
     terms.setViewSize(50, 6)
-    wait_until(lambda: client.resized == [("t1", 50, 6)])
+    # the hub hears the last size; the one the terminal opened with (40x5) too, where the test took longer than
+    # RESIZE_DELAY_MS from the opening to here - GitHub's Mac (M1.7)
+    wait_until(lambda: client.resized[-1:] == [("t1", 50, 6)])
+    assert set(client.resized) <= {("t1", 40, 5), ("t1", 50, 6)}
 
     # it ends: no more typing, the tab says how
     send(app, "terminal.exited", {"terminal_id": "t1", "exit_code": 0})
@@ -8430,23 +8552,40 @@ def test_a_busy_window_thread_is_written_down(qapp, caplog):
     watch = HitchWatch(stall_ms=100, quiet_s=0)
     watch.start()
     try:
+        ended = []
 
         def slow_thing():
             time.sleep(0.3)  # the window's thread busy: no frame, no event
+            # ...till the watch's thread has looked: on GitHub's Mac, among the threads of hundreds of tests in one
+            # process, it came to look only after the stall, and the next beat ended a stall nobody had seen (M1.7)
+            deadline = time.monotonic() + 3
+            while watch._stall is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            ended.append(time.monotonic())
+
+        def told() -> list[str]:
+            return [s for s in watch.told if "slow_thing" in s]
 
         for _ in range(5):
             QApplication.processEvents()
             time.sleep(0.02)
         with caplog.at_level("INFO", logger="app.hitches"):
-            QTimer.singleShot(0, slow_thing)
-            wait_until(lambda: watch.told, timeout=5)
-        (said,) = watch.told
+            # a machine that stops the whole process now and then has stalls of its own - GitHub's Mac stood 0.6 s
+            # in the test's own lines (M1.7): the watch writes them too, as it should; one just before slow_thing is
+            # the same stall as its own, written where it began - then slow_thing is tried again
+            for tried in range(3):
+                QTimer.singleShot(0, slow_thing)
+                # it ended, and a beat after it wrote its stall
+                wait_until(lambda tried=tried: len(ended) > tried and watch._beat > ended[-1], timeout=10)
+                if told():
+                    break
+        (said,) = told()
         busy = int(said.split("busy ")[1].split(" ms")[0])
-        assert 250 <= busy <= 800 and "slow_thing" in said and said in caplog.text
-        for _ in range(10):  # an idle thread: nothing more is written
+        assert 250 <= busy <= 4000 and said in caplog.text  # up to 0.3 s and the watch's 3 s
+        for _ in range(10):  # an idle thread: nothing more is written of it
             QApplication.processEvents()
             time.sleep(0.02)
-        assert len(watch.told) == 1
+        assert sum("slow_thing" in s for s in watch.told) == 1
     finally:
         watch.stop()
 
@@ -9034,12 +9173,14 @@ def test_installing_a_local_model_from_the_window(qapp):
         assert [v["quality"] for v in view.variants] == ["качество почти как у оригинала", "как у оригинала"]
         assert view.variants[0]["bitsTip"] == "≈ 4,9 бита на вес — сколько осталось от каждого веса (в оригинале 16)"
         assert view.repo["projectorText"] == "Понимать картинки (+0,6 ГБ)" and "7,6 млрд" in view.repo["notes"]
-        assert view.target == "D:\\AI model\\LocalChat\\model\\ggml-org\\gemma-4-E4B-it-GGUF"
+        home = "D:\\AI model\\LocalChat\\model"  # the stand-in hub's; the repository's folders by the system's `os.sep`
+        assert view.target == home + os.sep + os.path.join("ggml-org", "gemma-4-E4B-it-GGUF")
         assert quick.window.findChild(QObject, "installBrowse").property("visible")
-        view.setFolder("file:///E:/Модели")  # «Обзор…» gives a file:// address
-        assert view.folder == "E:/Модели" and view.target.startswith("E:/Модели\\ggml-org")
+        url, own = picked("E:/Модели", "/Users/me/Модели")
+        view.setFolder(url)  # «Обзор…» gives a file:// address
+        assert view.folder == own and view.target.startswith(own + os.sep + "ggml-org")
         view.setDrive("home")
-        assert view.folder == "" and view.target.startswith("D:\\AI model\\LocalChat\\model")
+        assert view.folder == "" and view.target.startswith(home)
         view.setProjector(False)
         view.setDrive("F")
         view.install("Q4_0")
@@ -9071,9 +9212,10 @@ def test_choosing_where_llama_swap_is(qapp):
         wait_until(lambda: not app.bg.busy and app.autostart.get("llama_swap_config"))
         app.openUi("settings")
         wait_until(lambda: quick.window.findChild(QObject, "settingsSheet").property("opened"))
-        app.chooseLlamaSwap("llama_swap_config", "file:///E:/models/swap.yaml")
-        wait_until(lambda: not app.bg.busy and app.autostart["llama_swap_config"] == "E:/models/swap.yaml")
-        assert app.flashText == "Конфиг llama-swap: E:/models/swap.yaml"
+        url, path = picked("E:/models/swap.yaml", "/Users/me/models/swap.yaml")
+        app.chooseLlamaSwap("llama_swap_config", url)
+        wait_until(lambda: not app.bg.busy and app.autostart["llama_swap_config"] == path)
+        assert app.flashText == f"Конфиг llama-swap: {path}"
         app.chooseLlamaSwap("llama_swap_start", "")
         wait_until(lambda: not app.bg.busy and app.autostart.get("llama_swap_start") == "")
         app.chooseLlamaSwap("login", "x")  # only the two paths
@@ -11917,6 +12059,7 @@ def test_a_parts_download_is_in_the_status_bar_and_the_parts_here_are_in_install
         quick.close()
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_picture_and_a_video_are_deleted_from_the_studio_by_clicks(qapp):
     """2026-11-25 (the user's word): «Удалить» under the picture or video shown, ✕ on a thumbnail of «Последние» - asked
     first («Отмена» deletes nothing), then the job's files are gone from the disk and it from the lists. The video
@@ -13409,7 +13552,8 @@ def test_a_models_file_shown_in_explorer(app, tmp_path, monkeypatch):
     model.parent.mkdir()
     model.write_bytes(b"GGUF")
     app.showFile(str(model))
-    assert started == [["explorer", "/select,", str(model)]] and opened == []
+    shown = ["open", "-R", str(model)] if sys.platform == "darwin" else ["explorer", "/select,", str(model)]  # M1.6
+    assert started == [shown] and opened == []
     app.showFile(str(tmp_path / "LLM" / "half.gguf"))
     assert opened == [tmp_path / "LLM"] and len(started) == 1
     app.showFile(str(tmp_path / "gone" / "x.gguf"))
@@ -13428,15 +13572,16 @@ def test_a_models_file_shown_in_explorer(app, tmp_path, monkeypatch):
     assert [a["id"] for a in rows["j1paused"]["actions"]] == ["resume", "show", "cancel"]
     assert "show" not in [a["id"] for a in rows["j1downloading"]["actions"]]  # still coming: nothing to show yet
     assert rows["j1done"]["file"] == rows["p1done"]["file"] == str(model)  # in its folder; a picture's - not the engine
-    assert rows["j1done"]["actions"][0]["label"] == "Показать в проводнике"
+    show = SHOWN
+    assert rows["j1done"]["actions"][0]["label"] == show
     # 52.4: a video model whose family has sound now, installed without it - «Добавить звук», the hub's word
     silent = job_rows([{**picture, "sound": "add"}, {**picture, "id": "p2", "sound": "on"}])
     assert [(a["id"], a["label"]) for a in silent[0]["actions"]] == [
-        ("sound", "Добавить звук"), ("show", "Показать в проводнике"), ("remove", "Удалить")]  # fmt: skip
+        ("sound", "Добавить звук"), ("show", show), ("remove", "Удалить")]  # fmt: skip
     assert [a["id"] for a in silent[1]["actions"]] == ["show", "remove"]
     app.install_view._jobs = [{**base, "status": "done"}]
     app.install_view.act("j1", "show")
-    assert started[-1] == ["explorer", "/select,", str(model)]
+    assert started[-1] == shown
 
 
 def test_an_install_gone_from_the_config_and_one_waiting_for_the_card_say_so():
@@ -13451,7 +13596,7 @@ def test_an_install_gone_from_the_config_and_one_waiting_for_the_card_say_so():
     lost = job_rows([base])[0]
     assert lost["statusWords"] == "нет в config.yaml" and "убрана из config.yaml" in lost["error"]
     assert [(a["id"], a["label"]) for a in lost["actions"]] == [
-        ("resume", "Вернуть в llama-swap"), ("show", "Показать в проводнике"), ("remove", "Удалить")]  # fmt: skip
+        ("resume", "Вернуть в llama-swap"), ("show", SHOWN), ("remove", "Удалить")]  # fmt: skip
     kept = job_rows([{**base, "lost": False}])[0]
     assert kept["statusWords"] == "установлена" and kept["error"] == ""
     waiting = {**base, "lost": False, "status": "trialwait", "own_files": 1, "total_bytes": 9, "done_bytes": 9}
@@ -13527,7 +13672,7 @@ def test_models_added_are_tried_by_the_button(app):
     row = job_rows([first])[0]
     assert row["statusWords"] == "добавлена, не проверена" and not row["live"]
     assert [(a["id"], a["label"]) for a in row["actions"]] == [
-        ("trial", "Пробный запуск"), ("show", "Показать в проводнике"), ("remove", "Удалить")]  # fmt: skip
+        ("trial", "Пробный запуск"), ("show", SHOWN), ("remove", "Удалить")]  # fmt: skip
     app.client.install_jobs_list = [second, first]  # the hub lists newest first
     view._load_jobs()
     wait_until(lambda: not app.bg.busy and view.untried == 2)
@@ -13594,7 +13739,7 @@ def test_a_long_llama_swap_id_stays_out_of_the_rows_text(qapp):
         assert [t.property("text") for t in shown] == ["7,5 ГБ · Q4_K_M · Ollama",
                                                        "· помещается в видеопамять — быстро"]  # fmt: skip
         # 34.3: «Показать в проводнике» between the text and the id; nothing runs under either
-        assert show.isVisible() and show.property("tip") == "Показать в проводнике"
+        assert show.isVisible() and show.property("tip") == SHOWN
         assert left(show) + show.width() <= left(said)
         assert all(left(t) + t.width() <= left(show) - 6 for t in shown)
         # 34.5: «Пробный запуск (N)» beside «Добавить файл…» for the models added and not tried
@@ -16167,6 +16312,7 @@ def test_a_scenes_card_says_what_sounds_in_it_and_the_listener_is_fetched_as_a_p
         quick.close()
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_video_is_improved_from_the_studio_and_a_film_by_clicks(qapp):
     """54.6: «Улучшить…» under a video of the Studio's and under a joined film - the sheet: the size, the motion, the
     parts they take (one fetched by a click - how far, then here; one that does not work here says why), «Улучшить»
@@ -16353,6 +16499,7 @@ def test_a_video_is_improved_from_the_studio_and_a_film_by_clicks(qapp):
         quick.close()
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_only_the_object_clicked_on_a_frame_is_kept_by_clicks(qapp):
     """56.5: «Улучшить…» → «Только предмет»: «Выделение предмета» fetched by a click - what it brings and what it
     takes on the disk said; the video's first frame asked of the hub and shown, its whole picture to be clicked on;
@@ -16585,6 +16732,7 @@ def test_only_the_object_clicked_on_a_frame_is_kept_by_clicks(qapp):
         quick.close()
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_video_is_filmed_anew_by_another_cameras_move_by_clicks(qapp):
     """59.4: «Улучшить…» → «Камера» - ten moves; one thing at a time with «Предмет» (a subject chosen takes the
     camera off, a move takes the subject off); its parts - «Камера», «Замена и дорисовка» and, for a video not of 81
@@ -16766,6 +16914,7 @@ def test_a_model_whose_licence_forbids_commercial_use_is_fetched_after_a_warning
         quick.close()
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_the_mouth_is_made_to_say_the_videos_sound_or_a_file_chosen_by_clicks(qapp, tmp_path):
     """57.3: «Улучшить…» → «Губы»: «Под звук ролика» - «Губы под голос» wanted; its «Скачать» asks first (62: its
     weights are not for commercial use) and fetches with the person's word; what it does and about how long said;

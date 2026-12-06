@@ -33,6 +33,7 @@ from hub.auth import create_client
 from hub.chat import step_tokens
 from hub.server import create_app
 from hub.settings import HubSettings
+from tests.stand_in import runs_python
 from tests.test_visual import png
 
 CONFIG = """# llama-swap: one address for every local model.
@@ -787,6 +788,7 @@ def test_the_config_is_changed_by_one_writer_at_a_time():
     asyncio.run(both())  # another loop: a lock of its own
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows refuses os.replace under a reader; a Mac does not")
 def test_a_write_waits_out_a_reader_of_the_file(tmp_path, monkeypatch):
     """2026-11-12 (found by a test that failed once): Windows refuses os.replace while another program has the file
     open for reading - llama-swap rereads the config right after the hub writes it, and an install failed with
@@ -834,7 +836,8 @@ def test_two_writes_in_one_second_keep_two_copies(tmp_path):
     """The audit of internal errors, ВО87: a copy was named to the second, and a second write in the same second
     wrote its copy over the first's - an install's picture model does so (`_configure_pictures`: its old block out,
     llama-swap's reread, the new block in): llama-swap refusing the new block, «the file as it was» came back without
-    the model's old block. Each write keeps a copy of its own: a name taken already gets `-2`, `-3`…, still in order."""
+    the model's old block. Each write keeps a copy of its own: a name taken already gets `-02`, `-03`…, still in
+    order."""
     path = tmp_path / "config.yaml"
     path.write_bytes(CONFIG.encode("utf-8"))
     second = datetime(2026, 12, 6, 10, 15, 0)
@@ -845,7 +848,7 @@ def test_two_writes_in_one_second_keep_two_copies(tmp_path):
     assert first.read_bytes() == CONFIG.encode("utf-8") and then.read_bytes() == without.encode("utf-8")
     lc.restore(path, first)
     assert path.read_bytes() == CONFIG.encode("utf-8")
-    assert lc.write(path, without, now=second).name == "config.yaml.bak-2026-12-06-101500-3"
+    assert lc.write(path, without, now=second).name == "config.yaml.bak-2026-12-06-101500-03"
     assert lc.write(path, CONFIG, now=second.replace(second=1)) == lc.backups(path)[-1]  # the next second's: last
 
 
@@ -882,6 +885,24 @@ def test_a_config_kept_with_crlf_lines_keeps_them(hub):
     assert data == lc.edit(CONFIG, "big", {"context": 49152}).replace("\n", "\r\n").encode("utf-8")
     assert (hub.config.parent / done["backup"]).read_bytes() == crlf  # the file as it was, byte for byte
     assert lc.model_view(lc.read(hub.config), "big")["context"] == 49152
+
+
+def test_two_writes_in_one_second_keep_a_copy_each(tmp_path):
+    """Found at M1.7 on a Mac: the copy beside the file was named by the second - a write in the same second (the
+    launch sheet's, then an install's) wrote its copy over the one before, and a failed trial of the sheet's settings
+    took back the install's copy: the sheet's settings stayed. Each write keeps its own copy, the oldest go first."""
+    path = tmp_path / "config.yaml"
+    path.write_text(CONFIG, encoding="utf-8")
+    now = datetime(2026, 12, 5, 4, 30, 7)
+    sheet, install = (lc.edit(CONFIG, "big", {"context": c}) for c in (49152, 65536))
+    first = lc.write(path, sheet, now=now)
+    second = lc.write(path, install, now=now)
+    assert first != second and first.read_text(encoding="utf-8") == CONFIG
+    assert second.read_text(encoding="utf-8") == sheet and path.read_text(encoding="utf-8") == install
+    for _ in range(lc.KEEP_BACKUPS):
+        lc.write(path, CONFIG, now=now)
+    kept = lc.backups(path)
+    assert len(kept) == lc.KEEP_BACKUPS and first not in kept and second not in kept
 
 
 # llama-server --help of b11899 (2026-11-13) - its own lines, those of the options a launch with speculative decoding
@@ -959,9 +980,7 @@ def help_server(folder, help_text=HELP):
                                     "with open(pathlib.Path(__file__).with_name('runs.txt'), 'a') as f:\n"
                                     "    f.write('run\\n')\n"
                                     f"sys.stdout.write({help_text!r})\n", encoding="utf-8")  # fmt: skip
-    server = folder / "llama-server.cmd"
-    server.write_text(f'@"{sys.executable}" "%~dp0help.py" %*\n', encoding="utf-8")
-    return server
+    return runs_python(folder, "llama-server", "help.py")
 
 
 def test_the_speculative_flags_are_the_builds_own(tmp_path):
@@ -1371,6 +1390,8 @@ def the_program_gets(text, model_id):
     command = " ".join(kept)
     for name, value in lc.macros(text).items():
         command = command.replace(f"${{{name}}}", value)
+    if os.name != "nt":  # llama-swap on a Mac splits it as a POSIX shell; the hub reads it as Windows does - M2.3
+        pytest.skip("how llama-swap splits a command on a Mac: the macOS plan, M2.3")
     return windows_words(command)
 
 

@@ -149,7 +149,7 @@ def test_the_trays_menu_does_what_the_window_would(qapp):  # noqa: F811
 
 SWAP = r'''"""A stand-in llama-swap: listens where --listen says; /api/models/unload is written down; it runs a
 «model» (a child that sleeps), as llama-swap runs llama-server."""
-import json, pathlib, subprocess, sys
+import json, pathlib, socketserver, subprocess, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 here = pathlib.Path(__file__).parent
@@ -179,26 +179,38 @@ class Handler(BaseHTTPRequestHandler):
         self._send({"msg": "ok"})
 
 
-HTTPServer((host, int(port)), Handler).serve_forever()
+class Server(HTTPServer):
+    def server_bind(self):  # not HTTPServer's: it asks socket.getfqdn, a lookup in the network - on GitHub's Mac
+        socketserver.TCPServer.server_bind(self)  # it held the start past the tests' waiting (M1.7)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+Server((host, int(port)), Handler).serve_forever()
 '''
 
 
 @pytest.fixture
 def swap(tmp_path):
     """A llama-swap.exe that runs: the venv's launcher under that name (Windows sees llama-swap.exe, its Python runs
-    the stand-in), with its --config and --listen as AFO starts it."""
+    the stand-in), with its --config and --listen as AFO starts it. On a Mac the interpreter's own program under the
+    name llama-swap: a framework build's python (python.org's, Homebrew's - GitHub's Mac, M1.7) starts Python.app's,
+    and the process was «Python», no llama-swap to the hub."""
     folder = tmp_path / "swap"
     (folder / "Scripts").mkdir(parents=True)
-    exe = folder / "Scripts" / "llama-swap.exe"
-    shutil.copy(sys.executable, exe)
+    exe = folder / "Scripts" / autostart.SWAP_PROGRAM
+    shutil.copy(sys.executable if os.name == "nt" else psutil.Process().exe(), exe)
     shutil.copy(Path(sys.prefix) / "pyvenv.cfg", folder / "pyvenv.cfg")
     (folder / "server.py").write_text(SWAP, encoding="utf-8")
     port = free_port()
-    process = subprocess.Popen([str(exe), str(folder / "server.py"), "--config", "config.yaml", "--listen",
-                                f"127.0.0.1:{port}"], stderr=subprocess.DEVNULL)  # fmt: skip
+    with open(folder / "said.txt", "wb") as said:  # what it says when it does not start
+        process = subprocess.Popen([str(exe), str(folder / "server.py"), "--config", "config.yaml", "--listen",
+                                    f"127.0.0.1:{port}"], stdout=said, stderr=said)  # fmt: skip
     deadline = time.monotonic() + 30
     while not (folder / "model.pid").is_file() or not listening(port):
-        assert time.monotonic() < deadline, "the stand-in llama-swap did not start"
+        assert time.monotonic() < deadline and process.poll() is None, (
+            f"the stand-in llama-swap did not start (exit {process.poll()}, {exe} from {psutil.Process().exe()}): "
+            + (folder / "said.txt").read_text(encoding="utf-8", errors="replace")[-1500:]
+        )
         time.sleep(0.2)
     yield folder, port, process
     for p in [*psutil.Process(process.pid).children(recursive=True), psutil.Process(process.pid)] if process.poll(
@@ -402,6 +414,9 @@ def test_the_settings_line_says_where_the_moved_programs_are_and_they_come_back(
         quick.close()
 
 
+LOGIN, TRAY = ("macOS", "строке меню") if sys.platform == "darwin" else ("Windows", "трее")  # the system's words, M1.6
+
+
 def test_the_login_switch_says_when_another_afo_copy_starts_at_login(qapp):  # noqa: F811
     """The user's word 2026-11-27, «создаёт в трей ещё одну afo»: Windows' login started another AFO copy (the
     development folder's), and the switch here said «on». Now it is off, a line under it in both places - «Трей и
@@ -427,9 +442,9 @@ def test_the_login_switch_says_when_another_afo_copy_starts_at_login(qapp):  # n
             assert not shown(quick, switch).property("checked")
             line = shown(quick, "loginElsewhere")
             assert line is not None, name  # on the old code there is no such line
-            assert line.property("text") == ("При входе в Windows запускается другая копия AFO — из папки "
-                                              "D:\\AI model\\LocalChat. Если открыть и эту, в трее будет два значка "
-                                              "AFO.")  # fmt: skip
+            assert line.property("text") == (f"При входе в {LOGIN} запускается другая копия AFO — из папки "
+                                              f"D:\\AI model\\LocalChat. Если открыть и эту, в {TRAY} будет два "
+                                              "значка AFO.")  # fmt: skip
             QMetaObject.invokeMethod(sheet, "close")
             wait_until(lambda s=sheet: not s.property("opened"))
 
@@ -439,7 +454,7 @@ def test_the_login_switch_says_when_another_afo_copy_starts_at_login(qapp):  # n
         app.openUi("settings-tray")
         wait_until(lambda: quick.window.findChild(QObject, "settingsTray").property("opened"))
         assert shown(quick, "loginElsewhere").property("text") == (
-            "При входе в Windows записан запуск другой копии AFO — из папки D:\\AI model\\LocalChat, "
+            f"При входе в {LOGIN} записан запуск другой копии AFO — из папки D:\\AI model\\LocalChat, "
             "но её там уже нет.")  # fmt: skip
         click(quick.window, shown(quick, "loginHere"))
         wait_until(lambda: client.started["login"] is True)  # «Запускать эту»: this copy at login

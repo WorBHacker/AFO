@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import sqlite3
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -88,7 +89,8 @@ def test_an_outside_server_in_chats_and_runs(hub):  # noqa: F811
     assert server["state"] == "ready" and server["env"] == ["NOTES_OWNER"]
     assert {t["tool"]: t["class"] for t in server["tools"]} == {"list_notes": "read", "add_note": "write",
                                                                 "wipe_notes": "destructive"}  # fmt: skip
-    assert hub.get("/v1/mcp/servers").json()["servers"][0]["target"].endswith('fake_mcp_server.py"')
+    shown = hub.get("/v1/mcp/servers").json()["servers"][0]["target"]  # quoted where a path has a space
+    assert shown == subprocess.list2cmdline([sys.executable, str(SERVER)])
 
     # a chat: the read runs, the write is asked and allowed for the chat, the destructive one asked and refused
     agent = use(hub, Scripted("agent", [
@@ -323,10 +325,11 @@ def test_a_server_that_died_after_its_start_is_seen_and_started_again(hub, monke
         end([*seen, *server_processes()])
 
 
-def test_a_server_that_stopped_answering_is_seen_too(hub, monkeypatch):  # noqa: F811
-    """Step 3.7 (ВО51), the other sign: the program is there and silent (here: suspended). The check's question
-    gets no answer in PROBE_WAIT_S - «unresponsive», its tools out of new chats; the hung program is ended with what
-    it started, and the server is started again: one program."""
+def test_a_server_that_stopped_answering_is_seen_too(hub, monkeypatch, tmp_path):  # noqa: F811
+    """Step 3.7 (ВО51), the other sign: the program is there and silent (here: suspended; on a Mac its answers go
+    nowhere - a stopped child stops the hub's loop there, asyncio's waitid, M1.7). The check's question gets no answer
+    in PROBE_WAIT_S - «unresponsive», its tools out of new chats; the hung program is ended with what it started, and
+    the server is started again: one program."""
     monkeypatch.setattr(mc, "WATCH_S", FAST, raising=False)
     monkeypatch.setattr(mc, "PROBE_WAIT_S", 1.0, raising=False)
     headers = unlocked(hub)
@@ -334,14 +337,18 @@ def test_a_server_that_stopped_answering_is_seen_too(hub, monkeypatch):  # noqa:
     heard = hub.app.state.bus.subscribe(("mcp.status",))
     hung = []
     try:
-        new = {"name": "notes", "target": f'"{sys.executable}" "{SERVER}"'}
+        silence = tmp_path / "silence"
+        new = {"name": "notes", "target": f'"{sys.executable}" "{SERVER}"', "env": f"NOTES_SILENCE={silence}"}
         assert hub.post("/v1/mcp/servers", json=new, headers=headers).json()["state"] == "ready"
         first = server_processes()
         assert len(first) == 1
         hung = [*first[0].children(recursive=True), first[0]]
         told(hub, heard)
-        for process in hung:
-            process.suspend()
+        if sys.platform == "darwin":
+            silence.write_text("", encoding="utf-8")
+        else:
+            for process in hung:
+                process.suspend()
         deadline = time.monotonic() + 8.0
         while mcp.status.get("notes", {}).get("state") == "ready" or mcp.definitions():
             assert time.monotonic() < deadline, "8 s of silence, and the server is still «ready» with its tools"

@@ -15,20 +15,21 @@ dependencies = []
 [project.optional-dependencies]
 hub = [
     "fastapi>=0.162", "uvicorn>=0.54", "websockets>=17", "httpx>=0.28", "anthropic>=2.3", "keyring>=25.7",
-    "psutil>=7.2", "watchdog>=6.0", "pywinpty>=3.1",  # stage 2: processes and ports, file watching, terminals
+    "psutil>=7.2", "watchdog>=6.0",  # stage 2: processes and ports, file watching
+    "pywinpty>=3.1; sys_platform == 'win32'",  # stage 2: terminals in a Windows console (a Mac's own pty: M1.2)
     # stage 3: the symbol index (D26) - the parser and the official grammars with their tags queries
     "tree-sitter>=0.26", "tree-sitter-python>=0.25", "tree-sitter-javascript>=0.25", "tree-sitter-typescript>=0.23",
     "tree-sitter-go>=0.25", "tree-sitter-rust>=0.24", "tree-sitter-java>=0.23", "tree-sitter-c-sharp>=0.23",
     "tree-sitter-c>=0.24", "tree-sitter-cpp>=0.23",
     "mcp>=2.3",  # stage 4: the hub's MCP server (D32), the official SDK
-    "comtypes>=1.4",  # stage 9.6: Windows UI Automation for the agent at the desktop (D41)
+    "comtypes>=1.4; sys_platform == 'win32'",  # stage 9.6: Windows UI Automation for the agent at the desktop (D41)
     "pypdf>=6.21",  # 2026-10-29: the text of a PDF sent with a message (hub/attachments.py)
     "PyJWT>=2.15", "cryptography>=50.0",  # stage 30: Vertex AI's sign-in, a JWT the service account's key signs
 ]
 app = ["PySide6-Essentials>=6.12", "httpx>=0.28", "websockets>=17", "markdown-it-py>=4.0", "pygments>=2.21", "pyte>=0.8",
        "PySide6-Addons>=6.12"]  # 48.12: Qt Multimedia, the video player - the build keeps only its files (installer/build.py)
 dev = ["ruff>=0.14", "pytest>=8.4", "httpx2>=2.16", "pip-audit>=2.9"]  # httpx2: what Starlette's TestClient wants now
-# the exact versions it is built and tested with: requirements.lock (D46)
+# the exact versions it is built and tested with: requirements.lock (D46), on macOS requirements-macos.lock (M1.1)
 
 [tool.setuptools.packages.find]
 include = ["hub*", "app*", "common*"]
