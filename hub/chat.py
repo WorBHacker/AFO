@@ -1411,11 +1411,13 @@ class ChatService:
         ctx.add(*visible)
         return None
 
-    def claude_guarded(self, conversation_id: str, tool_name: str, data: dict, root: Path | None) -> str | None:
+    async def claude_guarded(self, conversation_id: str, tool_name: str, data: dict, root: Path | None) -> str | None:
         """Claude Code's edit or command in a goal's turn (11.7), asked through its permission tool: the guard of
-        the hub's own tools - an investigation refuses it, and so does a constraint the hub checks."""
+        the hub's own tools - an investigation refuses it, and so does a constraint the hub checks. Its path is
+        resolved off the loop (Х12б)."""
         turn = self.guards.get(conversation_id)
-        found = guard.claude_call(tool_name, data if isinstance(data, dict) else {}, root) if turn else None
+        args = data if isinstance(data, dict) else {}
+        found = await asyncio.to_thread(guard.claude_call, tool_name, args, root) if turn else None
         if turn is None or found is None:
             return None
         if turn.investigating:
@@ -1471,7 +1473,8 @@ class ChatService:
                 seen[key] = changes.digest(planned.after)  # it knows its own write
             return done
         approval_id, chosen, comment = None, None, ""
-        unsaved = self.approvals is not None and self.approvals.unsaved.holds(call["name"], args, project.root)
+        unsaved = self.approvals is not None and await self.approvals.unsaved.aholds(call["name"], args,
+                                                                                    project.root)  # fmt: skip
         if _mode(settings) != "trusted" or unsaved:  # trust holds after reading the web too (the user's word
             # 2026-11-18) - not over the user's edits not saved yet in the window's editor (D47)
             decision = await self._decision(conversation_id, call["name"], args, project, cancel)
@@ -1737,7 +1740,7 @@ class ChatService:
             if asked.get("guessed"):  # read from the model's text: trust asks it too (Ч6; the small leftovers, Х5)
                 continue
             if tool in WRITE_TOOLS:
-                passes = not destructive(tool, data) and not self.approvals.unsaved.holds(tool, data, root)
+                passes = not destructive(tool, data) and not await self.approvals.unsaved.aholds(tool, data, root)
             elif tool in COMMAND_TOOLS:
                 passes = trusted_refuses(tool, data, root) is None
             elif tool in OUTSIDE[:2] or tool in ("WebFetch", "WebSearch"):
@@ -1867,7 +1870,8 @@ class ChatService:
             return "not done: the hub has no approval queue to ask the user"
         root = project.root if project else None
         unasked = await self._level(conversation_id) == autonomous.FULL
-        if unasked and (never := beyond_full(tool, args, root, unsaved=self.approvals.unsaved.holds(tool, args, root))):
+        held = unasked and await self.approvals.unsaved.aholds(tool, args, root)
+        if unasked and (never := beyond_full(tool, args, root, unsaved=held)):
             return never
         asking = asyncio.create_task(self.approvals.ask(
             tool, args, conversation_id=conversation_id, project_id=project.id if project else None, root=root,

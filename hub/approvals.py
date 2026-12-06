@@ -541,6 +541,11 @@ class Unsaved:
         path = written(tool, data, root)
         return path is not None and _same(path) in self._paths
 
+    async def aholds(self, tool: str, data: dict[str, Any], root: Path | None) -> bool:
+        """`holds` off the hub's loop: its paths are resolved on the disk, and a slow or network one held the whole
+        hub at every card (the small leftovers, Х12б). Nothing held unsaved - nothing to look up."""
+        return bool(self._paths) and await asyncio.to_thread(self.holds, tool, data, root)
+
 
 def _lands(tool: str, data: dict[str, Any], root: Path | None, others: Sequence[Path]) -> tuple[bool, bool]:
     """(inside the project at `root`, inside one of the chat's projects) for a write; (False, False) for the rest."""
@@ -846,7 +851,7 @@ class ApprovalQueue:
         «Полный» (D56) - kept as allowed by the level, nobody waits; what it may not do unasked the caller refused
         before (beyond_full). `guessed`: a call read from the model's text (Ч6) - a switch of the chat's mode to
         «Доверенный» does not let it go (mode_changed, the small leftovers Х5)."""
-        unsaved = self.unsaved.holds(tool, data, root)
+        unsaved = await self.unsaved.aholds(tool, data, root)
         wipes, hidden = flags(tool, data)  # read once, here: kept with the row for every list of it (ВО45)
         key = grant_key(tool, data, root, wipes=wipes) if cover and not unsaved else None
         approval_id = uuid.uuid4().hex[:12]
@@ -1099,7 +1104,7 @@ class ApprovalQueue:
         return row | {"preview": await asyncio.to_thread(preview, row["tool"], row["input"], root),
                       "outside": outside,
                       "hub_data": hub_data(row["tool"], row["input"], root),
-                      "unsaved": self.unsaved.holds(row["tool"], row["input"], root),
+                      "unsaved": await self.unsaved.aholds(row["tool"], row["input"], root),
                       "tainted": await self._tainted(row["conversation_id"])}  # fmt: skip
 
     async def _close(self, approval_id: str, status: str, scope: str | None, comment: str, by: str,

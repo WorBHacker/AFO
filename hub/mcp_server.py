@@ -296,7 +296,7 @@ def build(app: Any) -> tuple[MCPServer, ASGIApp]:
             return json.dumps({"behavior": "deny", "message": "This chat is read-only: say the change in words, the "
                                                               "user makes it."})  # fmt: skip
         # a goal's turn (11.7): its investigation and the constraints the hub checks - in «Доверенном» too
-        if turn is not None and (said := app.state.chat.claude_guarded(turn.conversation_id, tool_name, input,
+        if turn is not None and (said := await app.state.chat.claude_guarded(turn.conversation_id, tool_name, input,
                                                                          turn.root)):  # fmt: skip
             return json.dumps({"behavior": "deny", "message": said}, ensure_ascii=False)
         reads = tool_name in ("WebFetch", "WebSearch")
@@ -305,7 +305,7 @@ def build(app: Any) -> tuple[MCPServer, ASGIApp]:
         if reads and turn is not None and not await app.state.chat.web_trusted(turn.conversation_id):
             mode = "ask"  # a local-only project in the chat: its code could leave in the address or query (D46)
         root = turn.root if turn else None
-        unsaved = app.state.approvals.unsaved.holds(tool_name, input, root)
+        unsaved = await app.state.approvals.unsaved.aholds(tool_name, input, root)
         # a trusted chat: all but a file the window's editor holds unsaved (D47) goes by the rules, after reading the
         # web too (the user's word 2026-11-18) - done unasked, refused (destruction once, the hub's data always), or
         # asked when it calls for destruction again
