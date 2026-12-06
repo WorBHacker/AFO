@@ -22,7 +22,10 @@ import ctypes.util
 import functools
 import plistlib
 import re
+import struct
 import subprocess
+import tempfile
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -173,6 +176,13 @@ def settings_place(key: str, fallback: str) -> str:
     own = name("InfoPlist.loctable", "CFBundleDisplayName", lang, pane) + " → " + name("Localizable.loctable", key,
                                                                                          lang, fallback)  # fmt: skip
     return f"{english} («{own}» on their Mac)"
+
+
+def no_screen_recording() -> str:
+    """What the agent is told when the Mac does not let AFO take a picture of the screen."""
+    return ("not done: AFO may not take a picture of this Mac's screen - without it there is no snapshot of the window "
+            "(what the agent does is done all the same). Ask the user to turn AFO on in "
+            f"{settings_place('SCREEN_CAPTURE_HEADER', 'Screen Recording')}, then try again")  # fmt: skip  # i18n: keep
 
 
 def no_accessibility() -> str:
@@ -519,7 +529,175 @@ def window_under(x: int, y: int) -> dict[str, Any] | None:
     return {"id": number, "exe": exe, "aumid": bundle_id(exe), "ours": is_localchat(pid)}
 
 
-bring_to_front = foreground = click_at = type_text = press = wheel = snapshot = _send = _lacking
+_send = _lacking  # Windows' SendInput: a Mac's input is Quartz's events, below
+
+
+def _front_pid() -> int:
+    """The program in front: the system-wide focus, else the program whose AXFrontmost is set (the system-wide
+    question goes unanswered, kAXErrorCannotComplete, while Chrome is in front with its page tree off)."""
+    app = _attribute(_Ref(_ax().AXUIElementCreateSystemWide()), "AXFocusedApplication")
+    if isinstance(app, _Ref):
+        return _pid(app)
+    asked = set()
+    for entry in _listed(ON_SCREEN | NO_DESKTOP):  # front first: the program in front is nearly always the first
+        if entry["layer"] == 0 and entry["pid"] not in asked:
+            asked.add(entry["pid"])
+            if _attribute(_application(entry["pid"]), "AXFrontmost") is True:
+                return entry["pid"]
+    return 0
+
+
+def foreground() -> int:
+    """The window in front - of the program in front (the Accessibility API), its number; 0 when none."""
+    _need_access()
+    pid = _front_pid()
+    if not pid:
+        return 0
+    app = _application(pid)
+    window = _attribute(app, "AXFocusedWindow") or _attribute(app, "AXMainWindow")
+    return _window_number(window) if isinstance(window, _Ref) else 0
+
+
+def bring_to_front(window: int) -> bool:
+    """The window in front, its program the front one (the Accessibility API: AXFrontmost, AXMain, AXRaise - a
+    minimized one shown first); True once it is."""
+    element, pid = Uia._window(window)
+    if _attribute(element, "AXMinimized"):
+        _set(element, "AXMinimized", False)
+    _set(_application(pid), "AXFrontmost", True)
+    _set(element, "AXMain", True)
+    _perform(element, "AXRaise")
+    for _ in range(20):
+        if foreground() == window:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+# ---------------------------------------------------------------- real input: Quartz events (the window in front)
+
+HID_TAP = 0  # kCGHIDEventTap: as the keyboard and the mouse put them in
+MOUSE_MOVED, LEFT_DOWN, LEFT_UP = 5, 1, 2  # kCGEventMouseMoved, kCGEventLeftMouseDown, kCGEventLeftMouseUp
+CLICK_STATE = 1  # kCGMouseEventClickState
+LINE = 1  # kCGScrollEventUnitLine
+LINES_PER_STEP = 3  # a wheel's notch on Windows (120) scrolls three lines
+FLAGS = {VK["cmd"]: 0x100000, VK["shift"]: 0x20000, VK["option"]: 0x80000, VK["ctrl"]: 0x40000}  # kCGEventFlagMask*
+UNITS_PER_EVENT = 20  # a key event carries at most 20 UTF-16 units of text
+
+
+@functools.cache
+def _cg() -> ctypes.CDLL:
+    cg = _framework("CoreGraphics")
+    p, u32 = ctypes.c_void_p, ctypes.c_uint32
+    for fn, args, result in (
+        ("CGEventCreateMouseEvent", [p, u32, _Point, u32], p),
+        ("CGEventCreateKeyboardEvent", [p, ctypes.c_uint16, ctypes.c_bool], p),
+        ("CGEventKeyboardSetUnicodeString", [p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_uint16)], None),
+        ("CGEventSetFlags", [p, ctypes.c_uint64], None), ("CGEventPost", [u32, p], None),
+        ("CGEventSetIntegerValueField", [p, u32, ctypes.c_int64], None),
+        ("CGEventCreateScrollWheelEvent2", [p, u32, u32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32], p),
+        ("CGPreflightScreenCaptureAccess", [], ctypes.c_bool),
+    ):  # fmt: skip
+        getattr(cg, fn).argtypes, getattr(cg, fn).restype = args, result
+    return cg
+
+
+def _post(event: int | None) -> None:
+    if not event:
+        raise _error("not done: the Mac made no input event")
+    try:
+        _cg().CGEventPost(HID_TAP, event)
+    finally:
+        _cf().CFRelease(event)
+
+
+def press(codes: list[int]) -> None:
+    """Keys held down in their order, let go in the other; what a held modifier changes goes with each key."""
+    _need_access()
+    cg, flags = _cg(), 0
+    for code in codes:
+        flags |= FLAGS.get(code, 0)
+        event = cg.CGEventCreateKeyboardEvent(None, code, True)
+        if event:
+            cg.CGEventSetFlags(event, flags)
+        _post(event)
+    for code in reversed(codes):
+        event = cg.CGEventCreateKeyboardEvent(None, code, False)
+        if event:
+            cg.CGEventSetFlags(event, flags)
+        _post(event)
+        flags &= ~FLAGS.get(code, 0)
+
+
+def type_text(text: str) -> None:
+    """Text as the keyboard would type it - its characters themselves (Unicode), whatever the layout."""
+    _need_access()
+    cg = _cg()
+    units = struct.unpack(f"<{len(text.encode('utf-16-le')) // 2}H", text.encode("utf-16-le"))
+    for at in range(0, len(units), UNITS_PER_EVENT):
+        part = units[at : at + UNITS_PER_EVENT]
+        for down in (True, False):
+            event = cg.CGEventCreateKeyboardEvent(None, 0, down)
+            if event:
+                cg.CGEventKeyboardSetUnicodeString(event, len(part), (ctypes.c_uint16 * len(part))(*part))
+                cg.CGEventSetFlags(event, 0)
+            _post(event)
+        time.sleep(0.005)
+
+
+def click_at(x: int, y: int) -> None:
+    """A left click at a screen point (in points, from the main screen's top left - as the windows' places)."""
+    _need_access()
+    cg, point = _cg(), _Point(float(x), float(y))
+    for kind in (MOUSE_MOVED, LEFT_DOWN, LEFT_UP):
+        event = cg.CGEventCreateMouseEvent(None, kind, point, 0)
+        if event and kind != MOUSE_MOVED:
+            cg.CGEventSetIntegerValueField(event, CLICK_STATE, 1)
+        _post(event)
+        time.sleep(0.02)
+
+
+def wheel(steps: int, horizontal: bool = False) -> None:
+    """The wheel where the mouse is: up (or left) for steps above 0, as Windows' notches."""
+    _need_access()
+    lines = steps * LINES_PER_STEP
+    _post(_cg().CGEventCreateScrollWheelEvent2(None, LINE, 2 if horizontal else 1, 0 if horizontal else lines,
+                                               lines if horizontal else 0, 0))  # fmt: skip
+
+
+# ---------------------------------------------------------------- snapshots: the Mac's own screencapture
+
+SCREENCAPTURE = "/usr/sbin/screencapture"
+SIPS = "/usr/bin/sips"
+
+
+def screen_recording() -> bool:
+    """Whether the Mac lets AFO take pictures of the screen (Screen Recording); asked without the Mac's question."""
+    return bool(_cg().CGPreflightScreenCaptureAccess())
+
+
+def snapshot(window: int) -> bytes:
+    """The window as it is drawn - that one window, even behind others (screencapture -l); PNG, its longer side at
+    most SNAPSHOT_MAX_SIDE (a Mac's screen counts two pixels to a point: the picture is made smaller, not cut)."""
+    from .computer import SNAPSHOT_MAX_SIDE
+
+    if not screen_recording():
+        raise _error(no_screen_recording())
+    _x, _y, width, height = window_rect(window)
+    if width <= 0 or height <= 0:
+        raise _error("the window has no size (minimized?): focus it first")
+    with tempfile.TemporaryDirectory(prefix="afo-snapshot-") as folder:
+        path = Path(folder) / "window.png"
+        done = subprocess.run([SCREENCAPTURE, "-x", "-o", f"-l{window}", "-t", "png", str(path)],
+                              capture_output=True, text=True, timeout=30)  # fmt: skip
+        if done.returncode or not path.is_file() or path.stat().st_size < 24:
+            said = " ".join((done.stderr or done.stdout or "").split())[:200]
+            raise _error(f"not done: no snapshot of the window (minimized, or on another desktop?) {said}".strip())
+        picture = path.read_bytes()
+        if max(struct.unpack(">II", picture[16:24])) > SNAPSHOT_MAX_SIDE:
+            subprocess.run([SIPS, "-Z", str(SNAPSHOT_MAX_SIDE), str(path)], capture_output=True, timeout=30)
+            picture = path.read_bytes()
+        return picture
 
 
 SCHEME = re.compile(r"^[a-z][a-z0-9+.-]{0,30}$", re.IGNORECASE)

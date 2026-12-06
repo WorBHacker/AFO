@@ -1279,7 +1279,8 @@ class Computer:
                 raise ScreenError(f"{action}: element [{args['element']}] cannot do that")
         # real input: only into this window, in front
         if not await asyncio.to_thread(bring_to_front, window["id"]):
-            raise ScreenError("not done: Windows did not let the window come in front; ask the user to click it")
+            system = "the Mac" if sys.platform == "darwin" else "Windows"
+            raise ScreenError(f"not done: {system} did not let the window come in front; ask the user to click it")
         self._ours_at = time.monotonic()
         if action == "focus":
             return "the window is in front"

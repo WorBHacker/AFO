@@ -174,7 +174,7 @@ def test_a_macs_windows_are_listed_with_their_titles_and_places(mac_window):
     assert [entry["id"] for entry in listed].count(window["id"]) == 1
     assert all(entry["title"] for entry in listed)
     under = pc.window_under(x + w // 2, y + 10)  # its title bar: it stays on top of the person's windows
-    assert under == {"id": window["id"], "exe": window["exe"], "aumid": "", "ours": False}
+    assert under == {"id": window["id"], "exe": window["exe"], "aumid": "", "ours": False}, (under, listed[:3])
     assert pc.window_under(-100_000, -100_000) is None
     with pytest.raises(pc.ScreenError):
         pc.window_rect(2**31 - 7)  # no such window
@@ -294,3 +294,94 @@ def test_the_agent_sees_an_allowed_programs_window_on_a_mac(tmp_path, mac_window
     finally:
         computer.close()
         db.close()
+
+
+def screen_recording() -> bool:
+    """Whether the Mac lets this process see the screen (asked without the Mac's own question)."""
+    import ctypes
+
+    cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    cg.CGPreflightScreenCaptureAccess.restype = ctypes.c_bool
+    return sys.platform == "darwin" and bool(cg.CGPreflightScreenCaptureAccess())
+
+
+@with_access
+def test_a_macs_window_snapshot_or_the_permission_it_needs(mac_window):
+    """M5.2г: the snapshot of the window after an action (D41) and for the vision model - the Mac's own screencapture
+    of that one window. Without «Screen Recording» the words name the permission as the user's Mac names it (the
+    Privacy pane's own tables, SCREEN_CAPTURE_HEADER) - the Mac is not asked its question here."""
+    from hub import computer_mac as mac
+
+    window = mac_window["window"]
+    if not screen_recording():
+        with pytest.raises(pc.ScreenError) as refused:
+            pc.snapshot(window["id"])
+        said = str(refused.value)
+        english = plistlib.loads((PRIVACY / "Localizable.loctable").read_bytes())["en"]["SCREEN_CAPTURE_HEADER"]
+        assert said.startswith("not done:") and " ".join(english.split()) in said, said
+        assert said == mac.no_screen_recording()
+        return
+    picture = pc.snapshot(window["id"])
+    assert picture.startswith(b"\x89PNG\r\n\x1a\n")
+    width, height = int.from_bytes(picture[16:20], "big"), int.from_bytes(picture[20:24], "big")
+    assert 0 < width <= pc.SNAPSHOT_MAX_SIDE and 0 < height <= pc.SNAPSHOT_MAX_SIDE
+    assert abs(width / height - window["rect"][2] / window["rect"][3]) < 0.05  # the window's own shape
+
+
+@with_access
+def test_the_window_in_front_is_read_without_touching_anything():
+    """M5.2г: the window in front, by its number - read only (real input goes only into it). The system-wide focus
+    goes unanswered while Chrome is in front: then the program whose AXFrontmost is set answers."""
+    from hub import computer_mac as mac
+
+    front = pc.foreground()
+    assert front == 0 or front in {w["id"] for w in mac._listed(0)}
+    if front:
+        assert mac._front_pid() == mac._found(front)["pid"]
+
+
+# real input moves the person's mouse and takes their keyboard: run only when the user says when (M5.2г)
+with_input = pytest.mark.skipif(not (trusted() and os.environ.get("AFO_MAC_REAL_INPUT") == "1"),
+                                reason="real input: the person's mouse and keys - by the user's word "
+                                       "(AFO_MAC_REAL_INPUT=1)")  # fmt: skip
+
+
+@with_input
+def test_a_macs_real_input_goes_into_the_window_in_front(mac_window):
+    """M5.2г, by the user's word: the window brought in front (its program made the front one through the
+    Accessibility API), a real click into «Имя» (Quartz events at the screen's points), text typed as the keyboard
+    would (Unicode, whatever the layout), Cmd+A, a click on «Сохранить» - the test window writes what it got; the
+    password field with the focus is seen as one; the wheel scrolls the history. The person's program is given the
+    front back after."""
+    window = mac_window["window"]
+    uia = pc.Uia()
+    before = front_program()
+    try:
+        items, _hidden = asyncio.run(uia.run(uia.elements, window["id"], None))
+        place = {(i["role"], i["name"]): i["place"] for i in items}
+        assert pc.bring_to_front(window["id"]) is True and pc.foreground() == window["id"]
+        x, y, _w, _h = pc.window_rect(window["id"])
+
+        def middle(key):
+            px, py, pw, ph = place[key]
+            return x + px + pw // 2, y + py + ph // 2
+
+        pc.click_at(*middle(("edit", "Имя")))
+        time.sleep(0.3)
+        pc.type_text("черновик")
+        pc.press(pc.parse_keys(pc.SELECT_ALL))
+        pc.type_text("Анна Ё")
+        assert asyncio.run(uia.run(uia.focused_field, window["id"]))["value"] == "Анна Ё"
+        assert asyncio.run(uia.run(uia.focused_is_password)) is False
+        pc.click_at(*middle(("button", "Сохранить")))
+        wait(lambda: "save name=Анна Ё remember=False" in mac_window["log"].read_text("utf-8"))
+        pc.click_at(*middle(("edit", "Пароль")))
+        assert wait(lambda: asyncio.run(uia.run(uia.focused_is_password)))
+        pc.click_at(*middle(("text", "строка 1")))
+        pc.wheel(-5)
+        time.sleep(0.5)
+        items, _hidden = asyncio.run(uia.run(uia.elements, window["id"], None))
+        assert ("text", "строка 1") not in {(i["role"], i["name"]) for i in items}  # scrolled away
+    finally:
+        uia.close()
+        subprocess.run(["lsappinfo", "setfront", before.split()[0]], capture_output=True)
