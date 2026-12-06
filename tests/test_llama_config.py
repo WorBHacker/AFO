@@ -1697,6 +1697,31 @@ def test_a_commands_words_are_read_as_windows_splits_them(tmp_path):
     assert [w for w in changed if w not in ("-ngl", "20")] == words
 
 
+SPLIT_QUOTE = """
+  "split":
+    name: "A path over two lines"
+    cmd: |
+      ${llama_server} -m "F:/models/a
+      b.gguf" -c 8192
+      --host 127.0.0.1 --port ${PORT}
+"""
+
+
+def test_a_quote_carried_over_to_the_next_line_is_said_in_words():
+    """ВО84, its rest: llama-swap reads a `cmd` block's lines as one command, and AFO read each line on its own - a
+    quote opened on one line and closed on the next (`-m "F:/models/a` / `b.gguf"`) gave the sheet the file
+    `F:/models/a`, and a change wrote its words into lines as AFO split them. Now such a command is said in words: not
+    shown as settings, not changed - config.yaml is edited by hand; the other models are read as before."""
+    text = CONFIG + SPLIT_QUOTE
+    with pytest.raises(lc.ConfigError, match="кавычка переходит на другую строку"):
+        lc.model_view(text, "split")  # the old code: the file `F:/models/a`, editable
+    with pytest.raises(lc.ConfigError, match="кавычка переходит на другую строку"):
+        lc.edit(text, "split", {"gpu_layers": 20})
+    assert lc.model_view(text, "big")["editable"] and lc.server_command(text) == "${llama_server}"
+    closing = CONFIG + SPLIT_QUOTE.replace('-m "F:/models/a\n      b.gguf"', '-m "F:/models/a b.gguf"')
+    assert lc.model_view(closing, "split")["file"] == "F:/models/a b.gguf"  # one line: read as before
+
+
 def test_a_commands_words_on_macos_are_read_as_a_posix_shell_splits_them():
     """ВО84, the other system (the macOS port, M1-M5): llama-swap there splits a command as a POSIX shell does -
     single quotes quote, a backslash takes the next character. AFO reads it so there, as Python's shlex does."""

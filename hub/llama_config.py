@@ -263,6 +263,12 @@ def _flag(tokens: list[str], names: tuple[str, ...]) -> int | None:
 
 def _scan(text: str, start: int = 0, end: int | None = None, *,
           windows: bool = WINDOWS) -> list[tuple[int, int, str]]:  # fmt: skip
+    """The words of a command (_scanned)."""
+    return _scanned(text, start, end, windows=windows)[0]
+
+
+def _scanned(text: str, start: int = 0, end: int | None = None, *,
+             windows: bool = WINDOWS) -> tuple[list[tuple[int, int, str]], bool]:  # fmt: skip
     """The words of a command (of `text[start:end]`) as llama-swap splits it for the program: each - where it begins
     and ends in the text, and what the program gets of it. On Windows by the system's own rules (CommandLineToArgvW;
     the audit of internal errors, ВО84): a double quote opens or closes a quoted part anywhere in a word
@@ -271,11 +277,11 @@ def _scan(text: str, start: int = 0, end: int | None = None, *,
     `{"a":false}`); `""` inside quotes is a quote of the word, and the quoted part ends there; a single quote is a
     letter like any other - `'F:/a b.gguf'` is two words, the quotes in them. Elsewhere (macOS) as a POSIX shell, as
     Python's shlex: single quotes quote, in double quotes a backslash takes a `"` or a `\\` after it, outside quotes any
-    character. A quote left open runs to the end."""
+    character. A quote left open runs to the end - the second of the answer: whether one was."""
     end = len(text) if end is None else end
     blank = " \t" if windows else " \t\r\n"
     out: list[tuple[int, int, str]] = []
-    at = start
+    at, quote = start, ""
     while at < end:
         if text[at] in blank:
             at += 1
@@ -321,7 +327,7 @@ def _scan(text: str, start: int = 0, end: int | None = None, *,
                 got.append(char)
                 at += 1
         out.append((begin, at, "".join(got)))
-    return out
+    return out, bool(quote)
 
 
 def _words(command: str) -> list[str]:
@@ -348,7 +354,7 @@ class _Row:
     def __init__(self, line: str) -> None:
         body = line.rstrip()
         # a `\` at the line's end is no word: llama-swap takes it off, the next line goes on with the command (ВО19)
-        found = _scan(line, 0, len(body) - body.endswith("\\"))
+        found, self.open = _scanned(line, 0, len(body) - body.endswith("\\"))  # open: a quote runs on past its end
         self.words = [line[begin:end] for begin, end, _ in found]
         self.gaps = [line[a[1] : b[0]] for a, b in itertools.pairwise(found)]
         self.indent = line[: found[0][0]] if found else line[: len(line) - len(line.lstrip())]
@@ -382,11 +388,15 @@ class _Cmd:
     are one command. A line that is only a comment is none of it - not read, not changed, no place for a new flag; a
     `#` inside a line is a word like any other. A `\\` at a line's end is taken off: a flag and its value may stand on
     two lines. Its words are counted through all its lines; changed, they are written back each into its own line
-    (_Row)."""
+    (_Row). A quote opened on a line and closed on a later one (ВО84) is refused in words: llama-swap reads one word
+    across the lines, and each line read on its own gives other words."""
 
     def __init__(self, lines: list[str], first: int, last: int) -> None:
         self.lines = lines
         self.rows = {i: _Row(lines[i]) for i in range(first, last) if not lines[i].lstrip().startswith("#")}
+        spoken = [row for row in self.rows.values() if row.words]
+        if any(row.open for row in spoken[:-1]):
+            raise ConfigError(tr("кавычка переходит на другую строку — правьте config.yaml вручную"))
 
     def _places(self) -> list[tuple[_Row, int]]:
         return [(row, k) for row in self.rows.values() for k in range(len(row.words))]

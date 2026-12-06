@@ -2947,6 +2947,7 @@
  "июля": "July",
  "июня": "June",
  "к фото": "to the photo",
+ "кавычка переходит на другую строку — правьте config.yaml вручную": "a quote runs on to the next line — edit config.yaml by hand",
  "кадр задания не прочитан: {error}": "the job's frame was not read: {error}",
  "кадров нет": "no frames",
  "каждые {hours} ч": "every {hours} h",
