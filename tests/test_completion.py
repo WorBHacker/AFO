@@ -3,6 +3,7 @@ cancelling the one before all the way to llama.cpp, a model not loaded pausing i
 usage - against a stand-in llama-swap with one llama.cpp slot behind it, a real HTTP server. The model's edit of
 the selection (14.7)."""
 
+import asyncio
 import json
 import threading
 import time
@@ -12,6 +13,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from common.paths import data_paths
+from hub import completion
 from hub.gateway.base import Model, StreamEvent
 from hub.server import create_app
 from hub.settings import HubSettings
@@ -29,6 +31,7 @@ class FakeLlama:
         self.running, self.fim, self.pieces, self.delay = running, fim, pieces, delay
         self.script: list[str] = []  # the pieces to stream, when set; else "t0 ", "t1 ", ...
         self.as_is = False  # the pieces' text unescaped, as llama.cpp writes it
+        self.hold: threading.Event | None = None  # set: a stream's end waits for it
         self.events: list[tuple[str, int]] = []
         self.bodies: list[dict] = []
         self.slot = threading.Lock()
@@ -57,6 +60,10 @@ class FakeLlama:
                     self._json(404, {})
 
             def do_POST(self) -> None:
+                if self.path == "/api/models/unload":  # every model off the card: written down in the events
+                    fake.events.append(("unload", 0))
+                    self._json(200, {})
+                    return
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 fake.bodies.append({"path": self.path, **body})
                 if self.path == "/upstream/coder/infill" and not fake.fim:
@@ -77,7 +84,9 @@ class FakeLlama:
                         self.wfile.write(f"data: {json.dumps(piece, ensure_ascii=not fake.as_is)}\n\n".encode())
                         self.wfile.flush()
                         time.sleep(fake.delay)
-                    last = ({"choices": [{"delta": {}, "finish_reason": "stop"}],
+                    if fake.hold is not None:
+                        fake.hold.wait(30)
+                    last =({"choices": [{"delta": {}, "finish_reason": "stop"}],
                              "usage": {"prompt_tokens": 50, "completion_tokens": fake.pieces}} if chat
                             else {"content": "", "stop": True, "tokens_evaluated": 50,
                                   "tokens_predicted": fake.pieces})  # fmt: skip
@@ -250,6 +259,47 @@ def test_a_cloud_model_gets_code_only_of_a_project_that_allows_the_cloud(hub, ll
     assert lines[0] == {"model": "fake/echo", "how": "chat"} and "".join(p.get("text", "") for p in lines) == "Готово"
     sent = json.dumps(provider.calls[-1][0], ensure_ascii=False)
     assert SECRET not in sent and "<CURSOR>" in sent
+
+
+def test_the_sound_waits_for_a_local_completion_going_on_before_it_unloads(hub, llama, repo, monkeypatch):
+    """«Доделки» П1 (problem 155): a local completion passed the card's gate and was counted as asking, but not as an
+    answer going on at llama-swap (`GpuCard.answering`) - the sound's work, which takes the card and unloads every
+    model llama-swap holds, looked for answers going on, saw none and unloaded the model under the grey text. Now the
+    completion's fill in the middle is an answer going on: the unload waits for its end."""
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    choose(hub, "llama-swap/coder")
+    monkeypatch.setattr(completion, "DEADLINE_S", 30.0)  # held by the stand-in, not cut by its 1.5 s
+    llama.pieces, llama.delay, llama.hold = 3, 0.01, threading.Event()
+    sound, card = hub.app.state.sound, hub.app.state.card
+
+    async def build() -> str:
+        return "cuda-13"  # the engine on the card: its work unloads llama-swap's models first
+
+    sound.machine = build
+
+    async def sound_works() -> None:
+        async with sound.working(asyncio.Event()):
+            pass
+
+    completed: list[list[dict]] = []
+    worker = threading.Thread(target=lambda: completed.append(ask(hub, pid)), daemon=True)
+    worker.start()
+    try:
+        deadline = time.monotonic() + 10
+        while ("start", 1) not in llama.events:  # its /infill streams, held at its end
+            assert time.monotonic() < deadline, llama.events
+            time.sleep(0.01)
+        working = hub.portal.start_task_soon(sound_works)
+        time.sleep(0.5)
+        assert ("unload", 0) not in llama.events, "the sound unloaded the model under the editor's completion"
+        assert not working.done() and card.holder == "sound"
+    finally:
+        llama.hold.set()
+    working.result(10)
+    worker.join(10)
+    assert completed and completed[0][-1] == {"done": True}
+    assert llama.events.index(("done", 1)) < llama.events.index(("unload", 0))
+    assert card.holder == "" and not card.asked
 
 
 # --- the model edits the selection (14.7) ---

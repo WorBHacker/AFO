@@ -129,15 +129,22 @@ class Completions:
             local = model.get("locality") != "cloud"
             try:
                 with named(COMPLETION), self.card.asking(COMPLETION) if local else contextlib.nullcontext():
+                    going = contextlib.ExitStack()
                     if how == "infill":  # past the provider's gate: the card's own - tuning stopped first (48.9б1)
-                        await self.card.gate(asyncio.Event())
+                        # («доделки» П1) passed in the step it is counted in as an answer going on, as the llama-swap
+                        # provider's (С10): the sound's work and «Улучшить» wait for its end before they unload
+                        # every model - they unloaded it under the grey text
+                        while await self.card.gate(asyncio.Event()):
+                            pass
+                        going.enter_context(self.card.answering())
                     try:
-                        pieces = (self._infill(ref, path, before, after, usage) if how == "infill"
-                                  else self._chat(provider, ref, path, before, after, usage))  # fmt: skip
-                        async for piece in pieces:
-                            if not first:
-                                first.append(time.monotonic() - began)
-                            await queue.put(piece)
+                        with going:  # left before the words' way below: that goes through the provider's own gate
+                            pieces = (self._infill(ref, path, before, after, usage) if how == "infill"
+                                      else self._chat(provider, ref, path, before, after, usage))  # fmt: skip
+                            async for piece in pieces:
+                                if not first:
+                                    first.append(time.monotonic() - began)
+                                await queue.put(piece)
                     except _NoFim:
                         self._no_fim.add(model["id"])
                         async for piece in self._chat(provider, ref, path, before, after, usage):
