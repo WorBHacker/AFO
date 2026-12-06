@@ -460,11 +460,16 @@ class Scheduler:
 
     async def run_now(self, sid: str) -> str | None:
         """«Запустить сейчас» from the window: not waiting for its time, nor for the morning; one the person turned
-        off starts too. None: no such schedule, or its last run still goes; NotStarted («доделки» П15): why, in words
-        - the window said «no such schedule, or its last run still goes» of one that turned itself off."""
+        off starts too. None: no such schedule; NotStarted («доделки» П15): why, in words - the window said «no such
+        schedule, or its last run still goes» of one that turned itself off, and of one whose last run still goes."""
         async with self._looking:  # not beside a look that is starting the same schedule
             found = await self._db.acall(lambda conn: get_schedule(conn, sid))
-            return await self._start(found, ["запущено вручную"]) if found else None  # i18n: keep
+            if not found:
+                return None
+            run_id = await self._start(found, ["запущено вручную"])  # i18n: keep
+            if run_id is None:  # its last run still goes: not started over it
+                raise NotStarted(tr("прошлый запуск этого расписания ещё идёт — дождитесь его конца"))
+            return run_id
 
     # --- events ---
 

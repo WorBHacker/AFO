@@ -4,6 +4,7 @@ still going is not started over; the computer only when the schedule allows it."
 
 import asyncio
 import json
+import threading
 import time
 from datetime import datetime
 
@@ -457,4 +458,37 @@ def test_run_now_on_a_schedule_that_turned_itself_off_says_why(hub, repo):  # no
     assert hub.post("/v1/schedules/nope/run").status_code == 409  # no such schedule: as before
     own = hub.post("/v1/schedules", json={**body, "goal": GOAL, "enabled": False}).json()["id"]
     run_id = hub.post(f"/v1/schedules/{own}/run").json()["run_id"]  # turned off by the person: started by hand
+    assert ended(hub, run_id)["status"] == "done"
+
+
+class Held(Scripted):
+    """The agent's model that answers only once `gate` is set: its run goes on meanwhile."""
+
+    def __init__(self, gate: threading.Event):
+        super().__init__("agent", [[("finish", {"summary": "Сводка готова.", "goal_met": True})]])
+        self.gate = gate
+
+    async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+        await asyncio.to_thread(self.gate.wait, 30)
+        async for event in super().stream_chat(model_ref, messages, effort, cancel, tools):
+            yield event
+
+
+def test_run_now_while_its_last_run_goes_says_so_in_words(hub):  # noqa: F811
+    """«План доделок», after П15: «Запустить сейчас» while the schedule's last run still goes was refused with the
+    hub's English «not started: no such schedule, or its last run still goes» - the window showed it as «Не запущено:
+    not started: …». Now in words, and nothing is started over the run that goes."""
+    gate = threading.Event()
+    use(hub, Held(gate))
+    hub.put("/v1/agent/quiet", json={"enabled": False})
+    body = {"title": "Сводка", "goal": GOAL, "trigger": {"kind": "time", "every": "hours", "hours": 1}}
+    sid = hub.post("/v1/schedules", json=body).json()["id"]
+    run_id = hub.post(f"/v1/schedules/{sid}/run").json()["run_id"]
+    try:
+        refused = hub.post(f"/v1/schedules/{sid}/run")
+        assert refused.status_code == 409
+        assert refused.json()["detail"] == "прошлый запуск этого расписания ещё идёт — дождитесь его конца"
+        assert len(runs_of(hub, sid)) == 1
+    finally:
+        gate.set()
     assert ended(hub, run_id)["status"] == "done"

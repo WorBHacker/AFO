@@ -3515,6 +3515,7 @@
  "пропущено {count}": "skipped {count}",
  "процесс|процесса|процессов": "process|processes",
  "процессором": "on the processor",
+ "прошлый запуск этого расписания ещё идёт — дождитесь его конца": "this schedule's last run is still going — wait for it to end",
  "пт": "Fri",
  "пункт|пункта|пунктов": "item|items",
  "путь": "path",
