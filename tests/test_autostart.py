@@ -669,7 +669,13 @@ def test_a_config_chosen_while_llama_swap_runs_is_said_and_llama_swap_is_started
         assert hub.get("/v1/autostart").json()["llama_swap_config_running"] == ""  # the one it runs: nothing to say
         chosen = hub.put("/v1/autostart", json={"llama_swap_config": str(new)}).json()
         assert chosen["llama_swap_config_running"] == str(old), chosen  # the old code: no word of it
-        assert chosen["llama_swap_restart"] is True
+        assert chosen["llama_swap_restart"] is True and chosen["llama_swap_restart_why"] == ""
+        # «План исправлений мелочей», step О8 г: AFO may not start it again itself - the state says why (the window
+        # said only «после перезапуска llama-swap», with no word why its button was not there)
+        off = hub.put("/v1/autostart", json={"llama_swap": False}).json()
+        assert off["llama_swap_restart"] is False and off["llama_swap_config_running"] == str(old)
+        assert off["llama_swap_restart_why"] == "выключено «Хаб сам запускает llama-swap»"  # the old code: no such key
+        hub.put("/v1/autostart", json={"llama_swap": True})
         again = hub.post("/v1/autostart/llama-swap/restart")
         assert again.status_code == 200, again.text
         assert until(lambda: swap_models(url)) == ["new-model"]  # started again, with the new config

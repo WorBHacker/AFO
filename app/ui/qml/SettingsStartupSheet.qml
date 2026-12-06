@@ -115,14 +115,17 @@ Sheet {
             }
         }
         // a config chosen while llama-swap runs: the hub reads it at once, llama-swap at its next start (the settings'
-        // audit, Н10); restarted from here only when AFO started it and no other AFO goes through it
+        // audit, Н10); restarted from here only when AFO started it and no other AFO goes through it - else the line
+        // says why (step О8 г: no word why the button was not there)
         Text {
             objectName: "llamaSwapOldConfig"
             visible: !!App.autostart.llama_swap_config_running
             width: parent.width
-            wrapMode: Text.WrapAnywhere
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere  // the words whole, a long path wherever it must
             text: qsTr("llama-swap сейчас работает со старым конфигом (%1). Новый вступит в силу после перезапуска llama-swap.")
                   .arg(App.autostart.llama_swap_config_running || "")
+                  + (App.autostart.llama_swap_restart !== true && !!App.autostart.llama_swap_restart_why
+                     ? " " + qsTr("Перезапустить отсюда нельзя: %1.").arg(App.autostart.llama_swap_restart_why) : "")
             color: Theme.p.warn
             font.family: Theme.uiFont
             font.pixelSize: 12

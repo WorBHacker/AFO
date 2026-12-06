@@ -67,7 +67,11 @@ async def _state(request: Request) -> dict:
     found = await asyncio.to_thread(_looked, state)
     found["llama_swap"] = await state.db.acall(autostart.llama_swap_wanted)
     running = found["llama_swap_config_running"]
-    found["llama_swap_restart"] = bool(running) and not await state.swap_keeper.not_restartable()
+    # why AFO may not start llama-swap again itself (step О8 г): the window said only «перезапустите его» - by hand,
+    # with no word why its own button was not there
+    why = await state.swap_keeper.not_restartable() if running else ""
+    found["llama_swap_restart"] = bool(running) and not why
+    found["llama_swap_restart_why"] = why
     return found
 
 

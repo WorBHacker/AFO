@@ -1628,6 +1628,7 @@
  "Перезапустить": "Restart",
  "Перезапустить llama-swap": "Restart llama-swap",
  "Перезапустить llama-swap?": "Restart llama-swap?",
+ "Перезапустить отсюда нельзя: %1.": "It cannot be restarted from here: %1.",
  "Переименовать": "Rename",
  "Переименовать чат": "Rename chat",
  "Переименовать этот чат": "Rename this chat",

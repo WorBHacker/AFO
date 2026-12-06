@@ -4019,7 +4019,9 @@ def test_a_config_chosen_while_llama_swap_runs_says_it_waits_for_a_restart(qapp)
             super().__init__()
             self.started |= {"llama_swap_config": r"D:\new\config.yaml", "llama_swap_config_source": "chosen",
                              "llama_swap_config_found": True, "llama_swap_config_running": r"C:\old\config.yaml",
-                             "llama_swap_restart": False}  # fmt: skip
+                             "llama_swap_restart": False,
+                             "llama_swap_restart_why": "через этот llama-swap работает другой хаб AFO (порт 8766) — "
+                                                       "его не трогаю"}  # fmt: skip
 
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
     try:
@@ -4033,12 +4035,17 @@ def test_a_config_chosen_while_llama_swap_runs_says_it_waits_for_a_restart(qapp)
         line = quick.window.findChild(QObject, "llamaSwapOldConfig")
         restart = quick.window.findChild(QObject, "restartLlamaSwap")
         assert line is not None and line.property("visible")  # the old code: no such line
+        # «План исправлений мелочей», step О8 г: not AFO's to restart - the line says why, its button is not there
         assert line.property("text") == ("llama-swap сейчас работает со старым конфигом (C:\\old\\config.yaml). "
-                                         "Новый вступит в силу после перезапуска llama-swap.")  # fmt: skip
+                                         "Новый вступит в силу после перезапуска llama-swap. Перезапустить отсюда "
+                                         "нельзя: через этот llama-swap работает другой хаб AFO (порт 8766) — его не "
+                                         "трогаю.")  # fmt: skip
         assert not restart.property("visible")  # not AFO's to restart (another copy goes through it, or not its own)
-        app._set_autostart({**app.autostart, "llama_swap_restart": True})
+        app._set_autostart({**app.autostart, "llama_swap_restart": True, "llama_swap_restart_why": ""})
         QApplication.processEvents()
         assert restart.property("visible")
+        assert line.property("text") == ("llama-swap сейчас работает со старым конфигом (C:\\old\\config.yaml). "
+                                         "Новый вступит в силу после перезапуска llama-swap.")  # fmt: skip
         click(quick.window, restart)
         assert app.question["title"] == "Перезапустить llama-swap?" and not [e for e in client.log if e[0] ==
                                                                               "restart llama-swap"]  # fmt: skip
