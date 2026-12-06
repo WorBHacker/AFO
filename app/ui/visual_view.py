@@ -623,6 +623,15 @@ class VisualView(QObject):
         return tr(STATUS[status]) if status in STATUS else status
 
     @Property(str, notify=changed)
+    def statusTone(self) -> str:
+        """The status line's colour by the job's state (step О6: it was chosen by the words «не вышло», and their
+        English differs): «error» - failed, or gone a rung lower after a try that did not come out; "" - else."""
+        job = self._job
+        status = job.get("status", "")
+        lower = status == "running" and not job.get("enhance") and job.get("kind") != "video" and not self._step[1]
+        return "error" if status == "failed" or (lower and self._how()) else ""
+
+    @Property(str, notify=changed)
     def failure(self) -> str:
         """Why the job on the canvas did not come out, for the canvas's middle - whole and wrapped there (the Studio's
         audit, Б19: the status line, one line, cut it); "" - it did not fail."""

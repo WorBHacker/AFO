@@ -592,13 +592,19 @@ Item {
         width: parent.width - settings.width
         height: parent.height
 
+        // up to three lines (step О6: one line cut a film's error - the hub's words, a path); the progress and the
+        // scenes go below it, where one line put them before
         Text {
+            id: filmStatus
             objectName: "filmStatus"
+            readonly property real below: y + Math.max(height, 16)
             x: 20
             y: 14
             width: parent.width - 40
             visible: text !== ""
             text: Films.statusText
+            wrapMode: Text.Wrap
+            maximumLineCount: 3
             elide: Text.ElideRight
             color: Films.failed ? Theme.p.error : Theme.p.text_soft
             font.family: Theme.uiFont
@@ -607,7 +613,7 @@ Item {
         Rectangle {
             visible: Films.state === "filming"
             x: 20
-            y: 34
+            y: filmStatus.below + 4
             width: parent.width - 40
             height: 3
             radius: 1.5
@@ -623,7 +629,7 @@ Item {
             id: cards
             objectName: "filmScenes"
             x: 20
-            y: 46
+            y: filmStatus.below + 16
             width: parent.width - 40
             height: Films.hasScenes ? (Films.anyHeard ? 228 : 212) : 0
             visible: Films.hasScenes

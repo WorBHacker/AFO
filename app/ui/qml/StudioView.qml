@@ -602,7 +602,7 @@ Item {
             visible: text !== ""
             text: Visual.statusText
             elide: Text.ElideRight
-            color: Visual.statusText.indexOf(qsTr("не вышло")) === 0 ? Theme.p.error : Theme.p.text_soft
+            color: Visual.statusTone === "error" ? Theme.p.error : Theme.p.text_soft  // by the job's state (step О6)
             font.family: Theme.uiFont
             font.pixelSize: 12
         }

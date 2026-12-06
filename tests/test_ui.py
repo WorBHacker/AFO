@@ -11556,6 +11556,67 @@ def test_why_a_picture_did_not_come_out_is_said_whole(qapp):
         quick.close()
 
 
+def test_a_films_status_is_said_whole_and_the_studios_colour_follows_the_state(qapp):
+    """«План исправлений мелочей», step О6: «Режиссёр»'s status line was one line, cut with «…» - a film's error (the
+    hub's words, a path) could not be read anywhere; it wraps now, up to three lines, the progress and the scenes
+    below it. The Studio's status line took the error's colour when its words began with «не вышло» - in English the
+    retry («did not come out — trying…») was not red, in Russian it was: the colour is the job's state now
+    (`statusTone`). Real QML."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    why = ("ffmpeg не склеил ролик: D:\\AI model\\LocalChat\\data\\media\\2026-11\\film-f1-s1.mp4 — нет потока видео; "
+           "переснимите первую сцену или соберите ролик без неё — конец причины")  # fmt: skip
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        client.films_list = [{"id": "f1", "idea": "Лампа на столе", "seconds": 15, "shape": "wide", "photo": "",
+                              "director": "", "model_id": "", "status": "ready", "error": why, "file": "",
+                              "fade": 0.0, "tokens": 0, "cost_usd": 0.0,
+                              "scenes": film_scenes("done", "done", "done", "done")}]  # fmt: skip
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films, view = app.film_view, app.visual_view
+        view.open("рыжая лиса в снегу")
+        app.openUi("draw")
+        window.resize(1100, 700)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and view.hasModels)
+
+        view.draw()  # the Studio's own line: its colour by the job's state
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        job = client.visual_jobs_list[0]
+        lower = {"status": "running", "width": 768, "height": 768,  # a rung lower: «не вышло — пробую …»
+                 "tries": [{"model_id": job["model_id"], "width": 1024, "height": 1024}]}  # fmt: skip
+        send(app, "visual.changed", {"job": {**job, **lower}})
+        assert view.statusText.startswith("не вышло — пробую") and view.statusTone == "error"
+        send(app, "visual.changed", {"job": {**job, "status": "done", "seconds": 3.0, "file": ""}})
+        assert view.statusTone == ""
+        send(app, "visual.changed", {"job": {**job, "status": "failed", "error": "нет памяти"}})
+        assert view.statusTone == "error"
+        window.grabWindow()
+        line, canvas = item_named(studio, "visualStatus"), item_named(studio, "visualCanvasText")
+        assert line.property("color") == canvas.property("color")  # the error's colour, as the canvas says it
+
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.hasFilm and films.failed)
+        window.grabWindow()
+        status, cards = item_named(studio, "filmStatus"), item_named(studio, "filmScenes")
+        assert status.property("text") == why
+        assert not status.property("truncated") and status.property("lineCount") > 1  # the old code: one cut line
+        assert cards.property("y") >= status.property("y") + status.property("height")  # the scenes below it
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def sent_size(png: str) -> QSize:
     """The size of a picture as it was sent to the hub: a PNG in base64."""
     return QImage.fromData(base64.b64decode(png), "PNG").size()
