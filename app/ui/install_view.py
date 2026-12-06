@@ -66,6 +66,8 @@ ACTIONS = {
 }
 SHOW = ("show", N_("Показать в Finder") if sys.platform == "darwin" else N_("Показать в проводнике"),
         "plain")  # 34.3: an install whose files are there (a Mac's Finder, M1.6)  # fmt: skip
+# a trial waiting for a game, a program or the quiet goes at once («Стабилизация», portion 11; the hub's `forcible`)
+NOW = ("now", N_("Запустить сейчас"), "primary")
 SOUND = ("sound", N_("Добавить звук"), "plain")  # 52.4: a video model installed before its family had sound
 SHOWN = ("done", "added", "failed", "paused", "trialwait")
 LIVE = ("queued", "downloading", "trialwait", "configuring", "trial")
@@ -570,6 +572,8 @@ def job_file(job: dict[str, Any]) -> str:
 def job_actions(job: dict[str, Any], file: str) -> list[dict[str, str]]:
     """Its buttons; «Показать в проводнике» before the one that deletes or cancels, when its files are there."""
     actions = list(LOST_ACTIONS if job.get("lost") else ACTIONS.get(job["status"], []))
+    if job["status"] == "trialwait" and job.get("forcible"):
+        actions.insert(0, NOW)
     if job.get("sound") == "add" and not job.get("lost"):
         actions.insert(0, SOUND)
     if file and job["status"] in SHOWN:
@@ -1630,6 +1634,11 @@ class InstallView(QObject):
             said = (tr("Убрано из списка вместе с файлами") if job.get("own_files", 1)
                     else tr("Убрано из списка, файл остался на диске"))  # fmt: skip
             self._do(job, lambda: self.app.client.install_forget(job_id), said)
+            return
+        if action == "now":  # portion 11: the person knows what may be on the card
+            said = tr("Пробный запуск «{name}» начат, не дожидаясь видеокарты. Если на ней правда идёт игра, модели "
+                      "достанется меньше видеопамяти.", name=job["name"])  # fmt: skip
+            self._do(job, lambda: self.app.client.install_act(job_id, action), said)
             return
         self._do(job, lambda: self.app.client.install_act(job_id, action), "")
 

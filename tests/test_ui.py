@@ -7105,6 +7105,9 @@ def test_tuning_by_measurement_in_the_models_sheet(app):
     game = {**held, "why": "busy", "card": {"kind": "game", "name": "Hades2"}}
     assert ms.tune_text({**state, "job": game}, "big") == (
         "Жду: на видеокарте игра Hades2 — замер начнётся, когда её закроют.")  # fmt: skip
+    drawing = {**held, "why": "busy", "card": {"kind": "drawing", "name": "Telegram"}}  # no game («Стабилизация», 11)
+    assert ms.tune_text({**state, "job": drawing}, "big") == (
+        "Жду: Telegram сейчас нагружает видеокарту — замер начнётся, когда нагрузка спадёт.")  # fmt: skip
     assert ms.tune_text({**state, "job": {**held, "why": "given"}}, "big").startswith("Жду: видеокарта отдана вам")
     assert ms.tune_text({**state, "job": {"status": "idle", "queue": ["big"]}}, "big") == "В очереди на замер."
     better = {"status": "better", "at": "2026-11-04T20:00:00Z", "before": {"tg": 40.2, "pp": 900.0},
@@ -13604,6 +13607,11 @@ def test_an_install_gone_from_the_config_and_one_waiting_for_the_card_say_so():
     assert row["statusWords"] == "ждёт пробного запуска" and row["live"] and [a["id"] for a in row["actions"]] == [
         "show"]  # fmt: skip
     assert status_line([waiting])["text"] == "ждёт пробного запуска"
+    # «Стабилизация», portion 11: waiting for a game, a program or the quiet - «Запустить сейчас» (the hub's `forcible`)
+    game = {**waiting, "error": "ждёт: на видеокарте игра quest", "forcible": True}
+    assert [(a["id"], a["label"], a["kind"]) for a in job_rows([game])[0]["actions"]] == [
+        ("now", "Запустить сейчас", "primary"), ("show", "Показать в проводнике", "plain")]  # fmt: skip
+    assert [a["id"] for a in job_rows([{**game, "status": "trial"}])[0]["actions"]] == []  # going: nothing to start
 
 
 def test_the_install_sheet_opened_before_the_hub_is_up_loads_when_it_comes(app, monkeypatch):

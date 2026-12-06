@@ -2338,6 +2338,39 @@ def test_a_trial_waits_while_another_program_s_model_holds_the_card_and_names_it
 
 
 @GRAPHICS
+def test_a_trial_waiting_for_a_game_goes_at_once_by_the_person_s_word(installs, monkeypatch):  # noqa: F811
+    """«Стабилизация», portion 11, step 5 (the user's word of 2026-12-04: «нужно добавить принудительный запуск»): a
+    trial waiting for a game - one that was no game on the user's computer - had no way to go but the game's end.
+    «Запустить сейчас» (POST …/now), offered while it waits so (`forcible` in its row), starts it at once, and its
+    answer is taken though the game stays on the card (48.9б4 is not for it); a trial not waiting so is refused."""
+    monkeypatch.setattr(gpu_card, "QUIET_S", 600.0)  # the quiet would not come in this test
+    state = installs.app.state
+    model = installs.tmp / "E" / "LLM" / "Mine-Q8_0.gguf"
+    model.parent.mkdir(parents=True)
+    model.write_bytes(tiny_gguf(340_000))
+    job = installs.post("/v1/install/local", json={"path": str(model), "name": "Mine-Q8_0"}).json()["job"]
+    added = wait_for(installs, job["id"], "added", "failed")
+    assert added["status"] == "added", added["error"]
+    game = {"exe": r"E:\Games\Quest\quest.exe", "name": "quest.exe", "mib": 900.0, "where": "kept", "why": "game",
+            "playing": True, "game": True}  # fmt: skip
+    state.gpu.state = {**state.gpu.state, "programs": [game]}
+    state.gpu.looked = time.monotonic() + 3600  # 43.6 looks at the card all through the trial: the game is seen
+    assert installs.post(f"/v1/install/jobs/{job['id']}/trial").status_code == 200
+    waiting = wait_for(installs, job["id"], "trialwait")
+    assert waiting["error"] == "ждёт: на видеокарте игра quest", waiting["error"]
+    wait(lambda: next(j for j in installs.get("/v1/install/jobs").json()["jobs"] if j["id"] == job["id"]).get(
+        "forcible"), timeout=10)  # fmt: skip
+    pressed = installs.post(f"/v1/install/jobs/{job['id']}/now")
+    assert pressed.status_code == 200, pressed.text
+    assert pressed.json()["job"]["forcible"] is False
+    done = wait_for(installs, job["id"], "done", "failed", timeout=20)
+    assert done["status"] == "done" and not done["error"], done["error"]  # beside the game, taken
+    assert [b for b in FakeLlamaSwap.asked if b.get("model") == added["model_id"]], "the model was not asked"
+    again = installs.post(f"/v1/install/jobs/{job['id']}/now")
+    assert again.status_code == 409, again.text  # not waiting: nothing to start
+
+
+@GRAPHICS
 def test_the_trial_s_own_model_is_not_read_as_another_s_that_has_just_left(installs, monkeypatch):  # noqa: F811
     """Found by the live check after 45.5 (the stand, the 7B): another program's model left the card, the card's use
     fell at once - the trial went; it loaded its own model and the use rose again while 43.6's last look (up to

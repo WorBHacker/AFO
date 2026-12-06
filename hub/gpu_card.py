@@ -143,7 +143,8 @@ class GpuCard:
         self.asked: dict[str, int] = {}  # who asks the local models now -> how many (48.9а)
         # set by the server (48.9б2): the card's load now, % - the status monitor's look; what else is on it - 43.6's:
         # a game (48.9б3: one Windows or 43.6 knows, or drawing now - not a launcher by its folder's name) or another
-        # program's model (after 45.5) - {"kind": "game" | "program", "name", "gib"?}, None - nothing
+        # program's model (after 45.5) - {"kind": "game" | "drawing" | "program", "name", "gib"?}, None - nothing;
+        # «drawing» - no known game, drawing hard now (portion 11)
         self.load: Callable[[], float | None] = lambda: None
         self.other: Callable[[], dict | None] = lambda: None
         # when what `other` says was looked at (time.monotonic, 43.6's look every CHECK_S); by default now

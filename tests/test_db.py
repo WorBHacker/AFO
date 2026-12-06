@@ -249,3 +249,32 @@ def test_a_goals_checks_stay_as_they_were_after_the_migration_for_accepted_tests
         assert database.call(lambda conn: goals.checks(conn, goal_id))[-1]["route"] == "tests_accepted"
     finally:
         database.close()
+
+
+def test_the_games_remembered_before_are_forgotten_once(tmp_path, monkeypatch):
+    """«Стабилизация», portion 11, step 3 (the user's complaint of 2026-12-04): what 43.6 remembered as games by one
+    look of drawing - Telegram, AFO's own engines among the user's real games - kept an install's trial waiting.
+    Migration 072 (070 on its branch; the audits' fixes took 070 and 071 before the merge) forgets the list once; the
+    games come back by their folders or by GAME_LOOKS looks of drawing. The rest of «Видеокарта — моделям» - the
+    programs moved, the person's choices, the switch - stays."""
+    every = available_migrations()
+    monkeypatch.setattr(migrate_module, "available_migrations", lambda: [m for m in every if m[0] < 72])
+    database = Database(tmp_path / "hub.db")
+    try:
+        database.call(migrate)
+        kept = {"gpu.moved": '{"C:\\\\Apps\\\\Telegram.exe": {"before": null, "wrote": "GpuPreference=1;"}}',
+                "gpu.choices": '{"c:\\\\apps\\\\keep.exe": "card"}', "gpu.on": "true"}  # fmt: skip
+        games = '["c:\\\\apps\\\\telegram desktop\\\\telegram.exe", "e:\\\\games\\\\cs2.exe"]'
+
+        def before(conn):
+            for key, value in {**kept, "gpu.games": games}.items():
+                conn.execute("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, 'then')", (key, value))
+
+        database.call(before)
+        monkeypatch.setattr(migrate_module, "available_migrations", lambda: every)
+        assert 72 in database.call(migrate)
+        after = dict(database.call(lambda conn: conn.execute("SELECT key, value FROM settings").fetchall()))
+        assert "gpu.games" not in after
+        assert {key: after.get(key) for key in kept} == kept
+    finally:
+        database.close()

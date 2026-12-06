@@ -414,13 +414,20 @@ def busy_3d(luids: set[str], wait_s: float = 1.0) -> dict[int, float]:
 
 BUSY_3D = 15.0  # % of the card's drawing over a second: a game, or another program drawing 3D, now
 CHECK_S = 30.0
+# a program drawing at BUSY_3D this many looks in a row is remembered as a game - a minute or more at CHECK_S, not one
+# second's measure («Стабилизация», portion 11: Telegram, remembered so, held an install's trial whenever it was open)
+GAME_LOOKS = 3
 ON_SETTING, CHOICES_SETTING, GAMES_SETTING = "gpu.on", "gpu.choices", "gpu.games"
+# AFO's engines of its tools folder by their files' names, wherever they lie (a stand's, another copy's): they need the
+# card and are never a game («Стабилизация», portion 11: «Улучшить ролик»'s sd-cli went to the integrated graphics,
+# Real-ESRGAN, RIFE, audio.cpp were remembered as games)
+TOOL_ENGINES = frozenset({"sd-cli.exe", "audiocpp_cli.exe", "realesrgan-ncnn-vulkan.exe", "rife-ncnn-vulkan.exe"})
 # programs that need the graphics card: NVENC, CUDA, 3D work; AFO's own engines
 NEEDS_CARD = frozenset({"obs64.exe", "obs32.exe", "blender.exe", "resolve.exe", "afterfx.exe",
                         "adobe premiere pro.exe", "unity.exe", "unrealeditor.exe", "ue4editor.exe", "houdini.exe",
                         "houdinifx.exe", "maya.exe", "3dsmax.exe", "llama-server.exe", "llama-swap.exe",
                         "llama-bench.exe", "sd-server.exe", "sd.exe", "strata.exe", "ollama.exe",
-                        "ollama app.exe", "lm studio.exe"})  # fmt: skip
+                        "ollama app.exe", "lm studio.exe"}) | TOOL_ENGINES  # fmt: skip
 NOT_GAMES = frozenset({"wallpaper32.exe", "wallpaper64.exe", "steamwebhelper.exe"})  # Steam's own software
 NEVER = frozenset({"code.exe", "code - insiders.exe", "claude.exe"})  # VS Code and Claude: the user's word, 2026-11-13
 # a folder on its path says «game» (the stores', «Games», a game's own build - «GameDevelop»), or Unreal's build
@@ -428,7 +435,7 @@ GAME_PATH = re.compile(r"(?i)\\[^\\]*game[^\\]*\\|\\binaries\\win64\\|-shipping\
 ENGINE_FILES = ("UnityPlayer.dll", "GameAssembly.dll")  # a Unity game beside its program
 # 48.9б3: what never counts as a game on the card for the quiet of AFO's background work - its own engines (their
 # drawing is AFO's work) and Windows' compositor
-OWN_ENGINES = frozenset({"llama-server.exe", "llama-bench.exe", "llama-swap.exe", "sd-server.exe", "sd.exe"})
+OWN_ENGINES = TOOL_ENGINES | {"llama-server.exe", "llama-bench.exe", "llama-swap.exe", "sd-server.exe", "sd.exe"}
 COMPOSITOR = "dwm.exe"
 CARD_MIB = 2048  # an adapter with this much memory of its own is a graphics card: looked at alone too (after 45.5)
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
@@ -459,14 +466,21 @@ def why_kept(program: dict[str, Any], facts: dict[str, Any]) -> str | None:
         return "tool"
     if name in NOT_GAMES:
         return None
-    value = facts["values"].get(low)
-    if (low in facts["games"] or any(low.startswith(f) for f in facts["game_folders"]) or GAME_PATH.search(low)
-            or program.get("busy_3d", 0.0) >= BUSY_3D or "appstatus" in (value or "").lower()
-            or any(os.path.isfile(os.path.join(os.path.dirname(exe), f)) for f in ENGINE_FILES)):  # fmt: skip
+    if known_game(program, facts) or program.get("busy_3d", 0.0) >= BUSY_3D:
         return "game"
-    if preference(value) is not None and low not in facts["moved"]:
+    if preference(facts["values"].get(low)) is not None and low not in facts["moved"]:
         return "chosen"
     return None
+
+
+def known_game(program: dict[str, Any], facts: dict[str, Any]) -> bool:
+    """A game by what is known of it, not by its drawing now: Windows' list or 43.6's remembering, a store's folder, a
+    folder that says «game», Unreal's build, Windows' AppStatus, Unity's player beside it."""
+    exe = program["exe"]
+    low = exe.lower()
+    return bool(low in facts["games"] or any(low.startswith(f) for f in facts["game_folders"]) or GAME_PATH.search(low)
+                or "appstatus" in (facts.get("values", {}).get(low) or "").lower()
+                or any(os.path.isfile(os.path.join(os.path.dirname(exe), f)) for f in ENGINE_FILES))  # fmt: skip
 
 
 def playing(program: dict[str, Any], facts: dict[str, Any]) -> bool:
@@ -481,6 +495,13 @@ def playing(program: dict[str, Any], facts: dict[str, Any]) -> bool:
     return program.get("busy_3d", 0.0) >= BUSY_3D or low in facts["games"]
 
 
+def ours(exe: str, facts: dict[str, Any]) -> bool:
+    """AFO's own program wherever it lies (portion 11): one of its engines by its file's name, or one in its own
+    folders - Python's, its engines', its tools'."""
+    low = exe.lower()
+    return low.rsplit("\\", 1)[-1] in OWN_ENGINES or any(low.startswith(own) for own in facts.get("own") or [])
+
+
 def shown_name(program: dict[str, Any]) -> str:
     """A program's name as the window says it: its file's, without «.exe»."""
     name = program.get("name") or str(program.get("exe") or "").rsplit("\\", 1)[-1]
@@ -489,15 +510,17 @@ def shown_name(program: dict[str, Any]) -> str:
 
 def on_card(state: dict[str, Any], used_mib: float | None, reserve_gib: float) -> dict[str, Any] | None:
     """What keeps AFO's background work off the card (48.9б3; after 45.5), from the watcher's state: a game -
-    {"kind": "game", "name"} -, or another program's model - {"kind": "program", "name", "gib"}: a program that works on
-    the card (WORKS_ON_CARD, Python) and is not AFO's own, holding OTHER_GIB or more by Windows' counter. The card says
-    so too (`used_mib`, the status monitor's look; None - not known): all it holds less AFO's own is more than the
-    desktop's share (`reserve_gib`) by OTHER_GIB - the counters say more than the card holds. None - nothing of
-    theirs."""
+    {"kind": "game", "name"} -, a program that is no known game drawing at BUSY_3D now - {"kind": "drawing", "name"}
+    (portion 11: Telegram was «игра») -, or another program's model - {"kind": "program", "name", "gib"}: a program that
+    works on the card (WORKS_ON_CARD, Python) and is not AFO's own, holding OTHER_GIB or more by Windows' counter. The
+    card says so too (`used_mib`, the status monitor's look; None - not known): all it holds less AFO's own is more
+    than the desktop's share (`reserve_gib`) by OTHER_GIB - the counters say more than the card holds. None - nothing
+    of theirs. A state without «game» in its rows (written before it) has games."""
     programs = [p for p in state.get("programs") or [] if p.get("where") != "moved"]
-    for program in programs:
-        if program.get("playing"):
-            return {"kind": "game", "name": shown_name(program)}
+    playing = [p for p in programs if p.get("playing")]
+    if playing:
+        top = next((p for p in playing if p.get("game", True)), playing[0])  # a known game first
+        return {"kind": "game" if top.get("game", True) else "drawing", "name": shown_name(top)}
     named = {id(p): shown_name(p).lower() for p in programs}
     others = [p for p in programs if (p.get("other_mib") or 0.0) >= OTHER_GIB * 1024 and (
         named[id(p)] + ".exe" in WORKS_ON_CARD or named[id(p)].startswith("python"))]  # fmt: skip
@@ -586,9 +609,10 @@ def machine_facts() -> dict[str, Any]:
     """What does not change between looks: the games Windows and the stores know, Windows' folder, AFO's own."""
     import sys
 
-    from common.paths import engines_home
+    from common.paths import app_home, engines_home
 
-    own = {os.path.dirname(sys.executable), str(engines_home())}
+    # its tools folder too (portion 11): ffmpeg, the engines of «Улучшить ролик» and of sound
+    own = {os.path.dirname(sys.executable), str(engines_home()), str(app_home() / "tools")}
     # AFO's own programs, for the quiet (48.9б3): a venv's python runs as its base interpreter - that folder too
     afo = own | {os.path.dirname(getattr(sys, "_base_executable", "") or sys.executable)}
     return {"games": windows_games(), "game_folders": store_folders(),
@@ -680,6 +704,7 @@ class Watcher:
                                       "freed_mib": 0.0}  # fmt: skip
         self.looked = 0.0  # when the state's programs were looked at: time.monotonic just before the look
         self.finished = 0.0  # when the last look ended (`fresh`)
+        self._drawing: dict[str, int] = {}  # a program drawing at BUSY_3D -> looks in a row (portion 11)
 
     def start(self) -> None:
         if self._interval > 0 and os.name == "nt":
@@ -745,13 +770,21 @@ class Watcher:
         values = {k.lower(): v for k, v in (await asyncio.to_thread(self.prefs.store.all)).items()}
         facts = {**facts, "choices": choices, "values": values, "moved": {m.lower() for m in moved},
                  "games": facts["games"] | games}  # fmt: skip
+        for exe in [e for e in moved if ours(e, facts)]:  # moved before AFO knew it as its own (portion 11)
+            await self.prefs.give_back_one(exe)
+            facts["moved"].discard(exe.lower())
+            log.info("AFO's own program back on the graphics card: %s", exe)
         moved_now = []
         rows: dict[str, dict[str, Any]] = {}
+        drawn: dict[str, int] = {}
         for program in seen:
             low = program["exe"].lower()
             why = why_kept(program, facts)
-            if why == "game" and program.get("busy_3d", 0.0) >= BUSY_3D and low not in games:
+            if program.get("busy_3d", 0.0) >= BUSY_3D:
+                drawn[low] = self._drawing.get(low, 0) + 1
+            if why == "game" and drawn.get(low, 0) >= GAME_LOOKS and low not in games:
                 games.add(low)  # remembered: a game in its menu is still a game
+                facts["games"].add(low)  # and known as one from this look
                 remembered = sorted(games)
                 await self._db.acall(lambda conn, g=remembered: _put(conn, GAMES_SETTING, g))
             goes = why is None and low not in facts["moved"] and on and found.get("two")
@@ -766,7 +799,9 @@ class Watcher:
             afo = sum(mib for pid, mib in each.items() if pid in own)
             rows[low] = {"exe": program["exe"], "name": program["name"], "mib": round(program["mib"], 1),
                          "where": where, "why": why or "", "playing": playing(program, facts),
+                         "game": known_game(program, facts),  # or drawing now only (portion 11)
                          "afo_mib": round(afo, 1), "other_mib": round(program["mib"] - afo, 1)}  # fmt: skip
+        self._drawing = drawn  # one that did not draw at this look begins its count again
         moved = await self._db.acall(load_moved)
         freed = 0.0
         for exe, record in moved.items():
