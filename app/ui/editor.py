@@ -553,7 +553,7 @@ class EditorView(QObject):
 
         def decide(choice: bool | None) -> None:
             if choice is True:
-                self._save_all(closing)
+                self._save_all(closing, refused=self.closeCancelled.emit)  # a refused save keeps the window
             elif choice is None:
                 closing()
             else:
@@ -671,9 +671,10 @@ class EditorView(QObject):
         self.app.call_or_fail(lambda: self.app.client.save_file(b.project_id, b.path, text, encoding, base), done,
                               failed)  # fmt: skip
 
-    def _save_all(self, then) -> None:
+    def _save_all(self, then, refused=None) -> None:
         """Every tab with unsaved edits, one after another; `then` once all are written. One refused: it is shown
-        with its bar, and the rest wait."""
+        with its bar, the rest wait, and `refused` runs - («мелочи», found by О8 в) the window's closing stays
+        undone, and «Выход» or «Остановить хаб» is not left waiting for the next close."""
         dirty = [b for b in self.buffers() if b.dirty]
         if not dirty:
             then()
@@ -685,6 +686,8 @@ class EditorView(QObject):
                 self.app.show_error(
                     tr("Не сохранено: {name} — см. полосу над ним", name=dirty[0].path.rsplit("/", 1)[-1])
                 )
+                if refused is not None:
+                    refused()
                 return
             dirty.pop(0)
             if dirty:

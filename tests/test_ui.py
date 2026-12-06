@@ -13803,6 +13803,17 @@ def test_stopping_the_hub_asks_about_unsaved_edits_first(qapp):
         wait_until(lambda: not app.bg.busy)
         assert stops == [] and quits == [] and quick.window.isVisible() and app.editor.dirty and not app.quitting
 
+        # «Сохранить», and the hub refuses the save (the file changed on the disk meanwhile): the window, its edits
+        # and the hub stay - and the cross hides the window in the tray again; the old code kept `quitting`, and the
+        # next close of the window stopped everything for good (found by the step О8 в)
+        client.files["src/app.py"] = "changed elsewhere\n"
+        app.stopHub()
+        app.answer(True)
+        app.answer(True)  # «Сохранить»
+        wait_until(lambda: not app.bg.busy and len(client.saves) == 1 and not app.editor.busy)
+        assert stops == [] and quits == [] and quick.window.isVisible() and app.editor.dirty
+        assert not app.quitting
+
         app.stopHub()
         app.answer(True)
         app.answerOther()  # «Не сохранять»: the window goes, and everything stops with it
