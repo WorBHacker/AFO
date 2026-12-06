@@ -215,6 +215,13 @@ def _ended(conn: sqlite3.Connection, approval_id: Any) -> dict[str, Any] | None:
     return None if found["status"] == "pending" else dict(found)
 
 
+def _asked(conn: sqlite3.Connection, question_id: Any) -> bool:
+    """(«доделки» П17) Whether the agent's question still waits for an answer: one answered, or let go with its run or
+    the hub's stop ('expired' - nothing is said of that), does not."""
+    found = conn.execute("SELECT status FROM run_questions WHERE id = ?", (question_id,)).fetchone()
+    return found is not None and found["status"] == "pending"
+
+
 def _project(conn: sqlite3.Connection, project_id: str | None) -> dict[str, Any] | None:
     found = project_id and conn.execute("SELECT name, cloud_ok FROM projects WHERE id = ?", (project_id,)).fetchone()
     return {"name": found["name"], "cloud_ok": bool(found["cloud_ok"])} if found else None
@@ -468,9 +475,13 @@ class TelegramBot:
             return True
         while self._held:
             kind, payload = self._held[0]
-            asked = (payload.get("approval") or {}).get("id")
+            asked, question = (payload.get("approval") or {}).get("id"), payload.get("id")
             if kind == "approval.requested" and not await self._db.acall(lambda conn, i=asked: _open(conn, i)):
                 self._held.pop(0)  # answered, or let go by a hub that stopped: nobody waits for its answer (N3)
+                await self._keep()
+                continue
+            if kind == "run.question" and not await self._db.acall(lambda conn, i=question: _asked(conn, i)):
+                self._held.pop(0)  # (П17) its run ended, or the hub's stop let it go: nobody waits for its answer
                 await self._keep()
                 continue
             try:

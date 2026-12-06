@@ -404,6 +404,44 @@ def test_a_request_let_go_by_a_restart_loses_its_buttons_on_the_phone(bot):
     assert list(kept) == [second["id"]]  # still asked: its answer will be shown under its message
 
 
+def test_a_held_question_nobody_waits_for_is_not_sent(bot):
+    """«План доделок», П17: the agent's question held for the morning - kept through a restart - went in the morning
+    though nobody waited for its answer any more: its run ended, or the hub's stop let it go (`run_questions` says
+    'expired'; no `run.answered` is said of that). As a held request let go is dropped (N3), so is such a question;
+    one still asked goes."""
+    tg, api, db, _queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+    night = {"quiet": True}
+
+    async def quiet():
+        return "08:00" if night["quiet"] else None
+
+    def again():  # the hub started again: a bot of its own, the same database
+        return telegram.TelegramBot(db, tg._bus, ApprovalQueue(db, tg._bus), tg._store, http=tg._http,
+                                    api="https://bot.test", quiet=quiet)  # fmt: skip
+
+    for qid in ("q1", "q2"):  # as the agent asks (autonomous.ask_question): its row, then the event
+        db.call(lambda c, qid=qid: c.execute("INSERT INTO run_questions (id, conversation_id, question) VALUES"
+                                             " (?, 'c1', ?)", (qid, f"Какой порт ({qid})?")))  # fmt: skip
+
+    async def scenario():
+        tg._quiet = quiet
+        sub = tg._bus.subscribe(("run.*",))
+        for qid in ("q1", "q2"):
+            await tg._bus.publish("run.question", {"run_id": "c1", "id": qid, "question": f"Какой порт ({qid})?",
+                                                   "options": None})  # fmt: skip
+            assert await tg._hold(await sub.queue.get()) is True  # at night: held
+        # the run of q1 ended (autonomous.expire_all): nobody can answer it now - and nothing is said of it
+        db.call(lambda c: c.execute("UPDATE run_questions SET status = 'expired' WHERE id = 'q1'"))
+        night["quiet"] = False
+        assert await again()._hold(None) is False  # morning, the hub started again: what waited goes
+
+    asyncio.run(scenario())
+    texts = [m["text"] for m in api.sent()]
+    assert texts == ["<b>Агент спрашивает (ответ — в окне AFO)</b>\nКакой порт (q2)?"], texts  # the old code: q1 too
+    assert db.call(lambda c: telegram._setting(c, telegram.HELD_KEY)) == []
+
+
 def test_what_was_not_sent_by_day_waits_for_the_next_try(bot, caplog):
     """The internal errors' audit, ВО112, the part left after Н37: by day - no quiet hours, nothing held - a message
     that failed passingly (the network, Telegram's 429 or 5xx) was logged «not sent» and gone; a request for approval
