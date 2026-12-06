@@ -440,7 +440,9 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             log.info("agent runs going on after a restart: %s", resumed)
         if await app.state.proving.start():  # before the goals go on: the proving ground's do not
             log.info("runs of the proving ground left going by the last hub are stopped")
-        goals_on = asyncio.create_task(_resume_goals(app))  # once the catalog is read: their models must be known
+        # the goals the last hub left at work, read before anybody is served (ВО68); they go on once the catalog is
+        # read: their models must be known
+        goals_on = asyncio.create_task(_resume_goals(app, await app.state.goals.left()))
         sweep = asyncio.create_task(_sweep_sandboxes(app))  # sandboxes of chats gone while the hub was off (D46)
         log.info("hub ready, app token in %s", token_file)
         try:
@@ -586,12 +588,12 @@ async def _sweep_sandboxes(app: FastAPI) -> None:
         log.info("sandboxes of chats that are gone, removed: %s", ", ".join(gone))
 
 
-async def _resume_goals(app: FastAPI) -> None:
-    """Chats' goals the last hub left at work go on (D44, D16) - after the first catalog sync."""
+async def _resume_goals(app: FastAPI, left: list[tuple[str, str]]) -> None:
+    """Chats' goals the last hub left at work (`left`) go on (D44, D16) - after the first catalog sync."""
     with contextlib.suppress(Exception):
         await app.state.initial_sync
     try:
-        resumed = await app.state.goals.start()
+        resumed = await app.state.goals.start(left)
     except Exception:
         log.exception("chats' goals did not go on after the restart")
         return

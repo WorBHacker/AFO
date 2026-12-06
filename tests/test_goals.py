@@ -1558,6 +1558,29 @@ def test_pause_and_resume_while_the_turn_waits_for_the_card_leave_one_turn(hub, 
     one_turn_after_the_card(hub, conv, worker, run_id)
 
 
+def test_a_goal_set_while_the_hub_starts_is_not_resumed_as_left_by_the_last_hub(hub, repo):  # noqa: F811
+    """The audit of internal errors, ВО68: the hub's own start gives every active goal a turn as one the last hub
+    left at work - after its first catalog read, which may take long. A goal the person set meanwhile, its first turn
+    waiting for the card, had that turn taken off and one put in its place whose note began «The hub restarted: your
+    last turn may have been cut off…». The start now goes on with the goals that were active before the hub served
+    anybody, and none this hub has asked a turn for."""
+    wait(hub.app.state.initial_sync.done, timeout=60)
+    worker = use(hub, Gated("agent", ["Пробую.", WRITE, "Записал done.txt."]))
+    _pid, conv = chat_with_project(hub, repo, worker)
+    run_id = card_held(hub)
+    set_goal(hub, conv)
+    wait(lambda: len(hub.app.state.goals._later) == 1)  # its first turn waits for the card
+    assert hub.portal.call(hub.app.state.goals.start) == []  # the hub's own start, late: the goal is this hub's
+    assert worker.prompts == []
+    assert hub.post(f"/v1/runs/{run_id}/cancel").json() == {"cancelled": True}
+    done = settled(hub, conv, "achieved", "blocked", "budget", "paused")
+    first = hub_note(worker.prompts[0])
+    assert "The hub restarted" not in first  # the old code: the note began with it
+    assert first.startswith('[AFO hub] <goal_loop type="start">')
+    assert note_kinds(hub, conv) == ["start", "continuation"]
+    assert (done["goal"]["status"], done["goal"]["turns_used"]) == ("achieved", 2)
+
+
 def test_resume_that_lands_inside_the_pause_keeps_its_waiting_turn(hub, repo, monkeypatch):  # noqa: F811
     """ВО9, the two buttons at once: «Продолжить» is answered while «Пауза» is still telling of itself - the turn
     «Продолжить» queued for the card is not the one «Пауза» came to take off, and stays; the goal's one turn begins

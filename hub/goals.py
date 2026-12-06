@@ -1022,17 +1022,32 @@ class Goals:
         self._later: dict[str, asyncio.Task] = {}  # goal -> its turn waiting in that queue: one at most (ВО9)
         self._folded: dict[str, tuple[str, int]] = {}  # chat -> (its goal, the message its request folds to: compact)
         self._checking: dict[str, _Check] = {}  # chats whose turn's end is worked through now (`turn_ended`)
+        self._asked: set[str] = set()  # goals this hub has asked a turn for: none the last hub left at work (ВО68)
 
-    async def start(self) -> list[str]:
-        """Goals the last hub left at work go on (D16): each active one gets its next turn."""
-        found = await self._db.acall(lambda conn: [r[0] for r in conn.execute(
-            "SELECT conversation_id FROM goals WHERE status = 'active' ORDER BY created_at")])  # fmt: skip
-        for conversation_id in found:
+    async def left(self) -> list[tuple[str, str]]:
+        """The goals the last hub left at work, (chat, goal): read before this hub serves anybody (ВО68) - a goal set
+        after that is this hub's own."""
+        return await self._db.acall(lambda conn: [(r[0], r[1]) for r in conn.execute(
+            "SELECT conversation_id, id FROM goals WHERE status = 'active' ORDER BY created_at")])  # fmt: skip
+
+    async def start(self, found: list[tuple[str, str]] | None = None) -> list[str]:
+        """Goals the last hub left at work go on (D16): each active one `found` before the hub served anybody (`left`;
+        read now when not given) gets its next turn - not one this hub has asked a turn for meanwhile, nor a goal set
+        in its place (the audit of internal errors, ВО68: the start comes after the first catalog read, and a goal
+        set or resumed meanwhile had its own waiting turn taken off for one that said «The hub restarted»). The
+        chats whose goals went on."""
+        if found is None:
+            found = await self.left()
+        resumed = []
+        for conversation_id, goal_id in found:
+            if goal_id in self._asked:
+                continue
             goal = await self._db.acall(lambda conn, c=conversation_id: goal_of(conn, c))
-            if goal is not None and conversation_id not in self._chat.busy:
+            if goal is not None and goal["id"] == goal_id and conversation_id not in self._chat.busy:
+                resumed.append(conversation_id)
                 await self._next(goal, head="The hub restarted: your last turn may have been cut off - look where the "
                                             "work stands first.")  # fmt: skip
-        return found
+        return resumed
 
     async def get(self, conversation_id: str) -> dict[str, Any]:
         def read(conn):
@@ -2009,6 +2024,7 @@ class Goals:
         whoever asked goes on - the goal's one waiting turn (ВО9): asked for again, the newer takes its place.
         `read`: the rows of the user's words the note holds (`_words`)."""
         conversation_id = goal["conversation_id"]
+        self._asked.add(goal["id"])  # this hub's from now on: its start does not go on with it as the last hub's (ВО68)
         if not await self._at_work(goal["id"]):  # paused or cleared a moment ago (ВО5): the caller's copy is older
             return
         if conversation_id in self._chat.busy:  # the user is chatting: their turn hands over when it ends
