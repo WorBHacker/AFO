@@ -80,13 +80,13 @@ Sheet {
             objectName: "contextMap"
             text: qsTr("Карта проектов")
             checked: !!App.contextSettings.map
-            onToggled: App.setContextLayer("map", checked)
+            onSwitched: (on) => App.setContextLayer("map", on)
         }
         OnOff {
             objectName: "contextLive"
             text: qsTr("Что происходит сейчас")
             checked: !!App.contextSettings.live
-            onToggled: App.setContextLayer("live", checked)
+            onSwitched: (on) => App.setContextLayer("live", on)
         }
     }
     // which projects the map tells the model of («Стабилизация», portion 5: not every project of AFO)

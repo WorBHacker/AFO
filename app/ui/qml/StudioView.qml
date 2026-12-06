@@ -371,8 +371,8 @@ Item {
                         objectName: "visualSound"
                         visible: Visual.canSound
                         text: qsTr("Со звуком")
-                        onToggled: Visual.setSound(checked)
-                        Binding { target: soundSwitch; property: "checked"; value: Visual.sound }  // a click does not cut it
+                        checked: Visual.sound
+                        onSwitched: (on) => Visual.setSound(on)
                     }
                     Rectangle {
                         width: parent.width

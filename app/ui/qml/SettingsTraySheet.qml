@@ -29,7 +29,7 @@ Sheet {
             objectName: "closeToTray"
             text: qsTr("Крестик прячет окно в трей — AFO работает дальше")
             checked: App.closeToTray
-            onToggled: App.setCloseToTray(checked)
+            onSwitched: (on) => App.setCloseToTray(on)
         }
         Note {
             visible: !App.hasTray
@@ -41,7 +41,7 @@ Sheet {
             text: Qt.platform.os === "osx" ? qsTr("Запускать AFO при входе в macOS — сразу в строку меню")
                                              : qsTr("Запускать AFO при входе в Windows — сразу в трей")
             checked: !!App.autostart.login
-            onToggled: App.setAutostart("login", checked)
+            onSwitched: (on) => App.setAutostart("login", on)
         }
         LoginElsewhere { width: tray.width }
         Note { text: qsTr("«Выход» в меню трея останавливает всё: окно, хаб, модели и llama-swap, который запускает AFO.") }
@@ -61,7 +61,7 @@ Sheet {
                     objectName: "trayItem_" + modelData.id
                     text: modelData.name
                     checked: !!App.trayItems[modelData.id]
-                    onToggled: App.setTrayItem(modelData.id, checked)
+                    onSwitched: (on) => App.setTrayItem(modelData.id, on)
                 }
             }
         }
@@ -73,7 +73,7 @@ Sheet {
             visible: Gpu.available
             text: qsTr("Переводить неигровые программы на встроенную графику")
             checked: Gpu.on
-            onToggled: Gpu.setOn(checked)
+            onSwitched: (on) => Gpu.setOn(on)
         }
         Note {
             visible: Gpu.available

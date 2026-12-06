@@ -749,22 +749,13 @@ Sheet {
                         onClicked: ModelSetup.tuneCancel()
                     }
                 }
-                Row {
-                    spacing: Theme.gap.md
-                    Text {
-                        text: qsTr("Подбирать сами — после установки модели и обновления llama.cpp")
-                        color: Theme.p.text_soft
-                        font.family: Theme.uiFont
-                        font.pixelSize: Theme.font.sm
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-                    Segmented {
-                        objectName: "tuneAuto"
-                        enabled: !ModelSetup.pending.tuneAuto
-                        options: [{ id: "on", name: qsTr("вкл") }, { id: "off", name: qsTr("выкл") }]
-                        value: ModelSetup.tuneAuto ? "on" : "off"
-                        onPicked: (id) => ModelSetup.setTuneAuto(id === "on")
-                    }
+                OnOff {
+                    objectName: "tuneAuto"
+                    maxWidth: parent.width
+                    enabled: !ModelSetup.pending.tuneAuto
+                    text: qsTr("Подбирать сами — после установки модели и обновления llama.cpp")
+                    checked: ModelSetup.tuneAuto
+                    onSwitched: (on) => ModelSetup.setTuneAuto(on)
                 }
                 // guessing ahead (42.6): what the model runs with and what it gave; «Ускорить» - its draft model and
                 // the measuring at once

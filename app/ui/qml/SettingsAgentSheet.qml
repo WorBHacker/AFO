@@ -32,12 +32,13 @@ Sheet {
     Row {
         objectName: "quietHours"
         spacing: Theme.gap.md
-        Text {
-            text: qsTr("Тихие часы: с")
-            color: Theme.p.text_soft
-            font.family: Theme.uiFont
-            font.pixelSize: Theme.font.md
+        OnOff {
+            objectName: "quietEnabled"
             anchors.verticalCenter: parent.verticalCenter
+            text: qsTr("Тихие часы: с")
+            checked: Schedules.quiet.enabled !== false
+            // the saved times, not the fields': a time the hub refused in one held the switch too (Н35)
+            onSwitched: (on) => Schedules.setQuiet(on, Schedules.quiet.from || "23:00", Schedules.quiet.to || "08:00")
         }
         Field {
             id: quietFrom
@@ -59,14 +60,6 @@ Sheet {
             width: 70
             text: Schedules.quiet.to || "08:00"
             onEditingFinished: Schedules.setQuiet(Schedules.quiet.enabled !== false, quietFrom.text, quietTo.text)
-        }
-        Segmented {
-            objectName: "quietEnabled"
-            options: [{ id: "on", name: qsTr("вкл") }, { id: "off", name: qsTr("выкл") }]
-            value: Schedules.quiet.enabled === false ? "off" : "on"
-            // the saved times, not the fields': a time the hub refused in one held the switch too (Н35)
-            onPicked: (id) => Schedules.setQuiet(id === "on", Schedules.quiet.from || "23:00",
-                                                 Schedules.quiet.to || "08:00")
         }
     }  // a time is saved when its field is left (the row has no room for a button of its own); a refusal puts the
        // saved one back (Schedules.quietChanged)

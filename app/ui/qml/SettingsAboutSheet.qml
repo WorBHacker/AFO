@@ -82,22 +82,12 @@ Sheet {
             onClicked: App.openLink(Release.notesUrl)
         }
     }
-    Row {
-        spacing: Theme.gap.md
-        Text {
-            text: qsTr("Проверять обновления сами")
-            color: Theme.p.text_soft
-            font.family: Theme.uiFont
-            font.pixelSize: Theme.font.md
-            anchors.verticalCenter: parent.verticalCenter
-        }
-        // neither choice until the hub has said (the settings' audit, Н18: «вкл» shown with no hub)
-        Segmented {
-            objectName: "releaseAuto"
-            enabled: Release.known
-            options: [{ id: "on", name: qsTr("вкл") }, { id: "off", name: qsTr("выкл") }]
-            value: Release.known ? (Release.auto ? "on" : "off") : ""
-            onPicked: (id) => Release.setAuto(id === "on")
-        }
+    // off and switched off until the hub has said (the settings' audit, Н18: «вкл» shown with no hub)
+    OnOff {
+        objectName: "releaseAuto"
+        enabled: Release.known
+        text: qsTr("Проверять обновления сами")
+        checked: Release.known && Release.auto
+        onSwitched: (on) => Release.setAuto(on)
     }
 }

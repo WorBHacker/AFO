@@ -26,14 +26,14 @@ Sheet {
             text: Qt.platform.os === "osx" ? qsTr("Запускать AFO при входе в macOS — сразу в строку меню")
                                              : qsTr("Запускать AFO при входе в Windows — сразу в трей")
             checked: !!App.autostart.login
-            onToggled: App.setAutostart("login", checked)
+            onSwitched: (on) => App.setAutostart("login", on)
         }
         LoginElsewhere { width: parent.width }
         OnOff {
             objectName: "autostartLlamaSwap"
             text: qsTr("Хаб сам запускает llama-swap, если тот не отвечает")
             checked: App.autostart.llama_swap !== false
-            onToggled: App.setAutostart("llama_swap", checked)
+            onSwitched: (on) => App.setAutostart("llama_swap", on)
         }
         Text {
             width: parent.width

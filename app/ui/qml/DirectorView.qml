@@ -365,6 +365,7 @@ Item {
                 objectName: "sceneSpeaks"
                 visible: sceneSay.visible
                 text: qsTr("Говорит в кадре")
+                onSwitched: (on) => checked = on  // the scene's form keeps it until «Сохранить»
             }
             Note {
                 visible: sceneSpeaks.visible && sceneSpeaks.checked
@@ -553,8 +554,8 @@ Item {
                     objectName: "filmChecks"
                     text: qsTr("Проверять сцены")
                     enabled: !Films.busy
-                    onToggled: Films.setChecks(checked)
-                    Binding { target: checks; property: "checked"; value: Films.checks }  // a click does not cut it
+                    checked: Films.checks
+                    onSwitched: (on) => Films.setChecks(on)
                 }
                 Note {
                     text: qsTr("Режиссёр смотрит шесть кадров каждой снятой сцены и фото товара. Брак — товар не тот, нет движения, искажения, ушёл цвет — переснимается с исправленным описанием, не больше двух раз. Облачной модели кадры уходят в облако.")
@@ -566,8 +567,8 @@ Item {
                     visible: Films.canSound
                     text: qsTr("Со звуком")
                     enabled: !Films.busy
-                    onToggled: Films.setSound(checked)
-                    Binding { target: filmSound; property: "checked"; value: Films.sound }  // a click does not cut it
+                    checked: Films.sound
+                    onSwitched: (on) => Films.setSound(on)
                 }
                 Note {
                     visible: Films.canSound

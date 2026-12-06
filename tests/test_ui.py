@@ -3295,9 +3295,9 @@ def test_the_about_sheet_with_no_hub_says_so_and_shows_no_auto_check(qapp):
         view.check()
         assert app.flashError and "Хаб ещё не подключён" in app.flashText
         auto = quick.window.findChild(QObject, "releaseAuto")
-        assert auto.property("value") == "" and not auto.property("enabled")
+        assert not auto.property("checked") and not auto.property("enabled")
         app.attach(FakeClient(), start_events=False)
-        wait_until(lambda: not app.bg.busy and auto.property("value") == "on")
+        wait_until(lambda: not app.bg.busy and auto.property("checked"))
         assert auto.property("enabled") and view.known
         assert quick.warnings == []
     finally:
@@ -8069,7 +8069,7 @@ def test_a_fact_typed_stays_until_the_hub_has_kept_it(qapp):
 
 
 def test_folders_and_sites_for_the_agent_in_the_window(qapp, tmp_path):
-    from PySide6.QtCore import QMetaObject, QObject
+    from PySide6.QtCore import Q_ARG, QMetaObject, QObject
 
     from app.ui.main import QuickApp
 
@@ -8100,8 +8100,7 @@ def test_folders_and_sites_for_the_agent_in_the_window(qapp, tmp_path):
         wait_until(lambda: not app.bg.busy and view.accessFolders[-1].get("cloud"))
         assert view.accessFolders[-1]["write"]  # the folder's writing kept
         switch = quick.window.findChild(QObject, "accessScreenCloud")
-        switch.toggle()
-        QMetaObject.invokeMethod(switch, "toggled")
+        QMetaObject.invokeMethod(switch, "switched", Q_ARG(bool, True))
         wait_until(lambda: not app.bg.busy and view.screenCloud)
         assert client.access_calls[-1] == {"screen_cloud": True}
         view.newTask()
@@ -8482,7 +8481,7 @@ def test_a_refused_quiet_hour_does_not_hold_the_rest(qapp):
         wait_until(lambda: start.property("text") == "23:00")  # the saved time is back in the field
         typed("abc")
         switch = quick.window.findChild(QObject, "quietEnabled")
-        QMetaObject.invokeMethod(switch, "picked", Q_ARG(str, "off"))  # «выкл»: the saved times go, not «abc»
+        QMetaObject.invokeMethod(switch, "switched", Q_ARG(bool, False))  # off: the saved times go, not «abc»
         wait_until(lambda: not app.bg.busy and schedules.quiet["enabled"] is False)
         assert client.quiet == {"enabled": False, "from": "23:00", "to": "08:00"}
         assert quick.warnings == []
@@ -15889,7 +15888,9 @@ def _items(item):
 
 
 def options_of(switch):
-    """A Segmented's option buttons: {id: the button}."""
+    """A Segmented's option buttons: {id: the button}; an on/off is its own button for both."""
+    if on_off(switch):
+        return {"on": switch, "off": switch}
     out = {}
 
     def walk(item):
@@ -15904,7 +15905,9 @@ def options_of(switch):
 
 
 def lit(switch):
-    """The options a Segmented shows chosen."""
+    """The options a Segmented shows chosen; an on/off's - by its knob."""
+    if on_off(switch):
+        return [switch_value(switch)]
     return [key for key, option in options_of(switch).items() if option.property("chosen")]
 
 
@@ -15946,9 +15949,57 @@ def test_a_switch_shows_the_programs_own_change_after_a_click(qapp):
         quick.close()
 
 
+def test_an_on_off_shows_what_its_owner_keeps_not_the_click(qapp):
+    """Design.md, Д0.3а: the window's one on/off - a track with a knob. The old one flipped itself at a click: until
+    the hub answered it showed a state nobody kept, and when the hub refused, each owner had to say its state again to
+    put it back (the settings' audit, Н9); three sheets held it with a `Binding` of their own. Now a click only says
+    `switched`, as Segmented's `picked` (the fix after 0.1.15): the knob moves when the owner has the change - by the
+    mouse and by the program alike."""
+    import threading
+
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    class Slow(FakeClient):
+        """The hub takes «при входе» only when the test lets it."""
+
+        def __init__(self):
+            super().__init__()
+            self.go = threading.Event()
+
+        def set_autostart(self, **change):
+            assert self.go.wait(5)
+            return super().set_autostart(**change)
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window, client = quick.controller, quick.window, Slow()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.autostart)
+        app.openUi("settings-startup")
+        sheet = window.findChild(QObject, "settingsStartup")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+        switch = item_named(sheet.property("contentItem"), "autostartLogin")
+        assert not switch.property("checked")
+        click(window, switch)
+        for _ in range(20):
+            QApplication.processEvents()
+        assert app.bg.busy and not switch.property("checked")  # asked, not taken yet: still off
+        client.go.set()
+        wait_until(lambda: not app.bg.busy and switch.property("checked"))
+        app.setCloseToTray(not app.closeToTray)  # the program's own change of another: shown as well
+        tray = item_named(window.findChild(QObject, "settingsTray").property("contentItem"), "closeToTray")
+        wait_until(lambda: tray.property("checked") is app.closeToTray)
+        assert quick.warnings == []
+    finally:
+        client.go.set()
+        quick.close()
+
+
 def declared_switches():
-    """How many switches (Segmented, FilterRow) each QML file declares - not the one inside an inline component that
-    is itself the switch (FilterRow's own Segmented)."""
+    """How many switches (Segmented, FilterRow, OnOff) each QML file declares - not the one inside an inline component
+    that is itself the switch (FilterRow's own Segmented)."""
     import re
     from pathlib import Path
 
@@ -15958,7 +16009,7 @@ def declared_switches():
         for line in qml.read_text(encoding="utf-8").splitlines():
             if inside is None and re.match(r"\s*component\s+\w+\s*:", line):
                 inside = depth
-            elif re.search(r"\b(Segmented|FilterRow)\s*\{", line) and inside is None:
+            elif re.search(r"\b(Segmented|FilterRow|OnOff)\s*\{", line) and inside is None:
                 out[qml.name] = out.get(qml.name, 0) + 1
             depth += line.count("{") - line.count("}")
             if inside is not None and depth <= inside:
@@ -15966,10 +16017,24 @@ def declared_switches():
     return out
 
 
+def on_off(switch):
+    """The window's one on/off (Design.md, Д0.3а): its options are "on" and "off", its choice is `checked`."""
+    return switch.metaObject().className().startswith("OnOff_QML")
+
+
+def switch_value(switch):
+    if on_off(switch):
+        return "on" if switch.property("checked") else "off"
+    return switch.property("value")
+
+
 def switch_name(switch):
     """A switch's file, name and options: one declaration in the QML, whichever of its copies is on screen."""
     from PySide6.QtQml import QQmlEngine
 
+    if on_off(switch):  # a list's rows are one declaration: «trayItem_projects», «trayItem_gpu» - «trayItem»
+        url = QQmlEngine.contextForObject(switch).baseUrl().fileName()
+        return url, switch.objectName().split("_")[0], ("on", "off")
     label = switch.objectName() or switch.parentItem().objectName()
     if not label:  # unnamed: by the words just before it - «Инструменты», «Картинки (зрение)» have the same options
         for sibling in switch.parentItem().childItems():
@@ -15990,7 +16055,7 @@ def switches_in(root):
         for child in item.childItems():
             if not child.isVisible():
                 continue
-            if child.metaObject().className().startswith("Segmented_QML"):
+            if child.metaObject().className().startswith(("Segmented_QML", "OnOff_QML")):
                 found.append(child)
             walk(child)
 
@@ -16009,7 +16074,7 @@ def exercise(window, root, name, seen, broken, expect):
         return next((s for s in switches_in(root) if switch_name(s) == name), None)
 
     switch = found()
-    first = switch.property("value")
+    first = switch_value(switch)
     keys = list(options_of(switch))
     for key in [k for k in keys if k != first] + ([first] if first in keys else []):
         switch = found()
@@ -16026,11 +16091,11 @@ def exercise(window, root, name, seen, broken, expect):
                 broken.append((name, key, "not as expected"))
             continue
         try:
-            wait_until(lambda k=key: (s := found()) is not None and s.property("value") == k and lit(s) == [k],
+            wait_until(lambda k=key: (s := found()) is not None and switch_value(s) == k and lit(s) == [k],
                        timeout=3)  # fmt: skip
         except AssertionError:
             now = found()
-            broken.append((name, key, now and now.property("value"), now and lit(now)))
+            broken.append((name, key, now and switch_value(now), now and lit(now)))
             return
         sweep(window, root, seen, broken, expect)
 
@@ -16058,7 +16123,8 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
     not break the others. Each switch the window shows is clicked with the mouse, option by option, those its
     options bring up too: the clicked option lights, and its owner's choice is it (a form that keeps the choice
     itself - budgets, a project's cloud - sets it; the others' owners change what `value` is bound to). Every switch
-    the QML declares is reached, but those the window never shows (UNSHOWN_SWITCHES)."""
+    the QML declares is reached, but those the window never shows (UNSHOWN_SWITCHES). Design.md, Д0.3а: the one
+    on/off (OnOff) too - its knob follows a click only through its owner, as Segmented's choice does."""
     from PySide6.QtCore import QMetaObject, QObject, QUrl
 
     from app.ui.main import QuickApp
@@ -16076,7 +16142,7 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
         client = FakeClient()
         client.visual_videos = [
             {"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832, "steps": 4, "cfg": 1.0,
-             "modes": ["text", "picture"]},
+             "modes": ["text", "picture"], "sound": True},  # «Со звуком» in the Studio and the film
             {"model_id": "i2v", "name": "Wan2.2 I2V A14B", "tier": "video", "size": 832, "steps": 20, "cfg": 3.5,
              "modes": ["picture", "frames"], "clip": {"fps": 16}}]  # fmt: skip
         client.visual_jobs_list = [{"id": "j1", "kind": "picture", "prompt": "лиса", "model_id": "flux2-klein-4b",
@@ -16084,10 +16150,14 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
                                     "seconds": 2.0, "file": "j1.png"}]  # fmt: skip
         client.films_list = [{"id": "f1", "idea": "Ролик о лампе", "seconds": 15, "shape": "wide", "photo": "",
                               "director": "", "model_id": "", "status": "ready", "error": "", "file": "", "fade": 0.0,
+                              "voice": "Ирина",  # a narrator: a scene's «Говорит в кадре»
                               "tokens": 0, "cost_usd": 0.0, "music_file": "2026-11/film-f1-own-1.mp3",
                               "scenes": film_scenes("new", "new", "new", "new")}]  # «Режиссёр»: a film  # fmt: skip
         for program in client.program_list:
             program["fresh"] = False  # the question about a new program would cover the screens
+        gpu = {"available": True, "on": False, "integrated": "Intel(R) Graphics", "card": "RTX", "programs": []}
+        client.gpu = lambda: dict(gpu)  # «Видеокарта — моделям»: its switch shows on a computer with two
+        client.set_gpu = lambda on: gpu.update(on=on) or dict(gpu)
         client.llama_big = {"info": {**LLAMA[1]["info"], "experts": 128, "experts_used": 8}}  # where its experts are
         info = client._model_info
         client._model_info = lambda model_id: {**info(model_id), "accepts": [*info(model_id)["accepts"],
@@ -16106,8 +16176,15 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
             if key == "trusted" and (app.question or {}).get("confirm") == "Включить":
                 app.answer(True)
 
+        def one_tool_kept(key):
+            """A profile keeps one tool at least (A7): the last one's «off» is refused in words, the switch stays on."""
+            if key == "off" and "хоть один инструмент" in app.flashText:
+                app._set_flash("")
+                return True
+            return None
+
         expect = {"language": lambda key: key == i18n.language() or wait_until(lambda: restarted) is None,
-                  "chatMode": chat_mode}  # fmt: skip
+                  "chatMode": chat_mode, "agentTool": one_tool_kept}  # fmt: skip
         seen, broken = set(), []
 
         def go(root):
@@ -16219,7 +16296,7 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
         for file, _ in UNSHOWN_SWITCHES:
             reached[file] = reached.get(file, 0) + 1
         assert reached == declared
-        assert sum(declared.values()) >= 57
+        assert sum(declared.values()) >= 93  # Д0.3а: the on/offs too
     finally:
         quick.close()
 

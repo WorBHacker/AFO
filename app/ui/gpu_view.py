@@ -129,8 +129,8 @@ class GpuView(QObject):
 
     @Slot(bool)
     def setOn(self, on: bool) -> None:
-        """The switch flips itself at the click: refused, not answered, no hub or an empty answer - it goes back to
-        what the hub keeps (the settings' audit, Н9)."""
+        """The switch shows what the hub keeps: refused, not answered, no hub or an empty answer - it stays as it was
+        (the settings' audit, Н9; since Д0.3а a switch does not flip itself at the click)."""
 
         def done(state: dict[str, Any]) -> None:
             self._set(state)

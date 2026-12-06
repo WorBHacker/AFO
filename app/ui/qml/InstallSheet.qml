@@ -341,7 +341,7 @@ Sheet {
             objectName: "installSearchPlain"
             text: qsTr("Скрыть модели со снятыми ограничениями")
             checked: Installer.searchPlain
-            onToggled: Installer.setSearchPlain(checked)
+            onSwitched: (on) => Installer.setSearchPlain(on)
         }
         // the rest of the filters (41.2), folded: how the model is built, its language, its licence, who put it there
         Text {

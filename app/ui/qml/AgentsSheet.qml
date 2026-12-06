@@ -11,38 +11,6 @@ Sheet {
     width: Math.min(760, (parent ? parent.width : 960) * 0.92)
     onAboutToShow: Agents.load()
 
-    component Check: AbstractButton {
-        id: check
-        property bool on: false
-        implicitHeight: 28
-        implicitWidth: Math.min(checkLabel.implicitWidth + 30, parent && parent.width > 0 ? parent.width : Infinity)
-        hoverEnabled: true
-        background: Rectangle { radius: Theme.radius.md; color: check.hovered ? Theme.p.item_hover : "transparent" }
-        contentItem: Item {
-            Rectangle {
-                x: 6
-                width: 14
-                height: 14
-                radius: Theme.radius.xs
-                anchors.verticalCenter: parent.verticalCenter
-                color: check.on ? Theme.p.accent : "transparent"
-                border.color: check.on ? Theme.p.accent : Theme.p.hairline_strong
-                Icon { anchors.centerIn: parent; visible: check.on; name: "check"; size: 11; tint: Theme.p.on_accent }
-            }
-            Text {
-                id: checkLabel
-                x: 26
-                width: Math.max(0, Math.min(implicitWidth, check.width - 30))
-                elide: Text.ElideRight
-                anchors.verticalCenter: parent.verticalCenter
-                text: check.text
-                color: check.on ? Theme.p.text : Theme.p.muted
-                font.family: Theme.uiFont
-                font.pixelSize: Theme.font.md
-            }
-        }
-    }
-
     component Label: Text {
         width: parent ? parent.width : implicitWidth
         elide: Text.ElideRight
@@ -135,11 +103,13 @@ Sheet {
         spacing: Theme.gap.xxs
         Repeater {
             model: Agents.toolChoices
-            delegate: Check {
+            delegate: OnOff {
                 required property var modelData
+                objectName: "agentTool_" + modelData.id
+                maxWidth: parent ? parent.width : Infinity
                 text: modelData.name
-                on: modelData.selected
-                onClicked: Agents.toggleTool(modelData.id)
+                checked: modelData.selected
+                onSwitched: Agents.toggleTool(modelData.id)
             }
         }
     }
@@ -149,11 +119,13 @@ Sheet {
         spacing: Theme.gap.xxs
         Repeater {
             model: Agents.projectChoices
-            delegate: Check {
+            delegate: OnOff {
                 required property var modelData
+                objectName: "agentProject_" + modelData.id
+                maxWidth: parent ? parent.width : Infinity
                 text: modelData.name
-                on: modelData.selected
-                onClicked: Agents.toggleProject(modelData.id)
+                checked: modelData.selected
+                onSwitched: Agents.toggleProject(modelData.id)
             }
         }
     }
