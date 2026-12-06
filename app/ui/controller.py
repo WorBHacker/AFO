@@ -1865,10 +1865,15 @@ class Controller(QObject):
     def stopHub(self) -> None:
         """«Остановить хаб и выйти»: everything stops, as «Выход» in the tray (43.2) - the hub, the models it loaded
         and llama-swap AFO starts (one another AFO copy goes through stays); the hub alone left them in the video
-        memory (the settings' audit, Н52)."""
+        memory (the settings' audit, Н52). Unsaved edits in the editor's tabs are asked about first, as «Выход» asks
+        (step О8 в: they went without a word): saved or let go, the window closes for good and everything stops with
+        it (main.py's `_shown`); «Отмена» keeps it all (`closeCancelled` puts `quitting` back)."""
 
         def decide(yes: bool) -> None:
             if not yes:
+                return
+            if not self.editor.mayClose():  # the editor asks; its `closeWindow` closes the window for good
+                self.set_quitting(True)
                 return
 
             def stop() -> None:

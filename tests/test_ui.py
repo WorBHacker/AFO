@@ -13657,6 +13657,54 @@ def test_stopping_the_hub_from_its_sheet_stops_everything_and_says_what_goes(app
     assert "модели выгрузятся" in asked["text"] and "llama-swap" in asked["text"] and "на паузу" in asked["text"]
 
 
+def test_stopping_the_hub_asks_about_unsaved_edits_first(qapp):
+    """«План исправлений мелочей», step О8 в (N4 в): «Остановить хаб и выйти» quit at once - the editor's unsaved
+    edits went without a word, where the tray's «Выход» and the window's closing ask about them. Now they are asked
+    about first: «Отмена» keeps the window, the edits and the hub; «Не сохранять» - the window goes, everything stops
+    with it, as after «Выход»."""
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        stops, quits = [], []
+        client.shutdown = lambda everything=False: stops.append(everything)
+        quick.quit_app = lambda: quits.append(True)
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.setMode("projects")
+        app.projects.openProject("p1")
+        app.projects.openFile("src/app.py", False)
+        wait_until(lambda: app.projects.file.get("path") == "src/app.py")
+        app.editor.open("p1", "src/app.py")
+        wait_until(lambda: app.editor.editing and not app.editor.busy)
+        body = item_named(quick.window.contentItem(), "editorText")
+        quick.window.requestActivate()
+        body.forceActiveFocus()
+        typed(quick.window, [Qt.Key.Key_X])
+        wait_until(lambda: app.editor.dirty)
+
+        app.stopHub()
+        app.answer(True)  # «Остановить»
+        assert app.question.get("other") == "Не сохранять"  # the old code: stopped at once, the edits gone
+        assert app.question["text"].startswith("Окно закрывается")
+        wait_until(lambda: not app.bg.busy)
+        assert stops == [] and quick.window.isVisible()
+        app.answer(False)  # «Отмена»: the window, its edits and the hub stay
+        wait_until(lambda: not app.bg.busy)
+        assert stops == [] and quits == [] and quick.window.isVisible() and app.editor.dirty and not app.quitting
+
+        app.stopHub()
+        app.answer(True)
+        app.answerOther()  # «Не сохранять»: the window goes, and everything stops with it
+        wait_until(lambda: not quick.window.isVisible())
+        assert stops == [True] and quits == [True]
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_memory_reserves_in_the_models_settings(qapp):
     """38.3 (2026-11-12, the user's word: «запасы для опытных меняются в Настройки → Модели»): the sheet shows what a
     model may not count on of the memory, as the hub keeps it, and changes it; «По умолчанию» brings the hub's
