@@ -31,6 +31,7 @@ from common.i18n import tr
 from .. import director as d
 from ..auth import Client
 from ..gpu_card import STUDIO, ask_as
+from ..visual import SOUND_WORDS
 from .llama import require_app
 
 router = APIRouter(prefix="/v1/films")
@@ -92,15 +93,16 @@ class Change(Photo):
 
 
 class Scene(BaseModel):
-    """Only what is named changes; a seed of none or below 0 - a new one each time the scene is filmed."""
+    """Only what is named changes; a seed of none or below 0 - a new one each time the scene is filmed. («Мелочи»
+    С6) The texts' limits are the hub's own: it cut a longer one without a word."""
 
-    words: str | None = Field(default=None, max_length=2000)
-    prompt: str | None = Field(default=None, max_length=4000)
+    words: str | None = Field(default=None, max_length=d.TEXT_CHARS["words"])
+    prompt: str | None = Field(default=None, max_length=d.TEXT_CHARS["prompt"])
     mode: Literal["text", "picture", "continue", "frames"] | None = None
     seconds: float | None = Field(default=None, ge=d.SCENE_S[0], le=d.SCENE_S[1])
     seed: int | None = Field(default=None, lt=2**31)
-    sound_words: str | None = Field(default=None, max_length=2000)  # (52.6) what is heard in the scene
-    say: str | None = Field(default=None, max_length=2000)  # (53.3) the narrator's line
+    sound_words: str | None = Field(default=None, max_length=SOUND_WORDS)  # (52.6) what is heard in the scene
+    say: str | None = Field(default=None, max_length=d.TEXT_CHARS["say"])  # (53.3) the narrator's line
     speaks: bool | None = None  # (57.4) the person in the frame says it: «Губы под голос» when the film is joined
 
 

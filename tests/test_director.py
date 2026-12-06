@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from hub import director, retention
+from hub import director, retention, visual
 from hub.db import Database, migrate
 from hub.gateway.openai_compat import OpenAICompatProvider
 from tests.test_autonomous import use
@@ -300,6 +300,24 @@ def test_a_seed_too_large_is_refused_in_words_not_by_a_failure_of_the_hub(hub): 
     assert hub.put(f"/v1/films/{film_id}/scenes/1", json={"seed": -5}).json()["film"]["scenes"][0]["seed"] is None
     again = hub.post("/v1/visual/images", json={"prompt": "a fox", "seed": -5}).json()["job"]
     assert 0 <= again["seed"] < 2**31
+
+
+def test_a_scenes_words_longer_than_the_hub_keeps_are_refused_in_words_not_cut(hub):  # noqa: F811
+    """«Мелочи» С6: a scene's words, its line, its prompt and what is heard in it were taken up to the request's
+    limit - and cut by the hub to its own, shorter, without a word: the person's line lost its end. Now the request's
+    limit is the hub's, and a longer one is refused in words."""
+    film_id = _film_of(hub, [{"mode": "picture", "words": "Лампа", "prompt": "a lamp", "frames": 25}])
+    limits = {"words": director.TEXT_CHARS["words"], "say": director.TEXT_CHARS["say"],
+              "prompt": director.TEXT_CHARS["prompt"], "sound_words": visual.SOUND_WORDS}  # fmt: skip
+    for field, limit in limits.items():
+        refused = hub.put(f"/v1/films/{film_id}/scenes/1", json={field: "д" * (limit + 100)})
+        assert refused.status_code == 422, field  # the old code: 200, and the end of it gone
+        assert str(limit) in json.dumps(refused.json(), ensure_ascii=False), field
+        kept = hub.put(f"/v1/films/{film_id}/scenes/1", json={field: "д" * limit}).json()["film"]["scenes"][0]
+        assert kept[field] == "д" * limit, field
+    with pytest.raises(director.DirectorError, match="слишком длинно: не больше 400 знаков") as said:  # the hub's own
+        hub.portal.call(lambda: hub.app.state.director.edit_scene(film_id, 1, {"say": "д" * 401}))
+    assert said.value.status == 422
 
 
 def test_a_take_that_does_not_come_out_leaves_the_scene_its_take_before(hub):  # noqa: F811

@@ -252,6 +252,15 @@ class DirectorError(Exception):
         self.status = status
 
 
+def _within(text: Any, limit: int) -> str:
+    """A scene's text written by hand, its spaces made single. («Мелочи» С6) One longer than the hub keeps is refused
+    in words: it was cut to `limit` without a word - the request took more - and the person's line lost its end."""
+    said = " ".join(str(text).split())
+    if len(said) > limit:
+        raise DirectorError(tr("слишком длинно: не больше {count} знаков", count=limit), 422)
+    return said
+
+
 def role_model(conn: sqlite3.Connection) -> str | None:
     """The model of the role «Режиссёр», if one is chosen."""
     roles = model_settings.current(conn, model_settings.ALL)[1].get("roles") or {}
@@ -828,9 +837,9 @@ class Director:
             raise DirectorError(tr("нет такой сцены"), 404)
         fields: dict[str, Any] = {}
         if spec.get("words") is not None:
-            fields["words"] = " ".join(str(spec["words"]).split())[: TEXT_CHARS["words"]]
+            fields["words"] = _within(spec["words"], TEXT_CHARS["words"])
         if spec.get("prompt") is not None:
-            fields["prompt"] = " ".join(str(spec["prompt"]).split())[: TEXT_CHARS["prompt"]]
+            fields["prompt"] = _within(spec["prompt"], TEXT_CHARS["prompt"])
             if not fields["prompt"]:
                 raise DirectorError(tr("нужно описание сцены для модели видео"), 422)
         if spec.get("mode") is not None or spec.get("seconds") is not None:
@@ -848,9 +857,9 @@ class Director:
         if "seed" in spec:
             fields["seed"] = None if spec["seed"] is None or int(spec["seed"]) < 0 else int(spec["seed"])
         if spec.get("sound_words") is not None:
-            fields["sound_words"] = " ".join(str(spec["sound_words"]).split())[: visual.SOUND_WORDS]
+            fields["sound_words"] = _within(spec["sound_words"], visual.SOUND_WORDS)
         if spec.get("say") is not None:
-            fields["say"] = " ".join(str(spec["say"]).split())[: TEXT_CHARS["say"]]
+            fields["say"] = _within(spec["say"], TEXT_CHARS["say"])
         if spec.get("speaks") is not None:
             fields["speaks"] = int(bool(spec["speaks"]))
         other = any(fields[k] != scene[k] for k in ("prompt", "mode", "frames", "seed", "sound_words") if k in fields)
@@ -1251,7 +1260,8 @@ class Director:
 
         def place(kind: str, make: Callable[[Path], Awaitable[Path]], *key: Any) -> Path:
             path = self._piece(film_id, kind, *key)
-            if not path.is_file():
+            # («мелочи» С6) one line of two scenes is one file: made once, not twice into one place
+            if not path.is_file() and all(path != made for made, _make in todo):
                 todo.append((path, make))
             return path
 

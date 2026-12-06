@@ -653,8 +653,8 @@ def test_two_scenes_with_the_same_sound_each_get_their_own(stand, monkeypatch, t
     FakeDrawSwap.filmed = animated_webp([_solid((20, 40, 30 + 3 * k)) for k in range(73)], 64, 64)
     board = {
         "scenes": [
-            {"mode": "text", "seconds": 3, "words": "Дождь", "prompt": "rain falls", "sound": "rain"},
-            {"mode": "text", "seconds": 3, "words": "Крыша", "prompt": "a roof", "sound": "rain"},
+            {"mode": "text", "seconds": 3, "words": "Дождь", "prompt": "rain falls", "sound": "rain", "say": "Дождь."},
+            {"mode": "text", "seconds": 3, "words": "Крыша", "prompt": "a roof", "sound": "rain", "say": "Дождь."},
         ]
     }
     cloud = SeeingCloud([json.dumps(board, ensure_ascii=False)])
@@ -663,8 +663,8 @@ def test_two_scenes_with_the_same_sound_each_get_their_own(stand, monkeypatch, t
         roles(hub, director="studio-cloud/eye")
         client = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
         media = hub.app.state.visual.media
-        film_id = client.new_film({"idea": "Дождь", "seconds": 6, "checks": False})["film"]["id"]
-        install(hub, "effects")
+        film_id = client.new_film({"idea": "Дождь", "seconds": 6, "checks": False, "voice": "serena"})["film"]["id"]
+        install(hub, "effects", "voice")
         client.write_film(film_id)
         _until(hub, film_id, lambda f: f["status"] == "ready")
         client.shoot_film(film_id)
@@ -674,8 +674,11 @@ def test_two_scenes_with_the_same_sound_each_get_their_own(stand, monkeypatch, t
         assert joined["error"] == "" and joined["file"]  # the old code: «внутренняя ошибка хаба», no film
         assert len(list(media.glob(f"*/film-{film_id}-fx-*.wav"))) == 2 and not list(media.glob("*/*.take*"))
         assert [a["text"] for a in hub.asked() if a["family"] == "moss_soundeffect"] == ["rain", "rain"]
+        # («мелочи» С6) one line of two scenes is one file of the narrator's: read once, not twice into one place
+        assert [a["text"] for a in hub.asked() if a["family"] == "qwen3_tts"] == ["Дождь."]
         film = media / joined["file"]
         assert _band(program, film, 1760, 0.5, 2.0) > -45 and _band(program, film, 1760, 3.5, 2.0) > -45
+        assert _band(program, film, 220, 0.2, 0.4) > -40 and _band(program, film, 220, 3.2, 0.4) > -40  # said twice
         before = len(hub.asked())
         client.join_film(film_id)  # joined again: neither is made twice
         _until(hub, film_id, lambda f: f["status"] == "ready" and f["file"] and f["file"] != joined["file"])
