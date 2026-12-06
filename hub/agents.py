@@ -1391,10 +1391,19 @@ class AgentRunner:
                     # commands would run while the hub closes. The row is as the run's end left it («running» - the
                     # run goes on after the restart; «checking» - it is checked then)
                     return
+                try:
+                    run = await self._db.acall(lambda conn: get_run(conn, child_id))
+                except AgentError:  # its chat was deleted, and the run with it: the board says so (`chat_deleted`)
+                    return
+                if run["status"] == "cancelled":  # (A1) the person stopped it: it stays as its end wrote it
+                    return
+                failed = (run["detail"] or "") if run["status"] == "error" else None  # (A1) checked once, no round
+            else:
+                failed = None
             under_way = ended = False
             if not task["criteria"]:
                 return
-            note = await self._check(parent_id, task, child_id, round_no, bases, since)
+            note = await self._check(parent_id, task, child_id, round_no, bases, since, failed=failed)
             if note is None:
                 return
             if self._chat.stopping:
@@ -1479,10 +1488,11 @@ class AgentRunner:
         return out
 
     async def _check(self, parent_id: str, task: dict[str, Any], run_id: str, round_no: int, bases: dict[str, str],
-                     since: str) -> str | None:  # fmt: skip
+                     since: str, *, failed: str | None = None) -> str | None:  # fmt: skip
         """A task's check after its round (16.3): the goal's two contours - the criteria's commands in the task's
         copy, then the hub's look and the judge. Passed - the task is done; short with rounds left - the worker's
-        word for the next one; short after the last, or a check nobody can make - a person is needed (None)."""
+        word for the next one; short after the last, or a check nobody can make - a person is needed (None).
+        `failed` - its run ended with an error (its detail, A1): short, a person is needed with no new round."""
         task_id = task["task_id"]
         await self._db.acall(lambda conn: _mark(conn, parent_id, task_id, status="checking", rounds=round_no))
         await self._told(parent_id)
@@ -1504,9 +1514,12 @@ class AgentRunner:
             fields = {"status": "done", "detail": found.get("detail")}
         elif found.get("blocked"):
             fields = {"status": "escalated", "detail": found["blocked"]}
-        elif round_no >= ROUNDS:
+        elif failed is not None or round_no >= ROUNDS:
             short = "; ".join(missing) or verdict or "the check did not pass"
-            fields = {"status": "escalated", "detail": f"not passed after {ROUNDS} rounds: {short}"[:1000]}
+            why = f"not passed after {ROUNDS} rounds: {short}"
+            if failed is not None:
+                why = f"its run failed{f' ({failed})' if failed else ''}, and its check did not pass: {short}"
+            fields = {"status": "escalated", "detail": why[:1000]}
         else:
             await self._db.acall(lambda conn: _mark(conn, parent_id, task_id, status="running", verdict=verdict,
                                                     feedback=feedback))  # fmt: skip

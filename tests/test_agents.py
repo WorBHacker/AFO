@@ -13,7 +13,7 @@ from hub import agents, checks, shellwords, store
 from hub import projects as projects_module
 from hub import sandbox as sandbox_module
 from hub.chat import Limits
-from hub.gateway.base import Model, StreamEvent
+from hub.gateway.base import Model, ProviderError, StreamEvent
 from tests.conftest import run_git
 from tests.test_changes import edit, wait
 from tests.test_commands import shell
@@ -1122,6 +1122,49 @@ def test_the_checks_of_a_batch_are_the_users_to_allow(hub, repo):  # noqa: F811
     assert second["output"].startswith("nothing started: the checks' commands were not allowed") and second["error"]
     assert "не сейчас" in second["output"]
     assert hub.get(f"/v1/runs/{run_id}/tasks").json()["tasks"] == []  # nothing began
+
+
+class Breaking(ByTask):
+    """A ByTask whose worker of «Сломайся» fails at the provider: its run ends with an error."""
+
+    async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+        if _first_text(messages).startswith("Сломайся"):
+            self.calls.append((model_ref, messages, tools))
+            raise ProviderError("the server is overloaded (503)")
+        async for event in super().stream_chat(model_ref, messages, effort, cancel, tools):
+            yield event
+
+
+def test_a_task_the_person_stopped_stays_stopped_and_a_failed_one_is_checked_once(hub, repo):  # noqa: F811
+    """«План исправлений мелочей» A1: the run of a task with criteria ended - the board wrote it «cancelled» or
+    «failed» - and `_rounds` checked it anyway: the check wrote «checking» over it and the run began again with the
+    hub's round note. A task the person stopped is stopped now; a failed one is checked once, and if the check does not
+    pass a person looks - with no new round."""
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    tasks = batch(("a", "Правщик", "Долго", [], [{"command": DONE}]))
+    provider = plug(hub, Breaking("fake", "local", {"Сделай": [[tasks]], "Ломай": [[batch(
+        ("f", "Правщик", "Сломайся", [], [{"command": DONE}]))]]}, pause=30))  # fmt: skip
+    profile(hub, name="Правщик", tools=["edit_file"], project_ids=[pid])
+    boss = profile(hub, name="Координатор", tools=["delegate_tasks"])
+    run_id = hub.post(f"/v1/agents/{boss['id']}/runs", json={"task": "Сделай"}).json()["id"]
+    allow_checks(hub)
+    wait(lambda: provider.active == 1)
+    (working,) = hub.get(f"/v1/runs/{run_id}/tasks").json()["tasks"]
+    provider.pause = 0.02  # a round the old code began again would not keep the test waiting
+    assert hub.post(f"/v1/runs/{working['run_id']}/cancel").json() == {"cancelled": True}
+    assert ended(hub, run_id, timeout=60)["status"] == "done"
+    (a,) = hub.get(f"/v1/runs/{run_id}/tasks").json()["tasks"]
+    asked = [c for c in provider.calls if _first_text(c[1]).startswith("Долго")]
+    assert len(asked) == 1, [m for c in asked[1:] for m in c[1] if m["role"] == "user"][-1:]  # no round note
+    assert (a["status"], a["run_status"]) == ("cancelled", "cancelled")
+
+    second = hub.post(f"/v1/agents/{boss['id']}/runs", json={"task": "Ломай"}).json()["id"]
+    allow_checks(hub)
+    assert ended(hub, second, timeout=60)["status"] == "done"
+    (f,) = hub.get(f"/v1/runs/{second}/tasks").json()["tasks"]
+    assert len([c for c in provider.calls if _first_text(c[1]).startswith("Сломайся")]) == 1  # checked once
+    assert (f["status"], f["rounds"], f["verdict"]) == ("escalated", 1, "INCOMPLETE")
+    assert f["detail"].startswith("its run failed (the server is overloaded (503)), and its check did not pass:")
 
 
 # --- the board in the window, and the money a batch keeps first (stage 16.4, D50) ---
