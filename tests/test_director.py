@@ -460,6 +460,38 @@ def test_the_take_before_is_not_deleted_from_the_studio_while_its_scene_is_filme
     assert hub.get(f"/v1/visual/jobs/{take}/file").status_code == 200
 
 
+def test_a_shooting_that_fails_inside_gives_the_scene_being_filmed_anew_its_take_before(hub):  # noqa: F811
+    """«Доделки» П10: a shooting that failed inside - not a take refused or failed in words - set the scene being
+    filmed anew to «не снята» and left its take before in the row (`before`): the clip lay on the disk and the film
+    could not be joined until the scene was filmed once more - and the cleanup went on keeping that clip as the
+    film's. Now the shooting mends the film as a hub that starts again does: the take before is the scene's again,
+    `before` cleared. The failure is a real one: the new take's row in the database cannot be read."""
+    from tests.test_visual import FakeDrawSwap, _install, _wait
+
+    _install(hub, "film", LTX)
+    state = hub.app.state
+    film_id = _film_of(hub, [{"mode": "picture", "words": "Лампа", "prompt": "a lamp", "frames": 25}])
+    hub.portal.call(lambda: state.director.shoot(film_id))
+    take = _until(hub, film_id, lambda f: f["status"] == "ready")["scenes"][0]["job_id"]
+    FakeDrawSwap.video_polls = 10_000  # «Переснять»: the new take goes on
+    hub.portal.call(lambda: state.director.shoot(film_id, only=1))
+    filming = _until(hub, film_id, lambda f: f["scenes"][0]["status"] == "filming" and f["scenes"][0]["job_id"] != take)
+    new = filming["scenes"][0]["job_id"]
+    state.db.call(lambda conn: conn.execute("UPDATE visual_jobs SET tries = '{' WHERE id = ?", (new,)))
+    try:
+        failed = _until(hub, film_id, lambda f: f["status"] == "ready")
+        assert "внутренняя ошибка" in failed["error"]
+        assert (failed["scenes"][0]["status"], failed["scenes"][0]["job_id"]) == ("done", take)  # old: ('new', new)
+        before = state.db.call(lambda conn: conn.execute("SELECT before FROM film_scenes WHERE film_id = ?",
+                                                         (film_id,)).fetchone()[0])  # fmt: skip
+        assert before == ""  # the old code: the take before still kept
+        assert failed["scenes"][0]["clip"] and new not in state.db.call(director.kept)
+    finally:  # the new take's row put right, its job stopped
+        state.db.call(lambda conn: conn.execute("UPDATE visual_jobs SET tries = '[]' WHERE id = ?", (new,)))
+        hub.post(f"/v1/visual/jobs/{new}/cancel")
+        _wait(hub, new, "cancelled", "failed", "done")
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_film_joined_without_added_sound_is_stopped_by_its_stop_too(hub, monkeypatch):  # noqa: F811
     """«Мелочи» С8: a film joined with no sound added had no «Стоп» - «ролик склеивается — это недолго» - though its

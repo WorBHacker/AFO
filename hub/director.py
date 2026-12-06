@@ -519,18 +519,28 @@ class Director:
                 has = conn.execute("SELECT 1 FROM film_scenes WHERE film_id = ?", (film_id,)).fetchone()
                 update_film(conn, film_id, status="ready" if has else "draft", checking=0,
                             error=tr("хаб перезапускался — «Продолжить» снимет то, что не снято"))  # fmt: skip
-            for scene in conn.execute("SELECT film_id, n, before FROM film_scenes WHERE status = 'filming' AND "
-                                      "before != ''").fetchall():  # fmt: skip
-                was = heard_of(scene["before"])
-                clip = visual.job(conn, str(was.get("job_id") or ""))
-                if clip is not None and self._studio.file(clip) is not None:
-                    update_scene(conn, scene["film_id"], scene["n"], **{k: was[k] for k in BEFORE if k in was},
-                                 error="")  # fmt: skip
-            conn.execute("UPDATE film_scenes SET status = 'new', error = '' WHERE status = 'filming'")
-            conn.execute("UPDATE film_scenes SET before = '' WHERE before != ''")
+            self._unfilming(conn)
             return len(left)
 
         return await self._db.acall(mend)
+
+    def _unfilming(self, conn: sqlite3.Connection, film_id: str | None = None) -> None:
+        """The scenes left «filming» - of this film, or of every film -, when no shooting goes on for them: a hub that
+        stopped (`start`), a shooting that failed inside («доделки» П10, `_shoot`). One being filmed anew has its take
+        before back (`before`), when its clip is here - as `_take` gives it back to a take that does not come out; the
+        others are «not filmed»; `before` is cleared."""
+        only, args = (" AND film_id = ?", (film_id,)) if film_id is not None else ("", ())
+        for scene in conn.execute("SELECT film_id, n, before FROM film_scenes WHERE status = 'filming' AND "
+                                  "before != ''" + only, args).fetchall():  # fmt: skip
+            was = heard_of(scene["before"])
+            clip = None
+            with contextlib.suppress(ValueError):  # a row that cannot be read: the scene is «not filmed»
+                clip = visual.job(conn, str(was.get("job_id") or ""))
+            if clip is not None and self._studio.file(clip) is not None:
+                update_scene(conn, scene["film_id"], scene["n"], **{k: was[k] for k in BEFORE if k in was},
+                             error="")  # fmt: skip
+        conn.execute("UPDATE film_scenes SET status = 'new', error = '' WHERE status = 'filming'" + only, args)
+        conn.execute("UPDATE film_scenes SET before = '' WHERE before != ''" + only, args)
 
     async def close(self) -> None:
         """The hub stops: a film's question is let go, the film being shot is stopped, its scene's job with it, and
@@ -1131,9 +1141,9 @@ class Director:
             self._studio.unkeep()
             self._stops.pop(film_id, None)
             self._tasks.pop(film_id, None)
-            await self._db.acall(lambda conn: conn.execute(
-                "UPDATE film_scenes SET status = 'new' WHERE film_id = ? AND status = 'filming'", (film_id,),
-            ))  # fmt: skip
+            # («доделки» П10) a scene left «filming» by a failure inside: mended as `start` mends it - it was «not
+            # filmed», its take before left in the row and not given back
+            await self._db.acall(lambda conn: self._unfilming(conn, film_id))
             await self._changed(film_id, status="ready", error=error, checking=0)
 
     @one_at_a_time
