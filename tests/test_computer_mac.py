@@ -4,6 +4,7 @@ System Settings names it), never end in an error of Windows' functions the Mac d
 see a real program's window - the agent's own test window (tests/fake_app_window.py), started as a process."""
 
 import asyncio
+import contextlib
 import os
 import plistlib
 import re
@@ -12,6 +13,7 @@ import sys
 import time
 from pathlib import Path
 
+import psutil
 import pytest
 
 from hub import computer as pc
@@ -455,3 +457,67 @@ def test_the_window_is_told_the_macs_permissions_in_the_macs_own_words(monkeypat
         assert client.post("/v1/computer/access/camera").status_code == 404 and asked == ["screen_recording"]
     assert mac.PANES["accessibility"].endswith("?Privacy_Accessibility")
     assert mac.PANES["screen_recording"].endswith("?Privacy_ScreenCapture")
+
+
+CHROME_PAGE = """<!doctype html><html><head><title>AFO page {mark}</title></head><body>
+<h1>Страница для агента</h1><label>Город <input id="city"></label><button>Найти билет</button></body></html>"""
+
+
+@with_input  # Chrome's window comes in front of the person's: by the user's word
+def test_the_agent_sees_a_chrome_page_as_its_tree(tmp_path):
+    """M5.3г: Chrome (Edge, programs on Electron) builds the tree of a page only for one who asks for it (M5.2а: the
+    window's 8 empty groups) - the agent's look asks the program once (`AXManualAccessibility`), and the page's field
+    and button are in the look as any program's. Chrome with its own empty profile, a page of this computer."""
+    import http.server
+    import threading
+
+    from hub import computer_mac as mac
+    from hub import snapshot
+
+    chrome = snapshot.edge()
+    if chrome is None:
+        pytest.skip("no Edge or Chrome on this Mac")
+    mark = str(os.getpid())
+    body = CHROME_PAGE.format(mark=mark).encode()
+
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    profile = tmp_path / f"afo-chrome-{mark}"
+    browser = subprocess.Popen([str(chrome), f"--user-data-dir={profile}", "--no-first-run",
+                                "--no-default-browser-check", "--disable-extensions", "--disable-sync", *snapshot.QUIET,
+                                "--new-window", f"http://127.0.0.1:{server.server_address[1]}/"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # fmt: skip
+    uia = pc.Uia()
+    try:
+        window = wait(lambda: next((w for w in mac.top_windows() if f"AFO page {mark}" in w["title"]), None), 30)
+        assert window["pid"] == browser.pid
+        mac._ASKED.pop(browser.pid, None)  # this Chrome: not asked yet
+
+        def look():
+            items, _hidden = asyncio.run(uia.run(uia.elements, window["id"], None))
+            return {(i["role"], i["name"]) for i in items}
+
+        named = wait(lambda: (seen := look()) and ("button", "Найти билет") in seen and seen, 15)
+        assert ("edit", "Город") in named
+        assert browser.pid in mac._ASKED  # asked once: the next look does not ask again
+    finally:
+        uia.close()
+        browser.terminate()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            browser.wait(10)
+        for left in snapshot._left(profile.name):
+            with contextlib.suppress(psutil.Error):
+                left.kill()
+        server.shutdown()
+        server.server_close()

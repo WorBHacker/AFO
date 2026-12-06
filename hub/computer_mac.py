@@ -496,6 +496,26 @@ def bundle_id(exe: str) -> str:
     return str(info.get("CFBundleIdentifier") or "") if isinstance(info, dict) else ""
 
 
+# programs asked for the whole tree of their pages: pid -> the process's start (a pid used again is another program)
+_ASKED: dict[int, float] = {}
+TREE_S = 0.5  # a program that took the question just now builds its tree meanwhile
+
+
+def _ask_tree(pid: int) -> bool:
+    """Chrome, Edge and programs on Electron build the tree of a page only for one who asks for it (M5.2а: a window
+    of 8 empty groups): `AXManualAccessibility` on the program - the others do not have it and refuse; once per
+    process, only when the agent looks into one of its windows (the tree costs the program while it is on). True when
+    the program took it just now."""
+    try:
+        began = psutil.Process(pid).create_time()
+    except psutil.Error:
+        return False
+    if _ASKED.get(pid) == began:
+        return False
+    _ASKED[pid] = began
+    return _set(_application(pid), "AXManualAccessibility", True)
+
+
 def _ax_windows(pid: int) -> list[tuple[int, _Ref, dict[str, Any]]]:
     """A program's windows in the Accessibility API: number, element, title and whether minimized (those on this
     desktop of the Mac, and the minimized ones)."""
@@ -961,6 +981,8 @@ class Uia:
         """The window's element and its program's process."""
         _need_access()
         found = _found(window)
+        if _ask_tree(found["pid"]):  # a page of Chrome, a program on Electron: its tree from now on
+            time.sleep(TREE_S)
         element = next((e for n, e, _f in _ax_windows(found["pid"]) if n == window), None)
         if element is None:
             raise _error(GONE)
