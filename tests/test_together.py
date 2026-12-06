@@ -1744,8 +1744,9 @@ def test_a_goals_check_the_hub_stopped_under_gives_no_verdict_and_goes_on_after_
     check ran a command. The check went on through the stop - its next command was started, and what the cut check
     found was kept as the goal's check, «INCOMPLETE». Now, once the hub stops, no next command starts, and a check
     that ends meanwhile gives no verdict: no check kept, the goal at work as it was. After the restart the goal goes
-    on (its next turn, as any goal the last hub left at work), and that turn's check decides. The hub really stops,
-    the next starts on the same data."""
+    on - (problem 156, Ф5) with the check of the turn it was checking, not with a new turn: it got a new turn, «The
+    hub restarted», and that spent one of its limit on work already done. The hub really stops, the next starts on
+    the same data."""
     (tmp_path / "first.py").write_bytes(FIRST.encode())
     (tmp_path / "second.py").write_bytes(SECOND.encode())
     commands = [tc.shell(f"& '{sys.executable}' '{tmp_path / name}' '{tmp_path}'",
@@ -1770,27 +1771,30 @@ def test_a_goals_check_the_hub_stopped_under_gives_no_verdict_and_goes_on_after_
 
     def goal_and_checks():
         with closing(sqlite3.connect(data_paths().db)) as conn:
-            goal = conn.execute("SELECT id, status, detail FROM goals WHERE conversation_id = ?", (cid,)).fetchone()
-            kept = conn.execute("SELECT route, verdict FROM goal_checks WHERE goal_id = ? ORDER BY id",
+            goal = conn.execute("SELECT id, status, detail, turns_used FROM goals WHERE conversation_id = ?",
+                                (cid,)).fetchone()  # fmt: skip
+            kept = conn.execute("SELECT route, verdict, turn FROM goal_checks WHERE goal_id = ? ORDER BY id",
                                 (goal[0],)).fetchall()  # fmt: skip
         return goal[1:], kept
 
     status, kept = goal_and_checks()
-    assert status[0] == "active", status
+    assert status[0] == "active" and status[2] == 1, status
     assert kept == [], kept  # the old code: the cut check kept, «INCOMPLETE»
     assert not (tmp_path / "second").exists()  # the old code: its next command started as the hub stopped
+    turns = len(agent.prompts)
 
     (tmp_path / "pass").write_bytes(b"")
-    after = cc.LiveHub()  # the goal goes on: its next turn, checked
+    after = cc.LiveHub()  # the goal goes on: the check of its turn, again
     try:
         wait(lambda: after.http.get(f"/v1/conversations/{cid}/goal").json()["goal"]["status"] != "active",
              timeout=60)  # fmt: skip
     finally:
         after.close()
     status, kept = goal_and_checks()
-    assert status[0] == "achieved" and kept == [("achieved", "ACHIEVED")], (status, kept)
+    assert status[0] == "achieved" and kept == [("achieved", "ACHIEVED", 1)], (status, kept)
+    assert status[2] == 1, status  # the old code: 2 - a new turn, and that turn's check
+    assert len(agent.prompts) == turns  # the old code: one more - «The hub restarted»
     assert (tmp_path / "second").read_text() == "1"
-    assert "The hub restarted" in json.dumps(agent.prompts[-1], ensure_ascii=False)
 
 
 # --- the hub's own stop lets go of what its requests wait for (the audit of internal errors, ВО43)

@@ -1377,6 +1377,9 @@ def test_an_active_goal_goes_on_after_a_restart(hub, repo):  # noqa: F811
                                                      "criteria": [{"command": DONE, "project": "proj"}]})  # fmt: skip
         goal_id = goals.create_goal(conn, conv, contract, by="app")
         conn.execute("UPDATE goals SET turns_used = 3 WHERE id = ?", (goal_id,))
+        # its third turn checked (Ф5: a turn left unchecked by the hub's stop is checked again, not turned anew)
+        conn.execute("INSERT INTO goal_checks (goal_id, turn, route, verdict) VALUES (?, 3, 'continue', 'INCOMPLETE')",
+                     (goal_id,))  # fmt: skip
 
     hub.app.state.db.call(left_at_work)
     assert hub.portal.call(hub.app.state.goals.start) == [conv]

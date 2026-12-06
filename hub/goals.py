@@ -377,6 +377,15 @@ def latest_goal(conn: sqlite3.Connection, conversation_id: str) -> dict[str, Any
     return _row(conn, row) if row is not None else None
 
 
+def unchecked(conn: sqlite3.Connection, goal: dict[str, Any]) -> bool:
+    """(Problem 156, Ф5) Whether the goal's last counted turn has no check of its own: each counted turn gets one,
+    but a check the hub's stop cut short (П5) is not kept. Not an investigator's turn (11.4): it is not checked."""
+    if not goal["turns_used"] or goal["investigating"]:
+        return False
+    last = conn.execute("SELECT max(turn) FROM goal_checks WHERE goal_id = ?", (goal["id"],)).fetchone()[0]
+    return (last or 0) < goal["turns_used"]
+
+
 def checks(conn: sqlite3.Connection, goal_id: str, limit: int = 20) -> list[dict[str, Any]]:
     """The goal's checks, the newest last."""
     rows = conn.execute("SELECT * FROM goal_checks WHERE goal_id = ? ORDER BY id DESC LIMIT ?",
@@ -1039,18 +1048,28 @@ class Goals:
         read now when not given) gets its next turn - not one this hub has asked a turn for meanwhile, nor a goal set
         in its place (the audit of internal errors, ВО68: the start comes after the first catalog read, and a goal
         set or resumed meanwhile had its own waiting turn taken off for one that said «The hub restarted»). The
-        chats whose goals went on."""
+        chats whose goals went on. (Problem 156, Ф5) A goal whose last turn was counted and not checked - the last
+        hub's stop cut its check short (П5) - goes on with that check, not with a new turn; the checks run side by
+        side, after the others' turns have begun."""
         if found is None:
             found = await self.left()
-        resumed = []
+        resumed, checks_again = [], []
         for conversation_id, goal_id in found:
             if goal_id in self._asked:
                 continue
             goal = await self._db.acall(lambda conn, c=conversation_id: goal_of(conn, c))
             if goal is not None and goal["id"] == goal_id and conversation_id not in self._chat.busy:
                 resumed.append(conversation_id)
+                if await self._db.acall(lambda conn, g=goal: unchecked(conn, g)):
+                    log.info("goal %s: its last turn's check was cut short by the hub's stop: checked again",
+                             goal_id)  # fmt: skip
+                    checks_again.append(self._recheck(conversation_id, goal))
+                    continue
                 await self._next(goal, head="The hub restarted: your last turn may have been cut off - look where the "
                                             "work stands first.")  # fmt: skip
+        for failed in await asyncio.gather(*checks_again, return_exceptions=True):
+            if isinstance(failed, Exception):  # as a turn's end that failed: said, the others go on
+                log.error("a goal's check after the restart failed", exc_info=failed)
         return resumed
 
     async def get(self, conversation_id: str) -> dict[str, Any]:
@@ -1428,6 +1447,30 @@ class Goals:
             said = tr("{n} попытки нарушить ограничения за ход: {rules}", n=len(turn.refused), rules=tried)
             await self._checked(goal, "blocked", None, {}, said + tr(ASK_PERSON))
             return
+        await self._check_turn(conversation_id, goal, check, began)
+
+    async def _recheck(self, conversation_id: str, goal: dict[str, Any]) -> None:
+        """(Problem 156, Ф5) The check of the goal's last turn, again: the last hub's stop cut it short (П5), and the
+        goal got a new turn after the restart - one of its limit spent on work already done. As `turn_ended`, under
+        the chat's lock: a turn asked for meanwhile begins when this is through. What the turn changed is not known
+        now - its projects' trees at its start were in the last hub's memory."""
+        lock = self._locks.setdefault(conversation_id, asyncio.Lock())
+        async with lock:
+            check = self._checking[conversation_id] = _Check()
+            try:
+                await self._check_turn(conversation_id, goal, check, None)
+            except asyncio.CancelledError:
+                check.then = None  # the hub stops: nothing begins now
+                raise
+            finally:
+                self._checking.pop(conversation_id, None)
+                if check.then is not None and not self._chat.stopping:
+                    await check.then()
+
+    async def _check_turn(self, conversation_id: str, goal: dict[str, Any], check: _Check,
+                          began: dict[str, str] | None) -> None:  # fmt: skip
+        """A turn's check and the way on (`_turn_ended`; `_recheck` after a restart). `began`: the turn's projects'
+        trees at its start - None when not known."""
         if lost := await self._no_copy(conversation_id):  # the copy is gone meanwhile: no check in the project itself
             await self._checked(goal, "blocked", None, {}, lost)
             return
@@ -1449,7 +1492,7 @@ class Goals:
         if self._chat.stopping:
             # («доделки» П5) a check that ends while the hub stops - its command cut short or ended as the hub closed,
             # those after it not run - gives no verdict, as a task's after A5: no check kept, the goal's status and
-            # minutes as they were. The goal goes on after the restart (`start`: its next turn, and that turn's check)
+            # minutes as they were. The goal goes on after the restart (`start`: this turn's check again, Ф5)
             log.info("goal %s: its check ended while the hub stops: no verdict, it goes on after the restart",
                      goal["id"])  # fmt: skip
             return
