@@ -8,8 +8,9 @@ modifier, what leaves the program; the person's last input (Quartz); the «Acces
 and touch other programs (AXIsProcessTrusted - the Mac gives it to the program, AFO.app, in System Settings; macOS 27
 calls it «Device Control and Data Access» - the words take the names from System Settings' own tables).
 M5.2а: the windows (the window server's list and the Accessibility API) and their elements (AXUIElement, in UI
-Automation's words) - through ctypes, no pyobjc. Real input, the elements' actions and snapshots answer in words what
-this AFO lacks yet (M5.2б: Quartz events, AXPress and the like, screencapture).
+Automation's words) - through ctypes, no pyobjc. M5.2б: the elements' own actions (AXPress, a value set, a row chosen,
+scrolled by the element itself) - no mouse, no keys, the program not brought in front. Real input, «in front» and
+snapshots answer in words what this AFO lacks yet (Quartz events, screencapture).
 """
 
 from __future__ import annotations
@@ -235,6 +236,7 @@ def _cf() -> ctypes.CDLL:
         ("CFArrayGetValueAtIndex", [p, i], p), ("CFDictionaryGetCount", [p], i),
         ("CFDictionaryGetKeysAndValues", [p, p, p], None), ("CFEqual", [p, p], b),
         ("CFArrayCreate", [p, p, i, p], p), ("CFLocaleCopyPreferredLanguages", [], p),
+        ("CFNumberCreate", [p, i, p], p),
     ):  # fmt: skip
         getattr(cf, fn).argtypes, getattr(cf, fn).restype = args, result
     return cf
@@ -254,6 +256,8 @@ def _ax() -> ctypes.CDLL:
         ("AXValueGetValue", [p, u, p], ctypes.c_bool),
         ("AXUIElementCopyElementAtPosition", [p, ctypes.c_float, ctypes.c_float, ctypes.POINTER(p)], e),
         ("AXUIElementGetPid", [p, ctypes.POINTER(ctypes.c_int32)], e),
+        ("AXUIElementCopyActionNames", [p, ctypes.POINTER(p)], e), ("AXUIElementPerformAction", [p, p], e),
+        ("AXUIElementSetAttributeValue", [p, p, p], e),
         # the window number of a window element - private, as every window manager of a Mac uses it: no public
         # call joins the window list and the Accessibility API
         ("_AXUIElementGetWindow", [p, ctypes.POINTER(u)], e),
@@ -340,6 +344,45 @@ def _attributes(element: _Ref, names: tuple[str, ...]) -> dict[str, Any]:
     return dict(zip(names, _py(found.value, owned=True) or [None] * len(names), strict=True))
 
 
+def _actions(element: _Ref) -> list[str]:
+    """What an element can be asked to do (AXPress, AXPick, AXScrollDownByPage…)."""
+    found = ctypes.c_void_p()
+    if _ax().AXUIElementCopyActionNames(element.ptr, ctypes.byref(found)):
+        return []
+    return [str(n) for n in _py(found.value, owned=True) or []]
+
+
+def _perform(element: _Ref, action: str) -> bool:
+    return _ax().AXUIElementPerformAction(element.ptr, _string(action)) == 0
+
+
+def _settable(element: _Ref, name: str) -> bool:
+    can = ctypes.c_bool(False)
+    return _ax().AXUIElementIsAttributeSettable(element.ptr, _string(name), ctypes.byref(can)) == 0 and can.value
+
+
+def _set(element: _Ref, name: str, value: str | bool | float) -> bool:
+    """An attribute set to a string, a bool or a number; whether the element took it."""
+    cf = _cf()
+    if isinstance(value, bool):
+        ptr = ctypes.c_void_p.in_dll(cf, "kCFBooleanTrue" if value else "kCFBooleanFalse").value
+        return _ax().AXUIElementSetAttributeValue(element.ptr, _string(name), ptr) == 0
+    if isinstance(value, str):
+        ptr = cf.CFStringCreateWithCString(None, value.encode(), UTF8)
+    else:
+        number = ctypes.c_double(value)
+        ptr = cf.CFNumberCreate(None, DOUBLE, ctypes.byref(number))
+    try:
+        return _ax().AXUIElementSetAttributeValue(element.ptr, _string(name), ptr) == 0
+    finally:
+        cf.CFRelease(ptr)
+
+
+def _pid(element: _Ref) -> int:
+    pid = ctypes.c_int32()
+    return pid.value if _ax().AXUIElementGetPid(element.ptr, ctypes.byref(pid)) == 0 else 0
+
+
 def _application(pid: int) -> _Ref:
     return _Ref(_ax().AXUIElementCreateApplication(pid))
 
@@ -351,6 +394,7 @@ def _window_number(element: _Ref) -> int:
 
 # ---------------------------------------------------------------- windows: the window list and the Accessibility API
 
+DOCK_LEVEL = 20  # kCGDockWindowLevel: the Dock, the menu bar, menus and the like stand at it and above
 ON_SCREEN, ONE_WINDOW, NO_DESKTOP = 1, 8, 16  # kCGWindowListOptionOnScreenOnly, ...IncludingWindow, ...Exclude...
 GONE = "not done: that window is closed now; see screen_windows"  # i18n: keep
 
@@ -410,7 +454,8 @@ def top_windows() -> list[dict[str, Any]]:
     _need_access()
     shown = {w["id"]: (n, w) for n, w in enumerate(_listed(ON_SCREEN | NO_DESKTOP))}
     every = {w["id"]: w for w in _listed(NO_DESKTOP)}
-    pids = dict.fromkeys(w["pid"] for w in every.values() if w["layer"] == 0)
+    # programs with windows of their own: the normal level, floating and «stays on top» ones - below the Dock's
+    pids = dict.fromkeys(w["pid"] for w in every.values() if 0 <= w["layer"] < DOCK_LEVEL)
     found = []
     for pid in pids:
         try:
@@ -463,13 +508,13 @@ def window_under(x: int, y: int) -> dict[str, Any] | None:
     if ax.AXUIElementCopyElementAtPosition(everywhere.ptr, float(x), float(y), ctypes.byref(found)) or not found.value:
         return None
     element = _Ref(found.value)
-    pid = ctypes.c_int32()
-    if ax.AXUIElementGetPid(element.ptr, ctypes.byref(pid)):
+    pid = _pid(element)
+    if not pid:
         return None
     home = _attribute(element, "AXWindow")
     number = _window_number(home) if isinstance(home, _Ref) else _window_number(element)
-    exe = process_exe(pid.value)
-    return {"id": number, "exe": exe, "aumid": bundle_id(exe), "ours": is_localchat(pid.value)}
+    exe = process_exe(pid)
+    return {"id": number, "exe": exe, "aumid": bundle_id(exe), "ours": is_localchat(pid)}
 
 
 bring_to_front = foreground = click_at = type_text = press = wheel = snapshot = _send = _lacking
@@ -563,6 +608,17 @@ def _row(facts: dict[str, Any]) -> tuple[str, bool]:
         else:
             whole = False
     return " · ".join(names), whole and bool(names)
+
+
+def _row_cell(element: _Ref) -> _Ref | None:
+    """A row's cell that can be pressed: what chooses the row when the row itself has no action."""
+    facts = _attributes(element, ("AXRole", "AXSubrole", "AXChildren"))
+    if facts["AXRole"] not in ROWS and facts["AXSubrole"] not in ROWS:
+        return None
+    for cell in facts["AXChildren"] or []:
+        if isinstance(cell, _Ref) and _attribute(cell, "AXRole") in CELLS and "AXPress" in _actions(cell):
+            return cell
+    return None
 
 
 def _describe(facts: dict[str, Any], box: tuple[int, int, int, int], wx: int, wy: int, depth: int,
@@ -752,4 +808,66 @@ class Uia:
             return False
         return _password(_attributes(focused, ("AXRole", "AXSubrole", "AXRoleDescription")))
 
-    act = focus_into = staticmethod(_lacking)
+    def act(self, item: dict[str, Any], action: str, text: str = "", direction: str = "", amount: int = 1) -> str:
+        """An element's own action, as UI Automation's patterns on Windows (`hub.computer.Uia.act`): no mouse and no
+        keys, the program not brought in front. '' when it has none for this action."""
+        element: _Ref = item["element"]
+        can = _actions(element)
+        if action in ("click", "select"):
+            done = "clicked" if action == "click" else "selected"
+            for name in ("AXPress", "AXPick", "AXConfirm") if action == "click" else ():
+                if name in can and _perform(element, name):
+                    return done
+            if _settable(element, "AXSelected") and _set(element, "AXSelected", True):
+                return done
+            if "AXPick" in can and _perform(element, "AXPick"):
+                return done
+            cell = _row_cell(element)  # a row that is not pressed or chosen itself: its cell may be - done only when
+            if cell is None or not _perform(cell, "AXPress"):  # the row or the cell says it is chosen now (Qt's
+                return ""  # lists take the press and choose nothing, nor tell: real input then)
+            return done if True in (_attribute(element, "AXSelected"), _attribute(cell, "AXSelected")) else ""
+        if action == "type":
+            if not _settable(element, "AXValue"):
+                return ""
+            _set(element, "AXFocused", True)  # the focus there too: Enter after typing goes to this field
+            if not _set(element, "AXValue", text):
+                return ""
+            now = _attribute(element, "AXValue")  # a field may take the value and keep nothing: then real keys
+            return "typed" if " ".join(text.split()) in " ".join(str(now or "").split()) else ""
+        if action == "toggle":
+            if item["role"] not in ("checkbox", "radio") or "AXPress" not in can or not _perform(element, "AXPress"):
+                return ""
+            return "toggled: " + ("on" if _attribute(element, "AXValue") == 1 else "off")
+        if action in ("expand", "collapse"):
+            for name in ("AXDisclosing", "AXExpanded"):  # a tree's row; a disclosure
+                if _settable(element, name) and _set(element, name, action == "expand"):
+                    return action + "ed"
+            return ""
+        if action == "scroll":
+            return self._scroll(element, can, direction or "down", max(1, min(amount, 20)))
+        return ""
+
+    @staticmethod
+    def _scroll(element: _Ref, can: list[str], direction: str, amount: int) -> str:
+        """A scroll area's own scrolling: by its pages, else its scroll bar's place (0 - the start, 1 - the end)."""
+        page = {"up": "AXScrollUpByPage", "down": "AXScrollDownByPage", "left": "AXScrollLeftByPage",
+                "right": "AXScrollRightByPage"}.get(direction)  # fmt: skip
+        if page in can:
+            done = all(_perform(element, page) for _ in range(amount))
+            return "scrolled" if done else ""
+        bar = _attribute(element, "AXHorizontalScrollBar" if direction in ("left", "right") else "AXVerticalScrollBar")
+        if not isinstance(bar, _Ref) or not _settable(bar, "AXValue"):
+            return ""
+        now = _attribute(bar, "AXValue")
+        if not isinstance(now, int | float):
+            return ""
+        step = 0.1 * amount * (-1 if direction in ("up", "left") else 1)
+        return "scrolled" if _set(bar, "AXValue", min(1.0, max(0.0, float(now) + step))) else ""
+
+    def focus_into(self, item: dict[str, Any]) -> bool:
+        """The focus put into the element - its program's, the program not brought in front: True when it is there
+        now (keys typed into that program next go into it)."""
+        element: _Ref = item["element"]
+        _set(element, "AXFocused", True)
+        focused = _attribute(_application(_pid(element)), "AXFocusedUIElement")
+        return isinstance(focused, _Ref) and bool(_cf().CFEqual(focused.ptr, element.ptr))

@@ -173,7 +173,7 @@ def test_a_macs_windows_are_listed_with_their_titles_and_places(mac_window):
     listed = pc.top_windows()
     assert [entry["id"] for entry in listed].count(window["id"]) == 1
     assert all(entry["title"] for entry in listed)
-    under = pc.window_under(x + w // 2, y + 10)  # its title bar: nobody else's window is over a new one
+    under = pc.window_under(x + w // 2, y + 10)  # its title bar: it stays on top of the person's windows
     assert under == {"id": window["id"], "exe": window["exe"], "aumid": "", "ours": False}
     assert pc.window_under(-100_000, -100_000) is None
     with pytest.raises(pc.ScreenError):
@@ -213,5 +213,51 @@ def test_a_macs_window_is_read_as_a_tree_of_elements(mac_window):
         with pytest.raises(pc.ScreenError):
             asyncio.run(uia.run(uia.at_point, window["id"], w + 5, 5))
         assert isinstance(asyncio.run(uia.run(uia.focused_is_password)), bool)
+    finally:
+        uia.close()
+
+
+def front_program() -> str:
+    """The program in front of the person (its process's serial number, as the Mac keeps it)."""
+    return subprocess.run(["lsappinfo", "front"], capture_output=True, text=True, check=True).stdout.strip()
+
+
+@with_access
+def test_a_macs_elements_act_by_their_own_actions_not_the_persons_mouse(mac_window):
+    """M5.2б: the elements' own actions - pressed (AXPress), a field's text set, a choice toggled, a row selected, the
+    focus put into a field - as UI Automation's patterns on Windows: the person's mouse does not move, their program
+    keeps the front and their keys. The test window writes what was done; what an element cannot do is '' (the
+    layer above then uses real input, or says it cannot)."""
+    window = mac_window["window"]
+    uia = pc.Uia()
+
+    def run(fn, *args):
+        return asyncio.run(uia.run(fn, *args))
+
+    def look():
+        items, _hidden = run(uia.elements, window["id"], None)
+        return {(i["role"], i["name"]): i for i in items}
+
+    before = front_program()
+    try:
+        named = look()
+        assert run(uia.act, named[("edit", "Имя")], "type", "Бехруз", "", 1) == "typed"
+        assert run(uia.act, named[("checkbox", "Запомнить")], "toggle", "", "", 1) == "toggled: on"
+        assert run(uia.act, named[("button", "Сохранить")], "click", "", "", 1) == "clicked"
+        wait(lambda: "save name=Бехруз remember=True" in mac_window["log"].read_text("utf-8"))
+        named = look()
+        assert named[("checkbox", "Запомнить")]["toggled"] is True  # the label «Состояние» says its name, as on Windows
+        # Qt's list takes a press of its row's cell and chooses nothing, nor says what is chosen: not «selected»
+        # (on Windows its row is chosen by UI Automation; a Mac's click on it goes by real input)
+        assert run(uia.act, named[("listitem", "Бехруз Каримов")], "select", "", "", 1) == ""
+        assert run(uia.act, named[("button", "Отправить")], "toggle", "", "", 1) == ""  # a button has no choice
+        assert run(uia.act, named[("text", "Имя")], "type", "нельзя", "", 1) == ""  # a label takes no text
+        # Qt gives the focus to a field only in its window in front - and the person's program keeps the front: not
+        # there, said so (the layer above puts the focus after bringing the window in front - real input, M5.2б)
+        assert run(uia.focus_into, named[("edit", "Сообщение")]) is False
+        field = run(uia.focused_field, window["id"])
+        assert field is None or (field["role"], field["text"]) == ("window", False), field
+        assert "send" not in mac_window["log"].read_text("utf-8")  # nothing pressed but what was asked
+        assert front_program() == before  # the person's program kept the front all along
     finally:
         uia.close()

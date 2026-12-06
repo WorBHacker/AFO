@@ -112,6 +112,7 @@ if sys.platform == "darwin":  # a Mac keeps a window on a screen: in a corner of
     corner = app.primaryScreen().availableGeometry()
     window.move(corner.right() - 400, corner.bottom() - 640)
     window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+    window.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)  # above the person's windows: what a click there hits
 else:
     window.move(-4000, -4000)  # out of the person's sight: it used to pop up over their work while the tests ran
 window.show()
