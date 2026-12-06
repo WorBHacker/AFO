@@ -1724,6 +1724,75 @@ def test_a_goal_checking_its_turn_while_the_hub_stops_is_not_blocked(served, rep
     assert status == "active", detail
 
 
+FIRST = ("import pathlib, sys, time\n"
+         "here = pathlib.Path(sys.argv[1])\n"
+         "if (here / 'pass').exists():\n"
+         "    sys.exit(0)\n"
+         "(here / 'began').write_text('1')\n"
+         "until = time.monotonic() + 60\n"
+         "while not (here / 'go').exists() and time.monotonic() < until:  # it works till the test lets it end\n"
+         "    time.sleep(0.05)\n"
+         "sys.exit(1)\n")  # fmt: skip
+SECOND = ("import pathlib, sys\n"
+          "runs = pathlib.Path(sys.argv[1]) / 'second'\n"
+          "runs.write_text(str(int(runs.read_text()) + 1 if runs.exists() else 1))\n")  # fmt: skip
+
+
+def test_a_goals_check_the_hub_stopped_under_gives_no_verdict_and_goes_on_after_the_restart(served, repo, tmp_path,
+                                                                                             monkeypatch):  # fmt: skip
+    """«Доделки» П5 (problem 155), a chat's goal as a coordinator's task after A5: the hub stopped while the goal's
+    check ran a command. The check went on through the stop - its next command was started, and what the cut check
+    found was kept as the goal's check, «INCOMPLETE». Now, once the hub stops, no next command starts, and a check
+    that ends meanwhile gives no verdict: no check kept, the goal at work as it was. After the restart the goal goes
+    on (its next turn, as any goal the last hub left at work), and that turn's check decides. The hub really stops,
+    the next starts on the same data."""
+    (tmp_path / "first.py").write_bytes(FIRST.encode())
+    (tmp_path / "second.py").write_bytes(SECOND.encode())
+    commands = [tc.shell(f"& '{sys.executable}' '{tmp_path / name}' '{tmp_path}'",
+                         f"'{sys.executable}' '{tmp_path / name}' '{tmp_path}'")
+                for name in ("first.py", "second.py")]  # fmt: skip
+    agent = Scripted("agent", ["Ещё не готово."])
+    the_next_hub_has(monkeypatch, agent)
+    served.app.state.gateway.register(agent)
+    assert served.http.post("/v1/models/sync").status_code == 200
+    pid = served.http.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    cid = served.http.post("/v1/conversations", json={}).json()["id"]
+    assert served.http.put(f"/v1/conversations/{cid}/projects", json={"project_ids": [pid]}).status_code == 200
+    body = {"objective": "Дождаться проверки", "model_id": "agent/m",
+            "criteria": [{"command": command} for command in commands]}  # fmt: skip
+    assert served.http.put(f"/v1/conversations/{cid}/goal", json=body).status_code == 201
+    wait(lambda: (tmp_path / "began").exists(), timeout=60)  # its first turn's check runs its first command
+    stop = threading.Thread(target=served.close)
+    stop.start()
+    wait(lambda: served.app.state.chat.stopping, timeout=30)
+    (tmp_path / "go").write_bytes(b"")  # the command ends - failed - while the hub stops
+    stop.join(60)
+
+    def goal_and_checks():
+        with closing(sqlite3.connect(data_paths().db)) as conn:
+            goal = conn.execute("SELECT id, status, detail FROM goals WHERE conversation_id = ?", (cid,)).fetchone()
+            kept = conn.execute("SELECT route, verdict FROM goal_checks WHERE goal_id = ? ORDER BY id",
+                                (goal[0],)).fetchall()  # fmt: skip
+        return goal[1:], kept
+
+    status, kept = goal_and_checks()
+    assert status[0] == "active", status
+    assert kept == [], kept  # the old code: the cut check kept, «INCOMPLETE»
+    assert not (tmp_path / "second").exists()  # the old code: its next command started as the hub stopped
+
+    (tmp_path / "pass").write_bytes(b"")
+    after = cc.LiveHub()  # the goal goes on: its next turn, checked
+    try:
+        wait(lambda: after.http.get(f"/v1/conversations/{cid}/goal").json()["goal"]["status"] != "active",
+             timeout=60)  # fmt: skip
+    finally:
+        after.close()
+    status, kept = goal_and_checks()
+    assert status[0] == "achieved" and kept == [("achieved", "ACHIEVED")], (status, kept)
+    assert (tmp_path / "second").read_text() == "1"
+    assert "The hub restarted" in json.dumps(agent.prompts[-1], ensure_ascii=False)
+
+
 # --- the hub's own stop lets go of what its requests wait for (the audit of internal errors, ВО43)
 
 STOPPING = "nobody answered: the hub is stopping"  # hub.approvals.STOPPING, as whoever asked reads it

@@ -99,6 +99,7 @@ CHECK_TIMEOUT_S = 300  # a criterion's command, by default
 TAIL_LINES = 30  # of a failed criterion's command, for the worker
 STOPPED = "stopped: the goal was paused or cleared while it ran"  # a criterion's command the person's word ended
 NOT_RUN = "was not run: the check was stopped"  # and those after it
+NOT_RUN_STOPPING = "was not run: the hub stops"  # («доделки» П5) a criterion's command not started once the hub stops
 TITLE_CHARS = 48
 NO_JUDGE = "none"  # `judge_model_id` that says: no judge, not even the role's (the proving ground's exams, D45)
 REGRESSED_AGAIN = N_("второй раз подряд потеряно то, что работало (тесты или ограничения)")
@@ -1445,6 +1446,13 @@ class Goals:
             found: dict[str, Any] = {"results": results, "verdict": None}
         else:
             found = await self.contour(goal, results)
+        if self._chat.stopping:
+            # («доделки» П5) a check that ends while the hub stops - its command cut short or ended as the hub closed,
+            # those after it not run - gives no verdict, as a task's after A5: no check kept, the goal's status and
+            # minutes as they were. The goal goes on after the restart (`start`: its next turn, and that turn's check)
+            log.info("goal %s: its check ended while the hub stops: no verdict, it goes on after the restart",
+                     goal["id"])  # fmt: skip
+            return
         found["turn_files"] = changed
         if not check.stopped and (stage := await self._stage(goal, found)) is not None:  # «STAGE DONE» (11.5)
             found["stage"] = stage
@@ -1841,6 +1849,8 @@ class Goals:
                             "цели» и продолжите — или проверьте сами и снимите цель")  # fmt: skip
                 return {**found, "verdict": None, "blocked": nobody}
             return {**found, "verdict": "ACHIEVED", "detail": tr("цель достигнута: все критерии выполнены")}
+        if self._chat.stopping:  # («доделки» П5) no judge asked as the hub stops: its caller keeps no verdict then
+            return {**found, "verdict": None}
         await self._bus.publish("goal.judging", {"conversation_id": conversation_id, "goal_id": goal["id"],
                                                  "model_id": judge_id}, persist=False)  # fmt: skip
         try:
@@ -1907,7 +1917,8 @@ class Goals:
     async def run_checks(self, goal: dict[str, Any]) -> list[dict[str, Any]]:
         """The first contour: each command criterion, run in a terminal of its project; met - its exit code. A chat's
         goal's check may be stopped meanwhile (`_stop_check`, ВО5): the command at work is ended, the rest do not
-        run, and neither counts as met or failed by its exit code."""
+        run, and neither counts as met or failed by its exit code. Once the hub stops («доделки» П5), the rest do not
+        run either and nothing is written: the caller keeps no verdict of such a check."""
         projects = {p.id: p for p in await self._chat.tool_projects(goal["conversation_id"])}
         check = self._checking.get(goal["conversation_id"])  # None: a coordinator's task's check (hub/agents.py)
         terminals = self._chat.terminals
@@ -1923,8 +1934,8 @@ class Goals:
             if project is None:
                 results.append({**result, "why": "was not run: its project is no longer attached to the chat"})
                 continue
-            if check is not None and check.stopped:
-                results.append({**result, "why": NOT_RUN})
+            if (check is not None and check.stopped) or self._chat.stopping:
+                results.append({**result, "why": NOT_RUN_STOPPING if self._chat.stopping else NOT_RUN})
                 continue
             short = c["command"] if len(c["command"]) <= TITLE_CHARS else c["command"][: TITLE_CHARS - 1] + "…"
             try:
@@ -1956,6 +1967,8 @@ class Goals:
             why = "" if met else f"ended with exit code {done['exit_code']} (expected {c['expected_exit_code']})"
             results.append({**result, "met": met, "exit_code": done["exit_code"], "why": why,
                             "tail": "" if met else tail, "terminal": done["terminal"]})  # fmt: skip
+        if self._chat.stopping:  # a cut check's criteria stay as the last whole check left them
+            return results
         await self._db.acall(lambda conn: conn.executemany(
             "UPDATE goal_criteria SET verified = ? WHERE goal_id = ? AND n = ?",
             [(1 if r["met"] else 0, goal["id"], r["n"]) for r in results]))  # fmt: skip
