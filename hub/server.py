@@ -572,6 +572,7 @@ async def release_waiting(app: FastAPI) -> None:
     expires, and whoever asked hears a «no» that says the hub is stopping. Called again, it finds nothing to do."""
     app.state.approvals.stop_waiting()  # a card closed by its run's end says the hub is stopping too
     await app.state.chat.stop()
+    await app.state.agents.stopping()  # (A5) what of the agents waits aside of the answers: before the database closes
     cards = await app.state.approvals.release()
     questions = await app.state.autonomy.expire_all()
     if cards or questions:

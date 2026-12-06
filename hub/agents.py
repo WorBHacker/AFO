@@ -125,6 +125,8 @@ CHAT_DELETED = "its chat was deleted"  # a run's end when the user deleted its c
 DONE_WHEN = "\n\nDONE WHEN (the hub checks it when you end; you cannot declare it done):\n"
 FILES_NOTE = "\n\nTHE FILES OF THIS TASK - their text is in your context (read_file gives more of a long one): "
 UNCHECKED = "the hub restarted before the task was checked: nobody checks it now"
+HUB_STOPS = "the hub stops"  # (A5) `_check`'s word for a check that ended while the hub stops: no verdict
+STOP_WAIT_S = 10.0  # (A5) the hub stops: how long a batch going on after a restart gets to let go (as an answer does)
 RESUMED = "[AFO hub] The hub restarted while you worked on this task. Look at where you stopped and go on."
 BATCH_RESUMED = ("[AFO hub] The hub restarted while your batch of tasks ran; the batch went on, and its board is your "
                  "delegate_tasks call's result now. Go on from there.")  # fmt: skip
@@ -1404,7 +1406,7 @@ class AgentRunner:
             if not task["criteria"]:
                 return
             note = await self._check(parent_id, task, child_id, round_no, bases, since, failed=failed)
-            if note is None:
+            if note is None or note is HUB_STOPS:  # (A5) the latter: the row is «checking» already, nothing written
                 return
             if self._chat.stopping:
                 # (#1) the next round begins after the restart: the row waits as «checking» - its run has ended, and
@@ -1507,6 +1509,11 @@ class AgentRunner:
         }
         results = await self.goals.run_checks(goal)
         found = await self.goals.contour(goal, results, bases=bases)
+        if self._chat.stopping:
+            # (A5) a check that ended while the hub stops says nothing - its command was cut short or ended as the
+            # hub closed: no final «escalated» that would skip the tasks after it. The row stays «checking»: it is
+            # checked again after the restart (`_resumed_task`)
+            return HUB_STOPS
         verdict, feedback = found.get("verdict"), found.get("feedback") or None
         missing = [line[2:] for line in goals.missing_text(found["results"], found.get("extra")).splitlines()
                    if line.startswith("- ")]  # fmt: skip
@@ -1683,6 +1690,27 @@ class AgentRunner:
             await self._finish(run_id, Outcome(status="cancelled"))
             return True
         return self._chat.cancel(run_id)
+
+    async def stopping(self) -> None:
+        """(A5) The hub stops, its answers ended (`ChatService.stop`, then `server.release_waiting`): what waits aside
+        of them goes too, writing nothing, before the database closes - a run not under way yet does not begin (its
+        row goes on after the restart; whoever waits for its end hears it), a batch going on after a restart is let go
+        as its coordinator's «Стоп» lets it go, and what of it is still at work (a task's check) is cut off after
+        STOP_WAIT_S, as an answer is. Its rows stay as they are: «checking» is checked again after the restart."""
+        for run_id, waiting in list(self._waiting.items()):
+            waiting.cancel()
+            if (ended := self._ended.get(run_id)) is not None:
+                ended.set()
+        self._waiting.clear()
+        for resumed in self._resumed.values():
+            resumed.set()
+        going = set(self._resuming)
+        if going:
+            _done, left = await asyncio.wait(going, timeout=STOP_WAIT_S)
+            for task in left:
+                task.cancel()
+            if left:
+                await asyncio.wait(left, timeout=2.0)
 
     async def _launch(self, run_id: str, *, resume: bool, text: str | None = None) -> None:
         """The run starts (or goes on: `text` - the hub's word for its next round, 16.3)."""

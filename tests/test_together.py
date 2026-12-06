@@ -1424,6 +1424,89 @@ def test_a_task_given_to_one_agent_is_waited_for_after_the_restart(served, monke
         after.close()
 
 
+CHECKED = ("import pathlib, sys, time\n"
+           "here = pathlib.Path(sys.argv[1])\n"
+           "if (here / 'pass').exists():\n"
+           "    sys.exit(0)\n"
+           "count = here / 'count'\n"
+           "n = int(count.read_text()) + 1 if count.exists() else 1\n"
+           "count.write_text(str(n))\n"
+           "if n >= 3:  # the last round's check: it works till the test lets it end\n"
+           "    (here / f'held{n}.txt').write_text('held')\n"
+           "    until = time.monotonic() + 60\n"
+           "    while not (here / f'go{n}').exists() and time.monotonic() < until:\n"
+           "        time.sleep(0.05)\n"
+           "sys.exit(1)\n")  # fmt: skip
+
+
+def test_a_tasks_check_the_hub_stopped_under_gives_no_verdict(served, repo, tmp_path, monkeypatch, caplog):
+    """«План исправлений мелочей» A5 (A6): the hub stopped while a coordinator's task was being checked at its last
+    round. The check went on through the stop, failed (its command cut short, or ended as the hub closed) and wrote
+    the task's final «к человеку» - and after the restart the task that waited for it was «skipped». Now a check that
+    ends while the hub stops says nothing: the task stays «checking» and is checked again after the restart. And a
+    batch going on after a restart, stopped again in its check, is let go before the database closes (`stopping`).
+    The hub really stops, the next starts on the same data."""
+    from hub import agents as hub_agents
+    from tests.test_agents import ByTask, batch
+
+    (tmp_path / "check.py").write_bytes(CHECKED.encode())
+    command = tc.shell(f"& '{sys.executable}' '{tmp_path / 'check.py'}' '{tmp_path}'",
+                       f"'{sys.executable}' '{tmp_path / 'check.py'}' '{tmp_path}'")  # fmt: skip
+    provider = ByTask("fake", "local", {"Сделай дело": [[batch(
+        ("d", "Правщик", "Сделай", [], [{"command": command}]), ("e", "Правщик", "Потом", ["d"]))]]},
+        pause=0.05)  # fmt: skip
+    the_next_hub_has(monkeypatch, provider)
+    served.app.state.gateway.register(provider)
+    assert served.http.post("/v1/models/sync").status_code == 200
+    pid = served.http.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+
+    def profile(name, tools, projects):
+        body = {"name": name, "instructions": "Работаешь.", "model_id": "fake/echo", "mode": "ask", "tools": tools,
+                "project_ids": projects, "max_steps": 10}  # fmt: skip
+        made = served.http.post("/v1/agents", json=body)
+        assert made.status_code == 201, made.text
+        return made.json()
+
+    profile("Правщик", ["read_file"], [pid])
+    boss = profile("Координатор", ["delegate_tasks"], [])
+    run_id = served.http.post(f"/v1/agents/{boss['id']}/runs", json={"task": "Сделай дело"}).json()["id"]
+    card = served.wait_approval()  # the batch's checks are the user's to allow
+    served.http.post(f"/v1/approvals/{card['id']}", json={"allow": True})
+    wait(lambda: (tmp_path / "held3.txt").exists(), timeout=60)  # its last round's check works
+    stop = threading.Thread(target=served.close)
+    with caplog.at_level(logging.ERROR):
+        stop.start()
+        wait(lambda: served.app.state.chat.stopping, timeout=30)
+        (tmp_path / "go3").write_bytes(b"")  # the check ends - failed - while the hub stops
+        stop.join(60)
+
+    def board():
+        with closing(sqlite3.connect(data_paths().db)) as conn:
+            return conn.execute("SELECT task_id, status, rounds FROM delegated_tasks ORDER BY task_id").fetchall()
+
+    assert board() == [("d", "checking", 3), ("e", "pending", 0)]  # the old code: d «escalated»
+    monkeypatch.setattr(hub_agents, "STOP_WAIT_S", 1.0)  # what of a batch going on is at work: cut off soon
+    after = cc.LiveHub()  # the batch goes on: d checked again - and the hub stops again in that check
+    try:
+        wait(lambda: (tmp_path / "held4.txt").exists(), timeout=60)
+    finally:
+        with caplog.at_level(logging.ERROR):
+            after.close()
+        (tmp_path / "go4").write_bytes(b"")
+    assert errors_in(caplog) == []
+    assert board() == [("d", "checking", 3), ("e", "pending", 0)]
+
+    (tmp_path / "pass").write_bytes(b"")
+    last = cc.LiveHub()
+    try:
+        wait(lambda: last.http.get(f"/v1/runs/{run_id}").json()["status"] in ("done", "error", "cancelled"),
+             timeout=60)  # fmt: skip
+        tasks = {t["task_id"]: t["status"] for t in last.http.get(f"/v1/runs/{run_id}/tasks").json()["tasks"]}
+        assert tasks == {"d": "done", "e": "done"}  # the old code: d «escalated», e «skipped»
+    finally:
+        last.close()
+
+
 def test_a_paused_task_is_paused_still_after_the_restart(served, monkeypatch):
     """The agents' audit, #8: an autonomous task's pause lived in the hub's memory only. The user paused a task and
     closed AFO (or an update restarted the hub): at the next start the task went on by itself, as any run under way -
