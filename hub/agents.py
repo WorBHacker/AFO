@@ -1819,7 +1819,8 @@ class AgentRunner:
         if run_id in self._held:
             self._held.discard(run_id)
             self._gpu.release()
-        worked = max(outcome.seconds - outcome.waited, 0.0)
+        # its minutes: neither its waits for the person (#9) nor at the card's gate, no model working («доделки» П2)
+        worked = max(outcome.seconds - outcome.waited - outcome.gated, 0.0)
         if self._chat.stopping:  # the hub stops, not the run: it goes on after the restart as it was left (start)
             # (#10) ... with what it has spent so far written: it went on with its limits from zero. Its steps are
             # its turns of tools, as its limit counts them, its money its requests' (A10)

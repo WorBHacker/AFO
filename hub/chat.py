@@ -1049,7 +1049,7 @@ class ChatService:
                 return
             # (the agents' audit, #9) the time it waited for the person - a pause, its question, a card - or for its
             # delegated tasks is not counted: the deadline stood still at the launch, and an answer given an hour
-            # later ended the task at its next step
+            # later ended the task at its next step; nor its wait at the graphics card's gate («доделки» П2)
             if limits.deadline is not None and time.monotonic() - stood_now() > limits.deadline:
                 raise GatewayError(TIME_LIMIT)
             if limits.budget_usd is not None and limits.spent_usd + run.cost >= limits.budget_usd:
@@ -2125,9 +2125,10 @@ TIME_LIMIT = "the task's time limit was reached; give it more time or a narrower
 
 
 def stood_now() -> float:
-    """How long the turn running here has stood aside so far (`gpu_card.aside`, `waiting`)."""
+    """How long the turn running here has stood aside so far (`gpu_card.aside`, `waiting`) - and at the card's gate
+    («доделки» П2: a task's time limit does not count it, as a goal's minutes do not after ВО101)."""
     stood = STOOD.get()
-    return stood.seconds if stood is not None else 0.0
+    return stood.seconds + stood.gated() if stood is not None else 0.0
 
 
 @contextlib.contextmanager

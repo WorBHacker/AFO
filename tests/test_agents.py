@@ -2,9 +2,12 @@
 GPU queue, stopping, and going on after a restart."""
 
 import asyncio
+import json
 import shutil
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -14,6 +17,7 @@ from hub import projects as projects_module
 from hub import sandbox as sandbox_module
 from hub.chat import Limits
 from hub.gateway.base import Model, ProviderError, StreamEvent
+from hub.gateway.openai_compat import OpenAICompatProvider
 from tests.conftest import run_git
 from tests.test_changes import edit, wait
 from tests.test_commands import shell
@@ -238,6 +242,91 @@ def test_waiting_for_the_person_is_not_the_tasks_time(hub, repo):  # noqa: F811
     assert (run["status"], run["detail"]) == ("error", "the task's time limit was reached; give it more time or a "
                                               "narrower task")  # fmt: skip
     assert len(worker.calls) == asked_before  # nothing was asked of its model
+
+
+class Calls:
+    """An OpenAI-compatible server on this computer, its one model «coder»: its first answer calls a tool (`call`),
+    the next ones say «Готово.»; each request's body is kept."""
+
+    def __init__(self, call: dict) -> None:
+        self.bodies: list[dict] = []
+        served = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"  # the end of a stream is the closed connection
+
+            def log_message(self, *_args) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                data = json.dumps({"data": [{"id": "coder"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_POST(self) -> None:
+                served.bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                if len(served.bodies) == 1:
+                    asked = {"index": 0, "id": "call_1", "type": "function",
+                             "function": {"name": call["name"], "arguments": json.dumps(call["input"])}}  # fmt: skip
+                    chunks = [{"choices": [{"index": 0, "delta": {"tool_calls": [asked]}}]},
+                              {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}]  # fmt: skip
+                else:
+                    chunks = [{"choices": [{"index": 0, "delta": {"content": "Готово."}}]},
+                              {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]  # fmt: skip
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(("".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n").encode())
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def test_a_tasks_wait_at_the_cards_gate_is_not_its_time(hub, repo):  # noqa: F811
+    """«Доделки» П2 (problem 155), as a goal's turn after ВО101: an agent's task waited at the graphics card's gate -
+    the Studio filming - while no model worked, and the wait went into its time limit: the task's next step ended it,
+    «the task's time limit was reached», and the wait was written into its minutes. The model is a real
+    OpenAI-compatible server on this computer, behind the card's gate as llama-swap is (hub/server.py); the task has
+    2.5 s of its minute left, the card is held 3.5 s."""
+    state = hub.app.state
+    served = Calls({"name": "read_file", "input": {"project": "proj", "path": "README.md"}})
+    try:
+        worker = OpenAICompatProvider("swap", served.url)
+        worker.gate, worker.gate_words = state.card.gate, state.card.words
+        worker.asking, worker.answering = state.card.asking, state.card.answering
+        state.gateway.register(worker)
+        hub.portal.call(state.gateway.sync_catalog)
+        pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+        made = profile(hub, model_id="swap/coder", project_ids=[pid], tools=["read_file"], max_minutes=1)
+
+        def worked_most_of_its_minute(conn):  # as a restart leaves it: under way, 57.5 s of its minute worked
+            run_id = agents.create_run(conn, agents.get_profile(conn, made["id"]), "читай", [pid])
+            conn.execute("UPDATE agent_runs SET status = 'running', seconds = 57.5 WHERE conversation_id = ?",
+                         (run_id,))  # fmt: skip
+            return run_id
+
+        run_id = state.db.call(worked_most_of_its_minute)
+        hub.portal.call(lambda: state.card.take("film", chats=True))
+        try:
+            assert run_id in hub.portal.call(state.agents.start)
+            wait(lambda: state.card.asked.get("agent"))  # its request waits at the gate
+            time.sleep(3.5)
+            assert served.bodies == [] and run_of(hub, run_id)["status"] == "running"
+        finally:
+            hub.portal.call(state.card.give, "film")
+        run = ended(hub, run_id)
+        assert (run["status"], run["detail"]) == ("done", None), run  # the old code: error, «time limit was reached»
+        assert len(served.bodies) == 2 and run["seconds"] < 57.5 + 2.5, run["seconds"]
+    finally:
+        served.close()
 
 
 def test_local_runs_queue_for_the_gpu_and_can_be_stopped(hub, repo):  # noqa: F811
