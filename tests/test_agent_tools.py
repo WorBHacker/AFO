@@ -550,6 +550,24 @@ def test_a_key_saved_again_replaces_its_record_and_a_name_not_in_latin_is_refuse
     assert [k["host"] for k in hub.get("/v1/agent/keys").json()["keys"]] == ["api.zadachi.example"]  # its secret's
 
 
+def test_an_old_key_named_in_cyrillic_does_not_stop_the_others_and_the_answer_names_the_key(hub):  # noqa: F811
+    """The small leftovers, Х1 (N2): a key saved before Н6 under a Cyrillic name is kept as `______`; saving any
+    other key checked the whole list again and refused that old name, so no key could be saved until the person
+    deleted it. Now only the new record is checked. The answer of a save names its key - the window took the name
+    from the last key of the list."""
+    from tests.test_connections import unlocked
+
+    headers = unlocked(hub)
+    old = [{"name": "______", "host": "api.pogoda.example", "header": "X-Key", "prefix": ""}]
+    hub.app.state.db.call(lambda c: at.set_setting(c, at.KEYS, old))  # saved so before Н6
+    key = {"host": "api.weather.example", "header": "X-Api-Key", "prefix": "", "value": "K1"}
+    saved = hub.put("/v1/agent/keys/weather-api", json=key, headers=headers)
+    assert saved.status_code == 200, saved.text  # the old code: 422, «имя ключа «______»…»
+    assert saved.json()["name"] == "weather_api"  # the old code: no name
+    assert [k["name"] for k in saved.json()["keys"]] == ["______", "weather_api"]
+    assert hub.delete("/v1/agent/keys/______", headers=headers).json()["keys"][0]["name"] == "weather_api"
+
+
 def test_a_secret_file_is_known_by_its_folder_and_the_profile_whole_is_refused(db, tmp_path):
     """The settings' audit, Н7: «Файлы с секретами — никогда» - and folder_read looked at the file's name only, so a
     file secret by its folder (`.docker/config.json`, `.kube/config`, anything in `.ssh`) went to the model from an

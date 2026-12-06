@@ -398,12 +398,12 @@ async def set_agent_key(name: str, body: Key, request: Request, client: Annotate
 
     def write(conn):
         found = [k for k in agent_tools.keys(conn) if k["name"] != agent_tools.key_name(name)]  # (Н6) as it is kept
-        checked = agent_tools.check_keys([*found, {"name": name, "host": body.host, "header": body.header,
-                                                   "prefix": body.prefix}])  # fmt: skip
-        mine = checked[-1]
+        # only the new record is checked (the small leftovers, Х1): one kept before Н6 as `______` refused every save
+        mine = agent_tools.check_keys([{"name": name, "host": body.host, "header": body.header,
+                                        "prefix": body.prefix}])[0]  # fmt: skip
         if not body.value and not store.get(agent_tools.KEY_SECRET + mine["name"]):
             raise agent_tools.AgentToolError(tr("впишите сам ключ"))
-        agent_tools.set_setting(conn, agent_tools.KEYS, checked)
+        agent_tools.set_setting(conn, agent_tools.KEYS, [*found, mine])
         return mine
 
     try:
@@ -413,7 +413,8 @@ async def set_agent_key(name: str, body: Key, request: Request, client: Annotate
     if body.value:
         store.set(agent_tools.KEY_SECRET + mine["name"], body.value)
     await request.app.state.bus.publish("agent.keys", {"name": mine["name"], "host": mine["host"]})
-    return unkept_said(request.app.state, await agent_keys(request, client))  # until the restart only? (ВО115)
+    answer = {**await agent_keys(request, client), "name": mine["name"]}  # the name it is kept by (Х1)
+    return unkept_said(request.app.state, answer)  # until the restart only? (ВО115)
 
 
 @router.delete("/agent/keys/{name}")
