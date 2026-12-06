@@ -192,8 +192,11 @@ def _models_out(conn: sqlite3.Connection, paths: dict[str, str]) -> dict[str, An
 def _models_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loading) -> list[dict[str, str]]:
     """(the settings' audit, Н61) the file's settings over this hub's - added and changed, never taken away: what the
     file does not name, or names empty, stays as it is here (a file with no general system prompt erased this one's, a
-    role whose model is not here took this hub's role with it, a model lost the prices the file did not hold)."""
-    known = {m["id"] for m in store.list_models(conn, enabled_only=False)}
+    role whose model is not here took this hub's role with it, a model lost the prices the file did not hold). Prices
+    the file names that are the catalog's, for a model with none of its own here, are no change (N3: they were pinned
+    as the person's own, dated today, and the provider's later prices no longer reached the model)."""
+    catalog = {m["id"]: m for m in store.list_models(conn, enabled_only=False)}
+    known = set(catalog)
     general = dict(value.get("general") or {})
     roles = dict(general.get("roles") or {})
     items = [_item(tr("роль {role}", role=role), "skip",
@@ -219,6 +222,11 @@ def _models_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loadin
         except model_settings.SettingsError as exc:
             items.append(_item(what, "skip", str(exc)))
             continue
+        offered = (catalog.get(model_id) or {}).get("prices") or {}
+        brought = checked.get("prices") if "prices" not in before else None
+        if brought and all(offered.get(k) == v for k, v in brought.items()):
+            checked.pop("prices")  # the catalog's own: not made the person's
+            checked.pop("prices_asof", None)
         if checked == before:
             items.append(_item(what, "same"))
             continue

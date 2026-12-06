@@ -493,6 +493,25 @@ def test_the_projects_notes_the_agents_keys_and_the_hubs_switches_go_too(hubs, t
     assert {i["action"] for p in again["parts"] for i in p["items"]} <= {"same", "skip"}
 
 
+def test_a_files_prices_that_are_the_catalogs_are_no_change(hubs):
+    """N3: a model whose record here has no prices of its own (only its name) - its price is the provider's catalog's.
+    A file carrying that same price, with no date, said «изменится: цены» and pinned it as the person's own, dated
+    today: the provider's later prices no longer reached the model. Prices equal to the catalog's are no change."""
+    _first, second = hubs
+    second.put("/v1/model_settings", json={"model_id": "two/b", "settings": {"name": "Бэ"}})
+    files = {"models": {"two/b": {"name": "Бэ", "prices": {"input": 1.0, "output": 2.0}}}}
+    data = {"kind": "localchat-settings", "version": 1, "models": files}
+    preview = second.post("/v1/settings/import/preview", json={"data": data}).json()
+    said = {(p["id"], i["what"]): i for p in preview["parts"] for i in p["items"]}
+    assert said["models", "two/b"]["action"] == "same", said["models", "two/b"]  # the old code: change, «цены»
+    second.post("/v1/settings/import", json={"data": data})
+    assert second.app.state.db.call(lambda c: model_settings.current(c, "two/b"))[1] == {"name": "Бэ"}
+    files["models"]["two/b"]["prices"] = {"input": 1.5, "output": 2.0}  # a price of the person's own: it comes
+    second.post("/v1/settings/import", json={"data": data})
+    kept = second.app.state.db.call(lambda c: model_settings.current(c, "two/b"))[1]
+    assert kept["prices"] == {"input": 1.5, "output": 2.0} and kept["name"] == "Бэ"
+
+
 def test_a_file_of_settings_far_too_big_is_refused_unread(hubs):
     """The settings' audit, Н69 (the hub's side): the body of «Загрузить» and of its preview had no limit - a file of
     a gigabyte was read whole into the hub's memory and parsed, holding it. Now a body past the limit is refused by
