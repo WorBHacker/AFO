@@ -321,6 +321,27 @@ def test_a_scenes_words_longer_than_the_hub_keeps_are_refused_in_words_not_cut(h
     assert said.value.status == 422
 
 
+def test_a_films_music_description_longer_than_the_hub_keeps_is_refused_in_words_not_cut(hub):  # noqa: F811
+    """«Доделки» П7: the film's music description was taken up to 2000 characters, at its beginning and when it is
+    changed, and cut by the hub to its own 600 without a word - as a scene's texts were before «мелочи» С6. Now the
+    request's limit is the hub's, and a longer one is refused in words."""
+    limit = visual.SOUND_WORDS
+    made = hub.post("/v1/films", json={"idea": "Ролик", "music": "made", "music_words": "п" * (limit + 1)})
+    assert made.status_code == 422, made.text  # the old code: 200, and the end of it gone
+    assert str(limit) in json.dumps(made.json(), ensure_ascii=False)
+    begun = hub.post("/v1/films", json={"idea": "Ролик", "music": "made", "music_words": "п" * limit}).json()["film"]
+    film_id = begun["id"]
+    assert begun["music_words"] == "п" * limit
+    changed = hub.patch(f"/v1/films/{film_id}", json={"music_words": "м" * 2000})
+    assert changed.status_code == 422, changed.text  # the old code: 200, and cut to 600
+    assert str(limit) in json.dumps(changed.json(), ensure_ascii=False)
+    kept = hub.get(f"/v1/films/{film_id}").json()["film"]
+    assert kept["music_words"] == "п" * limit
+    with pytest.raises(director.DirectorError, match=f"слишком длинно: не больше {limit} знаков") as said:
+        hub.portal.call(lambda: hub.app.state.director.change(film_id, {"music_words": "м" * (limit + 1)}))
+    assert said.value.status == 422
+
+
 def test_a_take_that_does_not_come_out_leaves_the_scene_its_take_before(hub):  # noqa: F811
     """The Studio's audit, Б3: «Переснять» took the scene's clip away for an attempt. The new take failed, was
     refused or was stopped - and the scene was «не снята», the joined film forgotten, though the clip before lay on

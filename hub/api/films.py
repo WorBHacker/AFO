@@ -71,7 +71,7 @@ class New(Photo):
     sound: bool = True  # (52.6) the scenes are filmed with sound, when the video model films it
     voice: str = Field(default="", max_length=40)  # (53.3) the narrator's voice; '' - no narrator
     music: Literal["", "made"] = ""  # (53.4) music made by its description
-    music_words: str = Field(default="", max_length=2000)
+    music_words: str = Field(default="", max_length=SOUND_WORDS)  # («доделки» П7) the hub's limit: it cut a longer one
 
 
 class Change(Photo):
@@ -88,7 +88,7 @@ class Change(Photo):
     photo: Literal[""] | None = None
     voice: str | None = Field(default=None, max_length=40)  # (53.3)
     music: Literal["", "made", "file"] | None = None  # (53.4)
-    music_words: str | None = Field(default=None, max_length=2000)
+    music_words: str | None = Field(default=None, max_length=SOUND_WORDS)  # («доделки» П7) as at its beginning
     music_path: str | None = Field(default=None, max_length=1000)  # the user's own file, on this computer
 
 

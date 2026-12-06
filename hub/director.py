@@ -626,8 +626,8 @@ class Director:
             if music not in MUSIC:
                 raise DirectorError(tr("музыка — «нет», «по описанию» или «свой файл»"), 422)
             fields["music"] = music
-        if spec.get("music_words") is not None:
-            fields["music_words"] = " ".join(str(spec["music_words"]).split())[: visual.SOUND_WORDS]
+        if spec.get("music_words") is not None:  # («доделки» П7) a longer one is refused, as a scene's texts (С6)
+            fields["music_words"] = _within(spec["music_words"], visual.SOUND_WORDS)
         return fields
 
     @staticmethod
