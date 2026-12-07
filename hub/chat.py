@@ -144,7 +144,10 @@ CHAT_TOOLS = [
     websearch.WEB_SEARCH,
     autonomous.ASK_USER,  # a question with answers to pick (2026-10-28)
     pagecheck.PAGE_CHECK,  # the model checks the page it made («Стабилизация», portion 5)
-]  # a new chat's; older keep theirs
+]  # what an agent's profile chooses from too (hub/agents.py)
+# a new chat's; older keep theirs (D14). (К4, the live check of 2026-12-07) and its memory: a model told «запомни»
+# said «Запомнил!» and kept nothing - not in CHAT_TOOLS, or an agent's run without a goal would get it too
+NEW_CHAT_TOOLS = [*CHAT_TOOLS, *memory.CHAT_TOOLS]
 # what only looks: an autonomous run may use it before its plan (the hub's reading tools, the web)
 READING = frozenset(
     {
@@ -181,6 +184,8 @@ PROVING_NO = ("not done: on the proving ground nobody approves this (it is destr
               "comes after reading the web) - do the task another way")  # fmt: skip
 PROVING_ASKED = ("nobody answers on the proving ground: decide yourself from the task and the files, and go on; "
                  "say in your answer what you assumed")  # fmt: skip
+# (К4) an exam neither keeps facts in the person's memory nor reads them: its result is the model's own
+PROVING_NO_MEMORY = "not done: there is no memory on the proving ground - work from the task and the files"
 # what brings in text someone else wrote - pages, searches, letters, an API's answers, other programs' screens -
 # the hub's tools and Claude Code's: a chat that used one asks its writes and commands every time (D19)
 OUTSIDE = (web.WEB_FETCH["name"], websearch.WEB_SEARCH["name"], *sorted(mail.READING), "http_request", "screen_look",
@@ -512,7 +517,7 @@ class ChatService:
 
         history, (system, params, _version) = await self._db.acall(gather)
         window = (model.get("capabilities") or {}).get("context")
-        tools = compact.for_model([*CHAT_TOOLS, *(self.mcp.definitions() if self.mcp is not None else [])], window)
+        tools = compact.for_model([*NEW_CHAT_TOOLS, *(self.mcp.definitions() if self.mcp is not None else [])], window)
         asked = await asyncio.to_thread(_request, model, history, model.get("locality") == "cloud", self.blobs)
         prompt = [{"role": "system", "content": system}, *asked]
         images = sum(1 for b in adding if isinstance(b, dict) and b.get("type") == "image")
@@ -899,7 +904,7 @@ class ChatService:
                 pictures = [visual.GENERATE_IMAGE] if self.visual is not None and await self.visual.can_draw() else []
                 if self.visual is not None and await self.visual.can_film():  # a video model too (29.8б)
                     pictures.append(visual.GENERATE_VIDEO)
-                current = compact.for_model([*CHAT_TOOLS, *pictures,
+                current = compact.for_model([*NEW_CHAT_TOOLS, *pictures,
                                              *(self.mcp.definitions() if self.mcp is not None else [])],
                                             (model.get("capabilities") or {}).get("context"))  # fmt: skip
                 tools = await self._db.acall(
@@ -1346,6 +1351,8 @@ class ChatService:
                     output, error = await self.mail.handle(conversation_id, call, cancel, ask, cloud=cloud)
                 elif outside:  # an outside MCP server's (9.5, D42)
                     output, error = await self._mcp_tool(conversation_id, call, ctx, cancel)
+                elif call["name"] in memory.CHAT_NAMES and not await self._autonomous(conversation_id):  # (К4)
+                    output, error = await self._chat_memory(conversation_id, call, cancel, cloud=cloud)
                 elif own and self.autonomy is not None:  # an autonomous run's plan, steps and memory (D40)
                     output, error = await self.autonomy.handle(conversation_id, call, cancel, cloud=cloud)
                 elif call["name"] == snapshot.NAME:  # a page's picture, for the model that sees pictures (61.7)
@@ -1851,6 +1858,48 @@ class ChatService:
             return (row["autonomy"] or "") if row else ""
 
         return await self._db.acall(level)
+
+    async def _autonomous(self, conversation_id: str) -> bool:
+        """Whether the conversation is an autonomous run's (D40): its memory is the run's own (`Autonomy.handle`)."""
+
+        def found(conn) -> bool:
+            return conn.execute("SELECT 1 FROM agent_runs WHERE conversation_id = ? AND kind = 'autonomous'",
+                                (conversation_id,)).fetchone() is not None  # fmt: skip
+
+        return await self._db.acall(found)
+
+    async def _chat_memory(self, conversation_id: str, call: dict, cancel, *, cloud: bool) -> tuple[str, bool]:
+        """(К4, the live check of 2026-12-07) A plain chat's memory - the facts kept for good, one store with the
+        agents' (Q24); a chat has no notes, its history is its own. `remember`: personal data - said so, or looking
+        like it - is kept only with the person's «да» on the card, as a run's; a fact a cloud model keeps, a cloud
+        model may read again. `recall`: the kept facts a search finds - for a cloud model only those a cloud model may
+        read, never personal ones. Each fact is seen, changed and deleted in «Память агента». A run of the proving
+        ground (D45) is a chat too: an exam neither writes into the person's memory nor reads it."""
+        if conversation_id in self.proving:
+            return PROVING_NO_MEMORY, True
+        args = call["input"] if isinstance(call["input"], dict) else {}
+        if call["name"] == "recall":
+            query = str(args.get("query") or "")
+            return await self._db.acall(lambda conn: memory.recall(conn, conversation_id, query, cloud=cloud)), False
+        fact = " ".join(str(args.get("fact") or "").split())
+        if not fact:
+            return "say the fact (`fact`)", True
+        about = str(args.get("about") or "")
+        personal = bool(args.get("personal")) or memory.looks_personal(fact)
+        if personal:  # asked every time (Q24); a refusal, a «Стоп» - nothing kept
+            allowed, said = await self._ask_user(conversation_id, "remember", {"fact": fact, "about": about}, None,
+                                                 cancel, cover=False)  # fmt: skip
+            if not allowed:
+                return (said or NOT_RUN).replace("not done:", "not kept:", 1), True
+        try:
+            kept = await self._db.acall(lambda conn: memory.add_fact(conn, fact, about=about,
+                                                                     source=f"chat:{conversation_id}",
+                                                                     personal=personal, cloud_ok=cloud))  # fmt: skip
+        except memory.MemoryError_ as exc:
+            return str(exc), True
+        await self._bus.publish("memory.changed", {"fact_id": kept["id"]}, persist=False)
+        return (f"Kept for good (fact {kept['id']}). The user sees it in AFO's memory («Память агента») and may "
+                "change or delete it.", False)  # fmt: skip
 
     async def _on_its_own(self, conversation_id: str) -> bool:
         """An autonomous run the user let go on by itself: «Авто» (autonomy "free") or «Полный» ("full")."""

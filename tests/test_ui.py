@@ -7944,6 +7944,8 @@ def test_the_agents_memory_in_the_window(qapp):
 
     rows_ = memory_view.fact_rows(FakeClient().fact_list)
     assert rows_[0]["meta"].startswith("отчёты · агент · ") and rows_[1]["meta"].startswith("вы · ")
+    kept_in_chat = {**FakeClient().fact_list[0], "source": "chat:c1"}  # (К4) a plain chat's model kept it
+    assert memory_view.fact_rows([kept_in_chat])[0]["meta"].startswith("отчёты · чат · ")
     assert memory_view.skill_rows(FakeClient().skill_list)[0]["steps"] == "1. Прочитать" + chr(10) + "2. Посчитать"
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
     try:

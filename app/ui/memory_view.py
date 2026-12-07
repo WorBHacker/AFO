@@ -20,7 +20,8 @@ if TYPE_CHECKING:
 def fact_rows(facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
     for f in facts:
-        source = tr("вы") if f.get("source") == "user" else tr("агент")
+        kept_by = str(f.get("source") or "")  # «user», «run:<id>», (К4) «chat:<id>» - a plain chat's model
+        source = tr("вы") if kept_by == "user" else tr("чат") if kept_by.startswith("chat:") else tr("агент")
         when = local_time(f.get("created_at", ""))
         out.append(
             {

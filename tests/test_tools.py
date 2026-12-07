@@ -16,7 +16,7 @@ from common import hardlinks
 from common.paths import data_paths
 from hub import changes, projects
 from hub import chat as chat_module
-from hub.chat import CHAT_TOOLS, NOT_RUN, _to_prompt
+from hub.chat import NEW_CHAT_TOOLS, NOT_RUN, _to_prompt
 from hub.gateway.anthropic_provider import replay_blocks, to_wire
 from hub.gateway.base import INVALID_JSON, Model, StreamEvent
 from hub.gateway.openai_compat import OpenAICompatProvider
@@ -449,7 +449,7 @@ def test_the_tool_loop(hub, repo):
     assert done["usage"]["input_tokens"] == 30 and done["usage"]["output_tokens"] == 5  # both steps
     assert [e["payload"]["name"] for e in events if e["type"] == "chat.tool"] == ["read_file", "git_status"]
     first, second = provider.calls
-    assert [t["name"] for t in first[1]] == [t["name"] for t in CHAT_TOOLS]  # reading, then writing (stage 5)
+    assert [t["name"] for t in first[1]] == [t["name"] for t in NEW_CHAT_TOOLS]  # reading, then writing (stage 5)
     user, ctx_message = first[0][:2]  # the context comes right after the user's message, stored (D14)
     assert user["role"] == "user" and ctx_message["role"] == "system"
     assert "- proj [local-only]:" in ctx_message["content"] and '<project name="proj">' in ctx_message["content"]
