@@ -565,6 +565,7 @@ def live_row(model_id: str, models: dict[str, dict]) -> dict[str, Any]:
         "footer": "",
         "streaming": True,
         "notice": "",
+        "loading": False,
         "tools": [],
         "broken": False,
     }

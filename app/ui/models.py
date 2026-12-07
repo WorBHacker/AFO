@@ -20,6 +20,7 @@ ROLES = [
     "footer",
     "streaming",
     "notice",
+    "loading",  # the notice says a model loads: the kettle by it (Design.md, Д5.2)
     "tools",
     "title",  # an error card's plain words (10.6); the hub's note to the model (D44)
     "hint",

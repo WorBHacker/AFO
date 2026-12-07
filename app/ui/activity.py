@@ -7,7 +7,8 @@ changed (a dozen objects ring here; most rings change nothing). What the status 
 its short messages (`App.flash`) take the capsule for their seconds.
 
 A row: `key` (its own name: the list's objectName), `section`, `icon`, `text`, `note`, `percent` (0-100, -1: none),
-`tone` ("", "warn", "error") and `action` - what a click on it does (`run`).
+`tone` ("", "warn", "error"), `action` - what a click on it does (`run`) - and `scene` - its «уютная сценка» in the
+capsule (Design.md, Д5.2: app/ui/scenes.py; the list under it keeps the icons).
 """
 
 from __future__ import annotations
@@ -26,30 +27,32 @@ IDLE = N_("AFO готов")
 
 
 def row(key: str, section: str, icon: str, text: str, note: str = "", *, percent: float = -1, tone: str = "",
-        action: str = "") -> dict[str, Any]:  # fmt: skip
+        action: str = "", scene: str = "") -> dict[str, Any]:  # fmt: skip
     return {"key": key, "section": tr(section), "icon": icon, "text": text, "note": note, "percent": percent,
-            "tone": tone, "action": action}  # fmt: skip
+            "tone": tone, "action": action, "scene": scene}  # fmt: skip
 
 
 def headline(rows: list[dict[str, Any]], flash: str, flash_error: bool) -> dict[str, Any]:
     """What the capsule says: a short message for its seconds; else the first that waits for the person; else the
     first that goes on; else «AFO готов». `more` - how many others go on besides the one said: what waits is counted
-    by the capsule's own number (`Activity.waiting`), not twice."""
+    by the capsule's own number (`Activity.waiting`), not twice. `scene` (Д5.2): a short message - a cookie, one that
+    did not come out - the candle gone out; who waits - the cat watching; nothing - the cat asleep."""
     waiting = [r for r in rows if r["section"] == tr(WAITING)]
     going = [r for r in rows if r["section"] == tr(GOING)]
     if flash:
         return {"text": flash, "icon": "activity", "tone": "error" if flash_error else "", "busy": False,
-                "percent": -1, "more": len(going)}  # fmt: skip
+                "percent": -1, "more": len(going), "scene": "candle-out" if flash_error else "cookie"}  # fmt: skip
     if waiting:
         first = waiting[0]
         return {"text": first["text"], "icon": first["icon"], "tone": first["tone"], "busy": False,
-                "percent": first["percent"], "more": len(going)}  # fmt: skip
+                "percent": first["percent"], "more": len(going), "scene": first["scene"]}  # fmt: skip
     if going:
         first = going[0]
         said = f"{first['text']}: {first['note']}" if first["note"] else first["text"]
         return {"text": said, "icon": first["icon"], "tone": first["tone"], "busy": True, "percent": first["percent"],
-                "more": len(going) - 1}  # fmt: skip
-    return {"text": tr(IDLE), "icon": "check", "tone": "", "busy": False, "percent": -1, "more": 0}
+                "more": len(going) - 1, "scene": first["scene"]}  # fmt: skip
+    return {"text": tr(IDLE), "icon": "check", "tone": "", "busy": False, "percent": -1, "more": 0,
+            "scene": "cat-sleep"}  # fmt: skip
 
 
 class Activity(QObject):
@@ -76,25 +79,28 @@ class Activity(QObject):
         count = app.approvals.count
         if count:
             out.append(row("approvals", WAITING, "shield", tr("Ждут подтверждения: {count}", count=count),
-                           tone="warn", action="approvals"))  # fmt: skip
+                           tone="warn", action="approvals", scene="cat-watch"))  # fmt: skip
         pending, offer = app.programs.pending, app.programs.offer
         if pending:
             out.append(row("programs", WAITING, "layers", tr("Новая программа: {name}", name=pending[0]["name"]),
-                           tr("можно ли агенту управлять ею"), tone="warn", action="programs"))  # fmt: skip
+                           tr("можно ли агенту управлять ею"), tone="warn", action="programs",
+                           scene="cat-watch"))  # fmt: skip
         elif offer:
             out.append(row("programs", WAITING, "layers", tr("Найдено программ: {count}", count=offer),
-                           tr("решите, какими может управлять агент"), tone="warn", action="programs"))  # fmt: skip
+                           tr("решите, какими может управлять агент"), tone="warn", action="programs",
+                           scene="cat-watch"))  # fmt: skip
         for task in app.autonomy_view.tasks:
             if task["waiting"]:
                 out.append(row("task-" + task["id"], WAITING, "agent", tr("Агент ждёт ответа"), task["title"],
-                               tone="warn", action="task:" + task["id"]))  # fmt: skip
+                               tone="warn", action="task:" + task["id"], scene="cat-watch"))  # fmt: skip
         status = app.status
         if status.get("given"):
             out.append(row("card", WAITING, "power", tr("Видеокарта отдана"),
-                           tr("фоновые задачи ждут «Продолжить»"), tone="warn", action="continue"))  # fmt: skip
+                           tr("фоновые задачи ждут «Продолжить»"), tone="warn", action="continue",
+                           scene="cat-watch"))  # fmt: skip
         elif status.get("studioHeld"):
             out.append(row("card", WAITING, "power", tr("Очередь Студии ждёт"), tr("«Продолжить» — и она пойдёт"),
-                           tone="warn", action="continue"))  # fmt: skip
+                           tone="warn", action="continue", scene="cat-watch"))  # fmt: skip
         return out
 
     def _going(self) -> list[dict[str, Any]]:
@@ -102,33 +108,39 @@ class Activity(QObject):
         titles = {c["id"]: c.get("title") or tr("Новый чат") for c in app.conversations}
         for chat in sorted(app.busy):
             if chat in titles:
-                out.append(row("chat-" + chat, GOING, "chat", tr("Пишет ответ"), titles[chat], action="chat:" + chat))
+                out.append(row("chat-" + chat, GOING, "chat", tr("Пишет ответ"), titles[chat], action="chat:" + chat,
+                               scene="tea"))  # fmt: skip
         for task in app.autonomy_view.tasks:
             if task["live"] and not task["waiting"]:
                 out.append(row("task-" + task["id"], GOING, "agent", tr("Агент"), task["title"],
-                               action="task:" + task["id"]))  # fmt: skip
+                               action="task:" + task["id"], scene="lamp"))  # fmt: skip
         for run in app.agents.runs:
             if run["active"]:
-                out.append(row("run-" + run["id"], GOING, "agent", tr("Агент хаба"), run["task"], action="agents"))
+                out.append(row("run-" + run["id"], GOING, "agent", tr("Агент хаба"), run["task"], action="agents",
+                               scene="lamp"))  # fmt: skip
         for job in app.visual_view.queue:
             what = tr("Видео") if job["kind"] == "video" else tr("Картинка")
             out.append(row("studio-" + job["id"], GOING, "image", what, job["words"],
-                           percent=job["percent"] if job["percent"] else -1, action="studio"))  # fmt: skip
+                           percent=job["percent"] if job["percent"] else -1, action="studio",
+                           scene="projector" if job["kind"] == "video" else "brush"))  # fmt: skip
         film = app.film_view
         if film.busy and film.statusText:
             out.append(row("film", GOING, "image", tr("Фильм"), film.statusText,
-                           percent=film.percent if film.percent else -1, action="studio"))  # fmt: skip
+                           percent=film.percent if film.percent else -1, action="studio",
+                           scene="projector"))  # fmt: skip
         for piece in app.audio_view.going():
-            out.append(row("sound-" + piece["id"], GOING, "sound", piece["kind"], piece["note"], action="studio"))
+            out.append(row("sound-" + piece["id"], GOING, "sound", piece["kind"], piece["note"], action="studio",
+                           scene="radio" if piece["part"] == "voice" else "record"))  # fmt: skip
         install = app.install_view.status
         if install.get("name"):
             out.append(row("install", GOING, "download", install["name"], install.get("text", ""),
-                           percent=100 * float(install.get("percent") or 0), action="installs"))  # fmt: skip
+                           percent=100 * float(install.get("percent") or 0), action="installs",
+                           scene="jar"))  # fmt: skip
         engine = app.setup_view.status
         if engine.get("text"):
             out.append(row("engine", GOING, "download", tr("Программа для локальных моделей"),
                            engine.get("short") or engine["text"], percent=100 * float(engine.get("percent") or 0),
-                           action="setup"))  # fmt: skip
+                           action="setup", scene="jar"))  # fmt: skip
         return out
 
     def _spent(self) -> list[dict[str, Any]]:

@@ -4,8 +4,9 @@ import QtQuick.Controls.Basic
 // «Капсула дел» (Design.md, Д3.2): in the middle of the title bar, what AFO is doing now (Activity.now) - an answer
 // being written, an agent at work, a picture, a download, someone waiting for the person - with «ещё N» when more goes
 // on, and how far it is as a thin line at its bottom. Its number, in the colour of «внимание», counts what waits for the
-// person (the shield's count, before). A click: the list of it all under it (ActivityPopup). Д5's scenes will take the
-// place of its mark; till then a mark, and a dot that breathes while something goes on.
+// person (the shield's count, before). A click: the list of it all under it (ActivityPopup). Its mark is the scene of
+// what it says (Д5.2): the cup of tea of an answer, the jar of a download filling, the cat watching while someone waits,
+// the cat asleep when nothing goes on.
 AbstractButton {
     id: capsule
     objectName: "activityCapsule"
@@ -33,27 +34,18 @@ AbstractButton {
     }
 
     contentItem: Item {
-        Item {
+        Scene {
             id: mark
-            x: 12
-            width: 14
-            height: 14
+            objectName: "activityScene"
+            x: 8
             anchors.verticalCenter: parent.verticalCenter
-            Icon {
-                visible: !capsule.now.busy
-                name: capsule.now.icon
-                size: 14
-                tint: capsule.now.tone === "" ? Theme.p.muted : capsule.tone
-            }
-            Rectangle {
-                id: dot
-                objectName: "activityBusy"
-                visible: capsule.now.busy
-                anchors.centerIn: parent
-                width: 8; height: 8; radius: height / 2
-                color: Theme.p.accent
-                Pulse { target: dot; running: dot.visible }
-            }
+            size: 22  // a scene reads from 22 points: the cat at 18 was a blot
+            name: capsule.now.scene || "cat-sleep"
+            running: !!capsule.now.busy
+            percent: capsule.now.percent
+            icon: capsule.now.icon
+            tint: capsule.now.tone === "" ? Theme.p.muted : capsule.tone
+            live: capsule.now.tone === "" ? Theme.p.accent : capsule.tone
         }
         Text {
             objectName: "activityText"

@@ -357,16 +357,27 @@ Item {
                                 text: cardBox.card.writer ? qsTr("Составить черновик (%1)").arg(cardBox.card.writer) : qsTr("Составить черновик")
                                 onClicked: Projects.draftCard()
                             }
-                            Text {
-                                id: drafting
+                            Row {  // the model writes the card: the lamp and the quill (Д5.2; the line breathed)
                                 width: parent.width
-                                elide: Text.ElideRight
+                                spacing: Theme.gap.md
                                 visible: cardBox.card.state === "drafting"
-                                text: qsTr("Модель «%1» составляет черновик…").arg(cardBox.card.writer)
-                                color: Theme.p.muted
-                                font.family: Theme.uiFont
-                                font.pixelSize: Theme.font.md
-                                Pulse { target: drafting; running: cardBox.card.state === "drafting"; low: 0.4 }
+                                Scene {
+                                    objectName: "draftingScene"
+                                    name: "lamp"
+                                    running: parent.visible
+                                    size: 18
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                                Text {
+                                    id: drafting
+                                    width: parent.width - 18 - parent.spacing
+                                    elide: Text.ElideRight
+                                    text: qsTr("Модель «%1» составляет черновик…").arg(cardBox.card.writer)
+                                    color: Theme.p.muted
+                                    font.family: Theme.uiFont
+                                    font.pixelSize: Theme.font.md
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
                             }
                             Rectangle {
                                 visible: cardBox.card.state === "draft"

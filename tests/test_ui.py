@@ -2598,7 +2598,7 @@ def test_the_sizes_come_to_qml_by_name_from_one_place(qapp):
 def test_moves_follow_the_rule_and_stand_still_where_less_motion_is_asked(qapp):
     """Design.md, Д1.5: a hover or a press 120 ms, a menu or a sheet 200, a window 320. Where the person asks for
     less motion - Windows' «Анимация в Windows» off, or app.ini's ui/motion «off» - nothing moves: a menu and a sheet
-    are there at once, a busy dot does not blink."""
+    are there at once, a scene that goes stands on its frame (Д5.2; a busy dot did not blink)."""
     from PySide6.QtCore import QMetaObject, QObject
 
     from app.ui import theme as theme_module
@@ -2642,21 +2642,32 @@ def test_moves_follow_the_rule_and_stand_still_where_less_motion_is_asked(qapp):
     from PySide6.QtQml import QQmlComponent, QQmlEngine
 
     qml = QUrl.fromLocalFile(str(Path("app/ui/qml").resolve())).toString()
-    for theme, blinks in ((moving, True), (still, False)):
+    from app.ui.icons import IconProvider
+    from app.ui.scenes import SceneProvider, Scenes
+
+    for theme, steps in ((moving, True), (still, False)):
         engine = QQmlEngine()
+        clock = Scenes()
+        clock._timer.setInterval(20)
+        engine.addImageProvider("scenes", SceneProvider())
+        engine.addImageProvider("icons", IconProvider())
         engine.rootContext().setContextProperty("Theme", theme)
+        engine.rootContext().setContextProperty("Scenes", clock)
         component = QQmlComponent(engine)
-        pulse = "Item { Pulse { target: parent; interval: 20; running: true } }"
-        component.setData(f'import QtQuick\nimport "{qml}"\n{pulse}'.encode(), QUrl())
-        dot = component.create()
-        assert dot is not None, component.errors()
+        shown = 'Window { visible: true; width: 40; height: 40; Scene { objectName: "s"; running: true } }'
+        component.setData(f'import QtQuick\nimport "{qml}"\n{shown}'.encode(), QUrl())
+        window = component.create()
+        assert window is not None, component.errors()
+        scene = window.findChild(QObject, "s")
         seen = set()
         end = time.monotonic() + 0.3
         while time.monotonic() < end:
             QApplication.processEvents()
-            seen.add(dot.property("opacity"))
+            seen.add(scene.property("frame"))
             time.sleep(0.005)
-        assert (len(seen) > 1) == blinks, seen
+        assert (len(seen) > 1) == steps and clock._timer.isActive() == steps, seen
+        window.close()
+        window.deleteLater()
 
 
 def test_the_window_ground_is_one_picture_with_soft_spots_and_the_work_area_stays_solid(qapp):
@@ -14138,7 +14149,8 @@ def test_the_capsule_in_the_title_bar_says_what_goes_on_and_lists_it_all(qapp):
         app.busy.add("c1")
         app.busyChanged.emit()
         assert capsule.property("text") == f"Пишет ответ: {title}"
-        assert item_named(capsule, "activityBusy").isVisible()
+        scene = item_named(capsule, "activityScene")  # a cup of tea (Д5.2; a dot that breathed)
+        assert scene.isVisible() and scene.property("name") == "tea" and scene.property("running")
         app.on_event({"type": "approval.requested", "payload": {"approval": dict(APPROVAL)}})
         assert capsule.property("text") == "Claude Code ждёт подтверждения — капсула наверху"  # its message first
         app.flash("")
@@ -14167,6 +14179,109 @@ def test_the_capsule_in_the_title_bar_says_what_goes_on_and_lists_it_all(qapp):
         wait_until(lambda: window.findChild(QObject, "feedSheet").property("opened"))
         assert quick.warnings == []
     finally:
+        quick.close()
+
+
+def test_the_scenes_show_what_goes_on_step_on_one_clock_and_stand_when_nothing_goes_or_none_is_seen(qapp):
+    """Design.md, Д5.2: the dots that breathed are scenes - the capsule's mark is the scene of what it says (the cat
+    asleep when nothing goes on, the cup of tea of an answer), «Загрузка модели» has the kettle, «Думает…» the cup, a
+    search going the flashlight, the Studio's empty canvas its brush. Every scene that goes steps at the tick of one
+    clock; the clock stands when none goes, when the window is hidden and when less motion is asked - a scene then
+    rests on its frame."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending, client.program_list = [], []  # nobody waits
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.conversations)
+        app.setMotion("on")
+        clock = app.scenes
+        clock._timer.setInterval(30)
+        window.show()
+        root = window.contentItem()
+
+        def shown(name, under=root):  # the one seen: rows not seen have their own
+            for child in under.childItems():
+                if child.objectName() == name and child.isVisible():
+                    return child
+                if (found := shown(name, child)) is not None:
+                    return found
+            return None
+
+        capsule = item_named(root, "activityScene")
+        assert capsule.property("name") == "cat-sleep" and not capsule.property("going")
+        assert not clock._timer.isActive()  # nothing goes: the clock stands
+
+        app.openChat("ct")  # a search going: the flashlight, till its result comes
+        wait_until(lambda: not app.bg.busy and len(app.messages.rows) == 3)
+        call = {"type": "tool_call", "id": "c9", "name": "search_code", "input": {"query": "def main"}}
+        send(app, "chat.message", {"conversation_id": "ct", "message": {"id": 21, "role": "assistant",
+             "model_id": "llama-swap/coder", "content": [call]}})  # fmt: skip
+        wait_until(lambda: shown("toolScene") is not None)
+        tool = shown("toolScene")
+        assert tool.property("name") == "flashlight" and tool.property("going")
+        wait_until(lambda: clock._timer.isActive())
+        result = {"type": "tool_result", "id": "c9", "name": "search_code", "output": "app.py:1"}
+        send(app, "chat.message", {"conversation_id": "ct", "message": {"id": 22, "role": "tool", "content": [result]}})
+        wait_until(lambda: not clock._timer.isActive())  # its result came: nothing goes
+
+        opened(app)
+        on = app.on_event
+        on(event("chat.run_started", model_id="llama-swap/coder"))
+        on(event("chat.loading", text="llama-swap loading model: coder\n"))
+        wait_until(lambda: shown("loadingScene") is not None)
+        kettle = shown("loadingScene")
+        assert kettle.property("name") == "kettle" and kettle.property("going")
+        wait_until(lambda: capsule.property("name") == "tea" and capsule.property("going"))
+        seen = set()
+        end = time.monotonic() + 0.5
+        while time.monotonic() < end:
+            QApplication.processEvents()
+            tick = clock.property("tick")  # one clock: every scene at its tick
+            assert (capsule.property("frame"), kettle.property("frame")) == (tick % 8, tick % 6)
+            seen.add(capsule.property("frame"))
+            time.sleep(0.005)
+        assert len(seen) > 1 and clock._timer.isActive()
+        on(event("chat.delta", kind="reasoning", text="хм"))  # the model loaded: the kettle goes, it thinks
+        wait_until(lambda: shown("thinkingScene") is not None and shown("loadingScene") is None)
+        thinking = shown("thinkingScene")
+        assert thinking.property("name") == "tea" and thinking.property("going")
+
+        window.hide()  # in the tray: nothing is seen, the clock stands
+        wait_until(lambda: not clock._timer.isActive())
+        assert capsule.property("frame") == 2  # the cup at rest: its steam seen
+        window.show()
+        wait_until(lambda: clock._timer.isActive())
+        app.setMotion("off")  # less motion: they rest
+        wait_until(lambda: not clock._timer.isActive())
+        assert (capsule.property("frame"), thinking.property("frame")) == (2, 2)
+        app.setMotion("on")
+        wait_until(lambda: clock._timer.isActive())
+
+        final = {
+            "id": 3,
+            "role": "assistant",
+            "model_id": "llama-swap/coder",
+            "content": [{"type": "text", "text": "Да"}],
+        }
+        on(event("chat.message", message=final))
+        on(event("chat.done", message_id=3, usage={"input_tokens": 1, "output_tokens": 1}, stats={}, cost_usd=0.0,
+                 cancelled=False))  # fmt: skip
+        wait_until(lambda: capsule.property("name") == "cat-sleep" and not clock._timer.isActive())
+
+        app.setMode("studio")  # the empty canvas: its scene, standing
+        wait_until(lambda: shown("visualScene") is not None)
+        canvas = shown("visualScene")
+        assert canvas.property("name") == "brush" and canvas.property("size") == 64 and not canvas.property("going")
+        assert window.findChild(QObject, "activityBusy") is None  # the dot that breathed is gone
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
         quick.close()
 
 
@@ -14575,7 +14690,7 @@ def test_the_studios_form_stands_in_the_navigator_and_the_centre_is_the_works(qa
         window.grabWindow()
         canvas = item_named(studio, "visualCanvas")
         assert edge < canvas.mapToItem(root, QPointF(0, 0)).x() < edge + 40  # the work, from the navigator's edge
-        assert QColor(canvas.property("color")).alpha() == 0 and item_named(studio, "visualEmptyMark").isVisible()
+        assert QColor(canvas.property("color")).alpha() == 0 and item_named(studio, "visualScene").isVisible()
         click(window, item_named(studio, "visualPrompt"))  # the form takes the mouse where it stands
         wait_until(lambda: item_named(studio, "visualPrompt").property("activeFocus"))
 
@@ -14600,7 +14715,7 @@ def test_the_studios_form_stands_in_the_navigator_and_the_centre_is_the_works(qa
         assert error.property("text") == "GitHub ответил 403: rate limit"
         assert QColor(error.property("color")) == QColor(app.theme.p["error"])
         assert item_named(studio, "audioGetPart").property("text") == "Повторить"
-        assert item_named(studio, "audioEmptyMark").isVisible()  # nothing made yet: in the middle, with a mark
+        assert item_named(studio, "audioScene").isVisible()  # nothing made yet: in the middle, with its scene
         assert quick.warnings == []
     finally:
         quick.close()

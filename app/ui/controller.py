@@ -62,6 +62,7 @@ from .proving_view import ProvingView
 from .reader import Readers
 from .release_view import ReleaseView
 from .sandbox_view import SandboxView
+from .scenes import Scenes
 from .schedule_view import SchedulesView
 from .setup_view import SetupView
 from .tasks_view import TasksView
@@ -225,6 +226,7 @@ class Controller(QObject):
         self.paths = paths
         self.settings = settings
         self.theme = theme
+        self.scenes = Scenes(parent=self)  # the scenes' one clock (Design.md, Д5.2)
         self.bg = Background(self)
         self.bg.error.connect(self.show_error)
         self.client: HubClient | None = None
@@ -2662,6 +2664,7 @@ class Controller(QObject):
             "notice": tr("Загрузка модели: {text}", text=run.loading) + (f"\n{run.memory}" if run.memory else "")
             if run.loading
             else "",
+            "loading": bool(run.loading),  # the kettle by the notice (Design.md, Д5.2)
         }
         if run.reasoning:
             changes["thinking"] = rows.thinking(

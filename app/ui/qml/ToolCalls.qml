@@ -75,12 +75,27 @@ Column {
                 onClicked: App.toggleTool(calls.rowIndex, call.index)
                 background: Rectangle { radius: Theme.radius.md; color: line.hovered ? Theme.p.item_hover : "transparent" }
                 contentItem: Item {
+                    // a search going - the flashlight, a command - the fire in the hearth (Design.md, Д5.2)
+                    readonly property string scene: call.status !== "running" ? ""
+                                                    : call.icon === "search" ? "flashlight"
+                                                    : call.icon === "terminal" ? "fireplace" : ""
                     Icon {
                         x: 6
+                        visible: parent.scene === ""
                         anchors.verticalCenter: parent.verticalCenter
                         name: call.icon
                         size: 14
                         tint: Theme.p.muted
+                    }
+                    Scene {
+                        objectName: "toolScene"
+                        x: 5
+                        visible: parent.scene !== ""
+                        running: visible
+                        name: parent.scene || "flashlight"
+                        size: 16
+                        icon: call.icon
+                        anchors.verticalCenter: parent.verticalCenter
                     }
                     Text {
                         id: label

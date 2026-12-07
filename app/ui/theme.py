@@ -173,7 +173,7 @@ class Theme(QObject):
 
     @Property(bool, notify=motionChanged)
     def still(self) -> bool:
-        """Less motion asked: every move is 0 ms, and what only blinks (Pulse) stands."""
+        """Less motion asked: every move is 0 ms, and a scene (Scene.qml) stands on its frame."""
         return self._still
 
     @Property(str, notify=motionChanged)

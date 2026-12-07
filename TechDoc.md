@@ -430,6 +430,7 @@
 - `app/ui/rewrite.py` — правка выделенного моделью
 - `app/ui/rows.py` — данные хаба → словари для QML
 - `app/ui/sandbox_view.py` — «Песочница»
+- `app/ui/scenes.py` — «уютные сценки» (Д5): рисунки линией по кадрам, их поставщик для QML и общие часы
 - `app/ui/schedule_view.py` — расписания
 - `app/ui/setup_view.py` — мастер первого запуска
 - `app/ui/snap.py` — поведение окна без рамки в Windows
@@ -510,10 +511,10 @@
 - `app/ui/qml/ProjectsPanel.qml` — боковая панель проектов
 - `app/ui/qml/Prose.qml` — текст ответа
 - `app/ui/qml/ProvingSheet.qml` — окно полигона и экзамена (по центру, широкое, Д3.4)
-- `app/ui/qml/Pulse.qml` — индикатор работы
 - `app/ui/qml/RenameDialog.qml` — переименование чата
 - `app/ui/qml/SandboxBar.qml` — полоса «Песочницы»
 - `app/ui/qml/SandboxSheet.qml` — окно «Песочницы» (по центру, широкое, Д3.4)
+- `app/ui/qml/Scene.qml` — сценка: что делает AFO, кадр за кадром по общим часам (Д5.2; была `Pulse.qml`)
 - `app/ui/qml/ScheduleList.qml` — список расписаний
 - `app/ui/qml/SchedulePanel.qml` — «Когда» новой задачи
 - `app/ui/qml/SectionTitle.qml` — маленький заголовок

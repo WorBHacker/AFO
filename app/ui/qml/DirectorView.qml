@@ -814,17 +814,30 @@ Item {
                 source: director.visible ? Films.playSource : ""  // «Режиссёр» hidden: the clip let go
                 fallback: Films.playFallback
             }
-            Text {
+            Column {
                 anchors.centerIn: parent
                 width: parent.width - 40
                 visible: !video.visible
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.Wrap
-                text: Films.hasScenes ? qsTr("Здесь появится снятая сцена, а потом и весь ролик")
-                                      : qsTr("Опишите идею ролика и нажмите «Собрать сценарий» — режиссёр разложит его на сцены")
-                color: Theme.p.faint
-                font.family: Theme.uiFont
-                font.pixelSize: Theme.font.md
+                spacing: Theme.gap.lg
+                Scene {  // the projector - its reels turn while a scene is made (Design.md, Д5.2)
+                    objectName: "filmScene"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    name: "projector"
+                    size: 64
+                    running: Films.busy
+                    icon: "play"
+                    tint: Theme.p.faint
+                }
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    text: Films.hasScenes ? qsTr("Здесь появится снятая сцена, а потом и весь ролик")
+                                          : qsTr("Опишите идею ролика и нажмите «Собрать сценарий» — режиссёр разложит его на сцены")
+                    color: Theme.p.faint
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.md
+                }
             }
         }
         VideoControls {

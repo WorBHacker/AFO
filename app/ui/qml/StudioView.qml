@@ -696,13 +696,17 @@ Item {
                 width: parent.width - 48
                 visible: canvas.empty
                 spacing: Theme.gap.lg
-                Icon {  // the scene of what goes on comes in Д5
-                    objectName: "visualEmptyMark"
-                    visible: Visual.failure === ""
+                Scene {  // what goes on, or what will (Design.md, Д5.2): one large scene on the screen
+                    objectName: "visualScene"
                     anchors.horizontalCenter: parent.horizontalCenter
-                    name: Visual.mode === "video" ? "play" : "image"
-                    size: 28
+                    size: 64
+                    name: Visual.failure !== "" ? "candle-out"
+                          : Visual.busy ? (Visual.shownVideo ? "projector" : "kettle")
+                          : Visual.mode === "video" ? "projector" : "brush"
+                    running: Visual.busy && Visual.failure === ""
+                    icon: Visual.mode === "video" ? "play" : "image"
                     tint: Theme.p.faint
+                    live: Visual.failure !== "" ? Theme.p.error : Theme.p.accent
                 }
                 Text {
                     objectName: "visualCanvasText"
@@ -1013,12 +1017,13 @@ Item {
             y: audioStage.empty ? Math.round((parent.height - height) / 2) : 14
             width: parent.width - 40
             spacing: Theme.gap.xl
-            Icon {
-                objectName: "audioEmptyMark"
+            Scene {  // nothing made yet: the record, standing (Design.md, Д5.2)
+                objectName: "audioScene"
                 visible: audioStage.empty
                 anchors.horizontalCenter: parent.horizontalCenter
-                name: "play"
-                size: 28
+                name: "record"
+                size: 64
+                icon: "play"
                 tint: Theme.p.faint
             }
             Text {

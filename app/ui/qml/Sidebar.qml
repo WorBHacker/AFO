@@ -503,15 +503,16 @@ Glass {
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.md
                 }
-                Rectangle {
-                    id: busyDot
+                Scene {  // the chat answers: its cup of tea (Д5.2; a dot that breathed)
+                    objectName: "chatBusyScene"
                     visible: chatRow.busy
-                    width: 7; height: 7; radius: height / 2
-                    color: Theme.p.accent
+                    running: chatRow.busy
+                    name: "tea"
+                    size: 14
+                    icon: "chat"
                     anchors.right: parent.right
-                    anchors.rightMargin: 12
+                    anchors.rightMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
-                    Pulse { target: busyDot; running: chatRow.busy }
                 }
             }
             TapHandler {

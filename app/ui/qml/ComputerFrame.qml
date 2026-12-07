@@ -49,12 +49,15 @@ Item {
                 id: content
                 anchors.centerIn: parent
                 spacing: Theme.gap.xl
-                Rectangle {
-                    id: workingDot
-                    width: 8; height: 8; radius: height / 2
-                    color: "white"
+                Scene {  // the agent at work: the lamp and the quill (Д5.2; a dot that breathed)
+                    objectName: "computerScene"
+                    name: "lamp"
+                    running: bar.visible
+                    size: 18
+                    icon: "agent"
+                    tint: "white"
+                    live: "white"
                     anchors.verticalCenter: parent.verticalCenter
-                    Pulse { target: workingDot; running: bar.visible; low: 0.3 }
                 }
                 Text {
                     text: AgentScreen.text

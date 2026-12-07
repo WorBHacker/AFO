@@ -52,14 +52,26 @@ Column {
         }
     }
 
-    Text {
+    Row {
         visible: !!answer.row?.notice
         width: parent.width
-        wrapMode: Text.Wrap
-        text: answer.row?.notice || ""
-        color: Theme.p.faint
-        font.family: Theme.uiFont
-        font.pixelSize: Theme.font.sm
+        spacing: Theme.gap.md
+        Scene {  // «Загрузка модели»: the kettle comes to the boil (Д5.2)
+            id: kettle
+            objectName: "loadingScene"
+            visible: !!answer.row?.loading
+            running: visible
+            name: "kettle"
+            size: 16
+        }
+        Text {
+            width: parent.width - (kettle.visible ? kettle.width + parent.spacing : 0)
+            wrapMode: Text.Wrap
+            text: answer.row?.notice || ""
+            color: Theme.p.faint
+            font.family: Theme.uiFont
+            font.pixelSize: Theme.font.sm
+        }
     }
 
     Thinking {

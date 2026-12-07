@@ -61,13 +61,14 @@ Column {
             id: header
             anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.gap.sm
-            Rectangle {
-                id: thinkingDot
-                width: 7; height: 7; radius: height / 2
-                color: Theme.p.accent
+            Scene {  // «Думает…»: a cup of tea, its steam rising (Д5.2; a dot that breathed)
+                objectName: "thinkingScene"
+                name: "tea"
+                size: 16
+                running: !!think.info.running
                 visible: !!think.info.running
+                icon: "sparkle"
                 anchors.verticalCenter: parent.verticalCenter
-                Pulse { target: thinkingDot; running: !!think.info.running; low: 0.25 }
             }
             Icon { name: "sparkle"; size: 14; visible: !think.info.running; anchors.verticalCenter: parent.verticalCenter }
             Text {
