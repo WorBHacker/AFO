@@ -120,21 +120,21 @@ SettingsPage {
             iconName: "sliders"
             title: qsTr("Настройка моделей")
             hint: qsTr("Показ в выборе, своё имя, параметры ответа, системный промпт, цены")
-            onClicked: { sheet.close(); App.openUi("model-settings") }
+            onClicked: App.openUi("model-settings")
         }
         SettingLink {
             objectName: "openInstallModels"
             iconName: "download"
             title: qsTr("Установить локальную модель")
             hint: qsTr("Подобрать по этому компьютеру и скачать")
-            onClicked: { sheet.close(); App.openUi("install-models") }
+            onClicked: App.openUi("install-models")
         }
         SettingLink {
             objectName: "openWizard"
             iconName: "sparkle"
             title: qsTr("Мастер первого запуска")
             hint: qsTr("Движок локальных моделей и первая модель")
-            onClicked: { sheet.close(); App.openUi("setup") }
+            onClicked: App.openUi("setup")
         }
     }
 }

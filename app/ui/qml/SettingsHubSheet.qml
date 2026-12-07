@@ -69,7 +69,7 @@ SettingsPage {
             iconName: "activity"
             title: qsTr("Проверить систему")
             hint: qsTr("Что работает и что нет; журналы одним файлом")
-            onClicked: { sheet.close(); App.openUi("check-system") }
+            onClicked: App.openUi("check-system")
         }
     }
     // 43.9: another program holds the hub's own port - where its address was typed by hand, the new one goes

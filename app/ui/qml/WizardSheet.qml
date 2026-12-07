@@ -4,12 +4,11 @@ import QtQuick.Controls.Basic
 // The first run (10.2, D37): this computer, the engine for local models (llama.cpp + llama-swap from GitHub, one
 // button), and the first model for each purpose. Opens by itself when the hub has no engine yet; «Позже» keeps it
 // closed until Settings opens it.
-Sheet {
+SettingsPage {  // a page of the settings window, an arrow back to its section (Д2.4)
     id: sheet
     objectName: "wizardSheet"
     title: qsTr("Первый запуск")
     iconName: "sparkle"
-    width: Math.min(700, (parent ? parent.width : 960) * 0.94)
     onAboutToShow: Setup.load()
     // 39.3: the engine came by itself - the wizard opens at its first models, once they are there to show
     property bool revealModels: false
@@ -19,7 +18,7 @@ Sheet {
             Qt.callLater(() => sheet.reveal(modelsTitle))
         }
     }
-    onOpened: showModelsIfAsked()
+    onShown: showModelsIfAsked()
 
     function tone(t) { return t === "ok" ? Theme.p.ok : t === "warn" ? Theme.p.warn : t === "error" ? Theme.p.error : Theme.p.muted }
 
@@ -199,7 +198,7 @@ Sheet {
         PlainButton {
             iconName: "layers"
             text: qsTr("Все модели и ход установки…")
-            onClicked: { sheet.close(); App.openUi("install-models") }
+            onClicked: App.openUi("install-models")
         }
     }
 

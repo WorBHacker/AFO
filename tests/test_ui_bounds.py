@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import QMetaObject, QObject, QRectF
 from PySide6.QtGui import QColor
+from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 
 from app.palette import DARK, LIGHT
@@ -230,7 +231,7 @@ def test_no_long_name_runs_past_any_sheet(long_named):
     quick, _ = long_named
     settle(quick)
     drawers = [o for o in quick.window.findChildren(QObject) if o.inherits("QQuickDrawer")]
-    assert len(drawers) > 15
+    assert len(drawers) > 8
     for sheet in drawers:
         name = sheet.metaObject().className().split("_QML")[0]
         if name == "HistorySheet":  # opened for one file, by the editor
@@ -241,6 +242,14 @@ def test_no_long_name_runs_past_any_sheet(long_named):
         assert outside(sheet.property("contentItem"), edge, []) == [], name
         QMetaObject.invokeMethod(sheet, "close")
         wait_until(lambda s=sheet: not s.property("visible"))
+    # the settings' pages - sections and what they lead to (Д2.1, Д2.4) - in the window in the middle
+    area = quick.window.findChild(QQuickItem, "settingsArea")
+    pages = [p for p in area.childItems() if p.property("navName") is not None]
+    assert len(pages) > 14
+    for page in pages:
+        open_popup(quick, page)
+        settle(quick)
+        assert outside(page, box(area).right(), []) == [], page.objectName()
     assert quick.warnings == []  # the limits above make no binding loops
 
 

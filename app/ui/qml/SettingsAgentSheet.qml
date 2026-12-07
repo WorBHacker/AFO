@@ -15,14 +15,14 @@ SettingsPage {
             iconName: "shield"
             title: qsTr("Программы для агента")
             hint: qsTr("Хаб находит их сам и спрашивает о каждой новой")
-            onClicked: { sheet.close(); App.openUi("programs") }
+            onClicked: App.openUi("programs")
         }
         SettingLink {
             objectName: "openAgentAccess"
             iconName: "folder"
             title: qsTr("Папки и сайты для агента")
             hint: qsTr("Куда агенту можно заходить без вопроса")
-            onClicked: { sheet.close(); App.openUi("agent-access") }
+            onClicked: App.openUi("agent-access")
         }
     }
 

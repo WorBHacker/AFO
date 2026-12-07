@@ -5,12 +5,11 @@ import QtQuick.Dialogs
 // The programs of this computer and what the autonomous agent may control (D43): search, a filter by decision, and
 // per program "allowed" / "denied" (choosing the chosen one again takes the decision back). Not decided: the agent
 // asks before it opens one; in «Полный» (D56) it controls any program that is not denied.
-Sheet {
+SettingsPage {  // a page of the settings window, an arrow back to its section (Д2.4)
     id: sheet
     objectName: "programsSheet"
     title: qsTr("Программы для агента")
     iconName: "shield"
-    width: Math.min(680, (parent ? parent.width : 960) * 0.92)
     onAboutToShow: Programs.load()
 
     Text {

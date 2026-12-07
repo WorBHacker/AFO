@@ -305,6 +305,14 @@ Window {
         SettingsHubSheet { id: settingsHub }
         SettingsTransferSheet { id: settingsTransfer }
         SettingsAboutSheet { id: settingsAbout }
+        // nested pages (Д2.4): opened from their section or from elsewhere, an arrow leads back to the section
+        ModelsSheet { id: modelsSheet; backTo: settingsModels }
+        InstallSheet { id: installSheet; backTo: settingsModels }
+        WizardSheet { id: wizardSheet; backTo: settingsModels }
+        ProgramsSheet { id: programsSheet; backTo: settingsAgent }
+        AgentAccessSheet { id: accessSheet; backTo: settingsAgent }
+        CheckSheet { id: checkSheet; backTo: settingsHub }
+        TransferSheet { id: transferSheet; backTo: settingsTransfer }
     }
     FeedSheet { id: feedSheet }
     WaitingPopup { id: waitingPopup }
@@ -312,18 +320,11 @@ Window {
     ProjectSheet { id: projectSheet }
     ContextSheet { id: contextSheet }
     CardSheet { id: cardSheet }
-    ProgramsSheet { id: programsSheet }
-    ModelsSheet { id: modelsSheet }
     MemorySheet { id: memorySheet }
-    AgentAccessSheet { id: accessSheet }
     SandboxSheet { id: sandboxSheet }
     TasksSheet { id: tasksSheet }
     GoalSheet { id: goalSheet }
     ProvingSheet { id: provingSheet }
-    InstallSheet { id: installSheet }
-    WizardSheet { id: wizardSheet }
-    CheckSheet { id: checkSheet }
-    TransferSheet { id: transferSheet }
     NewProgramPopup { held: wizardSheet.opened }
     ComputerFrame {}  // the agent at the desktop: its frame and «Стоп» (D41)
     RenameDialog { id: renameDialog }

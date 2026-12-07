@@ -48,6 +48,6 @@ SettingsPage {
         title: qsTr("Загрузить настройки")
         fileMode: FileDialog.OpenFile
         nameFilters: [qsTr("Настройки AFO (*.json)")]
-        onAccepted: if (Transfer.openFile(selectedFile.toString())) { sheet.close(); App.openUi("transfer") }
+        onAccepted: if (Transfer.openFile(selectedFile.toString())) App.openUi("transfer")
     }
 }

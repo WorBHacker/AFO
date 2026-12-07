@@ -3,12 +3,11 @@ import QtQuick.Controls.Basic
 
 // «Проверить систему» (10.6, D37): what works and what does not, in plain words with what to do; «Собрать журналы»
 // makes one file for whoever helps (no keys or tokens in it).
-Sheet {
+SettingsPage {  // a page of the settings window, an arrow back to its section (Д2.4)
     id: sheet
     objectName: "checkSheet"
     title: qsTr("Проверка системы")
     iconName: "activity"
-    width: Math.min(640, (parent ? parent.width : 960) * 0.92)
     onAboutToShow: Check.run()
 
     function tone(t) { return t === "ok" ? Theme.p.ok : t === "warn" ? Theme.p.warn : t === "error" ? Theme.p.error : Theme.p.muted }

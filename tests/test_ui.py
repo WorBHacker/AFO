@@ -9273,6 +9273,65 @@ def test_the_settings_sections_are_those_of_the_plan_and_login_is_said_once(qapp
         quick.close()
 
 
+def test_what_a_section_leads_to_is_a_page_of_the_same_window_with_an_arrow_back(qapp):
+    """Design.md, Д2.4: «Настройка моделей», «Установка моделей», the first-run wizard, «Программы для агента»,
+    «Папки и сайты», «Проверка системы» and «Загрузка настроек» slid in from the right over the settings, which closed
+    first. Now each is a page of the settings window - opened from its section's row or from elsewhere (the model
+    picker, the first run, an error) - its section lit on the left and an arrow back to it; the window never closes
+    on the way. The texts the person reads say no development words (З12: «этап 9», «(L0)»)."""
+    from PySide6.QtCore import SIGNAL, QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+    from app.ui.model_setup import BUDGETS, ROLES
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        quick.window.show()
+        quick.window.requestActivate()
+        win = quick.window.findChild(QObject, "settingsWindow")
+        area = item_named(win.property("contentItem"), "settingsArea")
+        nav = item_named(win.property("contentItem"), "settingsNav")
+        models = quick.window.findChild(QObject, "settingsModels")
+        QMetaObject.invokeMethod(models, "open")
+        wait_until(lambda: models.property("opened"))
+        closings = []
+        QObject.connect(win, SIGNAL("closed()"), lambda: closings.append(True))  # the old way closed it first
+        click(quick.window, item_named(models, "openModelSettings"))  # a section's row: the page in the same window
+        nested = quick.window.findChild(QObject, "modelsSheet")
+        wait_until(lambda: nested.property("opened"))
+        assert win.property("opened") and closings == [] and not models.property("visible")
+        assert item_named(nav, "settings_models").property("chosen")  # its section is lit
+        back = item_named(nested, "sheetBack")
+        assert back.property("visible")
+        click(quick.window, back)
+        wait_until(lambda: models.property("opened") and not nested.property("visible"))
+        assert win.property("opened") and closings == []
+
+        for ui, name, section in (("model-settings", "modelsSheet", "models"),
+                                  ("install-models", "installSheet", "models"),
+                                  ("setup", "wizardSheet", "models"), ("programs", "programsSheet", "agent"),
+                                  ("agent-access", "agentAccessSheet", "agent"), ("check-system", "checkSheet", "hub"),
+                                  ("transfer", "transferSheet", "transfer")):  # fmt: skip
+            app.openUi(ui)  # from elsewhere: the same window, at the page
+            page = quick.window.findChild(QObject, name)
+            wait_until(lambda p=page: p.property("opened"))
+            assert win.property("opened"), name
+            assert page.parentItem() == area and page.property("width") == area.property("width"), name
+            assert item_named(nav, f"settings_{section}").property("chosen"), name
+            assert item_named(page, "sheetBack").property("visible"), name
+        assert closings == []
+        QMetaObject.invokeMethod(win, "close")
+        wait_until(lambda: closings == [True])  # the ear hears a closing: none came before
+        assert not [hint for _role, _name, hint in ROLES if "этап" in hint]
+        assert not [label for _name, label in BUDGETS if "(L" in label]
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_chats_rows_are_used_again_and_forget_their_state(qapp):
     """2026-11-05 («прокрутка иногда лагает»): the chat uses a row that leaves the view again for one that comes in -
     measured at 2560×1400, the longest frames while scrolling a 1000-message chat went from ~25 ms to ~15. A row used

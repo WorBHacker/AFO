@@ -5,12 +5,11 @@ import QtQuick.Dialogs
 // «Установка моделей» (10.1, D37): local models from Hugging Face into llama-swap with one button. The curated list
 // says for each model the variant this computer runs best and whether it fits the video memory; «Варианты» shows
 // them all; the search finds any GGUF model; «Установки» shows the downloads, their pause and the trial run.
-Sheet {
+SettingsPage {  // a page of the settings window, an arrow back to its section (Д2.4)
     id: sheet
     objectName: "installSheet"
     title: qsTr("Установка моделей")
     iconName: "download"
-    width: Math.min(820, (parent ? parent.width : 960) * 0.94)
 
     // the Studio led to a card (the fix after 0.1.15): the sheet scrolls to it once, when it is open and the card is
     // made - its cards are made anew at each change of the list, so a little later, once they are laid out
@@ -32,7 +31,7 @@ Sheet {
         target: Installer
         function onShownAsked() { sheet.revealShown = true }
     }
-    onOpened: if (sheet.revealShown) revealTimer.restart()
+    onShown: if (sheet.revealShown) revealTimer.restart()
     onClosed: sheet.revealShown = false
 
     // «Установить» - and once pressed, in its place: «Пауза» / «Продолжить» and ✕ to cancel (2026-10-28, the user's

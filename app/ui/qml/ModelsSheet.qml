@@ -5,12 +5,11 @@ import QtQuick.Dialogs
 // The models' settings (D39): for the chosen model - shown in the picker or not, its own name, what it can do, its
 // prices, the answer's parameters its provider takes (with the presets), the default reasoning depth and a system
 // prompt; «Все модели» - the general system prompt. Save makes a new version; an earlier one comes back from the list.
-Sheet {
+SettingsPage {  // a page of the settings window, an arrow back to its section (Д2.4)
     id: sheet
     objectName: "modelsSheet"
-    title: qsTr("Модели")
+    title: qsTr("Настройка моделей")
     iconName: "sliders"
-    width: Math.min(760, (parent ? parent.width : 960) * 0.92)
 
     function openFor(modelId) { ModelSetup.open(modelId); open() }
     // the line under the input (stage 40): the model's settings, at its context - llama-swap's launch of a local
@@ -30,7 +29,7 @@ Sheet {
             contextShown = field ? field.objectName : "launchSection"
         })
     }
-    onOpened: showContextIfAsked()
+    onShown: showContextIfAsked()
     Connections {
         target: ModelSetup
         function onChanged() { sheet.showContextIfAsked() }

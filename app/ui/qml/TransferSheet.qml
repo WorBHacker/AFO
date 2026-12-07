@@ -3,17 +3,16 @@ import QtQuick.Controls.Basic
 
 // «Загрузка настроек» (D46, step 13.10): what a settings file would do, part by part, before anything is written.
 // A part can be left out; the parts behind the connections' password ask for it here; loading never removes.
-Sheet {
+SettingsPage {  // a page of the settings window, an arrow back to its section (Д2.4)
     id: sheet
     objectName: "transferSheet"
     title: qsTr("Загрузка настроек")
     iconName: "download"
-    width: Math.min(640, (parent ? parent.width : 960) * 0.92)
     onClosed: Transfer.close()
 
     Connections {
         target: Transfer
-        function onFinished() { sheet.close() }
+        function onFinished() { sheet.backTo.open() }  // back to «Перенос»
     }
 
     function tone(t) {
@@ -161,7 +160,7 @@ Sheet {
         }
         PlainButton {
             text: qsTr("Отмена")
-            onClicked: sheet.close()
+            onClicked: sheet.backTo.open()
         }
     }
 }

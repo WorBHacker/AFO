@@ -444,7 +444,7 @@
 
 ### app/ui/qml/ — экраны и элементы окна
 
-- `app/ui/qml/AgentAccessSheet.qml` — лист: папки и сайты для агента
+- `app/ui/qml/AgentAccessSheet.qml` — страница настроек: папки и сайты для агента («Агент», Д2.4)
 - `app/ui/qml/AgentComposer.qml` — поле ввода режима «Агент»
 - `app/ui/qml/AgentView.qml` — основная область режима «Агент»
 - `app/ui/qml/AgentsSheet.qml` — лист агентов хаба
@@ -455,7 +455,7 @@
 - `app/ui/qml/CardSheet.qml` — редактор карточки проекта
 - `app/ui/qml/ChatFolderBar.qml` — полоса папки чата
 - `app/ui/qml/ChatView.qml` — беседа
-- `app/ui/qml/CheckSheet.qml` — лист проверки системы
+- `app/ui/qml/CheckSheet.qml` — страница настроек: проверка системы («Хаб и хранение», Д2.4)
 - `app/ui/qml/Chip.qml` — компактная кнопка в поле ввода
 - `app/ui/qml/CodeBlock.qml` — блок кода в ответе
 - `app/ui/qml/CodeEditor.qml` — редактируемый текст вкладки
@@ -482,7 +482,7 @@
 - `app/ui/qml/ImproveSheet.qml` — лист «Улучшить ролик»: размер, движение, губы, камера, предмет, формат, части
 - `app/ui/qml/Icon.qml` — значок с цветом темы
 - `app/ui/qml/IconButton.qml` — плоская кнопка-значок
-- `app/ui/qml/InstallSheet.qml` — лист установки моделей
+- `app/ui/qml/InstallSheet.qml` — страница настроек: установка моделей («Модели», Д2.4)
 - `app/ui/qml/Kbd.qml` — подсказка клавиш
 - `app/ui/qml/KeysSection.qml` — раздел ключей API агента
 - `app/ui/qml/LoginElsewhere.qml` — при входе в Windows запускается другая копия AFO: её папка и «Запускать эту»
@@ -492,13 +492,13 @@
 - `app/ui/qml/MemorySheet.qml` — лист памяти агента
 - `app/ui/qml/MenuPopup.qml` — маленькое меню
 - `app/ui/qml/Meter.qml` — подпись, полоска и значение
-- `app/ui/qml/ModelsSheet.qml` — лист настроек моделей
+- `app/ui/qml/ModelsSheet.qml` — страница настроек: настройка моделей («Модели», Д2.4)
 - `app/ui/qml/NewProgramPopup.qml` — вопрос о новой программе
 - `app/ui/qml/OnOff.qml` — единственный выключатель окна (Д0.3а): дорожка с ползунком и название; положение —
   владельца, щелчок только просит `switched(on)`
 - `app/ui/qml/PlainButton.qml` — кнопка окна (Д0.3б): главная, обычная, тихая, «опасная»; без слов — квадрат со значком;
   `waitsFor` — поле, которого ждёт главная
-- `app/ui/qml/ProgramsSheet.qml` — лист программ для агента
+- `app/ui/qml/ProgramsSheet.qml` — страница настроек: программы для агента («Агент», Д2.4)
 - `app/ui/qml/ProjectSheet.qml` — настройки проекта
 - `app/ui/qml/ProjectView.qml` — основная область проектов
 - `app/ui/qml/ProjectsPanel.qml` — боковая панель проектов
@@ -537,11 +537,11 @@
 - `app/ui/qml/Thinking.qml` — размышления модели
 - `app/ui/qml/TitleBar.qml` — заголовок окна
 - `app/ui/qml/ToolCalls.qml` — вызовы инструментов в ответе
-- `app/ui/qml/TransferSheet.qml` — загрузка настроек
+- `app/ui/qml/TransferSheet.qml` — страница настроек: загрузка настроек из файла («Перенос», Д2.4)
 - `app/ui/qml/UserMessage.qml` — сообщение пользователя
 - `app/ui/qml/StudioView.qml` — экран «Студия»: картинки и видео (48.7; был лист «Нарисовать»)
 - `app/ui/qml/WaitingPopup.qml` — кто ждёт ответа, «Недавно заблокировано»
-- `app/ui/qml/WizardSheet.qml` — мастер первого запуска
+- `app/ui/qml/WizardSheet.qml` — страница настроек: мастер первого запуска («Модели», Д2.4)
 
 ### app/ui/icons/ и app/ui/fonts/ — значки и шрифты
 

@@ -99,7 +99,7 @@ SettingsPage {
             PlainButton {
                 iconName: "sparkle"
                 text: qsTr("Мастер…")
-                onClicked: { sheet.close(); App.openUi("setup") }
+                onClicked: App.openUi("setup")
             }
         }
         Repeater {

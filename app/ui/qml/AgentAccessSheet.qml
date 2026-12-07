@@ -5,12 +5,11 @@ import QtQuick.Dialogs
 // What the autonomous agent may reach beyond projects (stage 9.4, D40): folders - read, or written with your
 // approval - and the sites it may call without asking. Everything else on the disk and the network stays closed or
 // asked each time.
-Sheet {
+SettingsPage {  // a page of the settings window, an arrow back to its section (Д2.4)
     id: sheet
     objectName: "agentAccessSheet"
     title: qsTr("Папки и сайты для агента")
     iconName: "folder"
-    width: Math.min(640, (parent ? parent.width : 960) * 0.92)
     onAboutToShow: Autonomy.loadAccess()
 
     Text {
