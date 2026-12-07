@@ -178,3 +178,71 @@ def test_the_mark_lives_from_the_window_shown_to_its_first_frame(qapp, tmp_path)
     finally:
         view.close()
         view.deleteLater()
+
+
+DRAWS = """
+import json, os, sys, time
+os.environ["QT_QPA_PLATFORM"] = "windows"  # Direct3D needs a real window: offscreen, Qt draws with the processor
+from pathlib import Path
+from PySide6.QtCore import Qt
+from app.ui import graphics
+found = graphics.found_adapters()
+warp = next(i for i, a in enumerate(found) if a["software"])  # Windows' own renderer: on any Windows, CI's too
+graphics.use(graphics.Drawing("integrated", warp, found[warp]["name"], "the test"))
+from PySide6.QtWidgets import QApplication
+app = QApplication([])  # as python -m app
+from app.ui.main import QuickApp
+from common.paths import data_paths
+root = data_paths().ensure().root
+quick = QuickApp(app, data_paths().ensure(), connect=False, hidden=True)
+window = quick.window
+window.setFlags(window.flags() | Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
+window.setOpacity(0.0)  # seen by nobody, drawn all the same
+window.resize(1200, 800)
+first = graphics.FirstFrame(window, root, "integrated")
+window.show()
+marked = (root / graphics.MARK).exists()
+
+
+def settle(seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.01)
+
+
+end = time.monotonic() + 30
+while not first.drawn and time.monotonic() < end:
+    app.processEvents()
+    time.sleep(0.01)
+looks = []
+for step in ("chats", "settings", "studio", "agent"):  # the frosted glass, the settings window, the Studio's canvas
+    if step == "settings":
+        quick.controller.openUi("settings-look")
+    else:
+        quick.controller.setMode(step)
+    settle(1.0)
+    image = window.grabWindow()
+    colours = {image.pixelColor(x, y).name() for x in range(0, image.width(), 40) for y in range(0, image.height(), 40)}
+    looks.append([step, image.width(), image.height(), len(colours)])
+print(json.dumps({"api": window.rendererInterface().graphicsApi().name, "drawn": first.drawn, "marked": marked,
+                  "left": (root / graphics.MARK).exists(), "looks": looks, "warnings": quick.warnings}))
+sys.stdout.flush()
+os._exit(0)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Direct3D: Windows")
+def test_the_window_is_built_and_drawn_by_direct3d():
+    """Д6.5: the second way the window is drawn - Direct3D 11 - on Windows' own renderer (Microsoft Basic Render
+    Driver: on every Windows, GitHub's too), a real window in a process of its own, as `python -m app` starts it:
+    the mark from its showing to its first frame (Д6.3), the chat, the settings window, the Studio and the agent drawn
+    (each a picture of many colours), no QML warning. The window is seen by nobody: no opacity, no taskbar."""
+    done = subprocess.run([sys.executable, "-c", DRAWS], cwd=PROJECT_ROOT, capture_output=True, text=True,
+                          encoding="utf-8", timeout=120)  # fmt: skip
+    assert done.returncode == 0, done.stderr[-3000:]
+    said = json.loads(done.stdout.strip().splitlines()[-1])
+    assert said["api"] == "Direct3D11" and said["drawn"] and said["marked"] and not said["left"], said
+    for step, width, height, colours in said["looks"]:
+        assert (width, height) == (1200, 800) and colours > 5, (step, colours)
+    assert said["warnings"] == []
