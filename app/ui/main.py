@@ -114,7 +114,9 @@ class QuickApp:
         """`hidden` - started in the tray (43.1, Windows' login): the window comes when asked (show_window)."""
         self.single = None  # this AFO's ear for a second start (app/single.py), set by `python -m app`
         self.settings = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
-        self.theme = Theme(str(self.settings.value("ui/theme", "system")))
+        self.theme = Theme(
+            str(self.settings.value("ui/theme", "system")), str(self.settings.value("ui/motion", "system"))
+        )
         self.controller = Controller(paths, self.settings, self.theme)
         video_surface.register()  # a video's picture, drawn by the CPU (48.12.7)
         self.engine = QQmlApplicationEngine()

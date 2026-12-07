@@ -433,7 +433,8 @@
 - `app/ui/tasks_view.py` — доска координатора
 - `app/ui/term_screen.py` — экран терминала
 - `app/ui/terminals.py` — панель терминалов
-- `app/ui/theme.py` — тема для QML: цвета, шрифты, размеры по именам (`Theme.radius.md`, `Theme.font.sm`…)
+- `app/ui/theme.py` — тема для QML: цвета, шрифты, размеры по именам (`Theme.radius.md`, `Theme.font.sm`…),
+  движение — `Theme.move`, при «меньше движения» (Windows или `ui/motion`) все 0 и `Theme.still` (Д1.5)
 - `app/ui/transfer_view.py` — перенос настроек
 - `app/ui/translator.py` — перевод QML
 - `app/ui/units.py` — позиции Qt (UTF-16) и индексы Python: одна пара на всё окно (ВО49)
@@ -445,7 +446,7 @@
 - `app/ui/qml/AgentComposer.qml` — поле ввода режима «Агент»
 - `app/ui/qml/AgentView.qml` — основная область режима «Агент»
 - `app/ui/qml/AgentsSheet.qml` — лист агентов хаба
-- `app/ui/qml/ApprovalBanner.qml` — карточка разрешений над беседой
+- `app/ui/qml/ApprovalBanner.qml` — карточка разрешений над беседой; уходя, не принимает щелчков (Д1.5)
 - `app/ui/qml/ApprovalCard.qml` — один запрос разрешения
 - `app/ui/qml/AssistantMessage.qml` — ответ модели
 - `app/ui/qml/BudgetsSheet.qml` — лист бюджетов

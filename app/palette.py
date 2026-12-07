@@ -161,7 +161,7 @@ FONT_SIZES = {"xs": 11, "sm": 12, "md": 13, "lg": 14, "xl": 16, "xl2": 18, "xl3"
 # px between the items of a row or a column
 GAPS = {"hair": 1, "xxs": 2, "xs": 4, "sm": 6, "md": 8, "lg": 10, "xl": 12, "xl2": 14, "xl3": 16, "xl4": 18,
         "xl5": 28}  # fmt: skip
-MOVES = {"fast": 90, "normal": 120, "slow": 160}  # ms: a hover, a popup's opening, a banner's
+MOVES = {"fast": 120, "normal": 200, "slow": 320}  # ms (Д1.5): a hover or a press, a menu or a sheet, a window
 SIZES = {"radius": RADII, "font": FONT_SIZES, "gap": GAPS, "move": MOVES}  # what Theme gives QML, by these names
 
 # shape

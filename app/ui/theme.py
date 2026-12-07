@@ -1,4 +1,4 @@
-"""The theme for QML (D36): the current palette as a colour map, the mode, the fonts.
+"""The theme for QML (D36): the current palette as a colour map, the mode, the fonts, the sizes and the moves.
 
 "system" follows Windows and switches with it; "light" and "dark" are fixed and are also told to Qt, so the
 window's native parts (its frame, scroll gestures) match. Message HTML carries colours inside it, so whoever
@@ -8,6 +8,7 @@ shows HTML listens to `changed` and renders again.
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import asdict
 from pathlib import Path
 
@@ -17,6 +18,24 @@ from PySide6.QtGui import QFontDatabase, QGuiApplication
 from .. import palette
 
 MODES = ["system", "light", "dark"]
+# moves (Design.md, Д1.5): "system" - as Windows says, "on", "off" - nothing moves; app.ini's ui/motion, read at the
+# start (its switch comes with the settings window, Д2.3)
+MOTIONS = ["system", "on", "off"]
+SPI_GETCLIENTAREAANIMATION = 0x1042
+
+
+def system_animates() -> bool:
+    """Windows' «Анимация в Windows» (Специальные возможности → Визуальные эффекты): off is the person asking for less
+    motion. Elsewhere yes - a Mac's own setting is the Mac branch's."""
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    from ctypes import wintypes
+
+    found = wintypes.BOOL(True)
+    if not ctypes.windll.user32.SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, ctypes.byref(found), 0):
+        return True
+    return bool(found.value)
 
 
 def qml_colour(value: str) -> str:
@@ -62,12 +81,14 @@ def pick_font(families: list[str]) -> str:
 class Theme(QObject):
     changed = Signal()
 
-    def __init__(self, mode: str = "system", parent=None):
+    def __init__(self, mode: str = "system", motion: str = "system", parent=None):
         super().__init__(parent)
         self._mode = mode if mode in MODES else "system"
         self._ui_font = pick_font(palette.UI_FONTS)
         self._mono_font = pick_font(palette.MONO_FONTS)
-        self._sizes = {kind: constants(f"Sizes_{kind}", values, self) for kind, values in palette.SIZES.items()}
+        self._still = motion == "off" or (motion != "on" and not system_animates())
+        sizes = dict(palette.SIZES, move=dict.fromkeys(palette.MOVES, 0) if self._still else palette.MOVES)
+        self._sizes = {kind: constants(f"Sizes_{kind}", values, self) for kind, values in sizes.items()}
         QGuiApplication.styleHints().colorSchemeChanged.connect(self._system_changed)
         self._apply()
 
@@ -129,3 +150,8 @@ class Theme(QObject):
     @Property(QObject, constant=True)
     def move(self) -> QObject:
         return self._sizes["move"]
+
+    @Property(bool, constant=True)
+    def still(self) -> bool:
+        """Less motion asked: every move is 0 ms, and what only blinks (Pulse) stands."""
+        return self._still

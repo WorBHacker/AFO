@@ -8,6 +8,6 @@ Timer {
     property real low: 0.35
     interval: 700
     repeat: true
-    onTriggered: if (target) target.opacity = target.opacity < 1 ? 1 : low
+    onTriggered: if (target && !Theme.still) target.opacity = target.opacity < 1 ? 1 : low  // less motion: no blink
     onRunningChanged: if (!running && target) target.opacity = 1
 }

@@ -2590,6 +2590,108 @@ def test_the_sizes_come_to_qml_by_name_from_one_place(qapp):
         assert made.property(f"{kind}_{name}") == value, (kind, name)
 
 
+def test_moves_follow_the_rule_and_stand_still_where_less_motion_is_asked(qapp):
+    """Design.md, Д1.5: a hover or a press 120 ms, a menu or a sheet 200, a window 320. Where the person asks for
+    less motion - Windows' «Анимация в Windows» off, or app.ini's ui/motion «off» - nothing moves: a menu and a sheet
+    are there at once, a busy dot does not blink."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui import theme as theme_module
+    from app.ui.main import QuickApp
+
+    names = ("fast", "normal", "slow")
+    moving, still = Theme("dark", "on"), Theme("dark", "off")
+    assert [moving.move.property(n) for n in names] == [120, 200, 320] and not moving.property("still")
+    assert [still.move.property(n) for n in names] == [0, 0, 0] and still.property("still")
+    assert Theme("dark").property("still") == (not theme_module.system_animates())  # this computer's own setting
+    for setting, at_once in (("off", True), ("on", False)):
+        paths = data_paths().ensure()
+        ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
+        ini.setValue("ui/motion", setting)
+        ini.sync()
+        quick = QuickApp(qapp, paths, connect=False)
+        try:
+            app = quick.controller
+            app.attach(FakeClient(), start_events=False)
+            wait_until(lambda a=app: not a.bg.busy)
+            menu = quick.window.findChild(QObject, "chatModeMenu")
+            QMetaObject.invokeMethod(menu, "open")
+            QApplication.processEvents()
+            assert (menu.property("opacity") == 1) == at_once, setting
+            QMetaObject.invokeMethod(menu, "close")
+            wait_until(lambda m=menu: not m.property("visible"))
+            sheet = quick.window.findChild(QObject, "settingsSheet")
+            QMetaObject.invokeMethod(sheet, "open")
+            QApplication.processEvents()
+            assert (sheet.property("position") == 1) == at_once, setting
+        finally:
+            quick.close()
+    from pathlib import Path
+
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+
+    qml = QUrl.fromLocalFile(str(Path("app/ui/qml").resolve())).toString()
+    for theme, blinks in ((moving, True), (still, False)):
+        engine = QQmlEngine()
+        engine.rootContext().setContextProperty("Theme", theme)
+        component = QQmlComponent(engine)
+        pulse = "Item { Pulse { target: parent; interval: 20; running: true } }"
+        component.setData(f'import QtQuick\nimport "{qml}"\n{pulse}'.encode(), QUrl())
+        dot = component.create()
+        assert dot is not None, component.errors()
+        seen = set()
+        end = time.monotonic() + 0.3
+        while time.monotonic() < end:
+            QApplication.processEvents()
+            seen.add(dot.property("opacity"))
+            time.sleep(0.005)
+        assert (len(seen) > 1) == blinks, seen
+
+
+def test_an_approval_card_that_fades_out_takes_no_click(qapp):
+    """Д1.5: leaving the chats, the open chat's approval card fades out over the next mode (320 ms), and until it was
+    quite gone it took the clicks there - its comment field got the press meant for the Studio's «Видео» under it
+    (the every-switch test lost that click now and then once the moves grew longer). A card nobody wants any more
+    takes no click and no key."""
+    from PySide6.QtCore import QObject, QPoint, QPointF
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    paths = data_paths().ensure()
+    ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
+    ini.setValue("ui/motion", "on")
+    ini.sync()
+    quick = QuickApp(qapp, paths, connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False  # the question about a new program would cover the Studio's top
+        client.pending = [APPROVAL]
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.approvals.count == 1)
+        window.resize(1100, 800)
+        window.show()
+        window.requestActivate()  # offscreen, a field takes the keyboard only in an active window
+        wait_until(window.isActive)
+        opened(app)
+        banner = window.findChild(QObject, "approvalBanner")
+        wait_until(lambda: window.grabWindow() is not None and banner.property("opacity") == 1)
+        comment = window.findChild(QObject, "approvalComment")
+        window.contentItem().forceActiveFocus()  # the card took the keyboard when it came: not where the press lands
+        middle = comment.mapToScene(QPointF(comment.width() / 2, comment.height() / 2))
+        app.setMode("studio")
+        window.grabWindow()
+        assert banner.property("opacity") > 0 and not banner.property("wanted")  # on its way out
+        QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         QPoint(int(middle.x()), int(middle.y())), 1)  # fmt: skip
+        QApplication.processEvents()
+        assert not comment.property("activeFocus")
+    finally:
+        quick.close()
+
+
 SIZE_BY_NUMBER = re.compile(
     r"(?<!\w)(radius|pixelSize|spacing|rowSpacing|columnSpacing|duration): (\d+(?:\.\d+)?)(?=\s*(?:;|}|$|//))", re.M
 )

@@ -224,7 +224,8 @@ def named(popups: list[QObject]) -> list[tuple[QObject, str]]:
 
 
 def window(qapp, size: tuple[int, int] = SIZE):
-    """The window on the tests' fake hub, as the person sees it at first: the dark theme, a usual screen."""
+    """The window on the tests' fake hub, as the person sees it at first: the dark theme, a usual screen. Nothing
+    moves (Д1.5, ui/motion «off»): a menu is shot open, not on its way."""
     from app.ui.main import QuickApp
     from common.paths import data_paths
     from tests.test_ui import FakeClient
@@ -232,6 +233,7 @@ def window(qapp, size: tuple[int, int] = SIZE):
     paths = data_paths().ensure()
     ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
     ini.setValue("ui/theme", "dark")
+    ini.setValue("ui/motion", "off")
     ini.sync()
     quick = QuickApp(qapp, paths, connect=False)
     client = FakeClient()

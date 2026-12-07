@@ -21,6 +21,9 @@ Drawer {
     height: parent ? parent.height : 600
     modal: true
     Overlay.modal: Rectangle { color: Theme.p.scrim }
+    // a sheet comes in as a menu does (Д1.5), not at the style's own speed; less motion asked - at once
+    enter: Transition { NumberAnimation { duration: Theme.move.normal; easing.type: Easing.OutCubic } }
+    exit: Transition { NumberAnimation { duration: Theme.move.fast; easing.type: Easing.OutCubic } }
 
     background: Rectangle {
         color: Theme.p.panel
