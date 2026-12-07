@@ -59,11 +59,6 @@ SettingsPage {
                 onClicked: App.askUnloadLocal()
             }
         }
-        SettingRow {
-            title: qsTr("Остановить хаб и выйти")
-            hint: qsTr("Остановятся окно, хаб, модели и llama-swap")
-            PlainButton { kind: "danger"; iconName: "power"; text: qsTr("Остановить…"); onClicked: App.stopHub() }
-        }
         SettingLink {
             objectName: "openCheck"
             iconName: "activity"
@@ -134,5 +129,25 @@ SettingsPage {
         color: Theme.p.faint
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.sm
+    }
+
+    // what cannot be taken back: a card of its own at the bottom, in the error colour; the button asks first (Design.md,
+    // Д2.5 - З11: «Остановить хаб и выйти» stood among the ordinary buttons)
+    SettingCard {
+        objectName: "dangerCard"
+        danger: true
+        title: qsTr("Осторожно")
+        SettingRow {
+            title: qsTr("Остановить хаб и выйти")
+            hint: qsTr("Остановятся окно, хаб, модели и llama-swap")
+            more: qsTr("Идущие ответы и работа «Студии» прервутся, загрузки моделей встанут на паузу, модели выгрузятся. AFO сначала спросит.")
+            PlainButton {
+                objectName: "hubStop"
+                kind: "danger"
+                iconName: "power"
+                text: qsTr("Остановить…")
+                onClicked: App.stopHub()
+            }
+        }
     }
 }

@@ -9332,6 +9332,52 @@ def test_what_a_section_leads_to_is_a_page_of_the_same_window_with_an_arrow_back
         quick.close()
 
 
+def test_stopping_the_hub_is_a_red_card_at_the_bottom_and_asks_first(qapp):
+    """Design.md, Д2.5 (З11): «Остановить хаб и выйти» stood among «Обновить» and «Выгрузить» in the hub's card. Now
+    it is a card of its own, the last on «Хаб и хранение», its heading and outline in the error colour; its button
+    asks before anything stops, and «Нет» leaves everything as it was."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    class Stopping(FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.shutdowns: list[bool] = []
+
+        def shutdown(self, everything: bool = False):
+            self.shutdowns.append(everything)
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = Stopping()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        quick.window.show()
+        hub = quick.window.findChild(QObject, "settingsHub")
+        QMetaObject.invokeMethod(hub, "open")
+        wait_until(lambda: hub.property("opened"))
+        quick.window.grabWindow()
+        card = item_named(hub, "dangerCard")
+        assert card is not None and card.property("danger")
+        cards = [i for i in items_below(hub) if i.property("danger") is not None and i.property("visible")]
+        assert max(cards, key=lambda c: scene_box(c).y()) == card  # the last on the page
+        stop = item_named(card, "hubStop")
+        assert stop.property("kind") == "danger"
+        stops = [i for i in items_below(hub) if i.property("text") == "Остановить…" and i.property("kind") is not None]
+        assert stops == [stop]  # not also among the ordinary buttons
+        click(quick.window, stop)
+        wait_until(lambda: (app.question or {}).get("title") == "Остановить хаб?")
+        app.answer(False)
+        for _ in range(20):
+            QApplication.processEvents()
+        assert not app.quitting and not client.shutdowns and hub.property("opened")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_chats_rows_are_used_again_and_forget_their_state(qapp):
     """2026-11-05 («прокрутка иногда лагает»): the chat uses a row that leaves the view again for one that comes in -
     measured at 2560×1400, the longest frames while scrolling a 1000-message chat went from ~25 ms to ~15. A row used
