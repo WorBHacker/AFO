@@ -81,6 +81,17 @@ RENDER_INTERVAL_MAX_MS = 1000
 THINK_TICK_MS = 100
 FLASH_MS = 6000
 MOVED_FLASH_MS = 20000  # the hub on another port (43.9): long enough to read and note the address
+FELL_FLASH_MS = 15000  # the window fell back to the processor (Design.md, Д6.3)
+FELL_SAID = {  # the way the last start was drawn with and never showed the window
+    "card": N_(
+        "Прошлый запуск на видеокарте не показал окно — теперь рисует процессор. Попробовать снова: "
+        "«Настройки → Вид → Отрисовка»"
+    ),
+    "integrated": N_(
+        "Прошлый запуск на встроенной графике не показал окно — теперь рисует процессор. Попробовать "
+        "снова: «Настройки → Вид → Отрисовка»"
+    ),
+}
 MODES = ("chats", "projects", "agent", "studio")  # «Студия» (48.7а): pictures and videos on a screen of their own
 DRAFTS_KEY = "chat/drafts"  # app.ini: what was typed in each chat and not sent - kept across switches and crashes
 NEW_CHAT = "new"  # the drafts' key of a chat not made yet
@@ -229,6 +240,7 @@ class Controller(QObject):
         # the scenes' one clock (Design.md, Д5.2) and the person's «Уютные сценки» (Д5.3)
         shown = str(settings.value("ui/scenes", "on")).strip().lower() not in ("off", "false")  # a file's word too
         self.scenes = Scenes(shown=shown, parent=self)
+        self.graphics_fell = ""  # set by `python -m app`: the drawing this start fell back from, told once (Д6.3)
         self.bg = Background(self)
         self.bg.error.connect(self.show_error)
         self.client: HubClient | None = None
@@ -692,6 +704,12 @@ class Controller(QObject):
             self.flash(said, ms=MOVED_FLASH_MS)
             self.noticed.emit("AFO", said)
 
+    def _tell_fell(self) -> None:
+        """Once, as the window has its hub: the last start on graphics never showed the window (Д6.3)."""
+        if self.graphics_fell in FELL_SAID:
+            self.flash(tr(FELL_SAID[self.graphics_fell]), ms=FELL_FLASH_MS)
+        self.graphics_fell = ""
+
     @Property(str, notify=hubChanged)
     def hubTooltip(self) -> str:
         where = self.client.base_url if self.client else tr("адрес ещё не известен")
@@ -977,6 +995,7 @@ class Controller(QObject):
         self._set_hub("up")
         self._set_flash("")
         self._tell_moved()
+        self._tell_fell()
         self.reload_all()
 
     def _on_connected(self, connected: bool) -> None:

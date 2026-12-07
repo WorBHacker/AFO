@@ -54,7 +54,10 @@ def main(argv: list[str] | None = None) -> int:
     if sys.platform == "win32":
         # the taskbar groups the window as AFO, not as python.exe
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
-    graphics.use(graphics.choose(QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)))  # Д6.2
+    # what draws the window (Design.md, Д6): the one AFO reads and keeps the mark of a window that never drew (Д6.3)
+    root = paths.root if lock is not None else None
+    drawing = graphics.choose(QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat), root)
+    graphics.use(drawing)
     app = QApplication(sys.argv[:1])  # QtWidgets for the tray icon and its menu (D21); QML runs on it
     app.setApplicationName("AFO")
     app.setWindowIcon(brand.icon())
@@ -67,6 +70,9 @@ def main(argv: list[str] | None = None) -> int:
     log.info("language: %s", language)
     hidden = args.tray and QSystemTrayIcon.isSystemTrayAvailable()  # no tray: the window, or AFO could not be found
     quick = QuickApp(app, paths, connect=not args.smoke, hidden=hidden)
+    if drawing.index >= 0 and root is not None:  # drawn by graphics: its mark from its showing to its first frame
+        graphics.FirstFrame(quick.window, root, drawing.way)
+    quick.controller.graphics_fell = drawing.fell
     if single is not None:
         quick.single = single
         single.asked.connect(quick.asked)

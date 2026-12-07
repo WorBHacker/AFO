@@ -1988,6 +1988,8 @@
  "Прочитай изменения в проекте (git diff) и напиши, что стоит поправить": "Read the changes in the project (git diff) and write what is worth fixing",
  "Прочитать": "Read aloud",
  "Прочитать заново у llama-swap и поставщиков": "Read it again from llama-swap and the providers",
+ "Прошлый запуск на видеокарте не показал окно — теперь рисует процессор. Попробовать снова: «Настройки → Вид → Отрисовка»": "The last start on the graphics card showed no window - the processor draws now. To try again: “Settings → Look → Drawing”",
+ "Прошлый запуск на встроенной графике не показал окно — теперь рисует процессор. Попробовать снова: «Настройки → Вид → Отрисовка»": "The last start on the integrated graphics showed no window - the processor draws now. To try again: “Settings → Look → Drawing”",
  "Прошу Strata подготовить модель заново…": "Asking Strata to prepare the model again…",
  "Прошу модель вызвать инструмент… Локальная может загружаться минуту-другую.": "Asking the model to call a tool… A local one may load for a minute or two.",
  "Пусто — диктор в этой сцене молчит. Около 11 знаков на секунду сцены": "Empty — the narrator is silent in this scene. About 11 characters for each second of the scene",

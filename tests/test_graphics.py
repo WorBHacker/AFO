@@ -5,12 +5,14 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QSettings
 
 from app.ui import graphics
+from tests.test_ui import qapp  # noqa: F401 - the qapp fixture: offscreen, the processor draws
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -119,3 +121,60 @@ def test_what_qt_is_asked_for_at_the_start(way, index, api, backend):
         assert (said["index"], said["vblank"]) == (str(index), "1")
     else:
         assert said["index"] is None and said["vblank"] is None
+
+
+def test_a_window_on_graphics_that_never_drew_falls_back_to_the_processor(tmp_path):
+    """Д6.3: a mark left in the data folder - a window drawn by graphics was shown and never drew its first frame (a
+    crash, a driver that would not). This start the processor draws and says so once; that way is not tried again
+    until the person chooses a way (Д6.4); another way is."""
+    settings = QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat)
+    settings.setValue(graphics.SETTING, "card")
+    mark = tmp_path / graphics.MARK
+    mark.write_text("card 4242", encoding="utf-8")
+    fell = graphics.choose(settings, tmp_path, USERS_PC)
+    assert (fell.way, fell.index, fell.fell) == ("cpu", -1, "card") and "never showed" in fell.why
+    assert not mark.exists() and settings.value(graphics.FELL_SETTING) == "card"
+    again = graphics.choose(settings, tmp_path, USERS_PC)  # the next start: still the processor, nothing to tell
+    assert (again.way, again.fell) == ("cpu", "")
+    settings.setValue(graphics.SETTING, "integrated")  # another way is tried
+    assert graphics.choose(settings, tmp_path, USERS_PC).way == "integrated"
+    settings.setValue(graphics.SETTING, "card")
+    graphics.chosen_again(settings)  # the person chose a way in the settings
+    assert (graphics.choose(settings, tmp_path, USERS_PC).way, settings.value(graphics.FELL_SETTING)) == ("card", None)
+    mark.write_text("", encoding="utf-8")  # a mark cut short: a fall all the same
+    assert graphics.choose(settings, tmp_path, USERS_PC).fell == "card"
+    assert graphics.choose(settings, None, USERS_PC).way == "cpu"  # a second start reads no mark, and the fall holds
+
+
+def test_the_mark_lives_from_the_window_shown_to_its_first_frame(qapp, tmp_path):  # noqa: F811
+    """Д6.3: written as the window is shown - a window started hidden in the tray writes none until it is shown -,
+    taken away at its first frame; another process's mark is not this one's to take."""
+    from PySide6.QtCore import QCoreApplication, QUrl
+    from PySide6.QtQuick import QQuickView
+
+    view = QQuickView()
+    view.setSource(QUrl("data:text/plain,"))
+    view.resize(200, 100)
+    first = graphics.FirstFrame(view, tmp_path, "card")
+    mark = tmp_path / graphics.MARK
+    try:
+        for _ in range(20):
+            QCoreApplication.processEvents()
+        assert not mark.exists() and not first.drawn  # hidden: nothing drawn, nothing to fall from
+        view.show()
+        assert mark.read_text(encoding="utf-8") == f"card {os.getpid()}"  # written as it is shown, before a frame
+        deadline = time.monotonic() + 10
+        while not first.drawn and time.monotonic() < deadline:
+            QCoreApplication.processEvents()
+        assert first.drawn and not mark.exists()
+        view.hide()
+        view.show()  # shown again: drawn already, no mark
+        for _ in range(20):
+            QCoreApplication.processEvents()
+        assert not mark.exists()
+        mark.write_text("card 4242", encoding="utf-8")
+        graphics.let_go(tmp_path)
+        assert mark.exists()  # another process's: a restart's new window
+    finally:
+        view.close()
+        view.deleteLater()

@@ -2092,6 +2092,24 @@ def test_models_chats_status_and_session(app):
     assert app.sessionText == "Сессия: 0 ток. · $0"
 
 
+def test_a_start_fallen_back_from_graphics_says_so_once(app):
+    """Design.md, Д6.3: the last start drawn by the card never showed the window - this one the processor draws, and
+    the window says it once, as it has its hub (the hub's own «Подключение…» would cover it before), with where to
+    try again; the next connection says nothing of it."""
+    app.graphics_fell = "card"
+    app.attach(FakeClient(), start_events=False)
+    wait_until(lambda: not app.bg.busy)
+    said = app.flashText
+    assert "видеокарте" in said and "процессор" in said and "Настройки → Вид → Отрисовка" in said
+    assert not app.flashError and app.activity.now["text"] == said
+    app.attach(FakeClient(), start_events=False)
+    wait_until(lambda: not app.bg.busy)
+    assert app.flashText != said
+    app.graphics_fell = "integrated"
+    app.attach(FakeClient(), start_events=False)
+    assert "встроенной графике" in app.flashText
+
+
 def test_the_window_says_the_hub_moved_off_its_port(qapp, tmp_path, monkeypatch):
     """43.9: another program held the hub's port, the hub listens on another one - the window says it once per new
     port (the flash and, with the window hidden in the tray, a notice), and «Настройки → Хаб» says it while it lasts:

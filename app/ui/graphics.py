@@ -12,6 +12,15 @@ The table, as the measurement on the user's PC left it (Д6.1, 2026-12-08):
   `QT_D3D_NO_VBLANK_THREAD` - the swap chain keeps the beat.
 - A video is decoded by the processor whatever draws (48.12). A Mac draws with the processor until Д8.3 (Metal, in
   the Mac branch).
+
+After a fall (Д6.3): a window drawn by graphics leaves a mark in the data folder as it is shown - its way and its
+process -, and its first frame takes it away; a window shown that never drew keeps it, however its run ended (the
+person quitting a blank window too). A mark found at the start of the one AFO: that window never drew - a crash, a
+driver that would not - and that way is not tried again until the person chooses a way in «Настройки → Вид →
+Отрисовка» (`ui/renderFell`); the processor draws, and the window says so once. The mark is written as the window is
+shown, not at the start: AFO started in the tray and never opened (Windows' login, then its shutdown) has drawn
+nothing and fallen from nothing. A second start (AFO already there) reads no mark: the living window's is its own.
+A window that drew its first frame and then stood is not seen so.
 """
 
 from __future__ import annotations
@@ -20,9 +29,10 @@ import logging
 import os
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QObject, QSettings, Slot
 from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
 
 log = logging.getLogger("app.ui.graphics")
@@ -33,6 +43,8 @@ CARD_MIB = 2048  # an adapter with this much memory of its own is a graphics car
 MICROSOFT = 0x1414  # Windows' own renderer on the processor
 ADAPTER_ENV = "QT_D3D_ADAPTER_INDEX"
 NO_VBLANK_ENV = "QT_D3D_NO_VBLANK_THREAD"
+FELL_SETTING = "ui/renderFell"  # the way a start was drawn with and showed no window: not tried until chosen again
+MARK = "graphics.trying"  # in the data folder: "<way> <pid>" of a start on graphics that has not drawn yet
 
 
 @dataclass(frozen=True)
@@ -41,6 +53,7 @@ class Drawing:
     index: int = -1  # the adapter's place in DXGI's list; -1 - the processor draws
     adapter: str = ""  # its name
     why: str = ""  # for the window's log
+    fell: str = ""  # the way the last start was drawn with and never showed the window - found at this start
 
 
 def asked(settings: QSettings) -> str:
@@ -87,10 +100,35 @@ def found_adapters() -> list[dict[str, Any]]:
         return []
 
 
-def choose(settings: QSettings) -> Drawing:
+def choose(settings: QSettings, root: Path | None = None, adapters: list[dict[str, Any]] | None = None) -> Drawing:
+    """The drawing of this start. `root` - the data folder, where a fallen start left its mark; `adapters` - DXGI's
+    (read here when not given)."""
+    fresh = ""
+    if root is not None:
+        mark = root / MARK
+        try:
+            left = mark.read_text(encoding="utf-8").split()
+        except OSError:
+            left = None
+        if left is not None:  # the start before never drew its first frame
+            fresh = left[0] if left and left[0] in ("integrated", "card") else "card"
+            settings.setValue(FELL_SETTING, fresh)
+            settings.sync()
+            mark.unlink(missing_ok=True)
+            log.warning("the last start, drawn by %s, never showed the window: the processor draws", fresh)
     if sys.platform != "win32":
         return Drawing("cpu", why="Metal comes with Д8.3" if sys.platform == "darwin" else "not Windows")
-    return decide(asked(settings), found_adapters())
+    drawing = decide(asked(settings), found_adapters() if adapters is None else adapters)
+    fell = str(settings.value(FELL_SETTING, "") or "")
+    if drawing.way != "cpu" and drawing.way == fell:
+        return Drawing("cpu", why=f"a start drawn by {fell} never showed the window; not tried until chosen again",
+                       fell=fresh)  # fmt: skip
+    return drawing
+
+
+def chosen_again(settings: QSettings) -> None:
+    """The person chose a way (Д6.4): a fallen one is tried again."""
+    settings.remove(FELL_SETTING)
 
 
 def use(drawing: Drawing) -> None:
@@ -108,3 +146,57 @@ def use(drawing: Drawing) -> None:
         os.environ.setdefault(VIDEO_DECODING_ENV, ",")
     log.info("the window is drawn by %s%s: %s", drawing.way, f" ({drawing.adapter}, DXGI {drawing.index})"
              if drawing.index >= 0 else "", drawing.why)  # fmt: skip
+
+
+def let_go(root: Path) -> None:
+    """This process's mark taken away: its first frame is drawn. Only its own."""
+    mark = root / MARK
+    try:
+        left = mark.read_text(encoding="utf-8").split()
+    except OSError:
+        return
+    if left[1:] == [str(os.getpid())]:
+        mark.unlink(missing_ok=True)
+
+
+class FirstFrame(QObject):
+    """The mark of a window drawn by graphics: written as it is shown (now, or from the tray later), taken away at its
+    first frame. A QObject of the window's thread: on graphics the frame is swapped on Qt's render thread, and the
+    mark is let go on this one."""
+
+    def __init__(self, window: QQuickWindow, root: Path, way: str):
+        super().__init__(window)
+        self._window, self._root, self._way = window, root, way
+        self.drawn = False
+        self._hidden = not window.isVisible()  # waiting to be shown (from the tray)
+        window.frameSwapped.connect(self.seen)
+        if self._hidden:
+            window.visibleChanged.connect(self._shown)
+        else:
+            self._mark()
+
+    @Slot(bool)
+    def _shown(self, visible: bool) -> None:
+        if visible and not self.drawn:
+            self._unhide()
+            self._mark()
+
+    def _unhide(self) -> None:
+        if self._hidden:
+            self._hidden = False
+            self._window.visibleChanged.disconnect(self._shown)
+
+    def _mark(self) -> None:
+        try:
+            (self._root / MARK).write_text(f"{self._way} {os.getpid()}", encoding="utf-8")
+        except OSError as exc:
+            log.info("no mark of the window on graphics (%s)", exc)
+
+    @Slot()
+    def seen(self) -> None:
+        if self.drawn:
+            return
+        self.drawn = True
+        self._window.frameSwapped.disconnect(self.seen)
+        self._unhide()
+        let_go(self._root)
