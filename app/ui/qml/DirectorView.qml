@@ -117,7 +117,7 @@ Item {
         focus: true
         closePolicy: Popup.CloseOnEscape
         onClosed: Films.setMusicWords(musicWords.text)
-        Overlay.modal: Rectangle { color: Theme.dark ? Qt.rgba(0.02, 0.02, 0.03, 0.55) : Qt.rgba(0.1, 0.1, 0.12, 0.22) }
+        Overlay.modal: Rectangle { color: Theme.p.scrim }
         background: Rectangle {
             radius: Theme.radius.xl
             color: Theme.p.popup
@@ -309,7 +309,7 @@ Item {
         modal: true
         focus: true
         closePolicy: Popup.CloseOnEscape
-        Overlay.modal: Rectangle { color: Theme.dark ? Qt.rgba(0.02, 0.02, 0.03, 0.55) : Qt.rgba(0.1, 0.1, 0.12, 0.22) }
+        Overlay.modal: Rectangle { color: Theme.p.scrim }
         background: Rectangle {
             radius: Theme.radius.xl
             color: Theme.p.popup

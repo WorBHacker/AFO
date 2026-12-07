@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QMetaObject, QObject, QRectF
+from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 
 from app.palette import DARK, LIGHT
@@ -253,14 +254,22 @@ def contrast(one, other):
     return (high + 0.05) / (low + 0.05)
 
 
+def darker(colour, factor):
+    """QML's Qt.darker for a colour of the palette: the pressed main button's ground."""
+    found = QColor(colour).darker(round(factor * 100))
+    return found.name()
+
+
 @pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
 def test_every_colour_of_small_text_reads_on_the_surfaces_it_is_drawn_on(palette):
-    for ink in ("text", "text_soft", "muted", "faint", "accent", "warn", "error", "ok"):
-        for surface in ("window", "panel", "popup", "card"):
+    """4.5:1 on every ground a word stands on (Design.md, Д1.1): a row under the mouse and a chosen one are grounds
+    too - the light theme's faint words and links on a chosen row read at 3.9 and 4.1 before «День»."""
+    for ink in ("text", "text_soft", "muted", "faint", "link", "accent", "warn", "error", "ok"):
+        for surface in ("window", "panel", "popup", "card", "card_hover", "item_hover", "item_selected", "code_bg"):
             found = contrast(getattr(palette, ink), getattr(palette, surface))
             assert found >= 4.5, f"{ink} on {surface}: {found:.1f}"
-    assert contrast(palette.on_accent, palette.accent_fill) >= 4.5
-    assert contrast(palette.on_accent, palette.accent_hover) >= 4.5
+    for ground in (palette.accent_fill, palette.accent_hover, darker(palette.accent_hover, 1.15)):
+        assert contrast(palette.on_accent, ground) >= 4.5, ground
 
 
 def test_a_control_of_qts_own_is_not_left_with_its_colours():
