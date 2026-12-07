@@ -12297,7 +12297,11 @@ def test_the_studio_makes_a_voice_music_and_a_sound_and_plays_them(qapp, tmp_pat
         wait_until(lambda: not app.bg.busy and client.part_calls[-1] == ("sound", "voice", False))
         client.sound_state["parts"][0].update(state="ready")
         app.on_event({"type": "sound.changed", "payload": client.sound()})
-        assert not note.property("visible") and not make.property("enabled")  # nothing to read yet
+        # nothing to read yet: «Прочитать» waits for the words, bright (Д0.3б), and a click puts the cursor there
+        assert not note.property("visible") and make.property("enabled") and make.property("waiting")
+        click(window, make)
+        wait_until(lambda: named("audioWords").property("activeFocus"))
+        assert not app.bg.busy and not [c for c in client.sound_calls if c[0] == "piece"]
         named("audioWords").setProperty("text", "Привет, это проверка звука.")
         assert make.property("enabled") and make.property("text") == "Прочитать"
         click(window, named("audioVoice"))
@@ -16508,12 +16512,12 @@ def test_turning_trusted_on_says_once_what_the_model_may_do(qapp):
                                 "text": "Модель сможет менять файлы и запускать команды в проекте без вопросов. "
                                         "Команды могут затронуть и остальной компьютер.",
                                 "confirm": "Включить", "other": ""}  # fmt: skip
-        click(quick.window, item_saying(dialog.property("contentItem"), "Отмена").parentItem())
+        click(quick.window, item_saying(dialog.property("contentItem"), "Отмена"))  # the button itself (Д0.3б)
         wait_until(lambda: not dialog.property("visible"))
         assert saved() == [] and app.chatModeName == "Спрашивать"
         app.setChatMode("trusted")
         settle()
-        click(quick.window, item_saying(dialog.property("contentItem"), "Включить").parentItem())
+        click(quick.window, item_saying(dialog.property("contentItem"), "Включить"))
         wait_until(lambda: not app.bg.busy and saved() == [("context", "c1", {"mode": "trusted"})])
         assert app.chatModeName == "Доверенный" and not dialog.property("visible")
         app.setChatMode("trusted")  # on already: nothing to say
