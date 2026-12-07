@@ -968,7 +968,7 @@ class Controller(QObject):
         self.autonomy_view.load()
         self.schedules_view.load()
         self.gpu_view.load()
-        self.install_view.connected()  # an install going on: in the status bar before the sheet is opened
+        self.install_view.connected()  # an install going on: in the capsule before the sheet is opened
         self.load_studio()
         self.loadRetention()
         self._call(lambda: self.client.claude_code(), self._set_claude_code, lambda _e: None)

@@ -24,7 +24,7 @@ class Palette:
     dark: bool
     # surfaces
     window: str  # window background
-    panel: str  # side panel, the status bar
+    panel: str  # side panel
     popup: str  # menus, drop-down lists, tooltips
     card: str  # message cards, inputs, buttons
     card_hover: str
@@ -181,7 +181,6 @@ SIZES = {"radius": RADII, "font": FONT_SIZES, "gap": GAPS, "move": MOVES}  # wha
 
 # shape
 SCROLLBAR = 6  # px, flat, no arrow buttons
-STATUS_BAR = 26  # px
 LINE_HEIGHT = "140%"
 
 # fonts: the first one installed wins (Inter or JetBrains Mono are picked up once installed)

@@ -7438,7 +7438,9 @@ def test_unloading_the_local_model_from_the_sidebar_is_asked_first(qapp):
         wait_until(lambda: getattr(app.client, "unloaded", 0) == 1)
         app._show_status({**STATUS, "local": {"reachable": True, "running": []}})
         QApplication.processEvents()
-        assert not sidebar.property("visible")  # nothing in memory: no card
+        assert sidebar.property("visible")  # nothing in memory: the card says so (Д3.1), «Выгрузить» goes
+        assert item_named(sidebar, "machineModel").property("text") == "видеопамять свободна"
+        assert not item_named(sidebar, "unloadModel").isVisible()
     finally:
         quick.close()
 
@@ -14022,6 +14024,44 @@ def test_the_card_given_shows_in_the_capsule_and_continue_gives_it_back(qapp):
         waiting = {"status": "waiting", "model_id": "big", "why": "given"}
         assert "Продолжить" in ms.tune_text({"results": {}, "job": waiting}, "big")
         assert "тишины" in ms.tune_text({"results": {}, "job": {**waiting, "why": "quiet"}}, "big")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_status_bar_is_gone_and_its_readings_are_said_once_each(qapp):
+    """Design.md, Д3.1: no status bar at the bottom - the navigator and the work area go down to the window's edge; the
+    machine is the card at the bottom of the navigator (the local model, VRAM and Windows' memory under it, the hub's
+    word in its tooltip, «Выгрузить»), the hub's state the dot by «Хаб · N моделей» (its address the tooltip), the
+    chat's model the composer's chip alone."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtGui import QColor
+    from PySide6.QtQuick import QQuickItem
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy and app.status.get("loaded") == ["coder"])
+        window.show()
+        window.grabWindow()
+        for gone in ("statusRight", "statusModel"):
+            assert window.findChild(QObject, gone) is None, gone
+        sidebar = window.findChild(QQuickItem, "sidebar")
+        assert sidebar.height() == window.height()
+        card = item_named(window.contentItem(), "loadedModelCard")
+        assert card.isVisible() and item_named(card, "unloadModel").isVisible()
+        assert item_named(card, "machineModel").property("text") == app.status["local"]
+        memory = item_named(card, "machineMemory").property("text")
+        assert memory.startswith(f"VRAM {app.status['vramText']} · Память {app.status['commitText']}"), memory
+        dot = item_named(window.contentItem(), "hubDot")
+        assert dot.property("state") == "up" and dot.property("color") == QColor(app.theme.p["ok"])
+        assert item_named(window.contentItem(), "hubLine").property("text") == f"Хаб · {app.modelCountText}"
+        app._status = {**app._status, "loaded": []}  # nothing in memory: the card stays, «Выгрузить» goes
+        app.statusChanged.emit()
+        assert card.isVisible() and not item_named(card, "unloadModel").isVisible()
         assert quick.warnings == []
     finally:
         quick.close()

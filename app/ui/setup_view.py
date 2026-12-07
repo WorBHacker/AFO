@@ -3,8 +3,8 @@ they want, RAM and the page file; «Движок» - llama.cpp and llama-swap fe
 модель» - for each purpose the curated model that runs best here, installed by the model installer (10.1).
 
 It opens by itself when the hub says the computer has no engine yet - once: «Позже» keeps it closed (app.ini), and
-«Настройки» opens it again. When the hub fetches the engine by itself (39.1) the status bar says how far it is and the
-wizard stays closed; once the engine is in, the wizard opens at «Первая модель» - once, «Позже» or not (39.3).
+«Настройки» opens it again. When the hub fetches the engine by itself (39.1) the title bar's capsule says how far it is
+and the wizard stays closed; once the engine is in, the wizard opens at «Первая модель» - once, «Позже» or not (39.3).
 """
 
 from __future__ import annotations
@@ -170,7 +170,7 @@ class SetupView(QObject):
 
     @Property("QVariantMap", notify=changed)
     def status(self) -> dict:
-        """The status bar's word while the hub fetches the engine by itself (39.3): {text, short, percent, tip}; {}
+        """The capsule's word (Д3.2) while the hub fetches the engine by itself (39.3): {text, short, percent, tip}; {}
         when it does not."""
         job = self._state.get("job") or {}
         if not fetched_by_itself(job):
@@ -243,7 +243,7 @@ class SetupView(QObject):
             self.changed.emit()
             if not self._asked:
                 self._asked = True
-                fetching = fetched_by_itself(state.get("job") or {})  # the status bar says it, not the wizard (39.3)
+                fetching = fetched_by_itself(state.get("job") or {})  # the capsule says it, not the wizard (39.3)
                 if state.get("needed") and not fetching and not self.app.settings.value(DISMISSED, False, bool):
                     self.openRequested.emit()
             if not state.get("needed") and not self._models and not self._models_loading:

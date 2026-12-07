@@ -684,7 +684,7 @@ def tune_text(state: dict[str, Any], model_id: str) -> str:
     if mine and job.get("status") == "checking":
         return tr("Проверяю, встаёт ли модель с новыми настройками и всем контекстом…")
     if mine and job.get("status") == "waiting" and job.get("why") == "given":  # 48.9д
-        return tr("Жду: видеокарта отдана вам после «Выгрузить» — „Продолжить“ в строке состояния.")
+        return tr("Жду: видеокарта отдана вам после «Выгрузить» — „Продолжить“ в капсуле наверху.")
     held = job.get("card") or {}  # what holds the card, by name: a game, another program's model (after 45.5)
     if mine and job.get("status") == "waiting" and held.get("kind") == "game":
         return tr("Жду: на видеокарте игра {name} — замер начнётся, когда её закроют.", name=held.get("name") or "")
@@ -894,7 +894,7 @@ class ModelSetup(QObject):
         return preset_of(self._launch_draft, self._launch, self._vram_mib, self._reserve_gib)
 
     def llama_seen(self, reachable: bool | None) -> None:
-        """The status bar's look at llama-swap (system.status): the line «Записано, но не проверено: llama-swap не
+        """The window's look at llama-swap (system.status): the line «Записано, но не проверено: llama-swap не
         отвечает» stood till the next click even once it answered again (portion 8, step 7; DirectorIssues 47). Now,
         while the line is still that, llama-swap down and then up says so."""
         if self._unanswered is None:

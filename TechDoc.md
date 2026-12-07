@@ -494,7 +494,6 @@
 - `app/ui/qml/McpSection.qml` — раздел MCP-серверов
 - `app/ui/qml/MemorySheet.qml` — лист памяти агента
 - `app/ui/qml/MenuPopup.qml` — маленькое меню
-- `app/ui/qml/Meter.qml` — подпись, полоска и значение
 - `app/ui/qml/ModelsSheet.qml` — страница настроек: настройка моделей («Модели», Д2.4)
 - `app/ui/qml/NewProgramPopup.qml` — вопрос о новой программе
 - `app/ui/qml/OnOff.qml` — единственный выключатель окна (Д0.3а): дорожка с ползунком и название; положение —
@@ -515,7 +514,6 @@
 - `app/ui/qml/SchedulePanel.qml` — «Когда» новой задачи
 - `app/ui/qml/SectionTitle.qml` — маленький заголовок
 - `app/ui/qml/Segmented.qml` — один выбор из нескольких
-- `app/ui/qml/Separator.qml` — вертикальный разделитель
 - `app/ui/qml/SettingCard.qml` — карточка строк настроек с заголовком (Д2.2)
 - `app/ui/qml/SettingLink.qml` — строка настроек, ведущая на вложенную страницу (Д2.2)
 - `app/ui/qml/SettingRow.qml` — строка настройки: название, пояснение, управление, «Подробнее» (Д2.2)
@@ -529,9 +527,8 @@
 - `app/ui/qml/SettingsTransferSheet.qml` — настройки: перенос
 - `app/ui/qml/SettingsWindow.qml` — окно настроек по центру: поиск и разделы слева, страница справа (Д2.1, Д2.6)
 - `app/ui/qml/Sheet.qml` — выдвижная панель справа, основа листов
-- `app/ui/qml/Sidebar.qml` — боковая панель
+- `app/ui/qml/Sidebar.qml` — боковая панель; внизу — модель в памяти, видеопамять, память Windows, точка хаба (Д3.1)
 - `app/ui/qml/SoftShadow.qml` — мягкая тень без шейдеров: одна картинка вокруг владельца, его углы (Д1.3)
-- `app/ui/qml/StatusBar.qml` — строка состояния: хаб, модель, память (её сообщения и загрузки — в капсуле, Д3.2)
 - `app/ui/qml/SymbolBadge.qml` — вид определения одной буквой
 - `app/ui/qml/TasksBar.qml` — полоса задач координатора
 - `app/ui/qml/TasksSheet.qml` — доска координатора

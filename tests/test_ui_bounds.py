@@ -208,13 +208,17 @@ def test_no_long_name_pushes_text_out_of_the_window(long_named):
     show(lambda: app.autonomy_view.select("auto1"))
 
 
-def test_the_status_bar_gives_way_on_the_left_and_keeps_its_right_side(long_named):
-    quick, width = long_named
+def test_the_machine_at_the_bottom_of_the_navigator_keeps_its_words_inside(long_named):
+    """Д3.1: the status bar went; the local model's name and the memory under it give way inside their card at the
+    bottom of the navigator, «Выгрузить» stays whole."""
+    quick, _ = long_named
     root = quick.window.contentItem()
     settle(quick)
-    name, right = item_named(root, "statusModel"), item_named(root, "statusRight")
-    assert ink(name).right() <= box(right).left()
-    assert box(right).right() <= width
+    card, button = item_named(root, "loadedModelCard"), item_named(root, "unloadModel")
+    assert card.isVisible() and button.isVisible()
+    for name in ("machineModel", "machineMemory"):
+        assert ink(item_named(card, name)).right() <= box(button).left(), name
+    assert box(button).right() <= box(card).right()
 
 
 def test_the_search_box_stays_clear_of_the_buttons_in_the_title_bar(long_named):

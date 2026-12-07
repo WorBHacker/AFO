@@ -456,7 +456,7 @@ def job_state(job: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def status_line(jobs: list[dict[str, Any]]) -> dict[str, Any]:
-    """The status bar's word on the install going on: its name, percent, speed, time left; '' - none goes on."""
+    """The capsule's word (Д3.2) on the install going on: its name, percent, speed, time left; '' - none goes on."""
     live = [j for j in jobs if j["status"] in LIVE]
     if not live:
         return {"name": "", "text": "", "short": "", "percent": 0.0, "tip": ""}
@@ -473,12 +473,12 @@ def status_line(jobs: list[dict[str, Any]]) -> dict[str, Any]:
     more = tr(" (и ещё {count})", count=len(live) - 1) if len(live) > 1 else ""
     tip = tr("Установка «{name}»: {state}. Нажмите — «Установки»", name=job["name"],
              state=progress_text(job) or status_words(job["status"]))  # fmt: skip
-    short = f"{pct:.0f} %" if job["status"] == "downloading" else text  # a narrow status bar
+    short = f"{pct:.0f} %" if job["status"] == "downloading" else text  # a narrow line
     return {"name": f"{job['name']}{more}", "text": text, "short": short, "percent": pct / 100, "tip": tip}
 
 
 def parts_line(loads: list[dict[str, Any]]) -> dict[str, Any]:
-    """The status bar's word on a part downloading (`InstallView.partLoads`) - as an install's; '' - none."""
+    """The capsule's word on a part downloading (`InstallView.partLoads`) - as an install's; '' - none."""
     if not loads:
         return {"name": "", "text": "", "short": "", "percent": 0.0, "tip": ""}
     load = loads[0]
@@ -610,7 +610,7 @@ class InstallView(QObject):
     pendingChanged = Signal()  # an action asked of the hub (0.1.16 step 9а): its button and its word, not the sheet
     shownAsked = Signal()  # the Studio led to a card (the fix after 0.1.15): the sheet scrolls to it once
     partsChanged = Signal()  # a part of «Улучшить…» or «Звук фильма» downloads (2026-11-27): «Установки» lists it
-    statusChanged = Signal()  # the status bar's line: an install's, or a part's download (portion 5)
+    statusChanged = Signal()  # the capsule's line (Д3.2): an install's, or a part's download (portion 5)
     # the memory reserve alone (the settings' audit, Н4): `changed` comes every second of a download, and the reserve's
     # fields, bound to it, took the stored number back over the one being typed
     reserveChanged = Signal()
@@ -933,20 +933,20 @@ class InstallView(QObject):
 
     @Property("QVariantMap", notify=statusChanged)
     def status(self) -> dict:
-        """The status bar: the install going on (text, 0-1, tooltip) - or, none going on, a part of «Улучшить…» or
-        «Звук фильма» downloading («Стабилизация», portion 5: it was seen in «Установки» alone)."""
+        """The title bar's capsule (Д3.2): the install going on (text, 0-1, tooltip) - or, none going on, a part of
+        «Улучшить…» or «Звук фильма» downloading («Стабилизация», portion 5: it was seen in «Установки» alone)."""
         line = status_line(self._jobs)
         return line if line["name"] else parts_line(self.partLoads)
 
     @Slot()
     def showJobs(self) -> None:
-        """The status bar clicked: the sheet open on «Установки»."""
+        """The capsule's row clicked: the sheet open on «Установки»."""
         self._repo_name, self._repo, self._repo_error, self._tab = "", {}, "", "jobs"
         self.changed.emit()
         self.app.openUi("install-models")
 
     def load_jobs(self) -> None:
-        """At connecting: an install going on shows in the status bar before the sheet is ever opened."""
+        """At connecting: an install going on shows in the capsule before the sheet is ever opened."""
         if self.app.client is not None:
             self._load_jobs()
 
@@ -1154,7 +1154,7 @@ class InstallView(QObject):
             self.setReserve(f"{default['vram_gib']:g}", f"{default['ram_gib']:g}")
 
     def connected(self) -> None:
-        """The hub is up: what the status bar shows - and all of the sheet, once it has been opened (35.1)."""
+        """The hub is up: what the capsule shows - and all of the sheet, once it has been opened (35.1)."""
         if self._opened:
             self.load()
         else:
@@ -1552,7 +1552,7 @@ class InstallView(QObject):
         def done(result: dict[str, Any]) -> None:
             self._busy = False
             job = result.get("job") or {}
-            self._upsert(job)  # its row now has «Пауза» and ✕; the status bar shows how it goes
+            self._upsert(job)  # its row now has «Пауза» and ✕; the capsule shows how it goes
             self.app.flash(tr("Устанавливаю «{name}» — ход внизу окна и на вкладке «Установки»",
                               name=job.get("name", "")))  # fmt: skip
             self.changed.emit()

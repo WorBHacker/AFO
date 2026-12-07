@@ -2,7 +2,9 @@ import QtQuick
 import QtQuick.Controls.Basic
 
 // Chats or projects (tabs at the top): chats grouped by day with a new-chat button, or a project's file tree;
-// the hub at the bottom (theme switch beside it). Glass over the window's ground (Д1.3).
+// at the bottom the machine - the local model in memory, VRAM and Windows' memory, «Выгрузить» - and the hub with the
+// dot of its state (Design.md, Д3.1: they were the status bar's), the theme and the settings beside it. Glass over the
+// window's ground (Д1.3).
 Glass {
     id: sidebar
     signal themeMenuRequested(Item anchor)
@@ -480,35 +482,60 @@ Glass {
         width: parent.width - 24
         spacing: Theme.gap.md
 
-        // the local model in memory, and a way to give its VRAM and RAM back (asked first)
+        // the machine (Д3.1): the local model in memory (or «видеопамять свободна», or llama-swap not answering), how
+        // full VRAM and Windows' memory are - in the colour of «внимание» when tight - and a way to give the model's VRAM
+        // and RAM back (asked first); the hub's own word on all of it - its tooltip
         Rectangle {
             id: modelCard
             objectName: "loadedModelCard"
-            visible: (App.status.loaded || []).length > 0
+            readonly property bool loaded: (App.status.loaded || []).length > 0
+            visible: (App.status.local || "") !== ""
             width: parent.width
-            height: 40
+            height: 52
             radius: Theme.radius.lg
             color: "transparent"
             border.color: Theme.p.hairline
-            Row {
+            HoverHandler { id: machineHover }
+            ToolTip.visible: machineHover.hovered && App.status.details !== "" && !unloadButton.hovered
+            ToolTip.delay: 600
+            ToolTip.text: App.status.details
+            Icon {
                 x: 10
-                width: parent.width - unloadButton.width - 18
+                y: 10
+                name: "cpu"
+                tint: modelCard.loaded ? Theme.p.accent : Theme.p.muted
+            }
+            Column {
+                x: 32
+                width: parent.width - x - (unloadButton.visible ? unloadButton.width + 12 : 10)
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: Theme.gap.sm
-                Icon { name: "cpu"; tint: Theme.p.accent; anchors.verticalCenter: parent.verticalCenter }
+                spacing: Theme.gap.xxs
                 Text {
-                    width: parent.width - 22
+                    objectName: "machineModel"
+                    width: parent.width
                     elide: Text.ElideRight
                     text: App.status.local || ""
-                    color: Theme.p.text_soft
+                    color: modelCard.loaded ? Theme.p.text_soft : Theme.p.muted
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.sm
-                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Text {
+                    objectName: "machineMemory"
+                    width: parent.width
+                    elide: Text.ElideRight
+                    text: [App.status.vramText && App.status.vramText !== "—" ? "VRAM " + App.status.vramText : "",
+                           App.status.commitText && App.status.commitText !== "—"
+                           ? qsTr("Память %1").arg(App.status.commitText) : "",
+                           App.status.gpu || ""].filter(s => s !== "").join(" · ")
+                    color: App.status.commitWarn ? Theme.p.warn : Theme.p.faint
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.xs
                 }
             }
             PlainButton {
                 id: unloadButton
                 objectName: "unloadModel"
+                visible: modelCard.loaded
                 anchors.right: parent.right
                 anchors.rightMargin: 4
                 anchors.verticalCenter: parent.verticalCenter
@@ -530,17 +557,30 @@ Glass {
             radius: Theme.radius.lg
             color: "transparent"
             border.color: Theme.p.hairline
+            // the hub's state - its dot (it was the status bar's, Д3.1); its address and state - the tooltip
             Row {
                 x: 12
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Theme.gap.md
-                Icon { name: "layers"; anchors.verticalCenter: parent.verticalCenter }
+                Rectangle {
+                    objectName: "hubDot"
+                    readonly property string state: App.hubState
+                    width: 8; height: 8; radius: height / 2
+                    color: state === "up" ? Theme.p.ok : state === "lost" ? Theme.p.warn
+                           : state === "connecting" ? Theme.p.muted : Theme.p.error
+                    anchors.verticalCenter: parent.verticalCenter
+                }
                 Text {
+                    objectName: "hubLine"
                     text: qsTr("Хаб · %1").arg(App.modelCountText)
                     color: Theme.p.muted
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.sm
                     anchors.verticalCenter: parent.verticalCenter
+                    HoverHandler { id: hubHover }
+                    ToolTip.visible: hubHover.hovered
+                    ToolTip.delay: 600
+                    ToolTip.text: App.hubTooltip
                 }
             }
             IconButton {

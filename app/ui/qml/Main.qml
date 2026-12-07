@@ -3,7 +3,8 @@ import QtQuick.Controls.Basic
 import QtQuick.Dialogs
 
 // The window (D36): its own title bar, chats or projects on the left, the conversation and the composer (or the
-// project: its overview or a file), a 26px status bar.
+// project: its overview or a file). No status bar (Design.md, Д3.1): its readings are said once each - the machine and
+// the hub at the bottom of the navigator, what goes on in the title bar's capsule.
 // Drawn by the CPU through Qt Quick's software scene graph (D3).
 Window {
     id: root
@@ -59,7 +60,7 @@ Window {
         id: sidebar
         objectName: "sidebar"
         width: Math.max(200, Math.min(App.sidebarWidth, root.width - 480))  // the main area keeps 480px
-        height: parent.height - statusBar.height
+        height: parent.height
         onThemeMenuRequested: (anchor) => themeMenu.openAt(anchor)
         onSettingsRequested: settingsWindow.showSettings()
         onChatMenuRequested: (chatId, at) => chatMenu.openFor(chatId, at)
@@ -100,7 +101,7 @@ Window {
         id: main
         x: sidebar.width
         width: parent.width - sidebar.width
-        height: parent.height - statusBar.height
+        height: parent.height
         // the bars over a chat's composer: what the conversation and the approval card leave them
         readonly property real bars: (sandboxBar.visible ? sandboxBar.height : 0) + (folderBar.visible ? folderBar.height : 0)
                                      + (goalBar.visible ? goalBar.height : 0) + (tasksBar.visible ? tasksBar.height : 0)
@@ -209,12 +210,6 @@ Window {
             room: parent.height - y - composer.height - main.bars - 10
             onFinished: composer.focusInput()
         }
-    }
-
-    StatusBar {
-        id: statusBar
-        anchors.bottom: parent.bottom
-        width: parent.width
     }
 
     // ---------- menus, panels, dialogs ----------

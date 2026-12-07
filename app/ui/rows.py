@@ -743,7 +743,7 @@ def picker_items(
     return items
 
 
-# --- the status bar ---
+# --- the machine: the navigator's model card (Д3.1) ---
 
 
 def status_parts(status: dict[str, Any] | None) -> dict[str, Any]:

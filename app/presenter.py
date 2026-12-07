@@ -179,7 +179,7 @@ def subscription(limits: list[dict[str, Any]]) -> tuple[str, str, bool]:
 
 
 def status_text(status: dict[str, Any] | None) -> str:
-    """GPU, memory and the loaded local model in one line for the status bar."""
+    """GPU, memory and the loaded local model in one line for the navigator's model card."""
     if not status:
         return ""
     parts = []
@@ -283,7 +283,7 @@ def context_fill(fill: dict[str, Any] | None, model: dict[str, Any] | None) -> d
 
 @dataclass
 class Session:
-    """What the models did since this window opened: tokens and money, for the status bar."""
+    """What the models did since this window opened: tokens and money, for the capsule's list."""
 
     input_tokens: int = 0
     cached_tokens: int = 0
