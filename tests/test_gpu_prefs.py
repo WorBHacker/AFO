@@ -75,7 +75,7 @@ def test_the_adapters_and_the_programs_video_memory():
     gives a program on «Энергосбережение» and which on «Высокая производительность» - moving programs is worth it only
     when they are two. Each program's video memory on each adapter: Windows' GPU Process Memory counters."""
     adapters = gpu_prefs.adapters()
-    assert adapters and all({"name", "vendor", "luid", "dedicated_mib"} <= set(a) for a in adapters)
+    assert adapters and all({"name", "vendor", "luid", "dedicated_mib", "outputs"} <= set(a) for a in adapters)
     choice = gpu_prefs.choice()
     assert set(choice) == {"power_saving", "high_performance", "two"}
     assert choice["two"] == (choice["power_saving"]["luid"] != choice["high_performance"]["luid"])

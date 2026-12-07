@@ -1,5 +1,5 @@
-"""Starts the QML window: the software scene graph (the CPU draws, VRAM stays with the models, D3) - and video decoded
-by the CPU (48.12) - the theme, the controller, the hub connection. Window size and place are remembered between runs.
+"""Starts the QML window - drawn as graphics.py chooses (Design.md, Д6), a video decoded by the CPU (48.12) -, the
+theme, the controller, the hub connection. Window size and place are remembered between runs.
 """
 
 from __future__ import annotations
@@ -40,10 +40,11 @@ VIDEO_DECODING_ENV = "QT_FFMPEG_DECODING_HW_DEVICE_TYPES"  # Qt Multimedia's FFm
 
 
 def use_software_rendering() -> None:
-    """Must run before the first Qt Quick window exists. A video is decoded by the CPU too (48.12): Qt's FFmpeg would
-    take the card (d3d11va) - VRAM and its decoder are the models' and the games' - and the window +178 MiB instead of
-    +74 with the 960×960 clip playing. "," is a list of no devices: an empty value Windows drops, and "none" Qt warns of
-    in the log at each start («Unknown hw device type»). One the person set stays."""
+    """The processor draws: Qt's software scene graph (D3) - the tests' and the shots' drawing, and AFO's where
+    graphics.py says so. Must run before the first Qt Quick window exists. A video is decoded by the CPU too (48.12):
+    Qt's FFmpeg would take the card (d3d11va) - VRAM and its decoder are the models' and the games' - and the window
+    +178 MiB instead of +74 with the 960×960 clip playing. "," is a list of no devices: an empty value Windows drops,
+    and "none" Qt warns of in the log at each start («Unknown hw device type»). One the person set stays."""
     QQuickWindow.setGraphicsApi(QSGRendererInterface.GraphicsApi.Software)
     os.environ.setdefault(VIDEO_DECODING_ENV, ",")
 

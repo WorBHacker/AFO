@@ -1,8 +1,9 @@
 """App entry point: `python -m app` opens the chat window, which finds the hub or starts it (D2, D3); one AFO at a
 time (43.1: a second start shows the first window), `--tray` starts it in the tray (Windows' login).
 
-The window is Qt Quick drawn by the CPU (app/ui, D3). `--smoke` builds the window without connecting and exits:
-a check that the GUI starts.
+The window is Qt Quick, drawn as app/ui/graphics.py chooses at the start (Design.md, Д6: the processor unless the
+screens hang on an integrated graphics, or the person's word). `--smoke` builds the window without connecting and
+exits: a check that the GUI starts.
 """
 
 from __future__ import annotations
@@ -23,9 +24,9 @@ from common.paths import data_paths
 from hub.secret_filter import clean
 
 from .single import Single, ask_running, hold
-from .ui import brand, translator
+from .ui import brand, graphics, translator
 from .ui.hitches import HitchWatch
-from .ui.main import QuickApp, use_software_rendering
+from .ui.main import QuickApp
 
 APP_ID = "AFO.App"  # the taskbar's group: the window's, and the installer's shortcuts' (installer/afo.iss)
 
@@ -53,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
     if sys.platform == "win32":
         # the taskbar groups the window as AFO, not as python.exe
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
-    use_software_rendering()
+    graphics.use(graphics.choose(QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)))  # Д6.2
     app = QApplication(sys.argv[:1])  # QtWidgets for the tray icon and its menu (D21); QML runs on it
     app.setApplicationName("AFO")
     app.setWindowIcon(brand.icon())

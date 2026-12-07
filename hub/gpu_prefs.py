@@ -260,7 +260,7 @@ def _guid(text: str) -> _GUID:
 
 IID_FACTORY6 = "c1b6694f-ff09-44a9-b03c-77900a0a1d17"
 IID_ADAPTER1 = "29038f61-3839-4626-91fd-086879011a05"
-_RELEASE, _ENUM_ADAPTERS1, _BY_PREFERENCE, _GET_DESC1 = 2, 12, 29, 10
+_RELEASE, _ENUM_ADAPTERS1, _BY_PREFERENCE, _GET_DESC1, _ENUM_OUTPUTS = 2, 12, 29, 10, 7
 DXGI_ERROR_NOT_FOUND = 0x887A0002
 
 
@@ -281,11 +281,24 @@ def luid_text(luid: _LUID) -> str:
     return f"0x{luid.HighPart & 0xFFFFFFFF:08x}_0x{luid.LowPart:08x}"
 
 
+def _outputs(adapter: ctypes.c_void_p) -> int:
+    """How many screens hang on the adapter (its outputs)."""
+    enum = _method(adapter, _ENUM_OUTPUTS, wintypes.UINT, ctypes.POINTER(ctypes.c_void_p))
+    count = 0
+    while True:
+        output = ctypes.c_void_p()
+        if enum(adapter, count, ctypes.byref(output)) or not output:
+            return count
+        _release(output)
+        count += 1
+
+
 def _describe(adapter: ctypes.c_void_p) -> dict[str, Any]:
     desc = _Desc1()
     _method(adapter, _GET_DESC1, ctypes.POINTER(_Desc1))(adapter, ctypes.byref(desc))
     return {"name": desc.Description, "vendor": desc.VendorId, "luid": luid_text(desc.AdapterLuid),
-            "dedicated_mib": desc.DedicatedVideoMemory // 2**20, "software": bool(desc.Flags & 2)}  # fmt: skip
+            "dedicated_mib": desc.DedicatedVideoMemory // 2**20, "software": bool(desc.Flags & 2),
+            "outputs": _outputs(adapter)}  # fmt: skip
 
 
 def _factory() -> ctypes.c_void_p:
@@ -298,7 +311,8 @@ def _factory() -> ctypes.c_void_p:
 
 
 def adapters() -> list[dict[str, Any]]:
-    """Each graphics adapter: name, vendor (PCI id), luid (as the counters name it), dedicated_mib, software."""
+    """Each graphics adapter, in DXGI's order (Direct3D's adapter 0 first): name, vendor (PCI id), luid (as the
+    counters name it), dedicated_mib, software, outputs (the screens on it)."""
     factory = _factory()
     out = []
     try:

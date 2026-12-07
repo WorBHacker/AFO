@@ -404,6 +404,8 @@
 - `app/ui/finder.py` — поиск и замена в редакторе
 - `app/ui/ghost.py` — серый текст модели после курсора
 - `app/ui/goal_view.py` — цель чата
+- `app/ui/graphics.py` — чем рисует окно: процессор, встроенная графика или видеокарта, выбор при запуске
+  (Design.md, Д6)
 - `app/ui/ground.py` — картинки окна: фон с мягкими пятнами (Д1.2), мягкая тень (Д1.3), «застывшее стекло» окон
   по центру — `Frost` (Д1.4)
 - `app/ui/highlighter.py` — подсветка кода
@@ -623,6 +625,7 @@
 - `tests/test_gemini.py` — адаптер Gemini
 - `tests/test_goal_ui.py` — цель в окне
 - `tests/test_goals.py` — цель чата
+- `tests/test_graphics.py` — чем рисует окно: таблица выбора, адаптеры этого компьютера, что просят у Qt
 - `tests/test_guard.py` — страж цели
 - `tests/test_hardware.py` — что решает картинки и видео на этом компьютере
 - `tests/test_history.py` — версии файлов
