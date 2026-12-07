@@ -22,7 +22,7 @@ import pytest
 from PySide6.QtCore import QSettings, QSize, Qt, QUrl
 from PySide6.QtGui import QGuiApplication as QApplication  # a QML window needs no widgets
 from PySide6.QtGui import QImage
-from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
+from PySide6.QtQuick import QQuickItem, QQuickWindow, QSGRendererInterface
 
 from app import palette
 from app.hub_client import HubError
@@ -2620,10 +2620,16 @@ def test_moves_follow_the_rule_and_stand_still_where_less_motion_is_asked(qapp):
             assert (menu.property("opacity") == 1) == at_once, setting
             QMetaObject.invokeMethod(menu, "close")
             wait_until(lambda m=menu: not m.property("visible"))
-            sheet = quick.window.findChild(QObject, "settingsSheet")
+            sheet = quick.window.findChild(QObject, "budgetsSheet")
             QMetaObject.invokeMethod(sheet, "open")
             QApplication.processEvents()
             assert (sheet.property("position") == 1) == at_once, setting
+            QMetaObject.invokeMethod(sheet, "close")
+            wait_until(lambda s=sheet: not s.property("visible"))
+            settings = quick.window.findChild(QObject, "settingsWindow")  # a window in the middle (Д2.1)
+            QMetaObject.invokeMethod(settings, "open")
+            QApplication.processEvents()
+            assert (settings.property("opacity") == 1) == at_once, setting
         finally:
             quick.close()
     from pathlib import Path
@@ -4611,7 +4617,7 @@ def test_the_palette_sheets_and_rename_dialog_open_without_warnings(qapp):
         for name in (
             "palette",
             "budgetsSheet",
-            "settingsSheet",
+            "settingsWindow",
             "settingsLook",
             "settingsModels",
             "settingsAgent",
@@ -9066,10 +9072,15 @@ def test_every_popup_and_sheet_stays_inside_a_small_window(qapp):
         quick.close()
 
 
-def test_the_settings_are_a_button_and_a_sheet_for_each_category(qapp):
-    """2026-11-05 (the user's word: «сделай кнопку и отдельную окну для каждого категории»): «Настройки» lists the
-    categories, each with how it stands now; a category opens a sheet of its own, whose arrow goes back to the list."""
-    from PySide6.QtCore import QMetaObject, QObject
+def test_the_settings_are_one_window_in_the_middle_with_their_sections_on_the_left(qapp):
+    """Д2.1 (the user's word: «когда я нажимаю на настройки оно открывается на противоположном боковом части программы
+    нужно всплывающий окно»): the settings are one window in the middle, on frozen glass; its sections on the left, in
+    their order, a dot by the one that wants the person; a section is a page of the same window - the window stays,
+    the page changes. The names stay: `openUi("settings-…")`, `openUi("connections")`. The keys shown in
+    «Подключения» are locked as soon as another section is chosen, not only when the window closes. Esc closes it;
+    opened again, it shows the section seen last."""
+    from PySide6.QtCore import QObject, Qt
+    from PySide6.QtTest import QTest
 
     from app.ui.main import QuickApp
 
@@ -9077,38 +9088,50 @@ def test_the_settings_are_a_button_and_a_sheet_for_each_category(qapp):
     try:
         app = quick.controller
         client = FakeClient()
+        client.password = "secret"
         client.started.update(llama_swap_config="D:/swap/config.yaml", llama_swap_config_found=False,
                               llama_swap_config_source="chosen", llama_swap_script_source="default")  # fmt: skip
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy and app.autostart.get("llama_swap_config"))
+        quick.window.show()
+        quick.window.requestActivate()
         app.openUi("settings")
-        menu = quick.window.findChild(QObject, "settingsSheet")
-        wait_until(lambda: menu.property("opened"))
-        names = ("look", "models", "connections", "agent", "startup", "hub", "transfer", "about")
-        found = {name: item_named(menu.property("contentItem"), f"settings_{name}") for name in names}
+        win = quick.window.findChild(QObject, "settingsWindow")
+        wait_until(lambda: win.property("opened"))
+        middle = win.property("x") + win.property("width") / 2, win.property("y") + win.property("height") / 2
+        assert abs(middle[0] - quick.window.width() / 2) <= 1 and abs(middle[1] - quick.window.height() / 2) <= 1
+        assert item_named(win.property("background"), "frost") is not None
+        names = ("look", "models", "connections", "agent", "startup", "tray", "hub", "transfer", "about")
+        nav = item_named(win.property("contentItem"), "settingsNav")
+        found = {name: item_named(nav, f"settings_{name}") for name in names}
         assert all(found.values()), found
-        assert found["look"].property("summary") == "Русский · Как в системе"
-        assert found["models"].property("summary").startswith("Подбор: Баланс")
-        assert found["agent"].property("summary").endswith("тихие часы 23:00–08:00")
-        startup = found["startup"]
-        assert startup.property("warn") and startup.property("summary") == "llama-swap: файла нет — укажите, где он"
-        from common import __version__
-
-        assert found["about"].property("summary") == f"AFO {__version__} · обновления"
-        found["about"].clicked.emit()  # a category: the list goes, its own sheet comes
-        about = quick.window.findChild(QObject, "settingsAbout")
-        wait_until(lambda: about.property("opened") and not menu.property("visible"))
-        assert item_named(about.property("contentItem"), "releaseCheck") is not None
-        back = item_named(about.property("contentItem"), "sheetBack")
-        assert back.property("visible")
-        back.clicked.emit()
-        wait_until(lambda: menu.property("opened") and not about.property("visible"))
-        assert not item_named(menu.property("contentItem"), "sheetBack").property("visible")  # the list: no arrow
-        found["connections"].clicked.emit()  # this one is the connections' own sheet
-        wait_until(lambda: quick.window.findChild(QObject, "connectionsSheet").property("opened"))
-        QMetaObject.invokeMethod(quick.window.findChild(QObject, "connectionsSheet"), "close")
-        for _ in range(10):
-            QApplication.processEvents()
+        assert [found[n].property("y") for n in names] == sorted(found[n].property("y") for n in names)
+        assert found["startup"].property("warn") and not found["look"].property("warn")  # llama-swap's file: not there
+        look = quick.window.findChild(QObject, "settingsLook")
+        wait_until(lambda: look.property("opened"))  # the first section, the window opened with no page asked for
+        assert found["look"].property("chosen")
+        click(quick.window, found["hub"])  # a section: the same window, its page changes
+        hub = quick.window.findChild(QObject, "settingsHub")
+        wait_until(lambda: hub.property("opened"))
+        assert win.property("opened") and not look.property("visible") and hub.property("visible")
+        assert found["hub"].property("chosen") and not found["look"].property("chosen")
+        assert not item_named(hub, "sheetBack").property("visible")  # a section: no arrow back
+        app.openUi("connections")  # the connections are a section of the same window
+        conns = quick.window.findChild(QObject, "connectionsSheet")
+        wait_until(lambda: conns.property("opened") and app.connections.state == "locked")
+        app.connections.unlock("secret")
+        wait_until(lambda: client.ticket == "ticket-1" and app.connections.state == "open")
+        click(quick.window, found["agent"])  # another section: the keys are locked at once
+        wait_until(lambda: ("lock", "ticket-1") in client.secret_calls)
+        assert win.property("opened")
+        QTest.keyClick(quick.window, Qt.Key.Key_Escape)
+        wait_until(lambda: not win.property("visible"))
+        app.openUi("settings")  # again: the section seen last
+        agent = quick.window.findChild(QObject, "settingsAgent")
+        wait_until(lambda: agent.property("opened"))
+        app.openUi("settings-tray")
+        wait_until(lambda: quick.window.findChild(QObject, "settingsTray").property("opened"))
+        assert not agent.property("visible")
         assert quick.warnings == []
     finally:
         quick.close()
@@ -9828,7 +9851,7 @@ def test_choosing_where_llama_swap_is(qapp):
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy and app.autostart.get("llama_swap_config"))
         app.openUi("settings")
-        wait_until(lambda: quick.window.findChild(QObject, "settingsSheet").property("opened"))
+        wait_until(lambda: quick.window.findChild(QObject, "settingsWindow").property("opened"))
         url, path = picked("E:/models/swap.yaml", "/Users/me/models/swap.yaml")
         app.chooseLlamaSwap("llama_swap_config", url)
         wait_until(lambda: not app.bg.busy and app.autostart["llama_swap_config"] == path)
@@ -16567,7 +16590,8 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
         app.setMode("chats")
 
         drawers = [o for o in window.findChildren(QObject) if o.inherits("QQuickDrawer")]
-        for sheet in drawers:
+        pages = [o for o in window.findChildren(QQuickItem) if o.property("navName") is not None]  # the settings (Д2.1)
+        for sheet in drawers + pages:
             kind = sheet.metaObject().className().split("_QML")[0]
             if kind == "ModelsSheet":  # llama.cpp's, of experts: its launch can be changed
                 app._set_models([*MODELS, {"id": "llama-swap/big", "model_ref": "big", "name": "Big",

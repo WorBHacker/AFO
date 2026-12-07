@@ -4,14 +4,18 @@ import QtQuick.Dialogs
 
 // Settings → «Запуск»: the hub at Windows' sign-in, llama-swap started by the hub, and where llama-swap's config and
 // its start are (10.3): chosen here, the running one's (found), or AFO's default.
-Sheet {
+SettingsPage {
     id: sheet
     objectName: "settingsStartup"
     title: qsTr("Запуск")
     iconName: "power"
+    navName: "settings_startup"
+    // the section's dot (it was the settings list's warning): no engine yet, or llama-swap's file not there
+    warn: startup.engineMissing || (App.autostart.llama_swap_script !== undefined && !App.autostart.llama_swap_found)
+          || App.autostart.llama_swap_config_found === false
     // the state as it is now - changed in «Трей», by another window, by llama-swap started since (the settings'
     // audit, Н49: read once, at the connect)
-    onOpened: App.loadAutostart()
+    onShown: App.loadAutostart()
 
     Column {
         id: startup

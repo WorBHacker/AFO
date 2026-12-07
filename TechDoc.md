@@ -465,7 +465,7 @@
 - `app/ui/qml/Composer.qml` — поле ввода чата; под ним — сколько контекста модели занято (этап 40)
 - `app/ui/qml/ComputerFrame.qml` — рамка и «Стоп» вокруг окна, которым управляет агент
 - `app/ui/qml/ConfirmDialog.qml` — диалог подтверждения
-- `app/ui/qml/ConnectionsSheet.qml` — лист подключений
+- `app/ui/qml/ConnectionsSheet.qml` — подключения: раздел окна настроек
 - `app/ui/qml/ContextSheet.qml` — инспектор контекста
 - `app/ui/qml/DirectorView.qml` — «Режиссёр» в Студии: фото, идея, карточки сцен, плеер, склейка, лист «Звук фильма»
 - `app/ui/qml/ErrorMessage.qml` — карточка ошибки
@@ -518,9 +518,11 @@
 - `app/ui/qml/SettingsHubSheet.qml` — настройки: хаб
 - `app/ui/qml/SettingsLookSheet.qml` — настройки: язык и вид
 - `app/ui/qml/SettingsModelsSheet.qml` — настройки: модели
-- `app/ui/qml/SettingsSheet.qml` — список настроек
+- `app/ui/qml/SettingsPage.qml` — страница окна настроек: заголовок, стрелка назад, прокрутка; повадки листа (Д2.1)
 - `app/ui/qml/SettingsStartupSheet.qml` — настройки: запуск
 - `app/ui/qml/SettingsTransferSheet.qml` — настройки: перенос
+- `app/ui/qml/SettingsTraySheet.qml` — настройки: трей и видеокарта
+- `app/ui/qml/SettingsWindow.qml` — окно настроек по центру: разделы слева, страница справа (Д2.1)
 - `app/ui/qml/Sheet.qml` — выдвижная панель справа, основа листов
 - `app/ui/qml/Sidebar.qml` — боковая панель
 - `app/ui/qml/SoftShadow.qml` — мягкая тень без шейдеров: одна картинка вокруг владельца, его углы (Д1.3)

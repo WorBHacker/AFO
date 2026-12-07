@@ -3,11 +3,12 @@ import QtQuick.Controls.Basic
 
 // Settings → «Модели»: what the model advice weighs most, and the way to each model's settings, to installing a
 // local model and to the first-run wizard.
-Sheet {
+SettingsPage {
     id: sheet
     objectName: "settingsModels"
     title: qsTr("Модели")
     iconName: "layers"
+    navName: "settings_models"
 
     SectionTitle { text: qsTr("Подбор модели: что важнее") }
     Segmented {
@@ -25,7 +26,7 @@ Sheet {
 
     // 38.3: what a model may not count on of the computer's memory - the installer, the wizard and the search judge by
     // it; the hub's own figures until the user changes them
-    onOpened: Installer.loadReserve()
+    onShown: Installer.loadReserve()
     // the fields take the hub's numbers on the reserve's own signal, and not the one being typed in (the settings'
     // audit, Н4: bound to the install sheet's common signal - every second of a download - they took the stored
     // number back over the typed one: «10» became «30»)

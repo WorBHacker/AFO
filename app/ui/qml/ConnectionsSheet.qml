@@ -6,12 +6,12 @@ import QtQuick.Dialogs
 // come back out - the sheet shows whether one is set and, while open, its last four characters. A key file (Vertex
 // AI's service account, stage 30) is chosen on disk. Closing the sheet locks it; ten minutes without a change lock
 // it too.
-Sheet {
+SettingsPage {
     id: sheet
     objectName: "connectionsSheet"
     title: qsTr("Подключения")
     iconName: "key"
-    width: Math.min(600, (parent ? parent.width : 960) * 0.92)
+    navName: "settings_connections"
     onAboutToShow: { Services.load(); Mcp.load(); Mail.load(); AgentKeys.load() }
     onClosed: { Services.lock(); clearTyped() }
 

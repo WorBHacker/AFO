@@ -2,11 +2,12 @@ import QtQuick
 import QtQuick.Controls.Basic
 
 // Settings → «Хаб»: its address and data, its own actions, how long what it keeps for undoing stays (D30).
-Sheet {
+SettingsPage {
     id: sheet
     objectName: "settingsHub"
     title: qsTr("Хаб")
     iconName: "cpu"
+    navName: "settings_hub"
 
     Text {
         width: parent.width
@@ -58,7 +59,7 @@ Sheet {
         font.pixelSize: Theme.font.sm
     }
     // the terms and «Сейчас: …» as they are now, not as at the connect (the settings' audit, Н49)
-    onOpened: App.loadRetention()
+    onShown: App.loadRetention()
 
     // a field is set from the hub's terms unless it is being typed in - an answer, a refusal puts the kept term back
     // in a field left (the settings' audit, Н48: a refused «3» stayed and went again with the size)

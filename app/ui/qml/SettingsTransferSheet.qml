@@ -3,11 +3,12 @@ import QtQuick.Controls.Basic
 import QtQuick.Dialogs
 
 // Settings → «Перенос настроек» (D46, 13.10): every setting into one file, and back - what changes is shown first.
-Sheet {
+SettingsPage {
     id: sheet
     objectName: "settingsTransfer"
     title: qsTr("Перенос настроек")
     iconName: "external"
+    navName: "settings_transfer"
 
     // (step О9) the window's own part named whole - the cross, the tray's menu and code completion (Н58), the layout
     // (25.4), what a new chat or task starts with: «тема окна» alone was said

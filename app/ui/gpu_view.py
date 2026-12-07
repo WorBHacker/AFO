@@ -77,20 +77,6 @@ class GpuView(QObject):
         return sum(1 for p in self._state.get("programs") or [] if p.get("where") in MOVED)
 
     @Property(str, notify=changed)
-    def line(self) -> str:
-        """The settings' line about the programs (Н54): with the switch off the moved ones stay where they are."""
-        if not self._state:
-            return ""
-        moved = self.movedCount
-        if not self.available:
-            return tr("переведено раньше: {n} — их можно вернуть", n=moved) if moved else ""
-        if self.on:
-            return tr("программы — на встроенной графике")
-        if moved:
-            return tr("новые не переводятся · переведено раньше: {n}", n=moved)
-        return tr("программы — на видеокарте")
-
-    @Property(str, notify=changed)
     def summary(self) -> str:
         """One line: what goes where, and what it freed."""
         if not self._state:

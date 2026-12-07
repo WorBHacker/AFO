@@ -2,11 +2,12 @@ import QtQuick
 import QtQuick.Controls.Basic
 
 // Settings → «Автономный агент»: the programs it may drive, its folders and sites, the quiet hours.
-Sheet {
+SettingsPage {
     id: sheet
     objectName: "settingsAgent"
     title: qsTr("Автономный агент")
     iconName: "agent"
+    navName: "settings_agent"
 
     Text {
         width: parent.width

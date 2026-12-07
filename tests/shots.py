@@ -22,6 +22,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QMetaObject, QObject, QSettings
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter
+from PySide6.QtQuick import QQuickItem
 
 SIZE = (1440, 900)  # a usual screen
 NARROWEST = (900, 560)  # the smallest the window allows
@@ -165,6 +166,13 @@ class Shots:
             self.settle()
             self.shot(f"p-{name}", clean=False)
 
+    def settings(self) -> None:
+        """Each page of the settings window (Д2.1): pages are not popups of their own, each is shot by itself."""
+        pages = [item for item in self.quick.window.findChildren(QQuickItem) if item.property("navName") is not None]
+        for page in pages:
+            self.step(f"settings {page.objectName()}", lambda page=page: self.one_popup(page, page.objectName()))
+        self.close_all()
+
     def light(self) -> None:
         self.app.setTheme("light")
         try:
@@ -199,7 +207,8 @@ class Shots:
         if any(popup.property("opened") for popup in self.popups()):  # what opened by itself at the start
             self.shot("00-at-start", clean=False)
         for what, take in (("chats", self.chats), ("projects", self.projects), ("agent", self.agent),
-                           ("studio", self.studio), ("popups", self.every_popup), ("light", self.light),
+                           ("studio", self.studio), ("popups", self.every_popup), ("settings", self.settings),
+                           ("light", self.light),
                            ("narrowest", self.narrowest)):  # fmt: skip
             self.step(what, take)
 

@@ -5,13 +5,14 @@ import QtQuick.Controls.Basic
 // sign-in, the tray menu's items; and «Видеокарта — моделям» - programs that are not games go to the integrated
 // graphics through Windows' own «Графика» setting (from their next start), each program's place and why, the person's
 // choice for one, «Вернуть как было» - the only way back: the programs stay there after «Выход» too.
-Sheet {
+SettingsPage {
     id: sheet
     objectName: "settingsTray"
     title: qsTr("Трей и видеокарта")
     iconName: "bolt"
+    navName: "settings_tray"
     // «Запускать AFO при входе» as it is now - changed in «Запуск» or another window (the settings' audit, Н49)
-    onOpened: { Gpu.load(); App.loadAutostart() }
+    onShown: { Gpu.load(); App.loadAutostart() }
 
     Column {
         id: tray

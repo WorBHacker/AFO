@@ -3,11 +3,13 @@ import QtQuick.Controls.Basic
 
 // Settings → «О программе»: the version, and AFO's own updates (10.4d) - the newest release on GitHub, downloaded on
 // a click, installed after a question.
-Sheet {
+SettingsPage {
     id: sheet
     objectName: "settingsAbout"
     title: qsTr("О программе")
     iconName: "sparkle"
+    navName: "settings_about"
+    warn: Release.canDownload || Release.canInstall  // a newer AFO
 
     Text {
         width: parent.width

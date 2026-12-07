@@ -2,11 +2,12 @@ import QtQuick
 import QtQuick.Controls.Basic
 
 // Settings → «Язык и вид»: the window's language (it opens again in it, 10.5) and its theme.
-Sheet {
+SettingsPage {
     id: sheet
     objectName: "settingsLook"
     title: qsTr("Язык и вид")
     iconName: "sun"
+    navName: "settings_look"
 
     // both words, whatever the window's language: whoever cannot read one finds the other (10.5)
     SectionTitle { text: "Язык · Language" }  // i18n: keep

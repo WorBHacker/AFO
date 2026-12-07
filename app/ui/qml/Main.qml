@@ -61,7 +61,7 @@ Window {
         width: Math.max(200, Math.min(App.sidebarWidth, root.width - 480))  // the main area keeps 480px
         height: parent.height - statusBar.height
         onThemeMenuRequested: (anchor) => themeMenu.openAt(anchor)
-        onSettingsRequested: settingsSheet.open()
+        onSettingsRequested: settingsWindow.showSettings()
         onChatMenuRequested: (chatId, at) => chatMenu.openFor(chatId, at)
         onProjectMenuRequested: (anchor) => projectMenu.openBelow(anchor)
         onAddProjectRequested: folderDialog.open()
@@ -294,20 +294,22 @@ Window {
     }
     CommandPalette { id: palette }
     BudgetsSheet { id: budgetsSheet }
-    SettingsSheet { id: settingsSheet }
-    // the settings' categories: each a sheet of its own, its arrow back to the list (2026-11-05)
-    SettingsLookSheet { id: settingsLook; backTo: settingsSheet }
-    SettingsModelsSheet { id: settingsModels; backTo: settingsSheet }
-    SettingsAgentSheet { id: settingsAgent; backTo: settingsSheet }
-    SettingsStartupSheet { id: settingsStartup; backTo: settingsSheet }
-    SettingsTraySheet { id: settingsTray; backTo: settingsSheet }
-    SettingsHubSheet { id: settingsHub; backTo: settingsSheet }
-    SettingsTransferSheet { id: settingsTransfer; backTo: settingsSheet }
-    SettingsAboutSheet { id: settingsAbout; backTo: settingsSheet }
+    // the settings: one window in the middle, its sections on the left in this order (Design.md, Д2.1)
+    SettingsWindow {
+        id: settingsWindow
+        SettingsLookSheet { id: settingsLook }
+        SettingsModelsSheet { id: settingsModels }
+        ConnectionsSheet { id: connectionsSheet }
+        SettingsAgentSheet { id: settingsAgent }
+        SettingsStartupSheet { id: settingsStartup }
+        SettingsTraySheet { id: settingsTray }
+        SettingsHubSheet { id: settingsHub }
+        SettingsTransferSheet { id: settingsTransfer }
+        SettingsAboutSheet { id: settingsAbout }
+    }
     FeedSheet { id: feedSheet }
     WaitingPopup { id: waitingPopup }
     AgentsSheet { id: agentsSheet }
-    ConnectionsSheet { id: connectionsSheet }
     ProjectSheet { id: projectSheet }
     ContextSheet { id: contextSheet }
     CardSheet { id: cardSheet }
@@ -349,7 +351,7 @@ Window {
         target: App
         function onUiRequested(what) {
             if (what === "budgets") budgetsSheet.open()
-            else if (what === "settings") settingsSheet.open()
+            else if (what === "settings") settingsWindow.showSettings()
             else if (what === "settings-look") settingsLook.open()
             else if (what === "settings-models") settingsModels.open()
             else if (what === "settings-agent") settingsAgent.open()
@@ -408,7 +410,7 @@ Window {
     Shortcut { sequence: "Ctrl+Shift+A"; onActivated: waitingPopup.open() }
     Shortcut { sequence: "Ctrl+Shift+G"; onActivated: agentsSheet.open() }
     Shortcut { sequence: "Ctrl+Shift+K"; onActivated: connectionsSheet.open() }
-    Shortcut { sequence: "Ctrl+,"; onActivated: settingsSheet.open() }
+    Shortcut { sequence: "Ctrl+,"; onActivated: settingsWindow.showSettings() }
     Shortcut { sequence: "F2"; enabled: App.currentId !== ""; onActivated: renameDialog.openFor(App.currentId) }
     Shortcut { sequence: "Ctrl+Shift+U"; onActivated: App.unloadLocal() }
 
