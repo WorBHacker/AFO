@@ -159,6 +159,14 @@ class AudioView(QObject):
                         "chosen": p["id"] == self._chosen})  # fmt: skip
         return out
 
+    def going(self) -> list[dict[str, Any]]:
+        """The pieces being made, for the title bar's capsule (Design.md, Д3.2): what each is and how it goes - with no
+        look at the disk, as `pieces` takes for each one: the capsule asks at every change of a dozen objects."""
+        names = dict(KINDS)
+        return [{"id": p["id"], "kind": tr(names.get(p["kind"], p["kind"])),
+                 "note": tr(WAITS_CHAT) if p.get("waits") == "chat" else tr(STATUS[p["status"]])}
+                for p in self._pieces if p["status"] in ("queued", "running")]  # fmt: skip
+
     def _file(self, found: dict[str, Any] | None) -> Path | None:
         if not found or found.get("status") != "done" or not found.get("file"):
             return None

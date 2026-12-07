@@ -2029,6 +2029,11 @@ def app(qapp, tmp_path):
     theme.setMode("dark")
 
 
+def listed(app) -> dict:
+    """The rows of the title bar's capsule (Design.md, Д3.2), by their key: what goes on, what waits, what it costs."""
+    return {r["key"]: r for r in app.activity.rows}
+
+
 def opened(app):
     app.openChat("c1")
     wait_until(lambda: len(app.messages.rows) == 2)
@@ -4610,7 +4615,7 @@ def test_the_palette_sheets_and_rename_dialog_open_without_warnings(qapp):
         wait_until(lambda: not app.bg.busy)
         opened(app)
         wait_until(lambda: app.approvals.count == 1)
-        assert quick.window.findChild(QObject, "approvalsButton").property("visible")  # the shield, with its count
+        assert quick.window.findChild(QObject, "activityWaiting").property("visible")  # the capsule's count (Д3.2)
         sample = data_paths().root / "settings.json"  # a settings file being looked at: its parts and lines drawn
         sample.write_text(json.dumps(app.client.export_settings()), encoding="utf-8")
         assert app.transfer_view.openFile(sample.as_uri())
@@ -6971,8 +6976,8 @@ def test_the_approval_queue(app):
     assert approvals.count == 2 and cards[-1] == ("ap1", 2)  # the oldest stays on top: "1 из 2"
     assert app.flashText == ""  # the open chat's card says it itself
     send(app, "approval.requested", {"approval": {**request, "id": "ap4", "conversation_id": "other"}})
-    assert approvals.count == 3 and len(cards) == 2  # another chat's: only the shield, the flash and the notice
-    assert "щита" in app.flashText
+    assert approvals.count == 3 and len(cards) == 2  # another chat's: only the capsule, the flash and the notice
+    assert "капсула наверху" in app.flashText
     assert [(w["conversationId"], w["count"], w["here"]) for w in approvals.waiting] == [
         ("c1", 2, True),
         ("other", 1, False),
@@ -10035,7 +10040,7 @@ def test_installing_a_local_model_from_the_window(qapp):
         assert [d["id"] for d in places] == ["home", "D", "F"] and places[0]["selected"] and places[2]["slow"]
         assert places[0]["name"] == "Папка AFO (D: NVMe) · свободно 456,5 ГБ"
 
-        assert view.status["name"] == "" and not quick.window.findChild(QObject, "statusInstall").property("visible")
+        assert view.status["name"] == "" and "install" not in listed(app)
         view.installRecommended("ggml-org/gemma-4-E4B-it-GGUF")
         wait_until(lambda: not app.bg.busy and view.jobs)
         assert client.install_calls[-1] == ("install", {"repo": "ggml-org/gemma-4-E4B-it-GGUF", "quant": "Q8_0"})
@@ -10050,12 +10055,12 @@ def test_installing_a_local_model_from_the_window(qapp):
         assert row["percent"] == 50.0 and row["progress"].startswith("4,3 ГБ из 8,6 ГБ · 21,7 МБ/с")
         assert [a["id"] for a in row["actions"]] == ["pause", "cancel"]
         assert view.catalog[0]["job"]["line"] == "50 % · 4,3 ГБ из 8,6 ГБ · 21,7 МБ/с · ещё ≈ 3 мин"
-        bar = view.status  # the status bar at the bottom of the window
+        bar = view.status  # the title bar's capsule lists it (Д3.2; it was the status bar at the bottom)
         assert (bar["name"], bar["text"], bar["percent"]) == ("Gemma 4 E4B Q8_0", "50 % · 21,7 МБ/с · ещё ≈ 3 мин", 0.5)
         assert bar["tip"].endswith("Нажмите — «Установки»")
         for _ in range(10):
             QApplication.processEvents()
-        assert quick.window.findChild(QObject, "statusInstall").property("visible")
+        assert listed(app)["install"]["text"] == "Gemma 4 E4B Q8_0"
         view.act("j1", "pause")
         wait_until(lambda: not app.bg.busy and view.jobs[0]["status"] == "paused")
         assert [a["label"] for a in view.jobs[0]["actions"]] == ["Продолжить", "Отменить"]
@@ -10285,7 +10290,7 @@ def test_the_engine_fetched_by_itself_shows_in_the_status_bar_then_offers_a_mode
         status = app.setup_view.status
         assert status["text"] == "Скачиваю программу для локальных моделей… 340 МБ из 820 МБ"
         assert (status["short"], round(status["percent"], 2)) == ("340 МБ из 820 МБ", 0.41)
-        wait_until(lambda: quick.window.findChild(QObject, "statusEngine").property("visible"))
+        wait_until(lambda: listed(app).get("engine", {}).get("note") == "340 МБ из 820 МБ")
 
         client.setup = {**client.setup, "needed": False, "answering": True, "job": {"status": "done", "auto": True}}
         app.on_event({"type": "setup.changed", "payload": {"job": {"status": "done", "auto": True}}})
@@ -13293,11 +13298,11 @@ def test_a_chats_picture_opens_large_in_the_chat(qapp, tmp_path):
         quick.close()
 
 
-def test_a_parts_download_is_in_the_status_bar_and_the_parts_here_are_in_installs(qapp):
+def test_a_parts_download_is_in_the_capsule_and_the_parts_here_are_in_installs(qapp):
     """«Стабилизация», portion 5 (О2 and Т of the portion before): a part of «Звук фильма» or «Улучшить…»
-    downloading is in the status bar at the bottom of the window as an install is - its name, how far, a click opens
-    «Установки» (before: in «Установки» alone); the parts on the disk are listed there with «Удалить», asked first, as
-    in their own sheets - which were never opened. Real QML, clicks."""
+    downloading is in the list of the title bar's capsule as an install is (Д3.2; it was the status bar at the bottom)
+    - its name, how far, a click opens «Установки» (before: in «Установки» alone); the parts on the disk are listed
+    there with «Удалить», asked first, as in their own sheets - which were never opened. Real QML, clicks."""
     from PySide6.QtCore import QObject, QPointF
 
     from app.ui.main import QuickApp
@@ -13311,16 +13316,18 @@ def test_a_parts_download_is_in_the_status_bar_and_the_parts_here_are_in_install
         wait_until(lambda: not app.bg.busy)
         window.resize(1400, 900)
         window.show()
-        status = window.findChild(QObject, "statusInstall")
-        assert not status.property("visible")
+        assert "install" not in listed(app)
         client.sound_state["parts"][0].update(state="loading", got=1408527600, speed=20_000_000)
         app.on_event({"type": "sound.changed", "payload": client.sound()})  # the hub, as the download goes
-        wait_until(lambda: status.property("visible"))  # the old code: nothing at the bottom
+        wait_until(lambda: "install" in listed(app))  # the old code: nothing at the bottom
         line = app.install_view.status
         assert line["name"] == "Голос диктора" and line["text"].startswith("скачивается: 50%")
         assert line["percent"] == 0.5 and line["short"] == "50 %"
         assert "Звук фильма" in line["tip"]
-        click(window, status)
+        click(window, item_named(window.contentItem(), "activityCapsule"))
+        listed_ = window.findChild(QObject, "activityList")
+        wait_until(lambda: listed_.property("opened"))
+        click(window, item_named(listed_.property("contentItem"), "activity-install"))
         wait_until(lambda: not app.bg.busy and app.install_view.tab == "jobs")
 
         def named(name):
@@ -13344,9 +13351,9 @@ def test_a_parts_download_is_in_the_status_bar_and_the_parts_here_are_in_install
         app.answer(True)
         wait_until(lambda: not app.bg.busy and client.enhance_calls[-1] == ("remove", "smooth"))
 
-        client.sound_state["parts"][0].update(state="ready", got=0)  # the download done: nothing at the bottom
+        client.sound_state["parts"][0].update(state="ready", got=0)  # the download done: not in the list
         app.on_event({"type": "sound.changed", "payload": client.sound()})
-        wait_until(lambda: not status.property("visible"))
+        wait_until(lambda: "install" not in listed(app))
         assert quick.warnings == []
     finally:
         quick.close()
@@ -13951,10 +13958,8 @@ def test_the_studio_chooses_its_model_and_films_by_two_frames(qapp, tmp_path):
 
 
 def test_an_install_going_on_shows_in_the_status_bar_from_the_start(qapp):
-    """2026-10-28: the window learns of an install going on as it connects - the status bar shows it before the
-    sheet is ever opened, and follows its progress."""
-    from PySide6.QtCore import QObject
-
+    """2026-10-28: the window learns of an install going on as it connects - the capsule's list shows it (Д3.2; it
+    was the status bar) before the sheet is ever opened, and follows its progress."""
     from app.ui.main import QuickApp
 
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
@@ -13973,17 +13978,18 @@ def test_an_install_going_on_shows_in_the_status_bar_from_the_start(qapp):
         assert app.install_view.status["text"] == "75 % · 22,0 МБ/с · ещё ≈ 25 с"
         for _ in range(10):
             QApplication.processEvents()
-        assert quick.window.findChild(QObject, "statusInstall").property("visible")
+        assert listed(app)["install"]["note"] == "75 % · 22,0 МБ/с · ещё ≈ 25 с"
         assert quick.warnings == []
     finally:
         quick.close()
 
 
-def test_the_card_given_shows_in_the_status_bar_and_continue_gives_it_back(qapp):
-    """48.9д (the user's word): while «Выгрузить» has given the card to the person, the window's status line says so,
-    with «Продолжить» - which gives it back; the Studio's queue says why it waits, tuning what it waits for; the
-    question before «Выгрузить» says the card stays the person's."""
-    from PySide6.QtCore import QObject
+def test_the_card_given_shows_in_the_capsule_and_continue_gives_it_back(qapp):
+    """48.9д (the user's word): while «Выгрузить» has given the card to the person, the window says so - the title
+    bar's capsule (Д3.2; it was the status line), its list with «Продолжить» - which gives it back; the Studio's
+    queue says why it waits, tuning what it waits for; the question before «Выгрузить» says the card stays the
+    person's."""
+    from PySide6.QtCore import QMetaObject, QObject
 
     from app.ui import model_setup as ms
     from app.ui.main import QuickApp
@@ -13993,23 +13999,93 @@ def test_the_card_given_shows_in_the_status_bar_and_continue_gives_it_back(qapp)
         app = quick.controller
         client = FakeClient()
         client.status = lambda: {**STATUS, "card": {"given": True, "studio_held": True}}
+        client.pending, client.program_list = [], []  # nobody waits for an approval, no new program: the card
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy and app.status.get("given"))
         for _ in range(10):
             QApplication.processEvents()
-        line = quick.window.findChild(QObject, "statusCard")
-        assert line is not None and line.property("visible")
-        assert "отдана" in quick.window.findChild(QObject, "statusCardText").property("text")
-        assert quick.window.findChild(QObject, "statusContinue").property("visible")
+        capsule = quick.window.findChild(QObject, "activityCapsule")
+        assert capsule.property("text") == "Видеокарта отдана"
+        assert listed(app)["card"]["action"] == "continue"
+        listed_ = quick.window.findChild(QObject, "activityList")
+        QMetaObject.invokeMethod(listed_, "open")
+        wait_until(lambda: listed_.property("opened"))
+        line = item_named(listed_.property("contentItem"), "activity-card")
+        assert line is not None and item_saying(line, "Продолжить") is not None
+        QMetaObject.invokeMethod(listed_, "close")
         app.continueCard()
         wait_until(lambda: ("gpu_continue",) in client.log)
         app.on_event({"type": "system.status", "payload": {**STATUS, "card": {"given": False, "studio_held": False}}})
         for _ in range(10):
             QApplication.processEvents()
-        assert not line.property("visible")
+        assert "card" not in listed(app) and capsule.property("text") == "AFO готов"
         waiting = {"status": "waiting", "model_id": "big", "why": "given"}
         assert "Продолжить" in ms.tune_text({"results": {}, "job": waiting}, "big")
         assert "тишины" in ms.tune_text({"results": {}, "job": {**waiting, "why": "quiet"}}, "big")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_capsule_in_the_title_bar_says_what_goes_on_and_lists_it_all(qapp):
+    """Design.md, Д3.2: in the middle of the title bar the capsule says what AFO does now - a short message for its
+    seconds, else who waits for the person, else what goes on, else «AFO готов» - with «ещё N» and the count of what
+    waits; a click lists it all by sections, a row leads where it is seen. The shield, the flask, the robot and the
+    feed's mark left the title bar for the list."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending, client.program_list = [], []  # nobody waits: no approval, no new program
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.conversations)
+        window.show()
+        root = window.contentItem()
+        capsule = item_named(root, "activityCapsule")
+        assert capsule is not None and capsule.property("text") == "AFO готов"
+        for gone in ("approvalsButton", "provingButton", "agentsButton"):
+            assert window.findChild(QObject, gone) is None, gone
+        assert not item_named(capsule, "activityWaiting").isVisible()
+
+        app.flash("Скопировано", ms=200)  # a short message takes it for its seconds
+        assert capsule.property("text") == "Скопировано"
+        wait_until(lambda: capsule.property("text") == "AFO готов")
+
+        title = next(c["title"] for c in app.conversations if c["id"] == "c1")
+        app.busy.add("c1")
+        app.busyChanged.emit()
+        assert capsule.property("text") == f"Пишет ответ: {title}"
+        assert item_named(capsule, "activityBusy").isVisible()
+        app.on_event({"type": "approval.requested", "payload": {"approval": dict(APPROVAL)}})
+        assert capsule.property("text") == "Claude Code ждёт подтверждения — капсула наверху"  # its message first
+        app.flash("")
+        assert capsule.property("text") == "Ждут подтверждения: 1"  # then who waits for the person
+        assert item_named(capsule, "activityWaiting").isVisible() and item_saying(capsule, "1") is not None
+        assert item_saying(capsule, "ещё 1") is not None  # the answer being written
+        assert [(r["section"], r["key"]) for r in app.activity.rows] == [
+            ("Ждут вас", "approvals"), ("Идёт", "chat-c1"), ("Расходы", "session")]  # fmt: skip
+
+        click(window, capsule)
+        listed_ = window.findChild(QObject, "activityList")
+        wait_until(lambda: listed_.property("opened"))
+        body = listed_.property("contentItem")
+        for name in ("activity-approvals", "activity-chat-c1", "activity-session", "activityApprovals", "activityFeed",
+                     "activityAgents", "activityProving"):  # fmt: skip
+            assert item_named(body, name) is not None, name
+        for words in ("Ждут вас", "Идёт", "Расходы", title):
+            assert item_saying(body, words) is not None, words
+        app.setMode("projects")
+        click(window, item_named(body, "activity-chat-c1"))  # the chat that answers - from another mode too
+        wait_until(lambda: not listed_.property("visible") and app.mode == "chats" and app.currentId == "c1")
+
+        click(window, capsule)
+        wait_until(lambda: listed_.property("opened"))
+        click(window, item_named(listed_.property("contentItem"), "activityFeed"))  # what the feed's mark did
+        wait_until(lambda: window.findChild(QObject, "feedSheet").property("opened"))
         assert quick.warnings == []
     finally:
         quick.close()
@@ -17052,8 +17128,8 @@ def test_what_trusted_did_not_do_is_listed_under_the_shield_with_allow(qapp):
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy and app.approvals.blockedCount == 1)
         settle()
-        shield = quick.window.findChild(QObject, "approvalsButton")
-        assert shield.property("visible") and app.approvals.count == 0  # nobody waits: the shield is for the refusal
+        line = quick.window.findChild(QObject, "activityApprovals")  # the capsule's list (Д3.2; it was the shield)
+        assert item_saying(line, "недавно заблокировано: 1") is not None and app.approvals.count == 0
         listed = quick.window.findChild(QObject, "approvalsList")
         QMetaObject.invokeMethod(listed, "open")
         wait_until(lambda: listed.property("opened") and item_named(listed.property("contentItem"), "blocked_r1"))

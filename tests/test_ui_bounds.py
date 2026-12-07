@@ -218,11 +218,16 @@ def test_the_status_bar_gives_way_on_the_left_and_keeps_its_right_side(long_name
 
 
 def test_the_search_box_stays_clear_of_the_buttons_in_the_title_bar(long_named):
+    """And the capsule (Д3.2) between the title and the search: the long title gives way to it."""
     quick, _ = long_named
     root = quick.window.contentItem()
     settle(quick)
     search, buttons = item_named(root, "titleSearch"), item_named(root, "titleButtons")
     assert box(search).right() <= box(buttons).left()
+    capsule, words = item_named(root, "activityCapsule"), item_named(root, "titleWords")
+    assert box(words).right() <= box(capsule).left() and box(capsule).right() <= box(search).left()
+    for text in texts_in(words):
+        assert ink(text).right() <= box(capsule).left(), text.property("text")
     for text in texts_in(search):
         assert box(search).contains(ink(text)), text.property("text")
 

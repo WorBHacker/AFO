@@ -117,9 +117,7 @@ Window {
             id: titleBar
             width: parent.width
             onSearchRequested: palette.open()
-            onFeedRequested: feedSheet.open()
-            onApprovalsRequested: waitingPopup.open()
-            onAgentsRequested: agentsSheet.open()
+            onActivityRequested: activityList.openUnder(titleBar.capsule)
         }
         ChatView {
             visible: App.mode === "chats" || App.showProjectChat
@@ -217,7 +215,6 @@ Window {
         id: statusBar
         anchors.bottom: parent.bottom
         width: parent.width
-        onBudgetsRequested: budgetsSheet.open()
     }
 
     // ---------- menus, panels, dialogs ----------
@@ -316,6 +313,7 @@ Window {
     }
     FeedSheet { id: feedSheet }
     WaitingPopup { id: waitingPopup }
+    ActivityPopup { id: activityList }  // under the title bar's capsule (Д3.2)
     AgentsSheet { id: agentsSheet }
     ProjectSheet { id: projectSheet }
     ContextSheet { id: contextSheet }

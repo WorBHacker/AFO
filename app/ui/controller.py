@@ -32,6 +32,7 @@ from ..events import EventThread
 from ..hub_client import HubClient, HubError, connect, wanted_port
 from ..tasks import Background
 from . import commands, mentions, rows
+from .activity import Activity
 from .agent_keys_view import AgentKeys
 from .agents import Agents
 from .approvals import Approvals
@@ -366,6 +367,7 @@ class Controller(QObject):
         self._stats: dict[str, Any] = {}  # what the hub learnt about its models and spending (stage 6, D11, D12)
         self._advice: dict[str, Any] = {}  # which model for the open chat (D11): shown, never switched to by itself
         self._priority = str(settings.value("chat/priority", "balanced"))
+        self.activity = Activity(self)  # the title bar's capsule (Design.md, Д3.2): it listens to the views above
 
     def _timer(self, interval: int, slot, *, single: bool = False) -> QTimer:
         timer = QTimer(self)

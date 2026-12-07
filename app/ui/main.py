@@ -170,6 +170,7 @@ class QuickApp:
         context.setContextProperty("Theme", self.theme)
         context.setContextProperty("Frost", self.frost)
         context.setContextProperty("Gpu", self.controller.gpu_view)
+        context.setContextProperty("Activity", self.controller.activity)  # the title bar's capsule (Д3.2)
         context.setContextProperty("StartHidden", hidden)
         self.engine.load(str(QML_DIR / "Main.qml"))
         roots = self.engine.rootObjects()

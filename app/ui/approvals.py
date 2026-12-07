@@ -484,7 +484,8 @@ class Approvals(QObject):
                 else [approval if a["id"] == approval["id"] else a for a in self._blocked]
             )
             if new and not approval.get("never"):
-                self.app.flash(tr("«Доверенный» не стал выполнять действие — значок щита в заголовке"), ms=8000)
+                self.app.flash(tr("«Доверенный» не стал выполнять действие — «Подтверждения» в капсуле наверху"),
+                               ms=8000)  # fmt: skip
             self.changed.emit()
             return
         self._pending = [a for a in self._pending if a["id"] != approval["id"]]
@@ -498,7 +499,7 @@ class Approvals(QObject):
             here = self.app.mode in ("chats", "agent") or self.app.showProjectChat  # where the chat's card shows
             shown = bool(self._latest) and self._latest == self._open() and here
             if not shown:  # the open chat's card says it itself
-                self.app.flash(tr("{who} ждёт подтверждения — значок щита в заголовке", who=who), ms=8000)
+                self.app.flash(tr("{who} ждёт подтверждения — капсула наверху", who=who), ms=8000)
             self.requested.emit(tr("{who} ждёт подтверждения", who=who),
                                 " · ".join(s for s in (row["title"], row["where"]) if s))  # fmt: skip
         self.changed.emit()

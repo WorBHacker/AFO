@@ -1,0 +1,175 @@
+"""«Капсула дел» (Design.md, Д3.2): what AFO is doing now, said in one place - the middle of the title bar - and, under
+it, the list of all of it: who waits for the person, what goes on, what the session has cost.
+
+Nothing here is new knowledge: it is gathered from what the window already holds - the chats that answer, the agents'
+tasks and runs, the Studio's queue, the downloads, the approvals, the card given back - and told anew only when it
+changed (a dozen objects ring here; most rings change nothing). What the status bar said at the bottom comes here too:
+its short messages (`App.flash`) take the capsule for their seconds.
+
+A row: `key` (its own name: the list's objectName), `section`, `icon`, `text`, `note`, `percent` (0-100, -1: none),
+`tone` ("", "warn", "error") and `action` - what a click on it does (`run`).
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from PySide6.QtCore import Property, QObject, Signal, Slot
+
+from common.i18n import N_, tr
+
+if TYPE_CHECKING:
+    from .controller import Controller
+
+WAITING, GOING, SPENT = N_("Ждут вас"), N_("Идёт"), N_("Расходы")
+IDLE = N_("AFO готов")
+
+
+def row(key: str, section: str, icon: str, text: str, note: str = "", *, percent: float = -1, tone: str = "",
+        action: str = "") -> dict[str, Any]:  # fmt: skip
+    return {"key": key, "section": tr(section), "icon": icon, "text": text, "note": note, "percent": percent,
+            "tone": tone, "action": action}  # fmt: skip
+
+
+def headline(rows: list[dict[str, Any]], flash: str, flash_error: bool) -> dict[str, Any]:
+    """What the capsule says: a short message for its seconds; else the first that waits for the person; else the
+    first that goes on; else «AFO готов». `more` - how many others wait or go besides the one said."""
+    doing = [r for r in rows if r["section"] in (tr(WAITING), tr(GOING))]
+    if flash:
+        return {"text": flash, "icon": "activity", "tone": "error" if flash_error else "", "busy": False,
+                "percent": -1, "more": len(doing)}  # fmt: skip
+    if not doing:
+        return {"text": tr(IDLE), "icon": "check", "tone": "", "busy": False, "percent": -1, "more": 0}
+    first = doing[0]
+    said = f"{first['text']}: {first['note']}" if first["note"] and first["section"] == tr(GOING) else first["text"]
+    return {"text": said, "icon": first["icon"], "tone": first["tone"], "busy": first["section"] == tr(GOING),
+            "percent": first["percent"], "more": len(doing) - 1}  # fmt: skip
+
+
+class Activity(QObject):
+    changed = Signal()
+
+    def __init__(self, app: Controller):
+        super().__init__(app)
+        self.app = app
+        self._rows: list[dict[str, Any]] = []
+        self._now: dict[str, Any] = headline([], "", False)
+        rings = (app.busyChanged, app.chatsChanged, app.statusChanged, app.flashChanged, app.sessionChanged,
+                 app.subscriptionChanged, app.approvals.changed, app.programs.pendingChanged,
+                 app.install_view.statusChanged, app.setup_view.changed, app.visual_view.changed,
+                 app.film_view.changed, app.audio_view.changed, app.autonomy_view.tasksChanged,
+                 app.agents.runsChanged)  # fmt: skip
+        for ring in rings:
+            ring.connect(self._update)
+        self._update()
+
+    # ---------- what is gathered ----------
+
+    def _waiting(self) -> list[dict[str, Any]]:
+        app, out = self.app, []
+        count = app.approvals.count
+        if count:
+            out.append(row("approvals", WAITING, "shield", tr("Ждут подтверждения: {count}", count=count),
+                           tone="warn", action="approvals"))  # fmt: skip
+        pending, offer = app.programs.pending, app.programs.offer
+        if pending:
+            out.append(row("programs", WAITING, "layers", tr("Новая программа: {name}", name=pending[0]["name"]),
+                           tr("можно ли агенту управлять ею"), tone="warn", action="programs"))  # fmt: skip
+        elif offer:
+            out.append(row("programs", WAITING, "layers", tr("Найдено программ: {count}", count=offer),
+                           tr("решите, какими может управлять агент"), tone="warn", action="programs"))  # fmt: skip
+        for task in app.autonomy_view.tasks:
+            if task["waiting"]:
+                out.append(row("task-" + task["id"], WAITING, "agent", tr("Агент ждёт ответа"), task["title"],
+                               tone="warn", action="task:" + task["id"]))  # fmt: skip
+        status = app.status
+        if status.get("given"):
+            out.append(row("card", WAITING, "power", tr("Видеокарта отдана"),
+                           tr("фоновые задачи ждут «Продолжить»"), tone="warn", action="continue"))  # fmt: skip
+        elif status.get("studioHeld"):
+            out.append(row("card", WAITING, "power", tr("Очередь Студии ждёт"), tr("«Продолжить» — и она пойдёт"),
+                           tone="warn", action="continue"))  # fmt: skip
+        return out
+
+    def _going(self) -> list[dict[str, Any]]:
+        app, out = self.app, []
+        titles = {c["id"]: c.get("title") or tr("Новый чат") for c in app.conversations}
+        for chat in sorted(app.busy):
+            if chat in titles:
+                out.append(row("chat-" + chat, GOING, "chat", tr("Пишет ответ"), titles[chat], action="chat:" + chat))
+        for task in app.autonomy_view.tasks:
+            if task["live"] and not task["waiting"]:
+                out.append(row("task-" + task["id"], GOING, "agent", tr("Агент"), task["title"],
+                               action="task:" + task["id"]))  # fmt: skip
+        for run in app.agents.runs:
+            if run["active"]:
+                out.append(row("run-" + run["id"], GOING, "agent", tr("Агент хаба"), run["task"], action="agents"))
+        for job in app.visual_view.queue:
+            what = tr("Видео") if job["kind"] == "video" else tr("Картинка")
+            out.append(row("studio-" + job["id"], GOING, "image", what, job["words"],
+                           percent=job["percent"] if job["percent"] else -1, action="studio"))  # fmt: skip
+        film = app.film_view
+        if film.busy and film.statusText:
+            out.append(row("film", GOING, "image", tr("Фильм"), film.statusText,
+                           percent=film.percent if film.percent else -1, action="studio"))  # fmt: skip
+        for piece in app.audio_view.going():
+            out.append(row("sound-" + piece["id"], GOING, "sound", piece["kind"], piece["note"], action="studio"))
+        install = app.install_view.status
+        if install.get("name"):
+            out.append(row("install", GOING, "download", install["name"], install.get("text", ""),
+                           percent=100 * float(install.get("percent") or 0), action="installs"))  # fmt: skip
+        engine = app.setup_view.status
+        if engine.get("text"):
+            out.append(row("engine", GOING, "download", tr("Программа для локальных моделей"),
+                           engine.get("short") or engine["text"], percent=100 * float(engine.get("percent") or 0),
+                           action="setup"))  # fmt: skip
+        return out
+
+    def _spent(self) -> list[dict[str, Any]]:
+        app = self.app
+        out = [row("session", SPENT, "wallet", app.sessionText, tone="warn" if app.sessionWarn else "",
+                   action="budgets")]  # fmt: skip
+        if app.subscriptionText:
+            out.append(row("subscription", SPENT, "cloud", app.subscriptionText, app.subscriptionTip,
+                           tone="warn" if app.subscriptionWarn else ""))  # fmt: skip
+        return out
+
+    def _update(self) -> None:
+        rows = self._waiting() + self._going() + self._spent()
+        now = headline(rows, self.app.flashText, self.app.flashError)
+        if rows != self._rows or now != self._now:
+            self._rows, self._now = rows, now
+            self.changed.emit()
+
+    # ---------- for QML ----------
+
+    @Property("QVariantMap", notify=changed)
+    def now(self) -> dict:
+        return self._now
+
+    @Property(list, notify=changed)
+    def rows(self) -> list:
+        return self._rows
+
+    @Property(int, notify=changed)
+    def waiting(self) -> int:
+        """What waits for the person: the capsule's number in the colour of «внимание» (the shield's, before)."""
+        return sum(r["section"] == tr(WAITING) for r in self._rows)
+
+    @Slot(str)
+    def run(self, action: str) -> None:
+        """A row clicked: where what it says is seen."""
+        app = self.app
+        kind, _, what = action.partition(":")
+        if kind in ("chat", "task"):
+            app.approvals.openChat(what)  # a chat - from the projects mode too; an agent's task - in «Агент»
+        elif kind == "continue":
+            app.continueCard()
+        elif kind == "studio":
+            app.setMode("studio")
+        elif kind == "installs":
+            app.install_view.showJobs()
+        elif kind == "proving":
+            app.proving_view.open()
+        elif kind in ("approvals", "programs", "agents", "setup", "budgets", "feed"):
+            app.openUi(kind)

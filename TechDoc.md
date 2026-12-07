@@ -382,6 +382,7 @@
 ### app/ui/ — окно: логика для QML
 
 - `app/ui/__init__.py` — пакет интерфейса Qt Quick
+- `app/ui/activity.py` — «капсула дел»: что AFO делает сейчас, кто ждёт, расходы (Д3.2)
 - `app/ui/agent_keys_view.py` — ключи API для запросов агента
 - `app/ui/agents.py` — агенты хаба в окне
 - `app/ui/approvals.py` — очередь разрешений в окне
@@ -444,6 +445,8 @@
 
 ### app/ui/qml/ — экраны и элементы окна
 
+- `app/ui/qml/ActivityCapsule.qml` — капсула дел посреди шапки (Д3.2)
+- `app/ui/qml/ActivityPopup.qml` — список под капсулой: ждут вас, идёт, расходы, лента, агенты, полигон (Д3.2)
 - `app/ui/qml/AgentAccessSheet.qml` — страница настроек: папки и сайты для агента («Агент», Д2.4)
 - `app/ui/qml/AgentComposer.qml` — поле ввода режима «Агент»
 - `app/ui/qml/AgentView.qml` — основная область режима «Агент»
@@ -528,14 +531,14 @@
 - `app/ui/qml/Sheet.qml` — выдвижная панель справа, основа листов
 - `app/ui/qml/Sidebar.qml` — боковая панель
 - `app/ui/qml/SoftShadow.qml` — мягкая тень без шейдеров: одна картинка вокруг владельца, его углы (Д1.3)
-- `app/ui/qml/StatusBar.qml` — строка состояния
+- `app/ui/qml/StatusBar.qml` — строка состояния: хаб, модель, память (её сообщения и загрузки — в капсуле, Д3.2)
 - `app/ui/qml/SymbolBadge.qml` — вид определения одной буквой
 - `app/ui/qml/TasksBar.qml` — полоса задач координатора
 - `app/ui/qml/TasksSheet.qml` — доска координатора
 - `app/ui/qml/TerminalPanel.qml` — панель терминалов
 - `app/ui/qml/ThinScrollBar.qml` — тонкая полоса прокрутки
 - `app/ui/qml/Thinking.qml` — размышления модели
-- `app/ui/qml/TitleBar.qml` — заголовок окна
+- `app/ui/qml/TitleBar.qml` — заголовок окна: название, капсула дел, поиск, кнопки окна
 - `app/ui/qml/ToolCalls.qml` — вызовы инструментов в ответе
 - `app/ui/qml/TransferSheet.qml` — страница настроек: загрузка настроек из файла («Перенос», Д2.4)
 - `app/ui/qml/UserMessage.qml` — сообщение пользователя
