@@ -2570,6 +2570,10 @@ def test_the_apps_own_fonts_and_icons(qapp):
     named = set(re.findall(r"\b(?:name|iconName):\s*\"([a-z-]+)\"", qml))
     named |= {row[2] for row in commands.ACTIONS}
     assert named and named <= icons.NAMES, named - icons.NAMES
+    from app.ui import scenes  # a scene's drawing is one of the scenes (Design.md, Д5)
+
+    drawn = set(re.findall(r"\bdrawing:\s*\"([a-z-]+)\"", qml))
+    assert drawn and drawn <= scenes.NAMES, drawn - scenes.NAMES
     for name in icons.NAMES:
         drawn = QSvgRenderer(QByteArray(icons.svg(name, "#ff0000").encode()))
         assert drawn.isValid(), name
@@ -14150,7 +14154,7 @@ def test_the_capsule_in_the_title_bar_says_what_goes_on_and_lists_it_all(qapp):
         app.busyChanged.emit()
         assert capsule.property("text") == f"Пишет ответ: {title}"
         scene = item_named(capsule, "activityScene")  # a cup of tea (Д5.2; a dot that breathed)
-        assert scene.isVisible() and scene.property("name") == "tea" and scene.property("running")
+        assert scene.isVisible() and scene.property("drawing") == "tea" and scene.property("running")
         app.on_event({"type": "approval.requested", "payload": {"approval": dict(APPROVAL)}})
         assert capsule.property("text") == "Claude Code ждёт подтверждения — капсула наверху"  # its message first
         app.flash("")
@@ -14214,7 +14218,7 @@ def test_the_scenes_show_what_goes_on_step_on_one_clock_and_stand_when_nothing_g
             return None
 
         capsule = item_named(root, "activityScene")
-        assert capsule.property("name") == "cat-sleep" and not capsule.property("going")
+        assert capsule.property("drawing") == "cat-sleep" and not capsule.property("going")
         assert not clock._timer.isActive()  # nothing goes: the clock stands
 
         app.openChat("ct")  # a search going: the flashlight, till its result comes
@@ -14224,7 +14228,7 @@ def test_the_scenes_show_what_goes_on_step_on_one_clock_and_stand_when_nothing_g
              "model_id": "llama-swap/coder", "content": [call]}})  # fmt: skip
         wait_until(lambda: shown("toolScene") is not None)
         tool = shown("toolScene")
-        assert tool.property("name") == "flashlight" and tool.property("going")
+        assert tool.property("drawing") == "flashlight" and tool.property("going")
         wait_until(lambda: clock._timer.isActive())
         result = {"type": "tool_result", "id": "c9", "name": "search_code", "output": "app.py:1"}
         send(app, "chat.message", {"conversation_id": "ct", "message": {"id": 22, "role": "tool", "content": [result]}})
@@ -14236,8 +14240,8 @@ def test_the_scenes_show_what_goes_on_step_on_one_clock_and_stand_when_nothing_g
         on(event("chat.loading", text="llama-swap loading model: coder\n"))
         wait_until(lambda: shown("loadingScene") is not None)
         kettle = shown("loadingScene")
-        assert kettle.property("name") == "kettle" and kettle.property("going")
-        wait_until(lambda: capsule.property("name") == "tea" and capsule.property("going"))
+        assert kettle.property("drawing") == "kettle" and kettle.property("going")
+        wait_until(lambda: capsule.property("drawing") == "tea" and capsule.property("going"))
         seen = set()
         end = time.monotonic() + 0.5
         while time.monotonic() < end:
@@ -14250,7 +14254,7 @@ def test_the_scenes_show_what_goes_on_step_on_one_clock_and_stand_when_nothing_g
         on(event("chat.delta", kind="reasoning", text="хм"))  # the model loaded: the kettle goes, it thinks
         wait_until(lambda: shown("thinkingScene") is not None and shown("loadingScene") is None)
         thinking = shown("thinkingScene")
-        assert thinking.property("name") == "tea" and thinking.property("going")
+        assert thinking.property("drawing") == "tea" and thinking.property("going")
 
         window.hide()  # in the tray: nothing is seen, the clock stands
         wait_until(lambda: not clock._timer.isActive())
@@ -14272,12 +14276,12 @@ def test_the_scenes_show_what_goes_on_step_on_one_clock_and_stand_when_nothing_g
         on(event("chat.message", message=final))
         on(event("chat.done", message_id=3, usage={"input_tokens": 1, "output_tokens": 1}, stats={}, cost_usd=0.0,
                  cancelled=False))  # fmt: skip
-        wait_until(lambda: capsule.property("name") == "cat-sleep" and not clock._timer.isActive())
+        wait_until(lambda: capsule.property("drawing") == "cat-sleep" and not clock._timer.isActive())
 
         app.setMode("studio")  # the empty canvas: its scene, standing
         wait_until(lambda: shown("visualScene") is not None)
         canvas = shown("visualScene")
-        assert canvas.property("name") == "brush" and canvas.property("size") == 64 and not canvas.property("going")
+        assert canvas.property("drawing") == "brush" and canvas.property("size") == 64 and not canvas.property("going")
         assert window.findChild(QObject, "activityBusy") is None  # the dot that breathed is gone
         assert quick.warnings == []
     finally:
@@ -14285,10 +14289,11 @@ def test_the_scenes_show_what_goes_on_step_on_one_clock_and_stand_when_nothing_g
         quick.close()
 
 
-def test_cozy_scenes_are_a_setting_of_the_look_and_off_the_plain_marks_stand_in_their_places(qapp):
+def test_cozy_scenes_are_a_setting_of_the_look_and_off_the_plain_marks_stand_in_their_places(qapp, tmp_path):
     """Design.md, Д5.3: «Настройки → Вид → Уютные сценки», kept in app.ini's ui/scenes; the window follows at once.
     Off: the capsule shows the mark of what it says, as before the scenes, and nothing goes - the clock stands even
-    while an answer is written; on again: the scene, and it goes."""
+    while an answer is written; on again: the scene, and it goes. «Перенос настроек» carries it as the window's other
+    switches."""
     from PySide6.QtCore import QMetaObject, QObject
 
     from app.ui.main import QuickApp
@@ -14328,6 +14333,18 @@ def test_cozy_scenes_are_a_setting_of_the_look_and_off_the_plain_marks_stand_in_
         QMetaObject.invokeMethod(switch, "click")  # off again: at once
         assert app.settings.value("ui/scenes") == "off"
         wait_until(lambda: not app.scenes._timer.isActive() and mark.isVisible())
+
+        from app.ui.transfer_view import window_part  # «Перенос настроек» carries it (Design.md, risk 10)
+
+        transfer = app.transfer_view
+        target = tmp_path / "all.json"
+        transfer.exportTo(target.as_uri())
+        wait_until(lambda: not app.bg.busy and target.exists())
+        assert json.loads(target.read_text(encoding="utf-8"))["window"]["ui/scenes"] == "false"
+        part = window_part({"ui/scenes": "true"}, transfer._window_now(), app.models)
+        assert [(i["what"], i["action"]) for i in part["items"]] == [("уютные сценки", "change")]
+        transfer._apply_window({"ui/scenes": "true"}, part)
+        assert app.scenes.property("shown") and app.settings.value("ui/scenes") == "on" and switch.property("checked")
         assert quick.warnings == []
     finally:
         app.setMotion("system")

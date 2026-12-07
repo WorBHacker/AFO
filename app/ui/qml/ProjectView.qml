@@ -363,7 +363,7 @@ Item {
                                 visible: cardBox.card.state === "drafting"
                                 Scene {
                                     objectName: "draftingScene"
-                                    name: "lamp"
+                                    drawing: "lamp"
                                     running: parent.visible
                                     size: 18
                                     anchors.verticalCenter: parent.verticalCenter

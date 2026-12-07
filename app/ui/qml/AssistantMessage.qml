@@ -61,7 +61,7 @@ Column {
             objectName: "loadingScene"
             visible: !!answer.row?.loading
             running: visible
-            name: "kettle"
+            drawing: "kettle"
             size: 16
         }
         Text {

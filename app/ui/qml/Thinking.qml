@@ -63,7 +63,7 @@ Column {
             spacing: Theme.gap.sm
             Scene {  // «Думает…»: a cup of tea, its steam rising (Д5.2; a dot that breathed)
                 objectName: "thinkingScene"
-                name: "tea"
+                drawing: "tea"
                 size: 16
                 running: !!think.info.running
                 visible: !!think.info.running

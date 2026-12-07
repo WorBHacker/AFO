@@ -51,7 +51,7 @@ Item {
                 spacing: Theme.gap.xl
                 Scene {  // the agent at work: the lamp and the quill (Д5.2; a dot that breathed)
                     objectName: "computerScene"
-                    name: "lamp"
+                    drawing: "lamp"
                     running: bar.visible
                     size: 18
                     icon: "agent"

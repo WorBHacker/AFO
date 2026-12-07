@@ -53,7 +53,9 @@ SWITCHES = {"ui/close_to_tray": (N_("крестик прячет окно в т�
             "tray/model": (N_("в меню трея: загруженная модель"), True),
             "tray/quiet": (N_("в меню трея: тихие часы"), True),
             "tray/gpu": (N_("в меню трея: «Видеокарта — моделям»"), True),
-            "editor/complete": (N_("дописывание кода в редакторе"), True)}  # fmt: skip
+            "editor/complete": (N_("дописывание кода в редакторе"), True),
+            # «Уютные сценки» (Design.md, Д5.3)
+            "ui/scenes": (N_("уютные сценки"), True)}  # fmt: skip
 YES = ("true", "on")
 NO = ("false", "off")
 ACTIONS = {"add": (N_("добавится"), "ok"), "change": (N_("изменится"), "accent"),
@@ -391,6 +393,8 @@ class TransferView(QObject):
                 self.app.setTrayItem(key.removeprefix("tray/"), value == "true")
             elif key == "editor/complete":
                 self.app.editor.ghost.setEverywhere(value == "true")
+            elif key == "ui/scenes":
+                self.app.setScenes(value == "true")
             elif key == "ui/sidebarWidth":
                 self.app.set_sidebar_start(int(value))
             elif key in SIDEBAR_KEYS:

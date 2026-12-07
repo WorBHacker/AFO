@@ -227,7 +227,8 @@ class Controller(QObject):
         self.settings = settings
         self.theme = theme
         # the scenes' one clock (Design.md, Д5.2) and the person's «Уютные сценки» (Д5.3)
-        self.scenes = Scenes(shown=str(settings.value("ui/scenes", "on")) != "off", parent=self)
+        shown = str(settings.value("ui/scenes", "on")).strip().lower() not in ("off", "false")  # a file's word too
+        self.scenes = Scenes(shown=shown, parent=self)
         self.bg = Background(self)
         self.bg.error.connect(self.show_error)
         self.client: HubClient | None = None

@@ -40,7 +40,7 @@ AbstractButton {
             x: 8
             anchors.verticalCenter: parent.verticalCenter
             size: 22  // a scene reads from 22 points: the cat at 18 was a blot
-            name: capsule.now.scene || "cat-sleep"
+            drawing: capsule.now.scene || "cat-sleep"
             running: !!capsule.now.busy
             percent: capsule.now.percent
             icon: capsule.now.icon

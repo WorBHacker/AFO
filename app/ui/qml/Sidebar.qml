@@ -507,7 +507,7 @@ Glass {
                     objectName: "chatBusyScene"
                     visible: chatRow.busy
                     running: chatRow.busy
-                    name: "tea"
+                    drawing: "tea"
                     size: 14
                     icon: "chat"
                     anchors.right: parent.right

@@ -92,7 +92,7 @@ Column {
                         x: 5
                         visible: parent.scene !== ""
                         running: visible
-                        name: parent.scene || "flashlight"
+                        drawing: parent.scene || "flashlight"
                         size: 16
                         icon: call.icon
                         anchors.verticalCenter: parent.verticalCenter

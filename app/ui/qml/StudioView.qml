@@ -700,7 +700,7 @@ Item {
                     objectName: "visualScene"
                     anchors.horizontalCenter: parent.horizontalCenter
                     size: 64
-                    name: Visual.failure !== "" ? "candle-out"
+                    drawing: Visual.failure !== "" ? "candle-out"
                           : Visual.busy ? (Visual.shownVideo ? "projector" : "kettle")
                           : Visual.mode === "video" ? "projector" : "brush"
                     running: Visual.busy && Visual.failure === ""
@@ -1021,7 +1021,7 @@ Item {
                 objectName: "audioScene"
                 visible: audioStage.empty
                 anchors.horizontalCenter: parent.horizontalCenter
-                name: "record"
+                drawing: "record"
                 size: 64
                 icon: "play"
                 tint: Theme.p.faint

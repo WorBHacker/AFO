@@ -7,7 +7,7 @@ import QtQuick
 // clock stands when no scene goes. «Уютные сценки» off (Д5.3): the plain mark (`icon`), or nothing.
 Item {
     id: scene
-    property string name: "tea"
+    property string drawing: "tea"  // which scene (app/ui/scenes.py)
     property bool running: false
     property int size: 16
     property real percent: -1  // a jar's: how far the download has come
@@ -17,7 +17,7 @@ Item {
     readonly property bool seen: visible && Window.window !== null && Window.visibility !== Window.Minimized
                                  && Window.visibility !== Window.Hidden
     readonly property bool going: running && Scenes.shown && !Theme.still && seen
-    readonly property int frame: going ? Scenes.tick % Scenes.frames(name) : Scenes.still(name)
+    readonly property int frame: going ? Scenes.tick % Scenes.frames(drawing) : Scenes.still(drawing)
     property bool told: false  // what the clock was told of this one: it counts the scenes that go
 
     width: size
@@ -36,7 +36,7 @@ Item {
         visible: Scenes.shown
         anchors.fill: parent
         sourceSize: Qt.size(scene.size * 2, scene.size * 2)
-        source: Scenes.shown ? "image://scenes/" + scene.name + "/" + scene.frame
+        source: Scenes.shown ? "image://scenes/" + scene.drawing + "/" + scene.frame
                                + (scene.percent >= 0 ? "/" + Math.round(scene.percent / 5) * 5 : "")
                                + "?" + scene.hex(scene.tint) + "-" + scene.hex(scene.live) : ""
         smooth: true

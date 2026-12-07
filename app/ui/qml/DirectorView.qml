@@ -822,7 +822,7 @@ Item {
                 Scene {  // the projector - its reels turn while a scene is made (Design.md, Д5.2)
                     objectName: "filmScene"
                     anchors.horizontalCenter: parent.horizontalCenter
-                    name: "projector"
+                    drawing: "projector"
                     size: 64
                     running: Films.busy
                     icon: "play"
