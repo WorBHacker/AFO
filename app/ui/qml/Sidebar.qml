@@ -495,7 +495,7 @@ Glass {
             readonly property bool loaded: (App.status.loaded || []).length > 0
             visible: (App.status.local || "") !== ""
             width: parent.width
-            height: 52
+            height: 60
             radius: Theme.radius.lg
             color: "transparent"
             border.color: Theme.p.hairline
@@ -503,38 +503,37 @@ Glass {
             ToolTip.visible: machineHover.hovered && App.status.details !== "" && !unloadButton.hovered
             ToolTip.delay: 600
             ToolTip.text: App.status.details
+            // the model and «Выгрузить» on the first line; how full the memory is under them, the card's whole width
             Icon {
                 x: 10
-                y: 10
+                y: 12
                 name: "cpu"
                 tint: modelCard.loaded ? Theme.p.accent : Theme.p.muted
             }
-            Column {
+            Text {
+                objectName: "machineModel"
                 x: 32
+                y: 11
                 width: parent.width - x - (unloadButton.visible ? unloadButton.width + 12 : 10)
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Theme.gap.xxs
-                Text {
-                    objectName: "machineModel"
-                    width: parent.width
-                    elide: Text.ElideRight
-                    text: App.status.local || ""
-                    color: modelCard.loaded ? Theme.p.text_soft : Theme.p.muted
-                    font.family: Theme.uiFont
-                    font.pixelSize: Theme.font.sm
-                }
-                Text {
-                    objectName: "machineMemory"
-                    width: parent.width
-                    elide: Text.ElideRight
-                    text: [App.status.vramText && App.status.vramText !== "—" ? "VRAM " + App.status.vramText : "",
-                           App.status.commitText && App.status.commitText !== "—"
-                           ? qsTr("Память %1").arg(App.status.commitText) : "",
-                           App.status.gpu || ""].filter(s => s !== "").join(" · ")
-                    color: App.status.commitWarn ? Theme.p.warn : Theme.p.faint
-                    font.family: Theme.uiFont
-                    font.pixelSize: Theme.font.xs
-                }
+                elide: Text.ElideRight
+                text: App.status.local || ""
+                color: modelCard.loaded ? Theme.p.text_soft : Theme.p.muted
+                font.family: Theme.uiFont
+                font.pixelSize: Theme.font.sm
+            }
+            Text {
+                objectName: "machineMemory"
+                x: 10  // from the card's edge, under the mark too: the whole line in the usual width
+                y: 36
+                width: parent.width - x - 10
+                elide: Text.ElideRight
+                text: [App.status.vramText && App.status.vramText !== "—" ? "VRAM " + App.status.vramText : "",
+                       App.status.commitText && App.status.commitText !== "—"
+                       ? qsTr("Память %1").arg(App.status.commitText) : "",
+                       App.status.gpu || ""].filter(s => s !== "").join(" · ")
+                color: App.status.commitWarn ? Theme.p.warn : Theme.p.faint
+                font.family: Theme.uiFont
+                font.pixelSize: Theme.font.xs
             }
             PlainButton {
                 id: unloadButton
@@ -542,7 +541,7 @@ Glass {
                 visible: modelCard.loaded
                 anchors.right: parent.right
                 anchors.rightMargin: 4
-                anchors.verticalCenter: parent.verticalCenter
+                y: 4
                 implicitHeight: 30
                 implicitWidth: 100  // a little tighter than other buttons: the model's name needs the room
                 iconName: "power"

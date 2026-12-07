@@ -209,15 +209,16 @@ def test_no_long_name_pushes_text_out_of_the_window(long_named):
 
 
 def test_the_machine_at_the_bottom_of_the_navigator_keeps_its_words_inside(long_named):
-    """Д3.1: the status bar went; the local model's name and the memory under it give way inside their card at the
-    bottom of the navigator, «Выгрузить» stays whole."""
+    """Д3.1: the status bar went; the local model's name gives way beside «Выгрузить», which stays whole; the memory
+    under them has the card's whole width."""
     quick, _ = long_named
     root = quick.window.contentItem()
     settle(quick)
     card, button = item_named(root, "loadedModelCard"), item_named(root, "unloadModel")
     assert card.isVisible() and button.isVisible()
-    for name in ("machineModel", "machineMemory"):
-        assert ink(item_named(card, name)).right() <= box(button).left(), name
+    assert ink(item_named(card, "machineModel")).right() <= box(button).left()
+    memory = item_named(card, "machineMemory")
+    assert box(memory).top() >= box(button).bottom() and ink(memory).right() <= box(card).right() - 8
     assert box(button).right() <= box(card).right()
 
 

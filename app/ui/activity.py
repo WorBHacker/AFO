@@ -33,17 +33,23 @@ def row(key: str, section: str, icon: str, text: str, note: str = "", *, percent
 
 def headline(rows: list[dict[str, Any]], flash: str, flash_error: bool) -> dict[str, Any]:
     """What the capsule says: a short message for its seconds; else the first that waits for the person; else the
-    first that goes on; else «AFO готов». `more` - how many others wait or go besides the one said."""
-    doing = [r for r in rows if r["section"] in (tr(WAITING), tr(GOING))]
+    first that goes on; else «AFO готов». `more` - how many others go on besides the one said: what waits is counted
+    by the capsule's own number (`Activity.waiting`), not twice."""
+    waiting = [r for r in rows if r["section"] == tr(WAITING)]
+    going = [r for r in rows if r["section"] == tr(GOING)]
     if flash:
         return {"text": flash, "icon": "activity", "tone": "error" if flash_error else "", "busy": False,
-                "percent": -1, "more": len(doing)}  # fmt: skip
-    if not doing:
-        return {"text": tr(IDLE), "icon": "check", "tone": "", "busy": False, "percent": -1, "more": 0}
-    first = doing[0]
-    said = f"{first['text']}: {first['note']}" if first["note"] and first["section"] == tr(GOING) else first["text"]
-    return {"text": said, "icon": first["icon"], "tone": first["tone"], "busy": first["section"] == tr(GOING),
-            "percent": first["percent"], "more": len(doing) - 1}  # fmt: skip
+                "percent": -1, "more": len(going)}  # fmt: skip
+    if waiting:
+        first = waiting[0]
+        return {"text": first["text"], "icon": first["icon"], "tone": first["tone"], "busy": False,
+                "percent": first["percent"], "more": len(going)}  # fmt: skip
+    if going:
+        first = going[0]
+        said = f"{first['text']}: {first['note']}" if first["note"] else first["text"]
+        return {"text": said, "icon": first["icon"], "tone": first["tone"], "busy": True, "percent": first["percent"],
+                "more": len(going) - 1}  # fmt: skip
+    return {"text": tr(IDLE), "icon": "check", "tone": "", "busy": False, "percent": -1, "more": 0}
 
 
 class Activity(QObject):
