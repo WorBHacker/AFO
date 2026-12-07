@@ -79,7 +79,7 @@ def test_a_sheets_long_title_stops_before_its_close_button(quick):
 
 
 def test_a_chip_with_a_long_name_stays_in_its_row_and_comes_back_when_it_is_short(quick):
-    chip = item_named(quick.window.contentItem(), "chatModeChip")
+    chip = item_named(quick.window.contentItem(), "chatParams")  # a chip of the input's own row (Д4.4)
     chip.setProperty("text", LONG)
     quick.window.grabWindow()
     assert box(chip.parentItem()).contains(box(chip))
@@ -93,6 +93,7 @@ def test_a_chip_with_a_long_name_stays_in_its_row_and_comes_back_when_it_is_shor
 def test_a_button_given_a_limit_ends_its_long_label_in_dots(quick):
     opened(quick.controller)
     wait_until(lambda: quick.controller.approvals.count == 1)
+    T.card_details(quick.window)  # the answer for the chat is on «Подробнее» (Д4.4)
     quick.window.grabWindow()
     button = item_named(quick.window.contentItem(), "approveChat")
     button.setProperty("text", LONG)

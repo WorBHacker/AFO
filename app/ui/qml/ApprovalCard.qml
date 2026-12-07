@@ -6,6 +6,9 @@ import QtQuick.Controls.Basic
 // answers. Keys while the card has focus: Ctrl+Enter allows once (never a destructive action: only its button
 // does), Esc goes to the comment, Enter in the comment denies with it. A write of several hunks (17.3) shows each
 // with a tick: a digit ticks one; with some unticked the rest is allowed this once, the comment saying why.
+// (Design.md, Д4.4: it took half the screen, four answers in a row) Three lines: who asks what - with its warnings,
+// always -, the first line of what it would run or write, and «Разрешить», «Отклонить», «Подробнее»; the preview,
+// the comment and the answers for the chat and the project come on «Подробнее» - it stays open for the next request.
 FocusScope {
     id: card
     property var request: ({})  // a row of Approvals: a map, or a list model's row with the same names
@@ -13,6 +16,16 @@ FocusScope {
     property real previewMax: 360  // the open preview's height at most (never below the closed one's)
     readonly property int shortLines: 12
     property bool expanded: false
+    property bool details: false
+    // the line said closed: what is written (a diff's first added line, else its first removed one), or the command's
+    // first line - not a diff's file names or the lines around the change
+    readonly property string firstLine: {
+        const said = l => (l.text || "").trim() !== ""
+        const found = card.lines.find(l => l.mark === "add" && said(l)) || card.lines.find(l => l.mark === "del" && said(l))
+                      || card.lines.find(l => !l.mark && said(l))
+                      || card.lines.find(l => l.mark !== "file" && l.mark !== "hunk" && said(l))
+        return found ? found.text : ""
+    }
     readonly property string requestId: request && request.id ? request.id : ""
     readonly property var lines: request && request.lines ? request.lines : []
     readonly property bool destructive: !!(request && request.destructive)
@@ -35,6 +48,7 @@ FocusScope {
             if (!card.destructive) card.allowOnce()
         } else if (event.key === Qt.Key_Escape) {
             event.accepted = true
+            card.details = true  // the comment is among the details: shown at once, then given the keyboard
             comment.forceActiveFocus()
         } else if (event.key >= Qt.Key_1 && event.key <= Qt.Key_9 && event.key - Qt.Key_1 < card.hunks.length) {
             event.accepted = true
@@ -75,7 +89,7 @@ FocusScope {
                     width: parent.width
                     text: (card.request.who || "") + ": " + (card.request.title || "")
                     wrapMode: Text.Wrap
-                    maximumLineCount: 3
+                    maximumLineCount: card.details ? 3 : 1
                     elide: Text.ElideRight
                     color: Theme.p.text
                     font.family: Theme.uiFont
@@ -157,7 +171,7 @@ FocusScope {
         }
         Text {
             width: parent.width
-            visible: text !== ""
+            visible: card.details && text !== ""
             text: card.request.note || ""
             wrapMode: Text.Wrap
             maximumLineCount: 2
@@ -167,9 +181,33 @@ FocusScope {
             font.pixelSize: Theme.font.sm
         }
 
+        // closed: what it would run or write, on one line - what is allowed is always in sight
+        Rectangle {
+            visible: !card.details && card.firstLine !== ""
+            width: parent.width
+            height: first.height + 12
+            radius: Theme.radius.md
+            color: Theme.p.code_bg
+            border.color: Theme.p.hairline
+            Text {
+                id: first
+                objectName: "approvalFirst"
+                x: 8
+                y: 6
+                width: parent.width - 16
+                text: card.firstLine
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                maximumLineCount: 1
+                color: Theme.p.text_soft
+                font.family: Theme.monoFont
+                font.pixelSize: Theme.font.sm
+            }
+        }
+
         // the command, the diff or the input: a few lines, all of them on "Показать всё" (scrolling past the height)
         Rectangle {
-            visible: card.lines.length > 0
+            visible: card.details && card.lines.length > 0
             width: parent.width
             height: Math.min(flick.contentHeight, lines.lineHeight * card.shortLines
                                            * (card.expanded ? Math.max(1, card.previewMax / (lines.lineHeight * card.shortLines)) : 1)) + 16
@@ -273,7 +311,7 @@ FocusScope {
         }
         Text {
             objectName: "approvalShowAll"
-            visible: card.lines.length > card.shortLines
+            visible: card.details && card.lines.length > card.shortLines
             text: "<a href=\"x\">" + (card.expanded ? qsTr("Свернуть") : qsTr("Показать всё (%1 строк)").arg(card.lines.length)) + "</a>"
             textFormat: Text.StyledText
             linkColor: Theme.p.link
@@ -286,6 +324,7 @@ FocusScope {
         Field {
             id: comment
             objectName: "approvalComment"
+            visible: card.details
             width: parent.width
             placeholderText: card.partial ? qsTr("Почему не всё — это прочтёт агент (необязательно)")
                                           : qsTr("Комментарий к отказу — его прочтёт агент (необязательно)")
@@ -315,14 +354,15 @@ FocusScope {
             PlainButton {
                 objectName: "approveChat"
                 maxWidth: parent.width
-                visible: (card.request.alwaysAsk || "") === "" && (card.request.conversationId || "") !== "" && !card.partial
+                visible: card.details && (card.request.alwaysAsk || "") === "" && (card.request.conversationId || "") !== ""
+                         && !card.partial
                 text: qsTr("Разрешить: %1").arg(card.request.chatScope || "")
                 onClicked: Approvals.answer(card.requestId, true, "chat", "")
             }
             PlainButton {
                 objectName: "approveProject"
                 maxWidth: parent.width
-                visible: (card.request.projectScope || "") !== "" && !card.partial
+                visible: card.details && (card.request.projectScope || "") !== "" && !card.partial
                 text: qsTr("Разрешить %1").arg(card.request.projectScope || "")
                 onClicked: Approvals.answer(card.requestId, true, "project", "")
             }
@@ -332,6 +372,13 @@ FocusScope {
                 iconName: "close"
                 text: qsTr("Отклонить")
                 onClicked: card.deny()
+            }
+            PlainButton {
+                objectName: "approvalDetails"
+                kind: "quiet"
+                iconName: card.details ? "chevron-down" : "chevron-right"
+                text: card.details ? qsTr("Свернуть") : qsTr("Подробнее")
+                onClicked: card.details = !card.details
             }
         }
         Text {

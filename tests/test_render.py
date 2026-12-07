@@ -27,7 +27,9 @@ def test_a_nul_in_the_text_cannot_fake_a_code_block():
 
 def test_tables_and_inline_code():
     (prose,) = render_segments("| a | b |\n|---|---|\n| `x` | 2 |\n")
-    assert '<table border="1"' in prose.html  # the grid comes from attributes in Qt's rich text
+    # Д4.4: no grid all round - the table on the card's soft ground, its head in muted bold
+    assert '<table border="0"' in prose.html and 'width="100%" bgcolor="#' in prose.html
+    assert prose.html.count('<th align="left" style=') == 2 and "font-weight: 600" in prose.html
     assert "<code>x</code>" in prose.html
 
 

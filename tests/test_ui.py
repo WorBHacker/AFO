@@ -2132,7 +2132,7 @@ def test_history_title_meta_and_the_chats_model(app):
     assert answer["author"] == "Claude Opus 5.5" and not answer["local"]
     assert answer["thinking"] == {"text": "подумать", "seconds": "2.5 с", "running": False, "open": False}
     assert [s["kind"] for s in answer["segments"]] == ["prose", "code", "prose"]
-    assert 'border="1"' in answer["segments"][2]["html"]  # the table has its grid
+    assert 'border="0"' in answer["segments"][2]["html"]  # the table: no grid, its head on a soft ground (Д4.4)
     assert answer["footer"] == "30.0 т/с · 12 ток. · $0.0003"
     assert app.currentTitle == "Первый"
     assert app.currentMeta == "2 сообщения · Claude Opus 5.5 · $0.0003"
@@ -4565,6 +4565,18 @@ def item_saying(root, text):
     return None
 
 
+def card_details(window):
+    """Design.md, Д4.4: an approval card says its request in three lines; its preview, its comment and the answers for
+    the chat and the project are on «Подробнее» - the checks of those open it, on every card of the window."""
+    from PySide6.QtCore import QObject
+
+    for card in window.findChildren(QObject):
+        if card.metaObject().className().startswith("ApprovalCard"):
+            card.setProperty("details", True)
+    for _ in range(5):
+        QApplication.processEvents()
+
+
 def click(window, item):
     """A person's click: the mouse pressed and let go in the middle of the item, in the window. Offscreen, the window
     lays its items out only when it is drawn - drawn first, or the click lands where the item was; a sheet scrolled
@@ -4647,6 +4659,7 @@ def test_the_palette_sheets_and_rename_dialog_open_without_warnings(qapp):
             if name == "approvalsList":  # who waits: the open chat, its card on top with its answers
                 wait_until(lambda p=popup: item_named(p.property("contentItem"), "waiting_c1") is not None)
                 card = quick.window.findChild(QQuickItem, "chatApprovalCard")
+                card_details(quick.window)
                 assert item_named(card, "approveOnce") is not None
                 assert item_named(card, "approveChat").property("visible")
             if name == "agentsSheet":  # the profile in the editor, its run in the list
@@ -4883,6 +4896,7 @@ def test_a_write_allowed_in_part_on_the_card(qapp):
         wait_until(lambda: not app.bg.busy and app.approvals.count == 1)
         opened(app)
         card = quick.window.findChild(QObject, "chatApprovalCard")
+        card.setProperty("details", True)  # the hunks and the chat's answer are on «Подробнее» (Д4.4)
         wait_until(lambda: item_named(card, "approvalHunk_2") is not None)
         allow = item_named(card, "approveOnce")
         assert allow.property("text") == "Разрешить" and item_named(card, "approveChat").property("visible")
@@ -4957,7 +4971,11 @@ def test_a_request_with_no_chat_is_answered_in_the_list(qapp):
         for _ in range(10):
             QApplication.processEvents()
         assert [f.property("text") for f in fields()] == ["сначала линтер", ""]
-        assert not item_named(quick.window.findChild(QObject, "looseApprovals"), "approveChat").property("visible")
+        card_details(quick.window)  # no chat: no answer for a chat, on «Подробнее» too
+        loose = quick.window.findChild(QObject, "looseApprovals")
+        assert item_named(loose, "approveOnce").property("visible") and not item_named(loose, "approveChat").property(
+            "visible"
+        )
         assert quick.warnings == []
     finally:
         quick.close()
@@ -6749,10 +6767,15 @@ def test_the_projects_view_without_warnings(qapp):
         app.openChat("ct")
         wait_until(lambda: len(app.messages.rows) == 3)
         app.toggleTool(1, 0)
+        params = quick.window.findChild(QObject, "chatParamsPanel")  # «Параметры» of the input (Д4.4)
+        QMetaObject.invokeMethod(params, "open")
+        wait_until(lambda: params.property("opened"))
         for _ in range(20):
             QApplication.processEvents()
         assert quick.window.findChild(QObject, "chatProjects").property("visible")
         assert quick.window.findChild(QObject, "contextChip").property("visible")
+        QMetaObject.invokeMethod(params, "close")
+        wait_until(lambda: not params.property("visible"))
         # a project named in the draft: the offer to attach it shows above the composer
         app.toggleChatProject("p1")
         app.mentions.typed("почему LocalChat упал?", 3)
@@ -8957,7 +8980,7 @@ def test_the_composers_menus_open_at_their_chips_after_the_window_changed(qapp):
     edge): a menu's place was a binding worked out when its anchor changed - opened again from the same chip after
     the window changed size, it came where the chip had been. Now each opening works it out; the menu stays in the
     window, and below its chip when there is no room above."""
-    from PySide6.QtCore import QObject, QPointF
+    from PySide6.QtCore import QMetaObject, QObject, QPointF
 
     from app.ui.main import QuickApp
 
@@ -8981,7 +9004,12 @@ def test_the_composers_menus_open_at_their_chips_after_the_window_changed(qapp):
         app.newChat()
         pump()
 
+        params = window.findChild(QObject, "chatParamsPanel")  # «Глубина» and the rights are in «Параметры» (Д4.4)
+
         def chips():
+            if not params.property("visible"):
+                QMetaObject.invokeMethod(params, "open")
+                pump()
             return {c.property("text"): c for c in walk(window.contentItem())
                     if c.metaObject().className().startswith("Chip") and c.isVisible()}  # fmt: skip
 
@@ -10753,7 +10781,7 @@ def test_the_refusal_switch_for_a_model_and_a_new_task(qapp):
 def test_the_refusal_switch_in_a_chat(qapp):
     """2026-10-28 (the user's word): the chat input has «Снятие отказов» for a model with Strata's vector - each chat
     its own, starting from the model's setting; a new chat takes it with its first message, an open one at once."""
-    from PySide6.QtCore import QObject
+    from PySide6.QtCore import QMetaObject, QObject
 
     from app.ui.main import QuickApp
 
@@ -10771,10 +10799,14 @@ def test_the_refusal_switch_in_a_chat(qapp):
         app.chooseModel("anthropic/claude-opus-5-5")
         assert not app.chatRefusalShown
         app.chooseModel("llama-swap/flash")
+        params = quick.window.findChild(QObject, "chatParamsPanel")  # «Параметры» of the input (Д4.4): the key there
+        QMetaObject.invokeMethod(params, "open")
+        wait_until(lambda: params.property("opened"))
         for _ in range(10):
             QApplication.processEvents()
         chip = quick.window.findChild(QObject, "chatRefusal")
         assert app.chatRefusalShown and chip.property("visible") and chip.property("text") == "Снятие отказов: выкл"
+        QMetaObject.invokeMethod(params, "close")
         items = app.chatRefusalItems
         assert items[0]["section"].endswith("для этого чата") and items[1]["note"] == "Сейчас там: выключено."
         app.setChatRefusal("on")  # a chat not made yet: with its first message
@@ -12142,7 +12174,10 @@ def test_draw_from_a_chat_opens_the_picture_mode_by_hand(qapp):
 
         left_on_audio_and_the_director()
         item_named(window.contentItem(), "composerInput").setProperty("text", "рыжая лиса в снегу")
-        click(window, item_named(window.contentItem(), "drawChip"))
+        params = window.findChild(QObject, "chatParamsPanel")  # «Нарисовать» is in «Параметры» (Д4.4)
+        click(window, item_named(window.contentItem(), "chatParams"))
+        wait_until(lambda: params.property("opened"))
+        click(window, item_named(params.property("contentItem"), "drawChip"))
         by_hand_a_picture()
         assert item_named(studio, "visualPrompt").property("text") == "рыжая лиса в снегу"
 
@@ -14706,6 +14741,67 @@ def test_the_projects_parts_fold_and_its_overview_stands_on_cards(qapp):
         window.grabWindow()
         head = item_named(root, "fileHead")
         assert item_named(head, "fileMore").isVisible() and not item_named(head, "fileHistory").isVisible()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_chats_input_its_approval_card_and_its_tables_are_quiet(qapp):
+    """Design.md, Д4.4 (З14–З16): under the chat's input - the model and «Параметры» (depth, the rights, the goal, the
+    project, the key, «Нарисовать» on glass over it), a clip and send; eight chips stood in two rows. An approval
+    card says its request in three lines - who asks what, the first line of the change, «Разрешить», «Отклонить»,
+    «Подробнее» - and «Подробнее» opens the preview, the comment and the answers for the chat and the project (half
+    the screen, four answers in a row). A table in an answer has no grid all round. Real QML."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.approvals.count == 1)
+        window.resize(1280, 800)
+        window.show()
+        opened(app)
+        settle_at = time.monotonic() + 0.6  # the card slides in; the window's first moments
+        while time.monotonic() < settle_at:
+            window.grabWindow()
+            QApplication.processEvents()
+        root = window.contentItem()
+        composer = item_named(root, "composer")
+
+        def walk(item):
+            yield item
+            for child in item.childItems():
+                yield from walk(child)
+
+        chips = [c for c in walk(composer) if c.metaObject().className().startswith("Chip") and c.isVisible()]
+        assert [c.objectName() for c in chips] == ["", "chatParams"]  # the model's, «Параметры» (the old code: 8)
+        params = window.findChild(QObject, "chatParamsPanel")
+        click(window, item_named(composer, "chatParams"))
+        wait_until(lambda: params.property("opened"))
+        for name in ("chatModeChip", "goalChip", "drawChip"):
+            assert item_named(params.property("contentItem"), name).isVisible(), name
+        QMetaObject.invokeMethod(params, "close")
+        wait_until(lambda: not params.property("visible"))
+
+        card = window.findChild(QObject, "chatApprovalCard")
+        first = item_named(card, "approvalFirst")
+        assert first.isVisible() and first.property("text") == "+b"  # the change itself, not the diff's file names
+        assert not item_named(card, "approveChat").isVisible() and not item_named(card, "approvalComment").isVisible()
+        assert card.height() < 200  # three lines (the old code: 300 and more)
+        click(window, item_named(card, "approvalDetails"))
+        window.grabWindow()
+        assert item_named(card, "approveChat").isVisible() and item_named(card, "approvalComment").isVisible()
+        assert item_named(card, "approvalDetails").property("text") == "Свернуть"
+
+        answer = next(r for r in app.messages.rows if r["role"] == "assistant")
+        table = next(s["html"] for s in answer["segments"] if "<table" in s.get("html", ""))
+        assert 'border="1"' not in table and 'border="0"' in table and 'width="100%" bgcolor=' in table
         assert quick.warnings == []
     finally:
         quick.close()
@@ -17461,6 +17557,7 @@ def test_the_card_names_what_always_covers_and_says_the_chat_read_others_text(qa
         wait_until(lambda: not app.bg.busy and app.approvals.count == 2)
         opened(app)
         card = quick.window.findChild(QObject, "chatApprovalCard")
+        card.setProperty("details", True)  # the answer for the project is on «Подробнее» (Д4.4)
         # the window done with its loads and the card in its place (2026-11-27: a click was lost 1 time in 3 - the
         # guess, not seen: the card still moved as the chat came in, and the click landed where its button had been)
         wait_until(lambda: not app.bg.busy and item_named(card, "approveProject") is not None)

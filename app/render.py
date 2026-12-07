@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import functools
 import html
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,8 +48,8 @@ p, li, blockquote {{ line-height: {palette.LINE_HEIGHT}; }}
 a {{ color: {p.link}; text-decoration: none; }}
 code {{ font-family: {palette.MONO_CSS}; background-color: {p.inline_code_bg}; }}
 pre {{ font-family: {palette.MONO_CSS}; }}
-th {{ border: 1px solid {p.hairline_on_card}; padding: 4px 8px; background-color: {p.code_head}; }}
-td {{ border: 1px solid {p.hairline_on_card}; padding: 4px 8px; }}
+th {{ padding: 4px 8px; }}
+td {{ padding: 4px 8px; }}
 blockquote {{ color: {p.muted}; margin-left: 12px; }}
 h1 {{ font-size: 140%; }} h2 {{ font-size: 125%; }} h3 {{ font-size: 112%; }}
 """
@@ -116,14 +117,23 @@ _md.add_render_rule("fence", _fence)
 _md.add_render_rule("code_block", _fence)
 
 
+_HEAD = re.compile(r'<th(?: style="([^"]*)")?>')
+
+
 def _grid(prose: str) -> str:
-    """Qt's rich text draws a table's grid from the table's attributes, not from CSS on its cells."""
+    """A table in the window's style (Design.md, Д4.4: a grid of lines all round): no lines - the table on the
+    card's soft ground, its head in muted bold. Qt Quick's rich text draws neither a line on one side of a cell nor a
+    cell's ground past its text; the table's own ground it draws whole. A column's alignment is kept."""
     p = palette.current()
-    table = (
-        f'<table border="1" cellspacing="0" cellpadding="7" width="100%" '
-        f'style="border-collapse: collapse; border-style: solid; border-color: {p.hairline_on_card};"'
-    )
-    return prose.replace("<table", table).replace("<th>", f'<th align="left" bgcolor="{p.code_head}">')
+
+    def head(found: re.Match) -> str:
+        own = (found.group(1) or "").rstrip(";")
+        align = "" if "text-align" in own else ' align="left"'
+        look = f"{own}; " if own else ""
+        return f'<th{align} style="{look}color: {p.muted}; font-weight: 600;">'
+
+    table = f'<table border="0" cellspacing="0" cellpadding="7" width="100%" bgcolor="{p.card}"'
+    return _HEAD.sub(head, prose.replace("<table", table))
 
 
 def render_segments(markdown_text: str) -> list[Prose | Code]:

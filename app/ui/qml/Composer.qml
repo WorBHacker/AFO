@@ -2,7 +2,9 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Dialogs
 
-// The input card: text that grows with what you type, the model and effort chips, send / stop.
+// The input card: text that grows with what you type, the model's chip and «Параметры» - depth, the chat's rights,
+// the goal, its projects, the refusal key, «Нарисовать», what the hub says of the projects, on glass over the input
+// (Design.md, Д4.4: eight chips stood in two rows) - a clip and send / stop.
 Item {
     id: composer
     objectName: "composer"
@@ -15,6 +17,8 @@ Item {
     property alias text: area.text
     property alias modelChip: modelChip
     property int mentionIndex: 0
+    // how many of «Параметры» are not as a new chat has them: projects attached, a goal at work
+    readonly property int paramsSet: (App.chatProjects.length > 0 ? 1 : 0) + (Goal.shown ? 1 : 0)
     implicitHeight: card.y + card.height + 20
 
     function focusInput() { area.forceActiveFocus() }
@@ -319,6 +323,125 @@ Item {
         font.pixelSize: Theme.font.sm
     }
 
+    ComposerPanel {
+        id: params
+        objectName: "chatParamsPanel"
+        card: card
+        PanelRow {
+            label: qsTr("Глубина")
+            Chip {
+                id: effortChip
+                iconName: "sparkle"
+                text: qsTr("Глубина: %1").arg(App.effortLabel)
+                onClicked: composer.effortMenuRequested(effortChip)
+            }
+        }
+        PanelRow {
+            label: qsTr("Права модели")
+            Chip {
+                id: modeChip
+                objectName: "chatModeChip"
+                iconName: "shield"
+                text: App.chatModeName
+                onClicked: { modeMenu.anchor = modeChip; modeMenu.open() }
+                ToolTip.visible: hovered && !modeMenu.visible
+                ToolTip.delay: 600
+                ToolTip.text: qsTr("Права модели в этом чате: что она делает без вопроса")
+            }
+        }
+        PanelRow {
+            label: qsTr("Цель")
+            Chip {
+                id: goalChip
+                objectName: "goalChip"
+                iconName: "target"
+                menu: false
+                active: Goal.shown
+                text: Goal.shown ? qsTr("Цель: %1").arg(Goal.statusText) : qsTr("Цель")
+                onClicked: {
+                    params.close()
+                    if (Goal.shown) {
+                        Goal.toggle()
+                        return
+                    }
+                    const wish = area.text
+                    area.text = ""
+                    Goal.openEditor(wish)
+                }
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
+                ToolTip.text: Goal.shown ? qsTr("Подробнее о цели: критерии, чего не хватает")
+                                         : qsTr("Режим «Цель»: модель работает ход за ходом, пока хаб не убедится, что цель достигнута. То же — «/цель …» в поле")
+            }
+        }
+        PanelRow {
+            label: qsTr("Проект")
+            visible: App.chatProjectChoices.length > 0
+            Chip {
+                id: projectChip
+                objectName: "chatProjects"
+                readonly property var hidden: App.chatProjects.filter(p => p.hidden).map(p => p.name)
+                iconName: App.chatProjects.length ? "folder" : "folder-plus"
+                active: App.chatProjects.length > 0
+                text: App.chatProjects.length ? App.chatProjects.map(p => p.name).join(", ") : qsTr("Проект")
+                onClicked: composer.projectMenuRequested(projectChip)
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
+                ToolTip.text: hidden.length
+                              ? qsTr("Облачная модель увидит только название: %1 (в настройках проекта облако не разрешено)").arg(hidden.join(", "))
+                              : App.chatProjects.length ? qsTr("Модель читает эти проекты инструментами хаба")
+                                                        : qsTr("Прикрепить проект: модель сможет читать его файлы, git, терминалы")
+            }
+        }
+        PanelRow {
+            label: qsTr("О проектах")
+            visible: App.chatProjects.length > 0 && App.currentId !== ""
+            Chip {
+                objectName: "contextChip"
+                iconName: "layers"
+                menu: false
+                text: App.contextTokens > 0 ? qsTr("О проектах ≈ %1").arg(App.contextTokensText) : qsTr("О проектах")
+                onClicked: { params.close(); composer.contextRequested() }
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
+                ToolTip.text: qsTr("Что хаб сообщает модели о проектах: слои, размер, закреплённые файлы")
+            }
+        }
+        PanelRow {
+            label: qsTr("Снятие отказов")
+            visible: App.chatRefusalShown
+            Chip {
+                id: refusalChip
+                objectName: "chatRefusal"
+                iconName: "key"
+                text: App.chatRefusalName
+                onClicked: { refusalMenu.anchor = refusalChip; refusalMenu.open() }
+                ToolTip.visible: hovered && !refusalMenu.visible
+                ToolTip.delay: 600
+                ToolTip.text: qsTr("Вектор Strata, который убирает у модели отказы отвечать, — для этого чата")
+            }
+        }
+        PanelRow {
+            label: qsTr("Картинка")
+            Chip {
+                objectName: "drawChip"
+                iconName: "image"
+                menu: false
+                text: qsTr("Нарисовать")
+                onClicked: {  // what was typed becomes the picture's description (29.5)
+                    params.close()
+                    const wish = area.text
+                    area.text = ""
+                    Visual.open(wish)
+                    App.openUi("draw")
+                }
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
+                ToolTip.text: qsTr("Нарисовать картинку по описанию — локальной моделью картинок")
+            }
+        }
+    }
+
     Rectangle {
         id: card
         x: (parent.width - composer.column) / 2
@@ -494,95 +617,16 @@ Item {
                     text: App.modelName
                     onClicked: composer.modelMenuRequested(modelChip)
                 }
-                Chip {
-                    id: effortChip
-                    iconName: "sparkle"
-                    text: qsTr("Глубина: %1").arg(App.effortLabel)
-                    onClicked: composer.effortMenuRequested(effortChip)
-                }
-                Chip {
-                    id: modeChip
-                    objectName: "chatModeChip"
-                    iconName: "shield"
-                    text: App.chatModeName
-                    onClicked: { modeMenu.anchor = modeChip; modeMenu.open() }
-                    ToolTip.visible: hovered && !modeMenu.visible
+                Chip {  // the rest of the chat's choices, on glass over the input
+                    id: paramsChip
+                    objectName: "chatParams"
+                    iconName: "sliders"
+                    active: composer.paramsSet > 0
+                    text: composer.paramsSet > 0 ? qsTr("Параметры · %1").arg(composer.paramsSet) : qsTr("Параметры")
+                    onClicked: params.visible ? params.close() : params.open()
+                    ToolTip.visible: hovered && !params.visible
                     ToolTip.delay: 600
-                    ToolTip.text: qsTr("Права модели в этом чате: что она делает без вопроса")
-                }
-                Chip {
-                    id: goalChip
-                    objectName: "goalChip"
-                    iconName: "target"
-                    menu: false
-                    active: Goal.shown
-                    text: Goal.shown ? qsTr("Цель: %1").arg(Goal.statusText) : qsTr("Цель")
-                    onClicked: {
-                        if (Goal.shown) {
-                            Goal.toggle()
-                            return
-                        }
-                        const wish = area.text
-                        area.text = ""
-                        Goal.openEditor(wish)
-                    }
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 600
-                    ToolTip.text: Goal.shown ? qsTr("Подробнее о цели: критерии, чего не хватает")
-                                             : qsTr("Режим «Цель»: модель работает ход за ходом, пока хаб не убедится, что цель достигнута. То же — «/цель …» в поле")
-                }
-                Chip {
-                    objectName: "drawChip"
-                    iconName: "image"
-                    menu: false
-                    text: qsTr("Нарисовать")
-                    onClicked: {  // what was typed becomes the picture's description (29.5)
-                        const wish = area.text
-                        area.text = ""
-                        Visual.open(wish)
-                        App.openUi("draw")
-                    }
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 600
-                    ToolTip.text: qsTr("Нарисовать картинку по описанию — локальной моделью картинок")
-                }
-                Chip {
-                    id: refusalChip
-                    objectName: "chatRefusal"
-                    visible: App.chatRefusalShown
-                    iconName: "key"
-                    text: App.chatRefusalName
-                    onClicked: { refusalMenu.anchor = refusalChip; refusalMenu.open() }
-                    ToolTip.visible: hovered && !refusalMenu.visible
-                    ToolTip.delay: 600
-                    ToolTip.text: qsTr("Вектор Strata, который убирает у модели отказы отвечать, — для этого чата")
-                }
-                Chip {
-                    id: projectChip
-                    objectName: "chatProjects"
-                    readonly property var hidden: App.chatProjects.filter(p => p.hidden).map(p => p.name)
-                    visible: App.chatProjectChoices.length > 0
-                    iconName: App.chatProjects.length ? "folder" : "folder-plus"
-                    active: App.chatProjects.length > 0
-                    text: App.chatProjects.length ? App.chatProjects.map(p => p.name).join(", ") : qsTr("Проект")
-                    onClicked: composer.projectMenuRequested(projectChip)
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 600
-                    ToolTip.text: hidden.length
-                                  ? qsTr("Облачная модель увидит только название: %1 (в настройках проекта облако не разрешено)").arg(hidden.join(", "))
-                                  : App.chatProjects.length ? qsTr("Модель читает эти проекты инструментами хаба")
-                                                            : qsTr("Прикрепить проект: модель сможет читать его файлы, git, терминалы")
-                }
-                Chip {
-                    objectName: "contextChip"
-                    visible: App.chatProjects.length > 0 && App.currentId !== ""
-                    iconName: "layers"
-                    menu: false
-                    text: App.contextTokens > 0 ? qsTr("О проектах ≈ %1").arg(App.contextTokensText) : qsTr("О проектах")
-                    onClicked: composer.contextRequested()
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 600
-                    ToolTip.text: qsTr("Что хаб сообщает модели о проектах: слои, размер, закреплённые файлы")
+                    ToolTip.text: qsTr("Глубина, права модели, цель, проект, «Нарисовать»")
                 }
             }
             Row {
