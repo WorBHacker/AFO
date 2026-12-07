@@ -125,7 +125,7 @@ ListView {
             color: Theme.p.text_soft
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.xl2
-            font.weight: Font.DemiBold
+            font.weight: Font.Light  // a large heading: Inter's light face (Д1.6)
             anchors.horizontalCenter: parent.horizontalCenter
         }
         Text {

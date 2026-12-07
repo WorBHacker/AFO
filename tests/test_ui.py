@@ -2777,6 +2777,38 @@ def test_a_dialog_stands_on_the_window_frozen_under_it(qapp):
         quick.close()
 
 
+def test_large_headings_are_in_inters_light_face(qapp):
+    """Design.md, Д1.6: the large headings - a new chat's «Новый разговор», the agent's «Что сделать агенту?», the
+    project's name - in Inter's light face, which comes with the app beside the others (Inter 4.1, the same build:
+    its Regular is the one AFO had). A face asked for and not there is drawn as Regular - not light at all."""
+    from PySide6.QtGui import QFontDatabase, QFontInfo
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        assert "Light" in QFontDatabase.styles("Inter")
+        window.show()
+        app.newChat()
+        app.setMode("chats")
+        headings = {}
+        wait_until(lambda: window.grabWindow() is not None and item_saying(window.contentItem(), "Новый разговор"))
+        headings["chat"] = item_saying(window.contentItem(), "Новый разговор")
+        app.setMode("agent")
+        app.autonomy_view.newTask()
+        wait_until(lambda: window.grabWindow() is not None and item_saying(window.contentItem(), "Что сделать агенту?"))
+        headings["agent"] = item_saying(window.contentItem(), "Что сделать агенту?")
+        for name, heading in headings.items():
+            font = heading.property("font")
+            assert (font.weight(), QFontInfo(font).styleName()) == (300, "Light"), name
+    finally:
+        quick.close()
+
+
 def test_an_approval_card_that_fades_out_takes_no_click(qapp):
     """Д1.5: leaving the chats, the open chat's approval card fades out over the next mode (320 ms), and until it was
     quite gone it took the clicks there - its comment field got the press meant for the Studio's «Видео» under it

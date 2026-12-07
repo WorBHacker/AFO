@@ -190,7 +190,7 @@ Item {
                     color: Theme.p.text
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.xl5
-                    font.weight: Font.DemiBold
+                    font.weight: Font.Light  // a large heading: Inter's light face (Д1.6)
                 }
                 Text {
                     width: Math.min(parent.width, 600)
