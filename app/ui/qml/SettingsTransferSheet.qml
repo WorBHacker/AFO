@@ -10,30 +10,29 @@ SettingsPage {
     iconName: "external"
     navName: "settings_transfer"
 
-    // (step О9) the window's own part named whole - the cross, the tray's menu and code completion (Н58), the layout
-    // (25.4), what a new chat or task starts with: «тема окна» alone was said
-    Text {
-        width: parent.width
-        wrapMode: Text.Wrap
-        text: qsTr("Все настройки одним файлом: модели, бюджеты, проекты и их правила, агенты, расписания, папки и сайты агента, тихие часы, подключения без ключей, MCP-серверы — и настройки окна: тема, раскладка, крестик и меню трея, дописывание кода в редакторе, что выбрано для новых чатов и задач. Ключей, паролей и разговоров в файле нет. Перед загрузкой видно, что изменится.")
-        color: Theme.p.muted
-        font.family: Theme.uiFont
-        font.pixelSize: Theme.font.sm
-    }
-    Flow {
-        width: parent.width
-        spacing: Theme.gap.md
-        PlainButton {
-            objectName: "exportSettings"
-            iconName: "external"
-            text: qsTr("Сохранить все настройки в файл…")
-            onClicked: settingsOut.open()
+    SettingCard {
+        // (step О9) the window's own part named whole - the cross, the tray's menu and code completion (Н58), the
+        // layout (25.4), what a new chat or task starts with: «тема окна» alone was said
+        SettingRow {
+            title: qsTr("Сохранить все настройки в файл")
+            hint: qsTr("Без ключей, паролей и разговоров")
+            more: qsTr("Все настройки одним файлом: модели, бюджеты, проекты и их правила, агенты, расписания, папки и сайты агента, тихие часы, подключения без ключей, MCP-серверы — и настройки окна: тема, раскладка, крестик и меню трея, дописывание кода в редакторе, что выбрано для новых чатов и задач. Ключей, паролей и разговоров в файле нет.")
+            PlainButton {
+                objectName: "exportSettings"
+                iconName: "external"
+                text: qsTr("Сохранить…")
+                onClicked: settingsOut.open()
+            }
         }
-        PlainButton {
-            objectName: "importSettings"
-            iconName: "download"
-            text: qsTr("Загрузить из файла…")
-            onClicked: settingsIn.open()
+        SettingRow {
+            title: qsTr("Загрузить из файла")
+            hint: qsTr("Перед загрузкой видно, что изменится")
+            PlainButton {
+                objectName: "importSettings"
+                iconName: "download"
+                text: qsTr("Загрузить…")
+                onClicked: settingsIn.open()
+            }
         }
     }
     FileDialog {

@@ -513,6 +513,9 @@
 - `app/ui/qml/SectionTitle.qml` — маленький заголовок
 - `app/ui/qml/Segmented.qml` — один выбор из нескольких
 - `app/ui/qml/Separator.qml` — вертикальный разделитель
+- `app/ui/qml/SettingCard.qml` — карточка строк настроек с заголовком (Д2.2)
+- `app/ui/qml/SettingLink.qml` — строка настроек, ведущая на вложенную страницу (Д2.2)
+- `app/ui/qml/SettingRow.qml` — строка настройки: название, пояснение, управление, «Подробнее» (Д2.2)
 - `app/ui/qml/SettingsAboutSheet.qml` — настройки: о программе
 - `app/ui/qml/SettingsAgentSheet.qml` — настройки: автономный агент
 - `app/ui/qml/SettingsHubSheet.qml` — настройки: хаб

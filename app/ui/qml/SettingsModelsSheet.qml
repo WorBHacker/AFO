@@ -1,28 +1,14 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-// Settings → «Модели»: what the model advice weighs most, and the way to each model's settings, to installing a
-// local model and to the first-run wizard.
+// Settings → «Модели»: what the model advice weighs most, the memory a model leaves to the rest, and the way to each
+// model's settings, to installing a local model and to the first-run wizard.
 SettingsPage {
     id: sheet
     objectName: "settingsModels"
     title: qsTr("Модели")
     iconName: "layers"
     navName: "settings_models"
-
-    SectionTitle { text: qsTr("Подбор модели: что важнее") }
-    Segmented {
-        objectName: "priority"
-        width: parent.width
-        options: [
-            { id: "balanced", name: qsTr("Баланс") },
-            { id: "quality", name: qsTr("Качество") },
-            { id: "speed", name: qsTr("Скорость") },
-            { id: "price", name: qsTr("Цена") }
-        ]
-        value: App.priority
-        onPicked: (id) => App.setPriority(id)
-    }
 
     // 38.3: what a model may not count on of the computer's memory - the installer, the wizard and the search judge by
     // it; the hub's own figures until the user changes them
@@ -41,40 +27,79 @@ SettingsPage {
         target: Installer
         function onReserveChanged() { sheet.showReserve() }
     }
-    SectionTitle { text: qsTr("Запас памяти") }
-    Text {
-        width: parent.width
-        wrapMode: Text.Wrap
-        text: Qt.platform.os === "osx" ? qsTr("Сколько памяти локальная модель не займёт: её держат macOS и другие программы. Больше запас — модели предлагаются поменьше, зато не замедляются.")
-                                         : qsTr("Сколько памяти локальная модель не займёт: её держат Windows и другие программы. Больше запас — модели предлагаются поменьше, зато не замедляются.")
-        color: Theme.p.muted
-        font.family: Theme.uiFont
-        font.pixelSize: Theme.font.sm
+
+    SettingCard {
+        SettingRow {
+            title: qsTr("Подбор модели")
+            hint: qsTr("Что важнее, когда AFO советует модель")
+            Segmented {
+                objectName: "priority"
+                options: [
+                    { id: "balanced", name: qsTr("Баланс") },
+                    { id: "quality", name: qsTr("Качество") },
+                    { id: "speed", name: qsTr("Скорость") },
+                    { id: "price", name: qsTr("Цена") }
+                ]
+                value: App.priority
+                onPicked: (id) => App.setPriority(id)
+            }
+        }
     }
-    Flow {
-        width: parent.width
-        spacing: Theme.gap.md
-        Text { text: qsTr("Видеопамять, ГБ"); color: Theme.p.text_soft; font.family: Theme.uiFont; font.pixelSize: Theme.font.md; height: 34; verticalAlignment: Text.AlignVCenter }
-        Field {
-            id: reserveVram
-            objectName: "reserveVram"
-            width: 64
-            enabled: !!Installer.reserve.vram  // the hub has said (Н15)
-            onEditingFinished: Installer.setReserve(text, reserveRam.text)
+
+    SettingCard {
+        title: qsTr("Запас памяти")
+        SettingRow {
+            title: qsTr("Видеопамять, ГБ")
+            hint: qsTr("Сколько видеопамяти локальная модель не займёт")
+            more: Qt.platform.os === "osx" ? qsTr("Сколько памяти локальная модель не займёт: её держат macOS и другие программы. Больше запас — модели предлагаются поменьше, зато не замедляются.")
+                                             : qsTr("Сколько памяти локальная модель не займёт: её держат Windows и другие программы. Больше запас — модели предлагаются поменьше, зато не замедляются.")
+            Field {
+                id: reserveVram
+                objectName: "reserveVram"
+                width: 72
+                enabled: !!Installer.reserve.vram  // the hub has said (Н15)
+                onEditingFinished: Installer.setReserve(text, reserveRam.text)
+            }
         }
-        Text { text: qsTr("ОЗУ, ГБ"); color: Theme.p.text_soft; font.family: Theme.uiFont; font.pixelSize: Theme.font.md; height: 34; verticalAlignment: Text.AlignVCenter }
-        Field {
-            id: reserveRam
-            objectName: "reserveRam"
-            width: 64
-            enabled: !!Installer.reserve.vram
-            onEditingFinished: Installer.setReserve(reserveVram.text, text)
+        SettingRow {
+            title: qsTr("ОЗУ, ГБ")
+            hint: qsTr("Сколько оперативной памяти она не займёт")
+            Field {
+                id: reserveRam
+                objectName: "reserveRam"
+                width: 72
+                enabled: !!Installer.reserve.vram
+                onEditingFinished: Installer.setReserve(reserveVram.text, text)
+            }
         }
-        PlainButton {
-            objectName: "reserveDefault"
-            visible: !!Installer.reserve.vram && !Installer.reserve.isDefault
-            text: qsTr("По умолчанию")
-            onClicked: Installer.resetReserve()
+        // the defaults and how far the reserve may be set (Н14: said only by a refusal); back to them
+        SettingRow {
+            visible: !!Installer.reserve.defaults
+            title: qsTr("Пределы")
+            hintName: "reserveBounds"
+            hint: Installer.reserve.defaults ? Installer.reserve.defaults + " · " + Installer.reserve.bounds : ""
+            PlainButton {
+                objectName: "reserveDefault"
+                visible: !!Installer.reserve.vram && !Installer.reserve.isDefault
+                text: qsTr("Вернуть")
+                onClicked: Installer.resetReserve()
+            }
+        }
+        // the hub has not said its reserve yet (starting, or not answering): the fields are off, and why (Н15); all the
+        // tries spent, the hub's refusal and «Повторить» (step О7 б: the line waited for good)
+        SettingRow {
+            visible: !Installer.reserve.vram
+            titleName: "reserveUnknown"
+            title: Installer.reserveError !== "" ? Installer.reserveError
+                                                 : qsTr("Хаб ещё не ответил — запас памяти покажется, когда он ответит.")
+            PlainButton {
+                id: reserveRetry
+                objectName: "reserveRetry"
+                visible: Installer.reserveError !== ""
+                iconName: "refresh"
+                text: qsTr("Повторить")
+                onClicked: Installer.loadReserve()
+            }
         }
     }
     // the reserve on its way to the hub (0.1.16 step 9а): the fields stay open - a second number goes after it
@@ -87,69 +112,29 @@ SettingsPage {
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.sm
     }
-    // the defaults and how far the reserve may be set (Н14: said only by a refusal)
-    Text {
-        objectName: "reserveBounds"
-        width: parent.width
-        wrapMode: Text.Wrap
-        visible: !!Installer.reserve.defaults
-        text: Installer.reserve.defaults ? Installer.reserve.defaults + " · " + Installer.reserve.bounds : ""
-        color: Theme.p.faint
-        font.family: Theme.uiFont
-        font.pixelSize: Theme.font.sm
-    }
-    // the hub has not said its reserve yet (starting, or not answering): the fields are off, and why (Н15); all the
-    // tries spent, the hub's refusal and «Повторить» (step О7 б: the line waited for good)
-    Row {
-        width: parent.width
-        spacing: Theme.gap.md
-        visible: !Installer.reserve.vram
-        Text {
-            objectName: "reserveUnknown"
-            width: parent.width - (reserveRetry.visible ? reserveRetry.width + 8 : 0)
-            anchors.verticalCenter: parent.verticalCenter
-            wrapMode: Text.Wrap
-            text: Installer.reserveError !== "" ? Installer.reserveError
-                                                : qsTr("Хаб ещё не ответил — запас памяти покажется, когда он ответит.")
-            color: Installer.reserveError !== "" ? Theme.p.error : Theme.p.muted
-            font.family: Theme.uiFont
-            font.pixelSize: Theme.font.sm
-        }
-        PlainButton {
-            id: reserveRetry
-            objectName: "reserveRetry"
-            visible: Installer.reserveError !== ""
-            iconName: "refresh"
-            text: qsTr("Повторить")
-            onClicked: Installer.loadReserve()
-        }
-    }
 
-    SectionTitle { text: qsTr("Модели") }
-    Text {
-        width: parent.width
-        wrapMode: Text.Wrap
-        text: qsTr("Для каждой модели: показывать ли в выборе, своё имя, параметры ответа, системный промпт, цены.")
-        color: Theme.p.text_soft
-        font.family: Theme.uiFont
-        font.pixelSize: Theme.font.md
-    }
-    PlainButton {
-        objectName: "openModelSettings"
-        iconName: "sliders"
-        text: qsTr("Настройка моделей…")
-        onClicked: { sheet.close(); App.openUi("model-settings") }
-    }
-    PlainButton {
-        objectName: "openInstallModels"
-        iconName: "download"
-        text: qsTr("Установить локальную модель…")
-        onClicked: { sheet.close(); App.openUi("install-models") }
-    }
-    PlainButton {
-        objectName: "openWizard"
-        iconName: "sparkle"
-        text: qsTr("Мастер первого запуска…")
-        onClicked: { sheet.close(); App.openUi("setup") }
+    SettingCard {
+        title: qsTr("Модели")
+        SettingLink {
+            objectName: "openModelSettings"
+            iconName: "sliders"
+            title: qsTr("Настройка моделей")
+            hint: qsTr("Показ в выборе, своё имя, параметры ответа, системный промпт, цены")
+            onClicked: { sheet.close(); App.openUi("model-settings") }
+        }
+        SettingLink {
+            objectName: "openInstallModels"
+            iconName: "download"
+            title: qsTr("Установить локальную модель")
+            hint: qsTr("Подобрать по этому компьютеру и скачать")
+            onClicked: { sheet.close(); App.openUi("install-models") }
+        }
+        SettingLink {
+            objectName: "openWizard"
+            iconName: "sparkle"
+            title: qsTr("Мастер первого запуска")
+            hint: qsTr("Движок локальных моделей и первая модель")
+            onClicked: { sheet.close(); App.openUi("setup") }
+        }
     }
 }

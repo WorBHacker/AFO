@@ -9,33 +9,30 @@ SettingsPage {
     iconName: "sun"
     navName: "settings_look"
 
-    // both words, whatever the window's language: whoever cannot read one finds the other (10.5)
-    SectionTitle { text: "Язык · Language" }  // i18n: keep
-    Segmented {
-        objectName: "language"
-        width: parent.width
-        options: App.languages
-        value: App.language
-        onPicked: (id) => App.setLanguage(id)
-    }
-    Text {
-        width: parent.width
-        wrapMode: Text.Wrap
-        text: qsTr("Окно откроется заново на выбранном языке; разговоры и агенты в хабе продолжат работу.")
-        color: Theme.p.faint
-        font.family: Theme.uiFont
-        font.pixelSize: Theme.font.sm
-    }
-
-    SectionTitle { text: qsTr("Тема") }
-    Segmented {
-        width: parent.width
-        options: [
-            { id: "system", name: qsTr("Как в системе") },
-            { id: "light", name: qsTr("Светлая") },
-            { id: "dark", name: qsTr("Тёмная") }
-        ]
-        value: Theme.mode
-        onPicked: (id) => App.setTheme(id)
+    SettingCard {
+        // both words, whatever the window's language: whoever cannot read one finds the other (10.5)
+        SettingRow {
+            title: "Язык · Language"  // i18n: keep
+            hint: qsTr("Окно откроется заново на выбранном языке")
+            more: qsTr("Разговоры и агенты в хабе продолжат работу, пока окно открывается заново.")
+            Segmented {
+                objectName: "language"
+                options: App.languages
+                value: App.language
+                onPicked: (id) => App.setLanguage(id)
+            }
+        }
+        SettingRow {
+            title: qsTr("Тема")
+            Segmented {
+                options: [
+                    { id: "system", name: qsTr("Как в системе") },
+                    { id: "light", name: qsTr("Светлая") },
+                    { id: "dark", name: qsTr("Тёмная") }
+                ]
+                value: Theme.mode
+                onPicked: (id) => App.setTheme(id)
+            }
+        }
     }
 }

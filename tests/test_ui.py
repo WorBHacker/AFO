@@ -19,7 +19,7 @@ from typing import ClassVar
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QSettings, QSize, Qt, QUrl
+from PySide6.QtCore import QRectF, QSettings, QSize, Qt, QUrl
 from PySide6.QtGui import QGuiApplication as QApplication  # a QML window needs no widgets
 from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickItem, QQuickWindow, QSGRendererInterface
@@ -9137,6 +9137,79 @@ def test_the_settings_are_one_window_in_the_middle_with_their_sections_on_the_le
         quick.close()
 
 
+def items_below(root):
+    """Every item below `root`, through the visual tree."""
+    found = []
+    for child in root.childItems():
+        found.append(child)
+        found += items_below(child)
+    return found
+
+
+def scene_box(item):
+    return item.mapRectToScene(QRectF(0, 0, item.width(), item.height()))
+
+
+def test_a_setting_is_one_row_its_name_on_the_left_its_control_on_the_right(qapp):
+    """Design.md, Д2.2 (З10: a settings' page was two to four lines, and grey paragraphs of up to six lines under
+    them): a setting is a row of one look - its name on the left, its control on the right, one line under the name
+    says what it does; a longer word waits under «Подробнее» and opens there at a click. The rows stand in cards; no
+    grey paragraph is left between them - more than one line is said only in a row that holds a list or a status
+    under its words, or in a «Подробнее» opened."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        quick.window.show()
+        quick.window.requestActivate()
+        for name in ("settingsLook", "settingsModels", "settingsAgent", "settingsHub", "settingsTransfer",
+                     "settingsAbout"):  # fmt: skip
+            page = quick.window.findChild(QObject, name)
+            QMetaObject.invokeMethod(page, "open")
+            wait_until(lambda p=page: p.property("opened") and not app.bg.busy)
+            quick.window.grabWindow()
+            everything = items_below(page)
+            rows = [i for i in everything if i.property("settingRow") and i.isVisible()]
+            assert len(rows) >= 2, name  # the old code: no rows - a column of titles, switches and paragraphs
+            for row in rows:
+                hint = row.property("hint")
+                if hint:
+                    line = item_saying(row, hint)
+                    assert line.property("lineCount") == 1, (name, hint)
+                control = item_named(row, "rowControl")
+                if not row.property("title") or control is None or row.property("below") or control.width() == 0:
+                    continue
+                title, place, box = item_saying(row, row.property("title")), scene_box(control), scene_box(row)
+                assert abs(place.right() - (box.right() - 16)) <= 1, (name, row.property("title"))
+                assert abs(scene_box(title).left() - (box.left() + 16)) <= 1, (name, row.property("title"))
+                assert scene_box(title).right() <= place.left(), (name, row.property("title"))
+            wide = [i for i in everything if i.isVisible() and i.metaObject().className().startswith("QQuickText")
+                    and (i.property("lineCount") or 0) > 1]  # fmt: skip
+            for text in wide:
+                owner = text.parentItem()
+                while owner is not None and not (owner.property("settingRow") and owner.property("below")):
+                    owner = owner.parentItem()
+                assert owner is not None, (name, text.property("text")[:60])
+        models = quick.window.findChild(QObject, "settingsModels")
+        QMetaObject.invokeMethod(models, "open")
+        wait_until(lambda: models.property("opened"))
+        row = next(i for i in items_below(models) if i.property("title") == "Видеопамять, ГБ")
+        more, height = item_named(row, "rowMoreText"), row.height()
+        assert not more.isVisible() and row.property("more").startswith("Сколько памяти локальная модель не займёт")
+        click(quick.window, item_named(row, "rowMore"))
+        wait_until(lambda: more.isVisible())
+        quick.window.grabWindow()  # offscreen, the window lays its items out when it is drawn
+        assert more.property("text") == row.property("more") and row.height() > height
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_chats_rows_are_used_again_and_forget_their_state(qapp):
     """2026-11-05 («прокрутка иногда лагает»): the chat uses a row that leaves the view again for one that comes in -
     measured at 2560×1400, the longest frames while scrolling a 1000-message chat went from ~25 ms to ~15. A row used
@@ -14093,7 +14166,7 @@ def test_unloading_the_local_model_from_the_hub_sheet_is_asked_first(qapp):
         sheet = quick.window.findChild(QObject, "settingsHub")
         QMetaObject.invokeMethod(sheet, "open")
         wait_until(lambda: sheet.property("opened"))
-        click(quick.window, item_saying(sheet.property("contentItem"), "Выгрузить локальную модель"))
+        click(quick.window, item_named(sheet.property("contentItem"), "hubUnload"))
         QApplication.processEvents()
         assert app.question.get("title") == "Выгрузить coder?" and app.question["confirm"] == "Выгрузить"
         assert getattr(client, "unloaded", 0) == 0  # asked, nothing done yet
