@@ -1740,6 +1740,10 @@ class FakeClient:
 
     def add_program(self, path):
         self.program_calls.append(("add", path))
+        if "Ticket Viewer" in path:  # a part of macOS itself (M5.4): the hub refuses it, saying what it is
+            said = "«Просмотр билетов» is a part of macOS itself, not a program for the agent"
+            raise HubError(said, code="system_part", data={"code": "system_part", "name": "Просмотр билетов",
+                                                          "message": said})  # fmt: skip
         program = {**PROGRAMS[0], "id": "pm", "name": "Portable", "kind": "manual", "exe": path, "fresh": False,
                    "decision": None, "decided_at": None}  # fmt: skip
         self.program_list.append(program)
@@ -3641,6 +3645,10 @@ def test_the_programs_window_part(app):
     progs.addProgram(url)
     wait_until(lambda: any(r["name"] == "Portable" for r in progs.rows.rows))
     assert ("add", path) in client.program_calls
+    url, path = picked("C:/Tools/Ticket Viewer.exe", "/System/Library/CoreServices/Applications/Ticket Viewer.app")
+    progs.addProgram(url)  # a part of macOS itself (M5.4): said in words, nothing added
+    wait_until(lambda: app.flashText == "«Просмотр билетов» — часть самой macOS, агенту она не даётся")
+    assert app.flashError and ("add", path) in client.program_calls
     progs.removeProgram("pm")
     wait_until(lambda: all(r["id"] != "pm" for r in progs.rows.rows))
     progs.scan()

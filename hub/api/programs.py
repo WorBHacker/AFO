@@ -86,6 +86,10 @@ async def add(body: Added, request: Request, response: Response, client: Annotat
         found = await asyncio.to_thread(lambda: mac_app(Path(path), languages()))
         if found is None:
             raise HTTPException(status_code=422, detail="not a program: pick an .app")
+        if programs.system_part(found.exe):  # never the agent's (M5.4): the window says what it is, by its name
+            raise HTTPException(status_code=422, detail={
+                "code": "system_part", "name": found.name,
+                "message": f"«{found.name}» is a part of macOS itself, not a program for the agent"})  # fmt: skip
         path, name = found.exe, found.name
     else:
         if not path.lower().endswith(".exe") or not os.path.isfile(path):

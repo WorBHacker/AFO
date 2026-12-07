@@ -1355,6 +1355,9 @@ class Computer:
         if program is None:
             raise ScreenError(f"no program «{args.get('program')}» on this computer: the user may add it by hand "
                               "(Settings → Programs for the agent)")  # fmt: skip
+        if programs.system_part(program["exe"]):  # added by hand, or seen, before M5.4
+            raise ScreenError(f"not done: «{program['name']}» is a part of macOS itself, not a program for the agent "
+                              "(M5.4) - do the task without it")  # fmt: skip
         if program["decision"] == "deny":
             raise ScreenError(f"not done: «{program['name']}»: the user denied it to the agent (D43) - do the task "
                               "without it")  # fmt: skip
@@ -1362,7 +1365,8 @@ class Computer:
         if link:
             check_link(link, program, await asyncio.to_thread(link_handler, link.split(":", 1)[0]))
         await self._hold(run_id)
-        if program["decision"] != "allow" and not full:  # the hub asks the user itself, once (33.2, D56)
+        # the hub asks the user itself, once (33.2, D56); a Mac's settings and passwords - in «Полный» too (M5.4)
+        if program["decision"] != "allow" and (not full or programs.guarded(program["exe"], program["aumid"])):
             why = await ask(ALLOW_PROGRAM, {"program": program["name"]}, False)
             if why is not None:
                 raise ScreenError(why)

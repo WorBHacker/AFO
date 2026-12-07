@@ -306,6 +306,48 @@ def test_the_agent_sees_an_allowed_programs_window_on_a_mac(tmp_path, mac_window
         db.close()
 
 
+@with_access
+def test_a_window_of_macos_itself_is_never_the_agents(tmp_path):
+    """M5.4 on the real Mac: its question about a permission stood among the programs offered to the agent. A part of
+    macOS itself with a window of its own - Ticket Viewer here, opened behind the person's program - is listed by the
+    Mac, and neither offered by the look nor seen by the agent: not even allowed by hand before M5.4."""
+    from hub import computer_mac as mac
+    from hub import programs, programs_mac
+
+    if mac.screen_locked():
+        pytest.skip("the Mac's screen is locked - the window is checked once the user is back")
+    viewer = "/System/Library/CoreServices/Applications/Ticket Viewer.app/Contents/MacOS/Ticket Viewer"
+
+    def running() -> set[int]:
+        return {p.pid for p in psutil.process_iter(["exe"]) if p.info["exe"] == viewer}
+
+    before = running()
+    db = Database(tmp_path / "hub.db")
+    db.call(migrate)
+    computer = pc.Computer(db, EventBus(db), tmp_path / "computer", watch_person=False)
+    run = db.call(lambda c: store.create_conversation(c, kind="agent_run", title="Тест"))
+    subprocess.run(["open", "-g", str(Path(viewer).parents[2])], check=True)  # -g: the person's front stays theirs
+    try:
+        window = wait(lambda: next((w for w in pc.top_windows() if w["exe"] == viewer), None), timeout=20)
+        assert programs_mac.system_part(window["exe"]) and not programs_mac.from_mac_windows([window], [], ["en"])
+        assert not [f for f in programs.scan() if f.exe == viewer]
+
+        def allow(conn):  # what a hub before M5.4 let the user do
+            found, _new = programs.add_manual(conn, viewer, "Ticket Viewer", "2026-12-07T00:00:00Z")
+            programs.decide(conn, found["id"], "allow", "app", "2026-12-07T00:00:00Z")
+
+        db.call(allow)
+        said, failed = asyncio.run(computer.handle(run, {"name": "screen_windows", "input": {}}, asyncio.Event(),
+                                                   no_question))  # fmt: skip
+        assert not failed and f"- {window['id']}:" not in said and "Ticket Viewer" not in said, said
+    finally:
+        computer.close()
+        db.close()
+        for pid in running() - before:  # only the one this test started
+            with contextlib.suppress(psutil.Error):
+                psutil.Process(pid).terminate()
+
+
 def screen_recording() -> bool:
     """Whether the Mac lets this process see the screen (asked without the Mac's own question)."""
     import ctypes

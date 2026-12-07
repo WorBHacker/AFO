@@ -8,15 +8,21 @@ them in an InfoPlist.loctable, others in an .lproj's InfoPlist.strings); its mak
 only in the background (LSBackgroundOnly) is no program a person starts; AFO itself is never offered. A window of a
 program no folder holds (one run from Downloads) is offered as its .app; a bare executable's window (python - AFO's
 own window too -, java, a tool) is no program of its own, as Windows' HOSTS.
+
+A part of macOS itself (M5.4) is no program a person starts, though it has windows: what runs from /System/Library - the
+Mac's question about a permission, its notification center, the login window, Ticket Viewer -, Finder alone excepted:
+never offered, never the agent's, not added by hand (hub/programs.py's `allowed_program`). «Системные настройки» and
+«Пароли» hold the Mac's own keys: the agent gets them only by the user's own «Разрешена», in «Полный» too.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import plistlib
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 from xml.parsers.expat import ExpatError
 
 from .programs import Found, norm, open_windows, real_version
@@ -25,6 +31,8 @@ from .release import BUNDLE_ID
 log = logging.getLogger("hub.programs")
 
 FINDER = Path("/System/Library/CoreServices/Finder.app")
+SYSTEM = Path("/System/Library")  # the Mac's own parts (M5.4)
+GUARDED = frozenset({"com.apple.systempreferences", "com.apple.passwords"})  # the Mac's keys: by the user's word only
 NAMES = ("CFBundleDisplayName", "CFBundleName")
 YES = (True, 1, "1", "YES", "yes", "true")
 # where the person's rights end: what follows the maker's name in a copyright line
@@ -146,6 +154,34 @@ def app_of(exe: str) -> Path | None:
     return None
 
 
+def system_part(exe: str) -> bool:
+    """A part of macOS itself, never the agent's (M5.4): its executable is under /System/Library (where a link leads,
+    in either case - a Mac's disk takes both), and it is not Finder's."""
+    if not exe:
+        return False
+    real = os.path.realpath(exe).casefold()
+
+    def inside(folder: Path) -> bool:
+        return real.startswith(str(folder).casefold() + os.sep)
+
+    return inside(SYSTEM) and not inside(FINDER)
+
+
+def guarded(exe: str, aumid: str = "") -> bool:
+    """«Системные настройки» or «Пароли» (M5.4): by the bundle id its windows carry, or by its executable's .app (one
+    added by hand has no id of its own in the catalog)."""
+    if aumid.casefold() in GUARDED:
+        return True
+    app = app_of(os.path.realpath(exe)) if exe else None
+    found = _plist(app / "Contents" / "Info.plist").get("CFBundleIdentifier") if app is not None else None
+    return str(found or "").casefold() in GUARDED
+
+
+def offered(program: Found | None) -> TypeGuard[Found]:
+    """A program the look may offer: not AFO itself, not a part of macOS."""
+    return program is not None and program.aumid != BUNDLE_ID and not system_part(program.exe)
+
+
 def app_bundles() -> list[Path]:
     """The .app bundles of the programs' folders and one folder deeper, then Finder."""
     out: list[Path] = []
@@ -166,7 +202,7 @@ def from_mac_windows(windows: list[dict[str, Any]], found: list[Found], langs: l
             continue
         app = app_of(exe)
         program = mac_app(app, langs, "window") if app is not None else None
-        if program is not None and program.aumid != BUNDLE_ID:
+        if offered(program):
             out.setdefault(program.key, program)
     return list(out.values())
 
@@ -177,7 +213,7 @@ def scan_mac() -> list[Found]:
     found: dict[str, Found] = {}
     for app in app_bundles():
         program = mac_app(app, langs)
-        if program is not None and program.aumid != BUNDLE_ID:
+        if offered(program):  # a link in /Applications to a part of macOS: still the Mac's own
             found.setdefault(program.key, program)
     out = list(found.values())
     try:  # without «Accessibility» the windows are not seen: the folders' programs are still found

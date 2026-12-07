@@ -295,11 +295,14 @@ class Programs(QObject):
             self.app.flash(tr("Программа «{name}» в списке — решите, можно ли агенту", name=program["name"]))
             self.load()
 
-        self.app._call(
-            lambda: self.app.client.add_program(path),
-            done,
-            lambda error: self.app.show_error(tr("Программа не добавлена: {error}", error=error)),
-        )
+        def failed(error: Exception) -> None:
+            if getattr(error, "code", None) == "system_part":  # a part of macOS itself: never the agent's (M5.4)
+                name = getattr(error, "data", {}).get("name", "")
+                self.app.show_error(tr("«{name}» — часть самой macOS, агенту она не даётся", name=name))
+                return
+            self.app.show_error(tr("Программа не добавлена: {error}", error=error))
+
+        self.app._call(lambda: self.app.client.add_program(path), done, failed)
 
     @Slot(str)
     def removeProgram(self, program_id: str) -> None:

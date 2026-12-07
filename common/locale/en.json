@@ -477,6 +477,7 @@
  "«{name}» убрана из llama-swap, файл остался на диске": "“{name}” is taken out of llama-swap; its file stays on the disk",
  "«{name}» удалена: файлы и запись в llama-swap": "“{name}” deleted: its files and its entry in llama-swap",
  "«{name}» — не для коммерческого использования": "“{name}” is not for commercial use",
+ "«{name}» — часть самой macOS, агенту она не даётся": "“{name}” is a part of macOS itself — never given to the agent",
  "«{name}»: {error}": "“{name}”: {error}",
  "«{name}»: больше {size} МБ": "“{name}”: over {size} MB",
  "«{name}»: в файле нет текста": "“{name}”: the file has no text",
