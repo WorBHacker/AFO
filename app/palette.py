@@ -156,7 +156,7 @@ def use(palette: Palette) -> None:
 # sizes (Design.md, Д0.2): every radius, font size, gap between items and move of the window takes its number from
 # here by name, through Theme (app/ui/theme.py) - the look changes in one place. The steps go from the smallest up;
 # a round end is height / 2 in the QML itself, not a name.
-RADII = {"xs": 3, "sm": 4, "md": 6, "lg": 8, "xl": 10}  # md - buttons and fields, lg - cards, xl - dialogs
+RADII = {"xs": 3, "sm": 4, "md": 10, "lg": 14, "xl": 20}  # md - buttons and fields, lg - cards, xl - dialogs (Д1.1)
 FONT_SIZES = {"xs": 11, "sm": 12, "md": 13, "lg": 14, "xl": 16, "xl2": 18, "xl3": 20, "xl4": 22, "xl5": 24}  # px
 # px between the items of a row or a column
 GAPS = {"hair": 1, "xxs": 2, "xs": 4, "sm": 6, "md": 8, "lg": 10, "xl": 12, "xl2": 14, "xl3": 16, "xl4": 18,
