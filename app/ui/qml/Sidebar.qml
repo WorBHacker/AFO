@@ -2,15 +2,15 @@ import QtQuick
 import QtQuick.Controls.Basic
 
 // Chats or projects (tabs at the top): chats grouped by day with a new-chat button, or a project's file tree;
-// the hub at the bottom (theme switch beside it).
-Rectangle {
+// the hub at the bottom (theme switch beside it). Glass over the window's ground (Д1.3).
+Glass {
     id: sidebar
     signal themeMenuRequested(Item anchor)
     signal settingsRequested()
     signal chatMenuRequested(string chatId, point at)
     signal projectMenuRequested(Item anchor)
     signal addProjectRequested()
-    color: Theme.p.panel
+    framed: false
     Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.p.hairline }
 
     // the brand row doubles as a handle to move the window

@@ -403,6 +403,7 @@
 - `app/ui/finder.py` — поиск и замена в редакторе
 - `app/ui/ghost.py` — серый текст модели после курсора
 - `app/ui/goal_view.py` — цель чата
+- `app/ui/ground.py` — картинки окна: фон с мягкими пятнами (Д1.2) и мягкая тень (Д1.3)
 - `app/ui/highlighter.py` — подсветка кода
 - `app/ui/history_view.py` — «История файла»
 - `app/ui/hitches.py` — сторож задержек потока окна
@@ -471,6 +472,7 @@
 - `app/ui/qml/Field.qml` — однострочное поле
 - `app/ui/qml/FindBar.qml` — полоса поиска и замены
 - `app/ui/qml/GitMark.qml` — отметка git у файла
+- `app/ui/qml/Glass.qml` — стекло над фоном окна: оттенок, светлая кромка, рамка (Д1.3)
 - `app/ui/qml/GoalBar.qml` — полоса цели над полем ввода
 - `app/ui/qml/GoalSheet.qml` — договор цели
 - `app/ui/qml/HistorySheet.qml` — лист истории файла
@@ -519,7 +521,7 @@
 - `app/ui/qml/SettingsTransferSheet.qml` — настройки: перенос
 - `app/ui/qml/Sheet.qml` — выдвижная панель справа, основа листов
 - `app/ui/qml/Sidebar.qml` — боковая панель
-- `app/ui/qml/SoftShadow.qml` — мягкая тень без шейдеров
+- `app/ui/qml/SoftShadow.qml` — мягкая тень без шейдеров: одна картинка вокруг владельца, его углы (Д1.3)
 - `app/ui/qml/StatusBar.qml` — строка состояния
 - `app/ui/qml/SymbolBadge.qml` — вид определения одной буквой
 - `app/ui/qml/TasksBar.qml` — полоса задач координатора

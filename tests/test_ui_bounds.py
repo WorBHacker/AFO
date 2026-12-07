@@ -260,6 +260,31 @@ def darker(colour, factor):
     return found.name()
 
 
+def over(top, under):
+    """A colour with its alpha («rgba(r, g, b, a)» or #rrggbb) laid over an opaque one: the colour that is seen."""
+    match = re.fullmatch(r"rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)", top)
+    if match:
+        rgb, alpha = [int(v) for v in match.groups()[:3]], float(match.group(4))
+    else:
+        rgb, alpha = QColor(top).getRgb()[:3], 1.0
+    below = QColor(under).getRgb()[:3]
+    return "#" + "".join(f"{round(a * alpha + b * (1 - alpha)):02x}" for a, b in zip(rgb, below, strict=True))
+
+
+@pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
+def test_words_read_on_the_glass_and_the_ground_at_their_spots(palette):
+    """Design.md, Д1.2 and Д1.3: the title bar stands on the window's ground and the side panel is glass over it; the
+    ground's soft spots are another tone than the window - a word there reads at 4.5:1 at a spot's middle too."""
+    spot = over(palette.spot, palette.window)
+    grounds = {"ground": palette.window, "spot": spot, "glass": over(palette.glass, palette.window),
+               "glass on a spot": over(palette.glass, spot)}  # fmt: skip
+    for ink in ("text", "text_soft", "muted", "faint", "link", "accent", "warn", "error", "ok"):
+        for name, ground in grounds.items():
+            found = contrast(getattr(palette, ink), ground)
+            assert found >= 4.5, f"{ink} on {name}: {found:.1f}"
+    assert spot != palette.window and over(palette.glass, spot) != spot  # there is a spot, and the glass tints it
+
+
 @pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
 def test_every_colour_of_small_text_reads_on_the_surfaces_it_is_drawn_on(palette):
     """4.5:1 on every ground a word stands on (Design.md, Д1.1): a row under the mouse and a chosen one are grounds

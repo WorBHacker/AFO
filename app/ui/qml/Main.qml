@@ -33,6 +33,28 @@ Window {
         function onCloseWindow() { root.close() }
     }
 
+    // the ground (Design.md, Д1.2): plum with soft spots, one picture for the theme and the window's size (ground.py);
+    // a resize stretches the last one and asks for a new one once it is over. The title bar and the side panel's
+    // glass show it; the work area covers it
+    Image {
+        id: ground
+        objectName: "ground"
+        anchors.fill: parent
+        property size madeFor
+        source: madeFor.width > 0 ? "image://ground/" + (Theme.dark ? "dark" : "light") : ""
+        sourceSize: madeFor
+        cache: false
+        smooth: true
+        Component.onCompleted: madeFor = Qt.size(root.width, root.height)
+        Timer {
+            id: regrow
+            interval: 300
+            onTriggered: ground.madeFor = Qt.size(root.width, root.height)
+        }
+    }
+    onWidthChanged: regrow.restart()
+    onHeightChanged: regrow.restart()
+
     Sidebar {
         id: sidebar
         objectName: "sidebar"
@@ -83,6 +105,14 @@ Window {
         readonly property real bars: (sandboxBar.visible ? sandboxBar.height : 0) + (folderBar.visible ? folderBar.height : 0)
                                      + (goalBar.visible ? goalBar.height : 0) + (tasksBar.visible ? tasksBar.height : 0)
 
+        // the work area (Д1.2): a solid colour under the chat, the agent, the Studio and the project - no spot there
+        Rectangle {
+            objectName: "workArea"
+            y: titleBar.height
+            width: parent.width
+            height: parent.height - titleBar.height
+            color: Theme.p.window
+        }
         TitleBar {
             id: titleBar
             width: parent.width

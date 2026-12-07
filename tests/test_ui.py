@@ -2648,6 +2648,85 @@ def test_moves_follow_the_rule_and_stand_still_where_less_motion_is_asked(qapp):
         assert (len(seen) > 1) == blinks, seen
 
 
+def test_the_window_ground_is_one_picture_with_soft_spots_and_the_work_area_stays_solid(qapp):
+    """Design.md, Д1.2 and Д1.3: the window's ground is plum with soft lavender spots - one picture for the theme and
+    the window's size, made again only once a resize is over, not at each step of it; the side panel is glass over
+    it (the spots show through), the work area - the chat - a solid colour."""
+    from PySide6.QtCore import QObject, QPointF
+    from PySide6.QtGui import QColor
+
+    from app.ui import ground as ground_module
+    from app.ui.main import QuickApp
+
+    picture = ground_module.picture(palette.DARK, 1200, 800)
+    far = picture.pixelColor(600, 700)  # no spot reaches here
+    assert far == QColor(palette.DARK.window)
+    for x, y, _r in ground_module.SPOTS:  # each spot's middle: another tone than the window
+        middle = picture.pixelColor(min(int(x * 1200), 1199), min(int(y * 800), 799))
+        assert middle.lightness() > far.lightness() + 8, (x, y)
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.setTheme("dark")
+        window.resize(1200, 800)
+        window.show()
+        ground = window.findChild(QObject, "ground")
+        wait_until(lambda: window.grabWindow() is not None and ground.property("implicitWidth") == 1200
+                   and ground.property("implicitHeight") == 800)  # fmt: skip
+        made = quick.ground.made
+        sidebar = window.findChild(QObject, "sidebar")
+        assert 0 < sidebar.property("color").alphaF() < 1  # glass: the ground shows through
+        shot = window.grabWindow()
+        spotted, plain = shot.pixelColor(20, 12), shot.pixelColor(20, 400)  # the side panel: on a spot, off it
+        assert spotted.lightness() > plain.lightness()
+        work = window.findChild(QObject, "workArea")
+        top = work.mapToScene(QPointF(work.width() - 30, 30))  # under the top right spot: solid all the same
+        assert shot.pixelColor(int(top.x()), int(top.y())) == QColor(palette.DARK.window)
+        for step in range(5):  # a person dragging the window's edge
+            window.resize(1150 - step * 30, 760 - step * 20)
+            QApplication.processEvents()
+        wait_until(lambda: window.grabWindow() is not None and ground.property("implicitWidth") == 1030
+                   and ground.property("implicitHeight") == 680)  # fmt: skip
+        time.sleep(0.5)
+        QApplication.processEvents()
+        assert quick.ground.made == made + 1
+    finally:
+        quick.close()
+
+
+def test_a_soft_shadow_is_one_picture_with_its_owners_corners(qapp):
+    """Design.md, Д1.3: a shadow under a dialog, a menu, a card is one picture (app/ui/ground.py), not nine translucent
+    rounded layers drawn each frame; its corners are its owner's - dialogs are 20 now (Д1.1б), and their shadows
+    kept a corner of 10 of their own."""
+    from pathlib import Path
+
+    from PySide6.QtCore import QObject
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+
+    from app.ui import ground as ground_module
+
+    for path in sorted(Path("app/ui/qml").glob("*.qml")):  # no shadow with corners of its own
+        assert "SoftShadow { corner" not in path.read_text(encoding="utf-8"), path.name
+    image = ground_module.shadow(20, 0.10)
+    assert image.pixelColor(image.width() // 2, image.height() - 20).alpha() > 0  # below the owner: shadow
+    assert image.pixelColor(2, 2).alpha() == 0  # out at the corner: none
+    engine = QQmlEngine()
+    engine.addImageProvider("ground", ground_module.GroundProvider())
+    theme = Theme("dark", "off")  # kept: a context property does not keep the object alive
+    engine.rootContext().setContextProperty("Theme", theme)
+    qml = QUrl.fromLocalFile(str(Path("app/ui/qml").resolve())).toString()
+    component = QQmlComponent(engine)
+    card = 'Rectangle { width: 200; height: 120; radius: Theme.radius.xl; SoftShadow { objectName: "shadow" } }'
+    component.setData(f'import QtQuick\nimport "{qml}"\nItem {{ width: 300; height: 220; {card} }}'.encode(), QUrl())
+    made = component.create()
+    assert made is not None, component.errors()
+    shadow = made.findChild(QObject, "shadow")
+    assert shadow.inherits("QQuickBorderImage")
+    assert "/20/" in shadow.property("source").toString()  # the dialog's 20, not 10
+
+
 def test_an_approval_card_that_fades_out_takes_no_click(qapp):
     """Д1.5: leaving the chats, the open chat's approval card fades out over the next mode (320 ms), and until it was
     quite gone it took the clicks there - its comment field got the press meant for the Studio's «Видео» under it

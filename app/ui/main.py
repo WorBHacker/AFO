@@ -24,6 +24,7 @@ from common.paths import DataPaths
 from . import snap, video_surface
 from .computer_view import install_stop_key
 from .controller import Controller
+from .ground import GroundProvider
 from .icons import IconProvider
 from .notify import Notifier
 from .theme import Theme
@@ -123,6 +124,8 @@ class QuickApp:
         self.warnings: list[str] = []
         self.engine.warnings.connect(self._warned)
         self.engine.addImageProvider("icons", IconProvider())
+        self.ground = GroundProvider()  # the window's ground with its spots (Д1.2)
+        self.engine.addImageProvider("ground", self.ground)
         self.engine.addImageProvider("pictures", self.controller.visual_view.provider)  # «Нарисовать» (29.5)
         context = self.engine.rootContext()
         context.setContextProperty("App", self.controller)

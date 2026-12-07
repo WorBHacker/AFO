@@ -29,7 +29,7 @@ Popup {
         radius: Theme.radius.xl
         color: Theme.p.popup
         border.color: Theme.p.hairline_strong
-        SoftShadow { corner: 10 }
+        SoftShadow {}
     }
 
     contentItem: Column {

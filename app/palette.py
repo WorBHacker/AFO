@@ -40,6 +40,9 @@ class Palette:
     scroll_handle_hover: str
     scrim: str  # the dimmed window behind a dialog or a sheet
     scrim_strong: str  # behind a picture opened whole
+    spot: str  # the window's ground (app/ui/ground.py): the soft spots' colour at their middle (Д1.2)
+    glass: str  # the side panel over that ground: the ground shows through (Д1.3)
+    glass_edge: str  # the glass's light edge at its top
     # text
     text: str
     text_soft: str  # long-form answer text
@@ -81,6 +84,9 @@ DARK = Palette(  # «Ночь» (Design.md, Д1.1): plum-grey, lavender, cream -
     scroll_handle_hover="rgba(243, 237, 226, 0.24)",
     scrim="rgba(10, 8, 14, 0.55)",
     scrim_strong="rgba(10, 8, 14, 0.75)",
+    spot="rgba(184, 164, 227, 0.14)",
+    glass="rgba(33, 29, 41, 0.45)",
+    glass_edge="rgba(243, 237, 226, 0.06)",
     text="#f3ede2",
     text_soft="#ddd6cb",
     muted="#ada5b8",
@@ -120,6 +126,9 @@ LIGHT = Palette(  # «День»: the same build, warm and light; the lavender d
     scroll_handle_hover="rgba(35, 31, 41, 0.32)",
     scrim="rgba(35, 31, 41, 0.22)",
     scrim_strong="rgba(35, 31, 41, 0.55)",
+    spot="rgba(106, 79, 181, 0.11)",
+    glass="rgba(238, 232, 224, 0.45)",
+    glass_edge="rgba(255, 255, 255, 0.7)",
     text="#231f29",
     text_soft="#35303d",
     muted="#5a5364",
