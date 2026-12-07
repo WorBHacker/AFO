@@ -59,7 +59,7 @@ Window {
     Sidebar {
         id: sidebar
         objectName: "sidebar"
-        width: Math.max(232, Math.min(App.sidebarWidth, root.width - 480))  // the main area keeps 480px
+        width: Math.max(App.sidebarMin, Math.min(App.sidebarWidth, root.width - 480))  // the main area keeps 480px
         height: parent.height
         onThemeMenuRequested: (anchor) => themeMenu.openAt(anchor)
         onSettingsRequested: settingsWindow.showSettings()
@@ -170,6 +170,8 @@ Window {
             y: titleBar.height
             width: parent.width
             height: parent.height - titleBar.height
+            // its form stands in the navigator's empty room (Д4.1), in the Studio's own points
+            side: Qt.rect(-sidebar.width, sidebar.roomTop - y, sidebar.width, sidebar.roomBottom - sidebar.roomTop)
         }
         ProjectView {
             visible: App.mode === "projects" && !App.showProjectChat

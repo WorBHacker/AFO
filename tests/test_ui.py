@@ -14444,12 +14444,12 @@ def test_the_sidebar_is_as_wide_as_dragged(qapp):
         assert sidebar.property("width") == 380 and int(app.settings.value("ui/sidebarWidth/chats")) == 380
         now = app.transfer_view._window_now()  # «Перенос настроек» takes each mode's own width
         assert now["ui/sidebarWidth/chats"] == "380" and "ui/sidebarWidth/agent" not in now
-        app.setMode("studio")  # another mode, another width: not dragged there yet - the usual
+        app.setMode("agent")  # another mode, another width: not dragged there yet - the usual
         for _ in range(5):
             QApplication.processEvents()
         assert app.sidebarWidth == 264 and sidebar.property("width") == 264
         app.setSidebarWidth(50)  # too narrow: the least it may be
-        assert app.sidebarWidth == 232
+        assert app.sidebarWidth == 232 and app.sidebarMin == 232
         quick.window.grabWindow()
         tabs = item_named(quick.window.contentItem(), "modeTabs")
         for mode, name in (("chats", "Чаты"), ("projects", "Проекты"), ("agent", "Агент"), ("studio", "Студия")):
@@ -14466,11 +14466,100 @@ def test_the_sidebar_is_as_wide_as_dragged(qapp):
         assert app.sidebarWidth == 560 and sidebar.property("width") == 560
         app.setSidebarWidth(0)  # a double click
         assert app.sidebarWidth == 264
-        app.setMode("studio")
+        app.setMode("agent")
         assert app.sidebarWidth == 232
-        for mode in ("chats", "studio"):
+        # the Studio's form is in its sidebar (Д4.1): 320 until dragged, never under 280, a double click - 320
+        app.setMode("studio")
+        for _ in range(5):
+            QApplication.processEvents()
+        assert app.sidebarWidth == 320 and sidebar.property("width") == 320 and app.sidebarMin == 280
+        app.setSidebarWidth(50)
+        for _ in range(5):
+            QApplication.processEvents()
+        assert app.sidebarWidth == 280 and sidebar.property("width") == 280
+        app.setSidebarWidth(0)
+        assert app.sidebarWidth == 320
+        for mode in ("chats", "agent", "studio"):
             app.settings.remove(f"ui/sidebarWidth/{mode}")
         app.setMode("chats")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_studios_form_stands_in_the_navigator_and_the_centre_is_the_works(qapp):
+    """Design.md, Д4.1 (З22–З25, З27): the Studio's form - and «Вручную | Режиссёр» over it - stand in the navigator,
+    between the mode tabs and the machine at the bottom (it was empty, the form a second column beside it); the centre
+    is the work's from the navigator's edge. With nothing drawn there is no tile - a mark and a line in the middle (an
+    empty tile the size of the screen, bright white in the light theme). «Режиссёр»'s form is there too; its
+    explanations are one line each, all of it in the hint. A part of sound that did not come says why on a line of its
+    own in the colour of an error, and «Скачать» is «Повторить». Real QML."""
+    from PySide6.QtCore import QObject, QPointF
+    from PySide6.QtGui import QColor
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending = []
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1280, 800)
+        window.show()
+        app.setMode("studio")
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and app.visual_view.hasModels)
+        window.grabWindow()
+        root, sidebar = window.contentItem(), window.findChild(QObject, "sidebar")
+        edge = sidebar.width()
+        tabs, machine = item_named(sidebar, "modeTabs"), item_named(sidebar, "loadedModelCard")
+        top = tabs.mapToItem(root, QPointF(0, tabs.height())).y()
+        bottom = machine.mapToItem(root, QPointF(0, 0)).y()
+        for name in ("studioKind", "visualPrompt", "visualMode", "visualDraw"):
+            item = item_named(studio, name)
+            at = item.mapToItem(root, QPointF(0, 0))
+            assert item.isVisible() and at.x() >= 0 and at.x() + item.width() <= edge, name  # the old code: x > edge
+            assert top <= at.y() and at.y() + item.height() <= bottom, name
+        window.resize(900, 560)  # the least window: the form scrolls, «Нарисовать» stays in sight under it
+        window.grabWindow()
+        draw, bottom = item_named(studio, "visualDraw"), machine.mapToItem(root, QPointF(0, 0)).y()
+        assert draw.mapToItem(root, QPointF(0, draw.height())).y() <= bottom
+        window.resize(1280, 800)
+        window.grabWindow()
+        canvas = item_named(studio, "visualCanvas")
+        assert edge < canvas.mapToItem(root, QPointF(0, 0)).x() < edge + 40  # the work, from the navigator's edge
+        assert QColor(canvas.property("color")).alpha() == 0 and item_named(studio, "visualEmptyMark").isVisible()
+        click(window, item_named(studio, "visualPrompt"))  # the form takes the mouse where it stands
+        wait_until(lambda: item_named(studio, "visualPrompt").property("activeFocus"))
+
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        director = item_named(studio, "directorView")
+        wait_until(lambda: director.isVisible() and not app.bg.busy)
+        window.grabWindow()
+        form = item_named(director, "filmForm")
+        at = form.mapToItem(root, QPointF(0, 0))
+        assert at.x() == 0 and form.width() == edge and at.y() >= top
+        note = item_named(director, "filmChecksNote")
+        assert note.property("lineCount") == 1 and note.property("truncated")  # the whole of it in the hint
+
+        click(window, item_saying(item_named(studio, "studioKind"), "Вручную"))
+        click(window, item_saying(item_named(studio, "visualMode"), "Аудио"))
+        wait_until(lambda: app.visual_view.mode == "audio" and not app.bg.busy)
+        client.sound_state["parts"][0].update(error="GitHub ответил 403: rate limit")
+        app.on_event({"type": "sound.changed", "payload": client.sound()})
+        window.grabWindow()
+        note, error = item_named(studio, "audioPartNote"), item_named(studio, "audioPartError")
+        assert "403" not in note.property("text") and error.isVisible()  # the old code: grey, after the note
+        assert error.property("text") == "GitHub ответил 403: rate limit"
+        assert QColor(error.property("color")) == QColor(app.theme.p["error"])
+        assert item_named(studio, "audioGetPart").property("text") == "Повторить"
+        assert item_named(studio, "audioEmptyMark").isVisible()  # nothing made yet: in the middle, with a mark
         assert quick.warnings == []
     finally:
         quick.close()

@@ -6,11 +6,13 @@ import QtQuick.Dialogs
 // length, the shape, «Собрать сценарий»; the centre: the scenes' cards - the clip's first frame, what happens,
 // «Изменить», «Переснять» -, the player (a scene's clip or the joined film), «Снять всё», «Собрать ролик». The hub
 // makes the film (hub/director.py); Films (app/ui/film_view.py) asks and shows. (53.6) «Звук фильма…»: the sheet of
-// the sound added at the join - the narrator, the music, the parts of the engine of sound.
+// the sound added at the join - the narrator, the music, the parts of the engine of sound. The form stands in the
+// navigator (Design.md, Д4.1): `side` is its room there, in the director's own points (StudioView); the centre is the
+// scenes'.
 Item {
     id: director
     objectName: "directorView"
-    readonly property bool narrow: width < 860
+    property rect side: Qt.rect(0, 0, 0, 0)
     onVisibleChanged: if (visible) Films.load()
 
     component Note: Text {
@@ -26,6 +28,20 @@ Item {
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.sm
         font.weight: Font.DemiBold
+    }
+    // an explanation of one line, all of it in the hint (Д4.1, З25: two grey paragraphs in the middle of the form)
+    component Hint: Text {
+        id: hint
+        width: parent ? parent.width : 300
+        elide: Text.ElideRight
+        maximumLineCount: 1
+        color: Theme.p.faint
+        font.family: Theme.uiFont
+        font.pixelSize: Theme.font.sm
+        HoverHandler { id: hintHover }
+        ToolTip.visible: hintHover.hovered && hint.truncated
+        ToolTip.delay: 300
+        ToolTip.text: hint.text
     }
     component Area: Rectangle {  // a text of several lines
         id: area
@@ -413,19 +429,24 @@ Item {
         }
     }
 
-    // left: what the film is about
-    Rectangle {
+    // what the film is about - in the navigator (Д4.1); it scrolls, and its bar says so (З25: the last button was cut
+    // with no sign of more)
+    Item {
         id: settings
-        width: director.narrow ? 280 : 320
-        height: parent.height
-        color: Theme.p.window
-        Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.p.hairline }
+        objectName: "filmForm"
+        x: director.side.x
+        y: director.side.y
+        width: director.side.width
+        height: director.side.height
         Flickable {
-            anchors.fill: parent
-            anchors.margins: 16
-            contentHeight: column.height
+            x: 12
+            y: 4
+            width: parent.width - 24
+            height: parent.height - 4
+            contentHeight: column.height + 8
             clip: true
             boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ThinScrollBar {}
             Column {
                 id: column
                 width: parent.width
@@ -544,10 +565,9 @@ Item {
                     text: Films.state === "writing" ? qsTr("Стоп") : Films.writeText
                     onClicked: Films.state === "writing" ? Films.stop() : Films.write()
                 }
-                Note {
+                Hint {
                     objectName: "filmDirectorNote"
                     text: Films.directorNote
-                    color: Theme.p.faint
                 }
                 OnOff {
                     id: checks
@@ -557,9 +577,9 @@ Item {
                     checked: Films.checks
                     onSwitched: (on) => Films.setChecks(on)
                 }
-                Note {
+                Hint {
+                    objectName: "filmChecksNote"
                     text: qsTr("Режиссёр смотрит шесть кадров каждой снятой сцены и фото товара. Брак — товар не тот, нет движения, искажения, ушёл цвет — переснимается с исправленным описанием, не больше двух раз. Облачной модели кадры уходят в облако.")
-                    color: Theme.p.faint
                 }
                 OnOff {  // 52.6: a video model that films with sound
                     id: filmSound
@@ -609,8 +629,7 @@ Item {
     // the centre: the scenes, the player, what to do
     Item {
         id: stage
-        x: settings.width
-        width: parent.width - settings.width
+        width: parent.width
         height: parent.height
 
         // up to three lines (step О6: one line cut a film's error - the hub's words, a path); the progress and the
@@ -783,8 +802,9 @@ Item {
             height: parent.height - y - actions.height - (player.visible ? player.height + 8 : 0)
                     - (improvedList.visible ? improvedList.height + 10 : 0) - 36
             radius: Theme.radius.lg
-            color: Theme.p.card
-            border.color: Theme.p.hairline
+            // the tile frames a clip; with none, a line in the middle and no tile (Д4.1, as «Вручную»)
+            color: video.visible ? Theme.p.card : "transparent"
+            border.color: video.visible ? Theme.p.hairline : "transparent"
             VideoPlayer {
                 id: video
                 objectName: "filmVideo"

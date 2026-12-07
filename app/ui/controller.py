@@ -129,6 +129,9 @@ class LiveRun:
 
 # the sidebar: as it was, and how far it may go - no narrower than its four tabs with their names (Design.md, Д3.3)
 SIDEBAR_WIDTH, SIDEBAR_MIN, SIDEBAR_MAX = 264, 232, 560  # «Проекты» in bold: 49 points
+# a mode whose sidebar holds more (Design.md, Д4.1): its usual width and its narrowest - the Studio's form, as wide as
+# it was beside the navigator (320, and 280 in a narrow Studio)
+MODE_SIDEBAR = {"studio": (320, 280)}
 MAX_FILES, MAX_FILE_BYTES = 10, 20 * 1024 * 1024  # with one message, as the hub takes them (hub/attachments.py)
 PICTURE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 
@@ -416,15 +419,20 @@ class Controller(QObject):
         """The width a mode not dragged on its own has: the one width of before Д3.3, or the usual."""
         return max(SIDEBAR_MIN, int(self.settings.value("ui/sidebarWidth", SIDEBAR_WIDTH) or SIDEBAR_WIDTH))
 
+    @staticmethod
+    def sidebar_least(mode: str) -> int:
+        """The narrowest a mode's sidebar goes: the Studio's holds its form (Д4.1), the others 232."""
+        return MODE_SIDEBAR.get(mode, (SIDEBAR_WIDTH, SIDEBAR_MIN))[1]
+
     def sidebar_width_of(self, mode: str) -> int | None:
         """A mode's own width (Design.md, Д3.3: the Studio's form wants room the chats do not); None - not dragged."""
         found = self.settings.value(f"ui/sidebarWidth/{mode}")
-        return max(SIDEBAR_MIN, int(found)) if found not in (None, "") else None
+        return max(self.sidebar_least(mode), int(found)) if found not in (None, "") else None
 
     def set_sidebar_width_of(self, mode: str, width: int) -> None:
         """0: the usual width back for it (a double click on the edge)."""
         if width:
-            self.settings.setValue(f"ui/sidebarWidth/{mode}", max(SIDEBAR_MIN, min(width, SIDEBAR_MAX)))
+            self.settings.setValue(f"ui/sidebarWidth/{mode}", max(self.sidebar_least(mode), min(width, SIDEBAR_MAX)))
         else:
             self.settings.remove(f"ui/sidebarWidth/{mode}")
         self.sidebarWidthChanged.emit()
@@ -438,7 +446,15 @@ class Controller(QObject):
         """The sidebar's width in the mode shown, as the user dragged its right edge (2026-10-28, the user's word) -
         each mode its own (Д3.3); kept between runs."""
         own = self.sidebar_width_of(self._mode)
-        return own if own is not None else self.sidebar_start()
+        if own is not None:
+            return own
+        start = self.sidebar_start()
+        return max(start, MODE_SIDEBAR[self._mode][0]) if self._mode in MODE_SIDEBAR else start
+
+    @Property(int, notify=sidebarWidthChanged)
+    def sidebarMin(self) -> int:
+        """The narrowest the sidebar goes in the mode shown (Д4.1: the Studio's form is in it)."""
+        return self.sidebar_least(self._mode)
 
     @Slot(int)
     def setSidebarWidth(self, width: int) -> None:
@@ -446,7 +462,8 @@ class Controller(QObject):
         if width:
             self.set_sidebar_width_of(self._mode, width)
         else:
-            self.settings.setValue(f"ui/sidebarWidth/{self._mode}", SIDEBAR_WIDTH)
+            usual = MODE_SIDEBAR.get(self._mode, (SIDEBAR_WIDTH, SIDEBAR_MIN))[0]
+            self.settings.setValue(f"ui/sidebarWidth/{self._mode}", usual)
             self.sidebarWidthChanged.emit()
 
     @Property(bool, notify=trayChanged)
