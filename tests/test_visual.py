@@ -1494,6 +1494,142 @@ def test_a_local_chat_model_waits_while_the_card_draws_a_video():
     assert "видео" in held_events[0].text and sent and "".join(e.text for e in events if e.kind == "content") == "да"
 
 
+def _waits_said(hub, job_id):
+    """What the hub told of a job's wait, progress after progress: "chat" - it waits for a local chat's answer to end,
+    "" - the wait is over; None - a progress of its own (a step), which says nothing of it."""
+    return [p.get("waits") for kind, p in list(hub.seen) if kind == "visual.progress" and p["id"] == job_id]
+
+
+def _until_waits(hub, job_id, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while "chat" not in _waits_said(hub, job_id) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return _waits_said(hub, job_id)
+
+
+def test_a_picture_asked_while_a_local_chat_answers_waits_for_the_answer_and_says_so(hub):
+    """О4 (the live check of 2026-12-07): a picture asked while a local chat model answered went to llama-swap at once
+    and waited there for the answer's end - both models do not fit on the card -, while the window said «рисую», 0 %.
+    Now the hub waits for the answer itself and says so: the job's progress and its row - listed, asked for alone - say
+    it waits for the chat, and nothing is asked of llama-swap until the answer ends; then it draws. The answer is a real
+    one, over HTTP, through the hub's own llama-swap provider."""
+    _install(hub)
+    FakeDrawSwap.steps_s = 0.1
+    answer, _got = answering(hub, ["слово "] * 20)  # two seconds of an answer
+    job_id = hub.post("/v1/visual/images", json={"prompt": "a fox", "seed": 1}).json()["job"]["id"]
+    assert _until_waits(hub, job_id)[:1] == ["chat"] and not answer.done()  # the old code: no word - «рисую», 0 %
+    assert not FakeDrawSwap.asked  # the old code: asked at once, and llama-swap held it
+    listed = next(j for j in hub.get("/v1/visual/jobs").json()["jobs"] if j["id"] == job_id)
+    assert (listed["status"], listed.get("waits")) == ("running", "chat")
+    assert hub.get(f"/v1/visual/jobs/{job_id}").json()["job"].get("waits") == "chat"
+    while not answer.done():
+        assert not FakeDrawSwap.asked, "the picture went to llama-swap while the answer went on"
+        time.sleep(0.02)
+    assert answer.result(5) == ("stop", "слово " * 20)
+    done = _wait(hub, job_id, "done", "failed", "cancelled")
+    assert done["status"] == "done" and len(FakeDrawSwap.asked) == 1 and done.get("waits") == ""
+    assert _waits_said(hub, job_id)[1] == ""  # the wait is over: said before the picture's own steps
+
+
+def test_x_or_the_hub_stopping_ends_a_pictures_wait_for_a_local_answer_with_nothing_asked(hub):
+    """О4: ✕ on a picture that waits for a local chat's answer ends the wait at once - «отменено», nothing asked of
+    llama-swap and nothing unloaded there (nothing of the picture is there yet), the answer goes on. The hub stopping
+    meanwhile ends it as ✕ does: it does not wait for the answer's end."""
+    _install(hub)
+    FakeDrawSwap.steps_s = 0.1
+    answer, got = answering(hub, ["слово "] * 200)  # twenty seconds
+    job_id = hub.post("/v1/visual/images", json={"prompt": "a fox", "seed": 1}).json()["job"]["id"]
+    assert _until_waits(hub, job_id)[:1] == ["chat"]
+    began = time.monotonic()
+    assert hub.post(f"/v1/visual/jobs/{job_id}/cancel").status_code == 200
+    stopped = _wait(hub, job_id, "cancelled", "failed", "done", timeout=5.0)
+    assert (stopped["status"], stopped["error"], stopped.get("waits")) == ("cancelled", "", "")
+    assert time.monotonic() - began < 3 and not FakeDrawSwap.asked and not FakeDrawSwap.unloaded
+
+    second = hub.post("/v1/visual/images", json={"prompt": "a fox", "seed": 2}).json()["job"]["id"]
+    assert _until_waits(hub, second)[:1] == ["chat"]
+    began = time.monotonic()
+    hub.portal.call(hub.app.state.visual.stop)  # the hub stops
+    assert time.monotonic() - began < 3 and _wait(hub, second, "cancelled", "failed", "done")["status"] == "cancelled"
+    came = len(got)
+    time.sleep(0.5)
+    assert not FakeDrawSwap.asked and len(got) > came and not answer.done()  # the answer goes on
+    FakeDrawSwap.cut = True  # the test's end: the stand-in stops talking
+    assert answer.result(20)[0] == "broken_off"
+
+
+def test_answers_one_right_after_another_do_not_keep_a_picture_waiting(hub):
+    """О4: a picture does not hold the card from chats - new answers pass the card's gate while it waits -, so it waits
+    only for the answers going on as it is about to draw: one that begins as the one waited for ends - an agent's run,
+    request after request - does not keep it waiting, or such a run would keep it waiting to its end. The run's answers
+    are counted on the card as the llama-swap provider counts its own (`answering`), the next one in the very step the
+    one before ends in: a stream over HTTP cannot be timed so."""
+    _install(hub)
+    card = hub.app.state.card
+    first, second = asyncio.Event(), asyncio.Event()
+
+    async def run():
+        with card.answering():  # an answer of the run
+            await first.wait()
+        with card.answering():  # and its next one, begun at once
+            await second.wait()
+
+    going = hub.portal.start_task_soon(run)
+    try:
+        deadline = time.monotonic() + 10
+        while card._answers != 1:
+            assert time.monotonic() < deadline, "the run's answer has not begun"
+            time.sleep(0.02)
+        job_id = hub.post("/v1/visual/images", json={"prompt": "a fox", "seed": 1}).json()["job"]["id"]
+        assert _until_waits(hub, job_id)[:1] == ["chat"]
+        time.sleep(0.3)
+        assert not FakeDrawSwap.asked
+        hub.portal.call(first.set)  # the first answer ends, the next one begins
+        done = _wait(hub, job_id, "done", "failed", "cancelled", timeout=5.0)
+        assert done["status"] == "done" and not going.done() and card._answers == 1  # drawn while the next one goes on
+    finally:
+        hub.portal.call(first.set)
+        hub.portal.call(second.set)
+    going.result(5)
+
+
+def test_a_video_asked_while_a_local_chat_answers_waits_for_the_answer_and_its_x_ends_the_wait(hub):
+    """О4: a video, as a picture - asked while a local chat model answers, the hub waits for the answer's end and says
+    so (the card is held from chats meanwhile: the next answers wait at its gate), nothing is asked of llama-swap until
+    then; then it films. ✕ during the wait ends it: «отменено», nothing asked, the card let go, the answer goes on."""
+    _install(hub, "clip", CLIP_PLAN)
+    visual_ = hub.app.state.visual
+    FakeDrawSwap.steps_s = 0.1
+    answer, _got = answering(hub, ["слово "] * 20)  # two seconds of an answer
+    job_id = hub.post("/v1/visual/videos", json={"prompt": "a fox running", "seconds": 1}).json()["job"]["id"]
+    assert _until_waits(hub, job_id)[:1] == ["chat"] and not answer.done()  # the old code: no word of it
+    assert not FakeDrawSwap.video and visual_.holding  # the old code: asked at once
+    listed = next(j for j in hub.get("/v1/visual/jobs").json()["jobs"] if j["id"] == job_id)
+    assert (listed["status"], listed.get("waits")) == ("running", "chat")
+    while not answer.done():
+        assert not FakeDrawSwap.video, "the video went to llama-swap while the answer went on"
+        time.sleep(0.02)
+    assert answer.result(5) == ("stop", "слово " * 20)
+    done = _wait(hub, job_id, "done", "failed", "cancelled")
+    assert done["status"] == "done" and len(FakeDrawSwap.video) == 1 and done.get("waits") == ""
+    assert _waits_said(hub, job_id)[1] == ""  # the wait is over: said before the video's own clock
+
+    answer, got = answering(hub, ["слово "] * 200)  # twenty seconds
+    waiting = hub.post("/v1/visual/videos", json={"prompt": "a fox running", "seconds": 1}).json()["job"]["id"]
+    assert _until_waits(hub, waiting)[:1] == ["chat"] and visual_.holding
+    began = time.monotonic()
+    assert hub.post(f"/v1/visual/jobs/{waiting}/cancel").status_code == 200
+    stopped = _wait(hub, waiting, "cancelled", "failed", "done", timeout=5.0)
+    assert (stopped["status"], stopped["error"], stopped.get("waits")) == ("cancelled", "", "")
+    assert time.monotonic() - began < 3 and len(FakeDrawSwap.video) == 1 and "clip" not in FakeDrawSwap.unloaded
+    assert not visual_.holding
+    came = len(got)
+    time.sleep(0.5)
+    assert len(got) > came and not answer.done()  # the answer goes on
+    FakeDrawSwap.cut = True  # the test's end: the stand-in stops talking
+    assert answer.result(20)[0] == "broken_off"
+
+
 def test_without_llama_swap_the_ladder_stops_at_once(hub):
     _install(hub)
     hub.app.state.visual._url = "http://127.0.0.1:9"  # nothing listens there

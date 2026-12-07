@@ -450,7 +450,9 @@ class FilmView(QObject):
                 text = tr("переснимаю сцену {n} из {all}", n=now["n"], all=len(scenes))
             step, steps = self.studio.step_of(now.get("job_id") or "")
             clock = self.studio.clock_of(now.get("job_id") or "")
-            if steps:
+            if self.studio.waits_of(now.get("job_id") or "") == "chat":  # (О4) its video waits for a chat's answer
+                text = tr("{text} — {how}", text=text, how=tr(WAITS_CHAT))
+            elif steps:
                 text = tr("{text}: шаг {step} из {steps}", text=text, step=step, steps=steps)
             elif clock is not None:
                 text = tr("{text}: {time}", text=text, time=f"{int(clock) // 60}:{int(clock) % 60:02d}")

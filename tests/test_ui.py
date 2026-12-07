@@ -17512,6 +17512,75 @@ def test_a_studio_list_read_while_an_improvement_waits_for_a_chats_answer_says_s
         quick.close()
 
 
+def test_the_studio_says_when_a_picture_or_a_video_waits_for_a_chats_answer(qapp):
+    """О4 (the live check of 2026-12-07): a picture or a video asked while a local chat model answered said «рисую»,
+    «снимаю» - in the Studio's queue, on its canvas, in the film's status line - all the while it waited for the
+    answer's end. Now, as for «Улучшить» (П11), while the hub says it waits (`waits`: «chat») - in its progress or in
+    its list - the window says «ждёт конца ответа чата»; with the next progress it is as before. Real QML."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        row = {"prompt": "Лиса в снегу", "status": "running", "width": 512, "height": 512, "seed": 1, "error": "",
+               "seconds": None, "file": "", "film_id": ""}  # fmt: skip
+        client.visual_jobs_list = [{**row, "id": "p1", "model_id": "flux2-klein-4b"},
+                                   {**row, "id": "v1", "kind": "video", "model_id": "ltx", "frames": 49, "fps": 24,
+                                    "waits": "chat"}]  # fmt: skip
+        client.films_list = [{"id": "f1", "idea": "Лиса в снегу", "seconds": 15, "shape": "wide", "photo": "",
+                              "director": "", "model_id": "", "status": "filming", "error": "", "file": "",
+                              "fade": 0.0, "tokens": 0, "cost_usd": 0.0, "improved": [],
+                              "scenes": film_scenes("filming", "new", "new", "new", s1={"job_id": "v1"})}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films, view = app.film_view, app.visual_view
+        view.open("")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and films.available and len(view.queue) == 2)
+        waiting = "ждёт конца ответа чата"
+
+        def words() -> dict[str, str]:
+            return {q["id"]: q["words"] for q in view.queue}
+
+        # the video's wait as the hub's list says it: a window opened, or its hub reconnected, while it waits
+        assert words() == {"p1": "рисую", "v1": waiting}  # the old code: «снимаю»
+        view.pick("p1")
+        app.on_event({"type": "visual.progress", "payload": {"id": "p1", "step": 0, "steps": 0, "preview": "",
+                                                             "waits": "chat"}})  # fmt: skip
+        assert words()["p1"] == waiting and view.statusText == waiting  # the old code: «рисую»
+        app.on_event({"type": "visual.progress", "payload": {"id": "p1", "step": 0, "steps": 0, "preview": "",
+                                                             "waits": ""}})  # fmt: skip
+        app.on_event({"type": "visual.progress", "payload": {"id": "p1", "step": 1, "steps": 4, "preview": ""}})
+        assert words()["p1"] == "рисую: шаг 1 из 4" and view.statusText == "рисую: шаг 1 из 4"
+        stopped = {**client.visual_jobs_list[0], "status": "cancelled", "updated_at": "2026-12-07T12:00:00Z"}
+        app.on_event({"type": "visual.changed", "payload": {"job": stopped}})  # the canvas is free for the video
+
+        view.pick("v1")
+        assert view.statusText == waiting  # the old code: «снимаю видео…»
+        studio = window.findChild(QObject, "studioView")
+        window.resize(1400, 900)
+        window.grabWindow()
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.hasFilm)
+        assert films.statusText == f"снимаю сцену 1 из 4 — {waiting}"  # the old code: «снимаю сцену 1 из 4»
+        app.on_event({"type": "visual.progress", "payload": {"id": "v1", "step": 0, "steps": 0, "preview": "",
+                                                             "waits": ""}})  # fmt: skip
+        app.on_event({"type": "visual.progress", "payload": {"id": "v1", "step": 0, "steps": 0, "preview": "",
+                                                             "seconds": 3.0}})  # fmt: skip
+        assert words()["v1"] == "снимаю: 0:03" and view.statusText == "снимаю: 0:03"
+        assert films.statusText == "снимаю сцену 1 из 4: 0:03"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_only_the_object_clicked_on_a_frame_is_kept_by_clicks(qapp):
     """56.5: «Улучшить…» → «Только предмет»: «Выделение предмета» fetched by a click - what it brings and what it

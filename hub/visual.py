@@ -814,11 +814,14 @@ class Visual:
         self.enhance: enhance.Enhance | None = None  # «Улучшить ролик»'s programs (54.5), set by the server
         self._enhancing: asyncio.Event | None = None  # the «Стоп» of the video being improved now
         self._waits_chat: str | None = None  # («доделки» П11) the improvement waiting for a local answer to end
+        # (О4) the «Стоп» of a picture or a video waiting for a local answer to end before it asks llama-swap
+        self._stop_wait: asyncio.Event | None = None
 
     def shown(self, found: dict[str, Any]) -> dict[str, Any]:
         """A job as the window is given it in a list or alone: its row and («доделки» П11) `waits` - "chat" while
-        the improvement waits for a local chat's answer to end; "" - nothing. The event alone said it: a window that
-        read the list meanwhile - opened, reconnected - showed «улучшаю…» till the next progress."""
+        the improvement - (О4) a picture, a video - waits for a local chat's answer to end; "" - nothing. The event
+        alone said it: a window that read the list meanwhile - opened, reconnected - showed «улучшаю…» till the next
+        progress."""
         return found | {"waits": "chat" if found.get("id") == self._waits_chat else ""}
 
     async def start(self) -> int:
@@ -1322,10 +1325,15 @@ class Visual:
             self._stopping.add(job_id)
             if self._enhancing is not None and job_id == self._running:  # (54.5) a video being improved: its program
                 self._enhancing.set()
+            # (О4) one that waits for a local answer to end: the wait ends, and nothing of it is at llama-swap yet
+            waiting = self._stop_wait is not None and job_id == self._running
+            if waiting:
+                self._stop_wait.set()
             if self._watching is not None:  # its next look at the progress would load the model again
                 self._watch_stop.set()
                 self._watching.cancel()
-            if not found["enhance"]:  # («мелочи» С7) an improvement's programs run past llama-swap: nothing to unload
+            if not found["enhance"] and not waiting:  # («мелочи» С7) an improvement's programs run past llama-swap:
+                # nothing to unload
                 with contextlib.suppress(httpx.HTTPError):
                     async with httpx.AsyncClient(timeout=30.0) as http:
                         await http.post(f"{self._url}/api/models/unload/{found['model_id']}")
@@ -1684,6 +1692,10 @@ class Visual:
                             height=rung["height"], tries=tries)  # fmt: skip
             if job_id in self._stopping:  # ✕ or «Выгрузить» while «running» was written (48.10а): nothing asked for
                 break
+            # (О4) each rung is a request of its own: an answer begun while the rung before was drawn holds it as well
+            await self._after_answers(job_id, once=True)
+            if job_id in self._stopping:
+                break
             picture, error, gone, seconds = await self._try(job_id, found, rung, made_with(by_id[rung["model_id"]]),
                                                             source)  # fmt: skip
             if job_id in self._stopping:
@@ -1784,6 +1796,8 @@ class Visual:
             for key, kept in (("init_image", found.get("source")), ("end_image", found.get("last_frame"))):  # 48.5
                 if kept:  # the engine crops and resizes it to the video's size; one gone since - not read, said
                     body[key] = base64.b64encode(await asyncio.to_thread((self.media / kept).read_bytes)).decode()
+            # (О4) the card is held from chats: no new answer begins meanwhile - the ones going on are waited for
+            await self._after_answers(job_id, once=False)
             async with httpx.AsyncClient(timeout=60.0) as http:
                 # looked at right before its model is asked for, no `await` between (48.10а): ✕ or «Выгрузить» meanwhile
                 said = None if job_id in self._stopping else await http.post(  # the model loads first
@@ -1901,16 +1915,11 @@ class Visual:
         async def told(share: float) -> None:
             await self._said(job_id, round(share * 100), 100, time.monotonic() - start)
 
-        async def waits(chat: bool) -> None:  # («доделки» П11) the window says it waits - not «улучшаю…», 0 %
-            self._waits_chat = job_id if chat else None  # and a list read meanwhile says it too (`shown`)
-            await self._bus.publish("visual.progress", {"id": job_id, "step": 0, "steps": 0, "preview": "",
-                                                        "waits": "chat" if chat else ""}, persist=False)  # fmt: skip
-
         try:
             await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
             # (the Studio's audit, Б11) a local answer going on is not cut by the unload: waited for - new ones wait
             # at the card's gate, the card is the Studio's as for a video -, and ✕ or «Выгрузить» ends the wait
-            await self.card.after_answers(cancel, waits)
+            await self.card.after_answers(cancel, functools.partial(self._waits, job_id))
             if cancel.is_set():
                 raise VisualError(tr("остановлено"))
             with contextlib.suppress(httpx.HTTPError):
@@ -1961,6 +1970,28 @@ class Visual:
         except VisualError as exc:
             log.warning("video %s: not told whether it moves: %s", clip.stem, exc)
             return False
+
+    async def _waits(self, job_id: str, chat: bool) -> None:
+        """(«Доделки» П11) The window is told the job waits for a local chat's answer to end (`chat`) - not
+        «улучшаю…», (О4) «рисую», 0 % - or that the wait is over; a list read meanwhile says it too (`shown`)."""
+        self._waits_chat = job_id if chat else None
+        await self._bus.publish("visual.progress", {"id": job_id, "step": 0, "steps": 0, "preview": "",
+                                                    "waits": "chat" if chat else ""}, persist=False)  # fmt: skip
+
+    async def _after_answers(self, job_id: str, *, once: bool) -> None:
+        """(О4, the live check of 2026-12-07) A picture or a video about to ask llama-swap while a local chat model
+        answers: both models do not fit on the card, and llama-swap held the request until the answer's end while the
+        window said «рисую», 0 %. The hub waits for the answer itself, and says so (`_waits`), as «Улучшить ролик»
+        does; ✕, «Выгрузить», the hub stopping end the wait (`cancel` - the job is «отменено»). `once` - the answers
+        going on now only (`GpuCard.after_answers`): a picture does not hold the card from chats, new ones pass."""
+        self._stop_wait = cancel = asyncio.Event()
+        if job_id in self._stopping:
+            cancel.set()
+        try:
+            await self.card.after_answers(cancel, functools.partial(self._waits, job_id), once=once)
+        finally:
+            self._stop_wait = None
+            self._waits_chat = None
 
     async def _said(self, job_id: str, step: int, steps: int, seconds: float) -> None:
         """A video's step to the window - or, with none (`steps` 0), the time it has taken (48's review)."""
