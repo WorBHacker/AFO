@@ -48,6 +48,9 @@ found: Path | None = None
 KEEP_BACKUPS = 10
 # a write's os.replace refused while another program reads the file (Windows): tried again after these, ~3 s in all
 REPLACE_WAITS_S = (0.05, 0.1, 0.2, 0.4, 0.8, 1.6)
+# (problem 192) a read refused in the moment another write's os.replace puts its text in place (Windows): that moment
+# is short - tried again after these, ~0.4 s in all (a reader on the hub's loop is not held longer)
+READ_WAITS_S = (0.01, 0.03, 0.1, 0.25)
 RELOAD_S = 15.0  # llama-swap rereads the file within a second or two (--watch-config)
 # llama-swap --watch-config looks at the file every 2 s (the real one, 2026-12-01: a change was seen 0.4-1.4 s after
 # the write): a write that nothing in its list tells from the file before it counts as read after this long (ВО18)
@@ -1076,7 +1079,7 @@ def read(path: Path) -> str:
     file not in UTF-8 - ConfigError, in words (ВО16: it was a UnicodeDecodeError nobody caught): written back, its
     other bytes would not be as they were."""
     try:
-        return path.read_text(encoding="utf-8-sig")
+        return _text(path)
     except UnicodeDecodeError as exc:
         raise ConfigError(tr("config.yaml сохранён не в UTF-8 — AFO его не меняет; сохраните файл в UTF-8")) from exc
 
@@ -1087,7 +1090,20 @@ def shown(path: Path) -> tuple[str, str]:
     try:
         return read(path), ""
     except ConfigError as exc:
-        return path.read_text(encoding="utf-8-sig", errors="replace"), str(exc)
+        return _text(path, errors="replace"), str(exc)
+
+
+def _text(path: Path, errors: str = "strict") -> str:
+    """The file's text, without the mark (blocking). (Problem 192) Windows refuses to open the file in the moment
+    another write's os.replace puts its text in place - the reader took that for no config («нет конфига llama-swap»,
+    409, while an install's worker wrote it): that moment is waited out (READ_WAITS_S), as `_replace` waits a
+    reader out. A file held from reading for longer - its PermissionError, as before."""
+    for wait in READ_WAITS_S:
+        try:
+            return path.read_text(encoding="utf-8-sig", errors=errors)
+        except PermissionError:
+            time.sleep(wait)
+    return path.read_text(encoding="utf-8-sig", errors=errors)
 
 
 def free_copy(path: Path, now: datetime | None = None) -> Path:
