@@ -11401,6 +11401,43 @@ def test_a_chats_video_card_plays_on_the_same_player_and_keeps_no_frames(qapp):
         quick.close()
 
 
+def test_a_playing_video_keeps_none_of_its_frames(qapp, tmp_path):
+    """Design.md, Д6.1б (found by the measurement Д6.1): the player said «a new frame» to its QML through the sink's
+    videoFrameChanged(QVideoFrame) - each frame went into the QML's JavaScript as a value, and its garbage collector,
+    seeing a small wrapper and not the frame's megabytes behind it, never took them: a 960×960 clip held 120-130 MiB a
+    second of playing, and gave none back once it was gone. The window's memory now stands while a clip plays."""
+    import psutil
+    from PySide6.QtQml import QQmlComponent
+
+    from app.ui.main import QML_DIR, QuickApp
+
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(mjpeg_mp4(COLOURS * 2, side=960, fps=24))  # a second at 24 frames, played round and round
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        component = QQmlComponent(quick.engine)
+        component.setData(b"import QtQuick\nVideoPlayer { width: 480; height: 480 }",
+                          QUrl.fromLocalFile(str(QML_DIR / "Played.qml")))  # fmt: skip
+        player = component.create(quick.engine.rootContext())
+        assert player is not None, component.errorString()
+        player.setParentItem(quick.window.contentItem())
+        frames = []
+        item_named(player, "videoOutput").property("videoSink").videoFrameChanged.connect(lambda f: frames.append(1))
+        player.setProperty("source", QUrl.fromLocalFile(str(clip)).toString())
+        wait_until(lambda: len(frames) >= 24, timeout=10)  # it plays; the decoder has its buffers
+        me = psutil.Process()
+        before, counted = me.memory_info().private, len(frames)
+        wait_until(lambda: len(frames) >= counted + 72, timeout=15)  # three seconds more
+        grown = (me.memory_info().private - before) / 2**20
+        assert grown < 40, f"the window's memory grew {grown:.0f} MiB in 72 frames"  # before: ~130 MiB
+        player.setProperty("source", "")
+        player.setParentItem(None)
+        player.deleteLater()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_chats_video_scrolled_out_of_sight_pauses_and_goes_on_from_there(qapp):
     """«Стабилизация» 2026-11-27, «лаги при прокрутке»: the chat keeps its rows laid out 20000px around the screen,
     and a video's card there went on decoding and painting its frames on the window's thread (the window's log had

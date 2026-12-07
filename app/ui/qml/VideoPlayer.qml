@@ -100,9 +100,11 @@ Item {
         onSeekableChanged: takeOn()
         onMediaStatusChanged: takeOn()
     }
+    // the surface's word, without the frame: the sink's videoFrameChanged(frame) put each frame into JavaScript, whose
+    // garbage collector never took them - a 960×960 clip held 120-130 MiB a second, none given back (Design.md, Д6.1б)
     Connections {
-        target: output.videoSink
-        function onVideoFrameChanged() { if (root.going) root.next() }
+        target: output
+        function onFrameShown() { if (root.going) root.next() }
     }
     Timer {  // a time that brings no frame does not hold the rest
         id: settle

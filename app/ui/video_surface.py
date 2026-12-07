@@ -2,7 +2,9 @@
 shaders, and the window's software scene graph (D3: the CPU draws, VRAM stays with the models) draws none of them:
 the live check saw the clip's first scene - the WebP, until the hub had made the MP4 - and then the background, the
 time going on. This item is what the player shows on instead: its own QVideoSink takes the player's frames, and the
-last one is painted with QPainter, its shape kept - the CPU converts and draws it, one frame held, none kept."""
+last one is painted with QPainter, its shape kept - the CPU converts and draws it, one frame held, none kept. A new
+frame is told by `frameShown`, without the frame: a QVideoFrame handed to QML stays in its JavaScript (Design.md,
+Д6.1б)."""
 
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ class VideoSurface(QQuickPaintedItem):
     shape (a chat's card)."""
 
     frameSizeChanged = Signal()
+    frameShown = Signal()  # a new frame is here - not the frame itself: QML's JavaScript kept each one it was given
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -36,6 +39,7 @@ class VideoSurface(QQuickPaintedItem):
             self._size = size
             self.frameSizeChanged.emit()
         self.update()
+        self.frameShown.emit()
 
     def _sink_of(self) -> QObject:
         return self._sink
