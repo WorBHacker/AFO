@@ -4,7 +4,8 @@ a sandbox, HTTP requests to allowed addresses with the user's keys, and a word t
     folder_list / folder_read / folder_write - only inside the folders the user listed (settings «agent.folders»),
         each read or written only where it says so, and read by a cloud model only where the user let the cloud see
         it (D10, D46); paths resolved, so a link cannot lead out; secret files are never read, and what is read goes
-        through the secret filter. Writing asks, with the diff (D17).
+        through the secret filter. Writing asks, with the diff (D17). A schedule's run started by a new file may read
+        that one file wherever it is (Л4) - never write it, and not by a cloud model.
     run_python - a script in the run's own folder (data/sandbox/<run>), a time limit and a memory limit for it and
         every process it starts (a Windows job: the limit stops them all, D46), in a Windows AppContainer (D46, step
         13.14; hub/appcontainer.py) - on a Mac in its session and sandbox (M1.3г, M1.4г; hub/macsandbox.py): the
@@ -26,6 +27,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -270,14 +272,31 @@ def check_keys(value: Any) -> list[dict[str, Any]]:
 Allowed = sqlite3.Connection | list[dict[str, Any]]  # the database, or the folders' list read from it
 
 
-def allowed_path(where: Allowed, raw: str, *, write: bool = False, cloud: bool = False) -> Path:
+def run_files(conn: sqlite3.Connection, run_id: str) -> list[str]:
+    """(Л4) The files a run may read beyond the folders: the new file a schedule's run was started by - kept with the
+    run (migration 075), so a restart of the hub keeps them. [] for any other run or a chat."""
+    row = conn.execute("SELECT read_files FROM agent_runs WHERE conversation_id = ?", (run_id,)).fetchone()
+    try:
+        found = json.loads(row["read_files"]) if row else []
+    except ValueError:
+        return []
+    return [f for f in found if isinstance(f, str)] if isinstance(found, list) else []
+
+
+def allowed_path(where: Allowed, raw: str, *, write: bool = False, cloud: bool = False,
+                 extra: Sequence[str] = ()) -> Path:  # fmt: skip
     """The path, if it lies inside an allowed folder (for writing: one allowed for writing; for a cloud model's
     reading: one the user let the cloud see - by default none is, as a project is local-only, D10, D46). Never in the
     hub's data folder, even inside an allowed one, and never a hard link of a secret file (D46, step 13.12). As the
     disk compares names (common/samepath.py: on a Mac `DATA/hub.db` is the hub's database too).
 
     `where`: the database, or the list of folders read from it - the agent's tools read the list under the
-    database's lock and look at the disk without it (the settings' audit, Н29)."""
+    database's lock and look at the disk without it (the settings' audit, Н29).
+
+    `extra` (Л4, the live check of 2026-12-07): the files the run may read beyond the folders (`run_files`, resolved
+    when it began) - the one that is the same file as the path is, as the disk compares names, may be read, never
+    written, and not by a cloud model; the refusals above, and of a file of secrets, stand before it. A link put in
+    its place since leads elsewhere: not the same file."""
     if not raw:
         raise AgentToolError("give a path")
     path = Path(raw).expanduser()
@@ -293,6 +312,16 @@ def allowed_path(where: Allowed, raw: str, *, write: bool = False, cloud: bool =
     for folder in inside:
         if (folder["write"] or not write) and (folder.get("cloud") or not cloud):
             return resolved
+    if extra and samepath.key(resolved) in {samepath.key(f) for f in extra}:  # (Л4) the file the run began with
+        if write:
+            raise AgentToolError("not written: the file that started this task is given to you for reading only")
+        if cloud:
+            raise AgentToolError("not read: you are a cloud model, and the file that started this task goes to a local "
+                                 "model only - the user did not let the cloud see its folder («Папки и сайты для "
+                                 "агента»)")  # fmt: skip  # i18n: keep
+        if is_secret_file(str(resolved)):
+            raise AgentToolError("not read: it looks like a file of secrets")
+        return resolved
     if cloud and inside:
         raise AgentToolError("not read: you are a cloud model, and the user did not let the cloud see this folder "
                              "(«Папки и сайты для агента»)")  # fmt: skip  # i18n: keep
@@ -311,14 +340,56 @@ def folder_list(where: Allowed, raw: str, *, cloud: bool = False) -> str:
     return f"{path}:\n" + ("\n".join(lines) or "(empty)") + more
 
 
-def folder_read(where: Allowed, raw: str, *, cloud: bool = False) -> str:
-    path = allowed_path(where, raw, cloud=cloud)
+NO_SUCH_FILE = "not read: there is no such file - it may have been renamed, moved or deleted"
+BUSY = ("not read: the file is busy - another program still has it open (writing it, perhaps); try again in a little "
+        "while")  # fmt: skip
+GENERIC_READ, SHARE_ALL, OPEN_EXISTING = 0x80000000, 0x00000007, 3  # CreateFileW: reading, others may do anything
+SHARING = (32, 33)  # Windows' ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+
+
+def _held(path: Path) -> bool:
+    """(Л4) Whether Windows will not open the file because another program holds it alone - its writer, say. Python's
+    open says only «Permission denied» of that, as of a file closed to this user (no `winerror`): Windows is asked."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)  # fmt: skip
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel32.CreateFileW(str(path), GENERIC_READ, SHARE_ALL, None, OPEN_EXISTING, 0, None)
+    if handle in (None, wintypes.HANDLE(-1).value):
+        return ctypes.get_last_error() in SHARING
+    kernel32.CloseHandle(handle)
+    return False
+
+
+def folder_read(where: Allowed, raw: str, *, cloud: bool = False, extra: Sequence[str] = ()) -> str:
+    """`extra`: the files the run may read beyond the folders (`allowed_path`, Л4). A file renamed since, or one its
+    writer still holds (Windows), is said in words, not in the system's own (Л4's risk points)."""
+    path = allowed_path(where, raw, cloud=cloud, extra=extra)
+    if not path.exists():
+        raise AgentToolError(NO_SUCH_FILE)
     if not path.is_file():
         raise AgentToolError("not a file")
     if is_secret_file(str(path)):  # the whole path: `.ssh`, `.docker/config.json` (the settings' audit, Н7)
         raise AgentToolError("not read: it looks like a file of secrets")
-    with path.open("rb") as file:  # (the settings' audit, Н29) only what is kept: a film of gigabytes was read whole
-        data = file.read(READ_MAX)
+    try:
+        file = path.open("rb")
+    except FileNotFoundError:  # gone between the look and the read
+        raise AgentToolError(NO_SUCH_FILE) from None
+    except PermissionError:
+        if _held(path):
+            raise AgentToolError(BUSY) from None
+        raise
+    with file:  # (the settings' audit, Н29) only what is kept: a film of gigabytes was read whole
+        try:
+            data = file.read(READ_MAX)
+        except PermissionError:  # opened, but a part of it locked by the program that holds it (Windows)
+            raise AgentToolError(BUSY) from None
         size = os.fstat(file.fileno()).st_size
     if b"\0" in data[:4096]:
         raise AgentToolError("not read: a binary file")
@@ -441,13 +512,18 @@ def host_allowed(host: str, allowed: list[str]) -> bool:
     return any(host == d or host.endswith("." + d) for d in allowed)
 
 
-def context_note(conn: sqlite3.Connection) -> str:
-    """What the agent's role says about its folders, hosts and keys."""
+def context_note(conn: sqlite3.Connection, files: Sequence[str] = ()) -> str:
+    """What the agent's role says about its folders, hosts and keys - and `files`, the ones it may read beyond the
+    folders (Л4: the new file its schedule's run was started by)."""
     parts = []
     shown = folders(conn)
     if shown:
         listed = "\n".join(f"- {f['path']}" + (" (write)" if f["write"] else " (read)") for f in shown)
         parts.append("Folders you may use (folder_list, folder_read; folder_write where it says write):\n" + listed)
+    if files:
+        listed = "\n".join(f"- {f}" for f in files)
+        parts.append("The file that started this task - you may read it with folder_read (reading only; not a cloud "
+                     "model, unless its folder is one the cloud may see):\n" + listed)  # fmt: skip
     named = keys(conn)
     if named:
         parts.append("The user's API keys for http_request (the hub adds them; only for their host):\n" +
@@ -481,12 +557,14 @@ class AgentToolbox:
             if name == "folder_list":
                 rows = await self._db.acall(folders)
                 return await asyncio.to_thread(folder_list, rows, str(args.get("path") or ""), cloud=cloud), False
-            if name == "folder_read":
-                rows = await self._db.acall(folders)
-                return await asyncio.to_thread(folder_read, rows, str(args.get("path") or ""), cloud=cloud), False
-            if name == "folder_write":
-                rows = await self._db.acall(folders)
-                path = await asyncio.to_thread(allowed_path, rows, str(args.get("path") or ""), write=True)
+            if name == "folder_read":  # (Л4) and the file the run was started by: kept with it, through a restart
+                rows, files = await self._db.acall(lambda conn: (folders(conn), run_files(conn, run_id)))
+                return await asyncio.to_thread(folder_read, rows, str(args.get("path") or ""), cloud=cloud,
+                                               extra=files), False  # fmt: skip
+            if name == "folder_write":  # (Л4) that file: refused in words - it is the run's for reading only
+                rows, files = await self._db.acall(lambda conn: (folders(conn), run_files(conn, run_id)))
+                path = await asyncio.to_thread(allowed_path, rows, str(args.get("path") or ""), write=True,
+                                               extra=files)  # fmt: skip
                 content = str(args.get("content") or "")
                 refused = await ask("Write", {"file_path": str(path), "content": content}, True)
                 if refused:

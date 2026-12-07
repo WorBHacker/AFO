@@ -2275,8 +2275,8 @@ def _answer_setup(conn, conversation_id: str, model_id: str, accepts: frozenset[
 def _instructions(conn, conversation_id: str) -> str:
     """An agent run's role, as its profile had it when the run began; '' for a chat."""
     row = conn.execute(
-        "SELECT r.profile_name, r.instructions, r.profile_id, r.kind, r.goal, r.done_when, r.autonomy, c.tools"
-        " FROM agent_runs r JOIN conversations c ON c.id = r.conversation_id WHERE r.conversation_id = ?",
+        "SELECT r.profile_name, r.instructions, r.profile_id, r.kind, r.goal, r.done_when, r.autonomy, r.read_files,"
+        " c.tools FROM agent_runs r JOIN conversations c ON c.id = r.conversation_id WHERE r.conversation_id = ?",
         (conversation_id,),
     ).fetchone()
     if row is None:
@@ -2295,7 +2295,8 @@ def _instructions(conn, conversation_id: str) -> str:
         }.get(row["autonomy"] or "plan", "")
         text += f"\n\n{autonomous.GUIDE}\n\nThe goal: {row['goal']}"
         hint = memory.skill_hint(conn, row["goal"])  # a skill kept from a task like this one (9.3)
-        text += f"\n\n{agent_tools.context_note(conn)}"  # its folders, hosts and keys (9.4)
+        # its folders, hosts and keys (9.4); the file its schedule's run was started by (Л4)
+        text += f"\n\n{agent_tools.context_note(conn, json.loads(row['read_files'] or '[]'))}"
         text += f"\nDone means: {row['done_when']}" if row["done_when"] else ""
         text += f"\nAutonomy: {level}."
         text += f"\n\n{hint}" if hint else ""

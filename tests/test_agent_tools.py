@@ -18,6 +18,7 @@ from hub import approvals
 from hub.db import Database, migrate
 from tests.test_autonomous import PLAN, Scripted, ended, results, start, step, use
 from tests.test_changes import wait
+from tests.test_sandbox import HELD, a_program_reading
 from tests.test_tools import hub  # noqa: F401 - the hub fixture
 
 ELSEWHERE = "203.0.113.7"  # where the stand-in network's names lead: an address of no real computer (TEST-NET-3)
@@ -730,3 +731,29 @@ def test_a_folder_file_is_written_whole_and_keeps_its_line_ends(tmp_path):
     assert [p.name for p in tmp_path.iterdir()] == ["notes.txt"]
     at._write_folder_file(tmp_path / "new.txt", "a\n")
     assert (tmp_path / "new.txt").read_bytes() == b"a\n"
+
+
+@HELD
+def test_a_file_its_writer_still_holds_or_one_renamed_since_is_said_in_words(db, tmp_path):
+    """Л4's risk points: the new file a schedule's run was started by may still be held by the program writing it -
+    Windows lets nobody else open it then, and folder_read fell with the system's own words of a sharing violation
+    (in the system's language: «Процесс не может получить доступ к файлу…»); and one renamed after the start was «not
+    a file». Now both say what it is - busy, try later; no such file - for a file of an allowed folder and for the
+    one a run may read. A real program holds the file, sharing it with nobody, as a writer may."""
+    inbox = tmp_path / "Входящие"
+    inbox.mkdir()
+    bill = inbox / "счёт.txt"
+    bill.write_text("Итого: 1200 ₽", encoding="utf-8")
+    db.call(lambda c: at.set_setting(c, at.FOLDERS, at.check_folders([{"path": str(inbox)}])))
+    rows = db.call(at.folders)
+    given = [str(bill.resolve())]
+    with a_program_reading(bill, shared=False):
+        with pytest.raises(at.AgentToolError, match="busy"):  # the old code: PermissionError, WinError 32
+            at.folder_read(rows, str(bill))
+        with pytest.raises(at.AgentToolError, match="busy"):
+            at.folder_read([], str(bill), extra=given)
+    assert at.folder_read([], str(bill), extra=given) == "Итого: 1200 ₽"  # let go: read
+    bill.rename(inbox / "счёт-оплачен.txt")
+    for where, extra in ((rows, ()), ([], given)):
+        with pytest.raises(at.AgentToolError, match="no such file"):  # the old code: «not a file»
+            at.folder_read(where, str(bill), extra=extra)

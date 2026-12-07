@@ -299,6 +299,7 @@ def _run(row: sqlite3.Row) -> dict[str, Any]:
     run = dict(row)
     run["waiting"] = bool(run["waiting"])
     run["report"] = json.loads(run["report"]) if run.get("report") else None
+    run["read_files"] = json.loads(run.get("read_files") or "[]")  # (Л4) the file a schedule's run was started by
     run["id"] = run["conversation_id"]
     run["shown_status"] = "waiting" if run["status"] == "running" and run["waiting"] else run["status"]
     return run
@@ -362,12 +363,13 @@ def create_run(
     if goal:
         conn.execute(
             "UPDATE agent_runs SET kind = 'autonomous', goal = ?, done_when = ?, autonomy = ?, max_replans = ?,"
-            " planner_model_id = ?, network = ?, schedule_id = ?, refusal_vector = ?, screen_cloud = ?"
+            " planner_model_id = ?, network = ?, schedule_id = ?, refusal_vector = ?, screen_cloud = ?, read_files = ?"
             " WHERE conversation_id = ?",
             (goal["goal"], goal.get("done_when") or None, goal["autonomy"], goal["max_replans"],
              goal.get("planner_model_id") or None, int(bool(goal.get("network"))), goal.get("schedule_id"),
              None if goal.get("refusal_vector") is None else int(bool(goal["refusal_vector"])),
-             int(bool(goal.get("screen_cloud"))), conversation_id),
+             int(bool(goal.get("screen_cloud"))), json.dumps(goal.get("read_files") or [], ensure_ascii=False),
+             conversation_id),
         )  # fmt: skip
     return conversation_id
 
@@ -398,6 +400,9 @@ def check_goal(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]
     return {"goal": goal, "done_when": " ".join(str(data.get("done_when") or "").split()), "autonomy": autonomy,
             "network": bool(data.get("network")), "computer": bool(data.get("computer", True)),
             "schedule_id": str(data.get("schedule_id") or "") or None,  # a schedule's run (9.7): may it use the screen
+            # (Л4) the new file a schedule's run was started by: it may read it (hub/schedule.py; the window's API
+            # does not take this field)
+            "read_files": [f for f in data.get("read_files") or [] if isinstance(f, str) and Path(f).is_absolute()],
             "refusal_vector": vector,  # Strata's refusal vector for this task; None: as the model is set
             # a cloud model reads other programs' windows (Q20, 22.3); not said: the switch is the default
             "screen_cloud": agent_tools.screen_cloud(conn) if screen is None else screen,
