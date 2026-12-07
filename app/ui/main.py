@@ -174,7 +174,6 @@ class QuickApp:
         self.controller.set_tray(self.notifier.tray is not None)
         if self.notifier.tray is not None:  # the cross hides the window: AFO quits by «Выход» or the cross set so
             app.setQuitOnLastWindowClosed(False)
-        self.quit_app = QGuiApplication.instance().quit
         self.window.visibleChanged.connect(lambda _visible: self._shown())
         self.controller.restartRequested.connect(self.restart)
         self.notifier.quiet = self.controller.schedules_view.quiet_now  # notices wait out the quiet hours (Q23)
@@ -206,6 +205,13 @@ class QuickApp:
         if self.controller.quitting:
             self._stop_everything()
         self.quit_app()
+
+    def quit_app(self) -> None:
+        """The window ends on the event loop's next turn, not inside its caller (M5.4е): PySide6 6.12's `quit()` ends
+        it at once - `close` (aboutToQuit) deletes the QML engine and its window -, and the callers are inside that
+        window: its hiding (the tray's «Выход») or a QML handler (another language). Qt then touched the deleted
+        window (SIGSEGV) or stopped AFO itself (a handler's object destroyed while it ran). Windows and a Mac alike."""
+        QTimer.singleShot(0, QGuiApplication.instance().quit)
 
     def quit_all(self) -> None:
         """«Выход» in the tray (43.2, the user's word): everything stops - the window (unsaved edits asked first), the
@@ -249,7 +255,7 @@ class QuickApp:
             self.single.close()
             self.single = None
         QProcess.startDetached(sys.executable, ["-m", "app"], str(Path.cwd()))
-        QGuiApplication.instance().quit()
+        self.quit_app()  # called from the list's QML handler: the window goes after it
 
     def _warned(self, warnings) -> None:
         for warning in warnings:

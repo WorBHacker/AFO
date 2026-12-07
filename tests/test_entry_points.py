@@ -1,7 +1,9 @@
 """The real processes: `python -m hub` serves and refuses a second copy; `python -m hub token`; `python -m app`."""
 
+import contextlib
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -9,9 +11,10 @@ import time
 from datetime import date, datetime, timedelta
 
 import httpx
+import psutil
 import pytest
 
-from common import crashes
+from common import crashes, i18n
 from common.paths import DATA_DIR_ENV, PROJECT_ROOT
 from hub.settings import PORT_ENV
 
@@ -294,3 +297,97 @@ def test_a_second_start_does_not_write_the_living_window_down_as_crashed(env, is
     finally:
         stop_tree(third)
     assert [what for _when, what in crashes.found(log, since)] == ["Windows fatal exception: code 0x800706be"]
+
+
+ENDING = """
+import sys
+from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtQml import QQmlComponent
+from PySide6.QtWidgets import QApplication
+from app.__main__ import watch_for_crashes
+from app.single import first
+from app.ui.main import QuickApp
+from common import i18n
+from common.logging_setup import setup_logging
+from common.paths import data_paths
+
+paths = data_paths().ensure()
+app = QApplication(sys.argv[:1])
+single = first(paths.root)  # the one window: the lock and the ear, as `python -m app` has them
+watch_for_crashes(setup_logging("app", console=False))
+quick = QuickApp(app, paths, connect=False)
+quick.single = single
+quick.controller.set_tray(True)  # the offscreen platform has no tray: as on the desktop, where «Выход» lives in it
+app.setQuitOnLastWindowClosed(False)
+if sys.argv[1] == "exit":  # the tray's «Выход», the window open
+    QTimer.singleShot(300, quick.quit_all)
+else:  # another language picked in Settings: App.setLanguage from a QML handler, as SettingsLookSheet's list calls it
+    other = next(code for code in i18n.LANGUAGES if code != i18n.language())
+    picker = QQmlComponent(quick.engine)
+    qml = 'import QtQuick\\nTimer { interval: 300; running: true; onTriggered: App.setLanguage("%s") }' % other
+    picker.setData(qml.encode(), QUrl())
+    picked = picker.create(quick.engine.rootContext())
+    picked.setParent(quick.window)  # inside the window, as the list is: it goes with the window
+    print("to", other, flush=True)
+print("ready", flush=True)
+code = app.exec()
+print("closed", code, flush=True)
+sys.exit(code)
+"""
+
+
+def window_ends(env, tmp_path, how: str) -> tuple[int, str]:
+    """A real window (offscreen) ended `how`; its exit code and what it printed - into a file, not a pipe: a window
+    it starts (another language) would hold a pipe open."""
+    out = tmp_path / f"{how}.out"
+    mine = {k: v for k, v in env.items() if k != i18n.ENV}  # the saved choice speaks, as on the person's computer
+    offscreen = {**mine, "QT_QPA_PLATFORM": "offscreen"}
+    with out.open("w", encoding="utf-8") as sink:
+        window = subprocess.Popen([sys.executable, "-c", ENDING, how], cwd=PROJECT_ROOT, env=offscreen, stdout=sink,
+                                  stderr=subprocess.STDOUT)  # fmt: skip
+        code = window.wait(timeout=120)
+    return code, out.read_text(encoding="utf-8", errors="replace")
+
+
+def test_the_trays_exit_ends_an_open_window_without_a_crash(env, isolated_data_dir, tmp_path):
+    """M5.4е (the live check on a Mac, 2026-12-08: «AFO неожиданно завершило работу»): «Выход» in the tray closed
+    the window, its hiding quit AFO - and PySide6 6.12's `quit()` ends the window at once, inside the caller: the QML
+    engine and its window were deleted while Qt was still closing that window (SIGSEGV in QWindowPrivate::setVisible).
+    The same Qt on Windows. Now the window ends on the event loop's next turn."""
+    code, said = window_ends(env, tmp_path, "exit")
+    assert code == 0 and "closed 0" in said, said
+    record = (isolated_data_dir / "logs" / "app-crash.log").read_text(encoding="utf-8")
+    assert "ended normally" in record and "Fatal Python error" not in record
+
+
+def test_another_language_opens_a_new_window_and_the_old_one_ends_without_a_crash(env, isolated_data_dir, tmp_path):
+    """M5.4е: another language (Settings, 10.5) - App.setLanguage from the list's QML handler started the new window
+    and quit this one at once, inside that handler: its object was deleted with the window while it ran, and Qt
+    stopped AFO itself («destroyed while one of its QML signal handlers is in progress», SIGABRT). Now the old window
+    ends cleanly, and the new one comes in the other language."""
+    logs = isolated_data_dir / "logs"
+
+    def started() -> list[int]:
+        record = logs / "app-crash.log"
+        text = record.read_text(encoding="utf-8") if record.is_file() else ""
+        return [int(pid) for pid in re.findall(r"pid (\d+) started", text)]
+
+    try:
+        code, said = window_ends(env, tmp_path, "language")
+        assert code == 0 and "closed 0" in said, said
+        other = said.split("to ", 1)[1].split()[0]
+        wait_for(lambda: len(started()) == 2)  # the new window holds the lock the old one let go
+        wait_for(lambda: f"language: {other}" in (logs / "app.log").read_text(encoding="utf-8", errors="replace"))
+        record = (logs / "app-crash.log").read_text(encoding="utf-8")
+        assert record.count("ended normally") == 1 and "Fatal Python error" not in record
+    finally:  # the new window - it comes even when the old one fell - and the hub it starts
+        with contextlib.suppress(TimeoutError):
+            wait_for(lambda: len(started()) == 2)
+        if len(started()) == 2:
+            with contextlib.suppress(TimeoutError):
+                wait_healthy(int(env[PORT_ENV]), timeout=60)
+            with contextlib.suppress(psutil.NoSuchProcess):
+                window = psutil.Process(started()[1])
+                window.terminate()
+                window.wait(timeout=30)
+        run(env, "hub", "stop")
