@@ -2,11 +2,17 @@ import QtQuick
 import QtQuick.Controls.Basic
 
 // The projects side of the sidebar: which project (a menu with the list and "add"), then its file tree. Folders
-// open on a click and load then; files changed in git carry their mark.
+// open on a click and load then; files changed in git carry their mark. «Файлы» folds on a click of its head
+// (Design.md, Д4.3); `need` - how tall the files want to be, so that the project's chats stand right under them.
 Item {
     id: panel
     signal projectMenuRequested(Item anchor)
     signal addRequested()
+    property bool folded: false
+    // the head, and every row of the tree (a row is 26 high: its count, not the list's own height - no loop); a
+    // search's results take what they are given
+    readonly property real need: treeHead.y + treeHead.height
+                                 + (folded ? 0 : Projects.searchActive ? 100000 : tree.count * 26 + 8)
 
     AbstractButton {
         id: picker
@@ -136,11 +142,19 @@ Item {
 
     Item {
         id: treeHead
+        objectName: "filesHead"
         visible: Projects.currentId !== ""
         x: 18
         y: searchRow.y + searchRow.height + 6
         width: parent.width - 30
         height: 28
+        Icon {  // a click on the head folds the files (Д4.3)
+            x: -14
+            anchors.verticalCenter: parent.verticalCenter
+            name: panel.folded ? "chevron-right" : "chevron-down"
+            size: 12
+            tint: Theme.p.faint
+        }
         Text {
             width: parent.width - 30
             anchors.verticalCenter: parent.verticalCenter
@@ -151,6 +165,7 @@ Item {
             font.pixelSize: Theme.font.sm
             font.weight: Font.DemiBold
         }
+        TapHandler { onTapped: panel.folded = !panel.folded }
         IconButton {
             visible: !Projects.searchActive
             anchors.right: parent.right
@@ -166,7 +181,7 @@ Item {
     ListView {
         id: results
         objectName: "searchResults"
-        visible: Projects.currentId !== "" && Projects.searchActive
+        visible: Projects.currentId !== "" && Projects.searchActive && !panel.folded
         x: 8
         y: treeHead.y + treeHead.height + 2
         width: parent.width - 16
@@ -310,7 +325,7 @@ Item {
     ListView {
         id: tree
         objectName: "projectTree"
-        visible: Projects.currentId !== "" && !Projects.searchActive
+        visible: Projects.currentId !== "" && !Projects.searchActive && !panel.folded
         x: 8
         y: treeHead.y + treeHead.height + 2
         width: parent.width - 16

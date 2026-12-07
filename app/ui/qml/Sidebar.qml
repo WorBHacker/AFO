@@ -159,17 +159,23 @@ Glass {
             }
         }
     }
+    // the project's chats: right under its files while they are few (Д4.3: the files stood at the top, the chats at
+    // the bottom, nothing between), at the bottom with their own height when the files are many or the line between
+    // was dragged (the person's own split, kept); a click on the head folds them, the files take the room
     Item {
         id: projectChats
         objectName: "projectChats"
         visible: App.mode === "projects" && Projects.currentId !== ""
+        property bool folded: false
         x: 8
         width: parent.width - 16
         // as tall as the user dragged its line (kept between runs), else as its chats need; files keep 200px
         readonly property int natural: Math.min(Math.round(parent.height * 0.42), 110 + Math.max(1, App.projectChats.length) * 34)
-        height: App.projectChatsHeight > 0
+        readonly property real own: folded ? 32 : App.projectChatsHeight > 0
                 ? Math.max(76, Math.min(App.projectChatsHeight, footer.y - projectsPanel.y - 210)) : natural
-        y: footer.y - height - 8
+        y: Math.max(projectsPanel.y + 40, App.projectChatsHeight > 0 && !folded ? footer.y - own - 8
+                                          : Math.min(footer.y - own - 8, projectsPanel.y + projectsPanel.need + 8))
+        height: folded ? 32 : footer.y - 8 - y
         Rectangle {
             width: parent.width
             height: grip.containsMouse || grip.pressed ? 2 : 1
@@ -195,17 +201,32 @@ Glass {
             ToolTip.delay: 800
             ToolTip.text: qsTr("Потяните вверх или вниз. Двойной щелчок — по размеру списка")
         }
-        Text {
-            x: 10
-            y: 10
-            text: qsTr("Чаты проекта")
-            color: Theme.p.faint
-            font.family: Theme.uiFont
-            font.pixelSize: Theme.font.sm
-            font.weight: Font.DemiBold
+        Item {  // the head: a click folds the chats
+            objectName: "projectChatsHead"
+            y: 6
+            width: parent.width
+            height: 24
+            Icon {
+                x: -4
+                anchors.verticalCenter: parent.verticalCenter
+                name: projectChats.folded ? "chevron-right" : "chevron-down"
+                size: 12
+                tint: Theme.p.faint
+            }
+            Text {
+                x: 10
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("Чаты проекта")
+                color: Theme.p.faint
+                font.family: Theme.uiFont
+                font.pixelSize: Theme.font.sm
+                font.weight: Font.DemiBold
+            }
+            TapHandler { onTapped: projectChats.folded = !projectChats.folded }
         }
         Column {
             id: projectChatTop
+            visible: !projectChats.folded
             y: 32
             width: parent.width
             spacing: Theme.gap.xxs
@@ -228,6 +249,7 @@ Glass {
         }
         ListView {
             objectName: "projectChatList"
+            visible: !projectChats.folded
             y: projectChatTop.y + projectChatTop.height + 4
             width: parent.width
             height: parent.height - y

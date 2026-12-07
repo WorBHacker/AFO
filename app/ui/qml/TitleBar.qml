@@ -46,7 +46,9 @@ Item {
                   : App.showProjectChat ? [Projects.currentName, App.currentMeta].filter(s => !!s).join(" · ")
                   : App.mode === "studio" ? qsTr("картинки и видео — локальными моделями")
                   : App.mode !== "projects" ? App.currentMeta
-                  : Projects.currentId ? [Projects.git.summary, Projects.processesSummary].filter(s => !!s).join(" · ") : ""
+                  // the overview says git and the processes itself (Д4.3: the line repeated them); a file - its path
+                  : !Projects.currentId ? "" : Projects.file.path ? [Projects.file.path, Projects.git.summary].filter(s => !!s).join(" · ")
+                  : qsTr("обзор проекта")
             elide: Text.ElideRight
             color: Theme.p.faint
             font.family: Theme.uiFont

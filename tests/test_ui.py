@@ -14531,10 +14531,12 @@ def test_the_studios_form_stands_in_the_navigator_and_the_centre_is_the_works(qa
             assert item.isVisible() and at.x() >= 0 and at.x() + item.width() <= edge, name  # the old code: x > edge
             assert top <= at.y() and at.y() + item.height() <= bottom, name
         window.resize(900, 560)  # the least window: the form scrolls, «Нарисовать» stays in sight under it
+        wait_until(lambda: root.width() == 900)
         window.grabWindow()
         draw, bottom = item_named(studio, "visualDraw"), machine.mapToItem(root, QPointF(0, 0)).y()
         assert draw.mapToItem(root, QPointF(0, draw.height())).y() <= bottom
         window.resize(1280, 800)
+        wait_until(lambda: root.width() == 1280)
         window.grabWindow()
         canvas = item_named(studio, "visualCanvas")
         assert edge < canvas.mapToItem(root, QPointF(0, 0)).x() < edge + 40  # the work, from the navigator's edge
@@ -14628,6 +14630,82 @@ def test_the_agents_input_says_its_mode_its_model_and_more_and_its_links_are_in_
         click(window, item_named(sidebar, "agentMemory"))
         sheet = window.findChild(QObject, "memorySheet")
         wait_until(lambda: sheet.property("opened"))
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_projects_parts_fold_and_its_overview_stands_on_cards(qapp):
+    """Design.md, Д4.3 (З17–З19): in the navigator the project's chats stand right under its few files (they stood at
+    the bottom, nothing between); a click on «Файлы» or «Чаты проекта» folds it, the other takes the room. The
+    overview's sections are cards - in two columns when it is wide, one under the other when not; its head has «Чат»,
+    «Терминал», «Настройки» with their words and the rest in «Ещё» (eight marks without words); the title bar says
+    «обзор проекта» (it repeated git and the processes). An open file in a narrow window keeps its name: the less used
+    marks go into «Ещё». Real QML."""
+    from PySide6.QtCore import QMetaObject, QObject, QPointF
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending = []
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.projects.items)
+        app.projects.openProject("p1")
+        wait_until(lambda: not app.bg.busy and app.projects.currentId == "p1")
+        window.resize(1440, 900)
+        window.show()
+        app.setMode("projects")
+        settle_at = time.monotonic() + 0.6  # the window's first moments: what closes as it starts still takes a press
+        while time.monotonic() < settle_at:
+            window.grabWindow()
+            QApplication.processEvents()
+        root, sidebar = window.contentItem(), window.findChild(QObject, "sidebar")
+        chats, tree = item_named(sidebar, "projectChats"), item_named(sidebar, "projectTree")
+        footer_top = item_named(sidebar, "loadedModelCard").mapToItem(root, QPointF(0, 0)).y()
+        rows_end = tree.mapToItem(root, QPointF(0, 0)).y() + tree.property("count") * 26
+        top = chats.mapToItem(root, QPointF(0, 0)).y()
+        assert rows_end <= top <= rows_end + 20  # right under the files (the old code: at the bottom)
+        assert abs(top + chats.height() - (footer_top - 8)) <= 1  # and down to the machine
+        click(window, item_named(sidebar, "filesHead"))  # «Файлы» folds: the chats up under its head
+        window.grabWindow()
+        assert not tree.isVisible() and chats.mapToItem(root, QPointF(0, 0)).y() < top
+        click(window, item_named(sidebar, "filesHead"))
+        click(window, item_named(chats, "projectChatsHead"))  # «Чаты проекта» folds to its head
+        window.grabWindow()
+        assert chats.height() == 32 and not item_named(chats, "projectChatList").isVisible()
+        click(window, item_named(chats, "projectChatsHead"))
+
+        overview = window.findChild(QObject, "projectOverview")
+        about, now = item_named(overview, "projectAbout"), item_named(overview, "projectNow")
+        assert now.mapToItem(root, QPointF(0, 0)).x() > about.mapToItem(root, QPointF(0, 0)).x() + about.width()
+        heads = (("projectNewChat", "Чат"), ("projectTerminals", "Терминал"), ("projectSettings", "Настройки"))
+        for name, words in heads:
+            button = item_named(overview, name)
+            assert button.isVisible() and button.property("text") == words, name  # the old code: marks, no words
+        menu = window.findChild(QObject, "projectMoreMenu")
+        click(window, item_named(overview, "projectMore"))
+        wait_until(lambda: menu.property("opened"))
+        assert "path" in [i["id"] for i in menu.property("items").toVariant()]
+        QMetaObject.invokeMethod(menu, "close")
+        wait_until(lambda: not menu.property("visible"))
+        assert item_saying(item_named(root, "titleWords"), "обзор проекта") is not None
+        window.resize(1000, 700)  # a narrow overview: the cards one under the other
+        wait_until(lambda: root.width() == 1000)
+        window.grabWindow()
+        assert now.mapToItem(root, QPointF(0, 0)).y() >= about.mapToItem(root, QPointF(0, 0)).y() + about.height()
+
+        window.resize(900, 560)
+        wait_until(lambda: root.width() == 900)
+        app.projects.openFile("src/app.py", False)
+        wait_until(lambda: app.projects.file.get("path") == "src/app.py")
+        window.grabWindow()
+        head = item_named(root, "fileHead")
+        assert item_named(head, "fileMore").isVisible() and not item_named(head, "fileHistory").isVisible()
         assert quick.warnings == []
     finally:
         quick.close()

@@ -26,6 +26,45 @@ Item {
     }
     HistorySheet { id: historySheet }
 
+    // a section of the overview on a card of its own (Д4.3)
+    component Card: Rectangle {
+        default property alias body: inner.data
+        width: parent ? parent.width : 400
+        height: inner.height + 36
+        radius: Theme.radius.lg
+        color: Theme.p.card
+        border.color: Theme.p.hairline
+        Column {
+            id: inner
+            x: 18
+            y: 18
+            width: parent.width - 36
+        }
+    }
+
+    // the overview's less used actions (Design.md, Д4.3: eight marks without words stood in its head)
+    MenuPopup {
+        id: projectMore
+        objectName: "projectMoreMenu"
+        menuWidth: 320
+        below: true
+        items: (App.claudeCodeInstalled
+                ? [{ id: "claude", name: qsTr("Claude Code в терминале"), icon: "agent",
+                     note: qsTr("с инструментами хаба; проекту нужно разрешение на облако") }] : [])
+               .concat([{ id: "folder", icon: "external",
+                          name: Qt.platform.os === "osx" ? qsTr("Открыть в Finder") : qsTr("Открыть в проводнике") },
+                        { id: "path", icon: "copy", name: qsTr("Копировать путь") },
+                        { id: "refresh", icon: "refresh", name: qsTr("Обновить"), note: "F5" },
+                        { id: "remove", icon: "trash", name: qsTr("Убрать из списка"), note: qsTr("папка останется") }])
+        onChosen: (id) => {
+            if (id === "claude") Terminals.newClaudeCode()
+            else if (id === "folder") Projects.openFolder("")
+            else if (id === "path") Projects.copyPath("")
+            else if (id === "refresh") Projects.refresh()
+            else if (id === "remove") Projects.askRemoveProject(Projects.currentId)
+        }
+    }
+
     // ---------- no project ----------
 
     Column {
@@ -77,9 +116,11 @@ Item {
 
         Column {
             id: page
+            // wide enough for two columns of cards (Д4.3), else one as before
+            readonly property bool wide: overview.width - 48 >= 900
             x: (overview.width - width) / 2
             y: 28
-            width: Math.min(860, overview.width - 48)
+            width: wide ? Math.min(1240, overview.width - 48) : Math.min(860, overview.width - 48)
             spacing: Theme.gap.xl4
 
             Item {
@@ -139,40 +180,47 @@ Item {
                         }
                     }
                 }
+                // the three used most - with their words; the rest in «Ещё» (Д4.3)
                 Row {
                     id: actions
                     anchors.right: parent.right
-                    spacing: Theme.gap.xxs
-                    IconButton {
+                    spacing: Theme.gap.sm
+                    PlainButton {
+                        objectName: "projectNewChat"
+                        kind: "quiet"
                         iconName: "chat"
-                        tip: qsTr("Новый чат об этом проекте")
+                        text: qsTr("Чат")
                         onClicked: App.newChatAbout(Projects.currentId)
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 500
+                        ToolTip.text: qsTr("Новый чат об этом проекте")
                     }
-                    IconButton {
-                        objectName: "claudeCodeTerminal"
-                        visible: App.claudeCodeInstalled
-                        iconName: "agent"
-                        tip: qsTr("Claude Code в терминале — с инструментами хаба (проекту нужно разрешение на облако)")
-                        onClicked: Terminals.newClaudeCode()
-                    }
-                    IconButton {
-                        objectName: "projectSettings"
-                        iconName: "sliders"
-                        tip: qsTr("Настройки проекта: описание, облачные модели")
-                        onClicked: view.settingsRequested()
-                    }
-                    IconButton {
+                    PlainButton {
+                        objectName: "projectTerminals"
+                        kind: "quiet"
                         iconName: "terminal"
-                        tip: Terminals.panelOpen ? qsTr("Скрыть терминалы (Ctrl+J)") : qsTr("Терминалы проекта (Ctrl+J)")
+                        text: qsTr("Терминал")
                         onClicked: Terminals.setPanelOpen(!Terminals.panelOpen)
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 500
+                        ToolTip.text: Terminals.panelOpen ? qsTr("Скрыть терминалы (Ctrl+J)") : qsTr("Терминалы проекта (Ctrl+J)")
                     }
-                    IconButton { iconName: "external"; tip: Qt.platform.os === "osx" ? qsTr("Открыть в Finder") : qsTr("Открыть в проводнике"); onClicked: Projects.openFolder("") }
-                    IconButton { iconName: "copy"; tip: qsTr("Копировать путь"); onClicked: Projects.copyPath("") }
-                    IconButton { iconName: "refresh"; tip: qsTr("Обновить (F5)"); onClicked: Projects.refresh() }
+                    PlainButton {
+                        objectName: "projectSettings"
+                        kind: "quiet"
+                        iconName: "sliders"
+                        text: qsTr("Настройки")
+                        onClicked: view.settingsRequested()
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 500
+                        ToolTip.text: qsTr("Настройки проекта: описание, облачные модели")
+                    }
                     IconButton {
-                        iconName: "trash"
-                        tip: qsTr("Убрать из списка (папка останется)")
-                        onClicked: Projects.askRemoveProject(Projects.currentId)
+                        id: projectMoreButton
+                        objectName: "projectMore"
+                        iconName: "dots"
+                        tip: qsTr("Ещё")
+                        onClicked: { projectMore.anchor = projectMoreButton; projectMore.open() }
                     }
                 }
             }
@@ -233,819 +281,850 @@ Item {
                 }
             }
 
-            // the project's card (D24): what models learn about the project first
-            Column {
-                id: cardBox
-                objectName: "projectCard"
+            // the sections on cards (Design.md, Д4.3: six sections stood one long column): what models know about
+            // the project on the left, what goes on in it on the right; one under the other in a narrow overview
+            Flow {
+                id: cards
+                objectName: "projectCards"
                 width: parent.width
-                spacing: Theme.gap.md
-                property bool expanded: false
-                readonly property var card: Projects.card
-
-                Item {
-                    width: parent.width
-                    height: 24
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: cardBox.card.confirmed ? qsTr("Карточка проекта · версия %1").arg(cardBox.card.version) : qsTr("Карточка проекта")
-                        color: Theme.p.faint
-                        font.family: Theme.uiFont
-                        font.pixelSize: Theme.font.sm
-                        font.weight: Font.DemiBold
-                    }
-                    Row {
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: Theme.gap.xxs
-                        visible: cardBox.card.state === "confirmed"
-                        IconButton {
-                            iconName: "edit"
-                            tip: qsTr("Изменить карточку")
-                            onClicked: view.cardEditRequested(cardBox.card.text, false)
-                        }
-                        IconButton {
-                            iconName: "sparkle"
-                            tip: qsTr("Новый черновик от модели «%1»").arg(cardBox.card.writer)
-                            onClicked: Projects.draftCard()
-                        }
-                        IconButton {
-                            id: exportButton
-                            objectName: "cardExport"
-                            iconName: "external"
-                            tip: qsTr("В проект: записать карточку в CLAUDE.md, AGENTS.md или .clinerules")
-                            onClicked: view.exportRequested(exportButton)
-                        }
-                    }
-                }
-
-                Text {
-                    visible: cardBox.card.state === "none"
-                    width: parent.width
-                    wrapMode: Text.Wrap
-                    lineHeight: 1.3
-                    text: qsTr("Карточки нет. Модель составит черновик по README, зависимостям, дереву папок и истории git — вы проверите и подтвердите. Подтверждённая карточка — первое, что модели узнают о проекте.")
-                    color: Theme.p.muted
-                    font.family: Theme.uiFont
-                    font.pixelSize: Theme.font.md
-                }
-                PlainButton {
-                    visible: cardBox.card.state === "none"
-                    maxWidth: parent.width
-                    iconName: "sparkle"
-                    text: cardBox.card.writer ? qsTr("Составить черновик (%1)").arg(cardBox.card.writer) : qsTr("Составить черновик")
-                    onClicked: Projects.draftCard()
-                }
-                Text {
-                    id: drafting
-                    width: parent.width
-                    elide: Text.ElideRight
-                    visible: cardBox.card.state === "drafting"
-                    text: qsTr("Модель «%1» составляет черновик…").arg(cardBox.card.writer)
-                    color: Theme.p.muted
-                    font.family: Theme.uiFont
-                    font.pixelSize: Theme.font.md
-                    Pulse { target: drafting; running: cardBox.card.state === "drafting"; low: 0.4 }
-                }
-                Rectangle {
-                    visible: cardBox.card.state === "draft"
-                    width: parent.width
-                    height: 48
-                    radius: Theme.radius.lg
-                    color: "transparent"
-                    border.color: Theme.p.accent
-                    Text {
-                        x: 14
-                        width: Math.max(0, Math.min(implicitWidth, parent.width * 0.5))
-                        elide: Text.ElideRight
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("Черновик от «%1» готов — проверьте и подтвердите").arg(cardBox.card.draftModel)
-                        color: Theme.p.text
-                        font.family: Theme.uiFont
-                        font.pixelSize: Theme.font.md
-                    }
-                    Row {
-                        anchors.right: parent.right
-                        anchors.rightMargin: 8
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: Theme.gap.sm
-                        PlainButton {
-                            kind: "primary"
-                            text: qsTr("Открыть черновик")
-                            onClicked: view.cardEditRequested(cardBox.card.draft, true)
-                        }
-                        PlainButton { text: qsTr("Выбросить"); onClicked: Projects.dropCardDraft() }
-                    }
-                }
-                Text {
-                    visible: cardBox.card.missing.length > 0
-                    width: parent.width
-                    wrapMode: Text.Wrap
-                    text: qsTr("Карточка устарела: в ней есть то, чего уже нет в проекте — %1").arg(cardBox.card.missing.join(", "))
-                    color: Theme.p.warn
-                    font.family: Theme.uiFont
-                    font.pixelSize: Theme.font.sm
-                }
-                // the project moved on since the card was confirmed (D24): offer an update of what changed
-                Item {
-                    objectName: "cardStale"
-                    visible: cardBox.card.state === "confirmed" && cardBox.card.changes !== ""
-                    width: parent.width
-                    height: visible ? Math.max(staleText.height, updateButton.height) : 0
-                    Text {
-                        id: staleText
-                        width: parent.width - updateButton.width - 12
-                        anchors.verticalCenter: parent.verticalCenter
-                        wrapMode: Text.Wrap
-                        text: qsTr("%1 — карточка могла устареть.").arg(cardBox.card.changes)
-                        color: Theme.p.warn
-                        font.family: Theme.uiFont
-                        font.pixelSize: Theme.font.sm
-                    }
-                    PlainButton {
-                        id: updateButton
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        implicitHeight: 28
-                        iconName: "sparkle"
-                        text: qsTr("Обновить карточку")
-                        onClicked: Projects.updateCard()
-                        ToolTip.visible: hovered
-                        ToolTip.delay: 600
-                        ToolTip.text: qsTr("Модель «%1» поправит только разделы, которых касаются изменения; вы проверите").arg(cardBox.card.writer)
-                    }
-                }
-                Item {
-                    visible: cardBox.card.confirmed && cardBox.card.state !== "draft"
-                    width: parent.width
-                    height: cardBox.expanded ? cardText.height : Math.min(cardText.height, 200)
-                    clip: true
-                    Column {
-                        id: cardText
-                        width: parent.width
-                        spacing: Theme.gap.lg
-                        Repeater {
-                            model: cardBox.card.segments
-                            delegate: Loader {
-                                required property var modelData
-                                width: cardText.width
-                                sourceComponent: modelData.kind === "code" ? cardCode : cardProse
-                                onLoaded: item.info = Qt.binding(() => modelData)
-                            }
-                        }
-                    }
-                }
-                Component { id: cardProse; Prose { width: parent ? parent.width : 0 } }
-                Component { id: cardCode; CodeBlock { width: parent ? parent.width : 0 } }
-                PlainButton {
-                    visible: cardBox.card.confirmed && cardBox.card.state !== "draft" && cardText.height > 200
-                    text: cardBox.expanded ? qsTr("Свернуть") : qsTr("Показать полностью")
-                    onClicked: cardBox.expanded = !cardBox.expanded
-                }
-            }
-
-            // notes for models (D22 L4): facts and decisions a model should always know
-            Column {
-                objectName: "projectNotes"
-                width: parent.width
-                spacing: Theme.gap.xs
-                Text {
-                    bottomPadding: 2
-                    text: qsTr("Заметки для моделей")
-                    color: Theme.p.faint
-                    font.family: Theme.uiFont
-                    font.pixelSize: Theme.font.sm
-                    font.weight: Font.DemiBold
-                }
-                Repeater {
-                    model: Projects.notes
-                    delegate: Item {
-                        id: note
-                        required property var modelData
-                        width: page.width
-                        height: Math.max(30, noteText.implicitHeight + 10)
-                        HoverHandler { id: noteHover }
-                        Rectangle { anchors.fill: parent; radius: Theme.radius.md; color: noteHover.hovered ? Theme.p.item_hover : "transparent" }
-                        Text {
-                            id: noteText
-                            x: 10
-                            width: parent.width - 50
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: "• " + note.modelData.text
-                            wrapMode: Text.Wrap
-                            color: Theme.p.text_soft
-                            font.family: Theme.uiFont
-                            font.pixelSize: Theme.font.md
-                        }
-                        IconButton {
-                            visible: noteHover.hovered
-                            anchors.right: parent.right
-                            anchors.rightMargin: 4
-                            anchors.verticalCenter: parent.verticalCenter
-                            implicitWidth: 26
-                            implicitHeight: 26
-                            iconName: "trash"
-                            tip: qsTr("Удалить заметку")
-                            onClicked: Projects.deleteNote(note.modelData.id)
-                        }
-                    }
-                }
-                Field {
-                    id: newNote
-                    objectName: "newNote"
-                    width: parent.width
-                    placeholderText: qsTr("Добавить заметку: например, «деплой только из main» — Enter")
-                    onAccepted: { Projects.addNote(text); text = "" }
-                }
-            }
-
-            // what models wrote here, each undoable, and the project's "always" answers (stage 5, D17)
-            Column {
-                objectName: "projectWrites"
-                visible: Projects.fileChanges.length > 0 || Projects.rules.length > 0
-                width: parent.width
-                spacing: Theme.gap.xs
-                Text {
-                    bottomPadding: 2
-                    text: qsTr("Правки моделей")
-                    color: Theme.p.faint
-                    font.family: Theme.uiFont
-                    font.pixelSize: Theme.font.sm
-                    font.weight: Font.DemiBold
-                }
-                Repeater {
-                    model: Projects.fileChanges.slice(0, 10)
-                    delegate: Item {
-                        id: write
-                        required property var modelData
-                        width: page.width
-                        height: 40
-                        HoverHandler { id: writeHover }
-                        Rectangle { anchors.fill: parent; radius: Theme.radius.md; color: writeHover.hovered ? Theme.p.item_hover : "transparent" }
-                        Icon { x: 10; anchors.verticalCenter: parent.verticalCenter; name: "edit"; size: 15
-                               tint: write.modelData.reverted ? Theme.p.faint : Theme.p.text_soft }
+                spacing: Theme.gap.xl2
+                readonly property real side: page.wide ? (width - spacing) / 2 : width
+                Column {
+                    id: aboutSide
+                    objectName: "projectAbout"
+                    width: cards.side
+                    spacing: Theme.gap.xl2
+                    Card {
+                        // the project's card (D24): what models learn about the project first
                         Column {
-                            x: 34
-                            width: parent.width - x - 110
-                            anchors.verticalCenter: parent.verticalCenter
-                            Text {
-                                width: parent.width
-                                text: write.modelData.reverted ? qsTr("%1 — откачена").arg(write.modelData.path) : write.modelData.path
-                                elide: Text.ElideMiddle
-                                color: write.modelData.reverted ? Theme.p.faint : Theme.p.text
-                                font.family: Theme.uiFont
-                                font.pixelSize: Theme.font.md
-                            }
-                            Text {
-                                width: parent.width
-                                text: write.modelData.note
-                                elide: Text.ElideRight
-                                color: Theme.p.faint
-                                font.family: Theme.uiFont
-                                font.pixelSize: Theme.font.sm
-                            }
-                        }
-                        PlainButton {
-                            visible: writeHover.hovered && !write.modelData.reverted
-                            anchors.right: parent.right
-                            anchors.rightMargin: 4
-                            anchors.verticalCenter: parent.verticalCenter
-                            implicitHeight: 28
-                            text: qsTr("Откатить")
-                            onClicked: Projects.revertChange(write.modelData.id)
-                        }
-                    }
-                }
-                Repeater {
-                    model: Projects.rules
-                    delegate: Item {
-                        id: rule
-                        required property var modelData
-                        width: page.width
-                        height: 30
-                        HoverHandler { id: ruleHover }
-                        Text {
-                            x: 10
-                            width: parent.width - 50
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: qsTr("Без вопроса в этом проекте: %1").arg(rule.modelData.text)
-                            elide: Text.ElideRight
-                            color: Theme.p.muted
-                            font.family: Theme.uiFont
-                            font.pixelSize: Theme.font.md
-                        }
-                        IconButton {
-                            visible: ruleHover.hovered
-                            anchors.right: parent.right
-                            anchors.rightMargin: 4
-                            anchors.verticalCenter: parent.verticalCenter
-                            implicitWidth: 26
-                            implicitHeight: 26
-                            iconName: "trash"
-                            tip: qsTr("Снова спрашивать")
-                            onClicked: Projects.removeRule(rule.modelData.id)
-                        }
-                    }
-                }
-            }
+                            id: cardBox
+                            objectName: "projectCard"
+                            width: parent.width
+                            spacing: Theme.gap.md
+                            property bool expanded: false
+                            readonly property var card: Projects.card
 
-            // files gone from the disk whose versions the hub keeps (stage 26): a click opens the file's history
-            Column {
-                objectName: "projectDeleted"
-                visible: Projects.deletedFiles.length > 0
-                width: parent.width
-                spacing: Theme.gap.xxs
-                Text {
-                    bottomPadding: 6
-                    text: qsTr("Удалённые файлы")
-                    color: Theme.p.faint
-                    font.family: Theme.uiFont
-                    font.pixelSize: Theme.font.sm
-                    font.weight: Font.DemiBold
-                }
-                Repeater {
-                    model: Projects.deletedFiles
-                    delegate: AbstractButton {
-                        id: gone
-                        objectName: "deletedFile"
-                        required property var modelData
-                        width: page.width
-                        height: 32
-                        hoverEnabled: true
-                        onClicked: view.showHistory(modelData.path)
-                        ToolTip.visible: hovered
-                        ToolTip.delay: 700
-                        ToolTip.text: qsTr("История файла: его версии, вернуть любую")
-                        background: Rectangle { radius: Theme.radius.md; color: gone.hovered ? Theme.p.item_hover : "transparent" }
-                        contentItem: Item {
-                            Icon {
-                                x: 10
-                                anchors.verticalCenter: parent.verticalCenter
-                                name: "trash"
-                                size: 14
-                                tint: Theme.p.faint
+                            Item {
+                                width: parent.width
+                                height: 24
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: cardBox.card.confirmed ? qsTr("Карточка проекта · версия %1").arg(cardBox.card.version) : qsTr("Карточка проекта")
+                                    color: Theme.p.faint
+                                    font.family: Theme.uiFont
+                                    font.pixelSize: Theme.font.sm
+                                    font.weight: Font.DemiBold
+                                }
+                                Row {
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: Theme.gap.xxs
+                                    visible: cardBox.card.state === "confirmed"
+                                    IconButton {
+                                        iconName: "edit"
+                                        tip: qsTr("Изменить карточку")
+                                        onClicked: view.cardEditRequested(cardBox.card.text, false)
+                                    }
+                                    IconButton {
+                                        iconName: "sparkle"
+                                        tip: qsTr("Новый черновик от модели «%1»").arg(cardBox.card.writer)
+                                        onClicked: Projects.draftCard()
+                                    }
+                                    IconButton {
+                                        id: exportButton
+                                        objectName: "cardExport"
+                                        iconName: "external"
+                                        tip: qsTr("В проект: записать карточку в CLAUDE.md, AGENTS.md или .clinerules")
+                                        onClicked: view.exportRequested(exportButton)
+                                    }
+                                }
                             }
-                            Text {
-                                id: goneName
-                                x: 32
-                                width: Math.max(0, Math.min(implicitWidth, parent.width * 0.5))
-                                elide: Text.ElideRight
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: gone.modelData.name
-                                color: Theme.p.text
-                                font.family: Theme.uiFont
-                                font.pixelSize: Theme.font.md
-                                font.strikeout: true
-                            }
-                            Text {
-                                x: goneName.x + goneName.width + 10
-                                width: Math.max(0, parent.width - x - 150)
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: gone.modelData.folder
-                                elide: Text.ElideMiddle
-                                color: Theme.p.faint
-                                font.family: Theme.uiFont
-                                font.pixelSize: Theme.font.sm
-                            }
-                            Text {
-                                anchors.right: parent.right
-                                anchors.rightMargin: 10
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: gone.modelData.when
-                                color: Theme.p.faint
-                                font.family: Theme.uiFont
-                                font.pixelSize: Theme.font.sm
-                            }
-                        }
-                    }
-                }
-            }
 
-            // links with other projects (D25): confirmed ones, and what the hub found evidence for
-            Column {
-                id: linksBox
-                objectName: "projectLinks"
-                width: parent.width
-                spacing: Theme.gap.xs
-                Item {
-                    width: parent.width
-                    height: 24
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("Связи с другими проектами")
-                        color: Theme.p.faint
-                        font.family: Theme.uiFont
-                        font.pixelSize: Theme.font.sm
-                        font.weight: Font.DemiBold
-                    }
-                    PlainButton {
-                        objectName: "scanLinks"
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        implicitHeight: 26
-                        iconName: "search"
-                        enabled: !view.links.scanning
-                        text: view.links.scanning ? qsTr("Ищу…") : qsTr("Найти связи")
-                        onClicked: Projects.scanLinks()
-                        ToolTip.visible: hovered
-                        ToolTip.delay: 600
-                        ToolTip.text: qsTr("Пути к папкам других проектов в файлах зависимостей, имена их пакетов, порты, которые они слушают")
-                    }
-                }
-                Text {
-                    visible: view.links.confirmed.length === 0 && view.links.proposed.length === 0
-                    width: parent.width
-                    wrapMode: Text.Wrap
-                    text: qsTr("Связей нет. Хаб поищет улики — зависимости, пути, порты — и предложит, а вы подтвердите.")
-                    color: Theme.p.faint
-                    font.family: Theme.uiFont
-                    font.pixelSize: Theme.font.sm
-                }
-                Repeater {
-                    model: view.links.confirmed
-                    delegate: Item {
-                        id: link
-                        required property var modelData
-                        width: page.width
-                        height: 30
-                        HoverHandler { id: linkHover }
-                        Rectangle { anchors.fill: parent; radius: Theme.radius.md; color: linkHover.hovered ? Theme.p.item_hover : "transparent" }
-                        Text {
-                            x: 10
-                            width: parent.width - 50
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: link.modelData.arrow + " " + link.modelData.other + " · " + link.modelData.kind
-                                  + (link.modelData.description ? " · " + link.modelData.description : "")
-                            elide: Text.ElideRight
-                            color: Theme.p.text_soft
-                            font.family: Theme.uiFont
-                            font.pixelSize: Theme.font.md
-                        }
-                        IconButton {
-                            visible: linkHover.hovered
-                            anchors.right: parent.right
-                            anchors.rightMargin: 4
-                            anchors.verticalCenter: parent.verticalCenter
-                            implicitWidth: 26
-                            implicitHeight: 26
-                            iconName: "trash"
-                            tip: qsTr("Удалить связь")
-                            onClicked: Projects.deleteLink(link.modelData.id)
-                        }
-                    }
-                }
-                Repeater {
-                    model: view.links.proposed
-                    delegate: Rectangle {
-                        id: proposal
-                        required property var modelData
-                        width: page.width
-                        height: proposalColumn.height + 20
-                        radius: Theme.radius.lg
-                        color: "transparent"
-                        border.color: Theme.p.hairline_strong
-                        Column {
-                            id: proposalColumn
-                            x: 12
-                            y: 10
-                            width: parent.width - 24
-                            spacing: Theme.gap.sm
                             Text {
+                                visible: cardBox.card.state === "none"
                                 width: parent.width
                                 wrapMode: Text.Wrap
-                                text: qsTr("Похоже на связь: %1").arg(proposal.modelData.title)
-                                color: Theme.p.text
+                                lineHeight: 1.3
+                                text: qsTr("Карточки нет. Модель составит черновик по README, зависимостям, дереву папок и истории git — вы проверите и подтвердите. Подтверждённая карточка — первое, что модели узнают о проекте.")
+                                color: Theme.p.muted
                                 font.family: Theme.uiFont
                                 font.pixelSize: Theme.font.md
-                                font.weight: Font.DemiBold
                             }
-                            Repeater {
-                                model: proposal.modelData.evidence
-                                delegate: Text {
-                                    required property string modelData
-                                    width: proposalColumn.width
+                            PlainButton {
+                                visible: cardBox.card.state === "none"
+                                maxWidth: parent.width
+                                iconName: "sparkle"
+                                text: cardBox.card.writer ? qsTr("Составить черновик (%1)").arg(cardBox.card.writer) : qsTr("Составить черновик")
+                                onClicked: Projects.draftCard()
+                            }
+                            Text {
+                                id: drafting
+                                width: parent.width
+                                elide: Text.ElideRight
+                                visible: cardBox.card.state === "drafting"
+                                text: qsTr("Модель «%1» составляет черновик…").arg(cardBox.card.writer)
+                                color: Theme.p.muted
+                                font.family: Theme.uiFont
+                                font.pixelSize: Theme.font.md
+                                Pulse { target: drafting; running: cardBox.card.state === "drafting"; low: 0.4 }
+                            }
+                            Rectangle {
+                                visible: cardBox.card.state === "draft"
+                                width: parent.width
+                                height: 48
+                                radius: Theme.radius.lg
+                                color: "transparent"
+                                border.color: Theme.p.accent
+                                Text {
+                                    x: 14
+                                    width: Math.max(0, Math.min(implicitWidth, parent.width * 0.5))
+                                    elide: Text.ElideRight
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: qsTr("Черновик от «%1» готов — проверьте и подтвердите").arg(cardBox.card.draftModel)
+                                    color: Theme.p.text
+                                    font.family: Theme.uiFont
+                                    font.pixelSize: Theme.font.md
+                                }
+                                Row {
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 8
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: Theme.gap.sm
+                                    PlainButton {
+                                        kind: "primary"
+                                        text: qsTr("Открыть черновик")
+                                        onClicked: view.cardEditRequested(cardBox.card.draft, true)
+                                    }
+                                    PlainButton { text: qsTr("Выбросить"); onClicked: Projects.dropCardDraft() }
+                                }
+                            }
+                            Text {
+                                visible: cardBox.card.missing.length > 0
+                                width: parent.width
+                                wrapMode: Text.Wrap
+                                text: qsTr("Карточка устарела: в ней есть то, чего уже нет в проекте — %1").arg(cardBox.card.missing.join(", "))
+                                color: Theme.p.warn
+                                font.family: Theme.uiFont
+                                font.pixelSize: Theme.font.sm
+                            }
+                            // the project moved on since the card was confirmed (D24): offer an update of what changed
+                            Item {
+                                objectName: "cardStale"
+                                visible: cardBox.card.state === "confirmed" && cardBox.card.changes !== ""
+                                width: parent.width
+                                height: visible ? Math.max(staleText.height, updateButton.height) : 0
+                                Text {
+                                    id: staleText
+                                    width: parent.width - updateButton.width - 12
+                                    anchors.verticalCenter: parent.verticalCenter
                                     wrapMode: Text.Wrap
-                                    text: "• " + modelData
-                                    color: Theme.p.muted
+                                    text: qsTr("%1 — карточка могла устареть.").arg(cardBox.card.changes)
+                                    color: Theme.p.warn
                                     font.family: Theme.uiFont
                                     font.pixelSize: Theme.font.sm
                                 }
-                            }
-                            Row {
-                                spacing: Theme.gap.sm
-                                Field {
-                                    id: linkNote
-                                    width: Math.min(360, proposalColumn.width - 220)
-                                    implicitHeight: 30
-                                    placeholderText: qsTr("Описание, например: REST /api, порт 8000")
-                                }
                                 PlainButton {
-                                    kind: "primary"
-                                    implicitHeight: 30
-                                    text: qsTr("Подтвердить")
-                                    onClicked: Projects.confirmLink(proposal.modelData.id, linkNote.text)
-                                }
-                                PlainButton {
-                                    implicitHeight: 30
-                                    text: qsTr("Не связаны")
-                                    onClicked: Projects.rejectLink(proposal.modelData.id)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // what runs in the project's folder (the hub scans every few seconds)
-            Column {
-                objectName: "projectProcesses"
-                visible: Projects.processes.length > 0
-                width: parent.width
-                spacing: Theme.gap.xxs
-                Text {
-                    bottomPadding: 6
-                    text: qsTr("Процессы · %1").arg(Projects.processesSummary)
-                    color: Theme.p.faint
-                    font.family: Theme.uiFont
-                    font.pixelSize: Theme.font.sm
-                    font.weight: Font.DemiBold
-                }
-                Repeater {
-                    model: Projects.processes
-                    delegate: Item {
-                        id: proc
-                        required property var modelData
-                        width: page.width
-                        height: 34
-                        HoverHandler { id: procHover }
-                        Rectangle { anchors.fill: parent; radius: Theme.radius.md; color: procHover.hovered ? Theme.p.item_hover : "transparent" }
-                        Icon {
-                            id: procIcon
-                            x: 10 + proc.modelData.depth * 16
-                            anchors.verticalCenter: parent.verticalCenter
-                            name: proc.modelData.hub ? "layers" : "cpu"
-                            size: 14
-                            tint: proc.modelData.ports.length ? Theme.p.accent : Theme.p.faint
-                        }
-                        Text {
-                            id: procName
-                            objectName: "procName"
-                            x: procIcon.x + 22
-                            width: Math.max(0, Math.min(implicitWidth, ports.x - x - 12))
-                            elide: Text.ElideRight
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: proc.modelData.name
-                            color: Theme.p.text
-                            font.family: Theme.uiFont
-                            font.pixelSize: Theme.font.md
-                        }
-                        Text {
-                            x: procName.x + procName.width + 8
-                            width: Math.max(0, ports.x - x - 12)
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: proc.modelData.args
-                            elide: Text.ElideRight
-                            color: Theme.p.faint
-                            font.family: Theme.monoFont
-                            font.pixelSize: Theme.font.sm
-                        }
-                        Row {
-                            id: ports
-                            objectName: "procPorts"
-                            anchors.right: stats.left
-                            anchors.rightMargin: 12
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: Theme.gap.xs
-                            Repeater {
-                                model: proc.modelData.ports
-                                delegate: AbstractButton {
-                                    id: port
-                                    required property int modelData
-                                    implicitWidth: portText.implicitWidth + 12
-                                    implicitHeight: 20
-                                    hoverEnabled: true
-                                    onClicked: Projects.openPort(modelData)
-                                    background: Rectangle {
-                                        radius: Theme.radius.sm
-                                        color: port.hovered ? Theme.p.item_selected : "transparent"
-                                        border.color: Theme.p.hairline_strong
-                                    }
-                                    contentItem: Text {
-                                        id: portText
-                                        text: ":" + port.modelData
-                                        color: Theme.p.accent
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
-                                        font.family: Theme.monoFont
-                                        font.pixelSize: Theme.font.xs
-                                    }
+                                    id: updateButton
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    implicitHeight: 28
+                                    iconName: "sparkle"
+                                    text: qsTr("Обновить карточку")
+                                    onClicked: Projects.updateCard()
                                     ToolTip.visible: hovered
                                     ToolTip.delay: 600
-                                    ToolTip.text: qsTr("Открыть http://localhost:%1").arg(modelData)
+                                    ToolTip.text: qsTr("Модель «%1» поправит только разделы, которых касаются изменения; вы проверите").arg(cardBox.card.writer)
+                                }
+                            }
+                            Item {
+                                visible: cardBox.card.confirmed && cardBox.card.state !== "draft"
+                                width: parent.width
+                                height: cardBox.expanded ? cardText.height : Math.min(cardText.height, 200)
+                                clip: true
+                                Column {
+                                    id: cardText
+                                    width: parent.width
+                                    spacing: Theme.gap.lg
+                                    Repeater {
+                                        model: cardBox.card.segments
+                                        delegate: Loader {
+                                            required property var modelData
+                                            width: cardText.width
+                                            sourceComponent: modelData.kind === "code" ? cardCode : cardProse
+                                            onLoaded: item.info = Qt.binding(() => modelData)
+                                        }
+                                    }
+                                }
+                            }
+                            Component { id: cardProse; Prose { width: parent ? parent.width : 0 } }
+                            Component { id: cardCode; CodeBlock { width: parent ? parent.width : 0 } }
+                            PlainButton {
+                                visible: cardBox.card.confirmed && cardBox.card.state !== "draft" && cardText.height > 200
+                                text: cardBox.expanded ? qsTr("Свернуть") : qsTr("Показать полностью")
+                                onClicked: cardBox.expanded = !cardBox.expanded
+                            }
+                        }
+                    }
+                    Card {
+                        // notes for models (D22 L4): facts and decisions a model should always know
+                        Column {
+                            objectName: "projectNotes"
+                            width: parent.width
+                            spacing: Theme.gap.xs
+                            Text {
+                                bottomPadding: 2
+                                text: qsTr("Заметки для моделей")
+                                color: Theme.p.faint
+                                font.family: Theme.uiFont
+                                font.pixelSize: Theme.font.sm
+                                font.weight: Font.DemiBold
+                            }
+                            Repeater {
+                                model: Projects.notes
+                                delegate: Item {
+                                    id: note
+                                    required property var modelData
+                                    width: parent ? parent.width : 0
+                                    height: Math.max(30, noteText.implicitHeight + 10)
+                                    HoverHandler { id: noteHover }
+                                    Rectangle { anchors.fill: parent; radius: Theme.radius.md; color: noteHover.hovered ? Theme.p.item_hover : "transparent" }
+                                    Text {
+                                        id: noteText
+                                        x: 10
+                                        width: parent.width - 50
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "• " + note.modelData.text
+                                        wrapMode: Text.Wrap
+                                        color: Theme.p.text_soft
+                                        font.family: Theme.uiFont
+                                        font.pixelSize: Theme.font.md
+                                    }
+                                    IconButton {
+                                        visible: noteHover.hovered
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 4
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        implicitWidth: 26
+                                        implicitHeight: 26
+                                        iconName: "trash"
+                                        tip: qsTr("Удалить заметку")
+                                        onClicked: Projects.deleteNote(note.modelData.id)
+                                    }
+                                }
+                            }
+                            Field {
+                                id: newNote
+                                objectName: "newNote"
+                                width: parent.width
+                                placeholderText: qsTr("Добавить заметку: например, «деплой только из main» — Enter")
+                                onAccepted: { Projects.addNote(text); text = "" }
+                            }
+                        }
+                    }
+                    Card {
+                        visible: Projects.fileChanges.length > 0 || Projects.rules.length > 0
+                        // what models wrote here, each undoable, and the project's "always" answers (stage 5, D17)
+                        Column {
+                            objectName: "projectWrites"
+                            width: parent.width
+                            spacing: Theme.gap.xs
+                            Text {
+                                bottomPadding: 2
+                                text: qsTr("Правки моделей")
+                                color: Theme.p.faint
+                                font.family: Theme.uiFont
+                                font.pixelSize: Theme.font.sm
+                                font.weight: Font.DemiBold
+                            }
+                            Repeater {
+                                model: Projects.fileChanges.slice(0, 10)
+                                delegate: Item {
+                                    id: write
+                                    required property var modelData
+                                    width: parent ? parent.width : 0
+                                    height: 40
+                                    HoverHandler { id: writeHover }
+                                    Rectangle { anchors.fill: parent; radius: Theme.radius.md; color: writeHover.hovered ? Theme.p.item_hover : "transparent" }
+                                    Icon { x: 10; anchors.verticalCenter: parent.verticalCenter; name: "edit"; size: 15
+                                           tint: write.modelData.reverted ? Theme.p.faint : Theme.p.text_soft }
+                                    Column {
+                                        x: 34
+                                        width: parent.width - x - 110
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        Text {
+                                            width: parent.width
+                                            text: write.modelData.reverted ? qsTr("%1 — откачена").arg(write.modelData.path) : write.modelData.path
+                                            elide: Text.ElideMiddle
+                                            color: write.modelData.reverted ? Theme.p.faint : Theme.p.text
+                                            font.family: Theme.uiFont
+                                            font.pixelSize: Theme.font.md
+                                        }
+                                        Text {
+                                            width: parent.width
+                                            text: write.modelData.note
+                                            elide: Text.ElideRight
+                                            color: Theme.p.faint
+                                            font.family: Theme.uiFont
+                                            font.pixelSize: Theme.font.sm
+                                        }
+                                    }
+                                    PlainButton {
+                                        visible: writeHover.hovered && !write.modelData.reverted
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 4
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        implicitHeight: 28
+                                        text: qsTr("Откатить")
+                                        onClicked: Projects.revertChange(write.modelData.id)
+                                    }
+                                }
+                            }
+                            Repeater {
+                                model: Projects.rules
+                                delegate: Item {
+                                    id: rule
+                                    required property var modelData
+                                    width: parent ? parent.width : 0
+                                    height: 30
+                                    HoverHandler { id: ruleHover }
+                                    Text {
+                                        x: 10
+                                        width: parent.width - 50
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: qsTr("Без вопроса в этом проекте: %1").arg(rule.modelData.text)
+                                        elide: Text.ElideRight
+                                        color: Theme.p.muted
+                                        font.family: Theme.uiFont
+                                        font.pixelSize: Theme.font.md
+                                    }
+                                    IconButton {
+                                        visible: ruleHover.hovered
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 4
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        implicitWidth: 26
+                                        implicitHeight: 26
+                                        iconName: "trash"
+                                        tip: qsTr("Снова спрашивать")
+                                        onClicked: Projects.removeRule(rule.modelData.id)
+                                    }
                                 }
                             }
                         }
-                        Text {
-                            id: stats
-                            anchors.right: stopButton.left
-                            anchors.rightMargin: 8
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: [proc.modelData.cpu, proc.modelData.memory, proc.modelData.age].filter(s => !!s).join(" · ")
-                            color: Theme.p.muted
-                            font.family: Theme.uiFont
-                            font.pixelSize: Theme.font.sm
-                        }
-                        IconButton {
-                            id: stopButton
-                            anchors.right: parent.right
-                            anchors.rightMargin: 2
-                            anchors.verticalCenter: parent.verticalCenter
-                            // the hub itself, and what it runs under (ВО95): the hub would refuse to end them
-                            opacity: proc.modelData.hub || proc.modelData.holds_hub ? 0 : 1
-                            enabled: !proc.modelData.hub && !proc.modelData.holds_hub
-                            iconName: "power"
-                            hoverTint: Theme.p.error
-                            tip: qsTr("Завершить (вместе с дочерними)")
-                            onClicked: Projects.askStopProcess(proc.modelData.pid)
-                        }
-                        ToolTip.visible: procHover.hovered && !stopButton.hovered
-                        ToolTip.delay: 900
-                        ToolTip.text: (proc.modelData.hub ? qsTr("Это сам хаб AFO\n")
-                                       : proc.modelData.holds_hub ? qsTr("AFO работает под этим процессом\n") : "")
-                                      + "PID " + proc.modelData.pid
-                                      + (proc.modelData.folder ? qsTr(" · папка %1").arg(proc.modelData.folder) : "")
-                                      + "\n" + proc.modelData.cmdline
                     }
-                }
-            }
-
-            // changed files
-            Column {
-                visible: !!view.git.changes && view.git.changes.length > 0
-                width: parent.width
-                spacing: Theme.gap.xxs
-                Text {
-                    bottomPadding: 6
-                    text: qsTr("Изменения")
-                    color: Theme.p.faint
-                    font.family: Theme.uiFont
-                    font.pixelSize: Theme.font.sm
-                    font.weight: Font.DemiBold
-                }
-                Repeater {
-                    model: view.git.changes || []
-                    delegate: AbstractButton {
-                        id: change
-                        required property var modelData
-                        width: page.width
-                        height: 32
-                        hoverEnabled: true
-                        onClicked: Projects.openFile(modelData.path, true)
-                        background: Rectangle { radius: Theme.radius.md; color: change.hovered ? Theme.p.item_hover : "transparent" }
-                        contentItem: Item {
-                            GitMark {
-                                id: changeMark
-                                x: 10
-                                width: 14
-                                anchors.verticalCenter: parent.verticalCenter
-                                mark: change.modelData.mark
+                    Card {
+                        // links with other projects (D25): confirmed ones, and what the hub found evidence for
+                        Column {
+                            id: linksBox
+                            objectName: "projectLinks"
+                            width: parent.width
+                            spacing: Theme.gap.xs
+                            Item {
+                                width: parent.width
+                                height: 24
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: qsTr("Связи с другими проектами")
+                                    color: Theme.p.faint
+                                    font.family: Theme.uiFont
+                                    font.pixelSize: Theme.font.sm
+                                    font.weight: Font.DemiBold
+                                }
+                                PlainButton {
+                                    objectName: "scanLinks"
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    implicitHeight: 26
+                                    iconName: "search"
+                                    enabled: !view.links.scanning
+                                    text: view.links.scanning ? qsTr("Ищу…") : qsTr("Найти связи")
+                                    onClicked: Projects.scanLinks()
+                                    ToolTip.visible: hovered
+                                    ToolTip.delay: 600
+                                    ToolTip.text: qsTr("Пути к папкам других проектов в файлах зависимостей, имена их пакетов, порты, которые они слушают")
+                                }
                             }
                             Text {
-                                id: changeName
-                                x: 32
-                                width: Math.max(0, Math.min(implicitWidth, parent.width * 0.5))
-                                elide: Text.ElideRight
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: change.modelData.name
-                                color: Theme.p.text
-                                font.family: Theme.uiFont
-                                font.pixelSize: Theme.font.md
-                                font.strikeout: change.modelData.deleted
-                            }
-                            Text {
-                                x: changeName.x + changeName.width + 10
-                                width: Math.max(0, parent.width - x - 110)
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: change.modelData.folder
-                                elide: Text.ElideMiddle
+                                visible: view.links.confirmed.length === 0 && view.links.proposed.length === 0
+                                width: parent.width
+                                wrapMode: Text.Wrap
+                                text: qsTr("Связей нет. Хаб поищет улики — зависимости, пути, порты — и предложит, а вы подтвердите.")
                                 color: Theme.p.faint
                                 font.family: Theme.uiFont
                                 font.pixelSize: Theme.font.sm
                             }
-                            Text {
-                                anchors.right: parent.right
-                                anchors.rightMargin: 10
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: change.modelData.label
-                                color: changeMark.colour
-                                font.family: Theme.uiFont
-                                font.pixelSize: Theme.font.sm
+                            Repeater {
+                                model: view.links.confirmed
+                                delegate: Item {
+                                    id: link
+                                    required property var modelData
+                                    width: parent ? parent.width : 0
+                                    height: 30
+                                    HoverHandler { id: linkHover }
+                                    Rectangle { anchors.fill: parent; radius: Theme.radius.md; color: linkHover.hovered ? Theme.p.item_hover : "transparent" }
+                                    Text {
+                                        x: 10
+                                        width: parent.width - 50
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: link.modelData.arrow + " " + link.modelData.other + " · " + link.modelData.kind
+                                              + (link.modelData.description ? " · " + link.modelData.description : "")
+                                        elide: Text.ElideRight
+                                        color: Theme.p.text_soft
+                                        font.family: Theme.uiFont
+                                        font.pixelSize: Theme.font.md
+                                    }
+                                    IconButton {
+                                        visible: linkHover.hovered
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 4
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        implicitWidth: 26
+                                        implicitHeight: 26
+                                        iconName: "trash"
+                                        tip: qsTr("Удалить связь")
+                                        onClicked: Projects.deleteLink(link.modelData.id)
+                                    }
+                                }
+                            }
+                            Repeater {
+                                model: view.links.proposed
+                                delegate: Rectangle {
+                                    id: proposal
+                                    required property var modelData
+                                    width: parent ? parent.width : 0
+                                    height: proposalColumn.height + 20
+                                    radius: Theme.radius.lg
+                                    color: "transparent"
+                                    border.color: Theme.p.hairline_strong
+                                    Column {
+                                        id: proposalColumn
+                                        x: 12
+                                        y: 10
+                                        width: parent.width - 24
+                                        spacing: Theme.gap.sm
+                                        Text {
+                                            width: parent.width
+                                            wrapMode: Text.Wrap
+                                            text: qsTr("Похоже на связь: %1").arg(proposal.modelData.title)
+                                            color: Theme.p.text
+                                            font.family: Theme.uiFont
+                                            font.pixelSize: Theme.font.md
+                                            font.weight: Font.DemiBold
+                                        }
+                                        Repeater {
+                                            model: proposal.modelData.evidence
+                                            delegate: Text {
+                                                required property string modelData
+                                                width: proposalColumn.width
+                                                wrapMode: Text.Wrap
+                                                text: "• " + modelData
+                                                color: Theme.p.muted
+                                                font.family: Theme.uiFont
+                                                font.pixelSize: Theme.font.sm
+                                            }
+                                        }
+                                        Row {
+                                            spacing: Theme.gap.sm
+                                            Field {
+                                                id: linkNote
+                                                width: Math.min(360, proposalColumn.width - 220)
+                                                implicitHeight: 30
+                                                placeholderText: qsTr("Описание, например: REST /api, порт 8000")
+                                            }
+                                            PlainButton {
+                                                kind: "primary"
+                                                implicitHeight: 30
+                                                text: qsTr("Подтвердить")
+                                                onClicked: Projects.confirmLink(proposal.modelData.id, linkNote.text)
+                                            }
+                                            PlainButton {
+                                                implicitHeight: 30
+                                                text: qsTr("Не связаны")
+                                                onClicked: Projects.rejectLink(proposal.modelData.id)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
-
-            // what happened here lately (from the event log)
-            Column {
-                objectName: "projectRecent"
-                visible: Feed.recent.length > 0
-                width: parent.width
-                spacing: Theme.gap.xxs
-                Text {
-                    bottomPadding: 6
-                    text: qsTr("Недавно")
-                    color: Theme.p.faint
-                    font.family: Theme.uiFont
-                    font.pixelSize: Theme.font.sm
-                    font.weight: Font.DemiBold
-                }
-                Repeater {
-                    model: Feed.recent
-                    delegate: Item {
-                        id: recentRow
-                        required property var modelData
-                        width: page.width
-                        height: 28
-                        Icon {
-                            x: 8
-                            anchors.verticalCenter: parent.verticalCenter
-                            name: recentRow.modelData.icon
-                            size: 14
-                            tint: recentRow.modelData.level === "error" ? Theme.p.error : Theme.p.faint
-                        }
-                        Text {
-                            x: 30
-                            width: parent.width - x - recentTime.width - 20
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: recentRow.modelData.title
-                            elide: Text.ElideRight
-                            color: Theme.p.text_soft
-                            font.family: Theme.uiFont
-                            font.pixelSize: Theme.font.md
-                        }
-                        Text {
-                            id: recentTime
-                            anchors.right: parent.right
-                            anchors.rightMargin: 10
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: recentRow.modelData.time
-                            color: Theme.p.faint
-                            font.family: Theme.uiFont
-                            font.pixelSize: Theme.font.sm
+                Column {
+                    id: nowSide
+                    objectName: "projectNow"
+                    width: cards.side
+                    spacing: Theme.gap.xl2
+                    Card {
+                        visible: Projects.processes.length > 0
+                        // what runs in the project's folder (the hub scans every few seconds)
+                        Column {
+                            objectName: "projectProcesses"
+                            width: parent.width
+                            spacing: Theme.gap.xxs
+                            Text {
+                                bottomPadding: 6
+                                text: qsTr("Процессы · %1").arg(Projects.processesSummary)
+                                color: Theme.p.faint
+                                font.family: Theme.uiFont
+                                font.pixelSize: Theme.font.sm
+                                font.weight: Font.DemiBold
+                            }
+                            Repeater {
+                                model: Projects.processes
+                                delegate: Item {
+                                    id: proc
+                                    required property var modelData
+                                    width: parent ? parent.width : 0
+                                    height: 34
+                                    HoverHandler { id: procHover }
+                                    Rectangle { anchors.fill: parent; radius: Theme.radius.md; color: procHover.hovered ? Theme.p.item_hover : "transparent" }
+                                    Icon {
+                                        id: procIcon
+                                        x: 10 + proc.modelData.depth * 16
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        name: proc.modelData.hub ? "layers" : "cpu"
+                                        size: 14
+                                        tint: proc.modelData.ports.length ? Theme.p.accent : Theme.p.faint
+                                    }
+                                    Text {
+                                        id: procName
+                                        objectName: "procName"
+                                        x: procIcon.x + 22
+                                        width: Math.max(0, Math.min(implicitWidth, ports.x - x - 12))
+                                        elide: Text.ElideRight
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: proc.modelData.name
+                                        color: Theme.p.text
+                                        font.family: Theme.uiFont
+                                        font.pixelSize: Theme.font.md
+                                    }
+                                    Text {
+                                        x: procName.x + procName.width + 8
+                                        width: Math.max(0, ports.x - x - 12)
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: proc.modelData.args
+                                        elide: Text.ElideRight
+                                        color: Theme.p.faint
+                                        font.family: Theme.monoFont
+                                        font.pixelSize: Theme.font.sm
+                                    }
+                                    Row {
+                                        id: ports
+                                        objectName: "procPorts"
+                                        anchors.right: stats.left
+                                        anchors.rightMargin: 12
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: Theme.gap.xs
+                                        Repeater {
+                                            model: proc.modelData.ports
+                                            delegate: AbstractButton {
+                                                id: port
+                                                required property int modelData
+                                                implicitWidth: portText.implicitWidth + 12
+                                                implicitHeight: 20
+                                                hoverEnabled: true
+                                                onClicked: Projects.openPort(modelData)
+                                                background: Rectangle {
+                                                    radius: Theme.radius.sm
+                                                    color: port.hovered ? Theme.p.item_selected : "transparent"
+                                                    border.color: Theme.p.hairline_strong
+                                                }
+                                                contentItem: Text {
+                                                    id: portText
+                                                    text: ":" + port.modelData
+                                                    color: Theme.p.accent
+                                                    horizontalAlignment: Text.AlignHCenter
+                                                    verticalAlignment: Text.AlignVCenter
+                                                    font.family: Theme.monoFont
+                                                    font.pixelSize: Theme.font.xs
+                                                }
+                                                ToolTip.visible: hovered
+                                                ToolTip.delay: 600
+                                                ToolTip.text: qsTr("Открыть http://localhost:%1").arg(modelData)
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        id: stats
+                                        anchors.right: stopButton.left
+                                        anchors.rightMargin: 8
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: [proc.modelData.cpu, proc.modelData.memory, proc.modelData.age].filter(s => !!s).join(" · ")
+                                        color: Theme.p.muted
+                                        font.family: Theme.uiFont
+                                        font.pixelSize: Theme.font.sm
+                                    }
+                                    IconButton {
+                                        id: stopButton
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 2
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        // the hub itself, and what it runs under (ВО95): the hub would refuse to end them
+                                        opacity: proc.modelData.hub || proc.modelData.holds_hub ? 0 : 1
+                                        enabled: !proc.modelData.hub && !proc.modelData.holds_hub
+                                        iconName: "power"
+                                        hoverTint: Theme.p.error
+                                        tip: qsTr("Завершить (вместе с дочерними)")
+                                        onClicked: Projects.askStopProcess(proc.modelData.pid)
+                                    }
+                                    ToolTip.visible: procHover.hovered && !stopButton.hovered
+                                    ToolTip.delay: 900
+                                    ToolTip.text: (proc.modelData.hub ? qsTr("Это сам хаб AFO\n")
+                                                   : proc.modelData.holds_hub ? qsTr("AFO работает под этим процессом\n") : "")
+                                                  + "PID " + proc.modelData.pid
+                                                  + (proc.modelData.folder ? qsTr(" · папка %1").arg(proc.modelData.folder) : "")
+                                                  + "\n" + proc.modelData.cmdline
+                                }
+                            }
                         }
                     }
-                }
-            }
-
-            // recent commits
-            Column {
-                visible: !!view.git.log && view.git.log.length > 0
-                width: parent.width
-                spacing: Theme.gap.xxs
-                Text {
-                    bottomPadding: 6
-                    text: qsTr("Последние коммиты")
-                    color: Theme.p.faint
-                    font.family: Theme.uiFont
-                    font.pixelSize: Theme.font.sm
-                    font.weight: Font.DemiBold
-                }
-                Repeater {
-                    model: view.git.log || []
-                    delegate: Item {
-                        id: commit
-                        required property var modelData
-                        width: page.width
-                        height: 30
-                        Icon { x: 8; anchors.verticalCenter: parent.verticalCenter; name: "commit"; size: 14; tint: Theme.p.faint }
-                        Text {
-                            id: sha
-                            x: 30
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: commit.modelData.sha
-                            color: Theme.p.muted
-                            font.family: Theme.monoFont
-                            font.pixelSize: Theme.font.sm
+                    Card {
+                        visible: !!view.git.changes && view.git.changes.length > 0
+                        // changed files
+                        Column {
+                            width: parent.width
+                            spacing: Theme.gap.xxs
+                            Text {
+                                bottomPadding: 6
+                                text: qsTr("Изменения")
+                                color: Theme.p.faint
+                                font.family: Theme.uiFont
+                                font.pixelSize: Theme.font.sm
+                                font.weight: Font.DemiBold
+                            }
+                            Repeater {
+                                model: view.git.changes || []
+                                delegate: AbstractButton {
+                                    id: change
+                                    required property var modelData
+                                    width: parent ? parent.width : 0
+                                    height: 32
+                                    hoverEnabled: true
+                                    onClicked: Projects.openFile(modelData.path, true)
+                                    background: Rectangle { radius: Theme.radius.md; color: change.hovered ? Theme.p.item_hover : "transparent" }
+                                    contentItem: Item {
+                                        GitMark {
+                                            id: changeMark
+                                            x: 10
+                                            width: 14
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            mark: change.modelData.mark
+                                        }
+                                        Text {
+                                            id: changeName
+                                            x: 32
+                                            width: Math.max(0, Math.min(implicitWidth, parent.width * 0.5))
+                                            elide: Text.ElideRight
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: change.modelData.name
+                                            color: Theme.p.text
+                                            font.family: Theme.uiFont
+                                            font.pixelSize: Theme.font.md
+                                            font.strikeout: change.modelData.deleted
+                                        }
+                                        Text {
+                                            x: changeName.x + changeName.width + 10
+                                            width: Math.max(0, parent.width - x - 110)
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: change.modelData.folder
+                                            elide: Text.ElideMiddle
+                                            color: Theme.p.faint
+                                            font.family: Theme.uiFont
+                                            font.pixelSize: Theme.font.sm
+                                        }
+                                        Text {
+                                            anchors.right: parent.right
+                                            anchors.rightMargin: 10
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: change.modelData.label
+                                            color: changeMark.colour
+                                            font.family: Theme.uiFont
+                                            font.pixelSize: Theme.font.sm
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        Text {
-                            x: sha.x + 72
-                            width: parent.width - x - who.width - 20
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: commit.modelData.subject
-                            elide: Text.ElideRight
-                            color: Theme.p.text_soft
-                            font.family: Theme.uiFont
-                            font.pixelSize: Theme.font.md
+                    }
+                    Card {
+                        visible: Feed.recent.length > 0
+                        // what happened here lately (from the event log)
+                        Column {
+                            objectName: "projectRecent"
+                            width: parent.width
+                            spacing: Theme.gap.xxs
+                            Text {
+                                bottomPadding: 6
+                                text: qsTr("Недавно")
+                                color: Theme.p.faint
+                                font.family: Theme.uiFont
+                                font.pixelSize: Theme.font.sm
+                                font.weight: Font.DemiBold
+                            }
+                            Repeater {
+                                model: Feed.recent
+                                delegate: Item {
+                                    id: recentRow
+                                    required property var modelData
+                                    width: parent ? parent.width : 0
+                                    height: 28
+                                    Icon {
+                                        x: 8
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        name: recentRow.modelData.icon
+                                        size: 14
+                                        tint: recentRow.modelData.level === "error" ? Theme.p.error : Theme.p.faint
+                                    }
+                                    Text {
+                                        x: 30
+                                        width: parent.width - x - recentTime.width - 20
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: recentRow.modelData.title
+                                        elide: Text.ElideRight
+                                        color: Theme.p.text_soft
+                                        font.family: Theme.uiFont
+                                        font.pixelSize: Theme.font.md
+                                    }
+                                    Text {
+                                        id: recentTime
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 10
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: recentRow.modelData.time
+                                        color: Theme.p.faint
+                                        font.family: Theme.uiFont
+                                        font.pixelSize: Theme.font.sm
+                                    }
+                                }
+                            }
                         }
-                        Text {
-                            id: who
-                            anchors.right: parent.right
-                            anchors.rightMargin: 10
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: commit.modelData.author + " · " + commit.modelData.when
-                            color: Theme.p.faint
-                            font.family: Theme.uiFont
-                            font.pixelSize: Theme.font.sm
+                    }
+                    Card {
+                        visible: !!view.git.log && view.git.log.length > 0
+                        // recent commits
+                        Column {
+                            width: parent.width
+                            spacing: Theme.gap.xxs
+                            Text {
+                                bottomPadding: 6
+                                text: qsTr("Последние коммиты")
+                                color: Theme.p.faint
+                                font.family: Theme.uiFont
+                                font.pixelSize: Theme.font.sm
+                                font.weight: Font.DemiBold
+                            }
+                            Repeater {
+                                model: view.git.log || []
+                                delegate: Item {
+                                    id: commit
+                                    required property var modelData
+                                    width: parent ? parent.width : 0
+                                    height: 30
+                                    Icon { x: 8; anchors.verticalCenter: parent.verticalCenter; name: "commit"; size: 14; tint: Theme.p.faint }
+                                    Text {
+                                        id: sha
+                                        x: 30
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: commit.modelData.sha
+                                        color: Theme.p.muted
+                                        font.family: Theme.monoFont
+                                        font.pixelSize: Theme.font.sm
+                                    }
+                                    Text {
+                                        x: sha.x + 72
+                                        width: parent.width - x - who.width - 20
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: commit.modelData.subject
+                                        elide: Text.ElideRight
+                                        color: Theme.p.text_soft
+                                        font.family: Theme.uiFont
+                                        font.pixelSize: Theme.font.md
+                                    }
+                                    Text {
+                                        id: who
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 10
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: commit.modelData.author + " · " + commit.modelData.when
+                                        color: Theme.p.faint
+                                        font.family: Theme.uiFont
+                                        font.pixelSize: Theme.font.sm
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Card {
+                        visible: Projects.deletedFiles.length > 0
+                        // files gone from the disk whose versions the hub keeps (stage 26): a click opens the file's history
+                        Column {
+                            objectName: "projectDeleted"
+                            width: parent.width
+                            spacing: Theme.gap.xxs
+                            Text {
+                                bottomPadding: 6
+                                text: qsTr("Удалённые файлы")
+                                color: Theme.p.faint
+                                font.family: Theme.uiFont
+                                font.pixelSize: Theme.font.sm
+                                font.weight: Font.DemiBold
+                            }
+                            Repeater {
+                                model: Projects.deletedFiles
+                                delegate: AbstractButton {
+                                    id: gone
+                                    objectName: "deletedFile"
+                                    required property var modelData
+                                    width: parent ? parent.width : 0
+                                    height: 32
+                                    hoverEnabled: true
+                                    onClicked: view.showHistory(modelData.path)
+                                    ToolTip.visible: hovered
+                                    ToolTip.delay: 700
+                                    ToolTip.text: qsTr("История файла: его версии, вернуть любую")
+                                    background: Rectangle { radius: Theme.radius.md; color: gone.hovered ? Theme.p.item_hover : "transparent" }
+                                    contentItem: Item {
+                                        Icon {
+                                            x: 10
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            name: "trash"
+                                            size: 14
+                                            tint: Theme.p.faint
+                                        }
+                                        Text {
+                                            id: goneName
+                                            x: 32
+                                            width: Math.max(0, Math.min(implicitWidth, parent.width * 0.5))
+                                            elide: Text.ElideRight
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: gone.modelData.name
+                                            color: Theme.p.text
+                                            font.family: Theme.uiFont
+                                            font.pixelSize: Theme.font.md
+                                            font.strikeout: true
+                                        }
+                                        Text {
+                                            x: goneName.x + goneName.width + 10
+                                            width: Math.max(0, parent.width - x - 150)
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: gone.modelData.folder
+                                            elide: Text.ElideMiddle
+                                            color: Theme.p.faint
+                                            font.family: Theme.uiFont
+                                            font.pixelSize: Theme.font.sm
+                                        }
+                                        Text {
+                                            anchors.right: parent.right
+                                            anchors.rightMargin: 10
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: gone.modelData.when
+                                            color: Theme.p.faint
+                                            font.family: Theme.uiFont
+                                            font.pixelSize: Theme.font.sm
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1157,10 +1236,37 @@ Item {
 
         Rectangle {
             id: fileHead
+            objectName: "fileHead"
+            // a narrow head: the file's name before the marks - the less used go into «Ещё» (Д4.3, З19: the name
+            // was squeezed to «src….py» beside seven marks)
+            readonly property bool tight: width < 820
             y: tabBar.height
             width: parent.width
             height: 44
             color: Theme.p.code_head
+            MenuPopup {
+                id: fileMore
+                objectName: "fileMoreMenu"
+                menuWidth: 300
+                below: true
+                items: [
+                    !view.file.binary ? { id: "history", icon: "history", name: qsTr("История файла") } : null,
+                    !view.file.binary && !view.file.missing && App.currentId !== ""
+                        ? { id: "pin", icon: "pin", name: qsTr("Закрепить в контексте чата") } : null,
+                    !view.file.binary && !view.file.diffMode && !view.file.missing
+                        ? { id: "copy", icon: "copy", name: qsTr("Копировать содержимое") } : null,
+                    !view.file.missing ? { id: "code", icon: "code", name: qsTr("Открыть в VS Code") } : null,
+                    { id: "folder", icon: "external",
+                      name: Qt.platform.os === "osx" ? qsTr("Показать в Finder") : qsTr("Показать в проводнике") }
+                ].filter(item => item !== null)
+                onChosen: (id) => {
+                    if (id === "history") view.showHistory(view.file.path)
+                    else if (id === "pin") App.pinFile(Projects.currentId, view.file.path)
+                    else if (id === "copy") Projects.copyFile()
+                    else if (id === "code") Projects.openInCode(view.editing ? Editor.line : (view.file.gotoLine || 1))
+                    else if (id === "folder") Projects.openFolder(view.file.path)
+                }
+            }
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.p.hairline }
             IconButton {
                 id: back
@@ -1254,7 +1360,7 @@ Item {
                 }
                 IconButton {
                     objectName: "fileHistory"
-                    visible: !view.file.binary
+                    visible: !view.file.binary && !fileHead.tight
                     anchors.verticalCenter: parent.verticalCenter
                     iconName: "history"
                     tip: qsTr("История файла: все его версии, которые видел хаб, — сравнить и вернуть")
@@ -1271,14 +1377,14 @@ Item {
                 }
                 IconButton {
                     objectName: "pinFile"
-                    visible: !view.file.binary && !view.file.missing && App.currentId !== ""
+                    visible: !view.file.binary && !view.file.missing && App.currentId !== "" && !fileHead.tight
                     anchors.verticalCenter: parent.verticalCenter
                     iconName: "pin"
                     tip: qsTr("Закрепить в контексте открытого чата: «%1»").arg(App.currentTitle)
                     onClicked: App.pinFile(Projects.currentId, view.file.path)
                 }
                 IconButton {
-                    visible: !view.file.binary && !view.file.diffMode && !view.file.missing
+                    visible: !view.file.binary && !view.file.diffMode && !view.file.missing && !fileHead.tight
                     anchors.verticalCenter: parent.verticalCenter
                     iconName: "copy"
                     tip: qsTr("Копировать содержимое")
@@ -1286,17 +1392,27 @@ Item {
                 }
                 IconButton {
                     objectName: "openInCode"
-                    visible: !view.file.missing
+                    visible: !view.file.missing && !fileHead.tight
                     anchors.verticalCenter: parent.verticalCenter
                     iconName: "code"
                     tip: view.editing ? qsTr("Открыть в VS Code на строке курсора") : qsTr("Открыть в VS Code")
                     onClicked: Projects.openInCode(view.editing ? Editor.line : (view.file.gotoLine || 1))
                 }
                 IconButton {
+                    visible: !fileHead.tight
                     anchors.verticalCenter: parent.verticalCenter
                     iconName: "external"
                     tip: Qt.platform.os === "osx" ? qsTr("Показать в Finder") : qsTr("Показать в проводнике")
                     onClicked: Projects.openFolder(view.file.path)
+                }
+                IconButton {
+                    id: fileMoreButton
+                    objectName: "fileMore"
+                    visible: fileHead.tight
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconName: "dots"
+                    tip: qsTr("Ещё")
+                    onClicked: { fileMore.anchor = fileMoreButton; fileMore.open() }
                 }
                 IconButton {
                     anchors.verticalCenter: parent.verticalCenter
