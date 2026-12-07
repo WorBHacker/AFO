@@ -444,7 +444,9 @@ app.exec()
 def test_an_app_the_finder_starts_has_its_icon_in_the_menu_bar(tmp_path):
     """M5.4д on the real Mac: AFO.app started as the Finder starts it (LaunchServices: `open`, behind the person's
     program) shows its tray icon in the menu bar - one item the Mac lists for the app (AXExtrasMenuBar). With the
-    launcher that exec'd into Python there was none. A bundle id of its own: the installed AFO is not touched."""
+    launcher that exec'd into Python there was none. First the same program run from here, not by LaunchServices:
+    a Mac that shows no item of it either has no menu bar for it (GitHub's macOS: no item at all) - nothing to
+    check there. A bundle id of its own: the installed AFO is not touched."""
     import sysconfig
     import time
 
@@ -453,26 +455,37 @@ def test_an_app_the_finder_starts_has_its_icon_in_the_menu_bar(tmp_path):
     from hub import computer_mac as mac
 
     app = python_app(tmp_path / "AFO.app", TRAY, bundle_id="local.afo.test.menubar")
-    said = tmp_path / "tray.txt"
-    subprocess.run(["open", "-n", "-g", str(app), "--args", str(said), sysconfig.get_paths()["purelib"]], check=True)
-    pid = None
-    try:
+    site = sysconfig.get_paths()["purelib"]
+
+    def started(said: Path) -> int:
         end = time.monotonic() + 60
         while time.monotonic() < end and not (said.exists() and "shown" in said.read_text("utf-8")):
             time.sleep(0.2)
-        pid = int(said.read_text("utf-8").split()[0])
-        assert os.path.realpath(psutil.Process(pid).exe()) == os.path.realpath(app / "Contents" / "MacOS" / "AFO")
+        return int(said.read_text("utf-8").split()[0])
 
-        def items() -> int:
+    def items(pid: int) -> int:
+        end, count = time.monotonic() + 10, 0
+        while time.monotonic() < end and not count:
             bar = mac._attribute(mac._application(pid), "AXExtrasMenuBar")
-            return len(mac._attribute(bar, "AXChildren") or []) if bar is not None else 0
-
-        end = time.monotonic() + 10
-        while time.monotonic() < end and not items():
+            count = len(mac._attribute(bar, "AXChildren") or []) if bar is not None else 0
             time.sleep(0.3)
-        assert items() == 1
+        return count
+
+    pids = []
+    try:
+        shell = tmp_path / "shell.txt"  # the control: no LaunchServices, no exec - an item wherever there is a bar
+        subprocess.Popen([str(app / "Contents" / "MacOS" / "python"), "-m", "app", str(shell), site],
+                         cwd=app / "Contents" / "Resources")  # fmt: skip
+        pids.append(started(shell))
+        if not items(pids[-1]):
+            pytest.skip("this Mac shows no menu-bar item of a program started without LaunchServices either")
+        finder = tmp_path / "finder.txt"
+        subprocess.run(["open", "-n", "-g", str(app), "--args", str(finder), site], check=True)
+        pids.append(started(finder))
+        assert os.path.realpath(psutil.Process(pids[-1]).exe()) == os.path.realpath(app / "Contents" / "MacOS" / "AFO")
+        assert items(pids[-1]) == 1
     finally:
-        if pid:
+        for pid in pids:
             with contextlib.suppress(psutil.Error):
                 psutil.Process(pid).terminate()
         subprocess.run([LSREGISTER, "-u", str(app)], capture_output=True)

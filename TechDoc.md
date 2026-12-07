@@ -9795,7 +9795,11 @@ Mac ничего не запускалось, номера строк — на `
         - `test_the_launcher_runs_python_inside_itself`: процесс — сам запускатель; проверяются `sys.executable`,
           `sys.prefix`, папка, аргументы и код выхода;
         - `test_an_app_the_finder_starts_has_its_icon_in_the_menu_bar`: `open -n -g`, свой идентификатор, один пункт
-          `AXExtrasMenuBar`. Нужен «Универсальный доступ», в CI тест пропускается;
+          `AXExtrasMenuBar`. Нужен «Универсальный доступ». Найдено CI (fcc18d1): у процесса тестов на машине GitHub
+          (macos-26) «Универсальный доступ» есть, процесс окна там — запускатель, но пунктов в строке меню — 0.
+          Поэтому сначала контроль: та же программа, запущенная без LaunchServices (на этом Mac — один пункт).
+          Нет пункта и у контроля — строки меню для неё на этом Mac нет, тест пропускается словами; есть у
+          контроля и нет при запуске как из Finder — тест падает;
         - `test_the_window_inside_the_launcher_is_afos_own_and_its_update_ends_it`: настоящие процессы — окно, «хаб»
           и Python другой программы (его не трогают);
         - `test_the_launcher_runs_the_programs_python_from_its_folder`: запасной `exec` и его слова;
