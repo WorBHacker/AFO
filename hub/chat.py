@@ -1898,8 +1898,8 @@ class ChatService:
         except memory.MemoryError_ as exc:
             return str(exc), True
         await self._bus.publish("memory.changed", {"fact_id": kept["id"]}, persist=False)
-        return (f"Kept for good (fact {kept['id']}). The user sees it in AFO's memory («Память агента») and may "
-                "change or delete it.", False)  # fmt: skip
+        return (f"Kept for good (fact {kept['id']}). The user sees it in AFO's memory "
+                "(«Память агента») and may change or delete it.", False)  # fmt: skip  # i18n: keep
 
     async def _on_its_own(self, conversation_id: str) -> bool:
         """An autonomous run the user let go on by itself: «Авто» (autonomy "free") or «Полный» ("full")."""
