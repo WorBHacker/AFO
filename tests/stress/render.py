@@ -1,6 +1,7 @@
 """What drawing the window costs, measured on the screen of this computer (Design.md, Д6.1): the window on the tests'
 fake hub, drawn each way in a process of its own (the drawing is chosen before the first window), goes through four
-states - standing with the 1000-message chat open, scrolling it, a 960×960 clip playing over it, hidden in the tray.
+states - standing with the 1000-message chat open, scrolling it, a 960×960 clip playing over it, hidden in the tray -
+and shown again from there (how long its first frame took).
 
 From outside, by Windows' counters (as hub/gpu_prefs reads them): the window's and dwm's video memory on each adapter
 (its own and shared), how busy each engine of each adapter is kept by them, the window's private memory and CPU. The
@@ -222,6 +223,19 @@ def window(way: str, clip: str) -> None:
     late.start()
     wait(PHASE_S)
     say(phase="hidden", at="end", frames=len(frames.at) - before, **late.stop())
+
+    # 5. shown again from the tray: how long to its first frame, and what it holds then
+    before, began = len(frames.at), time.perf_counter()
+    shown.show()
+    while len(frames.at) == before and time.perf_counter() - began < 10:
+        qapp.processEvents()
+        time.sleep(0.002)
+    again_ms = round((frames.at[before] - began) * 1000) if len(frames.at) > before else -1
+    wait(2.0)
+    say(phase="again", at="begin")
+    late.start()
+    wait(PHASE_S)
+    say(phase="again", at="end", first_frame_ms=again_ms, **late.stop())
     say(event="done", warnings=len(quick.warnings))
     os._exit(0)  # past the fake client's threads, as tests/shots does
 

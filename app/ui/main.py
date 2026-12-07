@@ -182,6 +182,9 @@ class QuickApp:
             raise RuntimeError("the QML window did not load: " + "; ".join(self.warnings))
         self.window: QWindow | None = roots[0]
         self.frost.window = self.window
+        if QQuickWindow.sceneGraphBackend() != "software":  # drawn by graphics (Design.md, Д6.6): hidden in the tray,
+            self.window.setPersistentGraphics(False)  # the window gives its video memory back - device, swap chain,
+            self.window.setPersistentSceneGraph(False)  # textures - and takes it again when shown
         native_frame_touches(self.window)
         self.snap = snap.install(app, self.window)  # Windows' snapping to edges and corners, Win+arrows
         self.stop_key = install_stop_key(app, self.window, self.controller.computer_view)  # Ctrl+Alt+End (D41)
