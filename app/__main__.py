@@ -56,7 +56,8 @@ def main(argv: list[str] | None = None) -> int:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
     # what draws the window (Design.md, Д6): the one AFO reads and keeps the mark of a window that never drew (Д6.3)
     root = paths.root if lock is not None else None
-    drawing = graphics.choose(QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat), root)
+    adapters = graphics.found_adapters()
+    drawing = graphics.choose(QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat), root, adapters)
     graphics.use(drawing)
     app = QApplication(sys.argv[:1])  # QtWidgets for the tray icon and its menu (D21); QML runs on it
     app.setApplicationName("AFO")
@@ -72,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
     quick = QuickApp(app, paths, connect=not args.smoke, hidden=hidden)
     if drawing.index >= 0 and root is not None:  # drawn by graphics: its mark from its showing to its first frame
         graphics.FirstFrame(quick.window, root, drawing.way)
-    quick.controller.graphics_fell = drawing.fell
+    quick.controller.use_drawing(drawing, adapters)  # «Отрисовка» says it; a fall is told once (Д6.3, Д6.4)
     if single is not None:
         quick.single = single
         single.asked.connect(quick.asked)

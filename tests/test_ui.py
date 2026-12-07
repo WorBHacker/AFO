@@ -14407,6 +14407,72 @@ def test_cozy_scenes_are_a_setting_of_the_look_and_off_the_plain_marks_stand_in_
         quick.close()
 
 
+def test_what_draws_the_window_is_a_setting_of_the_look_and_another_way_opens_it_again(qapp, tmp_path, monkeypatch):
+    """Design.md, Д6.4: «Настройки → Вид → Отрисовка» - «Авто», «Процессор», «Встроенная графика», «Видеокарта»;
+    the row says what draws now and why. A way that draws otherwise than now is kept in app.ini and the window opens
+    again (as for a language); one that draws the same is only kept; a way this computer has not is faint, saying so,
+    and not kept. A chosen way is tried again after a fall (Д6.3). «Перенос настроек» carries it, kept for the
+    window's next start: a loaded file does not reopen the window."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui import graphics
+    from app.ui.main import QuickApp
+    from app.ui.transfer_view import window_part
+    from tests.test_graphics import CARD_ONLY, USERS_PC
+
+    def options():
+        segmented = quick.window.findChild(QObject, "render")
+        return {b.property("modelData")["id"]: b for b in segmented.childItems() if b.property("modelData")}
+
+    restarted = []
+    monkeypatch.setattr(QuickApp, "restart", lambda _self: restarted.append(True))  # a real one starts a real AFO
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    app = quick.controller
+    try:
+        window = quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.use_drawing(graphics.decide("auto", USERS_PC), USERS_PC)  # the user's PC: both screens on the card
+        window.show()
+        app.openUi("settings-look")
+        settings = window.findChild(QObject, "settingsWindow")
+        wait_until(lambda: settings.property("opened"))
+        segmented = window.findChild(QObject, "render")
+        assert list(options()) == ["auto", "cpu", "integrated", "card"] and segmented.property("value") == "auto"
+        said = "Сейчас рисует: процессор — экраны подключены к видеокарте, её память остаётся моделям"
+        assert app.renderNow == said and item_saying(settings.property("contentItem"), said) is not None
+        assert not any(b.property("modelData").get("tip") for b in options().values())  # all four are here
+        QMetaObject.invokeMethod(options()["cpu"], "click")  # the processor draws already: kept, not opened again
+        assert app.settings.value("ui/render") == "cpu" and segmented.property("value") == "cpu" and restarted == []
+        app.settings.setValue(graphics.FELL_SETTING, "card")  # the card fell once (Д6.3)
+        QMetaObject.invokeMethod(options()["card"], "click")  # drawn otherwise: the window opens again
+        wait_until(lambda: restarted == [True])
+        assert app.settings.value("ui/render") == "card" and app.settings.value(graphics.FELL_SETTING) is None
+        app.use_drawing(graphics.decide("card", USERS_PC), USERS_PC)  # the window opened again, on the card
+        assert app.renderNow == "Сейчас рисует: видеокарта (RTX 5080)"
+        app.use_drawing(graphics.decide("auto", CARD_ONLY), CARD_ONLY)  # a computer without integrated graphics
+        absent = options()["integrated"].property("modelData")
+        assert absent["tip"] == "Встроенной графики на этом компьютере нет"
+        QMetaObject.invokeMethod(options()["integrated"], "click")
+        assert app.settings.value("ui/render") == "card" and app.flashText == absent["tip"] and restarted == [True]
+
+        transfer = app.transfer_view
+        target = tmp_path / "all.json"
+        transfer.exportTo(target.as_uri())
+        wait_until(lambda: not app.bg.busy and target.exists())
+        assert json.loads(target.read_text(encoding="utf-8"))["window"]["ui/render"] == "card"
+        part = window_part({"ui/render": "auto"}, transfer._window_now(), app.models)
+        assert [(i["what"], i["action"], i["detail"]) for i in part["items"]] == [
+            ("отрисовка окна (со следующего запуска окна)", "change", "авто")]  # fmt: skip
+        transfer._apply_window({"ui/render": "auto"}, part)
+        assert app.settings.value("ui/render") == "auto" and segmented.property("value") == "auto"
+        assert restarted == [True]  # kept for the next start
+        assert window_part({"ui/render": "fast"}, transfer._window_now(), app.models)["items"][0]["action"] == "skip"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_models_question_in_a_chat_and_the_chats_rights_chip(qapp):
     """2026-10-28 (the user's word): a chat's model asks with answers to pick - the card over the input has them as
     buttons, the input answers it too; the chat's rights are a chip of the input, each explained; an agent's question
@@ -17633,8 +17699,15 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
                 return True
             return None
 
+        def render_absent(key):
+            """«Отрисовка» (Design.md, Д6.4): a way this computer has not is refused in words, the choice stays."""
+            if key in ("integrated", "card") and "на этом компьютере нет" in app.flashText:
+                app._set_flash("")
+                return True
+            return None
+
         expect = {"language": lambda key: key == i18n.language() or wait_until(lambda: restarted) is None,
-                  "chatMode": chat_mode, "agentTool": one_tool_kept}  # fmt: skip
+                  "chatMode": chat_mode, "agentTool": one_tool_kept, "render": render_absent}  # fmt: skip
         seen, broken = set(), []
 
         def go(root):

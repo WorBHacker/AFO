@@ -1,8 +1,8 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-// Settings → «Вид» (Д2.3): the window's language (it opens again in it, 10.5), its theme, its moves and its
-// «уютные сценки» (Д5.3).
+// Settings → «Вид» (Д2.3): the window's language (it opens again in it, 10.5), its theme, what draws it (Д6.4: it
+// opens again too), its moves and its «уютные сценки» (Д5.3).
 SettingsPage {
     id: sheet
     objectName: "settingsLook"
@@ -33,6 +33,19 @@ SettingsPage {
                 ]
                 value: Theme.mode
                 onPicked: (id) => App.setTheme(id)
+            }
+        }
+        // what draws the window (Design.md, Д6): chosen as it starts - another way, and it opens again
+        SettingRow {
+            title: qsTr("Отрисовка")
+            hint: App.renderNow
+            more: qsTr("«Авто» — встроенная графика, если экраны подключены к ней (ноутбук), иначе процессор: видеокарта остаётся моделям. «Видеокарта» прокручивает плавнее, но держит в её памяти около 60–100 МБ. Окно откроется заново; разговоры и агенты в хабе продолжат работу.")
+            below: true
+            Segmented {
+                objectName: "render"
+                options: App.renderOptions
+                value: App.renderWord
+                onPicked: (id) => App.setRender(id)
             }
         }
         // less motion (Д1.5) by the person's word: at once, the window is not opened again

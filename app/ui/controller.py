@@ -31,7 +31,7 @@ from .. import palette, presenter
 from ..events import EventThread
 from ..hub_client import HubClient, HubError, connect, wanted_port
 from ..tasks import Background
-from . import commands, mentions, rows
+from . import commands, graphics, mentions, rows
 from .activity import Activity
 from .agent_keys_view import AgentKeys
 from .agents import Agents
@@ -82,6 +82,17 @@ THINK_TICK_MS = 100
 FLASH_MS = 6000
 MOVED_FLASH_MS = 20000  # the hub on another port (43.9): long enough to read and note the address
 FELL_FLASH_MS = 15000  # the window fell back to the processor (Design.md, Д6.3)
+# «Настройки → Вид → Отрисовка» (Design.md, Д6.4): what draws the window, and why the window says it does
+RENDER_NAMES = {"auto": N_("Авто"), "cpu": N_("Процессор"), "integrated": N_("Встроенная графика"),
+                "card": N_("Видеокарта")}  # fmt: skip
+RENDER_WHY = {
+    "screens-integrated": N_("экраны подключены к ней, видеокарта остаётся моделям"),
+    "screens-card": N_("экраны подключены к видеокарте, её память остаётся моделям"),
+    "none": N_("выбранной графики на этом компьютере нет"),
+    "fell": N_("прошлый запуск на графике не показал окно"),
+}
+RENDER_ABSENT = {"integrated": N_("Встроенной графики на этом компьютере нет"),
+                 "card": N_("Видеокарты на этом компьютере нет")}  # fmt: skip
 FELL_SAID = {  # the way the last start was drawn with and never showed the window
     "card": N_(
         "Прошлый запуск на видеокарте не показал окно — теперь рисует процессор. Попробовать снова: "
@@ -241,6 +252,9 @@ class Controller(QObject):
         shown = str(settings.value("ui/scenes", "on")).strip().lower() not in ("off", "false")  # a file's word too
         self.scenes = Scenes(shown=shown, parent=self)
         self.graphics_fell = ""  # set by `python -m app`: the drawing this start fell back from, told once (Д6.3)
+        # what draws this run and the adapters it was chosen from (`use_drawing`); the tests' window - the processor
+        self._drawing = graphics.Drawing("cpu", why="the tests", reason="elsewhere")
+        self._adapters: list[dict] = []
         self.bg = Background(self)
         self.bg.error.connect(self.show_error)
         self.client: HubClient | None = None
@@ -2747,6 +2761,59 @@ class Controller(QObject):
         """«Настройки → Вид → Уютные сценки» (Д5.3): kept in app.ini; off - the plain marks in their places, at once."""
         self.settings.setValue("ui/scenes", "on" if on else "off")
         self.scenes.setShown(on)
+
+    renderChanged = Signal()
+
+    def use_drawing(self, drawing: graphics.Drawing, adapters: list[dict]) -> None:
+        """What `python -m app` chose before the window, and from which adapters (Д6.2)."""
+        self._drawing, self._adapters = drawing, list(adapters)
+        self.graphics_fell = drawing.fell
+        self.renderChanged.emit()
+
+    @Property(str, notify=renderChanged)
+    def renderWord(self) -> str:
+        """The person's word: auto, cpu, integrated, card."""
+        return graphics.asked(self.settings)
+
+    @Property(str, notify=renderChanged)
+    def renderNow(self) -> str:
+        """What draws the window now, and why so when it is not plainly the person's word."""
+        drawing = self._drawing
+        said = tr("Сейчас рисует: {way}", way=tr(RENDER_NAMES[drawing.way]).lower())
+        if drawing.adapter:
+            said += f" ({drawing.adapter})"
+        if drawing.reason in RENDER_WHY:
+            said += " — " + tr(RENDER_WHY[drawing.reason])
+        return said
+
+    @Property(list, notify=renderChanged)
+    def renderOptions(self) -> list:
+        """The four ways; one this computer has not - faint, saying so."""
+        here = graphics.present(self._adapters)
+        return [{"id": way, "name": tr(name), **({"tip": tr(RENDER_ABSENT[way])} if way in RENDER_ABSENT
+                                                 and way not in here else {})}
+                for way, name in RENDER_NAMES.items()]  # fmt: skip
+
+    def keep_render(self, word: str) -> bool:
+        """The word kept in app.ini (a fallen way is tried again, Д6.3); whether this run draws otherwise."""
+        self.settings.setValue(graphics.SETTING, word)
+        graphics.chosen_again(self.settings)
+        self.settings.sync()
+        self.renderChanged.emit()
+        target = graphics.decide(word, self._adapters)
+        return (target.way, target.index) != (self._drawing.way, self._drawing.index)
+
+    @Slot(str)
+    def setRender(self, word: str) -> None:
+        """«Настройки → Вид → Отрисовка» (Д6.4): kept; drawn otherwise - the window opens again (as for a language,
+        10.5), the hub, its chats and agents go on. A way this computer has not is not kept: the window says so."""
+        if word not in RENDER_NAMES:
+            return
+        if word in RENDER_ABSENT and word not in graphics.present(self._adapters):
+            self.flash(tr(RENDER_ABSENT[word]))
+            return
+        if self.keep_render(word):
+            self.restartRequested.emit()
 
     @Property(str, constant=True)
     def language(self) -> str:

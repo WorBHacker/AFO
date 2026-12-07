@@ -54,6 +54,7 @@ class Drawing:
     adapter: str = ""  # its name
     why: str = ""  # for the window's log
     fell: str = ""  # the way the last start was drawn with and never showed the window - found at this start
+    reason: str = ""  # for the window's words: word, screens-integrated, screens-card, none, fell, elsewhere
 
 
 def asked(settings: QSettings) -> str:
@@ -68,23 +69,28 @@ def decide(word: str, adapters: list[dict[str, Any]]) -> Drawing:
     integrated = [(i, a) for i, a in hardware if a.get("dedicated_mib", 0) < CARD_MIB]
     cards = [(i, a) for i, a in hardware if a.get("dedicated_mib", 0) >= CARD_MIB]
 
-    def first(group: list[tuple[int, dict[str, Any]]], way: str, why: str) -> Drawing:
+    def first(group: list[tuple[int, dict[str, Any]]], way: str, why: str, reason: str) -> Drawing:
         i, a = min(group, key=lambda found: (not found[1].get("outputs"), found[0]))  # the one with the screens
-        return Drawing(way, i, str(a.get("name", "")), why)
+        return Drawing(way, i, str(a.get("name", "")), why, reason=reason)
 
     if word == "cpu":
-        return Drawing("cpu", why="the person's word")
+        return Drawing("cpu", why="the person's word", reason="word")
     if word in ("integrated", "card"):
         group = integrated if word == "integrated" else cards
         if group:
-            return first(group, word, "the person's word")
-        return Drawing("cpu", why=f"asked for {word}, there is none")
+            return first(group, word, "the person's word", "word")
+        return Drawing("cpu", why=f"asked for {word}, there is none", reason="none")
     showing = [(i, a) for i, a in hardware if a.get("outputs")]
     if showing and all(a.get("dedicated_mib", 0) < CARD_MIB for _i, a in showing):
-        return first(showing, "integrated", "the screens hang on the integrated graphics")
+        return first(showing, "integrated", "the screens hang on the integrated graphics", "screens-integrated")
     if showing:
-        return Drawing("cpu", why="the screens hang on the graphics card")
-    return Drawing("cpu", why="no graphics adapter shows the screens")
+        return Drawing("cpu", why="the screens hang on the graphics card", reason="screens-card")
+    return Drawing("cpu", why="no graphics adapter shows the screens", reason="elsewhere")
+
+
+def present(adapters: list[dict[str, Any]]) -> set[str]:
+    """The ways this computer has: the processor always, the integrated graphics, a graphics card."""
+    return {"cpu", *(decide(way, adapters).way for way in ("integrated", "card"))}
 
 
 def found_adapters() -> list[dict[str, Any]]:
@@ -117,12 +123,13 @@ def choose(settings: QSettings, root: Path | None = None, adapters: list[dict[st
             mark.unlink(missing_ok=True)
             log.warning("the last start, drawn by %s, never showed the window: the processor draws", fresh)
     if sys.platform != "win32":
-        return Drawing("cpu", why="Metal comes with Д8.3" if sys.platform == "darwin" else "not Windows")
+        return Drawing("cpu", why="Metal comes in the Mac branch" if sys.platform == "darwin" else "not Windows",
+                       reason="elsewhere")  # fmt: skip
     drawing = decide(asked(settings), found_adapters() if adapters is None else adapters)
     fell = str(settings.value(FELL_SETTING, "") or "")
     if drawing.way != "cpu" and drawing.way == fell:
         return Drawing("cpu", why=f"a start drawn by {fell} never showed the window; not tried until chosen again",
-                       fell=fresh)  # fmt: skip
+                       fell=fresh, reason="fell")  # fmt: skip
     return drawing
 
 
