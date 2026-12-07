@@ -34,7 +34,15 @@ WINDOW_KEYS = {"ui/theme": N_("тема"), "ui/motion": N_("движение о�
                "chat/priority": N_("подбор модели: что важнее"),
                "chat/model": N_("модель нового чата"), "chat/effort": N_("глубина размышлений"),
                LEVEL_KEY: N_("режим новой задачи агента")}  # fmt: skip
-LAYOUT_KEYS = {"ui/sidebarWidth": N_("ширина боковой панели"), "projects/chatsHeight": N_("высота «Чаты проекта»"),
+# the sidebar: each mode its own width (Design.md, Д3.3); «ui/sidebarWidth» - the width of a mode not dragged on its
+# own (the one width before, and still in older files)
+SIDEBAR_KEYS = {f"ui/sidebarWidth/{mode}": mode for mode in ("chats", "projects", "agent", "studio")}
+LAYOUT_KEYS = {"ui/sidebarWidth": N_("ширина боковой панели"),
+               "ui/sidebarWidth/chats": N_("ширина боковой панели в «Чатах»"),
+               "ui/sidebarWidth/projects": N_("ширина боковой панели в «Проектах»"),
+               "ui/sidebarWidth/agent": N_("ширина боковой панели в «Агенте»"),
+               "ui/sidebarWidth/studio": N_("ширина боковой панели в «Студии»"),
+               "projects/chatsHeight": N_("высота «Чаты проекта»"),
                "terminals/height": N_("высота панели терминалов"), "terminals/open": N_("панель терминалов открыта"),
                "quick/maximized": N_("окно во весь экран")}  # fmt: skip
 FLAGS = ("terminals/open", "quick/maximized")
@@ -176,7 +184,8 @@ class TransferView(QObject):
             now[key] = switch_value(self.app.settings.value(key, default)) or ("true" if default else "false")
         terminals = self.app.terminals
         layout = {
-            "ui/sidebarWidth": self.app.sidebarWidth,
+            "ui/sidebarWidth": self.app.sidebar_start(),
+            **{key: self.app.sidebar_width_of(mode) for key, mode in SIDEBAR_KEYS.items()},  # None: not dragged
             "projects/chatsHeight": self.app.projectChatsHeight,
             "terminals/height": terminals.panelHeight,
             "terminals/open": terminals.panelOpen,
@@ -383,7 +392,9 @@ class TransferView(QObject):
             elif key == "editor/complete":
                 self.app.editor.ghost.setEverywhere(value == "true")
             elif key == "ui/sidebarWidth":
-                self.app.setSidebarWidth(int(value))
+                self.app.set_sidebar_start(int(value))
+            elif key in SIDEBAR_KEYS:
+                self.app.set_sidebar_width_of(SIDEBAR_KEYS[key], int(value))
             elif key == "projects/chatsHeight":
                 self.app.setProjectChatsHeight(int(value))
             elif key == "terminals/height":

@@ -47,16 +47,16 @@ Glass {
 
     Rectangle {
         id: tabs
-        x: 12
+        objectName: "modeTabs"
+        x: 8
         y: 50
-        width: parent.width - 24
-        height: 32
+        width: parent.width - 16
+        height: 50
         radius: Theme.radius.md
         color: Theme.p.window
         border.color: Theme.p.hairline
-        // four modes (48.7а: «Студия»): on a narrow sidebar the chosen one says its name, the others their icon
-        readonly property bool roomy: width >= 340
-        readonly property real slim: 34
+        // four modes (48.7а: «Студия»), each with its name under its mark (Design.md, Д3.3: on a narrow sidebar only the
+        // chosen one said its name - the others were marks to guess)
         Row {
             x: 3
             y: 3
@@ -69,10 +69,10 @@ Glass {
                     id: tab
                     required property var modelData
                     readonly property bool chosen: App.mode === modelData.id
-                    readonly property bool named: tabs.roomy || chosen
                     objectName: "tab-" + modelData.id
-                    width: tabs.roomy ? (tabs.width - 6) / 4 : (chosen ? tabs.width - 6 - 3 * tabs.slim : tabs.slim)
+                    width: (tabs.width - 6) / 4
                     height: tabs.height - 6
+                    text: modelData.name
                     hoverEnabled: true
                     onClicked: App.setMode(modelData.id)
                     background: Rectangle {
@@ -81,29 +81,33 @@ Glass {
                         border.color: tab.chosen ? Theme.p.hairline : "transparent"
                     }
                     contentItem: Item {
-                        Row {
+                        Column {
                             anchors.centerIn: parent
-                            spacing: Theme.gap.sm
+                            width: parent.width
+                            spacing: Theme.gap.xxs
                             Icon {
                                 name: tab.modelData.icon
-                                size: 14
-                                tint: tab.chosen ? Theme.p.text : Theme.p.muted
-                                anchors.verticalCenter: parent.verticalCenter
+                                size: 15
+                                tint: tab.chosen ? Theme.p.accent : Theme.p.muted
+                                anchors.horizontalCenter: parent.horizontalCenter
                             }
                             Text {
-                                visible: tab.named
-                                text: tab.modelData.name
+                                objectName: "tabName"
+                                width: parent.width - 2
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                horizontalAlignment: Text.AlignHCenter
+                                elide: Text.ElideRight
+                                text: tab.text
                                 color: tab.chosen ? Theme.p.text : Theme.p.muted
                                 font.family: Theme.uiFont
-                                font.pixelSize: Theme.font.sm
+                                font.pixelSize: Theme.font.xs
                                 font.weight: tab.chosen ? Font.DemiBold : Font.Normal
-                                anchors.verticalCenter: parent.verticalCenter
                             }
                         }
                     }
                     ToolTip.visible: hovered
-                    ToolTip.delay: tab.named ? 900 : 300
-                    ToolTip.text: tab.named ? modelData.key : modelData.name + " · " + modelData.key
+                    ToolTip.delay: 900
+                    ToolTip.text: modelData.key
                 }
             }
         }

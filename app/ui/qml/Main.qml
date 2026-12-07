@@ -59,7 +59,7 @@ Window {
     Sidebar {
         id: sidebar
         objectName: "sidebar"
-        width: Math.max(200, Math.min(App.sidebarWidth, root.width - 480))  // the main area keeps 480px
+        width: Math.max(232, Math.min(App.sidebarWidth, root.width - 480))  // the main area keeps 480px
         height: parent.height
         onThemeMenuRequested: (anchor) => themeMenu.openAt(anchor)
         onSettingsRequested: settingsWindow.showSettings()
@@ -84,7 +84,7 @@ Window {
         onPositionChanged: (mouse) => {
             if (pressed) App.setSidebarWidth(startWidth + (mapToItem(null, mouse.x, 0).x - startX))
         }
-        onDoubleClicked: App.setSidebarWidth(0)
+        onDoubleClicked: App.setSidebarWidth(0)  // the mode shown: each has its own width (Д3.3)
         Rectangle {
             x: 3
             width: 2

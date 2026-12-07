@@ -127,7 +127,8 @@ class LiveRun:
         return bool(self.reasoning) and not self.text
 
 
-SIDEBAR_WIDTH, SIDEBAR_MIN, SIDEBAR_MAX = 264, 200, 560  # the sidebar: as it was, and how far it may go
+# the sidebar: as it was, and how far it may go - no narrower than its four tabs with their names (Design.md, Д3.3)
+SIDEBAR_WIDTH, SIDEBAR_MIN, SIDEBAR_MAX = 264, 232, 560  # «Проекты» in bold: 49 points
 MAX_FILES, MAX_FILE_BYTES = 10, 20 * 1024 * 1024  # with one message, as the hub takes them (hub/attachments.py)
 PICTURE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 
@@ -411,16 +412,42 @@ class Controller(QObject):
     def _home_of(self, conversation_id: str | None) -> str:
         return next((c.get("home_project") or "" for c in self.conversations if c["id"] == conversation_id), "")
 
+    def sidebar_start(self) -> int:
+        """The width a mode not dragged on its own has: the one width of before Д3.3, or the usual."""
+        return max(SIDEBAR_MIN, int(self.settings.value("ui/sidebarWidth", SIDEBAR_WIDTH) or SIDEBAR_WIDTH))
+
+    def sidebar_width_of(self, mode: str) -> int | None:
+        """A mode's own width (Design.md, Д3.3: the Studio's form wants room the chats do not); None - not dragged."""
+        found = self.settings.value(f"ui/sidebarWidth/{mode}")
+        return max(SIDEBAR_MIN, int(found)) if found not in (None, "") else None
+
+    def set_sidebar_width_of(self, mode: str, width: int) -> None:
+        """0: the usual width back for it (a double click on the edge)."""
+        if width:
+            self.settings.setValue(f"ui/sidebarWidth/{mode}", max(SIDEBAR_MIN, min(width, SIDEBAR_MAX)))
+        else:
+            self.settings.remove(f"ui/sidebarWidth/{mode}")
+        self.sidebarWidthChanged.emit()
+
+    def set_sidebar_start(self, width: int) -> None:
+        self.settings.setValue("ui/sidebarWidth", max(SIDEBAR_MIN, min(width, SIDEBAR_MAX)))
+        self.sidebarWidthChanged.emit()
+
     @Property(int, notify=sidebarWidthChanged)
     def sidebarWidth(self) -> int:
-        """The sidebar's width, as the user dragged its right edge (2026-10-28, the user's word); kept between runs."""
-        return int(self.settings.value("ui/sidebarWidth", SIDEBAR_WIDTH) or SIDEBAR_WIDTH)
+        """The sidebar's width in the mode shown, as the user dragged its right edge (2026-10-28, the user's word) -
+        each mode its own (Д3.3); kept between runs."""
+        own = self.sidebar_width_of(self._mode)
+        return own if own is not None else self.sidebar_start()
 
     @Slot(int)
     def setSidebarWidth(self, width: int) -> None:
-        """0: the usual width back (a double click on the edge)."""
-        self.settings.setValue("ui/sidebarWidth", max(SIDEBAR_MIN, min(width, SIDEBAR_MAX)) if width else SIDEBAR_WIDTH)
-        self.sidebarWidthChanged.emit()
+        """The mode shown; 0: the usual width back (a double click on the edge)."""
+        if width:
+            self.set_sidebar_width_of(self._mode, width)
+        else:
+            self.settings.setValue(f"ui/sidebarWidth/{self._mode}", SIDEBAR_WIDTH)
+            self.sidebarWidthChanged.emit()
 
     @Property(bool, notify=trayChanged)
     def closeToTray(self) -> bool:
@@ -2658,6 +2685,7 @@ class Controller(QObject):
             self._mode = mode
             self.settings.setValue("ui/mode", mode)
             self.modeChanged.emit()
+            self.sidebarWidthChanged.emit()  # each mode its own width (Д3.3)
             if mode == "chats" and (self._home_of(self.current) or self._new_home):
                 self.newChat()  # «Чаты» never shows a project's session
 

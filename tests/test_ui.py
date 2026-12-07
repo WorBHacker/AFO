@@ -14338,8 +14338,9 @@ def test_a_file_opens_over_the_projects_session(qapp):
 
 def test_the_sidebar_is_as_wide_as_dragged(qapp):
     """2026-10-28 (the user's word): the sidebar's right edge moves; its width is kept, within limits; a double click
-    gives the usual width back."""
-    from PySide6.QtCore import QObject
+    gives the usual width back. Design.md, Д3.3: each mode its own width; the least is 232 - its four tabs each say
+    their name, under their mark, even then (before: on a narrow sidebar only the chosen tab said its name)."""
+    from PySide6.QtCore import QObject, QPointF
 
     from app.ui.main import QuickApp
 
@@ -14348,21 +14349,41 @@ def test_the_sidebar_is_as_wide_as_dragged(qapp):
         app = quick.controller
         quick.window.resize(1280, 860)
         sidebar = quick.window.findChild(QObject, "sidebar")
-        assert app.sidebarWidth == 264 and sidebar.property("width") == 264
+        assert app.mode == "chats" and app.sidebarWidth == 264 and sidebar.property("width") == 264
         assert quick.window.findChild(QObject, "sidebarGrip") is not None
         app.setSidebarWidth(380)
         for _ in range(5):
             QApplication.processEvents()
-        assert sidebar.property("width") == 380 and int(app.settings.value("ui/sidebarWidth")) == 380
+        assert sidebar.property("width") == 380 and int(app.settings.value("ui/sidebarWidth/chats")) == 380
+        now = app.transfer_view._window_now()  # «Перенос настроек» takes each mode's own width
+        assert now["ui/sidebarWidth/chats"] == "380" and "ui/sidebarWidth/agent" not in now
+        app.setMode("studio")  # another mode, another width: not dragged there yet - the usual
+        for _ in range(5):
+            QApplication.processEvents()
+        assert app.sidebarWidth == 264 and sidebar.property("width") == 264
         app.setSidebarWidth(50)  # too narrow: the least it may be
-        assert app.sidebarWidth == 200
+        assert app.sidebarWidth == 232
+        quick.window.grabWindow()
+        tabs = item_named(quick.window.contentItem(), "modeTabs")
+        for mode, name in (("chats", "Чаты"), ("projects", "Проекты"), ("agent", "Агент"), ("studio", "Студия")):
+            tab = item_named(tabs, "tab-" + mode)
+            label = item_named(tab, "tabName")
+            assert label.isVisible() and label.property("text") == name and not label.property("truncated"), mode
+            left = label.mapToItem(tab, QPointF(0, 0)).x()
+            assert left >= 0 and left + label.property("contentWidth") <= tab.width(), mode
+        app.setMode("chats")
+        assert app.sidebarWidth == 380  # the chats kept theirs
         app.setSidebarWidth(5000)  # too wide: the most, and the window keeps its main area
         for _ in range(5):
             QApplication.processEvents()
         assert app.sidebarWidth == 560 and sidebar.property("width") == 560
         app.setSidebarWidth(0)  # a double click
         assert app.sidebarWidth == 264
-        app.settings.remove("ui/sidebarWidth")
+        app.setMode("studio")
+        assert app.sidebarWidth == 232
+        for mode in ("chats", "studio"):
+            app.settings.remove(f"ui/sidebarWidth/{mode}")
+        app.setMode("chats")
         assert quick.warnings == []
     finally:
         quick.close()
