@@ -9167,8 +9167,8 @@ def test_a_setting_is_one_row_its_name_on_the_left_its_control_on_the_right(qapp
         wait_until(lambda: not app.bg.busy)
         quick.window.show()
         quick.window.requestActivate()
-        for name in ("settingsLook", "settingsModels", "settingsAgent", "settingsHub", "settingsTransfer",
-                     "settingsAbout"):  # fmt: skip
+        for name in ("settingsLook", "settingsModels", "connectionsSheet", "settingsAgent", "settingsHub",
+                     "settingsTransfer", "settingsAbout"):  # fmt: skip
             page = quick.window.findChild(QObject, name)
             QMetaObject.invokeMethod(page, "open")
             wait_until(lambda p=page: p.property("opened") and not app.bg.busy)

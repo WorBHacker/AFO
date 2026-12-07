@@ -21,11 +21,6 @@ Column {
         font.pixelSize: Theme.font.sm
     }
 
-    Rectangle { width: parent.width; height: 1; color: Theme.p.hairline }
-    SectionTitle { text: qsTr("Серверы MCP") }
-    Note {
-        text: qsTr("Внешние серверы MCP дают свои инструменты новым чатам и задачам агента. Сервер — программа, она работает от вашего имени: добавляйте только те, которым доверяете. Что только читает — без вопроса; остальное — через подтверждение, как велит класс действия инструмента.")
-    }
     Note {
         visible: Mcp.servers.length === 0
         color: Theme.p.faint

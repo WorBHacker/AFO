@@ -22,11 +22,6 @@ Column {
         font.pixelSize: Theme.font.sm
     }
 
-    Rectangle { width: parent.width; height: 1; color: Theme.p.hairline }
-    SectionTitle { text: qsTr("Почта для агента") }
-    Note {
-        text: qsTr("Любой ящик по IMAP и SMTP с паролем приложения (его делают в настройках почты: Яндекс, Gmail, Mail.ru, Outlook). Письма читает только локальная модель, а отправку агент каждый раз спрашивает у вас.")
-    }
     Row {
         spacing: Theme.gap.md
         Rectangle {

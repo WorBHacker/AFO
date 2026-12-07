@@ -19,11 +19,6 @@ Column {
         font.pixelSize: Theme.font.sm
     }
 
-    Rectangle { width: parent.width; height: 1; color: Theme.p.hairline }
-    SectionTitle { text: qsTr("Ключи API для агента") }
-    Note {
-        text: qsTr("Для сервисов, к которым агент обращается сам (погода, задачи, CRM): ключ уходит только на свой сайт в указанном заголовке, модель его не видит, а сайт, который вернул бы ключ в ответе, его не покажет.")
-    }
     Repeater {
         model: AgentKeys.items
         delegate: Row {
