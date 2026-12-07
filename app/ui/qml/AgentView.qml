@@ -197,7 +197,7 @@ Item {
                     anchors.horizontalCenter: parent.horizontalCenter
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    text: qsTr("Напишите задачу в поле внизу — как человеку. Агент составит план, выполнит шаги, проверит себя и напишет отчёт. Под полем — режим, модель, проекты, время запуска и ограничения: нажмите любое, чтобы увидеть, что оно значит.")
+                    text: qsTr("Напишите задачу в поле внизу — как человеку. Агент составит план, выполнит шаги, проверит себя и напишет отчёт. Под полем — режим, модель и «Ещё»: проекты, время запуска, ограничения. Нажмите любое, чтобы увидеть, что оно значит.")
                     color: Theme.p.muted
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.md
@@ -215,22 +215,6 @@ Item {
                             text: modelData.name
                             onClicked: composer.useTemplate(modelData.id)
                         }
-                    }
-                }
-                Row {
-                    spacing: Theme.gap.md
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    PlainButton {
-                        objectName: "agentMemory"
-                        iconName: "layers"
-                        text: qsTr("Память агента")
-                        onClicked: App.openUi("memory")
-                    }
-                    PlainButton {
-                        objectName: "agentAccess"
-                        iconName: "folder"
-                        text: qsTr("Папки и сайты")
-                        onClicked: App.openUi("agent-access")
                     }
                 }
             }

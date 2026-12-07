@@ -1,10 +1,11 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-// The Agent mode's input, as in a chat (2026-10-28): the goal of a new task is typed here, and its mode, model,
-// projects, «when» and limits are chips under it - each choice explained in its menu. While a task runs, the same
-// input writes to the agent: the answer to its question, or another limit it reads before its next step; the mode
-// chip changes the running task's mode, and pause / the plan / the whole course of work / stop sit beside it.
+// The Agent mode's input, as in a chat (2026-10-28): the goal of a new task is typed here, its mode and model are
+// chips under it, and «Ещё» opens the rest on glass over it - projects, the refusal key, «when», limits (Design.md,
+// Д4.2: six chips stood in two rows) - each choice explained in its menu. While a task runs, the same input writes to
+// the agent: the answer to its question, or another limit it reads before its next step; the mode chip changes the
+// running task's mode, and pause / the plan / the whole course of work / stop sit beside it.
 Item {
     id: composer
     objectName: "agentComposer"
@@ -13,6 +14,8 @@ Item {
     readonly property bool running: Autonomy.running
     readonly property var task: Autonomy.task
     readonly property bool now: Schedules.draft.when === "now"
+    // how many of «Ещё» are not as they start: projects chosen, a start not at once
+    readonly property int moreSet: (Autonomy.draft.project_ids && Autonomy.draft.project_ids.length ? 1 : 0) + (now ? 0 : 1)
     property alias text: area.text
     implicitHeight: card.y + card.height + hint.height + 18
 
@@ -219,6 +222,63 @@ Item {
         }
     }
 
+    ComposerPanel {
+        id: more
+        objectName: "agentMorePanel"
+        card: card
+        PanelRow {
+            label: qsTr("Проекты")
+            Chip {
+                id: projectChip
+                objectName: "agentProjects"
+                iconName: Autonomy.draft.project_ids && Autonomy.draft.project_ids.length ? "folder" : "folder-plus"
+                active: !!(Autonomy.draft.project_ids && Autonomy.draft.project_ids.length)
+                text: Autonomy.projectsText
+                onClicked: { projectMenu.anchor = projectChip; projectMenu.open() }
+                ToolTip.visible: hovered && !projectMenu.visible
+                ToolTip.delay: 500
+                ToolTip.text: qsTr("Проекты, файлы которых агент видит и может менять. Без проектов — работает с сетью, расчётами и программами")
+            }
+        }
+        PanelRow {
+            label: qsTr("Снятие отказов")
+            visible: Autonomy.refusalShown
+            Chip {
+                id: refusalChip
+                objectName: "agentRefusal"
+                iconName: "key"
+                text: Autonomy.refusalName
+                onClicked: { refusalMenu.anchor = refusalChip; refusalMenu.open() }
+                ToolTip.visible: hovered && !refusalMenu.visible
+                ToolTip.delay: 500
+                ToolTip.text: qsTr("Вектор Strata, который убирает у модели отказы отвечать, — для этой задачи")
+            }
+        }
+        PanelRow {
+            label: qsTr("Когда начать")
+            Chip {
+                id: whenChip
+                objectName: "agentWhen"
+                iconName: composer.now ? "bolt" : "clock"
+                active: !composer.now
+                text: (Schedules.whenOptions.find(o => o.id === Schedules.draft.when) || {}).name || ""
+                onClicked: { whenMenu.anchor = whenChip; whenMenu.open() }
+            }
+        }
+        PanelRow {
+            label: qsTr("Ограничения")
+            Chip {
+                objectName: "agentLimits"
+                iconName: "sliders"
+                text: Autonomy.limitsText
+                onClicked: { more.close(); limits.open() }
+                ToolTip.visible: hovered
+                ToolTip.delay: 500
+                ToolTip.text: qsTr("Ограничения: шаги, время, бюджет, «готово, когда», кто планирует")
+            }
+        }
+    }
+
     Rectangle {
         id: card
         x: (parent.width - composer.column) / 2
@@ -294,47 +354,17 @@ Item {
                     ToolTip.delay: 500
                     ToolTip.text: qsTr("Модель, которая выполняет шаги задачи")
                 }
-                Chip {
-                    id: projectChip
-                    objectName: "agentProjects"
+                Chip {  // the rest of a new task's choices, on glass over the input
+                    id: moreChip
+                    objectName: "agentMore"
                     visible: !composer.running
-                    iconName: Autonomy.draft.project_ids && Autonomy.draft.project_ids.length ? "folder" : "folder-plus"
-                    active: !!(Autonomy.draft.project_ids && Autonomy.draft.project_ids.length)
-                    text: Autonomy.projectsText
-                    onClicked: { projectMenu.anchor = projectChip; projectMenu.open() }
-                    ToolTip.visible: hovered && !projectMenu.visible
+                    iconName: "dots"
+                    active: composer.moreSet > 0
+                    text: composer.moreSet > 0 ? qsTr("Ещё · %1").arg(composer.moreSet) : qsTr("Ещё")
+                    onClicked: more.visible ? more.close() : more.open()
+                    ToolTip.visible: hovered && !more.visible
                     ToolTip.delay: 500
-                    ToolTip.text: qsTr("Проекты, файлы которых агент видит и может менять. Без проектов — работает с сетью, расчётами и программами")
-                }
-                Chip {
-                    id: refusalChip
-                    objectName: "agentRefusal"
-                    visible: !composer.running && Autonomy.refusalShown
-                    iconName: "key"
-                    text: Autonomy.refusalName
-                    onClicked: { refusalMenu.anchor = refusalChip; refusalMenu.open() }
-                    ToolTip.visible: hovered && !refusalMenu.visible
-                    ToolTip.delay: 500
-                    ToolTip.text: qsTr("Вектор Strata, который убирает у модели отказы отвечать, — для этой задачи")
-                }
-                Chip {
-                    id: whenChip
-                    objectName: "agentWhen"
-                    visible: !composer.running
-                    iconName: composer.now ? "bolt" : "clock"
-                    active: !composer.now
-                    text: (Schedules.whenOptions.find(o => o.id === Schedules.draft.when) || {}).name || ""
-                    onClicked: { whenMenu.anchor = whenChip; whenMenu.open() }
-                }
-                Chip {
-                    objectName: "agentLimits"
-                    visible: !composer.running
-                    iconName: "sliders"
-                    text: Autonomy.limitsText
-                    onClicked: limits.visible ? limits.close() : limits.open()
-                    ToolTip.visible: hovered && !limits.visible
-                    ToolTip.delay: 500
-                    ToolTip.text: qsTr("Ограничения: шаги, время, бюджет, «готово, когда», кто планирует")
+                    ToolTip.text: qsTr("Проекты, время запуска, ограничения")
                 }
                 // ---------- a running task ----------
                 Chip {
@@ -411,17 +441,23 @@ Item {
         }
     }
 
-    // what the chosen mode means, always in sight
+    // what the chosen mode means, always in sight: one line, all of it in the hint (Д4.2: a paragraph of three lines
+    // under the input)
     Text {
         id: hint
         objectName: "agentModeHint"
         x: card.x + 4
         y: card.y + card.height + 6
         width: card.width - 8
-        wrapMode: Text.Wrap
+        elide: Text.ElideRight
+        maximumLineCount: 1
         text: qsTr("«%1» — %2").arg(Autonomy.modeName).arg(Autonomy.modeHint)
         color: Theme.p.faint
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.sm
+        HoverHandler { id: hintHover }
+        ToolTip.visible: hintHover.hovered && hint.truncated
+        ToolTip.delay: 300
+        ToolTip.text: hint.text
     }
 }

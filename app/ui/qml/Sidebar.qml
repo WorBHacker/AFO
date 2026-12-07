@@ -318,11 +318,34 @@ Glass {
             }
         }
     }
+    // what the agent keeps and where it may go - in the navigator, not under the examples (Д4.2)
+    Column {
+        id: agentLinks
+        visible: App.mode === "agent"
+        x: 8
+        y: newTask.y + newTask.height + 8
+        width: parent.width - 16
+        spacing: Theme.gap.xxs
+        PlainRow {
+            objectName: "agentMemory"
+            width: parent.width
+            iconName: "layers"
+            text: qsTr("Память агента")
+            onClicked: App.openUi("memory")
+        }
+        PlainRow {
+            objectName: "agentAccess"
+            width: parent.width
+            iconName: "folder"
+            text: qsTr("Папки и сайты")
+            onClicked: App.openUi("agent-access")
+        }
+    }
     ScheduleList {
         id: scheduled
         visible: App.mode === "agent" && Schedules.items.length > 0
         x: 8
-        y: newTask.y + newTask.height + 10
+        y: agentLinks.y + agentLinks.height + 10
         width: parent.width - 16
     }
     ListView {
@@ -330,7 +353,7 @@ Glass {
         objectName: "agentTasks"
         visible: App.mode === "agent"
         x: 8
-        y: (scheduled.visible ? scheduled.y + scheduled.height : newTask.y + newTask.height) + 12
+        y: (scheduled.visible ? scheduled.y + scheduled.height : agentLinks.y + agentLinks.height) + 12
         width: parent.width - 16
         height: footer.y - y - 8
         clip: true

@@ -10691,7 +10691,7 @@ def test_the_agent_input_as_a_chat(qapp):
 def test_the_refusal_switch_for_a_model_and_a_new_task(qapp):
     """2026-10-28 (the user's word): a Strata model with a refusal vector gets «Снятие отказов» in its settings, and a
     new agent task gets its own switch - starting from how the model is set; a model without one shows none."""
-    from PySide6.QtCore import QObject
+    from PySide6.QtCore import QMetaObject, QObject
 
     from app.ui import model_setup as ms
     from app.ui.main import QuickApp
@@ -10716,10 +10716,14 @@ def test_the_refusal_switch_for_a_model_and_a_new_task(qapp):
         view.setField("model_id", "llama-swap/coder")
         assert not view.refusalShown  # its abliteration is in its weights, or none: nothing to switch
         view.setField("model_id", "llama-swap/flash")
+        more = quick.window.findChild(QObject, "agentMorePanel")  # the input's «Ещё» (Д4.2): the key is there
+        QMetaObject.invokeMethod(more, "open")
+        wait_until(lambda: more.property("opened"))
         for _ in range(10):
             QApplication.processEvents()
         chip = quick.window.findChild(QObject, "agentRefusal")
         assert view.refusalShown and chip.property("visible") and chip.property("text") == "Снятие отказов: выкл"
+        QMetaObject.invokeMethod(more, "close")
         items = view.refusalItems
         assert items[1]["name"] == "Как в настройках модели" and items[1]["note"] == "Сейчас там: выключено."
         assert (
@@ -14565,6 +14569,70 @@ def test_the_studios_form_stands_in_the_navigator_and_the_centre_is_the_works(qa
         quick.close()
 
 
+def test_the_agents_input_says_its_mode_its_model_and_more_and_its_links_are_in_the_navigator(qapp):
+    """Design.md, Д4.2 (З20, З21): under the agent's input - its mode, its model and «Ещё»; projects, the start and the
+    limits are rows on glass over the input («Ещё» says how many are not as they start) - six chips stood in two
+    rows. What the mode means is one line, the whole of it in the hint (a paragraph of three lines). «Память агента»
+    and «Папки и сайты» are rows of the navigator, under «Новая задача» - they were buttons under the examples. Real
+    QML."""
+    from PySide6.QtCore import QMetaObject, QObject, QPointF
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending = []
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1280, 800)
+        window.show()
+        app.setMode("agent")
+        app.autonomy_view.newTask()
+        settle_at = time.monotonic() + 0.6  # the window's first moments: what closes as it starts still takes a press
+        while time.monotonic() < settle_at:
+            window.grabWindow()
+            QApplication.processEvents()
+        window.grabWindow()
+        root = window.contentItem()
+        composer = item_named(root, "agentComposer")
+        shown = [n for n in ("agentMode", "agentModel", "agentMore", "agentProjects", "agentWhen", "agentLimits")
+                 if (c := item_named(root, n)) is not None and c.isVisible()]  # fmt: skip
+        assert shown == ["agentMode", "agentModel", "agentMore"]  # the old code: no «Ещё», six chips
+        hint = item_named(composer, "agentModeHint")
+        assert hint.property("lineCount") == 1 and hint.property("text").startswith("«Авто» — Работает сам")
+
+        more = window.findChild(QObject, "agentMorePanel")
+        click(window, item_named(root, "agentMore"))
+        wait_until(lambda: more.property("opened"))
+        window.grabWindow()
+        projects = item_named(more.property("contentItem"), "agentProjects")
+        card_top = item_named(composer, "agentInput").mapToItem(root, QPointF(0, 0)).y() - 6
+        glass = more.property("background")
+        panel_bottom = glass.mapToItem(root, QPointF(0, glass.height())).y()
+        assert projects.isVisible() and panel_bottom <= card_top  # over the input, not over its words
+        QMetaObject.invokeMethod(more, "close")
+        wait_until(lambda: not more.property("visible"))
+        assert item_named(root, "agentMore").property("text") == "Ещё"
+        app.schedules_view.setField("when", "time")  # a start not at once: «Ещё» says one is set
+        assert item_named(root, "agentMore").property("text") == "Ещё · 1"
+        app.schedules_view.setField("when", "now")
+
+        sidebar = window.findChild(QObject, "sidebar")
+        for name in ("agentMemory", "agentAccess"):
+            row = item_named(sidebar, name)
+            assert row is not None and row.isVisible(), name  # the old code: buttons in the middle
+        click(window, item_named(sidebar, "agentMemory"))
+        sheet = window.findChild(QObject, "memorySheet")
+        wait_until(lambda: sheet.property("opened"))
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_what_the_hub_keeps_in_the_settings(qapp):
     """2026-10-28 (D30, Q4): «Настройки → Хаб» says how long and how much the hub keeps and what it takes now; the
     limits are set there, and «Очистить старое сейчас» prunes at once. («мелочи» Х17) The project's files a sandbox's
@@ -17180,9 +17248,13 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
         app.setMode("agent")
         app.autonomy_view.newTask()
         go(window.contentItem())
-        click(window, item_named(window.contentItem(), "agentLimits"))  # «100 шагов · 60 мин · $1»: its panel
+        more = window.findChild(QObject, "agentMorePanel")  # the input's «Ещё» (Д4.2): projects, when, limits
+        click(window, item_named(window.contentItem(), "agentMore"))
+        wait_until(lambda: more.property("opened"))
+        go(more.property("contentItem"))
+        click(window, item_named(more.property("contentItem"), "agentLimits"))  # «100 шагов · 60 мин · $1»: its panel
         limits = window.findChild(QObject, "agentLimitsPanel")
-        wait_until(lambda: limits.property("opened"))
+        wait_until(lambda: limits.property("opened") and not more.property("visible"))  # «Ещё» gone: it took presses
         go(limits.property("contentItem"))
         QMetaObject.invokeMethod(limits, "close")
         for when in ("time", "event"):  # the panel under the agent's input, by «когда» - a chip of the input

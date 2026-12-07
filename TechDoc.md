@@ -467,6 +467,8 @@
 - `app/ui/qml/CodeView.qml` — просмотр файла или diff
 - `app/ui/qml/CommandPalette.qml` — палитра команд Ctrl+K
 - `app/ui/qml/Composer.qml` — поле ввода чата; под ним — сколько контекста модели занято (этап 40)
+- `app/ui/qml/ComposerPanel.qml` — реже нужное поля ввода на застывшем стекле над ним: «Ещё» агента (Design.md,
+  Д4.2), строки — `PanelRow.qml` (название и выбор)
 - `app/ui/qml/ComputerFrame.qml` — рамка и «Стоп» вокруг окна, которым управляет агент
 - `app/ui/qml/ConfirmDialog.qml` — диалог подтверждения
 - `app/ui/qml/ConnectionsSheet.qml` — подключения: раздел окна настроек
@@ -499,6 +501,7 @@
 - `app/ui/qml/NewProgramPopup.qml` — вопрос о новой программе, под капсулой (Д3.5)
 - `app/ui/qml/OnOff.qml` — единственный выключатель окна (Д0.3а): дорожка с ползунком и название; положение —
   владельца, щелчок только просит `switched(on)`
+- `app/ui/qml/PanelRow.qml` — строка `ComposerPanel`: название слева, выбор справа
 - `app/ui/qml/PlainButton.qml` — кнопка окна (Д0.3б): главная, обычная, тихая, «опасная»; без слов — квадрат со значком;
   `waitsFor` — поле, которого ждёт главная
 - `app/ui/qml/ProgramsSheet.qml` — страница настроек: программы для агента («Агент», Д2.4)
