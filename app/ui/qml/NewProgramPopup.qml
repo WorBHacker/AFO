@@ -1,24 +1,19 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-// A question at the top of the window (D43): the hub found a new program - may the autonomous agent control it?
+// A question under the title bar's capsule (D43; Д3.5: where the person is asked, not over the title): the hub
+// found a new program - may the autonomous agent control it?
 // Allow, deny or decide later (later: no longer asked, still not allowed). After the first look there is one offer
 // instead: "found N programs, choose". It does not dim the window and stays until answered.
-Popup {
+CapsulePopup {
     id: popup
     objectName: "newProgramPopup"
     readonly property var current: Programs.pending.length > 0 ? Programs.pending[0] : null
     readonly property bool offering: current === null && Programs.offer > 0
 
-    parent: Overlay.overlay
-    width: Math.min(520, (parent ? parent.width : 960) - 32)
-    x: parent ? (parent.width - width) / 2 : 0
-    y: 60
     padding: 18
     modal: false
     closePolicy: Popup.NoAutoClose
-    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.move.normal } }
-    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Theme.move.fast } }
 
     // from Programs itself: this handler may run before `current` and `offering` follow the same signal. While the
     // open chat's approval card is up, the question waits: that chat stands still, a program does not
@@ -44,13 +39,6 @@ Popup {
         function onModeChanged() { popup.follow() }
     }
     Component.onCompleted: follow()
-
-    background: Rectangle {
-        radius: Theme.radius.xl
-        color: Theme.p.popup
-        border.color: Theme.p.hairline_strong
-        SoftShadow {}
-    }
 
     contentItem: Column {
         spacing: Theme.gap.lg

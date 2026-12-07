@@ -118,7 +118,7 @@ Window {
             id: titleBar
             width: parent.width
             onSearchRequested: palette.open()
-            onActivityRequested: activityList.openUnder(titleBar.capsule)
+            onActivityRequested: activityList.open()
         }
         ChatView {
             visible: App.mode === "chats" || App.showProjectChat
@@ -307,8 +307,9 @@ Window {
         TransferSheet { id: transferSheet; backTo: settingsTransfer }
     }
     FeedSheet { id: feedSheet }
-    WaitingPopup { id: waitingPopup }
-    ActivityPopup { id: activityList }  // under the title bar's capsule (Д3.2)
+    // what is asked of the person, and the capsule's list: under the capsule, in one place (Д3.2, Д3.5)
+    WaitingPopup { id: waitingPopup; anchor: titleBar.capsule }
+    ActivityPopup { id: activityList; anchor: titleBar.capsule }
     AgentsSheet { id: agentsSheet }
     ProjectSheet { id: projectSheet }
     ContextSheet { id: contextSheet }
@@ -318,7 +319,7 @@ Window {
     TasksSheet { id: tasksSheet }
     GoalSheet { id: goalSheet }
     ProvingSheet { id: provingSheet }
-    NewProgramPopup { held: wizardSheet.opened }
+    NewProgramPopup { held: wizardSheet.opened; anchor: titleBar.capsule }
     ComputerFrame {}  // the agent at the desktop: its frame and «Стоп» (D41)
     RenameDialog { id: renameDialog }
     ConfirmDialog {}

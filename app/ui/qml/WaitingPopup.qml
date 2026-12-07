@@ -1,30 +1,17 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-// Who waits for an answer (D38), under the shield in the title bar: a row per chat or agent run - what it asks, how
-// many more, how long it has waited; a row opens that chat with its card (from the projects mode too). A request
+// Who waits for an answer (D38), under the title bar's capsule (Д3.5; it was under the shield): a row per chat or
+// agent run - what it asks, how many more, how long it has waited; a row opens that chat with its card (from the projects mode too). A request
 // with no chat (an outside MCP client) is answered right here, as a card. Below - «Недавно заблокировано» (0.1.17):
 // what «Доверенный» did not do without the person; «Разрешить» lets the model's next same try through, once.
-Popup {
+CapsulePopup {
     id: popup
     objectName: "approvalsList"
-    parent: Overlay.overlay
-    width: Math.min(460, (parent ? parent.width : 960) - 32)
-    x: parent ? parent.width - width - 12 : 0
-    y: 56
     padding: 8
     height: Math.min(implicitHeight, (parent ? parent.height : 800) - y - 40)
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     onAboutToShow: Approvals.load()  // fresh from the hub, and how long each waits, now
-    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.move.normal } }
-    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Theme.move.fast } }
-
-    background: Rectangle {
-        radius: Theme.radius.lg
-        color: Theme.p.popup
-        border.color: Theme.p.hairline_strong
-        SoftShadow {}
-    }
 
     contentItem: Flickable {
         implicitHeight: list.height

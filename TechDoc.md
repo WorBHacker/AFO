@@ -455,6 +455,7 @@
 - `app/ui/qml/ApprovalCard.qml` — один запрос разрешения
 - `app/ui/qml/AssistantMessage.qml` — ответ модели
 - `app/ui/qml/BudgetsSheet.qml` — окно бюджетов (по центру, Д3.4)
+- `app/ui/qml/CapsulePopup.qml` — то, что стоит под капсулой: её список, «Кто ждёт», вопрос о программе (Д3.5)
 - `app/ui/qml/CardSheet.qml` — редактор карточки проекта (инспектор справа)
 - `app/ui/qml/ChatFolderBar.qml` — полоса папки чата
 - `app/ui/qml/ChatView.qml` — беседа
@@ -495,7 +496,7 @@
 - `app/ui/qml/MemorySheet.qml` — окно памяти агента (по центру, широкое, Д3.4)
 - `app/ui/qml/MenuPopup.qml` — маленькое меню
 - `app/ui/qml/ModelsSheet.qml` — страница настроек: настройка моделей («Модели», Д2.4)
-- `app/ui/qml/NewProgramPopup.qml` — вопрос о новой программе
+- `app/ui/qml/NewProgramPopup.qml` — вопрос о новой программе, под капсулой (Д3.5)
 - `app/ui/qml/OnOff.qml` — единственный выключатель окна (Д0.3а): дорожка с ползунком и название; положение —
   владельца, щелчок только просит `switched(on)`
 - `app/ui/qml/PlainButton.qml` — кнопка окна (Д0.3б): главная, обычная, тихая, «опасная»; без слов — квадрат со значком;
@@ -541,7 +542,7 @@
 - `app/ui/qml/UserMessage.qml` — сообщение пользователя
 - `app/ui/qml/StudioView.qml` — экран «Студия»: картинки и видео (48.7; был лист «Нарисовать»)
 - `app/ui/qml/WindowSheet.qml` — окно по центру на застывшем стекле, обычное или широкое, с повадками листа (Д3.4)
-- `app/ui/qml/WaitingPopup.qml` — кто ждёт ответа, «Недавно заблокировано»
+- `app/ui/qml/WaitingPopup.qml` — кто ждёт ответа, «Недавно заблокировано»; под капсулой (Д3.5)
 - `app/ui/qml/WizardSheet.qml` — страница настроек: мастер первого запуска («Модели», Д2.4)
 
 ### app/ui/icons/ и app/ui/fonts/ — значки и шрифты

@@ -4,35 +4,15 @@ import QtQuick.Controls.Basic
 // The list under the title bar's capsule (Design.md, Д3.2): all that Activity gathered, by sections - «Ждут вас»,
 // «Идёт», «Расходы» - a row leading to where it is seen (Activity.run); at the bottom what the title bar's marks were:
 // «Подтверждения» (and what was blocked lately), «Лента событий», «Агенты», «Полигон».
-Popup {
+CapsulePopup {  // under the capsule (Д3.5)
     id: list
     objectName: "activityList"
-    property Item anchor  // the capsule: the list stands under its middle
 
-    function openUnder(item) { anchor = item; open() }
     function go(action) { list.close(); Activity.run(action) }
 
-    parent: Overlay.overlay
-    width: Math.min(440, (parent ? parent.width : 960) - 32)
-    x: {
-        if (!anchor || !parent)
-            return 0
-        const middle = anchor.mapToItem(parent, anchor.width / 2, 0).x
-        return Math.round(Math.max(16, Math.min(middle - width / 2, parent.width - width - 16)))
-    }
-    y: anchor && parent ? Math.round(anchor.mapToItem(parent, 0, anchor.height).y + 8) : 56
     height: Math.min(implicitHeight, (parent ? parent.height : 800) - y - 24)
     padding: 6
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.move.normal } }
-    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Theme.move.fast } }
-
-    background: Rectangle {
-        radius: Theme.radius.lg
-        color: Theme.p.popup
-        border.color: Theme.p.hairline_strong
-        SoftShadow {}
-    }
 
     // a row: a mark, its words and under them how it goes; a thin line for how far; «Продолжить» where it gives back
     component Line: AbstractButton {

@@ -14336,6 +14336,50 @@ def test_a_file_opens_over_the_projects_session(qapp):
         quick.close()
 
 
+def test_what_is_asked_of_the_person_stands_under_the_capsule(qapp):
+    """Design.md, Д3.5: the question about a new program, who waits for an answer and the capsule's own list stand in
+    one place - under the middle of the title bar's capsule, below the title bar, one width - not over the title in
+    the middle of the window; a question that stays open follows the capsule when the sidebar is dragged."""
+    from PySide6.QtCore import QMetaObject, QObject, QPointF
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.attach(FakeClient(), start_events=False)  # Telegram is new: it is asked about by itself
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1440, 900)
+        window.show()
+        capsule = item_named(window.contentItem(), "activityCapsule")
+        question = window.findChild(QObject, "newProgramPopup")
+        wait_until(lambda: question.property("opened"))
+
+        def under_the_capsule(popup):
+            window.grabWindow()
+            middle = capsule.mapToScene(QPointF(capsule.width() / 2, capsule.height()))
+            assert abs(popup.property("x") + popup.property("width") / 2 - middle.x()) <= 1, popup.objectName()
+            assert middle.y() + 8 <= popup.property("y") <= 60, popup.objectName()  # below the title bar (52)
+
+        under_the_capsule(question)
+        app.setSidebarWidth(420)  # the capsule moves: the question that stays open goes with it
+        wait_until(lambda: abs(question.property("x") + question.property("width") / 2
+                               - capsule.mapToScene(QPointF(capsule.width() / 2, 0)).x()) <= 1)  # fmt: skip
+        for name in ("approvalsList", "activityList"):
+            popup = window.findChild(QObject, name)
+            QMetaObject.invokeMethod(popup, "open")
+            wait_until(lambda p=popup: p.property("opened"))
+            under_the_capsule(popup)
+            assert popup.property("width") == question.property("width"), name
+            QMetaObject.invokeMethod(popup, "close")
+            wait_until(lambda p=popup: not p.property("visible"))
+        app.setSidebarWidth(0)
+        app.settings.remove("ui/sidebarWidth/chats")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_windows_are_of_two_sizes_and_the_inspector_of_one(qapp):
     """Design.md, Д3.4: eleven widths of sheets gave way to two sizes of windows - the usual one and the wide one -
     both in the middle on frozen glass; on the right only the inspector stays - what belongs to the chat or the
