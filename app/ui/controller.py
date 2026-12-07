@@ -226,7 +226,8 @@ class Controller(QObject):
         self.paths = paths
         self.settings = settings
         self.theme = theme
-        self.scenes = Scenes(parent=self)  # the scenes' one clock (Design.md, Д5.2)
+        # the scenes' one clock (Design.md, Д5.2) and the person's «Уютные сценки» (Д5.3)
+        self.scenes = Scenes(shown=str(settings.value("ui/scenes", "on")) != "off", parent=self)
         self.bg = Background(self)
         self.bg.error.connect(self.show_error)
         self.client: HubClient | None = None
@@ -2720,6 +2721,12 @@ class Controller(QObject):
         if motion in MOTIONS:
             self.settings.setValue("ui/motion", motion)
             self.theme.setMotion(motion)
+
+    @Slot(bool)
+    def setScenes(self, on: bool) -> None:
+        """«Настройки → Вид → Уютные сценки» (Д5.3): kept in app.ini; off - the plain marks in their places, at once."""
+        self.settings.setValue("ui/scenes", "on" if on else "off")
+        self.scenes.setShown(on)
 
     @Property(str, constant=True)
     def language(self) -> str:

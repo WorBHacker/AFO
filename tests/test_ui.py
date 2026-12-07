@@ -14285,6 +14285,56 @@ def test_the_scenes_show_what_goes_on_step_on_one_clock_and_stand_when_nothing_g
         quick.close()
 
 
+def test_cozy_scenes_are_a_setting_of_the_look_and_off_the_plain_marks_stand_in_their_places(qapp):
+    """Design.md, Д5.3: «Настройки → Вид → Уютные сценки», kept in app.ini's ui/scenes; the window follows at once.
+    Off: the capsule shows the mark of what it says, as before the scenes, and nothing goes - the clock stands even
+    while an answer is written; on again: the scene, and it goes."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    paths = data_paths().ensure()
+    ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
+    ini.setValue("ui/scenes", "off")
+    ini.sync()
+    quick = QuickApp(qapp, paths, connect=False)
+    app = quick.controller
+    try:
+        window = quick.window
+        client = FakeClient()
+        client.pending, client.program_list = [], []  # nobody waits
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.conversations)
+        app.setMotion("on")
+        window.show()
+        capsule = item_named(window.contentItem(), "activityScene")
+        picture, mark = item_named(capsule, "sceneImage"), item_named(capsule, "sceneMark")
+        assert not app.scenes.property("shown") and not picture.isVisible()
+        assert mark.isVisible() and mark.property("name") == "check"  # «AFO готов»'s mark
+        app.busy.add("c1")
+        app.busyChanged.emit()
+        assert mark.property("name") == "chat" and capsule.property("running") and not capsule.property("going")
+        assert not app.scenes._timer.isActive()
+
+        app.openUi("settings")
+        settings = window.findChild(QObject, "settingsWindow")
+        wait_until(lambda: settings.property("opened"))
+        switch = window.findChild(QObject, "scenes")  # in «Вид», under «Движение»
+        assert switch is not None and not switch.property("checked")
+        QMetaObject.invokeMethod(switch, "click")
+        assert app.settings.value("ui/scenes") == "on" and switch.property("checked")
+        wait_until(lambda: capsule.property("going") and app.scenes._timer.isActive())
+        assert picture.isVisible() and not mark.isVisible()
+        QMetaObject.invokeMethod(switch, "click")  # off again: at once
+        assert app.settings.value("ui/scenes") == "off"
+        wait_until(lambda: not app.scenes._timer.isActive() and mark.isVisible())
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        app.setScenes(True)
+        quick.close()
+
+
 def test_the_models_question_in_a_chat_and_the_chats_rights_chip(qapp):
     """2026-10-28 (the user's word): a chat's model asks with answers to pick - the card over the input has them as
     buttons, the input answers it too; the chat's rights are a chip of the input, each explained; an agent's question

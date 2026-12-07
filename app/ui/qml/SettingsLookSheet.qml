@@ -1,7 +1,8 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-// Settings → «Вид» (Д2.3): the window's language (it opens again in it, 10.5), its theme and its moves.
+// Settings → «Вид» (Д2.3): the window's language (it opens again in it, 10.5), its theme, its moves and its
+// «уютные сценки» (Д5.3).
 SettingsPage {
     id: sheet
     objectName: "settingsLook"
@@ -49,6 +50,18 @@ SettingsPage {
                 ]
                 value: Theme.motion
                 onPicked: (id) => App.setMotion(id)
+            }
+        }
+        // «уютные сценки» (Д5.3): small drawings of what AFO does; off - the plain marks, at once
+        SettingRow {
+            title: qsTr("Уютные сценки")
+            hint: qsTr("Чашка чая, пока модель отвечает, банка, которая наполняется при скачивании")
+            more: qsTr("Маленькие рисунки того, что делает AFO: в капсуле наверху, у «Думает…», на холсте Студии. Выключены — на их местах простые значки. При меньшем движении сценки стоят.")
+            OnOff {
+                objectName: "scenes"
+                Accessible.name: qsTr("Уютные сценки")
+                checked: Scenes.shown
+                onSwitched: (on) => App.setScenes(on)
             }
         }
     }

@@ -42,10 +42,11 @@ Item {
         smooth: true
     }
     Icon {
+        objectName: "sceneMark"
         visible: !Scenes.shown && scene.icon !== ""
         anchors.centerIn: parent
         name: scene.icon
-        size: scene.size > 24 ? 28 : scene.size
+        size: scene.size > 24 ? 28 : Math.min(scene.size, 16)  // the marks as they were: 14-16, 28 in an empty place
         tint: scene.tint
     }
 }
