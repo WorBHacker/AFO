@@ -10,7 +10,8 @@ alone while the film is there (`kept`, hub/retention.py).
 The look (stage 51): each scene filmed is shown to the director's model - six frames of the take and the product's
 photo; a take with a plain fault (the wrong product, no motion, parts out of number or place, distortions, drifted
 colours, not the scene) is filmed anew by the prompt the look writes - twice a scene at most, within the shooting's
-own limits. A look that does not come out stops no film.
+own limits. A look that does not come out stops no film; (М4) one the model says nothing of in time, or not in the
+form asked, leaves that scene alone not looked at - two such in a row, the rest.
 
 Sound (stage 52): a film whose video model films with sound (hub/visual.py) has its own switch; the director is
 asked what is heard in each scene, a scene is filmed with it, and the joined film keeps the scenes' sound.
@@ -350,6 +351,12 @@ def reader(*, clip: dict[str, Any], modes: list[str], photo: bool, seconds: int,
 LOOK_FRAMES = 6  # of a scene shown to the look, evenly from its first to its last: what changes between them
 LOOK_SIDE = 768  # their longer side, points: a scene's own size or near it - small parts are told one from another
 LOOK_TIMEOUT_S = 120.0  # one answer of the look's
+# (М4, the live check of 2026-12-07: qwen27b on this computer wrote 5709 pieces of reasoning over one scene and did not
+# answer in LOOK_TIMEOUT_S) a director on this computer thinks less, and its answer is cut at this length - llama.cpp
+# counts the reasoning in it; a cloud one is asked as the judge asks
+LOOK_EFFORT = "low"
+LOOK_TOKENS = 4096
+LOOK_MISSES = 2  # scenes in a row the look said nothing of in time or in the form asked: the rest are not looked at
 RETAKES = 2  # times the look has one scene filmed anew
 LOOK_USD = 0.5  # what the looks of one shooting may cost
 CFG_ROOM = 2.0  # how far from the video model's own guidance the look may go
@@ -451,6 +458,16 @@ def look_reader(cfg: tuple[float, float, float] | None) -> Callable[[str], dict[
         return {"ok": False, "why": why, "reason": reason, "prompt": prompt, "cfg": asked}
 
     return read
+
+
+def unlooked(missed: list[int], why: str) -> str:
+    """(М4) The film's words of the scenes its look said nothing of while the others were looked at - '' none - and
+    why, as of the last of them."""
+    if not missed:
+        return ""
+    if len(missed) == 1:
+        return tr("сцена {n} не проверена: {error}", n=missed[0], error=why)
+    return tr("сцены {scenes} не проверены: {error}", scenes=", ".join(map(str, missed)), error=why)
 
 
 def _stale_after(conn: sqlite3.Connection, film_id: str, n: int) -> None:
@@ -1075,7 +1092,10 @@ class Director:
         photo. Whether the scene is filmed anew - it is not good, and the scene's and the shooting's retakes are not
         used up: then its prompt (and guidance) are the look's. `looks` - the shooting's: `left` retakes, `spent`
         dollars, `off` - why no scene is looked at from now on (a look that does not come out stops none: the scene
-        stays filmed)."""
+        stays filmed). (М4) A director on this computer thinks less and within LOOK_TOKENS; a look the model said
+        nothing of in time, or not in the form asked (an answer that length cut off too), leaves this one scene not
+        looked at - `missed`, `why` - and the next one is looked at; LOOK_MISSES such in a row (`missing`) - none
+        after them."""
         film_id = found["id"]
         if looks["off"] or stop.is_set():
             return False
@@ -1096,24 +1116,33 @@ class Director:
             system, prompt, form = look_question(scene, photo=bool(photo), cfg=room, frames=len(frames))
             if local:  # its answer comes from the card: the film lets it go for the question
                 self._studio.lend(stop.set)
+            shorter = {"effort": LOOK_EFFORT, "max_tokens": LOOK_TOKENS} if local else {}  # (М4) a cloud's: as was
             try:
                 said = await self._judge.complete(chosen, system, prompt, look_reader(room), conversation_id=None,
                                                   meta={"purpose": "director", "film_id": film_id, "scene": n},
                                                   form=form, images=images + photo, timeout_s=LOOK_TIMEOUT_S,
-                                                  cancel=stop)  # fmt: skip
+                                                  cancel=stop, **shorter)  # fmt: skip
             finally:
                 if local:
                     self._keep_card(stop)
         except (JudgeError, DirectorError, visual.VisualError) as exc:
-            if not stop.is_set():
+            # (М4) the answers not in the form asked were paid for (ВО13): the film's, and within the looks' LOOK_USD
+            await self._paid(film_id, looks, getattr(exc, "tokens", 0), getattr(exc, "cost_usd", 0.0))
+            if stop.is_set():
+                return False
+            if scene["verdict"]:  # a take filmed anew after a look: what that look said was of the take before
+                await self._scene(film_id, n, verdict="", reason="")
+            looks["missing"] += 1
+            if getattr(exc, "kind", "") in ("timeout", "form") and looks["missing"] < LOOK_MISSES:
+                looks["missed"].append(n)  # this scene not looked at, the next one is (М4)
+                looks["why"] = str(exc)
+            else:
                 looks["off"] = tr("сцены не проверены: {error}", error=exc)
             return False
         finally:
             await self._changed(film_id, checking=0)
-        looks["spent"] += said["cost_usd"]
-        await self._db.acall(lambda conn: conn.execute(
-            "UPDATE films SET tokens = tokens + ?, cost_usd = round(cost_usd + ?, 6) WHERE id = ?",
-            (said["tokens"], said["cost_usd"], film_id)))  # fmt: skip
+        looks["missing"] = 0
+        await self._paid(film_id, looks, said["tokens"], said["cost_usd"])
         if said["ok"]:
             await self._scene(film_id, n, verdict="ok", reason="")
             return False
@@ -1133,6 +1162,14 @@ class Director:
         await self._scene(film_id, n, **fields)
         return again
 
+    async def _paid(self, film_id: str, looks: dict[str, Any], tokens: int, cost: float) -> None:
+        """What a look's answers used: the film's, and the shooting's looks' (LOOK_USD)."""
+        looks["spent"] += cost
+        if tokens or cost:
+            await self._db.acall(lambda conn: conn.execute(
+                "UPDATE films SET tokens = tokens + ?, cost_usd = round(cost_usd + ?, 6) WHERE id = ?",
+                (tokens, cost, film_id)))  # fmt: skip
+
     async def _shoot(self, found: dict[str, Any], model: dict[str, Any], numbers: list[int]) -> None:
         film_id, error = found["id"], ""
         stop = self._stops[film_id]
@@ -1140,7 +1177,8 @@ class Director:
         # (51.3) the looks of this shooting: scenes filmed anew - as many as there are scenes to film, at most (one
         # scene alone has its own RETAKES)
         retakes = max(RETAKES, len(numbers))
-        looks = {"left": retakes, "all": retakes, "spent": 0.0, "off": "", "on": bool(found["checks"])}
+        looks = {"left": retakes, "all": retakes, "spent": 0.0, "off": "", "on": bool(found["checks"]),
+                 "missing": 0, "missed": [], "why": ""}  # fmt: skip
         hears = {"spent": 0.0, "off": "", "kept": True}  # (53.14) the words on the scenes' own sound
         try:
             for n in numbers:
@@ -1157,7 +1195,7 @@ class Director:
                 if job is None:  # not filmed, or «Стоп»: the next scene would go on from nothing
                     break
                 await self._heard_filmed(found, n, job, hears, stop)
-            error = error or looks["off"]
+            error = error or looks["off"] or unlooked(looks["missed"], looks["why"])
         except Exception:
             log.exception("film %s", film_id)
             error = tr("внутренняя ошибка хаба — подробности в журнале")

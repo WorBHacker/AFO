@@ -86,10 +86,13 @@ COMMENTED = re.compile(r"^\s*(?:#|//)\s*(?:async\s+)?(?:def\s+test\w*|(?:it|test
 
 class JudgeError(Exception):
     """The judge could not say: no model, a model that failed, a budget, an answer not in the form asked. What the
-    question had used by then is the asker's to count (ВО13): `tokens`, `cost_usd`."""
+    question had used by then is the asker's to count (ВО13): `tokens`, `cost_usd`. (М4) `kind` - why, for an asker
+    that tells them apart: "timeout" - no answer in the time given, "form" - answers not in the form asked (one a
+    length cut off too), "" - any other."""
 
     tokens = 0
     cost_usd = 0.0
+    kind = ""
 
 
 # ---------------------------------------------------------------- what changed
@@ -585,13 +588,16 @@ class Judge:
 
     async def complete(self, model_id: str, system: str, prompt: str, read: Any, *, conversation_id: str | None,
                        meta: dict[str, Any], form: str, images: list[dict[str, str]] | None = None,
-                       timeout_s: float | None = None,
-                       cancel: asyncio.Event | None = None) -> dict[str, Any]:  # fmt: skip
+                       timeout_s: float | None = None, cancel: asyncio.Event | None = None, effort: str = EFFORT,
+                       max_tokens: int | None = None) -> dict[str, Any]:  # fmt: skip
         """One question to a model, outside any conversation's turns (the judge, the goal's draft, the director):
         its answer read by `read` (None: not in the form asked - asked once more, with `form`); its use recorded
         under `meta` (D12). {**what read gave, model_id, tokens, cost_usd}; JudgeError when there is no such answer.
         (50.2) `images` - pictures sent with the question ([{media_type, data}], as a chat's), for a model that sees;
-        `timeout_s` - how long one answer is waited for; `cancel` - set, the wait ends at once."""
+        `timeout_s` - how long one answer is waited for; `cancel` - set, the wait ends at once. (М4, the live check
+        of 2026-12-07) `effort` - how deep the model thinks (one that does not take it gets the nearest it takes,
+        0.1.13); `max_tokens` - the answer's length at most, its reasoning in it as llama.cpp counts (a smaller
+        one of the model's own settings stays)."""
         model = await self._db.acall(lambda conn: store.get_model(conn, model_id))
         if model is None or not model["enabled"]:
             raise JudgeError(f"the model {model_id!r} is not available now")
@@ -600,7 +606,10 @@ class Judge:
         cancel = cancel or asyncio.Event()
         provider, model_ref = self._gateway.resolve(model_id)
         own = (await self._db.acall(lambda conn: model_settings.current(conn, model_id)))[1]
-        params = model_settings.clean_params(own.get("params") or {}, self._gateway.accepts(model_id))
+        takes = self._gateway.accepts(model_id)
+        params = model_settings.clean_params(own.get("params") or {}, takes)
+        if max_tokens and "max_tokens" in takes:
+            params["max_tokens"] = min(params.get("max_tokens") or max_tokens, max_tokens)
         extra = {"params": params} if params else {}
         messages = [
             {"role": "system", "content": system},
@@ -615,10 +624,10 @@ class Judge:
                 raise JudgeError(budgets.held_back(over, f"a question to «{model['name']}»"))
         tokens, cost = 0, 0.0
 
-        def failed(why: str) -> JudgeError:
+        def failed(why: str, kind: str = "") -> JudgeError:
             """No answer - with what the question has used so far (ВО13: an answer other than asked was paid for)."""
             error = JudgeError(why)
-            error.tokens, error.cost_usd = tokens, cost
+            error.tokens, error.cost_usd, error.kind = tokens, cost, kind
             return error
 
         for _attempt in range(TRIES):
@@ -627,7 +636,7 @@ class Judge:
                 # the stream is closed here, not when the collector gets to it: a model left after its time, or
                 # stopped, lets its connection go at once
                 async with (asyncio.timeout(timeout_s),
-                            contextlib.aclosing(_until(provider.stream_chat(model_ref, messages, EFFORT, cancel,
+                            contextlib.aclosing(_until(provider.stream_chat(model_ref, messages, effort, cancel,
                                                                             **extra), cancel)) as events):  # fmt: skip
                     async for event in events:
                         if event.kind == "content":
@@ -638,7 +647,7 @@ class Judge:
                 raise failed(str(exc)) from exc
             except TimeoutError:  # (the live check of 2026-12-07) in the person's words: a film and a goal say it
                 raise failed(tr("модель «{name}» не ответила за {seconds} с", name=model["name"],
-                                seconds=f"{timeout_s:g}")) from None  # fmt: skip
+                                seconds=f"{timeout_s:g}"), "timeout") from None  # fmt: skip
             if cancel.is_set():
                 raise failed("stopped")
             usage = (end.usage if end else None) or {}
@@ -663,4 +672,4 @@ class Judge:
             messages += [{"role": "assistant", "content": answer},
                          {"role": "user", "content": f"That is not the JSON asked for. Answer with the JSON object "
                           f"only: {form}"}]  # fmt: skip
-        raise failed(tr("модель ответила не в том виде, что у неё спросили (JSON)"))
+        raise failed(tr("модель ответила не в том виде, что у неё спросили (JSON)"), "form")
