@@ -379,3 +379,119 @@ def test_the_command_palette_ends_inside_the_narrowest_window(quick):
     open_popup(quick, palette)
     settle(quick)
     assert box(palette.property("background")).bottom() <= 560
+
+
+def scrolls_down(item):
+    while item is not None:
+        if item.inherits("QQuickFlickable") and item.property("contentHeight") > item.height() + 1:
+            return True
+        item = item.parentItem()
+    return False
+
+
+def below(item, bottom, found):
+    """Words or a button past the window's bottom edge that nothing scrolls into sight: out of reach."""
+    if not item.isVisible() or item.opacity() == 0:
+        return found
+    name = item.metaObject().className()
+    pressed = name.startswith(("PlainButton", "Chip", "IconButton"))
+    shown = pressed or (name.startswith("QQuickText") and item.property("text"))
+    if shown and box(item).bottom() > bottom + 1 and not scrolls_down(item):
+        found.append(item.objectName() or str(item.property("text"))[:40])
+    for child in item.childItems():
+        below(child, bottom, found)
+    return found
+
+
+@pytest.fixture
+def every_kind(qapp):  # noqa: F811
+    """The window with a video model too: the Studio's three kinds each have their form."""
+    from app.ui.main import QuickApp
+
+    window = QuickApp(qapp, data_paths().ensure(), connect=False)
+    client = FakeClient()
+    client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                             "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+    for program in client.program_list:
+        program["fresh"] = False  # the question about a new program would cover the screens
+    window.controller.attach(client, start_events=False)
+    wait_until(lambda: not window.controller.bg.busy)
+    yield window
+    window.close()
+
+
+def test_every_mode_holds_together_in_the_narrowest_window(every_kind):
+    """Design.md, Д4.5 (З15, З19, З21): in the smallest window (900×560) each mode's input and what stands over it do
+    not run into each other, no words leave the window, nothing to press lies under its bottom edge out of reach, and
+    every button keeps its whole label. Real QML."""
+    from PySide6.QtCore import QPointF
+
+    quick = every_kind
+    app, window = quick.controller, quick.window
+    root = window.contentItem()
+    window.resize(900, 560)
+    window.show()
+    wait_until(lambda: root.width() == 900 and root.height() == 560)
+    settle(quick)
+    QTest.qWait(600)  # the window's first moments: the first press goes to the popups' layer
+
+    def whole(where):
+        settle(quick)
+        assert outside(root, 900, []) == [], where
+        assert below(root, 560, []) == [], where
+        assert cut_labels(root, []) == [], where
+
+    def top(item):
+        return item.mapToItem(root, QPointF(0, 0)).y()
+
+    def bottom(item):
+        return item.mapToItem(root, QPointF(0, item.height())).y()
+
+    # «Чаты»: the approval card ends above the input, folded and opened (З15: it covered the chat and the input)
+    opened(app)
+    composer, card = item_named(root, "composer"), window.findChild(QObject, "chatApprovalCard")
+    wait_until(lambda: card.isVisible() and card.property("height") > 0)
+    whole("chats")
+    assert bottom(card) <= top(composer)
+    card.setProperty("details", True)
+    whole("chats, the card opened")
+    assert bottom(card) <= top(composer) and item_named(card, "approvalComment").isVisible()
+    card.setProperty("details", False)
+
+    # «Проекты»: the overview, then a file - its name whole beside the marks (З19: «src….py» beside seven)
+    app.setMode("projects")
+    app.projects.openProject("p1")
+    whole("the project's overview")
+    app.projects.openFile("src/app.py")
+    head = item_named(root, "fileHead")
+    wait_until(lambda: head.isVisible())
+    whole("a file")
+    names = [t for t in texts_in(head) if "app.py" in t.property("text")]
+    assert names and not any(t.property("truncated") for t in names)
+
+    # «Агент»: a new task - the examples end above the input (З21: they ran into it)
+    app.setMode("agent")
+    app.autonomy_view.newTask()
+    whole("a new task")
+    examples, input_ = item_named(root, "agentForm"), item_named(root, "agentComposer")
+    assert examples.isVisible() and bottom(examples) <= top(input_)
+    app.autonomy_view.select("auto1")
+    whole("a task")
+
+    # «Студия»: each kind's form - its main button in sight above the machine's card; then the director's
+    app.setMode("studio")
+    studio = window.findChild(QObject, "studioView")
+    wait_until(lambda: studio.property("visible") and not app.bg.busy)
+    machine = item_named(root, "loadedModelCard")
+    for kind in ("picture", "video", "audio"):
+        app.visual_view.setMode(kind)
+        wait_until(lambda k=kind: app.visual_view.mode == k and not app.bg.busy)
+        whole(kind)
+        form = item_named(studio, "studioForm")
+        assert bottom(form) <= top(machine), kind
+    T.click(window, T.item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+    director = item_named(studio, "directorView")
+    wait_until(lambda: director.isVisible() and not app.bg.busy)
+    whole("the director")
+    assert bottom(item_named(director, "filmForm")) <= top(machine)
+    assert quick.warnings == []
