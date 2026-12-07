@@ -182,11 +182,26 @@ def mac_app(python: Path) -> Path | None:
     app = macos.parent.parent
     if python.name != "python" or macos.name != "MacOS" or macos.parent.name != "Contents" or app.suffix != ".app":
         return None
+    return app if _app_info(app).get("CFBundleIdentifier") == BUNDLE_ID else None
+
+
+def launcher_app(exe: str | Path) -> Path | None:
+    """The AFO.app whose launcher `exe` is - Contents/MacOS/<its CFBundleExecutable>, the Info.plist naming AFO: the
+    window's process on a Mac, Python running inside the launcher (M5.4д); anything else: None."""
+    path = Path(exe)
+    app = path.parent.parent.parent
+    if path.parent.name != "MacOS" or path.parent.parent.name != "Contents" or app.suffix != ".app":
+        return None
+    info = _app_info(app)
+    return app if info.get("CFBundleIdentifier") == BUNDLE_ID and info.get("CFBundleExecutable") == path.name else None
+
+
+def _app_info(app: Path) -> dict[str, Any]:
     try:
         info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
     except OSError, ValueError:
-        return None
-    return app if isinstance(info, dict) and info.get("CFBundleIdentifier") == BUNDLE_ID else None
+        return {}
+    return info if isinstance(info, dict) else {}
 
 
 def program_folder() -> Path | None:

@@ -425,15 +425,22 @@ def _cmdline(pid: int) -> list[str]:
 
 
 def is_localchat(pid: int) -> bool:
-    """A window of AFO itself - the hub, the window (`-m app`), an installed AFO.exe (LocalChat.exe before 10.4b):
-    never the agent's
-    to control, whatever programs are allowed (it would answer its own approval cards)."""
+    """A window of AFO itself - the hub, the window (`-m app`), an installed AFO.exe (LocalChat.exe before 10.4b),
+    on a Mac AFO.app's launcher (the window, Python running inside it - its command line the launcher's alone,
+    M5.4д): never the agent's to control, whatever programs are allowed (it would answer its own approval cards)."""
     if pid == os.getpid():
         return True
     parts = [p.lower() for p in _cmdline(pid)]
     if any(ntpath.basename(p) in ("afo.exe", "localchat.exe") for p in parts):
         return True
-    return any(p == "-m" and i + 1 < len(parts) and parts[i + 1] in ("app", "hub") for i, p in enumerate(parts))
+    if any(p == "-m" and i + 1 < len(parts) and parts[i + 1] in ("app", "hub") for i, p in enumerate(parts)):
+        return True
+    if sys.platform == "darwin":
+        from .release import launcher_app
+
+        exe = process_exe(pid)
+        return bool(exe) and launcher_app(exe) is not None
+    return False
 
 
 def top_windows() -> list[dict[str, Any]]:

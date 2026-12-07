@@ -5,10 +5,12 @@ libraries cut to Apple's chip, the ad hoc signature and the .dmg - the Mac's own
 hdiutil, iconutil) run for real. Nothing is downloaded and Inno Setup is not run here: the build itself is checked by
 hand (docs/journal.md)."""
 
+import contextlib
 import io
 import os
 import plistlib
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -211,15 +213,15 @@ def test_a_macs_python_is_the_tests_own_pinned_by_its_sha256():
 
 def test_a_macs_python_leaves_out_what_the_program_never_runs(tmp_path):
     """M4.1: of python-build-standalone's Python AFO.app takes what Windows' embeddable Python has - the interpreter,
-    the standard library - not its other commands, C headers, Tcl/Tk with IDLE, pip, or the shared libpython (its
-    python3.14 has Python inside; no library of the program loads libpython)."""
+    the standard library - not its other commands, C headers, Tcl/Tk with IDLE or pip. The shared libpython stays
+    (M5.4д): the window's Python runs inside the launcher; python3.14 has Python inside for the hub and scripts."""
     home = tmp_path / "python"
     lib = home / "lib" / "python3.14"
-    kept = ["bin/python3.14", "lib/python3.14/os.py", "lib/python3.14/json/__init__.py",
+    kept = ["bin/python3.14", "lib/libpython3.14.dylib", "lib/python3.14/os.py", "lib/python3.14/json/__init__.py",
             "lib/python3.14/venv/__init__.py", "lib/python3.14/lib-dynload/_dbm.cpython-314-darwin.so",
             "lib/python3.14/site-packages/README.txt"]  # fmt: skip
     gone = ["bin/idle3.14", "bin/pip3", "bin/pydoc3.14", "bin/python3.14-config", "include/python3.14/Python.h",
-            "share/man/man1/python3.1", "lib/pkgconfig/python3.pc", "lib/libpython3.14.dylib", "lib/libtcl9.0.dylib",
+            "share/man/man1/python3.1", "lib/pkgconfig/python3.pc", "lib/libtcl9.0.dylib",
             "lib/libtcl9tk9.0.dylib", "lib/tcl9.0/init.tcl", "lib/tk9.0/tk.tcl", "lib/itcl4.3.8/itcl.tcl",
             "lib/thread3.0.6/pkgIndex.tcl", "lib/tcl9/9.0/msgcat.tm", "lib/python3.14/idlelib/idle.py",
             "lib/python3.14/tkinter/__init__.py", "lib/python3.14/turtledemo/__main__.py",
@@ -334,7 +336,9 @@ def test_the_launcher_runs_the_programs_python_from_its_folder(tmp_path):
     """M4.1: a Mac starts an app by one file in Contents/MacOS, with no arguments of its own - AFO.app's is a launcher
     (installer/mac_launcher.c): the Python beside it, by its path in Contents/MacOS (so the Mac takes the process for
     AFO.app), runs `-m app` with the launcher's arguments, in Contents/Resources (AFO's code: the shortcut's folder
-    on Windows) - its exit code is the launcher's; the old Finder's -psn_ argument is not passed on. No Python: said."""
+    on Windows) - its exit code is the launcher's; the old Finder's -psn_ argument is not passed on. No Python: said.
+    Without libpython beside the Python (M5.4д) the Python is run as a program of its own (exec), said in words - AFO
+    works, its icon may be missing from the menu bar."""
     app = skeleton(tmp_path / "A b" / "AFO.app")
     macos = app / "Contents" / "MacOS"
     (macos / "python").unlink()
@@ -345,11 +349,166 @@ def test_the_launcher_runs_the_programs_python_from_its_folder(tmp_path):
     assert done.returncode == 7, done.stderr
     assert done.stdout.splitlines() == [str(macos / "python"), "[-m][app][--tray][a b]",
                                         os.path.realpath(app / "Contents" / "Resources")]  # fmt: skip
+    assert "libpython3.14.dylib" in done.stderr and "the menu bar" in done.stderr, done.stderr
     assert subprocess.run(["lipo", "-archs", str(macos / "AFO")], capture_output=True, text=True).stdout.split() == [
         "arm64"]  # fmt: skip
     (macos / "python").unlink()
     done = subprocess.run([str(macos / "AFO")], capture_output=True, text=True)
     assert done.returncode == 127 and f"{macos / 'python'}: No such file or directory" in done.stderr
+
+
+def python_app(app: Path, main: str, bundle_id: str = build.BUNDLE_ID) -> Path:
+    """AFO.app as the build lays it out, with a real Python: the tests' own - python-build-standalone's, the build
+    AFO.app takes (`test_a_macs_python_is_the_tests_own_pinned_by_its_sha256`): its python3.14, its standard library
+    and libpython; the launcher built from its source; `main` as AFO's `app` package."""
+    base = Path(sys.base_prefix)
+    macos, resources = app / "Contents" / "MacOS", app / "Contents" / "Resources"
+    home = resources / "python"
+    for folder in (home / "bin", home / "lib", macos):
+        folder.mkdir(parents=True)
+    shutil.copy2(base / "bin" / "python3.14", home / "bin" / "python3.14")
+    shutil.copy2(base / "lib" / "libpython3.14.dylib", home / "lib" / "libpython3.14.dylib")
+    not_run = shutil.ignore_patterns("site-packages", "test", "idlelib", "tkinter", "__pycache__")
+    shutil.copytree(base / "lib" / "python3.14", home / "lib" / "python3.14", ignore=not_run)
+    (macos / "python").symlink_to(Path("..", "Resources", "python", "bin", "python3.14"))
+    build.launcher(macos / build.LAUNCHER)
+    (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({**build.info_plist("9.9.9"),
+                                                                  "CFBundleIdentifier": bundle_id}))  # fmt: skip
+    (resources / "app").mkdir()
+    (resources / "app" / "__main__.py").write_text(main, encoding="utf-8")
+    return app
+
+
+FACTS = """import os, sys
+print(sys.executable, sys.prefix, os.getcwd(), sys.argv[1:], sep="\\n", flush=True)
+sys.stdin.read()  # the test reads the process meanwhile
+sys.exit(7)
+"""
+
+
+@pytest.mark.skipif(not MAC, reason="a Mac's launcher (clang)")
+def test_the_launcher_runs_python_inside_itself(tmp_path):
+    """M5.4д: macOS 26 and later leave an app whose executable exec's into another program without its menu-bar icon
+    when the Finder starts it (Apple's forum thread 806691, FB21015611) - AFO.app's launcher did exec into its Python.
+    Now Python runs inside the launcher's own process: libpython beside the Python, with the arguments the Python got
+    before - sys.executable is still the link in Contents/MacOS, its home the Python in Contents/Resources, the folder
+    AFO's code, the exit code AFO's. A real Python (the tests' own build)."""
+    import psutil
+
+    app = python_app(tmp_path / "A b" / "AFO.app", FACTS)
+    macos, resources = app / "Contents" / "MacOS", app / "Contents" / "Resources"
+    window = subprocess.Popen([str(macos / build.LAUNCHER), "--tray", "-psn_0_12345", "a b"], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=tmp_path)  # fmt: skip
+    try:
+        facts = [window.stdout.readline().strip() for _ in range(4)]
+        exe = psutil.Process(window.pid).exe()
+        _out, said = window.communicate("", timeout=30)
+    finally:
+        window.kill()
+    assert window.returncode == 7, said
+    assert facts == [str(macos / "python"), str(resources / "python"), os.path.realpath(resources),
+                     "['--tray', 'a b']"], said  # fmt: skip
+    assert os.path.realpath(exe) == os.path.realpath(macos / build.LAUNCHER)  # its own process: no exec
+    assert not said
+
+
+def access() -> bool:
+    """The test's process may read other programs' menu-bar items («Accessibility»), and the screen is not locked."""
+    if not MAC:
+        return False
+    from hub import computer_mac
+
+    return computer_mac.trusted() and not computer_mac.screen_locked()
+
+
+TRAY = """import os, sys
+said = open(sys.argv[1], "w", encoding="utf-8")
+print(os.getpid(), file=said, flush=True)
+sys.path.insert(0, sys.argv[2])  # the tests' PySide6: the same Python build
+from PySide6.QtCore import QTimer
+from PySide6.QtGui import QColor, QIcon, QPixmap
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+
+app = QApplication(sys.argv[:1])
+pixmap = QPixmap(32, 32)
+pixmap.fill(QColor("#e8590c"))
+tray = QSystemTrayIcon(QIcon(pixmap))
+tray.show()
+print("shown", file=said, flush=True)
+QTimer.singleShot(60000, app.quit)
+app.exec()
+"""
+
+
+@pytest.mark.skipif(not access(), reason="a Mac that gives this process «Accessibility», its screen not locked")
+def test_an_app_the_finder_starts_has_its_icon_in_the_menu_bar(tmp_path):
+    """M5.4д on the real Mac: AFO.app started as the Finder starts it (LaunchServices: `open`, behind the person's
+    program) shows its tray icon in the menu bar - one item the Mac lists for the app (AXExtrasMenuBar). With the
+    launcher that exec'd into Python there was none. A bundle id of its own: the installed AFO is not touched."""
+    import sysconfig
+    import time
+
+    import psutil
+
+    from hub import computer_mac as mac
+
+    app = python_app(tmp_path / "AFO.app", TRAY, bundle_id="local.afo.test.menubar")
+    said = tmp_path / "tray.txt"
+    subprocess.run(["open", "-n", "-g", str(app), "--args", str(said), sysconfig.get_paths()["purelib"]], check=True)
+    pid = None
+    try:
+        end = time.monotonic() + 60
+        while time.monotonic() < end and not (said.exists() and "shown" in said.read_text("utf-8")):
+            time.sleep(0.2)
+        pid = int(said.read_text("utf-8").split()[0])
+        assert os.path.realpath(psutil.Process(pid).exe()) == os.path.realpath(app / "Contents" / "MacOS" / "AFO")
+
+        def items() -> int:
+            bar = mac._attribute(mac._application(pid), "AXExtrasMenuBar")
+            return len(mac._attribute(bar, "AXChildren") or []) if bar is not None else 0
+
+        end = time.monotonic() + 10
+        while time.monotonic() < end and not items():
+            time.sleep(0.3)
+        assert items() == 1
+    finally:
+        if pid:
+            with contextlib.suppress(psutil.Error):
+                psutil.Process(pid).terminate()
+        subprocess.run([LSREGISTER, "-u", str(app)], capture_output=True)
+
+
+LSREGISTER = ("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/"
+              "lsregister")  # fmt: skip
+WAITS = "import sys\nprint('ready', flush=True)\nsys.stdin.read()\n"  # running Python, till its input ends
+
+
+@pytest.mark.skipif(not MAC, reason="a Mac's launcher (clang)")
+def test_the_window_inside_the_launcher_is_afos_own_and_its_update_ends_it(tmp_path):
+    """M5.4д: the window's process is now AFO.app's launcher - its command line the launcher's alone, no `-m app`.
+    It is still AFO's own (never a window for the agent), and AFO.app's update ends it with the program's other
+    processes before the program is replaced; another Python's process is not touched. Real processes."""
+    import psutil
+
+    from hub import __main__ as hub_main
+    from hub import computer
+
+    app = python_app(tmp_path / "Applications" / "AFO.app", WAITS)
+    macos = app / "Contents" / "MacOS"
+    window, hub, other = (subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                          for command in ([str(macos / build.LAUNCHER)], [str(macos / "python"), "-c", WAITS],
+                                          [sys.executable, "-c", WAITS]))  # fmt: skip
+    try:
+        assert [p.stdout.readline().strip() for p in (window, hub, other)] == ["ready"] * 3
+        assert psutil.Process(window.pid).cmdline() == [str(macos / build.LAUNCHER)]
+        assert computer.is_localchat(window.pid) and not computer.is_localchat(other.pid)
+        assert hub_main.let_go(macos / "python") == 0
+        assert window.wait(10) is not None and hub.wait(10) is not None
+        assert other.poll() is None
+    finally:
+        for process in (window, hub, other):
+            process.kill()
+            process.wait(10)
 
 
 @pytest.mark.skipif(not MAC, reason="a Mac's signature (codesign)")

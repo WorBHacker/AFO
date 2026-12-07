@@ -79,13 +79,14 @@ X_Y = PYTHON.rsplit(".", 1)[0]
 # of that Python, what the program never runs (Windows' embeddable Python has none of it): its other commands, C
 # headers, Tcl/Tk with IDLE, pip, the shared libpython (no library of the program loads it)
 MAC_LEFT_OUT = ("bin/idle*", "bin/pip*", "bin/pydoc*", "bin/python", "bin/python3", "bin/*-config", "include", "share",
-                "lib/pkgconfig", "lib/libpython*", "lib/libtcl*", "lib/tcl*", "lib/tk*", "lib/itcl*", "lib/thread*",
+                "lib/pkgconfig", "lib/libtcl*", "lib/tcl*", "lib/tk*", "lib/itcl*", "lib/thread*",
                 f"lib/python{X_Y}/idlelib", f"lib/python{X_Y}/tkinter", f"lib/python{X_Y}/turtledemo",
                 f"lib/python{X_Y}/ensurepip", f"lib/python{X_Y}/lib-dynload/_tkinter*",
                 f"lib/python{X_Y}/site-packages/pip", f"lib/python{X_Y}/site-packages/pip-*")  # fmt: skip
 APP = "AFO.app"
 LAUNCHER = "AFO"  # Contents/MacOS/AFO - installer/mac_launcher.c
 LAUNCHER_SOURCE = Path(__file__).with_name("mac_launcher.c")
+LIBPYTHON = f"libpython{X_Y}.dylib"  # in the Python's lib: the launcher runs Python inside itself with it (M5.4д)
 BUNDLE_ID = "local.afo.app"  # as the LaunchAgent's label (hub/autostart.py): a Mac keeps its permissions by it
 MIN_MACOS = "14.0"  # PySide6 6.12's wheels (macosx_14_0); the Python asks for 11.0
 MAC_ICON = "afo.icns"
@@ -288,11 +289,11 @@ def thin(folder: Path) -> None:
 
 
 def launcher(target: Path) -> Path:
-    """installer/mac_launcher.c built for Apple's chip into `target` (Contents/MacOS/AFO); the linker signs it ad
-    hoc."""
+    """installer/mac_launcher.c built for Apple's chip into `target` (Contents/MacOS/AFO), told the name of the
+    Python's library it runs Python with (M5.4д); the linker signs it ad hoc."""
     try:
         _run(["xcrun", "clang", "-arch", "arm64", f"-mmacosx-version-min={MIN_MACOS}", "-Os", "-Wall", "-Wextra",
-              "-Werror", "-o", str(target), str(LAUNCHER_SOURCE)])  # fmt: skip
+              "-Werror", f'-DLIBPYTHON="{LIBPYTHON}"', "-o", str(target), str(LAUNCHER_SOURCE)])  # fmt: skip
     except (OSError, subprocess.CalledProcessError) as exc:
         tools = "the Mac's developer tools - xcode-select --install"
         raise BuildError(f"the launcher was not built ({exc}): {tools}") from exc
@@ -335,6 +336,8 @@ def mac_bundle(out: Path = BUILD) -> Path:
         archive.extractall(resources, filter="data")  # its one folder: python/
     home = resources / "python"
     trim_python(home)
+    if not (home / "lib" / LIBPYTHON).is_file():  # the launcher would exec into the Python: no menu-bar icon
+        raise BuildError(f"no {LIBPYTHON} in the Python ({MAC_PYTHON}): the window would have no menu-bar icon")
     (macos / "python").symlink_to(Path("..", "Resources", "python", "bin", f"python{X_Y}"))
     print("the libraries (requirements-macos.lock)", flush=True)
     constraints = out / "constraints-macos.txt"
