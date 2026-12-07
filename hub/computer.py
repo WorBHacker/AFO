@@ -859,7 +859,7 @@ class Uia:
             if found is None:
                 return ""
             found.Expand() if action == "expand" else found.Collapse()
-            return action + "ed"
+            return "expanded" if action == "expand" else "collapsed"  # not «collapseed» (M5.4)
         if action == "scroll":
             found = pattern(U.UIA_ScrollPatternId, U.IUIAutomationScrollPattern)
             if found is None:
