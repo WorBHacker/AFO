@@ -1163,7 +1163,8 @@ class Director:
         return again
 
     async def _paid(self, film_id: str, looks: dict[str, Any], tokens: int, cost: float) -> None:
-        """What a look's answers used: the film's, and the shooting's looks' (LOOK_USD)."""
+        """What a look's answers used: the film's, and the shooting's looks' (LOOK_USD) - (С4) or what the words on a
+        sound used, and the joining's (HEAR_USD)."""
         looks["spent"] += cost
         if tokens or cost:
             await self._db.acall(lambda conn: conn.execute(
@@ -1562,7 +1563,10 @@ class Director:
                     hears: dict[str, Any], stop: asyncio.Event) -> dict[str, Any] | None:  # fmt: skip
         """The director's model's word on a scene's sound (53.13): {fits, heard, why}; None - it is not asked (no
         model for the role, the joining's money for it spent) or did not answer - then the sound is judged by its
-        measure alone, and no other sound of this joining is asked about (`hears`: spent, off)."""
+        measure alone, and no other sound of this joining is asked about (`hears`: spent, off). (С4) A director on
+        this computer is asked as the look asks it (М4): it thinks less, within LOOK_TOKENS; a sound it said nothing
+        of in time, or not in the form asked, is this one judged by its measure alone - the next one is asked;
+        LOOK_MISSES such in a row (`missing`) - no other."""
         if hears["off"] or stop.is_set():
             return None
         chosen = found["director"] or await self._db.acall(role_model)
@@ -1576,23 +1580,28 @@ class Director:
         # («мелочи» С3) a film being joined: «Выгрузить» while its director here answers stops it - the question, the
         # person's, would take the card back at its gate
         asking = self._studio.asking(stop.set) if local and not kept else contextlib.nullcontext()
+        shorter = {"effort": LOOK_EFFORT, "max_tokens": LOOK_TOKENS} if local else {}  # (С4) a cloud's: as was
         try:
             with asking:
                 said = await self._judge.complete(
                     chosen, system, prompt, hearing.reader(), conversation_id=None,
                     meta={"purpose": "director", "film_id": found["id"], "scene": scene["n"]}, form=form,
-                    timeout_s=HEAR_TIMEOUT_S, cancel=stop)  # fmt: skip
+                    timeout_s=HEAR_TIMEOUT_S, cancel=stop, **shorter)  # fmt: skip
         except JudgeError as exc:
-            hears["off"] = str(exc)
-            log.warning("film %s: the sounds are judged by their measure alone: %s", found["id"], exc)
+            await self._paid(found["id"], hears, exc.tokens, exc.cost_usd)  # (С4) the answers not in the form asked
+            hears["missing"] = hears.get("missing", 0) + 1
+            if exc.kind in ("timeout", "form") and hears["missing"] < LOOK_MISSES and not stop.is_set():
+                log.warning("film %s, scene %s: its sound is judged by its measure alone: %s", found["id"],
+                            scene["n"], exc)  # fmt: skip
+            else:
+                hears["off"] = str(exc)
+                log.warning("film %s: the sounds are judged by their measure alone: %s", found["id"], exc)
             return None
         finally:
             if local and kept:
                 self._keep_card(stop)
-        hears["spent"] += said["cost_usd"]
-        await self._db.acall(lambda conn: conn.execute(
-            "UPDATE films SET tokens = tokens + ?, cost_usd = round(cost_usd + ?, 6) WHERE id = ?",
-            (said["tokens"], said["cost_usd"], found["id"])))  # fmt: skip
+        hears["missing"] = 0
+        await self._paid(found["id"], hears, said["tokens"], said["cost_usd"])
         return said
 
     async def _join(self, film_id: str, clips: list[tuple[Path, float]], fps: int, fade: float,

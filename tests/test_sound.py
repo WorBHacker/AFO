@@ -1312,6 +1312,73 @@ def test_unload_while_the_join_asks_the_director_on_this_computer_stops_the_film
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_director_on_this_computer_hears_shorter_and_one_silence_asks_the_next_sound(stand, monkeypatch, tmp_path):
+    """С4 (found at М4, 2026-12-07): a director's model on this computer was asked whether a scene's sound is right
+    as a cloud one is - thinking «medium», its answer not cut -, and one silence of it left every other sound of the
+    joining to its measure alone. Now it is asked as the look asks it (Р232): «low», within LOOK_TOKENS; a sound it
+    says nothing of in time, or not in the form asked, is judged by its measure alone and the next one is asked; two
+    such in a row - the rest by their measure alone, as before. What the answers not in the form asked used is the
+    film's too. A real hub, a real ffmpeg, the engine's and the listener's stand-ins."""
+    from app.hub_client import HubClient
+    from hub import director, ffmpeg
+    from hub.gateway.openai_compat import OpenAICompatProvider
+    from tests.test_autonomous import use
+    from tests.test_director import _film_of, _until
+    from tests.test_ffmpeg import _solid, animated_webp
+    from tests.test_judge import SeeingCloud, roles
+    from tests.test_visual import _install
+
+    hub = stand  # noqa: F811
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    monkeypatch.setattr(director, "HEAR_TIMEOUT_S", 2.0)
+    model = tmp_path / "film.gguf"
+    model.write_bytes(b"x")
+    _install(hub, "film", SILENT, [{"role": "diffusion-model", "repo": "test/Film-GGUF", "path": model.name,
+                                    "size": 1, "at": str(model)}])  # fmt: skip
+    FakeDrawSwap.filmed = animated_webp([_solid((20, 40, 30 + 3 * k)) for k in range(73)], 64, 64)
+    install(hub, "effects", "listener")
+    yes = json.dumps({"fits": True, "heard": "шум дождя", "why": ""}, ensure_ascii=False)
+    near = SeeingCloud([None, yes, None])  # silent over the first sound and the third
+    try:
+        use(hub, OpenAICompatProvider("studio-near", near.url, locality="local", api_key="k"))
+        roles(hub, director="studio-near/eye")
+        sounds = (("Дождь", "rain"), ("Крыша", "rain on a roof"), ("Окно", "rain on glass"))
+        film_id = _film_of(hub, [{"mode": "text", "words": words, "prompt": "rain falls", "frames": 73,
+                                  "sound_words": sound} for words, sound in sounds])  # fmt: skip
+        client = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+
+        def joined(before=""):
+            client.shoot_film(film_id)
+            _until(hub, film_id, lambda f: f["status"] == "ready" and all(s["status"] == "done" for s in f["scenes"]))
+            client.join_film(film_id)
+            return _until(hub, film_id, lambda f: f["status"] == "ready" and (f["error"] or f["file"] != before),
+                          timeout=60)  # fmt: skip
+
+        first = joined()
+        assert first["error"] == "" and first["file"]
+        made = [s["heard"]["made"] for s in first["scenes"]]
+        assert [m["bad"] for m in made] == ["", "", ""] and made[1]["heard"] == "шум дождя"  # the old code: its measure
+        assert "шум дождя" not in (made[0]["heard"], made[2]["heard"])  # the listener's own words: its measure alone
+        assert len(near.asked) == 3  # the old code: 1 - after the first silence no sound was asked of
+        assert [(a["reasoning_effort"], a["max_tokens"]) for a in near.asked] == [("low", director.LOOK_TOKENS)] * 3
+        assert first["tokens"] == 920
+
+        # an answer not in the form asked (asked once more - not again), then a silence: two in a row, the third sound
+        # is not asked of
+        near.answers[:] = ["Сначала послушаю…", "Звук первый: дождь…", None, yes]
+        for n, sound in ((1, "heavy rain"), (2, "rain on a tin roof"), (3, "rain on a window")):
+            client.update_scene(film_id, n, {"sound_words": sound})
+        second = joined(first["file"])
+        assert second["error"] == "" and second["file"]
+        assert len(near.asked) == 3 + 3 and near.answers == [yes]
+        assert "шум дождя" not in [s["heard"]["made"]["heard"] for s in second["scenes"]]
+        assert second["tokens"] == 920 + 2 * 920  # the two answers not in the form asked were used too
+    finally:
+        near.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
 def test_a_waiting_chat_is_told_who_holds_the_card_and_not_a_film_that_waits_for_it(stand, monkeypatch, tmp_path):
     """«Мелочи» С7: a film begun keeps the card for its scenes and says so to a chat that waits for it - «видеокарта
     снимает фильм». It said it at once, whoever held the card: a piece of «Аудио» was being made, and the chat was
