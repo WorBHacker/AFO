@@ -861,6 +861,10 @@ class HubClient:
         except httpx.HTTPError as exc:
             raise HubError(tr("хаб не отвечает ({error})", error=exc)) from exc
 
+    def fill_check(self, model_id: str) -> dict:
+        """(Н4) Whether a model fits the role «Дописывание кода»: {model_id, warning} - '' when nothing to say."""
+        return self._call("GET", "/v1/editor/fill", params={"model_id": model_id})
+
     def editor_edit(self, project_id: str, path: str, selected: str, before: str, after: str,
                     instruction: str) -> dict:  # fmt: skip
         """The model's edit of the selection (D47, 14.7): {replacement, model}; a 409 HubError says why not."""

@@ -189,8 +189,9 @@ Sheet {
             delegate: Item {
                 required property var modelData
                 width: parent.width
-                height: 44
+                height: Math.max(44, roleText.implicitHeight + 8)
                 Column {
+                    id: roleText
                     width: parent.width - roleButton.width - 12
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 1
@@ -207,6 +208,16 @@ Sheet {
                         text: modelData.hint
                         elide: Text.ElideRight
                         color: Theme.p.faint
+                        font.family: Theme.uiFont
+                        font.pixelSize: 11
+                    }
+                    Text {  // (Н4) the model chosen is not trained for the role: said, the choice stays
+                        objectName: "roleWarning_" + modelData.id
+                        width: parent.width
+                        visible: text !== ""
+                        text: modelData.warning || ""
+                        wrapMode: Text.Wrap
+                        color: Theme.p.warn
                         font.family: Theme.uiFont
                         font.pixelSize: 11
                     }

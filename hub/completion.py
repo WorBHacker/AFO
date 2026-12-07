@@ -14,25 +14,31 @@ llama.cpp - its connection closed, its slot free for the next.
 Where the code goes (D10, D12): a cloud model gets code only of a project that allows the cloud, through the secret
 filter; a secret file is not completed at all. Each request is in the usage table - its time and its tokens in the
 models' statistics.
+
+A model not trained to fill code in (Н4, the live check of 2026-12-07): chosen for the role, a local one whose file
+has no fill-in-the-middle tokens is said in the settings (`unfit`) - the choice is the person's still.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import time
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import httpx
 
+from common import gguf
 from common.i18n import N_, tr
 
-from . import model_settings, store
+from . import llama_config, model_settings, runtimes, store
 from .db import Database
-from .gateway.base import ProviderError, cost_usd, stream_lines
+from .gateway.base import ModelNotFound, ProviderError, cost_usd, stream_lines
 from .gateway.registry import Gateway
 from .gpu_card import COMPLETION, GpuCard, named
 from .projects import Project
@@ -59,6 +65,7 @@ PAUSES = {
     "off": N_("Дописывание: модель недоступна"),
     "given": N_("Дописывание ждёт: видеокарта отдана — „Продолжить“"),  # «Выгрузить» (48.9г)
 }
+UNFIT = N_("эта модель не обучена дописывать код; подойдёт, например, Qwen2.5-Coder")  # (Н4) the settings' words
 
 
 class Paused(Exception):
@@ -72,6 +79,25 @@ def chosen(conn, role: str = ROLE) -> str | None:
     return roles.get(role) or None
 
 
+def fills_in(ref: str) -> bool | None:
+    """(Н4) Whether llama.cpp finds fill-in-the-middle tokens in the file llama-swap's config runs for this model;
+    None - nobody can tell: no config, no such model in it, another engine's, a file not there or not read."""
+    try:
+        view = llama_config.model_view(llama_config.shown(llama_config.config_path())[0], ref)
+        if not runtimes.of(view).header or not view.get("file"):
+            return None
+        stat = Path(view["file"]).stat()
+        return _fills_in(view["file"], stat.st_size, stat.st_mtime_ns)
+    except OSError, ValueError:  # ConfigError and GGUFError are ValueErrors
+        return None
+
+
+@functools.lru_cache(maxsize=32)
+def _fills_in(file: str, _size: int, _mtime_ns: int) -> bool:
+    """Read once while the file stays the same: its whole header is a few megabytes."""
+    return gguf.fills_in(Path(file))
+
+
 class Completions:
     def __init__(self, db: Database, gateway: Gateway, llama_swap_url: str, transport=None):
         self._db = db
@@ -82,6 +108,21 @@ class Completions:
         self._no_fim: set[str] = set()  # models llama.cpp said have no fill-in-the-middle tokens
         # the server's: a local model's completion counts on it as a whole - its /infill goes past the gate (48.9а)
         self.card = GpuCard()
+
+    async def unfit(self, model_id: str) -> str:
+        """(Н4, the live check of 2026-12-07) What the settings say of a model chosen for the role: a local llama.cpp
+        one whose file has no fill-in-the-middle tokens is not trained to fill code in - its /infill is refused and
+        it is asked in words. '' - it has them, or nobody can tell (a cloud model has no file; a file not read)."""
+        model = await self._db.acall(lambda conn: store.get_model(conn, model_id))
+        if model is None or model["locality"] == "cloud":
+            return ""
+        try:
+            provider, ref = self._gateway.resolve(model_id)
+        except ModelNotFound:
+            return ""
+        if provider.name != LLAMA_SWAP:
+            return ""
+        return tr(UNFIT) if await asyncio.to_thread(fills_in, ref) is False else ""
 
     async def start(self, project: Project, path: str, before: str, after: str, *, load: bool = False
                     ) -> tuple[dict[str, Any], AsyncIterator[str]]:  # fmt: skip

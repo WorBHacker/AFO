@@ -119,6 +119,14 @@ async def complete(body: Around, request: Request, client: Annotated[Client, Dep
     return StreamingResponse(lines(), media_type="application/x-ndjson")
 
 
+@router.get("/fill")
+async def fill(request: Request, client: Annotated[Client, Depends(require_client)], model_id: str) -> dict:
+    """(Н4) Whether a model fits the role «Дописывание кода», asked by the settings when it is chosen: {model_id,
+    warning} - the words when its file has no fill-in-the-middle tokens, '' when it has them or nobody can tell (a
+    cloud model, a file not read). Only said: the choice is the person's."""
+    return {"model_id": model_id, "warning": await request.app.state.completions.unfit(model_id)}
+
+
 @router.post("/edit")
 async def edit(body: Edit, request: Request, client: Annotated[Client, Depends(require_client)]) -> dict:
     """The model edits the selection (D47, step 14.7, Ctrl+I), the window's alone: {replacement, model} - the window

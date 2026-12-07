@@ -71,6 +71,7 @@ ROLES = [("chat", N_("Модель нового чата"), N_("выбирает
                                                  "рядом с моделью чата — иначе дописывание на паузе")),
          ("edit", N_("Правка в редакторе"), N_("Ctrl+I над выделенным: модель предлагает замену, вы её принимаете "
                                                "или нет"))]  # fmt: skip
+FILL_ROLE = "complete"  # its model is asked of the hub: is it trained to fill code in (Н4)
 BLANK: dict[str, Any] = {"name": "", "hidden": False, "weak_russian": False, "context": "", "tools": "", "vision": "",
                          "price_input": "",
                          "price_output": "", "price_cache_read": "", "price_cache_write": "", "temperature": "",
@@ -768,6 +769,7 @@ class ModelSetup(QObject):
         # (portion 9, step 5) the tools probe: of which model, its words now, whether they say it failed, going on
         self._probe: tuple[str, str, bool] = ("", "", False)
         self._probing = False
+        self._unfit: dict[str, str] = {}  # (Н4) model id -> the hub's words of it in the role «Дописывание кода»
         app.modelChanged.connect(self.choicesChanged)
 
     # ================= for QML =================
@@ -1148,8 +1150,23 @@ class ModelSetup(QObject):
             model = self.app.models.get(model_id)
             shown = model["name"] if model else (tr("{model} — сейчас нет", model=model_id) if model_id
                                                  else tr("не задана"))  # fmt: skip
-            out.append({"id": role, "name": tr(name), "hint": tr(hint), "model": model_id, "modelName": shown})
+            warning = self._unfit.get(model_id, "") if role == FILL_ROLE and model_id else ""
+            out.append({"id": role, "name": tr(name), "hint": tr(hint), "model": model_id, "modelName": shown,
+                        "warning": warning})  # fmt: skip
         return out
+
+    def _ask_fit(self) -> None:
+        """(Н4) The model of «Дописывание кода» as the roles have it now - asked of the hub (its file's header): one
+        not trained to fill code in is said under the role, the choice stays. Silent when the hub does not answer."""
+        model_id = (self._draft.get("roles") or {}).get(FILL_ROLE, "")
+        if not model_id or self.app.client is None:
+            return
+
+        def done(result: dict[str, Any]) -> None:
+            self._unfit[model_id] = str(result.get("warning") or "")
+            self.changed.emit()
+
+        self.app.bg.run(lambda: self.app.client.fill_check(model_id), done, lambda _e: None)
 
     @Property(list, notify=choicesChanged)
     def roleChoices(self) -> list:
@@ -1167,6 +1184,8 @@ class ModelSetup(QObject):
             if not model_id:
                 self._draft["roles"].pop(role, None)
             self._drafted()
+            if role == FILL_ROLE:
+                self._ask_fit()
 
     @Property(list, notify=changed)
     def budgetFields(self) -> list:
@@ -1504,6 +1523,8 @@ class ModelSetup(QObject):
         self._loading = False
         self._drafted(whole=whole)
         self.choicesChanged.emit()
+        if self._model == GENERAL:  # the roles shown: their completion model's words (Н4)
+            self._ask_fit()
 
     @Property(bool, notify=changed)
     def unread(self) -> bool:

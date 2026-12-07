@@ -542,6 +542,11 @@ class FakeClient:
         self.model_saved[model_id].append(self.model_saved[model_id][version - 1])
         return self._model_info(model_id)
 
+    def fill_check(self, model_id):
+        """(Н4) The hub's warning for a model in the role «Дописывание кода»: `fill_words`, model id -> its words."""
+        self.fills = [*getattr(self, "fills", []), model_id]
+        return {"model_id": model_id, "warning": getattr(self, "fill_words", {}).get(model_id, "")}
+
     def tune_state(self):
         return json.loads(json.dumps(self.tune_status))
 
@@ -7310,6 +7315,33 @@ def test_roles_in_the_window(app):
     assert saved[1:] == ("", {"roles": {"chat": "llama-swap/coder", "agents": "llama-swap/coder",
                                         "fallback": "anthropic/claude-opus-5-5"}})  # fmt: skip
     assert ms.settings_of({**ms.BLANK, "roles": {"chat": ""}}, [], general=True) == {}
+
+
+def test_a_model_not_trained_to_fill_code_in_is_said_in_the_roles(app):
+    """Н4 (the live check of 2026-12-07): the model of «Дописывание кода» - the saved one when the roles are shown,
+    the one just chosen - is asked of the hub (its file's header); its words are said under the role. The choice
+    stays the person's: saved as chosen. Another role's model is not asked."""
+    words = "эта модель не обучена дописывать код; подойдёт, например, Qwen2.5-Coder"
+    app.client.fill_words = {"llama-swap/coder": words}
+    app.client.model_saved[""] = [{"roles": {"complete": "llama-swap/coder", "chat": "llama-swap/coder"}}]
+    app.load_models()
+    setup = app.model_setup
+    setup.open("*")
+    wait_until(lambda: not app.bg.busy and setup.general and not setup.loading)
+    rows_ = {r["id"]: r for r in setup.roleRows}
+    assert rows_["complete"]["warning"] == words and rows_["chat"]["warning"] == ""
+    setup.setRole("complete", "anthropic/claude-opus-5-5")
+    wait_until(lambda: not app.bg.busy)
+    assert {r["id"]: r for r in setup.roleRows}["complete"]["warning"] == ""
+    setup.setRole("complete", "llama-swap/coder")
+    wait_until(lambda: not app.bg.busy)
+    assert {r["id"]: r for r in setup.roleRows}["complete"]["warning"] == words
+    setup.setRole("edit", "llama-swap/coder")
+    setup.save()
+    wait_until(lambda: not app.bg.busy and not setup.dirty)
+    saved = next(c for c in reversed(app.client.model_calls) if c[0] == "save")
+    assert saved[2]["roles"]["complete"] == "llama-swap/coder"
+    assert set(app.client.fills) == {"llama-swap/coder", "anthropic/claude-opus-5-5"}
 
 
 def test_tuning_by_measurement_in_the_models_sheet(app):
