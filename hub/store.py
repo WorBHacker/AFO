@@ -377,6 +377,34 @@ def record_usage(
     )
 
 
+def keep_draft(conn: sqlite3.Connection, conversation_id: str, model_id: str, text: str, reasoning: str,
+               goes_on: int | None) -> None:  # fmt: skip
+    """(П4) What the model has written of the chat's answer so far, over what was kept before (one per chat); a chat
+    deleted meanwhile keeps none."""
+    conn.execute(
+        """
+        INSERT INTO answer_drafts (conversation_id, model_id, text, reasoning, goes_on, updated_at)
+        SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM conversations WHERE id = ?)
+        ON CONFLICT (conversation_id) DO UPDATE SET model_id = excluded.model_id, text = excluded.text,
+            reasoning = excluded.reasoning, goes_on = excluded.goes_on, updated_at = excluded.updated_at
+        """,
+        (conversation_id, model_id, text, reasoning, goes_on, utc_now(), conversation_id),
+    )
+
+
+def drop_draft(conn: sqlite3.Connection, conversation_id: str) -> None:
+    """(П4) The chat's answer is stored, or its turn ended with none: what was kept of it as it came goes."""
+    conn.execute("DELETE FROM answer_drafts WHERE conversation_id = ?", (conversation_id,))
+
+
+def left_drafts(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """(П4) The answers a hub was writing when it stopped all at once: what each had written, oldest first."""
+    rows = conn.execute(
+        "SELECT conversation_id, model_id, text, reasoning, goes_on FROM answer_drafts ORDER BY updated_at"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def usage_by_message(conn: sqlite3.Connection, conversation_id: str) -> dict[int, dict[str, Any]]:
     """message id -> what producing it cost: tokens, USD, and the run's stats (speed, stop reason)."""
     rows = conn.execute(

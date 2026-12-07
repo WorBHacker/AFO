@@ -50,6 +50,7 @@ import contextlib
 import json
 import logging
 import re
+import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from contextvars import ContextVar
@@ -116,6 +117,8 @@ from .gateway.base import (
     STOP_LEFT_S,
     cost_usd,
     goes_on,
+    reasoning_block,
+    text_block,
     tool_result_block,
     until_cancelled,
 )
@@ -168,6 +171,9 @@ STEP_LIMIT = "not run: the step limit for one answer was reached; answer now fro
 STOP_WAIT_S = 10.0  # the hub stops: how long its answers get to end as stopped ones
 CUT_WAIT_S = 2.0  # and how long one that did not gets once it is cut off
 MEMORY_WAIT_S = 3.0  # a loading model's memory read from its file's header (38.2): no longer than this
+# (П4) what the model has written of an answer is kept this often as it comes (its first piece at once): AFO stopped
+# all at once loses no more of it than this
+DRAFT_S = 2.0
 # the tools that work in a project: in a chat with none, the hub asks the user which (31.2, the user's choice)
 PROJECT_TOOLS = frozenset(t["name"] for t in (*TOOLS, *changes.WRITE_TOOLS, commands.RUN_COMMAND)
                           if "project" in (t.get("parameters") or {}).get("properties", {}))  # fmt: skip
@@ -719,6 +725,12 @@ class ChatService:
         finally:
             if (watch := self._watches.pop(conversation_id, None)) is not None:
                 watch.cancel()
+            if not self.stopping:  # (П4) the turn ended - its answer stored, or none: nothing of it is left kept. The
+                # hub stopping leaves what a cut-off answer wrote for the next start to store as broken off
+                try:
+                    await self._db.acall(lambda conn: store.drop_draft(conn, conversation_id))
+                except sqlite3.Error as exc:
+                    log.warning("conversation %s: what its answer wrote stays kept: %s", conversation_id, exc)
             outcome.limit = self._at_limit.pop(conversation_id, "")
             outcome.seconds = time.monotonic() - began
             outcome.waited = min(stood.seconds, outcome.seconds)
@@ -935,8 +947,9 @@ class ChatService:
                 if over:
                     raise GatewayError(f"{budgets.held_back(over, 'the next request')}; send again to go on")
             try:
+                draft = (model["id"], going_on.id if going_on is not None else None)  # (П4) kept as it comes
                 completion = await self._consume(conversation_id, provider, model_ref, prompt, effort, cancel, tools,
-                                                 params)  # fmt: skip
+                                                 params, draft=draft)  # fmt: skip
             except ProviderError as exc:  # the model failed: the spare answers instead, once (D39)
                 counted = fit.overflow(exc.detail)
                 if counted is not None and squeezed < 2 and not cancel.is_set():  # too long after all: shorter again
@@ -1972,11 +1985,15 @@ class ChatService:
             return ""
 
     async def _consume(
-        self, conversation_id, provider, model_ref, prompt, effort, cancel, tools=None, params=None
-    ) -> Completion:
+        self, conversation_id, provider, model_ref, prompt, effort, cancel, tools=None, params=None, *,
+        draft: tuple[str, int | None] | None = None,
+    ) -> Completion:  # fmt: skip
+        """One request's answer, as it comes. (П4) `draft` - the model's id and the broken-off answer it writes on:
+        what it has written is kept as it comes (DRAFT_S), for a hub that stopped all at once to find."""
         completion = Completion(params=dict(params or {}))
         reasoning: list[str] = []
         content: list[str] = []
+        kept_at: float | None = None  # (П4) when what it had written was kept last
         # thinking time: from the request (or the end of a model swap) to the first visible word
         clock_from = time.monotonic()
         answer_at: float | None = None
@@ -2020,6 +2037,10 @@ class ChatService:
                         completion.raw = event.raw
                         completion.refusal = event.refusal
                         completion.tool_calls = list(event.tool_calls or [])
+                    if draft is not None and event.kind in ("reasoning", "content") and (
+                            kept_at is None or time.monotonic() - kept_at >= DRAFT_S):  # fmt: skip
+                        kept_at = time.monotonic()
+                        await self._keep_draft(conversation_id, draft, content, reasoning)
             except ProviderError as exc:
                 if not (content or reasoning) or cancel.is_set():  # before a word: the spare may answer (D39)
                     raise
@@ -2036,6 +2057,46 @@ class ChatService:
             completion.stats["think_s"] = round((answer_at or time.monotonic()) - clock_from, 1)
         return completion
 
+    async def _keep_draft(self, conversation_id: str, draft: tuple[str, int | None], content: list[str],
+                          reasoning: list[str]) -> None:  # fmt: skip
+        """(П4) What the model has written of the answer so far, kept: a database that does not take it now stops
+        no answer - the next piece is kept."""
+        model_id, goes_on = draft
+        text, thought = "".join(content), "".join(reasoning)
+        try:
+            await self._db.acall(lambda conn: store.keep_draft(conn, conversation_id, model_id, text, thought, goes_on))
+        except sqlite3.Error as exc:
+            log.warning("conversation %s: what the answer has written so far is not kept: %s", conversation_id, exc)
+
+    async def recover(self) -> int:
+        """(П4) The answers the last hub was writing when it stopped all at once - its process ended, the power went:
+        what each had written, kept as it came, is the chat's answer now, broken off (`hub_stopped`: the window says
+        AFO closed in the middle of it), and «Продолжить» writes it on. How many. Before anything runs: a goal or an
+        agent that goes on after the restart sees it."""
+
+        def store_them(conn) -> int:
+            left = store.left_drafts(conn)
+            for draft in left:
+                blocks = ([reasoning_block(draft["reasoning"])] if draft["reasoning"] else []) + [
+                    text_block(draft["text"])]  # fmt: skip
+                if draft["goes_on"] is not None:
+                    blocks = _going_on(blocks, draft["goes_on"])
+                conn.execute("BEGIN IMMEDIATE")  # the answer, its count and the draft's end at once
+                try:
+                    message = store.add_message(conn, draft["conversation_id"], "assistant", blocks,
+                                                model_id=draft["model_id"])  # fmt: skip
+                    store.record_usage(conn, client_id=None, conversation_id=draft["conversation_id"],
+                                       message_id=message.id, model_id=draft["model_id"], usage={}, cost_usd=0.0,
+                                       meta={"stop_reason": BROKE_OFF, "hub_stopped": True})  # fmt: skip
+                    store.drop_draft(conn, draft["conversation_id"])
+                except BaseException:
+                    conn.execute("ROLLBACK")
+                    raise
+                conn.execute("COMMIT")
+            return len(left)
+
+        return await self._db.acall(store_them)
+
     async def _save_step(self, conversation_id, model: dict, completion: Completion, client_id, run: RunTotals,
                          goes_on: int | None = None) -> int:  # fmt: skip
         """An answer that asks for tools: stored with its usage like any answer, but the run goes on."""
@@ -2049,37 +2110,47 @@ class ChatService:
 
     def _write(self, conn, conversation_id: str, model: dict, completion: Completion, client_id: str | None,
                goes_on: int | None = None):  # fmt: skip
-        """`goes_on`: the broken-off answer this one writes on (Э2) - said in its first text block."""
+        """`goes_on`: the broken-off answer this one writes on (Э2) - said in its first text block. (П4) The answer,
+        its count and the end of what was kept of it as it came - at once: AFO stopped between them would find the
+        answer twice, or none."""
         cost = cost_usd(completion.usage, model["prices"])
-        message = store.add_message(
-            conn,
-            conversation_id,
-            "assistant",
-            completion.blocks() if goes_on is None else _going_on(completion.blocks(), goes_on),
-            model_id=model["id"],
-            provider_raw=completion.raw,
-        )
-        store.record_usage(
-            conn,
-            client_id=client_id,
-            conversation_id=conversation_id,
-            message_id=message.id,
-            model_id=model["id"],
-            usage=completion.usage,
-            cost_usd=cost,
-            estimated=bool(completion.usage.get("estimated")),
-            meta={
-                "stats": completion.stats,
-                "stop_reason": completion.stop_reason,
-                "cancelled": completion.cancelled,
-                **({"params": completion.params} if completion.params else {}),
-                **({"settings_version": completion.settings_version} if completion.settings_version else {}),
-                **({"fallback": completion.fallback} if completion.fallback else {}),
-                **({"shortened": completion.shortened} if completion.shortened else {}),  # how full (stage 40)
-                **({"provider_error": completion.provider_error} if completion.provider_error else {}),  # C1
-            },
-        )
-        return message, cost, budgets.crossed(conn, model["id"], cost)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            message = store.add_message(
+                conn,
+                conversation_id,
+                "assistant",
+                completion.blocks() if goes_on is None else _going_on(completion.blocks(), goes_on),
+                model_id=model["id"],
+                provider_raw=completion.raw,
+            )
+            store.record_usage(
+                conn,
+                client_id=client_id,
+                conversation_id=conversation_id,
+                message_id=message.id,
+                model_id=model["id"],
+                usage=completion.usage,
+                cost_usd=cost,
+                estimated=bool(completion.usage.get("estimated")),
+                meta={
+                    "stats": completion.stats,
+                    "stop_reason": completion.stop_reason,
+                    "cancelled": completion.cancelled,
+                    **({"params": completion.params} if completion.params else {}),
+                    **({"settings_version": completion.settings_version} if completion.settings_version else {}),
+                    **({"fallback": completion.fallback} if completion.fallback else {}),
+                    **({"shortened": completion.shortened} if completion.shortened else {}),  # how full (stage 40)
+                    **({"provider_error": completion.provider_error} if completion.provider_error else {}),  # C1
+                },
+            )
+            store.drop_draft(conn, conversation_id)
+            crossings = budgets.crossed(conn, model["id"], cost)
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+        return message, cost, crossings
 
     async def _save(
         self,
@@ -2122,6 +2193,7 @@ class ChatService:
                 estimated=bool(completion.usage.get("estimated")),
                 meta={"stats": completion.stats, "stop_reason": completion.stop_reason},
             )
+            store.drop_draft(conn, conversation_id)  # (П4) a declined answer is none: nothing of it to find later
             return budgets.crossed(conn, model["id"], cost)
 
         crossings = await self._db.acall(write)

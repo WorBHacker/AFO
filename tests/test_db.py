@@ -30,6 +30,7 @@ def test_fresh_database_gets_every_migration(db):
     }
     assert {"clients", "settings", "models", "conversations", "messages", "usage", "events"} <= tables
     assert "run_notices" in tables  # 073 (A8): what a task is to hear, kept through a restart
+    assert "answer_drafts" in tables  # 076 (П4): what an answer has written, kept as it comes
 
 
 def test_second_run_applies_nothing(db):

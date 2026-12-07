@@ -1921,6 +1921,73 @@ def test_stop_waits_for_the_hubs_process_to_end_and_the_next_hub_starts(isolated
                 ep.stop_tree(process)
 
 
+def test_an_answer_afo_stopped_in_all_at_once_is_kept_broken_off_and_goes_on(isolated_data_dir, stalled):  # noqa: F811
+    """П4 (the last part of problem 157, 2026-12-07): a chat's answer was stored only at its end - AFO stopped all at
+    once in the middle of it (its process ended, the power went) lost it whole, and the question stayed with no answer
+    and no word. Now what the model has written is kept as it comes, and the next hub stores it as the chat's answer,
+    broken off: the window says AFO closed in the middle of it, and «Продолжить» writes it on. Two real hubs on one
+    data folder, one after the other: the first one's process is ended from outside (TerminateProcess - no «Стоп», no
+    end of the turn), its model's answer still going."""
+    from app import presenter
+
+    port = cc.free_port()
+    env = {**os.environ, PORT_ENV: str(port), LLAMA_SWAP_URL_ENV: stalled.url}  # with the tests' isolation
+    base, database = f"http://127.0.0.1:{port}", isolated_data_dir / "hub.db"
+
+    def kept(cid):
+        try:
+            with closing(sqlite3.connect(database)) as conn:
+                return conn.execute("SELECT text FROM answer_drafts WHERE conversation_id = ?", (cid,)).fetchall()
+        except sqlite3.OperationalError:  # the old code: no such table - the answer waits for its end alone
+            return []
+
+    first, second = subprocess.Popen([sys.executable, "-m", "hub"], cwd=PROJECT_ROOT, env=env), None
+    try:
+        assert ep.wait_healthy(port)["status"] == "ok"
+        token = (isolated_data_dir / "tokens" / "app.token").read_text(encoding="utf-8")
+        http = httpx.Client(base_url=base, headers={"Authorization": f"Bearer {token}"}, timeout=30)
+        assert http.post("/v1/models/sync").status_code == 200
+        cid = http.post("/v1/conversations", json={}).json()["id"]
+        body = {"content": "Расскажи длинно", "model_id": "llama-swap/coder"}
+        assert http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
+        deadline = time.monotonic() + 10
+        while not kept(cid) and time.monotonic() < deadline:  # its first piece is kept at once
+            time.sleep(0.05)
+        first.kill()  # as the power going: nothing of the hub runs after this
+        first.wait(timeout=10)
+        http.close()
+
+        second = subprocess.Popen([sys.executable, "-m", "hub"], cwd=PROJECT_ROOT, env=env)
+        assert ep.wait_healthy(port)["status"] == "ok"
+        http = httpx.Client(base_url=base, headers={"Authorization": f"Bearer {token}"}, timeout=30)
+        messages = http.get(f"/v1/conversations/{cid}").json()["messages"]
+        assert [m["role"] for m in messages] == ["user", "assistant"], messages  # the old code: the question alone
+        answer = messages[-1]
+        assert [b["text"] for b in answer["content"] if b["type"] == "text"] == [Stalled.PIECE]
+        assert answer["model_id"] == "llama-swap/coder" and presenter.broken_off(answer["usage"])
+        assert "ответ оборван: AFO закрылось посреди ответа" in presenter.answer_meta(answer["usage"])
+        assert kept(cid) == []  # stored once: the next start finds nothing more
+
+        # «Продолжить» writes it on: the same model, from where it stopped - «Стоп» keeps what came as going on from it
+        assert http.post(f"/v1/conversations/{cid}/continue", json={}).status_code == 202
+        deadline = time.monotonic() + 10
+        while kept(cid) == [] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert http.post(f"/v1/conversations/{cid}/cancel").json()["cancelled"] is True
+        deadline = time.monotonic() + 10
+        while len(messages) < 3 and time.monotonic() < deadline:
+            time.sleep(0.1)
+            messages = http.get(f"/v1/conversations/{cid}").json()["messages"]
+        assert [m["role"] for m in messages] == ["user", "assistant", "assistant"], messages
+        assert messages[-1]["content"][0].get("goes_on") == answer["id"]
+        assert kept(cid) == []  # the answer stored: nothing of it is left kept
+        http.close()
+    finally:
+        for process in (first, second):
+            if process is not None and process.poll() is None:
+                ep.stop_tree(process)
+
+
 # --- tuning by hand meets a chat (42.4) ---
 
 
