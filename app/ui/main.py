@@ -24,7 +24,7 @@ from common.paths import DataPaths
 from . import snap, video_surface
 from .computer_view import install_stop_key
 from .controller import Controller
-from .ground import GroundProvider
+from .ground import Frost, GroundProvider
 from .icons import IconProvider
 from .notify import Notifier
 from .theme import Theme
@@ -126,6 +126,7 @@ class QuickApp:
         self.engine.addImageProvider("icons", IconProvider())
         self.ground = GroundProvider()  # the window's ground with its spots (Д1.2)
         self.engine.addImageProvider("ground", self.ground)
+        self.frost = Frost(self.ground)  # the dialogs' frozen glass (Д1.4)
         self.engine.addImageProvider("pictures", self.controller.visual_view.provider)  # «Нарисовать» (29.5)
         context = self.engine.rootContext()
         context.setContextProperty("App", self.controller)
@@ -167,6 +168,7 @@ class QuickApp:
         context.setContextProperty("Rewriter", self.controller.editor.rewriter)
         context.setContextProperty("Services", self.controller.connections)  # "Connections" is a QML type
         context.setContextProperty("Theme", self.theme)
+        context.setContextProperty("Frost", self.frost)
         context.setContextProperty("Gpu", self.controller.gpu_view)
         context.setContextProperty("StartHidden", hidden)
         self.engine.load(str(QML_DIR / "Main.qml"))
@@ -174,6 +176,7 @@ class QuickApp:
         if not roots:
             raise RuntimeError("the QML window did not load: " + "; ".join(self.warnings))
         self.window: QWindow | None = roots[0]
+        self.frost.window = self.window
         native_frame_touches(self.window)
         self.snap = snap.install(app, self.window)  # Windows' snapping to edges and corners, Win+arrows
         self.stop_key = install_stop_key(app, self.window, self.controller.computer_view)  # Ctrl+Alt+End (D41)
@@ -312,5 +315,6 @@ class QuickApp:
         self.controller.shutdown()  # the hub keeps running (D2)
         # the engine and its window go now, before the controller, so no binding ever sees App gone
         self.window = None
+        self.frost.window = None
         Shiboken.delete(self.engine)
         self.engine = None

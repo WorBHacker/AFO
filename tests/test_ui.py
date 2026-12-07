@@ -2727,6 +2727,56 @@ def test_a_soft_shadow_is_one_picture_with_its_owners_corners(qapp):
     assert "/20/" in shadow.property("source").toString()  # the dialog's 20, not 10
 
 
+def test_a_dialog_stands_on_the_window_frozen_under_it(qapp):
+    """Design.md, Д1.4: a dialog in the middle (a question, a new name, the command palette) stands on the window under
+    it - blurred once as it opens, dimmed so that its words read on anything, with the dialog's corners; not made
+    again while it stays open (the processor has no live blur). A white square under it comes out soft and dark."""
+    from PySide6.QtCore import Q_ARG, QMetaObject, QObject, QRect
+    from PySide6.QtGui import QColor, QImage
+
+    from app.ui import ground as ground_module
+    from app.ui.main import QuickApp
+
+    window_image = QImage(400, 300, QImage.Format.Format_RGB32)
+    window_image.fill(QColor("#000000"))
+    for y in range(100, 200):
+        for x in range(150, 250):
+            window_image.setPixelColor(x, y, QColor("#ffffff"))
+    frozen = ground_module.frosted(window_image, palette.DARK)
+    middle, edge, far = frozen.pixelColor(200, 150), frozen.pixelColor(150, 150), frozen.pixelColor(20, 20)
+    assert far.lightness() < edge.lightness() < middle.lightness() < 90  # soft, and dark even over white
+    cut = ground_module.cut(frozen, QRect(100, 80, 200, 140), 20)
+    assert cut.size().width() == 200 and cut.pixelColor(0, 0).alpha() == 0 and cut.pixelColor(100, 70).alpha() == 255
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.show()
+        opened(app)
+        for _ in range(3):
+            window.grabWindow()
+        dialog = window.findChild(QObject, "renameDialog")
+        QMetaObject.invokeMethod(dialog, "openFor", Q_ARG("QVariant", "c1"))
+        wait_until(lambda: dialog.property("opened"))
+        frost = item_named(dialog.property("background"), "frost")
+        wait_until(lambda: frost.property("source").toString().startswith("image://ground/frost/"))
+        taken = quick.frost.taken
+        for _ in range(10):  # the caret blinks, the window draws: the picture stays
+            window.grabWindow()
+            QApplication.processEvents()
+        assert quick.frost.taken == taken == 1
+        QMetaObject.invokeMethod(dialog, "close")
+        wait_until(lambda: not dialog.property("visible"))
+        QMetaObject.invokeMethod(dialog, "openFor", Q_ARG("QVariant", "c1"))
+        wait_until(lambda: dialog.property("opened") and quick.frost.taken == 2)  # each opening: the window as it is
+        for name in ("confirmDialog", "palette"):
+            popup = window.findChild(QObject, name)
+            assert item_named(popup.property("background"), "frost") is not None, name
+    finally:
+        quick.close()
+
+
 def test_an_approval_card_that_fades_out_takes_no_click(qapp):
     """Д1.5: leaving the chats, the open chat's approval card fades out over the next mode (320 ms), and until it was
     quite gone it took the clicks there - its comment field got the press meant for the Studio's «Видео» under it

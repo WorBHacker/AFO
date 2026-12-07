@@ -46,12 +46,7 @@ Popup {
         App.runCommand(id)
     }
 
-    background: Rectangle {
-        radius: Theme.radius.xl
-        color: Theme.p.popup
-        border.color: Theme.p.hairline_strong
-        SoftShadow {}
-    }
+    background: Frosted { popup: palette }
 
     contentItem: Column {
         Item {

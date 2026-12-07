@@ -43,6 +43,8 @@ class Palette:
     spot: str  # the window's ground (app/ui/ground.py): the soft spots' colour at their middle (Д1.2)
     glass: str  # the side panel over that ground: the ground shows through (Д1.3)
     glass_edge: str  # the glass's light edge at its top
+    frost_dim: str  # a dialog's frozen glass (Д1.4): the window under it, blurred, first dimmed with this
+    frost: str  # then tinted with the popup's colour - its words read over white as over black
     # text
     text: str
     text_soft: str  # long-form answer text
@@ -87,6 +89,8 @@ DARK = Palette(  # «Ночь» (Design.md, Д1.1): plum-grey, lavender, cream -
     spot="rgba(184, 164, 227, 0.14)",
     glass="rgba(33, 29, 41, 0.45)",
     glass_edge="rgba(243, 237, 226, 0.06)",
+    frost_dim="rgba(0, 0, 0, 0.7)",
+    frost="rgba(37, 31, 46, 0.72)",
     text="#f3ede2",
     text_soft="#ddd6cb",
     muted="#ada5b8",
@@ -129,6 +133,8 @@ LIGHT = Palette(  # «День»: the same build, warm and light; the lavender d
     spot="rgba(106, 79, 181, 0.11)",
     glass="rgba(238, 232, 224, 0.45)",
     glass_edge="rgba(255, 255, 255, 0.7)",
+    frost_dim="rgba(255, 255, 255, 0.65)",
+    frost="rgba(255, 253, 249, 0.72)",
     text="#231f29",
     text_soft="#35303d",
     muted="#5a5364",

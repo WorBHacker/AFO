@@ -286,6 +286,20 @@ def test_words_read_on_the_glass_and_the_ground_at_their_spots(palette):
 
 
 @pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
+def test_words_read_on_the_frozen_glass_whatever_lies_under_it(palette):
+    """Design.md, Д1.4: a dialog stands on the window under it, blurred and dimmed (frost_dim), then tinted with the
+    popup's colour (frost) - a word on it reads at 4.5:1 over white as over black: a picture in the Studio, a light
+    code block, anything."""
+    for under in ("#ffffff", "#000000", palette.window, palette.accent):
+        ground = over(palette.frost, over(palette.frost_dim, under))
+        for ink in ("text", "text_soft", "muted", "faint", "link", "accent", "warn", "error", "ok"):
+            found = contrast(getattr(palette, ink), ground)
+            assert found >= 4.5, f"{ink} over {under}: {found:.1f}"
+    white, black = (over(palette.frost, over(palette.frost_dim, under)) for under in ("#ffffff", "#000000"))
+    assert white != black  # what lies under it shows through
+
+
+@pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
 def test_every_colour_of_small_text_reads_on_the_surfaces_it_is_drawn_on(palette):
     """4.5:1 on every ground a word stands on (Design.md, Д1.1): a row under the mouse and a chosen one are grounds
     too - the light theme's faint words and links on a chosen row read at 3.9 and 4.1 before «День»."""

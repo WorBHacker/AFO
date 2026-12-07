@@ -7,12 +7,15 @@ terminal, canvas) covers it with a solid colour. The window asks for a new pictu
 
 A soft shadow (Д1.3): what SoftShadow.qml drew as nine translucent rounded layers each frame - one picture that QML
 stretches round its owner.
+
+Frozen glass (Д1.4): a dialog in the middle of the window stands on the window under it - taken once as it opens,
+blurred, dimmed and tinted so that its words read on anything (Frost, Frosted.qml); the processor has no live blur.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QRadialGradient
+from PySide6.QtCore import QObject, QPointF, QRect, QRectF, QSize, Qt, Slot
+from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QRadialGradient, QTransform
 from PySide6.QtQuick import QQuickImageProvider
 
 from .. import palette
@@ -63,6 +66,36 @@ def shadow(corner: int, strength: float) -> QImage:
     return image
 
 
+def frosted(image: QImage, theme: palette.Palette) -> QImage:
+    """The window, blurred (a 24th of its size and back, through a 6th: soft, no blocks), dimmed and tinted."""
+    width, height = image.width(), image.height()
+    keep, smooth = Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation
+    made = image.scaled(max(width // 24, 1), max(height // 24, 1), keep, smooth)
+    made = made.scaled(max(width // 6, 1), max(height // 6, 1), keep, smooth)
+    made = made.scaled(width, height, keep, smooth).convertToFormat(QImage.Format.Format_RGB32)
+    painter = QPainter(made)
+    painter.fillRect(made.rect(), QColor(qml_colour(theme.frost_dim)))
+    painter.fillRect(made.rect(), QColor(qml_colour(theme.frost)))
+    painter.end()
+    made.setDevicePixelRatio(image.devicePixelRatio())
+    return made
+
+
+def cut(image: QImage, rect: QRect, radius: float) -> QImage:
+    """The part of `image` under a dialog, with the dialog's round corners (smooth: drawn, not clipped)."""
+    part = QImage(rect.size(), QImage.Format.Format_ARGB32_Premultiplied)
+    part.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(part)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    brush = QBrush(image)
+    brush.setTransform(QTransform.fromTranslate(-rect.x(), -rect.y()))
+    painter.setBrush(brush)
+    painter.drawRoundedRect(QRectF(0, 0, rect.width(), rect.height()), radius, radius)
+    painter.end()
+    return part
+
+
 class GroundProvider(QQuickImageProvider):
     """«image://ground/dark» or «…/light» - the ground at the size asked (the window's); «…/shadow/20/dark» - a
     shadow for corners of 20. `made` counts the grounds painted."""
@@ -70,8 +103,11 @@ class GroundProvider(QQuickImageProvider):
     def __init__(self):
         super().__init__(QQuickImageProvider.ImageType.Image)
         self.made = 0
+        self.frozen: dict[str, QImage] = {}  # «frost/<n>»: the dialogs' grounds, the last few
 
     def requestImage(self, name: str, size: QSize, requested: QSize) -> QImage:
+        if name.startswith("frost/"):
+            return self.frozen.get(name, QImage(1, 1, QImage.Format.Format_ARGB32_Premultiplied))
         if name.startswith("shadow/"):
             _, corner, theme = name.split("/")
             return shadow(int(corner), SHADOW.get(theme, SHADOW["dark"]))
@@ -80,3 +116,41 @@ class GroundProvider(QQuickImageProvider):
         height = requested.height() if requested.height() > 0 else 820
         self.made += 1
         return picture(theme, width, height)
+
+
+class Frost(QObject):
+    """The dialogs' frozen glass: take() as a dialog is about to show - the window as it is, frozen; cut(item) once it
+    is open - its part under the item, as a picture's address. `taken` counts the windows taken."""
+
+    def __init__(self, provider: GroundProvider, parent=None):
+        super().__init__(parent)
+        self.provider = provider
+        self.window = None  # the QQuickWindow, set by QuickApp
+        self.taken = 0
+        self._frozen: QImage | None = None
+
+    @Slot()
+    def take(self) -> None:
+        self._frozen = None
+        if self.window is None or not self.window.isVisible():
+            return
+        image = self.window.grabWindow()
+        if image.isNull():
+            return
+        self._frozen = frosted(image, palette.current())
+        self.taken += 1
+
+    @Slot(QObject, float, result=str)
+    def cut(self, item: QObject, radius: float) -> str:
+        if self._frozen is None or item is None:
+            return ""
+        scale = self._frozen.devicePixelRatio()
+        at = item.mapToScene(QPointF(0, 0))
+        rect = QRect(round(at.x() * scale), round(at.y() * scale), round(item.width() * scale),
+                     round(item.height() * scale)).intersected(self._frozen.rect())  # fmt: skip
+        if rect.isEmpty():
+            return ""
+        name = f"frost/{self.taken}-{rect.x()}-{rect.y()}-{rect.width()}-{rect.height()}"
+        self.provider.frozen = {k: v for k, v in list(self.provider.frozen.items())[-3:]}
+        self.provider.frozen[name] = cut(self._frozen, rect, radius * scale)
+        return "image://ground/" + name
