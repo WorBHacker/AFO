@@ -1,11 +1,11 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-// Settings → «Язык и вид»: the window's language (it opens again in it, 10.5) and its theme.
+// Settings → «Вид» (Д2.3): the window's language (it opens again in it, 10.5), its theme and its moves.
 SettingsPage {
     id: sheet
     objectName: "settingsLook"
-    title: qsTr("Язык и вид")
+    title: qsTr("Вид")
     iconName: "sun"
     navName: "settings_look"
 
@@ -32,6 +32,23 @@ SettingsPage {
                 ]
                 value: Theme.mode
                 onPicked: (id) => App.setTheme(id)
+            }
+        }
+        // less motion (Д1.5) by the person's word: at once, the window is not opened again
+        SettingRow {
+            title: qsTr("Движение")
+            hint: qsTr("Плавные переходы меню и окон")
+            more: Qt.platform.os === "osx" ? qsTr("«Как в системе» на Mac — с движением.")
+                                             : qsTr("«Как в системе» — как в Windows: «Специальные возможности → Визуальные эффекты → Анимация в Windows».")
+            Segmented {
+                objectName: "motion"
+                options: [
+                    { id: "system", name: qsTr("Как в системе") },
+                    { id: "on", name: qsTr("Есть") },
+                    { id: "off", name: qsTr("Нет") }
+                ]
+                value: Theme.motion
+                onPicked: (id) => App.setMotion(id)
             }
         }
     }

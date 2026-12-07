@@ -127,7 +127,7 @@ class Resources:
         if not await asyncio.to_thread(afo_own):
             self.state = {**found, "status": "own", "words": tr(
                 "llama-swap — ваш собственный ({start}), и в нём нет: {missing}. AFO его не трогает: поправьте путь "
-                "в «Настройки → Запуск» или верните выбор по умолчанию — тогда AFO поставит свой",
+                "в «Настройки → Запуск и трей» или верните выбор по умолчанию — тогда AFO поставит свой",
                 start=found["start"], missing=lacking)}  # fmt: skip
             return self.state
         if not self._enabled:

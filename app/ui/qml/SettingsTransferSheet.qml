@@ -2,11 +2,11 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Dialogs
 
-// Settings → «Перенос настроек» (D46, 13.10): every setting into one file, and back - what changes is shown first.
+// Settings → «Перенос» (D46, 13.10): every setting into one file, and back - what changes is shown first.
 SettingsPage {
     id: sheet
     objectName: "settingsTransfer"
-    title: qsTr("Перенос настроек")
+    title: qsTr("Перенос")
     iconName: "external"
     navName: "settings_transfer"
 

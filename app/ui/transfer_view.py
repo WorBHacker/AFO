@@ -28,8 +28,10 @@ KIND = "localchat-settings"
 WINDOW = "window"
 FILE_MAX = 20 * 1024 * 1024  # a settings file is kilobytes; one past this is not one (Н69)
 THEMES = {"system": N_("как в системе"), "light": N_("светлая"), "dark": N_("тёмная")}
+MOTIONS = {"system": N_("как в системе"), "on": N_("есть"), "off": N_("нет")}  # app/ui/theme.py MOTIONS
 PRIORITIES = {"balanced": N_("баланс"), "quality": N_("качество"), "speed": N_("скорость"), "price": N_("цена")}
-WINDOW_KEYS = {"ui/theme": N_("тема"), "chat/priority": N_("подбор модели: что важнее"),
+WINDOW_KEYS = {"ui/theme": N_("тема"), "ui/motion": N_("движение окна"),
+               "chat/priority": N_("подбор модели: что важнее"),
                "chat/model": N_("модель нового чата"), "chat/effort": N_("глубина размышлений"),
                LEVEL_KEY: N_("режим новой задачи агента")}  # fmt: skip
 LAYOUT_KEYS = {"ui/sidebarWidth": N_("ширина боковой панели"), "projects/chatsHeight": N_("высота «Чаты проекта»"),
@@ -69,7 +71,7 @@ def switch_value(value: Any) -> str | None:
 
 def window_values(models: dict[str, Any]) -> dict[str, dict[str, str]]:
     """What each of the window's keys may be, as a person reads it."""
-    return {"ui/theme": {k: tr(v) for k, v in THEMES.items()},
+    return {"ui/theme": {k: tr(v) for k, v in THEMES.items()}, "ui/motion": {k: tr(v) for k, v in MOTIONS.items()},
             "chat/priority": {k: tr(v) for k, v in PRIORITIES.items()}, "chat/effort": dict(presenter.efforts()),
             "chat/model": {mid: m.get("name") or mid for mid, m in models.items()},
             LEVEL_KEY: {a: tr(name) for a, name, _hint in AUTONOMY}}  # fmt: skip
@@ -390,6 +392,8 @@ class TransferView(QObject):
                 self.app.terminals.setPanelOpen(value == "true")
             elif key == "ui/theme":
                 self.app.setTheme(value)
+            elif key == "ui/motion":
+                self.app.setMotion(value)
             elif key == "chat/priority":
                 self.app.setPriority(value)
             elif key == "chat/effort":

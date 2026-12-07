@@ -302,7 +302,6 @@ Window {
         ConnectionsSheet { id: connectionsSheet }
         SettingsAgentSheet { id: settingsAgent }
         SettingsStartupSheet { id: settingsStartup }
-        SettingsTraySheet { id: settingsTray }
         SettingsHubSheet { id: settingsHub }
         SettingsTransferSheet { id: settingsTransfer }
         SettingsAboutSheet { id: settingsAbout }
@@ -356,7 +355,7 @@ Window {
             else if (what === "settings-models") settingsModels.open()
             else if (what === "settings-agent") settingsAgent.open()
             else if (what === "settings-startup") settingsStartup.open()
-            else if (what === "settings-tray") settingsTray.open()
+            else if (what === "settings-tray") settingsStartup.open()  // «Трей и видеокарта» is in «Запуск и трей» (Д2.3)
             else if (what === "settings-hub") settingsHub.open()
             else if (what === "settings-transfer") settingsTransfer.open()
             else if (what === "settings-about") settingsAbout.open()

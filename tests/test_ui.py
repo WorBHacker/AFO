@@ -4442,8 +4442,9 @@ def test_a_switch_goes_back_when_the_hub_did_not_take_it(qapp):
         app = quick.controller
         app.attach(Refusing(), start_events=False)
         wait_until(lambda: not app.bg.busy and app.autostart and app.gpu_view.available)
-        for ui, name, switches in (("settings-startup", "settingsStartup", ("autostartLogin", "autostartLlamaSwap")),
-                                   ("settings-tray", "settingsTray", ("trayLogin", "gpuOn"))):  # fmt: skip
+        for ui, name, switches in (
+            ("settings-startup", "settingsStartup", ("autostartLogin", "autostartLlamaSwap", "gpuOn")),
+        ):  # one page since Д2.3
             sheet = quick.window.findChild(QObject, name)
             app.openUi(ui)
             wait_until(lambda s=sheet: s.property("opened") and not app.bg.busy)
@@ -9101,7 +9102,7 @@ def test_the_settings_are_one_window_in_the_middle_with_their_sections_on_the_le
         middle = win.property("x") + win.property("width") / 2, win.property("y") + win.property("height") / 2
         assert abs(middle[0] - quick.window.width() / 2) <= 1 and abs(middle[1] - quick.window.height() / 2) <= 1
         assert item_named(win.property("background"), "frost") is not None
-        names = ("look", "models", "connections", "agent", "startup", "tray", "hub", "transfer", "about")
+        names = ("look", "models", "connections", "agent", "startup", "hub", "transfer", "about")
         nav = item_named(win.property("contentItem"), "settingsNav")
         found = {name: item_named(nav, f"settings_{name}") for name in names}
         assert all(found.values()), found
@@ -9129,8 +9130,8 @@ def test_the_settings_are_one_window_in_the_middle_with_their_sections_on_the_le
         app.openUi("settings")  # again: the section seen last
         agent = quick.window.findChild(QObject, "settingsAgent")
         wait_until(lambda: agent.property("opened"))
-        app.openUi("settings-tray")
-        wait_until(lambda: quick.window.findChild(QObject, "settingsTray").property("opened"))
+        app.openUi("settings-tray")  # the old name: «Запуск и трей» (Д2.3)
+        wait_until(lambda: quick.window.findChild(QObject, "settingsStartup").property("opened"))
         assert not agent.property("visible")
         assert quick.warnings == []
     finally:
@@ -9205,6 +9206,68 @@ def test_a_setting_is_one_row_its_name_on_the_left_its_control_on_the_right(qapp
         wait_until(lambda: more.isVisible())
         quick.window.grabWindow()  # offscreen, the window lays its items out when it is drawn
         assert more.property("text") == row.property("more") and row.height() > height
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_settings_sections_are_those_of_the_plan_and_login_is_said_once(qapp, tmp_path):
+    """Design.md, Д2.3: the sections are «Вид», «Модели», «Подключения», «Агент», «Запуск и трей», «Хаб и хранение»,
+    «Перенос», «О программе» - «Запуск» and «Трей и видеокарта» are one page, and «Запускать AFO при входе» is on it
+    once (З9: it was in both). «Вид» has «Движение»: as the system says, on, off - the window's moves follow at once,
+    not after the window opens again, and the choice is kept in app.ini and goes with «Перенос настроек»."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        quick.window.show()
+        quick.window.requestActivate()
+        app.openUi("settings")
+        win = quick.window.findChild(QObject, "settingsWindow")
+        wait_until(lambda: win.property("opened"))
+        quick.window.grabWindow()
+        nav = item_named(win.property("contentItem"), "settingsNav")
+        entries = sorted((i for i in items_below(nav) if i.objectName().startswith("settings_")), key=lambda i: i.y())
+        assert [e.property("text") for e in entries] == ["Вид", "Модели", "Подключения", "Агент", "Запуск и трей",
+                                                         "Хаб и хранение", "Перенос", "О программе"]  # fmt: skip
+        app.openUi("settings-tray")  # the old name leads to the page that took it in
+        startup = quick.window.findChild(QObject, "settingsStartup")
+        wait_until(lambda: startup.property("opened"))
+        pages = [i for i in quick.window.findChildren(QQuickItem) if i.property("navName") is not None]
+        login = [i for page in pages for i in items_below(page) if i.objectName() in ("autostartLogin", "trayLogin")]
+        assert len(login) == 1  # the old code: «Запуск» and «Трей и видеокарта» had one each
+        for name in ("closeToTray", "trayItem_projects", "autostartLlamaSwap", "gpuSummary"):
+            assert item_named(startup, name) is not None, name
+
+        look = quick.window.findChild(QObject, "settingsLook")
+        QMetaObject.invokeMethod(look, "open")
+        wait_until(lambda: look.property("opened"))
+        motion, theme = item_named(look, "motion"), quick.theme
+        assert motion is not None and motion.property("value") == theme.property("motion") == "system"
+        click(quick.window, item_saying(motion, "Нет"))
+        wait_until(lambda: theme.property("still"))
+        assert theme.property("move").property("normal") == 0 and app.settings.value("ui/motion") == "off"
+        assert motion.property("value") == "off"
+        menu = quick.window.findChild(QObject, "chatModeMenu")  # at once, in this window: nothing moves
+        QMetaObject.invokeMethod(menu, "open")
+        QApplication.processEvents()
+        assert menu.property("opacity") == 1
+        QMetaObject.invokeMethod(menu, "close")
+        wait_until(lambda: not menu.property("visible"))
+        click(quick.window, item_saying(motion, "Есть"))
+        wait_until(lambda: not theme.property("still"))
+        assert theme.property("move").property("normal") == 200 and app.settings.value("ui/motion") == "on"
+
+        app.setMotion("off")
+        target = tmp_path / "all.json"
+        app.transfer_view.exportTo(target.as_uri())
+        wait_until(lambda: not app.bg.busy and target.exists())
+        assert json.loads(target.read_text(encoding="utf-8"))["window"]["ui/motion"] == "off"
         assert quick.warnings == []
     finally:
         quick.close()
@@ -14111,8 +14174,8 @@ def test_the_hub_and_startup_sheets_read_their_state_when_opened(qapp):
         client.started["login"] = True  # changed in another window
         for name, read in (("settingsHub", lambda: app.retention["usage"].startswith("снимки файлов 700 МБ")),
                            ("settingsStartup", lambda: app.autostart["login"] is True),
-                           ("settingsTray", lambda: app.autostart["login"] is True)):  # fmt: skip
-            if name == "settingsTray":
+                           ("settingsStartup", None)):  # fmt: skip
+            if read is None:  # opened again, the hub's word changed again: read again
                 client.started["login"] = False
                 read = lambda: app.autostart["login"] is False  # noqa: E731
             sheet = quick.window.findChild(QObject, name)
@@ -16352,7 +16415,7 @@ def test_an_on_off_shows_what_its_owner_keeps_not_the_click(qapp):
         client.go.set()
         wait_until(lambda: not app.bg.busy and switch.property("checked"))
         app.setCloseToTray(not app.closeToTray)  # the program's own change of another: shown as well
-        tray = item_named(window.findChild(QObject, "settingsTray").property("contentItem"), "closeToTray")
+        tray = item_named(sheet.property("contentItem"), "closeToTray")  # the same page since Д2.3
         wait_until(lambda: tray.property("checked") is app.closeToTray)
         assert quick.warnings == []
     finally:

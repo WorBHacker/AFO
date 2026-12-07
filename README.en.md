@@ -6,7 +6,7 @@ English · [Русский](README.md)
 
 A local AI ecosystem for Windows: a **hub** that knows your projects, processes, terminals and models, and a **light
 window** on Qt Quick (QML, drawn by the CPU — the graphics card stays with the models). VS Code, Claude Code and agents
-connect to the hub. The window speaks English and Russian (Settings → Язык · Language).
+connect to the hub. The window speaks English and Russian (Settings → Look → Язык · Language).
 
 The map of the files and the working rules are in [TechDoc.md](TechDoc.md) (in Russian).
 
@@ -26,11 +26,11 @@ Hugging Face said about the models offered) are in the data folder; deleting the
 
 On a computer with no local models yet, the window opens the setup wizard by itself: it shows the graphics card and
 memory, downloads a suitable build of llama.cpp and llama-swap from GitHub (checking their sha256), starts them and
-offers a first model for chat, code and images. Open it again with Settings → Setup wizard….
+offers a first model for chat, code and images. Open it again with Settings → Models → First-run wizard.
 
 ## What it does
 
-- **Local models**: Settings → Install a local model… (or the last item of the model picker). In “Picks” each model
+- **Local models**: Settings → Models → Install a local model (or the last item of the model picker). In “Picks” each model
   already has the variant that runs best on this computer, with whether it fits in VRAM; “Search Hugging Face” finds
   any GGUF model - by name and by filters: what for (chats, code, pictures), size (“fits in VRAM” among them), order,
   and without the models whose restrictions were removed. The hub downloads it to the fastest disk with room (a big file in pieces over several connections,
@@ -45,7 +45,7 @@ offers a first model for chat, code and images. Open it again with Settings → 
 - **MCP servers**: outside MCP servers connect by command (`npx -y @modelcontextprotocol/server-…`, `uvx …`) or
   address; what only reads runs without a question, everything else needs your approval.
 - **The autonomous agent**: works toward a goal on its own; can control the windows of programs you allow
-  (Settings → Programs for the agent…) through UI Automation, with your approval as the task's mode says, never
+  (Settings → Agent → Programs for the agent) through UI Automation, with your approval as the task's mode says, never
   touching password fields or payments. A frame and a “Stop” bar surround the window while it acts; Ctrl+Alt+End stops
   it from anywhere. Tasks can run on a timer or on an event (a new file in a folder, a message to your Telegram bot);
   nothing starts in the quiet hours. The task's mode says how much it decides itself: “Every step” and “Plan first” —
@@ -61,7 +61,7 @@ offers a first model for chat, code and images. Open it again with Settings → 
 - **Mail for the agent** (any IMAP/SMTP mailbox; it sends only after your “yes”) and **API keys for the agent** (a key
   goes only to its own site; the model never sees it).
 - **Transfer settings**: all settings in one file to load on another computer — no keys, passwords or chats in it.
-- **Check the system…** (Settings → Hub): what is fine, what is not and what to do; “Collect logs for support” (no keys,
+- **Check the system…** (Settings → Hub and storage): what is fine, what is not and what to do; “Collect logs for support” (no keys,
   no chats).
 
 ## Structure

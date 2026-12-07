@@ -65,7 +65,7 @@ from .schedule_view import SchedulesView
 from .setup_view import SetupView
 from .tasks_view import TasksView
 from .terminals import Terminals
-from .theme import Theme
+from .theme import MOTIONS, Theme
 from .transfer_view import TransferView
 from .translator import LANGUAGE_KEY
 from .visual_view import VisualView
@@ -2663,6 +2663,13 @@ class Controller(QObject):
     def setTheme(self, mode: str) -> None:
         self.settings.setValue("ui/theme", mode)
         self.theme.setMode(mode)
+
+    @Slot(str)
+    def setMotion(self, motion: str) -> None:
+        """«Настройки → Вид → Движение» (Д2.3): kept in app.ini, and the window's moves follow at once."""
+        if motion in MOTIONS:
+            self.settings.setValue("ui/motion", motion)
+            self.theme.setMotion(motion)
 
     @Property(str, constant=True)
     def language(self) -> str:

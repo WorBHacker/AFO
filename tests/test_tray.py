@@ -344,10 +344,10 @@ def test_the_graphics_card_for_models_in_the_window_and_the_tray(qapp):  # noqa:
         assert "trayModel" not in menu.shown() and "trayGpu" not in menu.shown()
         assert quick.settings.value("tray/model") in (False, "false")
 
-        sheet = quick.window.findChild(QObject, "settingsTray")
+        sheet = quick.window.findChild(QObject, "settingsStartup")  # «Запуск и трей» (Д2.3)
         app.openUi("settings-tray")
         wait_until(lambda: sheet.property("opened"))
-        for name in ("closeToTray", "trayLogin", "trayItem_projects", "trayItem_gpu", "gpuOn", "gpuSummary",
+        for name in ("closeToTray", "autostartLogin", "trayItem_projects", "trayItem_gpu", "gpuOn", "gpuSummary",
                      "gpuChoose", "gpuGiveBack"):  # fmt: skip
             assert shown(quick, name) is not None, name
         gpu.choose(r"E:\Games\x.exe", "integrated")
@@ -395,7 +395,7 @@ def test_the_settings_line_says_where_the_moved_programs_are_and_they_come_back(
         app.attach(client, start_events=False)
         gpu = app.gpu_view
         wait_until(lambda: not app.bg.busy and gpu.available, timeout=10)
-        sheet = quick.window.findChild(QObject, "settingsTray")
+        sheet = quick.window.findChild(QObject, "settingsStartup")
         app.openUi("settings-tray")
         wait_until(lambda: sheet.property("opened"))
         assert gpu.movedCount == 2 and not shown(quick, "gpuOn").property("checked")
@@ -421,8 +421,9 @@ LOGIN, TRAY = ("macOS", "строке меню") if sys.platform == "darwin" els
 
 def test_the_login_switch_says_when_another_afo_copy_starts_at_login(qapp):  # noqa: F811
     """The user's word 2026-11-27, «создаёт в трей ещё одну afo»: Windows' login started another AFO copy (the
-    development folder's), and the switch here said «on». Now it is off, a line under it in both places - «Трей и
-    видеокарта» and «Запуск» - names that copy's folder, and «Запускать эту» makes this one start at login."""
+    development folder's), and the switch here said «on». Now it is off, a line under it - in «Запуск и трей», where
+    «Трей и видеокарта» and «Запуск» became one page (Д2.3) - names that copy's folder, and «Запускать эту» makes
+    this one start at login."""
     from PySide6.QtCore import QMetaObject, QObject
 
     from app.ui.main import QuickApp
@@ -436,7 +437,7 @@ def test_the_login_switch_says_when_another_afo_copy_starts_at_login(qapp):  # n
         app.attach(client, start_events=False)
         app.set_tray(True)
         wait_until(lambda: not app.bg.busy and app.autostart.get("login_other"))
-        for ui, name, switch in (("settings-tray", "settingsTray", "trayLogin"),
+        for ui, name, switch in (("settings-tray", "settingsStartup", "autostartLogin"),
                                  ("settings-startup", "settingsStartup", "autostartLogin")):  # fmt: skip
             sheet = quick.window.findChild(QObject, name)
             app.openUi(ui)
@@ -454,7 +455,7 @@ def test_the_login_switch_says_when_another_afo_copy_starts_at_login(qapp):  # n
         client.started["login_other_gone"] = True
         app._set_autostart({**app.autostart, "login_other_gone": True})
         app.openUi("settings-tray")
-        wait_until(lambda: quick.window.findChild(QObject, "settingsTray").property("opened"))
+        wait_until(lambda: quick.window.findChild(QObject, "settingsStartup").property("opened"))
         assert shown(quick, "loginElsewhere").property("text") == (
             f"При входе в {LOGIN} записан запуск другой копии AFO — из папки D:\\AI model\\LocalChat, "
             "но её там уже нет.")  # fmt: skip

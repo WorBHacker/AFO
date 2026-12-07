@@ -141,8 +141,8 @@ def llama_swap_line(url: str, answering: bool, taken: dict[str, Any] | None) -> 
     if answering:
         return _line("llama-swap", title, True, tr("отвечает на {url}", url=url))
     return _line("llama-swap", title, False, tr("не отвечает на {url}", url=url),
-                 tr("Включите «Хаб сам запускает llama-swap» в «Настройки → Запуск» и перезапустите хаб; если движка "
-                    "ещё нет — «Мастер первого запуска»."))  # fmt: skip
+                 tr("Включите «Хаб сам запускает llama-swap» в «Настройки → Запуск и трей» и перезапустите хаб; если "
+                    "движка ещё нет — «Мастер первого запуска»."))  # fmt: skip
 
 
 def model_files(text: str) -> list[Path]:
@@ -180,7 +180,7 @@ def _local_lines(paths: Any, url: str, answering: bool, taken: dict[str, Any] | 
     try:
         text = llama_config.shown(config)[0]
     except OSError:
-        advice = tr("Укажите его в «Настройки → Запуск» или поставьте движок в «Мастере первого запуска».")
+        advice = tr("Укажите его в «Настройки → Запуск и трей» или поставьте движок в «Мастере первого запуска».")
         lines.append(_line("config", tr("Конфиг llama-swap"), False, tr("нет файла {path}", path=config), advice))
     program = _server_program(text) if text else None
     if text:

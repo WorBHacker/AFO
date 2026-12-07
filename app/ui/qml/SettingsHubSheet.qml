@@ -1,12 +1,12 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-// Settings → «Хаб»: its address and data, its own actions, how long what it keeps for undoing stays (D30); what
+// Settings → «Хаб и хранение»: its address and data, its own actions, how long what it keeps for undoing stays (D30); what
 // cannot be taken back - a card of its own at the bottom (Д2.5).
 SettingsPage {
     id: sheet
     objectName: "settingsHub"
-    title: qsTr("Хаб")
+    title: qsTr("Хаб и хранение")
     iconName: "cpu"
     navName: "settings_hub"
 

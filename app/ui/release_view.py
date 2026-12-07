@@ -71,8 +71,9 @@ class ReleaseView(QObject):
         notes = []
         hub = self._state.get("current", "")
         if hub and hub != __version__:
-            notes.append(tr("Окно — AFO {window}, хаб — AFO {hub}: остановите хаб («Хаб → Остановить хаб и выйти») и "
-                            "запустите AFO снова, чтобы версии совпали.", window=__version__, hub=hub))  # fmt: skip
+            notes.append(tr("Окно — AFO {window}, хаб — AFO {hub}: остановите хаб («Настройки → Хаб и хранение → "
+                            "Остановить хаб и выйти») и запустите AFO снова, чтобы версии совпали.", window=__version__,
+                            hub=hub))  # fmt: skip
         if self._state.get("newer") and self._state.get("installed") is False:
             notes.append(tr("Это рабочая копия AFO: обновите её через git pull."))
         return " ".join(notes)

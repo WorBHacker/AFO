@@ -19,7 +19,7 @@ from .. import palette
 
 MODES = ["system", "light", "dark"]
 # moves (Design.md, Д1.5): "system" - as Windows says, "on", "off" - nothing moves; app.ini's ui/motion, read at the
-# start (its switch comes with the settings window, Д2.3)
+# start and changed from «Настройки → Вид» (Д2.3) - at once, the window is not opened again
 MOTIONS = ["system", "on", "off"]
 SPI_GETCLIENTAREAANIMATION = 0x1042
 
@@ -80,15 +80,19 @@ def pick_font(families: list[str]) -> str:
 
 class Theme(QObject):
     changed = Signal()
+    motionChanged = Signal()
 
     def __init__(self, mode: str = "system", motion: str = "system", parent=None):
         super().__init__(parent)
         self._mode = mode if mode in MODES else "system"
         self._ui_font = pick_font(palette.UI_FONTS)
         self._mono_font = pick_font(palette.MONO_FONTS)
-        self._still = motion == "off" or (motion != "on" and not system_animates())
-        sizes = dict(palette.SIZES, move=dict.fromkeys(palette.MOVES, 0) if self._still else palette.MOVES)
-        self._sizes = {kind: constants(f"Sizes_{kind}", values, self) for kind, values in sizes.items()}
+        self._sizes = {kind: constants(f"Sizes_{kind}", values, self) for kind, values in palette.SIZES.items()}
+        # both sets of moves made once: a change of the setting hands QML the other (its sizes stay constants)
+        still = constants("Sizes_still", dict.fromkeys(palette.MOVES, 0), self)
+        self._moves = {False: self._sizes["move"], True: still}
+        self._motion = ""
+        self._set_motion(motion)
         QGuiApplication.styleHints().colorSchemeChanged.connect(self._system_changed)
         self._apply()
 
@@ -103,6 +107,17 @@ class Theme(QObject):
         palette.use(chosen)
         self._colours = qml_palette(chosen)
         self.changed.emit()
+
+    def _set_motion(self, motion: str) -> None:
+        self._motion = motion if motion in MOTIONS else "system"
+        self._still = self._motion == "off" or (self._motion != "on" and not system_animates())
+        self._sizes["move"] = self._moves[self._still]
+
+    @Slot(str)
+    def setMotion(self, motion: str) -> None:
+        if motion in MOTIONS and motion != self._motion:
+            self._set_motion(motion)
+            self.motionChanged.emit()
 
     def _system_changed(self, _scheme) -> None:
         if self._mode == "system":
@@ -147,11 +162,16 @@ class Theme(QObject):
     def gap(self) -> QObject:
         return self._sizes["gap"]
 
-    @Property(QObject, constant=True)
+    @Property(QObject, notify=motionChanged)
     def move(self) -> QObject:
         return self._sizes["move"]
 
-    @Property(bool, constant=True)
+    @Property(bool, notify=motionChanged)
     def still(self) -> bool:
         """Less motion asked: every move is 0 ms, and what only blinks (Pulse) stands."""
         return self._still
+
+    @Property(str, notify=motionChanged)
+    def motion(self) -> str:
+        """The setting itself: system, on, off."""
+        return self._motion

@@ -517,14 +517,13 @@
 - `app/ui/qml/SettingLink.qml` — строка настроек, ведущая на вложенную страницу (Д2.2)
 - `app/ui/qml/SettingRow.qml` — строка настройки: название, пояснение, управление, «Подробнее» (Д2.2)
 - `app/ui/qml/SettingsAboutSheet.qml` — настройки: о программе
-- `app/ui/qml/SettingsAgentSheet.qml` — настройки: автономный агент
-- `app/ui/qml/SettingsHubSheet.qml` — настройки: хаб
-- `app/ui/qml/SettingsLookSheet.qml` — настройки: язык и вид
+- `app/ui/qml/SettingsAgentSheet.qml` — настройки: агент
+- `app/ui/qml/SettingsHubSheet.qml` — настройки: хаб и хранение
+- `app/ui/qml/SettingsLookSheet.qml` — настройки: вид (язык, тема, движение)
 - `app/ui/qml/SettingsModelsSheet.qml` — настройки: модели
 - `app/ui/qml/SettingsPage.qml` — страница окна настроек: заголовок, стрелка назад, прокрутка; повадки листа (Д2.1)
-- `app/ui/qml/SettingsStartupSheet.qml` — настройки: запуск
+- `app/ui/qml/SettingsStartupSheet.qml` — настройки: запуск и трей (с видеокартой, Д2.3)
 - `app/ui/qml/SettingsTransferSheet.qml` — настройки: перенос
-- `app/ui/qml/SettingsTraySheet.qml` — настройки: трей и видеокарта
 - `app/ui/qml/SettingsWindow.qml` — окно настроек по центру: разделы слева, страница справа (Д2.1)
 - `app/ui/qml/Sheet.qml` — выдвижная панель справа, основа листов
 - `app/ui/qml/Sidebar.qml` — боковая панель
