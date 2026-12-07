@@ -4,12 +4,12 @@ import QtQuick.Controls.Basic
 // The agent's memory (D40, Q24): the facts the hub keeps for good - where each came from and when, personal or not,
 // allowed for a cloud model or not - corrected or deleted here; and the skills, plans of finished tasks kept for
 // similar goals. Everything stays on this computer.
-Sheet {
+WindowSheet {  // a window in the middle (Д3.4)
     id: sheet
     objectName: "memorySheet"
     title: qsTr("Память агента")
     iconName: "layers"
-    width: Math.min(760, (parent ? parent.width : 960) * 0.92)
+    wide: true
     onAboutToShow: Memory.load()
 
     component Toggle: AbstractButton {

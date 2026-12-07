@@ -5,12 +5,12 @@ import QtQuick.Controls.Basic
 // puts it onto the project, «Отбросить» throws it away. A coordinator's run (16.2): what each of its tasks changed in
 // its own copy, with «Применить всё» / «Отбросить всё». A tick per file (17.1), and per hunk of a changed text file
 // (17.4): what is unticked stays in the sandbox.
-Sheet {
+WindowSheet {  // a window in the middle (Д3.4)
     id: sheet
     objectName: "sandboxSheet"
     title: qsTr("Правки в песочнице")
     iconName: "branch"
-    width: Math.min(820, (parent ? parent.width : 960) * 0.94)
+    wide: true
     onAboutToShow: Sandbox.load()
 
     // a tick: all (a check), part (a bar: some hunks of the file), none

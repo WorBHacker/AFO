@@ -2590,7 +2590,7 @@ def test_the_sizes_come_to_qml_by_name_from_one_place(qapp):
     component.setData(f"import QtQml\nQtObject {{\n{lines}\n}}".encode(), QUrl())
     made = component.create()
     assert made is not None, component.errors()
-    assert {"radius", "font", "gap", "move"} == set(palette.SIZES)
+    assert {"radius", "font", "gap", "move", "window"} == set(palette.SIZES)
     for kind, name, value in names:
         assert made.property(f"{kind}_{name}") == value, (kind, name)
 
@@ -2625,10 +2625,10 @@ def test_moves_follow_the_rule_and_stand_still_where_less_motion_is_asked(qapp):
             assert (menu.property("opacity") == 1) == at_once, setting
             QMetaObject.invokeMethod(menu, "close")
             wait_until(lambda m=menu: not m.property("visible"))
-            sheet = quick.window.findChild(QObject, "budgetsSheet")
+            sheet = quick.window.findChild(QObject, "budgetsSheet")  # a window in the middle too (Д3.4)
             QMetaObject.invokeMethod(sheet, "open")
             QApplication.processEvents()
-            assert (sheet.property("position") == 1) == at_once, setting
+            assert (sheet.property("opacity") == 1) == at_once, setting
             QMetaObject.invokeMethod(sheet, "close")
             wait_until(lambda s=sheet: not s.property("visible"))
             settings = quick.window.findChild(QObject, "settingsWindow")  # a window in the middle (Д2.1)
@@ -14336,6 +14336,49 @@ def test_a_file_opens_over_the_projects_session(qapp):
         quick.close()
 
 
+def test_the_windows_are_of_two_sizes_and_the_inspector_of_one(qapp):
+    """Design.md, Д3.4: eleven widths of sheets gave way to two sizes of windows - the usual one and the wide one -
+    both in the middle on frozen glass; on the right only the inspector stays - what belongs to the chat or the
+    project open - one width, the usual one. The settings, a file's history, «Улучшить ролик» and the command palette
+    take the same two."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1440, 900)
+        window.show()
+        normal, wide = palette.WINDOWS["normal"], palette.WINDOWS["wide"]
+
+        def kind(o):
+            return o.metaObject().className().split("_QML")[0]
+
+        drawers = [o for o in window.findChildren(QObject) if o.inherits("QQuickDrawer")]
+        windows = [o for o in window.findChildren(QObject) if o.property("windowSheet")]
+        assert sorted(kind(o) for o in drawers) == ["CardSheet", "ContextSheet", "GoalSheet", "ProjectSheet"]
+        assert {kind(o): o.property("width") for o in windows} == {
+            "BudgetsSheet": normal, "FeedSheet": normal, "AgentsSheet": wide, "MemorySheet": wide,
+            "ProvingSheet": wide, "SandboxSheet": wide, "TasksSheet": wide}  # fmt: skip
+        assert {o.property("width") for o in drawers} == {normal}
+        for name, size in (("settingsWindow", wide), ("historySheet", wide), ("improveSheet", normal),
+                           ("palette", normal)):  # fmt: skip
+            assert window.findChild(QObject, name).property("width") == size, name
+        for sheet in windows:  # in the middle of the window
+            QMetaObject.invokeMethod(sheet, "open")
+            wait_until(lambda s=sheet: s.property("opened"))
+            middle = sheet.property("x") + sheet.property("width") / 2
+            assert abs(middle - window.width() / 2) <= 1, kind(sheet)
+            QMetaObject.invokeMethod(sheet, "close")
+            wait_until(lambda s=sheet: not s.property("visible"))
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_sidebar_is_as_wide_as_dragged(qapp):
     """2026-10-28 (the user's word): the sidebar's right edge moves; its width is kept, within limits; a double click
     gives the usual width back. Design.md, Д3.3: each mode its own width; the least is 232 - its four tabs each say
@@ -17045,7 +17088,9 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
         wait_until(lambda: not improve.property("visible"))
         app.setMode("chats")
 
-        drawers = [o for o in window.findChildren(QObject) if o.inherits("QQuickDrawer")]
+        drawers = [
+            o for o in window.findChildren(QObject) if o.inherits("QQuickDrawer") or o.property("windowSheet")
+        ]  # and the windows in the middle (Д3.4)
         pages = [o for o in window.findChildren(QQuickItem) if o.property("navName") is not None]  # the settings (Д2.1)
         for sheet in drawers + pages:
             kind = sheet.metaObject().className().split("_QML")[0]

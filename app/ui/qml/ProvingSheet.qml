@@ -4,12 +4,12 @@ import QtQuick.Controls.Basic
 // The proving ground and the models' exam (D45, 12.2): the tasks - «Попробовать» with the chat's model opens the
 // run's chat; the tries; the exam - models and tasks chosen, the judge or not, its progress and its table
 // «tasks × models» (a cell opens that run's chat).
-Sheet {
+WindowSheet {  // a window in the middle (Д3.4)
     id: sheet
     objectName: "provingSheet"
     title: qsTr("Полигон")
     iconName: "flask"
-    width: Math.min(820, (parent ? parent.width : 960) * 0.94)
+    wide: true
 
     component Hint: Text {
         width: parent.width

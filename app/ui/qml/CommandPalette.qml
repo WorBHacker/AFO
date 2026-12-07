@@ -11,7 +11,7 @@ Popup {
     parent: Overlay.overlay
     x: (parent.width - width) / 2
     y: 96
-    width: Math.min(640, parent.width - 80)
+    width: Math.min(Theme.window.normal, parent.width - 80)  // the usual window's width (Д3.4)
     padding: 0
     modal: true
     focus: true

@@ -450,12 +450,12 @@
 - `app/ui/qml/AgentAccessSheet.qml` — страница настроек: папки и сайты для агента («Агент», Д2.4)
 - `app/ui/qml/AgentComposer.qml` — поле ввода режима «Агент»
 - `app/ui/qml/AgentView.qml` — основная область режима «Агент»
-- `app/ui/qml/AgentsSheet.qml` — лист агентов хаба
+- `app/ui/qml/AgentsSheet.qml` — окно агентов хаба (по центру, широкое, Д3.4)
 - `app/ui/qml/ApprovalBanner.qml` — карточка разрешений над беседой; уходя, не принимает щелчков (Д1.5)
 - `app/ui/qml/ApprovalCard.qml` — один запрос разрешения
 - `app/ui/qml/AssistantMessage.qml` — ответ модели
-- `app/ui/qml/BudgetsSheet.qml` — лист бюджетов
-- `app/ui/qml/CardSheet.qml` — редактор карточки проекта
+- `app/ui/qml/BudgetsSheet.qml` — окно бюджетов (по центру, Д3.4)
+- `app/ui/qml/CardSheet.qml` — редактор карточки проекта (инспектор справа)
 - `app/ui/qml/ChatFolderBar.qml` — полоса папки чата
 - `app/ui/qml/ChatView.qml` — беседа
 - `app/ui/qml/CheckSheet.qml` — страница настроек: проверка системы («Хаб и хранение», Д2.4)
@@ -472,14 +472,14 @@
 - `app/ui/qml/ContextSheet.qml` — инспектор контекста
 - `app/ui/qml/DirectorView.qml` — «Режиссёр» в Студии: фото, идея, карточки сцен, плеер, склейка, лист «Звук фильма»
 - `app/ui/qml/ErrorMessage.qml` — карточка ошибки
-- `app/ui/qml/FeedSheet.qml` — лист ленты событий
+- `app/ui/qml/FeedSheet.qml` — окно ленты событий (по центру, Д3.4)
 - `app/ui/qml/Field.qml` — однострочное поле
 - `app/ui/qml/FindBar.qml` — полоса поиска и замены
 - `app/ui/qml/Frosted.qml` — «застывшее стекло» под окном по центру: вопрос, имя чата, палитра (Д1.4)
 - `app/ui/qml/GitMark.qml` — отметка git у файла
 - `app/ui/qml/Glass.qml` — стекло над фоном окна: оттенок, светлая кромка, рамка (Д1.3)
 - `app/ui/qml/GoalBar.qml` — полоса цели над полем ввода
-- `app/ui/qml/GoalSheet.qml` — договор цели
+- `app/ui/qml/GoalSheet.qml` — договор цели (инспектор справа)
 - `app/ui/qml/HistorySheet.qml` — лист истории файла
 - `app/ui/qml/HubNote.qml` — слово хаба модели между ходами
 - `app/ui/qml/ImproveSheet.qml` — лист «Улучшить ролик»: размер, движение, губы, камера, предмет, формат, части
@@ -492,7 +492,7 @@
 - `app/ui/qml/MailSection.qml` — раздел почты агента
 - `app/ui/qml/Main.qml` — главное окно
 - `app/ui/qml/McpSection.qml` — раздел MCP-серверов
-- `app/ui/qml/MemorySheet.qml` — лист памяти агента
+- `app/ui/qml/MemorySheet.qml` — окно памяти агента (по центру, широкое, Д3.4)
 - `app/ui/qml/MenuPopup.qml` — маленькое меню
 - `app/ui/qml/ModelsSheet.qml` — страница настроек: настройка моделей («Модели», Д2.4)
 - `app/ui/qml/NewProgramPopup.qml` — вопрос о новой программе
@@ -501,15 +501,15 @@
 - `app/ui/qml/PlainButton.qml` — кнопка окна (Д0.3б): главная, обычная, тихая, «опасная»; без слов — квадрат со значком;
   `waitsFor` — поле, которого ждёт главная
 - `app/ui/qml/ProgramsSheet.qml` — страница настроек: программы для агента («Агент», Д2.4)
-- `app/ui/qml/ProjectSheet.qml` — настройки проекта
+- `app/ui/qml/ProjectSheet.qml` — настройки проекта (инспектор справа)
 - `app/ui/qml/ProjectView.qml` — основная область проектов
 - `app/ui/qml/ProjectsPanel.qml` — боковая панель проектов
 - `app/ui/qml/Prose.qml` — текст ответа
-- `app/ui/qml/ProvingSheet.qml` — лист полигона и экзамена
+- `app/ui/qml/ProvingSheet.qml` — окно полигона и экзамена (по центру, широкое, Д3.4)
 - `app/ui/qml/Pulse.qml` — индикатор работы
 - `app/ui/qml/RenameDialog.qml` — переименование чата
 - `app/ui/qml/SandboxBar.qml` — полоса «Песочницы»
-- `app/ui/qml/SandboxSheet.qml` — лист «Песочницы»
+- `app/ui/qml/SandboxSheet.qml` — окно «Песочницы» (по центру, широкое, Д3.4)
 - `app/ui/qml/ScheduleList.qml` — список расписаний
 - `app/ui/qml/SchedulePanel.qml` — «Когда» новой задачи
 - `app/ui/qml/SectionTitle.qml` — маленький заголовок
@@ -526,12 +526,12 @@
 - `app/ui/qml/SettingsStartupSheet.qml` — настройки: запуск и трей (с видеокартой, Д2.3)
 - `app/ui/qml/SettingsTransferSheet.qml` — настройки: перенос
 - `app/ui/qml/SettingsWindow.qml` — окно настроек по центру: поиск и разделы слева, страница справа (Д2.1, Д2.6)
-- `app/ui/qml/Sheet.qml` — выдвижная панель справа, основа листов
+- `app/ui/qml/Sheet.qml` — инспектор: панель справа одной ширины — то, что относится к открытому чату или проекту (Д3.4)
 - `app/ui/qml/Sidebar.qml` — боковая панель; внизу — модель в памяти, видеопамять, память Windows, точка хаба (Д3.1)
 - `app/ui/qml/SoftShadow.qml` — мягкая тень без шейдеров: одна картинка вокруг владельца, его углы (Д1.3)
 - `app/ui/qml/SymbolBadge.qml` — вид определения одной буквой
 - `app/ui/qml/TasksBar.qml` — полоса задач координатора
-- `app/ui/qml/TasksSheet.qml` — доска координатора
+- `app/ui/qml/TasksSheet.qml` — доска координатора (окно по центру, широкое, Д3.4)
 - `app/ui/qml/TerminalPanel.qml` — панель терминалов
 - `app/ui/qml/ThinScrollBar.qml` — тонкая полоса прокрутки
 - `app/ui/qml/Thinking.qml` — размышления модели
@@ -540,6 +540,7 @@
 - `app/ui/qml/TransferSheet.qml` — страница настроек: загрузка настроек из файла («Перенос», Д2.4)
 - `app/ui/qml/UserMessage.qml` — сообщение пользователя
 - `app/ui/qml/StudioView.qml` — экран «Студия»: картинки и видео (48.7; был лист «Нарисовать»)
+- `app/ui/qml/WindowSheet.qml` — окно по центру на застывшем стекле, обычное или широкое, с повадками листа (Д3.4)
 - `app/ui/qml/WaitingPopup.qml` — кто ждёт ответа, «Недавно заблокировано»
 - `app/ui/qml/WizardSheet.qml` — страница настроек: мастер первого запуска («Модели», Д2.4)
 

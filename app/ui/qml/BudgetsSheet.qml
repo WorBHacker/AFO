@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 
 // Budgets (D12) as cards with a bar and where the warning starts on it; a form to add or change one.
-Sheet {
+WindowSheet {  // a window in the middle (Д3.4)
     id: sheet
     objectName: "budgetsSheet"
     title: qsTr("Бюджеты")

@@ -100,7 +100,7 @@ Popup {
     parent: Overlay.overlay
     x: Math.round((parent.width - width) / 2)
     y: Math.round((parent.height - height) / 2)
-    width: Math.min(1000, parent.width - 64)
+    width: Math.min(Theme.window.wide, parent.width - 64)  // the wide window (Д3.4)
     height: Math.min(720, parent.height - 64)
     padding: 0
     modal: true

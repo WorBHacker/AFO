@@ -1,8 +1,10 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-// A panel that slides in from the right over a dimmed window, for budgets and settings. Its content is a column.
-// `backTo`: the sheet it was opened from (a category of the settings - their list): an arrow by the title goes back.
+// The inspector (Design.md, Д3.4): a panel that slides in from the right over a dimmed window - for what belongs to the
+// chat or the project open: the chat's context, its goal, the project's card and settings. One width, the usual one
+// of the windows (what does not belong to the open one is a window in the middle, WindowSheet.qml). Its content is a
+// column. `backTo`: the sheet it was opened from: an arrow by the title goes back.
 Drawer {
     id: sheet
     property string title
@@ -17,7 +19,7 @@ Drawer {
     }
 
     edge: Qt.RightEdge
-    width: Math.min(480, (parent ? parent.width : 960) * 0.9)
+    width: Math.min(Theme.window.normal, (parent ? parent.width : 960) * 0.9)
     height: parent ? parent.height : 600
     modal: true
     Overlay.modal: Rectangle { color: Theme.p.scrim }

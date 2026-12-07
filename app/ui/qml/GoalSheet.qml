@@ -9,7 +9,6 @@ Sheet {
     objectName: "goalSheet"
     title: qsTr("Цель")
     iconName: "target"
-    width: Math.min(600, (parent ? parent.width : 960) * 0.92)
     readonly property var ed: Goal.editor
     readonly property bool filled: ed.drafted || (ed.criteria || []).length > 0 || (ed.objective || "") !== ""
 

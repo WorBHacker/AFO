@@ -177,7 +177,9 @@ FONT_SIZES = {"xs": 11, "sm": 12, "md": 13, "lg": 14, "xl": 16, "xl2": 18, "xl3"
 GAPS = {"hair": 1, "xxs": 2, "xs": 4, "sm": 6, "md": 8, "lg": 10, "xl": 12, "xl2": 14, "xl3": 16, "xl4": 18,
         "xl5": 28}  # fmt: skip
 MOVES = {"fast": 120, "normal": 200, "slow": 320}  # ms (Д1.5): a hover or a press, a menu or a sheet, a window
-SIZES = {"radius": RADII, "font": FONT_SIZES, "gap": GAPS, "move": MOVES}  # what Theme gives QML, by these names
+# px (Д3.4): two sizes of windows instead of eleven widths - the usual one (and the inspector on the right), the wide
+WINDOWS = {"normal": 640, "wide": 1000}
+SIZES = {"radius": RADII, "font": FONT_SIZES, "gap": GAPS, "move": MOVES, "window": WINDOWS}  # Theme gives QML, by name
 
 # shape
 SCROLLBAR = 6  # px, flat, no arrow buttons

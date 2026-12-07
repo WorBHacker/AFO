@@ -8,7 +8,6 @@ Sheet {
     objectName: "cardSheet"
     title: qsTr("Карточка проекта «%1»").arg(Projects.currentName)
     iconName: "edit"
-    width: Math.min(760, (parent ? parent.width : 960) * 0.92)
     property bool fromDraft: false
     readonly property var card: Projects.card  // one copy per change, not one per binding
 

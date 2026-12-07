@@ -3,12 +3,12 @@ import QtQuick.Controls.Basic
 
 // A coordinator's board (16.4, D50): each task - the agent and its model, the status (one that waits for the user
 // says so), what it waits for, how long, what it cost, its check, why it stopped; «Открыть» opens its run.
-Sheet {
+WindowSheet {  // a window in the middle (Д3.4)
     id: sheet
     objectName: "tasksSheet"
     title: qsTr("Подзадачи координатора")
     iconName: "agent"
-    width: Math.min(860, (parent ? parent.width : 960) * 0.94)
+    wide: true
     onAboutToShow: Tasks.load()
 
     function toneColor(tone) {

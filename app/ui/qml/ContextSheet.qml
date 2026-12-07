@@ -8,7 +8,6 @@ Sheet {
     objectName: "contextSheet"
     title: qsTr("Контекст чата")
     iconName: "layers"
-    width: Math.min(620, (parent ? parent.width : 960) * 0.92)
     onAboutToShow: App.loadContext()
 
     Text {

@@ -149,7 +149,8 @@ class Theme(QObject):
     def monoFont(self) -> str:
         return self._mono_font
 
-    # the sizes by name (palette.SIZES): Theme.radius.md, Theme.font.sm, Theme.gap.md, Theme.move.fast
+    # the sizes by name (palette.SIZES): Theme.radius.md, Theme.font.sm, Theme.gap.md, Theme.move.fast,
+    # Theme.window.wide
     @Property(QObject, constant=True)
     def radius(self) -> QObject:
         return self._sizes["radius"]
@@ -161,6 +162,10 @@ class Theme(QObject):
     @Property(QObject, constant=True)
     def gap(self) -> QObject:
         return self._sizes["gap"]
+
+    @Property(QObject, constant=True)
+    def window(self) -> QObject:
+        return self._sizes["window"]
 
     @Property(QObject, notify=motionChanged)
     def move(self) -> QObject:

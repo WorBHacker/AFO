@@ -239,8 +239,9 @@ def test_the_search_box_stays_clear_of_the_buttons_in_the_title_bar(long_named):
 def test_no_long_name_runs_past_any_sheet(long_named):
     quick, _ = long_named
     settle(quick)
-    drawers = [o for o in quick.window.findChildren(QObject) if o.inherits("QQuickDrawer")]
-    assert len(drawers) > 8
+    # the inspector's drawers and the windows in the middle (Д3.4)
+    drawers = [o for o in quick.window.findChildren(QObject) if o.inherits("QQuickDrawer") or o.property("windowSheet")]
+    assert len(drawers) > 10
     for sheet in drawers:
         name = sheet.metaObject().className().split("_QML")[0]
         if name == "HistorySheet":  # opened for one file, by the editor
@@ -359,7 +360,8 @@ def test_ordinary_names_leave_every_button_its_whole_label(quick, size):
         step()
         settle(quick)
         assert cut_labels(root, []) == []
-    for sheet in [o for o in quick.window.findChildren(QObject) if o.inherits("QQuickDrawer")]:
+    sheets = [o for o in quick.window.findChildren(QObject) if o.inherits("QQuickDrawer") or o.property("windowSheet")]
+    for sheet in sheets:  # the inspector's and the windows in the middle (Д3.4)
         if sheet.metaObject().className().startswith("HistorySheet"):
             continue
         open_popup(quick, sheet)

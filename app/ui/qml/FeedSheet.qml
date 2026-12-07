@@ -3,12 +3,11 @@ import QtQuick.Controls.Basic
 
 // The feed (D29): what happened - projects, terminals, ports, git, answers, budgets, the hub - newest first, by day,
 // with a filter by kind. New events join at the top while the window runs.
-Sheet {
+WindowSheet {  // a window in the middle (Д3.4)
     id: sheet
     objectName: "feedSheet"
     title: qsTr("Лента событий")
     iconName: "activity"
-    width: Math.min(560, (parent ? parent.width : 960) * 0.9)
     onAboutToShow: Feed.load()
     // the rows exist only while the sheet shows: a closed sheet rebuilt them all on every event the hub stored
     readonly property var rows: sheet.visible ? Feed.items : []

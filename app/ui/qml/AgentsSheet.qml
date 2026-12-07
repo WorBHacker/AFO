@@ -3,12 +3,12 @@ import QtQuick.Controls.Basic
 
 // The hub's own agents (D16): profiles - who the agent is and what it may do - a task for the chosen one, and the
 // latest runs. A run is a conversation: "Открыть" shows it in the chat view; its approvals come to the queue.
-Sheet {
+WindowSheet {  // a window in the middle (Д3.4)
     id: sheet
     objectName: "agentsSheet"
     title: qsTr("Агенты")
     iconName: "agent"
-    width: Math.min(760, (parent ? parent.width : 960) * 0.92)
+    wide: true
     onAboutToShow: Agents.load()
 
     component Label: Text {

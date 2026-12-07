@@ -17,7 +17,7 @@ Popup {
 
     parent: Overlay.overlay
     anchors.centerIn: parent
-    width: Math.min(560, parent ? parent.width - 40 : 560)
+    width: Math.min(Theme.window.normal, parent ? parent.width - 40 : 560)  // the usual window (Д3.4)
     height: Math.min(implicitHeight, parent ? parent.height - 40 : implicitHeight)
     padding: 20
     modal: true

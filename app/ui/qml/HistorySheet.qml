@@ -9,7 +9,7 @@ Popup {
     objectName: "historySheet"
     parent: Overlay.overlay
     anchors.centerIn: parent
-    width: Math.min(1000, (parent ? parent.width : 1000) - 48)
+    width: Math.min(Theme.window.wide, (parent ? parent.width : 1000) - 48)  // the wide window (Д3.4)
     height: Math.min(680, (parent ? parent.height : 680) - 48)
     modal: true
     padding: 0
