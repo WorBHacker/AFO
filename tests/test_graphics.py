@@ -200,6 +200,106 @@ def test_the_window_is_built_and_drawn_by_direct3d():
     assert said["warnings"] == []
 
 
+# Д6.8: the app's VideoPlayer in a window drawn by Direct3D 11 (Windows' own renderer), the app's engine (Theme, Visual)
+# - the window grabbed again and again while the clip plays, as a dialog's frozen glass grabs it (Frost.take), and
+# hidden and shown, as from the tray. Frames are counted by a QObject of this thread: a lambda on frameSwapped is Python
+# on Qt's render thread
+PLAYS = """
+import json, os, sys, time
+os.environ["QT_QPA_PLATFORM"] = "windows"  # Direct3D needs a real window: offscreen, Qt draws with the processor
+from pathlib import Path
+from PySide6.QtCore import QObject, Qt, QUrl, Slot
+from app.ui import graphics
+found = graphics.found_adapters()
+warp = next(i for i, a in enumerate(found) if a["software"])
+graphics.use(graphics.Drawing("integrated", warp, found[warp]["name"], "the test"))
+from PySide6.QtWidgets import QApplication
+app = QApplication([])
+from PySide6.QtQuick import QQuickView
+from app.ui.main import QML_DIR, QuickApp
+from common.paths import data_paths
+quick = QuickApp(app, data_paths().ensure(), connect=False, hidden=True)
+clip = QUrl.fromLocalFile(sys.argv[1]).toString()
+Path("plays.qml").write_text('import QtQuick\\nimport "' + QUrl.fromLocalFile(str(QML_DIR)).toString() + '"\\n'
+                             + 'Rectangle { color: "black"; VideoPlayer { objectName: "player"; anchors.fill: parent; '
+                             + 'source: "' + clip + '" } }', encoding="utf-8")  # an MP4, no WebP before it
+
+
+class Count(QObject):
+    n = 0
+    @Slot()
+    def seen(self):
+        self.n += 1
+
+
+def settle(until, seconds):
+    end = time.monotonic() + seconds
+    while not until() and time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.01)
+
+
+view = QQuickView(quick.engine, None)
+view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
+view.setFlags(view.flags() | Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
+view.setOpacity(0.0)  # seen by nobody, drawn all the same
+view.resize(320, 320)
+view.setSource(QUrl.fromLocalFile(str(Path("plays.qml").resolve())))
+frames, told = Count(), Count()
+view.frameSwapped.connect(frames.seen)
+player = view.rootObject().findChild(QObject, "player")
+teller = player.findChild(QObject, "videoTick") or player.findChild(QObject, "videoOutput")
+teller.frameShown.connect(told.seen)
+view.show()
+settle(lambda: frames.n > 0 and told.n > 2, 30)
+grabs = 0
+end = time.monotonic() + 3
+while time.monotonic() < end:  # a dialog opened while the clip plays: the window is grabbed for its frozen glass
+    view.grabWindow()
+    grabs += 1
+    settle(lambda: False, 0.05)
+view.hide()  # to the tray and back
+settle(lambda: False, 0.5)
+shown_at = frames.n
+view.show()
+settle(lambda: frames.n > shown_at, 20)
+view.grabWindow()
+grabs += 1
+frame = player.property("frame")
+print(json.dumps({"api": view.rendererInterface().graphicsApi().name, "grabs": grabs, "told": told.n,
+                  "again": frames.n > shown_at, "frame": [frame.width(), frame.height()],
+                  "drawn": [player.findChild(QObject, "videoShown").property("visible"),
+                            player.findChild(QObject, "videoOutput").property("visible")],
+                  "errors": [e.toString() for e in view.errors()], "warnings": quick.warnings}))
+sys.stdout.flush()
+os._exit(0)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Direct3D: Windows")
+def test_a_video_on_a_window_drawn_by_direct3d_lets_the_window_be_grabbed_and_shown(tmp_path):
+    """Д6.8: the video's VideoSurface paints in Python, and on graphics Qt paints it on its render thread - which waited
+    for Python while the window's thread held it in grabWindow (a dialog's frozen glass, Frost.take) or showing the
+    window: the window stood (10 runs in 12 of the build's player check, Д6.7). Drawn by graphics, the frames are Qt's
+    VideoOutput's and their word is VideoTick's: the clip plays, its frames are told (the seek's one at a time, 48.12.8)
+    with its size, the window is grabbed while it plays and shown again from the tray. On the old code it stands."""
+    from tests.test_ui import COLOURS, mjpeg_mp4
+
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(mjpeg_mp4(COLOURS * 3, side=96, fps=24))
+    env = {**os.environ, "PYTHONPATH": str(PROJECT_ROOT)}
+    try:
+        done = subprocess.run([sys.executable, "-c", PLAYS, str(clip)], cwd=tmp_path, env=env, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=90)  # fmt: skip
+    except subprocess.TimeoutExpired as exc:
+        pytest.fail(f"the window stood: {exc}"[:600])
+    assert done.returncode == 0, done.stderr[-3000:]
+    said = json.loads(done.stdout.strip().splitlines()[-1])
+    assert said["api"] == "Direct3D11" and said["grabs"] > 10 and said["again"], said
+    assert said["told"] > 5 and said["frame"] == [96, 96] and said["drawn"] == [True, False], said
+    assert said["errors"] == [] and said["warnings"] == []
+
+
 def test_a_window_drawn_by_the_processor_keeps_its_scene_when_hidden(qapp):  # noqa: F811
     """Д6.6: the processor's window has no video memory to give back - hidden in the tray it keeps its scene, and is
     there at once when shown (the graphics' window takes 0.1-0.3 s to its first frame again, Д6.1's tool)."""

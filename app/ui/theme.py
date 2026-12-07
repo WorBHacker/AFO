@@ -14,6 +14,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Property, QObject, Qt, Signal, Slot
 from PySide6.QtGui import QFontDatabase, QGuiApplication
+from PySide6.QtQuick import QQuickWindow
 
 from .. import palette
 
@@ -93,6 +94,8 @@ class Theme(QObject):
         self._moves = {False: self._sizes["move"], True: still}
         self._motion = ""
         self._set_motion(motion)
+        # what draws the window, chosen before it (app/ui/graphics.py): not the processor - graphics
+        self._effects = QQuickWindow.sceneGraphBackend() != "software"
         QGuiApplication.styleHints().colorSchemeChanged.connect(self._system_changed)
         self._apply()
 
@@ -175,6 +178,12 @@ class Theme(QObject):
     def still(self) -> bool:
         """Less motion asked: every move is 0 ms, and a scene (Scene.qml) stands on its frame."""
         return self._still
+
+    @Property(bool, constant=True)
+    def effects(self) -> bool:
+        """Drawn by graphics, not by the processor (Design.md, Д7.1): what only graphics draws comes so - a video by
+        Qt's VideoOutput (Д6.8), later the live glass. One for the run: the drawing is chosen before the window."""
+        return self._effects
 
     @Property(str, notify=motionChanged)
     def motion(self) -> str:

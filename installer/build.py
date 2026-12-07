@@ -238,8 +238,10 @@ def isolated(scratch: Path) -> dict[str, str]:
 # draws its frame, the window drawn as AFO's is (by the CPU) - what Qt loads as it goes (the backend, FFmpeg's
 # libraries) is there, not only what the import tables name; the frame is looked at in the window's picture
 # (48.12.7: the frame reached the player, and the window showed its background). With `direct3d` (Design.md, Д6.7) the
-# player is drawn by Direct3D 11, as a window on graphics draws it, on Windows' own renderer (Microsoft Basic Render
-# Driver: on every Windows, with a graphics card or without, GitHub's too) - in a real window seen by nobody
+# player is drawn by Direct3D 11 as a window on graphics draws it - Qt's VideoOutput (Д6.8) - on Windows' own renderer
+# (Microsoft Basic Render Driver: on every Windows, with a graphics card or without, GitHub's too), in a real window
+# seen by nobody. Frames are counted by a QObject of this thread: a lambda on frameSwapped is Python on Qt's render
+# thread, which waits for it while this one holds it in grabWindow
 PLAYER_CHECK = """
 import os
 import sys
@@ -247,7 +249,7 @@ from pathlib import Path
 DIRECT3D = sys.argv[1:] == ["direct3d"]
 if DIRECT3D:
     os.environ["QT_QPA_PLATFORM"] = "windows"  # Direct3D needs a real window: offscreen, Qt draws with the processor
-from PySide6.QtCore import QCoreApplication, QElapsedTimer, Qt, QUrl
+from PySide6.QtCore import QCoreApplication, QElapsedTimer, QObject, Qt, QUrl, Slot
 from PySide6.QtGui import QColor, QGuiApplication, QImage
 from PySide6.QtQuick import QQuickView
 from app.ui import graphics, video_surface
@@ -265,29 +267,35 @@ for y in range(16):
     for x in range(8, 16):
         picture.setPixelColor(x, y, QColor(0xEE, 0x99, 0x22))
 picture.save("check.webp", "WEBP", 100)
+surface, sink = ("VideoOutput", "out") if DIRECT3D else ("VideoSurface", "out.videoSink")  # as VideoPlayer.qml has it
 Path("check.qml").write_text('''
 import QtQuick
 import QtMultimedia
 import AFO.Video
 Rectangle {
     width: 64; height: 64; color: "white"
-    MediaPlayer { source: "check.webp"; videoOutput: out.videoSink; Component.onCompleted: play() }
-    VideoSurface { id: out; anchors.fill: parent }
-}''', encoding="ascii")
+    MediaPlayer { source: "check.webp"; videoOutput: SINK; Component.onCompleted: play() }
+    SURFACE { id: out; anchors.fill: parent }
+}'''.replace("SINK", sink).replace("SURFACE", surface), encoding="ascii")
 view = QQuickView()
 view.setFlags(view.flags() | Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
 view.setOpacity(0.0)  # seen by nobody, drawn all the same
 view.setSource(QUrl.fromLocalFile("check.qml"))
 if view.status() != QQuickView.Status.Ready:
     sys.exit("the player is not built: " + "; ".join(e.toString() for e in view.errors()))
-frames = []
-view.frameSwapped.connect(lambda: frames.append(1))
+class Frames(QObject):
+    n = 0
+    @Slot()
+    def seen(self):
+        self.n += 1
+frames = Frames()
+view.frameSwapped.connect(frames.seen)
 view.show()
 timer = QElapsedTimer()
 timer.start()
-while not frames and timer.elapsed() < 15000:  # a window on graphics not drawn yet is not grabbed: that waits forever
+while not frames.n and timer.elapsed() < 15000:  # a window on graphics not drawn yet is not grabbed: that waits forever
     QCoreApplication.processEvents()
-if not frames:
+if not frames.n:
     sys.exit("the player's window was never drawn")
 def near(colour, r, g, b):
     return abs(colour.red() - r) + abs(colour.green() - g) + abs(colour.blue() - b) < 60
@@ -318,7 +326,7 @@ GRAPHICS_CHECK = """
 import json, os, sys, time
 os.environ["QT_QPA_PLATFORM"] = "windows"  # Direct3D needs a real window: offscreen, Qt draws with the processor
 from pathlib import Path
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QObject, Qt, Slot
 from app.ui import graphics
 found = graphics.found_adapters()
 warp = next(i for i, a in enumerate(found) if a["software"])  # Windows' own renderer: on any Windows, CI's too
@@ -361,17 +369,22 @@ for step in ("chats", "settings", "studio", "agent"):  # the frosted glass, the 
     looks.append([step, image.width(), image.height(), len(colours)])
 window.hide()  # in the tray: its video memory let go - and drawn again when shown
 settle(1.0)
-frames = []
-window.frameSwapped.connect(lambda: frames.append(1))
+class Frames(QObject):  # of this thread: a lambda on frameSwapped is Python on Qt's render thread
+    n = 0
+    @Slot()
+    def seen(self):
+        self.n += 1
+frames = Frames()
+window.frameSwapped.connect(frames.seen)
 window.show()
 end = time.monotonic() + 20
-while not frames and time.monotonic() < end:
+while not frames.n and time.monotonic() < end:
     app.processEvents()
     time.sleep(0.01)
 settle(0.5)
 image = window.grabWindow()
 colours = {image.pixelColor(x, y).name() for x in range(0, image.width(), 40) for y in range(0, image.height(), 40)}
-looks.append(["again", image.width(), image.height(), len(colours) if frames else 0])
+looks.append(["again", image.width(), image.height(), len(colours) if frames.n else 0])
 said = {"api": window.rendererInterface().graphicsApi().name, "drawn": first.drawn, "marked": marked,
         "left": (root / graphics.MARK).exists(), "looks": looks, "warnings": quick.warnings,
         "kept": [window.isPersistentGraphics(), window.isPersistentSceneGraph()]}
