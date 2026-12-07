@@ -27,8 +27,15 @@ Item {
 
     function open() { if (window) window.show(page) }
     function close() { if (window) window.close() }
-    // scrolls the page so that one of its items shows at the top
+    // scrolls the page so that one of its items shows at the top; laid out first, the inner columns before the outer:
+    // a page just opened has not been drawn yet (the settings' search, Д2.6)
     function reveal(item) {
+        for (let p = item.parent; p; p = p.parent) {
+            if (typeof p.forceLayout === "function")
+                p.forceLayout()
+            if (p === body)
+                break
+        }
         const y = item.mapToItem(body, 0, 0).y
         flick.contentY = Math.max(0, Math.min(y - 8, flick.contentHeight - flick.height))
     }
@@ -37,7 +44,7 @@ Item {
     onOpenedChanged: opened ? shown() : closed()
 
     anchors.fill: parent
-    visible: !!window && window.page === page
+    visible: !!window && (window.page === page || window.probe === page)  // `probe`: the search looks (Д2.6)
 
     Item {
         id: head

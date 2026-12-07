@@ -4,13 +4,17 @@ import QtQuick.Controls.Basic
 // The settings (Design.md, Д2.1; the user's word: «нужен всплывающий окно», not a sheet on the far side): one window in
 // the middle, on frozen glass as the dialogs; the sections on the left, the page on the right. The pages are put in it
 // as its children (SettingsPage); those with no `backTo` are its sections, in their order. Esc and a press beside it
-// close it. Opened with no page asked for, it shows the section seen last, or the first.
+// close it. Opened with no page asked for, it shows the section seen last, or the first. Over the sections - the search
+// (Д2.6): the rows of every page by their name, their line and their «Подробнее»; a found one opens its page at it.
 Popup {
     id: win
     objectName: "settingsWindow"
     property var page: null  // the page seen
     property var sections: []
     property var lastSection: null
+    property var probe: null  // the page looked through by the search: seen for that moment, as if it were open
+    property string query: ""  // the search field's words
+    property var found: []  // what they found: {page, row, title, where}; asked again at each change of the words
     default property alias pages: area.data
 
     // the section a page belongs to: itself, or the one its arrows lead back to
@@ -27,6 +31,57 @@ Popup {
     }
     function showSettings() { show(lastSection || sections[0]) }
 
+    // the rows of a page that would be seen on it now (a row hidden by its state - «Придумайте пароль» once there is
+    // one - is not found): the page is made seen for this moment, nothing is drawn meanwhile
+    function rowsOf(p) {
+        const rows = []
+        const walk = (item) => {
+            for (const child of item.children) {
+                if (!child.visible)
+                    continue
+                if (child.settingRow === true && (child.title || "") !== "")
+                    rows.push(child)
+                else
+                    walk(child)
+            }
+        }
+        probe = p
+        walk(p)
+        probe = null
+        return rows
+    }
+    // the pages first by their title, then the rows: by their name before their line and «Подробнее»; 30 at most
+    function search(text) {
+        const words = text.trim().toLowerCase()
+        const byTitle = [], byWords = []
+        for (const child of area.children) {
+            if (child.navName === undefined)
+                continue
+            if (child.title.toLowerCase().indexOf(words) >= 0)
+                byTitle.push({ page: child, row: null, title: child.title,
+                               where: child.backTo ? win.sectionOf(child).title : "" })
+            for (const row of rowsOf(child)) {
+                const name = (row.title || "").toLowerCase()
+                const said = ((row.hint || "") + " " + (row.more || "")).toLowerCase()
+                const hit = { page: child, row: row, title: row.title, where: child.title }
+                if (name.indexOf(words) >= 0)
+                    byTitle.push(hit)
+                else if (said.indexOf(words) >= 0)
+                    byWords.push(hit)
+            }
+        }
+        return byTitle.concat(byWords).slice(0, 30)
+    }
+    // a found row: its page, scrolled to it, the row lit for a moment
+    function go(hit) {
+        hit.page.open()
+        if (!hit.row)
+            return
+        hit.page.reveal(hit.row)
+        if (hit.row.lit !== undefined)
+            hit.row.lit = true
+    }
+
     Component.onCompleted: {
         const found = []
         for (const child of area.children) {
@@ -39,6 +94,8 @@ Popup {
         sections = found
     }
     onAboutToShow: if (!page) page = lastSection || sections[0]
+    onClosed: searchField.text = ""  // opened again: the sections, not an old search
+    onQueryChanged: found = query.trim() === "" ? [] : search(query)
 
     parent: Overlay.overlay
     x: Math.round((parent.width - width) / 2)
@@ -71,9 +128,23 @@ Popup {
                 font.pixelSize: Theme.font.xl
                 font.weight: Font.DemiBold
             }
-            Column {
+            Field {
+                id: searchField
+                objectName: "settingsSearch"
                 x: 10
-                y: navTitle.y + navTitle.height + 16
+                y: navTitle.y + navTitle.height + 14
+                width: parent.width - 20
+                placeholderText: qsTr("Поиск")
+                onTextChanged: win.query = text
+                onAccepted: if (win.found.length > 0) win.go(win.found[0])
+                // Esc empties the field first; an empty one lets the window close
+                Keys.onShortcutOverride: (event) => event.accepted = event.key === Qt.Key_Escape && text !== ""
+                Keys.onEscapePressed: (event) => { if (text !== "") text = ""; else event.accepted = false }
+            }
+            Column {
+                visible: win.query.trim() === ""
+                x: 10
+                y: searchField.y + searchField.height + 12
                 width: parent.width - 20
                 spacing: Theme.gap.xxs
                 Repeater {
@@ -123,6 +194,80 @@ Popup {
                                 height: 7
                                 radius: height / 2
                                 color: Theme.p.warn
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // what the search found, in place of the sections
+        Flickable {
+            id: hits
+            objectName: "settingsFound"
+            visible: win.query.trim() !== ""
+            x: 10
+            y: searchField.y + searchField.height + 12
+            width: nav.width - 20
+            height: parent.height - y - 10
+            contentHeight: hitList.height
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+            ScrollBar.vertical: ThinScrollBar {}
+            Column {
+                id: hitList
+                width: parent.width
+                spacing: Theme.gap.xxs
+                Text {
+                    objectName: "settingsNothing"
+                    visible: win.found.length === 0
+                    width: parent.width
+                    leftPadding: 10
+                    topPadding: 6
+                    wrapMode: Text.Wrap
+                    text: qsTr("Ничего не нашлось")
+                    color: Theme.p.muted
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.sm
+                }
+                Repeater {
+                    model: win.found
+                    delegate: AbstractButton {
+                        id: hit
+                        required property var modelData
+                        readonly property string where: modelData.where  // the page or the section it is on
+                        objectName: "settingsHit"
+                        width: parent ? parent.width : 196
+                        implicitHeight: hitWords.height + 14
+                        hoverEnabled: true
+                        text: modelData.title
+                        onClicked: win.go(modelData)
+                        background: Rectangle {
+                            radius: Theme.radius.md
+                            color: hit.hovered ? Theme.p.item_hover : "transparent"
+                        }
+                        contentItem: Item {
+                            Column {
+                                id: hitWords
+                                x: 10
+                                width: parent.width - 20
+                                anchors.verticalCenter: parent.verticalCenter
+                                Text {
+                                    width: parent.width
+                                    elide: Text.ElideRight
+                                    text: hit.text
+                                    color: Theme.p.text
+                                    font.family: Theme.uiFont
+                                    font.pixelSize: Theme.font.md
+                                }
+                                Text {
+                                    visible: text !== ""
+                                    width: parent.width
+                                    elide: Text.ElideRight
+                                    text: hit.where
+                                    color: Theme.p.faint
+                                    font.family: Theme.uiFont
+                                    font.pixelSize: Theme.font.sm
+                                }
                             }
                         }
                     }

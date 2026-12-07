@@ -14,6 +14,7 @@ Item {
     property bool warn: false
     property bool below: false
     property bool moreShown: false
+    property bool lit: false  // the settings' search led here (Д2.6): the row glows for a moment
     property string titleName: "rowTitle"
     property string hintName: "rowHint"
     default property alias control: slot.data
@@ -23,6 +24,16 @@ Item {
     implicitHeight: below ? words.height + slot.height + 34 : Math.max(52, Math.max(words.height, slot.height) + 24)
     height: implicitHeight
 
+    Rectangle {  // found by the search: a soft light that fades
+        objectName: "rowLit"
+        anchors.fill: parent
+        anchors.margins: 4
+        radius: Theme.radius.md
+        color: Theme.p.item_selected
+        opacity: row.lit ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Theme.move.slow; easing.type: Easing.OutCubic } }
+    }
+    Timer { running: row.lit; interval: 1200; onTriggered: row.lit = false }
     Rectangle {  // the hairline between this row and the one above
         visible: row.y > 0
         x: 16

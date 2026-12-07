@@ -9378,6 +9378,84 @@ def test_stopping_the_hub_is_a_red_card_at_the_bottom_and_asks_first(qapp):
         quick.close()
 
 
+def test_the_settings_search_finds_a_row_by_its_name_or_its_words_and_opens_it(qapp):
+    """Design.md, Д2.6: a search over the sections. Typed in, the list shows what is found in place of the sections -
+    a page by its title, a row by its name, then by its line and its «Подробнее», each with where it is; a row hidden
+    by its state is not found («Сменить пароль» while the connections are not open). A click opens the page at the
+    row, lit for a moment; Enter opens the first; Esc empties the field and the sections come back, the window
+    stays."""
+    from PySide6.QtCore import QEvent, QObject, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        quick.window.show()
+        quick.window.requestActivate()
+        app.openUi("settings")
+        win = quick.window.findChild(QObject, "settingsWindow")
+        wait_until(lambda: win.property("opened"))
+        nav = item_named(win.property("contentItem"), "settingsNav")
+        field = item_named(nav, "settingsSearch")
+        assert field is not None  # the old code: no search
+        found = item_named(win.property("contentItem"), "settingsFound")
+
+        def search(text):
+            click(quick.window, field)
+            QTest.keyClick(quick.window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+            for char in text:  # typed over what was chosen
+                for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+                    QApplication.sendEvent(
+                        quick.window, QKeyEvent(kind, Qt.Key.Key_unknown, Qt.KeyboardModifier.NoModifier, char)
+                    )
+            quick.window.grabWindow()
+            return [(h.property("text"), h.property("where"))
+                    for h in sorted((i for i in items_below(found) if i.objectName() == "settingsHit"),
+                                    key=lambda i: scene_box(i).y())]  # fmt: skip
+
+        hits = search("движ")
+        assert hits[0] == ("Движение", "Вид")  # by its name first
+        assert ("Мастер первого запуска", "Модели") in hits[1:]  # «Движок локальных моделей…» under the name
+        assert not item_named(nav, "settings_look").property("visible")  # the sections give way
+        hits = search("журнал")  # in the words under the names only
+        assert ("Проверить систему", "Хаб и хранение") in hits and ("Хранить, дней", "Хаб и хранение") in hits
+        assert ("Перенос", "") in search("перенос")  # a page by its title
+        assert not [h for h in search("сменить пароль") if h[0] == "Сменить пароль"]  # hidden while not open
+        assert search("ъъъ") == [] and item_named(found, "settingsNothing").property("visible")
+
+        search("хранить, дней")
+        hit = next(i for i in items_below(found) if i.objectName() == "settingsHit")
+        click(quick.window, hit)
+        hub = quick.window.findChild(QObject, "settingsHub")
+        wait_until(lambda: hub.property("opened"))
+        row = next(i for i in items_below(hub) if i.property("settingRow") and i.property("title") == "Хранить, дней")
+        wait_until(lambda: row.property("lit"))
+        quick.window.grabWindow()
+        flick = item_named(hub, "sheetFlick")
+        top = scene_box(row).y() - scene_box(flick).y()
+        assert top >= 0 and top + row.height() <= flick.height()  # scrolled to it
+        wait_until(lambda: not row.property("lit"), timeout=5)  # for a moment
+
+        search("движение")
+        QTest.keyClick(quick.window, Qt.Key.Key_Return)  # the first found
+        look = quick.window.findChild(QObject, "settingsLook")
+        wait_until(lambda: look.property("opened"))
+        click(quick.window, field)
+        QTest.keyClick(quick.window, Qt.Key.Key_Escape)  # the field empties, the window stays
+        wait_until(lambda: field.property("text") == "")
+        assert win.property("opened") and item_named(nav, "settings_look").property("visible")
+        QTest.keyClick(quick.window, Qt.Key.Key_Escape)  # and now the window goes
+        wait_until(lambda: not win.property("visible"))
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_chats_rows_are_used_again_and_forget_their_state(qapp):
     """2026-11-05 («прокрутка иногда лагает»): the chat uses a row that leaves the view again for one that comes in -
     measured at 2560×1400, the longest frames while scrolling a 1000-message chat went from ~25 ms to ~15. A row used
