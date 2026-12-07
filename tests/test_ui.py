@@ -1745,6 +1745,7 @@ class FakeClient:
 
     complete_pieces = ("('ok')",)  # the model's grey text, as the hub streams it (14.6)
     complete_paused = None  # (reason, message): the hub's pause instead
+    complete_tail = None  # (Н4) the hub's last line in place of {done}: {paused: no_fill} after empty answers
     complete_delay = 0.0
 
     def complete(self, project_id, path, before, after, *, load=False, stop=lambda: False):
@@ -1761,7 +1762,7 @@ class FakeClient:
                 asked["stopped"] = True  # the window closed the stream: the hub would cancel its request
                 return
             yield {"text": piece}
-        yield {"done": True}
+        yield self.complete_tail or {"done": True}
 
     def terminals(self, project_id=None):
         return [dict(t) for t in self.term_list if project_id in (None, t["project_id"])]

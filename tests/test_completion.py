@@ -367,6 +367,58 @@ def test_a_model_not_trained_to_fill_code_in_is_said_when_chosen(hub, llama, tmp
     assert said("fake/echo") == ""
 
 
+NO_FILL = {"paused": "no_fill", "message": "Дописывание: модель не дописывает — выберите другую"}
+
+
+def test_three_empty_answers_in_a_row_say_the_model_does_not_fill_code_in(hub, llama, repo, monkeypatch):
+    """Н4 (the live check of 2026-12-07): Qwen3-VL answered /infill with 200 and no text - not llama.cpp's «no fill in
+    the middle» (400/404/501), not an answer - and the editor stayed silent. Three answers in a row that came to
+    their end with no text (white space alone is none): the third's lines end with {paused: no_fill} after their
+    head, in place of {done} - and each empty one after it. An answer the deadline cut is not counted. The first
+    answer with text takes it away, and the count begins again."""
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    choose(hub, "llama-swap/coder")
+    llama.pieces, llama.delay = 0, 0.01
+
+    def end() -> dict:
+        return ask(hub, pid)[-1]
+
+    assert end() == {"done": True}
+    llama.script = ["\n", "  "]  # white space alone: nothing to show either
+    assert end() == {"done": True}
+    llama.script = []
+    deadline = completion.DEADLINE_S
+    monkeypatch.setattr(completion, "DEADLINE_S", 0.3)
+    llama.hold = threading.Event()  # nothing before the deadline: not an empty answer
+    try:
+        assert end() == {"done": True}
+    finally:
+        llama.hold.set()
+    llama.hold = None
+    monkeypatch.setattr(completion, "DEADLINE_S", deadline)
+    third = ask(hub, pid)
+    assert third == [{"model": "llama-swap/coder", "how": "infill"}, NO_FILL]
+    assert end() == NO_FILL
+    llama.pieces = 2
+    lines = ask(hub, pid)
+    assert lines[-1] == {"done": True} and "".join(p.get("text", "") for p in lines) == "t0 t1 "
+    llama.pieces = 0
+    assert [end(), end(), end()] == [{"done": True}, {"done": True}, NO_FILL]
+
+
+def test_an_answer_with_text_between_empty_ones_begins_the_count_again(hub, llama, repo):
+    """Н4: an empty answer is right now and then - nothing to add at a file's end. Two empty ones and one with text:
+    no pause, the count begins again at the text - the third empty one after it says it, not the first."""
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    choose(hub, "llama-swap/coder")
+    llama.delay = 0.01
+    ends = []
+    for pieces in (0, 0, 2, 0, 0, 0):
+        llama.pieces = pieces
+        ends.append(ask(hub, pid)[-1])
+    assert ends == [{"done": True}] * 5 + [NO_FILL]
+
+
 # --- the model edits the selection (14.7) ---
 
 

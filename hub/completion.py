@@ -16,7 +16,9 @@ filter; a secret file is not completed at all. Each request is in the usage tabl
 models' statistics.
 
 A model not trained to fill code in (Н4, the live check of 2026-12-07): chosen for the role, a local one whose file
-has no fill-in-the-middle tokens is said in the settings (`unfit`) - the choice is the person's still.
+has no fill-in-the-middle tokens is said in the settings (`unfit`) - the choice is the person's still. One that has
+them and answers with nothing (Qwen3-VL: /infill 200, no text) - NO_FILL such answers in a row and its lines end with
+the pause «no_fill» in place of their end, until an answer with text; one empty answer is right now and then.
 """
 
 from __future__ import annotations
@@ -52,6 +54,7 @@ LLAMA_SWAP = "llama-swap"
 BEFORE, AFTER = 3000, 1000  # characters of code around the cursor that go to the model
 N_PREDICT = 96
 DEADLINE_S = 1.5
+NO_FILL = 3  # (Н4) answers in a row that came to their end with no text: the model does not fill code in
 PROMPT = (
     "You complete code at the cursor. Reply with only the code that goes at <CURSOR> - no explanation, "
     "no Markdown fence, nothing repeated from before or after it. Reply with nothing when nothing fits."
@@ -64,6 +67,7 @@ PAUSES = {
     "secret": N_("Дописывание: в файлах с секретами не работает"),
     "off": N_("Дописывание: модель недоступна"),
     "given": N_("Дописывание ждёт: видеокарта отдана — „Продолжить“"),  # «Выгрузить» (48.9г)
+    "no_fill": N_("Дописывание: модель не дописывает — выберите другую"),  # (Н4) at the end of an empty answer
 }
 UNFIT = N_("эта модель не обучена дописывать код; подойдёт, например, Qwen2.5-Coder")  # (Н4) the settings' words
 
@@ -106,6 +110,7 @@ class Completions:
         self._transport = transport
         self._current: asyncio.Task | None = None
         self._no_fim: set[str] = set()  # models llama.cpp said have no fill-in-the-middle tokens
+        self._empty: tuple[str, int] = ("", 0)  # (Н4) the model whose answers came with no text, how many in a row
         # the server's: a local model's completion counts on it as a whole - its /infill goes past the gate (48.9а)
         self.card = GpuCard()
 
@@ -160,11 +165,13 @@ class Completions:
         return {"model": model_id, "how": how}, self._run(model, provider, ref, how, path, before, after)
 
     async def _run(self, model, provider, ref, how, path, before, after) -> AsyncIterator[str]:
-        """The pieces, until N_PREDICT, DEADLINE_S, or the next request; the usage recorded either way."""
+        """The pieces, until N_PREDICT, DEADLINE_S, or the next request; the usage recorded either way. Paused
+        («no_fill», Н4) at the end of an answer with no text while the model's answers keep coming so."""
         queue: asyncio.Queue[str | None] = asyncio.Queue()
         usage: dict[str, int] = {}
         began = time.monotonic()
         first: list[float] = []
+        answered: list[bool] = []  # (Н4) the model's answer came to its end: not an error, not cancelled
 
         async def produce() -> None:
             local = model.get("locality") != "cloud"
@@ -190,6 +197,7 @@ class Completions:
                         self._no_fim.add(model["id"])
                         async for piece in self._chat(provider, ref, path, before, after, usage):
                             await queue.put(piece)
+                    answered.append(True)
             except (ProviderError, httpx.HTTPError) as exc:  # no grey text this time; the next keystroke asks again
                 log.info("completion by %s failed: %s", model["id"], exc)
             finally:
@@ -199,6 +207,7 @@ class Completions:
         self._current = task
         shape = Shape(before)
         cancelled = False
+        said = ended = False  # (Н4) text came, not white space alone; the answer came to its end
         try:
             while True:
                 left = DEADLINE_S - (time.monotonic() - began)
@@ -209,7 +218,9 @@ class Completions:
                 except TimeoutError:
                     break
                 if piece is None:
+                    ended = bool(answered)
                     break
+                said = said or bool(piece.strip())
                 if shown := shape.feed(piece):
                     yield shown
                 if shape.done:  # the block ended: llama.cpp is let go below
@@ -231,6 +242,19 @@ class Completions:
                 await self._db.acall(lambda conn: store.record_usage(
                     conn, client_id=None, conversation_id=None, message_id=None, model_id=model["id"], usage=usage,
                     cost_usd=cost_usd(usage, model["prices"]), meta=meta))  # fmt: skip
+            unfilled = self._unfilled(model["id"], said=said, ended=ended)  # a text cut by the next key counts too
+        if unfilled:  # the stream's end, not its cutting: said to the window in place of {done}
+            raise Paused("no_fill")
+
+    def _unfilled(self, model_id: str, *, said: bool, ended: bool) -> bool:
+        """(Н4, the live check of 2026-12-07) Whether the model does not fill code in: NO_FILL answers in a row came
+        to their end with no text - one now and then is right (nothing to add at a file's end). Any text begins the
+        count again, another model's answers too; an answer the deadline, an error or the next key cut is not
+        counted."""
+        held, count = self._empty
+        count = 0 if said or held != model_id else count
+        self._empty = (model_id, count + 1 if ended and not said else count)
+        return self._empty[1] >= NO_FILL
 
     async def _infill(self, ref, path, before, after, usage) -> AsyncIterator[str]:
         body = {"input_prefix": before, "input_suffix": after, "input_extra": [{"filename": path, "text": ""}],

@@ -1492,6 +1492,7 @@ Item {
             }
             MenuPopup {
                 id: ghostMenu
+                objectName: "ghostMenu"
                 menuWidth: 340
                 wrapNotes: true
                 items: [
@@ -1500,8 +1501,11 @@ Item {
                     { id: "everywhere", name: qsTr("Дописывание везде"), icon: "sparkle", selected: Ghost.everywhere }
                 ].concat(Ghost.paused === "not_loaded" ? [{ id: "load", name: qsTr("Загрузить модель дописывания"), icon: "cpu",
                          note: qsTr("Может выгрузить модель чата из видеокарты, если обе не помещаются рядом") }] : [])
+                 .concat(Ghost.paused === "no_fill" ? [{ id: "roles", name: qsTr("Выбрать другую модель дописывания"),
+                         icon: "sliders", note: qsTr("Настройки моделей → роль «Дописывание кода»") }] : [])  // (Н4)
                 onChosen: (id) => id === "project" ? Ghost.setInProject(Projects.currentId, !Ghost.inProject(Projects.currentId))
-                                 : id === "everywhere" ? Ghost.setEverywhere(!Ghost.everywhere) : Ghost.load()
+                                 : id === "everywhere" ? Ghost.setEverywhere(!Ghost.everywhere)
+                                 : id === "roles" ? Ghost.chooseModel() : Ghost.load()
                 function openAt(item) { anchor = item; open() }
             }
             Text {

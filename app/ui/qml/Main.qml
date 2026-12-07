@@ -333,6 +333,7 @@ Window {
             else if (what === "agents") agentsSheet.open()
             else if (what === "programs") programsSheet.open()
             else if (what === "model-settings") modelsSheet.openFor("")
+            else if (what === "model-roles") modelsSheet.openFor("*")  // the general row: the roles (Н4)
             else if (what === "install-models") installSheet.open()
             else if (what === "draw") App.setMode("studio")  // «Студия» (48.7а)
             else if (what === "setup") wizardSheet.open()

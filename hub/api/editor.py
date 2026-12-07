@@ -98,7 +98,8 @@ async def dirty(body: Dirty, request: Request, client: Annotated[Client, Depends
 async def complete(body: Around, request: Request, client: Annotated[Client, Depends(require_client)]):
     """Code completion at the cursor (D47, step 14.6), the window's alone: lines of JSON - {model, how}, then
     {text} pieces, then {done}; or one {paused, message} when it does not run now (no model chosen, a local one not
-    loaded, a cloud one for a local-only project, a secret file). The next request cancels this one."""
+    loaded, a cloud one for a local-only project, a secret file). A model whose answers keep coming with no text (Н4):
+    {paused: no_fill, message} in place of {done}. The next request cancels this one."""
     try:
         project = await request.app.state.db.acall(lambda conn: projects.get_project(conn, body.project_id))
     except ProjectError as exc:
@@ -112,8 +113,12 @@ async def complete(body: Around, request: Request, client: Annotated[Client, Dep
     async def lines():  # escaped: U+2028 in a piece as it is would cut the window's line in two (the «Чаты» audit, Ч8)
         yield json.dumps(head) + "\n"
         if pieces is not None:
-            async for piece in pieces:
-                yield json.dumps({"text": piece}) + "\n"
+            try:
+                async for piece in pieces:
+                    yield json.dumps({"text": piece}) + "\n"
+            except Paused as exc:  # (Н4) the model does not fill code in: its end says so
+                yield json.dumps({"paused": exc.reason, "message": str(exc)}) + "\n"
+                return
             yield json.dumps({"done": True}) + "\n"
 
     return StreamingResponse(lines(), media_type="application/x-ndjson")
