@@ -26,6 +26,7 @@ from tests.test_changes import wait
 from tests.test_tools import hub  # noqa: F401 - the hub fixture
 
 WINDOW = Path(__file__).with_name("fake_app_window.py")
+LIST_WINDOW = Path(__file__).with_name("fake_list_window.py")
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows UI Automation")
 
 
@@ -146,6 +147,48 @@ def test_the_agents_own_test_window(tmp_path, test_window):
     assert rows[0]["action"]["text"] == "…" and rows[0]["action"]["element_name"] == "Имя"  # typed text not kept
     assert all(Path(r["snapshot"]).read_bytes().startswith(b"\x89PNG") for r in rows)
     db.close()
+
+
+def test_a_list_that_drops_down_is_opened_and_closed_in_words(tmp_path):
+    """A combo box's list is opened and closed through its own pattern, and said so: «expanded», «collapsed» (the
+    answer was «collapseed», M5.4)."""
+    log = tmp_path / "list.log"
+    title = f"Список агента {os.getpid()}-{time.monotonic_ns() % 10**6}"
+    env = {k: v for k, v in os.environ.items() if k != "QT_QPA_PLATFORM"}
+    proc = subprocess.Popen([sys.executable, str(LIST_WINDOW), str(log), title], env=env)
+    db = Database(tmp_path / "hub.db")
+    db.call(migrate)
+    computer = pc.Computer(db, EventBus(db), tmp_path / "computer", watch_person=False)
+    run = db.call(lambda c: store.create_conversation(c, kind="agent_run", title="Тест"))
+
+    async def ask(tool, shown, cover):
+        return None
+
+    async def go(name, **args):
+        return await computer.handle(run, {"name": name, "input": args}, asyncio.Event(), ask)
+
+    try:
+        wait(lambda: log.exists() and "ready" in log.read_text("utf-8"), timeout=30)
+        window = wait(lambda: next((w for w in pc.top_windows() if w["title"] == title), None), timeout=10)
+        db.call(lambda c: allow(c, window["exe"]))
+
+        async def scenario():
+            tree, _ = await go("screen_look", window=window["id"])
+            city = next(int(line.split("[")[1].split("]")[0]) for line in tree.splitlines()
+                        if '] combobox "Город"' in line)  # fmt: skip
+            opened = await go("screen_act", window=window["id"], action="expand", element=city)
+            closed = await go("screen_act", window=window["id"], action="collapse", element=city)
+            return opened, closed
+
+        opened, closed = asyncio.run(scenario())
+    finally:
+        computer.close()
+        proc.terminate()
+        proc.wait(10)
+        db.close()
+    assert not opened[1] and opened[0].startswith("expanded [")
+    assert not closed[1] and closed[0].startswith("collapsed [")
+    assert log.read_text("utf-8").splitlines() == ["ready", "open", "closed"]
 
 
 class Eyes:
