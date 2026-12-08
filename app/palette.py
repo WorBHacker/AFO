@@ -46,7 +46,12 @@ class Palette:
     scroll_handle_hover: str
     scrim: str  # the dimmed window behind a dialog or a sheet
     scrim_strong: str  # behind a picture opened whole
-    spot: str  # the window's ground (app/ui/ground.py): the soft spots' colour at their middle (Д1.2)
+    # the window's ground (app/ui/ground.py, Д1.2): the soft spots' colour and how much of it at their middle - on the
+    # window's top edge, where no rows lie; each theme the most its faint words allow there (4.5:1 bare, Д1.2б)
+    spot: str
+    # a spot among the side panel's rows (its upper part and its foot): faint words on a lit row (item_hover) over
+    # the glass over it still read at 4.5:1 (Д1.2б, Д1.9)
+    spot_rows: str
     glass: str  # the side panel over that ground: the ground shows through (Д1.3)
     glass_edge: str  # the glass's light edge at its top
     frost_dim: str  # a dialog's frozen glass (Д1.4): the window under it, blurred, first dimmed with this
@@ -100,6 +105,7 @@ DARK = Palette(  # «Ночь» (Design.md, Д1.1): plum-grey, lavender, cream -
     scrim="rgba(10, 8, 14, 0.55)",
     scrim_strong="rgba(10, 8, 14, 0.75)",
     spot="rgba(184, 164, 227, 0.14)",
+    spot_rows="rgba(184, 164, 227, 0.11)",
     glass="rgba(33, 29, 41, 0.45)",
     glass_edge="rgba(243, 237, 226, 0.06)",
     frost_dim="rgba(0, 0, 0, 0.8)",
@@ -147,7 +153,11 @@ LIGHT = Palette(  # «День»: the same build, warm and light; the lavender d
     scroll_handle_hover="rgba(35, 31, 41, 0.32)",
     scrim="rgba(35, 31, 41, 0.22)",
     scrim_strong="rgba(35, 31, 41, 0.55)",
-    spot="rgba(106, 79, 181, 0.11)",
+    # the night's lavender, its own strength: the dark lavender of Д1.2 at 11 % was grey and all but unseen (З41: ΔE 4
+    # through the glass at the middle); this one ΔE 7 - as much as a row of choices on the glass over it allows, its
+    # muted words at 4.5:1 (38 % would leave faint words 4.5:1 bare, but those 4.4)
+    spot="rgba(184, 164, 227, 0.32)",
+    spot_rows="rgba(184, 164, 227, 0.22)",
     glass="rgba(238, 232, 224, 0.45)",
     glass_edge="rgba(255, 255, 255, 0.7)",
     frost_dim="rgba(255, 255, 255, 0.65)",
