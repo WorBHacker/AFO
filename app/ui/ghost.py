@@ -8,8 +8,9 @@ is closed, the hub cancels its own to llama.cpp.
 
 A pause the hub reports (no model chosen, a local one not loaded beside the chat's, a cloud one for a local-only
 project, a secret file) is said in the editor's bottom line; «Загрузить модель» starts a local one when the person
-says so - it may push the chat's model out of the graphics card. On or off: everywhere, and per project (the
-window's settings).
+says so - it may push the chat's model out of the graphics card. A model whose answers keep coming with no text (Н4,
+«no_fill» at the end of an answer) is said until an answer comes with its end; «Выбрать другую модель» opens the
+models' roles. On or off: everywhere, and per project (the window's settings).
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ IDLE_MS = 300
 BEFORE, AFTER = 3000, 1000  # characters around the cursor sent (the hub keeps the same)
 LINE_END = re.compile(r"[\s)\]}\"',;:]*")  # what may follow the cursor for grey text to be asked
 WORD = re.compile(r"\s*(\w+|[^\w\s]+)")  # Ctrl+→ takes this much
+NO_FILL = "no_fill"  # (Н4) the hub's pause: the model's answers keep coming with no text
 
 
 class Ghost(QObject):
@@ -161,7 +163,8 @@ class Ghost(QObject):
         def done(last: dict[str, Any]) -> None:
             if "paused" in last:
                 self._state, self._paused = last.get("message", ""), last["paused"]
-            elif "model" in last or "done" in last:
+            elif "done" in last or ("model" in last and self._paused != NO_FILL):
+                # (Н4) a request the next key cut after its head says nothing of the model's filling in
                 self._state = self._paused = ""
             self.changed.emit()
 
@@ -179,6 +182,11 @@ class Ghost(QObject):
         self._state, self._paused = tr("Дописывание: модель загружается…"), ""
         self.changed.emit()
         self._ask()
+
+    @Slot()
+    def chooseModel(self) -> None:
+        """(Н4) «Выбрать другую модель»: the models' settings at their roles, where «Дописывание кода» is chosen."""
+        self.app.uiRequested.emit("model-roles")
 
     # ---------------------------------------------------------------- taking it
 

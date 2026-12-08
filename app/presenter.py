@@ -115,7 +115,9 @@ def answer_meta(usage: dict[str, Any] | None, *, stats: dict | None = None, cost
                         "или другую модель"))  # fmt: skip
     elif usage.get("stop_reason") in ("max_tokens", "length"):  # llama.cpp's and OpenAI's word: a limit or the window
         parts.append(tr("обрезано по лимиту"))
-    if broken_off(usage):
+    if broken_off(usage) and usage.get("hub_stopped"):  # (П4) what was kept of it as it came, AFO stopped all at once
+        parts.append(tr("ответ оборван: AFO закрылось посреди ответа"))
+    elif broken_off(usage):
         parts.append(tr("ответ оборван: модель остановилась посреди ответа"))
     return " · ".join(parts)
 

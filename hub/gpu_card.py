@@ -164,6 +164,7 @@ class GpuCard:
         self._answers = 0  # local chat models' answers going on now: past the gate, at llama-swap (`answering`)
         self._silent = asyncio.Event()  # none of them: one who unloads every model goes on (`after_answers`)
         self._silent.set()
+        self._hushed = 0  # (О4) how many times their count has come to none: `after_answers(once=True)` looks at it
 
     @contextlib.asynccontextmanager
     async def unattended(self, local: bool = True) -> AsyncIterator[None]:
@@ -226,21 +227,25 @@ class GpuCard:
         finally:
             self._answers -= 1
             if not self._answers:
+                self._hushed += 1
                 self._silent.set()
 
-    async def after_answers(self, cancel: asyncio.Event,
-                            told: Callable[[bool], Awaitable[None]] | None = None) -> None:  # fmt: skip
+    async def after_answers(self, cancel: asyncio.Event, told: Callable[[bool], Awaitable[None]] | None = None, *,
+                            once: bool = False) -> None:  # fmt: skip
         """Until no local chat model's answer goes on - or the work's «Стоп» (the Studio's audit, Б11). For the one
         that holds the card from chats and is about to unload every model llama-swap holds - «Улучшить ролик», a
         piece of sound: new answers wait at the gate, but the unload cut the one going on in the middle of a word
         (the live check with a real model, 2026-12-05: the stream ended with no [DONE]). («Доделки» П11) `told` -
         True when it has to wait, False once the wait is over: the window says what the work waits for - it said «в
-        очереди» and «0 %»."""
+        очереди» and «0 %». (О4, the live check of 2026-12-07) `once` - only the answers going on now, until their
+        count has come to none once: for one that does not hold the card from chats (a picture), whose wait the new
+        answers passing the gate meanwhile - an agent's run, request after request - would make endless."""
         if not self._answers or cancel.is_set():
             return
+        hushed = self._hushed
         if told is not None:
             await told(True)
-        while self._answers and not cancel.is_set():
+        while self._answers and not cancel.is_set() and not (once and self._hushed != hushed):
             await _either(cancel, self._silent)
         if told is not None:
             await told(False)

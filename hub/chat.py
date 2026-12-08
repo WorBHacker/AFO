@@ -50,6 +50,7 @@ import contextlib
 import json
 import logging
 import re
+import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from contextvars import ContextVar
@@ -116,6 +117,8 @@ from .gateway.base import (
     STOP_LEFT_S,
     cost_usd,
     goes_on,
+    reasoning_block,
+    text_block,
     tool_result_block,
     until_cancelled,
 )
@@ -144,7 +147,10 @@ CHAT_TOOLS = [
     websearch.WEB_SEARCH,
     autonomous.ASK_USER,  # a question with answers to pick (2026-10-28)
     pagecheck.PAGE_CHECK,  # the model checks the page it made («Стабилизация», portion 5)
-]  # a new chat's; older keep theirs
+]  # what an agent's profile chooses from too (hub/agents.py)
+# a new chat's; older keep theirs (D14). (К4, the live check of 2026-12-07) and its memory: a model told «запомни»
+# said «Запомнил!» and kept nothing - not in CHAT_TOOLS, or an agent's run without a goal would get it too
+NEW_CHAT_TOOLS = [*CHAT_TOOLS, *memory.CHAT_TOOLS]
 # what only looks: an autonomous run may use it before its plan (the hub's reading tools, the web)
 READING = frozenset(
     {
@@ -165,6 +171,9 @@ STEP_LIMIT = "not run: the step limit for one answer was reached; answer now fro
 STOP_WAIT_S = 10.0  # the hub stops: how long its answers get to end as stopped ones
 CUT_WAIT_S = 2.0  # and how long one that did not gets once it is cut off
 MEMORY_WAIT_S = 3.0  # a loading model's memory read from its file's header (38.2): no longer than this
+# (П4) what the model has written of an answer is kept this often as it comes (its first piece at once): AFO stopped
+# all at once loses no more of it than this
+DRAFT_S = 2.0
 # the tools that work in a project: in a chat with none, the hub asks the user which (31.2, the user's choice)
 PROJECT_TOOLS = frozenset(t["name"] for t in (*TOOLS, *changes.WRITE_TOOLS, commands.RUN_COMMAND)
                           if "project" in (t.get("parameters") or {}).get("properties", {}))  # fmt: skip
@@ -181,6 +190,8 @@ PROVING_NO = ("not done: on the proving ground nobody approves this (it is destr
               "comes after reading the web) - do the task another way")  # fmt: skip
 PROVING_ASKED = ("nobody answers on the proving ground: decide yourself from the task and the files, and go on; "
                  "say in your answer what you assumed")  # fmt: skip
+# (К4) an exam neither keeps facts in the person's memory nor reads them: its result is the model's own
+PROVING_NO_MEMORY = "not done: there is no memory on the proving ground - work from the task and the files"
 # what brings in text someone else wrote - pages, searches, letters, an API's answers, other programs' screens -
 # the hub's tools and Claude Code's: a chat that used one asks its writes and commands every time (D19)
 OUTSIDE = (web.WEB_FETCH["name"], websearch.WEB_SEARCH["name"], *sorted(mail.READING), "http_request", "screen_look",
@@ -512,7 +523,7 @@ class ChatService:
 
         history, (system, params, _version) = await self._db.acall(gather)
         window = (model.get("capabilities") or {}).get("context")
-        tools = compact.for_model([*CHAT_TOOLS, *(self.mcp.definitions() if self.mcp is not None else [])], window)
+        tools = compact.for_model([*NEW_CHAT_TOOLS, *(self.mcp.definitions() if self.mcp is not None else [])], window)
         asked = await asyncio.to_thread(_request, model, history, model.get("locality") == "cloud", self.blobs)
         prompt = [{"role": "system", "content": system}, *asked]
         images = sum(1 for b in adding if isinstance(b, dict) and b.get("type") == "image")
@@ -714,6 +725,12 @@ class ChatService:
         finally:
             if (watch := self._watches.pop(conversation_id, None)) is not None:
                 watch.cancel()
+            if not self.stopping:  # (П4) the turn ended - its answer stored, or none: nothing of it is left kept. The
+                # hub stopping leaves what a cut-off answer wrote for the next start to store as broken off
+                try:
+                    await self._db.acall(lambda conn: store.drop_draft(conn, conversation_id))
+                except sqlite3.Error as exc:
+                    log.warning("conversation %s: what its answer wrote stays kept: %s", conversation_id, exc)
             outcome.limit = self._at_limit.pop(conversation_id, "")
             outcome.seconds = time.monotonic() - began
             outcome.waited = min(stood.seconds, outcome.seconds)
@@ -899,7 +916,7 @@ class ChatService:
                 pictures = [visual.GENERATE_IMAGE] if self.visual is not None and await self.visual.can_draw() else []
                 if self.visual is not None and await self.visual.can_film():  # a video model too (29.8б)
                     pictures.append(visual.GENERATE_VIDEO)
-                current = compact.for_model([*CHAT_TOOLS, *pictures,
+                current = compact.for_model([*NEW_CHAT_TOOLS, *pictures,
                                              *(self.mcp.definitions() if self.mcp is not None else [])],
                                             (model.get("capabilities") or {}).get("context"))  # fmt: skip
                 tools = await self._db.acall(
@@ -930,8 +947,9 @@ class ChatService:
                 if over:
                     raise GatewayError(f"{budgets.held_back(over, 'the next request')}; send again to go on")
             try:
+                draft = (model["id"], going_on.id if going_on is not None else None)  # (П4) kept as it comes
                 completion = await self._consume(conversation_id, provider, model_ref, prompt, effort, cancel, tools,
-                                                 params)  # fmt: skip
+                                                 params, draft=draft)  # fmt: skip
             except ProviderError as exc:  # the model failed: the spare answers instead, once (D39)
                 counted = fit.overflow(exc.detail)
                 if counted is not None and squeezed < 2 and not cancel.is_set():  # too long after all: shorter again
@@ -1346,6 +1364,8 @@ class ChatService:
                     output, error = await self.mail.handle(conversation_id, call, cancel, ask, cloud=cloud)
                 elif outside:  # an outside MCP server's (9.5, D42)
                     output, error = await self._mcp_tool(conversation_id, call, ctx, cancel)
+                elif call["name"] in memory.CHAT_NAMES and not await self._autonomous(conversation_id):  # (К4)
+                    output, error = await self._chat_memory(conversation_id, call, cancel, cloud=cloud)
                 elif own and self.autonomy is not None:  # an autonomous run's plan, steps and memory (D40)
                     output, error = await self.autonomy.handle(conversation_id, call, cancel, cloud=cloud)
                 elif call["name"] == snapshot.NAME:  # a page's picture, for the model that sees pictures (61.7)
@@ -1852,6 +1872,48 @@ class ChatService:
 
         return await self._db.acall(level)
 
+    async def _autonomous(self, conversation_id: str) -> bool:
+        """Whether the conversation is an autonomous run's (D40): its memory is the run's own (`Autonomy.handle`)."""
+
+        def found(conn) -> bool:
+            return conn.execute("SELECT 1 FROM agent_runs WHERE conversation_id = ? AND kind = 'autonomous'",
+                                (conversation_id,)).fetchone() is not None  # fmt: skip
+
+        return await self._db.acall(found)
+
+    async def _chat_memory(self, conversation_id: str, call: dict, cancel, *, cloud: bool) -> tuple[str, bool]:
+        """(К4, the live check of 2026-12-07) A plain chat's memory - the facts kept for good, one store with the
+        agents' (Q24); a chat has no notes, its history is its own. `remember`: personal data - said so, or looking
+        like it - is kept only with the person's «да» on the card, as a run's; a fact a cloud model keeps, a cloud
+        model may read again. `recall`: the kept facts a search finds - for a cloud model only those a cloud model may
+        read, never personal ones. Each fact is seen, changed and deleted in «Память агента». A run of the proving
+        ground (D45) is a chat too: an exam neither writes into the person's memory nor reads it."""
+        if conversation_id in self.proving:
+            return PROVING_NO_MEMORY, True
+        args = call["input"] if isinstance(call["input"], dict) else {}
+        if call["name"] == "recall":
+            query = str(args.get("query") or "")
+            return await self._db.acall(lambda conn: memory.recall(conn, conversation_id, query, cloud=cloud)), False
+        fact = " ".join(str(args.get("fact") or "").split())
+        if not fact:
+            return "say the fact (`fact`)", True
+        about = str(args.get("about") or "")
+        personal = bool(args.get("personal")) or memory.looks_personal(fact)
+        if personal:  # asked every time (Q24); a refusal, a «Стоп» - nothing kept
+            allowed, said = await self._ask_user(conversation_id, "remember", {"fact": fact, "about": about}, None,
+                                                 cancel, cover=False)  # fmt: skip
+            if not allowed:
+                return (said or NOT_RUN).replace("not done:", "not kept:", 1), True
+        try:
+            kept = await self._db.acall(lambda conn: memory.add_fact(conn, fact, about=about,
+                                                                     source=f"chat:{conversation_id}",
+                                                                     personal=personal, cloud_ok=cloud))  # fmt: skip
+        except memory.MemoryError_ as exc:
+            return str(exc), True
+        await self._bus.publish("memory.changed", {"fact_id": kept["id"]}, persist=False)
+        return (f"Kept for good (fact {kept['id']}). The user sees it in AFO's memory "
+                "(«Память агента») and may change or delete it.", False)  # fmt: skip  # i18n: keep
+
     async def _on_its_own(self, conversation_id: str) -> bool:
         """An autonomous run the user let go on by itself: «Авто» (autonomy "free") or «Полный» ("full")."""
         return await self._level(conversation_id) in ("free", autonomous.FULL)
@@ -1923,11 +1985,15 @@ class ChatService:
             return ""
 
     async def _consume(
-        self, conversation_id, provider, model_ref, prompt, effort, cancel, tools=None, params=None
-    ) -> Completion:
+        self, conversation_id, provider, model_ref, prompt, effort, cancel, tools=None, params=None, *,
+        draft: tuple[str, int | None] | None = None,
+    ) -> Completion:  # fmt: skip
+        """One request's answer, as it comes. (П4) `draft` - the model's id and the broken-off answer it writes on:
+        what it has written is kept as it comes (DRAFT_S), for a hub that stopped all at once to find."""
         completion = Completion(params=dict(params or {}))
         reasoning: list[str] = []
         content: list[str] = []
+        kept_at: float | None = None  # (П4) when what it had written was kept last
         # thinking time: from the request (or the end of a model swap) to the first visible word
         clock_from = time.monotonic()
         answer_at: float | None = None
@@ -1971,6 +2037,10 @@ class ChatService:
                         completion.raw = event.raw
                         completion.refusal = event.refusal
                         completion.tool_calls = list(event.tool_calls or [])
+                    if draft is not None and event.kind in ("reasoning", "content") and (
+                            kept_at is None or time.monotonic() - kept_at >= DRAFT_S):  # fmt: skip
+                        kept_at = time.monotonic()
+                        await self._keep_draft(conversation_id, draft, content, reasoning)
             except ProviderError as exc:
                 if not (content or reasoning) or cancel.is_set():  # before a word: the spare may answer (D39)
                     raise
@@ -1987,6 +2057,46 @@ class ChatService:
             completion.stats["think_s"] = round((answer_at or time.monotonic()) - clock_from, 1)
         return completion
 
+    async def _keep_draft(self, conversation_id: str, draft: tuple[str, int | None], content: list[str],
+                          reasoning: list[str]) -> None:  # fmt: skip
+        """(П4) What the model has written of the answer so far, kept: a database that does not take it now stops
+        no answer - the next piece is kept."""
+        model_id, goes_on = draft
+        text, thought = "".join(content), "".join(reasoning)
+        try:
+            await self._db.acall(lambda conn: store.keep_draft(conn, conversation_id, model_id, text, thought, goes_on))
+        except sqlite3.Error as exc:
+            log.warning("conversation %s: what the answer has written so far is not kept: %s", conversation_id, exc)
+
+    async def recover(self) -> int:
+        """(П4) The answers the last hub was writing when it stopped all at once - its process ended, the power went:
+        what each had written, kept as it came, is the chat's answer now, broken off (`hub_stopped`: the window says
+        AFO closed in the middle of it), and «Продолжить» writes it on. How many. Before anything runs: a goal or an
+        agent that goes on after the restart sees it."""
+
+        def store_them(conn) -> int:
+            left = store.left_drafts(conn)
+            for draft in left:
+                blocks = ([reasoning_block(draft["reasoning"])] if draft["reasoning"] else []) + [
+                    text_block(draft["text"])]  # fmt: skip
+                if draft["goes_on"] is not None:
+                    blocks = _going_on(blocks, draft["goes_on"])
+                conn.execute("BEGIN IMMEDIATE")  # the answer, its count and the draft's end at once
+                try:
+                    message = store.add_message(conn, draft["conversation_id"], "assistant", blocks,
+                                                model_id=draft["model_id"])  # fmt: skip
+                    store.record_usage(conn, client_id=None, conversation_id=draft["conversation_id"],
+                                       message_id=message.id, model_id=draft["model_id"], usage={}, cost_usd=0.0,
+                                       meta={"stop_reason": BROKE_OFF, "hub_stopped": True})  # fmt: skip
+                    store.drop_draft(conn, draft["conversation_id"])
+                except BaseException:
+                    conn.execute("ROLLBACK")
+                    raise
+                conn.execute("COMMIT")
+            return len(left)
+
+        return await self._db.acall(store_them)
+
     async def _save_step(self, conversation_id, model: dict, completion: Completion, client_id, run: RunTotals,
                          goes_on: int | None = None) -> int:  # fmt: skip
         """An answer that asks for tools: stored with its usage like any answer, but the run goes on."""
@@ -2000,37 +2110,47 @@ class ChatService:
 
     def _write(self, conn, conversation_id: str, model: dict, completion: Completion, client_id: str | None,
                goes_on: int | None = None):  # fmt: skip
-        """`goes_on`: the broken-off answer this one writes on (Э2) - said in its first text block."""
+        """`goes_on`: the broken-off answer this one writes on (Э2) - said in its first text block. (П4) The answer,
+        its count and the end of what was kept of it as it came - at once: AFO stopped between them would find the
+        answer twice, or none."""
         cost = cost_usd(completion.usage, model["prices"])
-        message = store.add_message(
-            conn,
-            conversation_id,
-            "assistant",
-            completion.blocks() if goes_on is None else _going_on(completion.blocks(), goes_on),
-            model_id=model["id"],
-            provider_raw=completion.raw,
-        )
-        store.record_usage(
-            conn,
-            client_id=client_id,
-            conversation_id=conversation_id,
-            message_id=message.id,
-            model_id=model["id"],
-            usage=completion.usage,
-            cost_usd=cost,
-            estimated=bool(completion.usage.get("estimated")),
-            meta={
-                "stats": completion.stats,
-                "stop_reason": completion.stop_reason,
-                "cancelled": completion.cancelled,
-                **({"params": completion.params} if completion.params else {}),
-                **({"settings_version": completion.settings_version} if completion.settings_version else {}),
-                **({"fallback": completion.fallback} if completion.fallback else {}),
-                **({"shortened": completion.shortened} if completion.shortened else {}),  # how full (stage 40)
-                **({"provider_error": completion.provider_error} if completion.provider_error else {}),  # C1
-            },
-        )
-        return message, cost, budgets.crossed(conn, model["id"], cost)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            message = store.add_message(
+                conn,
+                conversation_id,
+                "assistant",
+                completion.blocks() if goes_on is None else _going_on(completion.blocks(), goes_on),
+                model_id=model["id"],
+                provider_raw=completion.raw,
+            )
+            store.record_usage(
+                conn,
+                client_id=client_id,
+                conversation_id=conversation_id,
+                message_id=message.id,
+                model_id=model["id"],
+                usage=completion.usage,
+                cost_usd=cost,
+                estimated=bool(completion.usage.get("estimated")),
+                meta={
+                    "stats": completion.stats,
+                    "stop_reason": completion.stop_reason,
+                    "cancelled": completion.cancelled,
+                    **({"params": completion.params} if completion.params else {}),
+                    **({"settings_version": completion.settings_version} if completion.settings_version else {}),
+                    **({"fallback": completion.fallback} if completion.fallback else {}),
+                    **({"shortened": completion.shortened} if completion.shortened else {}),  # how full (stage 40)
+                    **({"provider_error": completion.provider_error} if completion.provider_error else {}),  # C1
+                },
+            )
+            store.drop_draft(conn, conversation_id)
+            crossings = budgets.crossed(conn, model["id"], cost)
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+        return message, cost, crossings
 
     async def _save(
         self,
@@ -2073,6 +2193,7 @@ class ChatService:
                 estimated=bool(completion.usage.get("estimated")),
                 meta={"stats": completion.stats, "stop_reason": completion.stop_reason},
             )
+            store.drop_draft(conn, conversation_id)  # (П4) a declined answer is none: nothing of it to find later
             return budgets.crossed(conn, model["id"], cost)
 
         crossings = await self._db.acall(write)
@@ -2226,8 +2347,8 @@ def _answer_setup(conn, conversation_id: str, model_id: str, accepts: frozenset[
 def _instructions(conn, conversation_id: str) -> str:
     """An agent run's role, as its profile had it when the run began; '' for a chat."""
     row = conn.execute(
-        "SELECT r.profile_name, r.instructions, r.profile_id, r.kind, r.goal, r.done_when, r.autonomy, c.tools"
-        " FROM agent_runs r JOIN conversations c ON c.id = r.conversation_id WHERE r.conversation_id = ?",
+        "SELECT r.profile_name, r.instructions, r.profile_id, r.kind, r.goal, r.done_when, r.autonomy, r.read_files,"
+        " c.tools FROM agent_runs r JOIN conversations c ON c.id = r.conversation_id WHERE r.conversation_id = ?",
         (conversation_id,),
     ).fetchone()
     if row is None:
@@ -2246,7 +2367,8 @@ def _instructions(conn, conversation_id: str) -> str:
         }.get(row["autonomy"] or "plan", "")
         text += f"\n\n{autonomous.GUIDE}\n\nThe goal: {row['goal']}"
         hint = memory.skill_hint(conn, row["goal"])  # a skill kept from a task like this one (9.3)
-        text += f"\n\n{agent_tools.context_note(conn)}"  # its folders, hosts and keys (9.4)
+        # its folders, hosts and keys (9.4); the file its schedule's run was started by (Л4)
+        text += f"\n\n{agent_tools.context_note(conn, json.loads(row['read_files'] or '[]'))}"
         text += f"\nDone means: {row['done_when']}" if row["done_when"] else ""
         text += f"\nAutonomy: {level}."
         text += f"\n\n{hint}" if hint else ""

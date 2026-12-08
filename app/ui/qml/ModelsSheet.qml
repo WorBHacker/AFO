@@ -230,9 +230,14 @@ SettingsPage {
                     id: role
                     required property var modelData
                     title: modelData.name
-                    hint: modelData.hint
+                    // (Н4) the model chosen is not trained for the role: said in its line, in the colour of a warning -
+                    // the choice stays; the role's own word and the whole warning under «Подробнее»
+                    hint: modelData.warning || modelData.hint
+                    hintName: modelData.warning ? "roleWarning_" + modelData.id : "rowHint"
+                    warn: !!modelData.warning
                     // a word longer than its line: the whole of it under «Подробнее», not only its start with «…»
-                    more: hintWords.advanceWidth(modelData.hint) > width - 48 - roleButton.width ? modelData.hint : ""
+                    more: modelData.warning ? modelData.warning + "\n\n" + modelData.hint
+                          : hintWords.advanceWidth(modelData.hint) > width - 48 - roleButton.width ? modelData.hint : ""
                     PlainButton {
                         id: roleButton
                         objectName: "role_" + role.modelData.id

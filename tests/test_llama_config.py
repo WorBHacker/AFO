@@ -852,6 +852,41 @@ def test_a_write_waits_out_a_reader_of_the_file(tmp_path, monkeypatch):
     assert path.read_text(encoding="utf-8") == CONFIG and not path.with_name("config.yaml.part").exists()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows refuses to open a file while os.replace puts another in its place")
+def test_a_read_waits_out_a_write_putting_its_text_in_place(tmp_path):
+    """Problem 192 (the design session's whole run, 2026-12-07): Windows refuses to open the file in the moment
+    another write's os.replace puts its text in place - `read` raised PermissionError, and the install read it as
+    «нет конфига llama-swap — сначала нужен мастер первого запуска» (409): a second /v1/install/local failed while
+    the first one's worker wrote the config. A read waits that moment out, as a write waits a reader out."""
+    path = tmp_path / "config.yaml"
+    other = lc.edit(CONFIG, "big", {"context": 49152})
+    path.write_bytes(CONFIG.encode("utf-8"))
+    stop, replaced = threading.Event(), [0]
+
+    def writer():  # another write's last step, again and again - a part put in the file's place - with a breath
+        part = path.with_name("config.yaml.part")  # between them, as writes come (without one each try of a read
+        while not stop.is_set():  # may meet the next write's moment: ~8 % of them on this PC)
+            part.write_bytes((other if replaced[0] % 2 else CONFIG).encode("utf-8"))
+            try:
+                os.replace(part, path)
+                replaced[0] += 1
+            except PermissionError:  # the read below has the file open: the write's own wait, not this test's
+                pass
+            time.sleep(0.005)
+
+    thread = threading.Thread(target=writer)
+    thread.start()
+    reads, deadline = 0, time.monotonic() + 2.0
+    try:
+        while time.monotonic() < deadline:
+            assert lc.read(path) in (CONFIG, other)  # the old code: PermissionError within the first second
+            reads += 1
+    finally:
+        stop.set()
+        thread.join()
+    assert reads > 1000 and replaced[0] > 100, (reads, replaced[0])
+
+
 def test_two_writes_in_one_second_keep_two_copies(tmp_path):
     """The audit of internal errors, ВО87: a copy was named to the second, and a second write in the same second
     wrote its copy over the first's - an install's picture model does so (`_configure_pictures`: its old block out,

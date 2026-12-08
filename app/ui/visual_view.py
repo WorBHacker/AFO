@@ -47,7 +47,8 @@ SHAPE_NAMES = [("square", N_("Квадрат")), ("wide", N_("Широкая")),
 QUALITY = [("fast", N_("Быстрее")), ("quality", N_("Качественнее"))]
 STATUS = {"queued": N_("в очереди"), "running": N_("рисую"), "done": N_("готово"), "failed": N_("не вышло"),
           "cancelled": N_("остановлено")}  # fmt: skip
-# («доделки» П11) «Улучшить» or a piece of sound that waits for a local chat's answer to end (the hub's `waits`)
+# («доделки» П11) «Улучшить» or a piece of sound that waits for a local chat's answer to end (the hub's `waits`); (О4)
+# a picture or a video too
 WAITS_CHAT = N_("ждёт конца ответа чата")
 RECENT = 30  # the Studio's gallery (48.7в) - and its queue: the jobs going on are among the latest
 BLOBS = 16  # the chats' pictures the window keeps as the hub gave them: the last shown
@@ -643,10 +644,13 @@ class VisualView(QObject):
     @Property(str, notify=progressChanged)
     def statusText(self) -> str:
         status, how = self._job.get("status", ""), self._how()
+        waits = self._waits.get(self._job.get("id", ""), "")
         if not status:
             return ""
         if status == "running" and self._job.get("enhance"):  # a video being improved (54.6)
-            return improving(self._step, self._waits.get(self._job.get("id", ""), ""))
+            return improving(self._step, waits)
+        if status == "running" and waits == "chat":  # (О4) a picture or a video waits for a local chat's answer
+            return tr("{text} — {how}", text=tr(WAITS_CHAT), how=how) if how else tr(WAITS_CHAT)
         if status == "running" and self._job.get("kind") == "video":  # its step, or its time (48's review)
             return filming(self._step, self._clock.get(self._job.get("id", ""))) or tr("снимаю видео…")
         if status == "running" and self._step[1]:
@@ -684,6 +688,7 @@ class VisualView(QObject):
         job = self._job
         status = job.get("status", "")
         lower = status == "running" and not job.get("enhance") and job.get("kind") != "video" and not self._step[1]
+        lower = lower and not self._waits.get(job.get("id", ""))  # (О4) a rung lower that waits for a chat says that
         return "error" if status == "failed" or (lower and self._how()) else ""
 
     @Property(str, notify=changed)
@@ -786,6 +791,8 @@ class VisualView(QObject):
                 words = tr("видеокарта отдана — „Продолжить“") if self.app.status.get("studioHeld") else tr("в очереди")
             elif j.get("enhance"):  # a video being improved (54.6)
                 words = improving((step, steps), self._waits.get(j["id"], ""))
+            elif self._waits.get(j["id"]) == "chat":  # (О4) a picture or a video waits for a local chat's answer
+                words = tr(WAITS_CHAT)
             elif video:
                 words = filming((step, steps), self._clock.get(j["id"])) or tr("снимаю")
             else:

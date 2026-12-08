@@ -543,6 +543,11 @@ class FakeClient:
         self.model_saved[model_id].append(self.model_saved[model_id][version - 1])
         return self._model_info(model_id)
 
+    def fill_check(self, model_id):
+        """(Н4) The hub's warning for a model in the role «Дописывание кода»: `fill_words`, model id -> its words."""
+        self.fills = [*getattr(self, "fills", []), model_id]
+        return {"model_id": model_id, "warning": getattr(self, "fill_words", {}).get(model_id, "")}
+
     def tune_state(self):
         return json.loads(json.dumps(self.tune_status))
 
@@ -1741,6 +1746,7 @@ class FakeClient:
 
     complete_pieces = ("('ok')",)  # the model's grey text, as the hub streams it (14.6)
     complete_paused = None  # (reason, message): the hub's pause instead
+    complete_tail = None  # (Н4) the hub's last line in place of {done}: {paused: no_fill} after empty answers
     complete_delay = 0.0
 
     def complete(self, project_id, path, before, after, *, load=False, stop=lambda: False):
@@ -1757,7 +1763,7 @@ class FakeClient:
                 asked["stopped"] = True  # the window closed the stream: the hub would cancel its request
                 return
             yield {"text": piece}
-        yield {"done": True}
+        yield self.complete_tail or {"done": True}
 
     def terminals(self, project_id=None):
         return [dict(t) for t in self.term_list if project_id in (None, t["project_id"])]
@@ -7686,6 +7692,33 @@ def test_roles_in_the_window(app):
     assert ms.settings_of({**ms.BLANK, "roles": {"chat": ""}}, [], general=True) == {}
 
 
+def test_a_model_not_trained_to_fill_code_in_is_said_in_the_roles(app):
+    """Н4 (the live check of 2026-12-07): the model of «Дописывание кода» - the saved one when the roles are shown,
+    the one just chosen - is asked of the hub (its file's header); its words are said under the role. The choice
+    stays the person's: saved as chosen. Another role's model is not asked."""
+    words = "эта модель не обучена дописывать код; подойдёт, например, Qwen2.5-Coder"
+    app.client.fill_words = {"llama-swap/coder": words}
+    app.client.model_saved[""] = [{"roles": {"complete": "llama-swap/coder", "chat": "llama-swap/coder"}}]
+    app.load_models()
+    setup = app.model_setup
+    setup.open("*")
+    wait_until(lambda: not app.bg.busy and setup.general and not setup.loading)
+    rows_ = {r["id"]: r for r in setup.roleRows}
+    assert rows_["complete"]["warning"] == words and rows_["chat"]["warning"] == ""
+    setup.setRole("complete", "anthropic/claude-opus-5-5")
+    wait_until(lambda: not app.bg.busy)
+    assert {r["id"]: r for r in setup.roleRows}["complete"]["warning"] == ""
+    setup.setRole("complete", "llama-swap/coder")
+    wait_until(lambda: not app.bg.busy)
+    assert {r["id"]: r for r in setup.roleRows}["complete"]["warning"] == words
+    setup.setRole("edit", "llama-swap/coder")
+    setup.save()
+    wait_until(lambda: not app.bg.busy and not setup.dirty)
+    saved = next(c for c in reversed(app.client.model_calls) if c[0] == "save")
+    assert saved[2]["roles"]["complete"] == "llama-swap/coder"
+    assert set(app.client.fills) == {"llama-swap/coder", "anthropic/claude-opus-5-5"}
+
+
 def test_tuning_by_measurement_in_the_models_sheet(app):
     """«Модели → Запуск → Подбор по замерам» (15.2, D49): the line says what goes on - measuring, checking, waiting
     for the chats, queued - or what was found; the buttons ask the hub; a model tuned is said once."""
@@ -8327,6 +8360,8 @@ def test_the_agents_memory_in_the_window(qapp):
 
     rows_ = memory_view.fact_rows(FakeClient().fact_list)
     assert rows_[0]["meta"].startswith("отчёты · агент · ") and rows_[1]["meta"].startswith("вы · ")
+    kept_in_chat = {**FakeClient().fact_list[0], "source": "chat:c1"}  # (К4) a plain chat's model kept it
+    assert memory_view.fact_rows([kept_in_chat])[0]["meta"].startswith("отчёты · чат · ")
     assert memory_view.skill_rows(FakeClient().skill_list)[0]["steps"] == "1. Прочитать" + chr(10) + "2. Посчитать"
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
     try:
@@ -19565,6 +19600,75 @@ def test_a_studio_list_read_while_an_improvement_waits_for_a_chats_answer_says_s
         view.pick("e1")
         waiting = "ждёт конца ответа чата"
         assert view.queue[0]["words"] == waiting and view.statusText == waiting  # the old code: «улучшаю…»
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_studio_says_when_a_picture_or_a_video_waits_for_a_chats_answer(qapp):
+    """О4 (the live check of 2026-12-07): a picture or a video asked while a local chat model answered said «рисую»,
+    «снимаю» - in the Studio's queue, on its canvas, in the film's status line - all the while it waited for the
+    answer's end. Now, as for «Улучшить» (П11), while the hub says it waits (`waits`: «chat») - in its progress or in
+    its list - the window says «ждёт конца ответа чата»; with the next progress it is as before. Real QML."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        row = {"prompt": "Лиса в снегу", "status": "running", "width": 512, "height": 512, "seed": 1, "error": "",
+               "seconds": None, "file": "", "film_id": ""}  # fmt: skip
+        client.visual_jobs_list = [{**row, "id": "p1", "model_id": "flux2-klein-4b"},
+                                   {**row, "id": "v1", "kind": "video", "model_id": "ltx", "frames": 49, "fps": 24,
+                                    "waits": "chat"}]  # fmt: skip
+        client.films_list = [{"id": "f1", "idea": "Лиса в снегу", "seconds": 15, "shape": "wide", "photo": "",
+                              "director": "", "model_id": "", "status": "filming", "error": "", "file": "",
+                              "fade": 0.0, "tokens": 0, "cost_usd": 0.0, "improved": [],
+                              "scenes": film_scenes("filming", "new", "new", "new", s1={"job_id": "v1"})}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films, view = app.film_view, app.visual_view
+        view.open("")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and films.available and len(view.queue) == 2)
+        waiting = "ждёт конца ответа чата"
+
+        def words() -> dict[str, str]:
+            return {q["id"]: q["words"] for q in view.queue}
+
+        # the video's wait as the hub's list says it: a window opened, or its hub reconnected, while it waits
+        assert words() == {"p1": "рисую", "v1": waiting}  # the old code: «снимаю»
+        view.pick("p1")
+        app.on_event({"type": "visual.progress", "payload": {"id": "p1", "step": 0, "steps": 0, "preview": "",
+                                                             "waits": "chat"}})  # fmt: skip
+        assert words()["p1"] == waiting and view.statusText == waiting  # the old code: «рисую»
+        app.on_event({"type": "visual.progress", "payload": {"id": "p1", "step": 0, "steps": 0, "preview": "",
+                                                             "waits": ""}})  # fmt: skip
+        app.on_event({"type": "visual.progress", "payload": {"id": "p1", "step": 1, "steps": 4, "preview": ""}})
+        assert words()["p1"] == "рисую: шаг 1 из 4" and view.statusText == "рисую: шаг 1 из 4"
+        stopped = {**client.visual_jobs_list[0], "status": "cancelled", "updated_at": "2026-12-07T12:00:00Z"}
+        app.on_event({"type": "visual.changed", "payload": {"job": stopped}})  # the canvas is free for the video
+
+        view.pick("v1")
+        assert view.statusText == waiting  # the old code: «снимаю видео…»
+        studio = window.findChild(QObject, "studioView")
+        window.resize(1400, 900)
+        window.grabWindow()
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.hasFilm)
+        assert films.statusText == f"снимаю сцену 1 из 4 — {waiting}"  # the old code: «снимаю сцену 1 из 4»
+        app.on_event({"type": "visual.progress", "payload": {"id": "v1", "step": 0, "steps": 0, "preview": "",
+                                                             "waits": ""}})  # fmt: skip
+        app.on_event({"type": "visual.progress", "payload": {"id": "v1", "step": 0, "steps": 0, "preview": "",
+                                                             "seconds": 3.0}})  # fmt: skip
+        assert words()["v1"] == "снимаю: 0:03" and view.statusText == "снимаю: 0:03"
+        assert films.statusText == "снимаю сцену 1 из 4: 0:03"
         assert quick.warnings == []
     finally:
         quick.close()

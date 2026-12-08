@@ -949,10 +949,16 @@ def test_a_model_installed_tried_and_removed(hub):
     assert again.status_code == 409 and "уже установлена" in again.json()["detail"]
     assert hub.get("/v1/install/catalog").json()["models"][0]["installed"] == ["tiny-q8_0"]
 
-    gone = hub.delete("/v1/install/models/tiny-q8_0").json()["job"]
+    # (the live check of 2026-12-07) llama-swap rereads its file a while after it changed, as the real one does
+    FakeLlamaSwap.reread_s, FakeLlamaSwap.read = 1.5, None
+    try:
+        assert _listed(hub, "tiny-q8_0")  # the stand-in has read the file as it is before the removal
+        gone = hub.delete("/v1/install/models/tiny-q8_0").json()["job"]
+    finally:
+        FakeLlamaSwap.reread_s, FakeLlamaSwap.read = 0.0, None
     assert gone["status"] == "removed" and not folder.exists() and not folder.parent.exists()
     assert hub.config.read_text(encoding="utf-8") == CONFIG
-    assert "llama-swap/tiny-q8_0" not in {m["id"] for m in hub.get("/v1/models").json()["models"]}  # off the list
+    assert not _shown(hub, "tiny-q8_0")  # off the list - not read before llama-swap has reread the file
     assert hub.delete("/v1/install/models/big").status_code == 404  # not one LocalChat put there
 
     other = hub.app.state.db.call(lambda c: create_client(c, "cline"))
@@ -1578,6 +1584,20 @@ def test_a_model_that_will_not_start_tries_smaller_settings_then_leaves_the_conf
     assert done["status"] == "done" and "tiny-q4_k_m" in lc.model_blocks(hub.config.read_text(encoding="utf-8"))
 
 
+def test_a_model_withdrawn_from_the_config_leaves_the_list_once_llama_swap_has_reread_it(hub):
+    """(the live check of 2026-12-07) A model that would not start leaves the config - and the hub's list was read
+    again at once, while llama-swap still served the file it read before (it looks every 2 s): the model stayed on the
+    window's list. The list is read once llama-swap no longer names it."""
+    FakeLlamaSwap.reread_s, FakeLlamaSwap.read = 1.5, None
+    try:
+        assert _listed(hub, "big")  # the stand-in has read the file as it is
+        hub.portal.call(hub.app.state.installer._withdraw, "big")
+    finally:
+        FakeLlamaSwap.reread_s, FakeLlamaSwap.read = 0.0, None
+    assert "big" not in lc.model_blocks(hub.config.read_text(encoding="utf-8"))
+    assert not _shown(hub, "big")
+
+
 def test_the_trials_layers_taken_off_are_tried_once_llama_swap_has_read_them(hub, monkeypatch):
     """The audit of internal errors, ВО88: the trial's smaller settings were waited for by their context - and the
     step that only takes the layers off the card (`smaller`: `-ngl 99` -> `--fit on`, the same context) has a context
@@ -1678,6 +1698,11 @@ def _listed(hub, model_id):
     return f"llama-swap/{model_id}" in {m["id"] for m in hub.get("/v1/models").json()["models"]}
 
 
+def _shown(hub, model_id):
+    """Whether the hub's list of models has llama-swap's `model_id` as the window gets it - not read anew."""
+    return f"llama-swap/{model_id}" in {m["id"] for m in hub.get("/v1/models").json()["models"]}
+
+
 def test_an_install_cancelled_after_a_restart_in_its_trial_leaves_the_config_too(hub):
     """The audit of internal errors, ВО25 (step 1.10): «Отменить» deleted an install's files and took nothing out of
     llama-swap's config - right for a download, but a hub stopped during «записываю в llama-swap» or the trial leaves
@@ -1763,6 +1788,9 @@ def test_an_install_cancelled_while_it_is_written_into_the_config_or_tried_goes_
         FakeLlamaSwap.reread_s, FakeLlamaSwap.read = 0.0, None
     assert gone["status"] == "cancelled", gone
     assert not (Path(gone["folder"]) / "Tiny-Q4_K_M.gguf").exists() and hub.config.read_text(encoding="utf-8") == CONFIG
+    # (the live check of 2026-12-07) off the window's list too: the list was read again before llama-swap had reread
+    # the file (it looks every 2 s), and the model gone from the config and the disk stayed in the list
+    assert not _shown(hub, "tiny-q4_k_m")
 
     # the trial: its question is held by the stand-in until the cancel has been said
     FakeLlamaSwap.answering = answering = threading.Event()

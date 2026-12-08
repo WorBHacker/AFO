@@ -4,7 +4,8 @@ when its time comes or something happens.
 A schedule's trigger: by time - every day at HH:MM, on chosen days of the week at HH:MM, or every N hours; by event -
 a new file in a chosen folder (a pattern like *.pdf), or a message to the user's Telegram bot (optionally containing
 some words). Mail joins with the mail step (9.4b). The started run is an ordinary autonomous run (its plan asked as
-its autonomy says, its tools under the hub's rules), told what started it: the file's path, the message's text.
+its autonomy says, its tools under the hub's rules), told what started it: the file's path, the message's text. A
+new file's run may read that file, outside the agent's folders too (Л4): for reading only, by a local model.
 
 Quiet hours (by default 23:00-08:00, the user may change or turn them off): nothing starts - a time that falls into
 them and events that come in them wait for their end, then start once together; and the agent's messages wait for
@@ -31,6 +32,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from common import samepath
 from common.i18n import N_, tr
 
 from .db import Database, utc_now
@@ -50,6 +52,7 @@ MAIL_EVERY_S = 120.0  # how often INBOX is looked into while a mail schedule is 
 MAIL_SEEN = "mail.seen_uid"  # settings: the newest letter already looked at - its uid, of which mailbox and numbering
 MAIL_SINCE = "mail.watch_since"  # settings: when a mail schedule began to watch with no mark (ВО113), epoch seconds
 FILE_SETTLE_S = 3.0  # a file still being written: wait until it stays the same
+NEW_FILE = "новый файл: "  # a file trigger's event, the file's path after it  # i18n: keep
 
 
 class ScheduleError(ValueError):
@@ -257,6 +260,25 @@ def removed_projects(conn: sqlite3.Connection, goal: dict[str, Any]) -> list[str
     return names
 
 
+def event_files(trigger: dict[str, Any], events: list[str]) -> list[str]:
+    """(Л4, the live check of 2026-12-07) The files a run started by a file trigger may read: those its events name
+    that lie in the trigger's folder now and fit its pattern, resolved - an event kept for a folder the schedule was
+    changed from is not one, nor a link there that leads out of it. The agent's folders did not hold the schedule's
+    one, and the run could not read the file it was started for. The disk is looked at: in a thread."""
+    found = []
+    for text in events:
+        if not text.startswith(NEW_FILE):
+            continue
+        file = Path(text.removeprefix(NEW_FILE))
+        if not file.is_absolute():
+            continue
+        resolved = file.resolve()
+        if samepath.key(resolved.parent) == samepath.key(trigger["folder"]) and fnmatch.fnmatch(
+                file.name.casefold(), trigger["pattern"].casefold()) and str(resolved) not in found:  # fmt: skip
+            found.append(str(resolved))
+    return found
+
+
 def mail_watched(conn: sqlite3.Connection) -> bool:
     return any(s["enabled"] and s["trigger"]["kind"] == "mail" for s in schedules(conn))
 
@@ -444,6 +466,8 @@ class Scheduler:
 
         goal["computer"] = s["computer"]
         goal["schedule_id"] = s["id"]
+        if s["trigger"]["kind"] == "file" and events:  # (Л4) the run may read the files it is told of
+            goal["read_files"] = await asyncio.to_thread(event_files, s["trigger"], events)
         try:
             run = await self._agents.run_autonomous(goal)
         except Exception as exc:  # a model gone, a goal no longer valid: said in the window, not a crash
@@ -643,4 +667,4 @@ class Scheduler:
             return str(file.parent.resolve()).casefold() == trigger["folder"].casefold() and fnmatch.fnmatch(
                 file.name.casefold(), trigger["pattern"].casefold())  # fmt: skip
 
-        await self.event("file", f"новый файл: {path}", match)  # i18n: keep
+        await self.event("file", f"{NEW_FILE}{path}", match)

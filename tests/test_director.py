@@ -876,6 +876,8 @@ def test_a_scene_the_look_rejects_is_filmed_anew_by_the_looks_prompt(hub, monkey
         assert "That is not the JSON" in cloud.asked[1]["messages"][-1]["content"]  # no verdict: asked once more
         assert "Лампа загорается" in cloud.asked[3]["messages"][1]["content"][0]["text"]  # the second scene's look
         assert held == ["studio"] * 3  # a cloud's answer: the card stays the film's
+        # (М4) a cloud director is asked as before: the hub's depth, no cap on its answer's length
+        assert [(a["reasoning_effort"], a.get("max_tokens")) for a in cloud.asked] == [("medium", None)] * 4
         looked = [p["film"]["checking"] for kind, p in hub.seen if kind == "film.changed"]
         assert 1 in looked and 2 in looked and looked[-1] == 0
         metas = state.db.call(lambda c: [json.loads(r[0]) for r in c.execute(
@@ -899,13 +901,17 @@ def test_a_scene_the_look_rejects_is_filmed_anew_by_the_looks_prompt(hub, monkey
         assert len(cloud.asked) == before and [plain["scenes"][0][k] for k in ("tries", "verdict", "reason")] == [
             0, "", ""]  # fmt: skip
 
-        # a look that does not come out: the film is filmed all the same, the rest is not looked at
+        # a look that does not come out: the film is filmed all the same, and says so - (М4) of that one scene (the
+        # stale second one alone is filmed): one silence is one scene not looked at
         state.db.call(lambda conn: director.update_film(conn, film_id, checks=1))
         monkeypatch.setattr(director, "LOOK_TIMEOUT_S", 0.5)
         hub.portal.call(state.director.shoot, film_id)
         unseen = _until(hub, film_id, lambda f: f["status"] == "ready")
         assert [(s["status"], s["verdict"]) for s in unseen["scenes"]] == [("done", ""), ("done", "")]
-        assert "сцены не проверены" in unseen["error"] and len(cloud.asked) == before + 1
+        assert unseen["error"].startswith("сцена 2 не проверена") and len(cloud.asked) == before + 1
+        # in the person's words (the live check of 2026-12-07: «сцены не проверены: the model «…» did not answer in
+        # 120 s» - a local director thought for longer than its 120 s, and the film said so half in English)
+        assert "не ответила за 0.5 с" in unseen["error"] and "did not answer" not in unseen["error"], unseen["error"]
 
         # «Стоп» while the director looks: at once, the scene stays filmed
         monkeypatch.setattr(director, "LOOK_TIMEOUT_S", 120.0)
@@ -938,6 +944,54 @@ def test_a_scene_the_look_rejects_is_filmed_anew_by_the_looks_prompt(hub, monkey
             near.close()
     finally:
         cloud.close()
+
+
+TRIO = [*PAIR, {"mode": "continue", "words": "Лампа гаснет", "prompt": "the lamp dims slowly", "frames": 25}]
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_director_on_this_computer_thinks_shorter_and_one_silent_look_stops_no_other(hub, monkeypatch):  # noqa: F811
+    """М4 (the live check of 2026-12-07): a director's model on this computer thought over the second scene for
+    longer than LOOK_TIMEOUT_S - the look stopped there, and no scene after it was looked at. Now such a director is
+    asked to think less («low») within LOOK_TOKENS (llama.cpp counts the reasoning in it); a scene it says nothing of
+    in time - or answers not in the form asked, as an answer cut by that length is - is «не проверена», and the next
+    one is looked at. Two such in a row - the rest is not looked at, as before. What the answers not in the form
+    asked cost is the film's too."""
+    from hub import ffmpeg
+    from tests.test_ffmpeg import GREEN, ORANGE, _solid, animated_webp
+    from tests.test_visual import FakeDrawSwap, _install
+
+    _install(hub, "film", LTX)
+    FakeDrawSwap.filmed = animated_webp([_solid(ORANGE), _solid((200, 120, 40)), _solid(GREEN)], 64, 64)
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    monkeypatch.setattr(director, "LOOK_TIMEOUT_S", 2.0)
+    state = hub.app.state
+    near = SeeingCloud(['{"ok": true}', None, '{"ok": true}'])  # silent over the second scene
+    try:
+        use(hub, OpenAICompatProvider("studio-near", near.url, locality="local", api_key="k"))
+        roles(hub, director="studio-near/eye")
+        film_id = _film_of(hub, TRIO, checks=True)
+        hub.portal.call(state.director.shoot, film_id)
+        found = _until(hub, film_id, lambda f: f["status"] == "ready")
+        assert [(s["status"], s["verdict"]) for s in found["scenes"]] == [
+            ("done", "ok"), ("done", ""), ("done", "ok")]  # the old code: the third one not looked at  # fmt: skip
+        assert len(near.asked) == 3 and found["checking"] == 0
+        assert found["error"] == "сцена 2 не проверена: модель «Eye» не ответила за 2 с", found["error"]
+        assert [(a["reasoning_effort"], a["max_tokens"]) for a in near.asked] == [("low", director.LOOK_TOKENS)] * 3
+        assert found["tokens"] == 2 * 920
+
+        # an answer cut by the length (no JSON, asked once more - no JSON again), then a silence: two in a row
+        near.answers[:] = ["Сначала посмотрю на кадры…", "Кадр первый: лампа…", None, '{"ok": true}']
+        again = _film_of(hub, TRIO, checks=True)
+        hub.portal.call(state.director.shoot, again)
+        off = _until(hub, again, lambda f: f["status"] == "ready")
+        assert [(s["status"], s["verdict"]) for s in off["scenes"]] == [("done", "")] * 3
+        assert len(near.asked) == 3 + 3 and near.answers == ['{"ok": true}']  # the third scene: not asked
+        assert off["error"] == "сцены не проверены: модель «Eye» не ответила за 2 с", off["error"]
+        assert off["tokens"] == 2 * 920  # the two answers not in the form asked were paid for
+    finally:
+        near.close()
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")

@@ -62,6 +62,25 @@ TOOLS: list[dict[str, Any]] = [
     },
 ]
 TOOL_NAMES = frozenset(t["name"] for t in TOOLS)
+# (К4, the live check of 2026-12-07) a plain chat's: the facts kept for good - no notes, its history is its own. The
+# same names as a run's: a chat's and a run's are one memory
+CHAT_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "remember",
+        "description": "Keep a fact for good, for later chats too - when the user asks you to remember something, "
+        "or a lasting wish of theirs: how they want answers, how their setup works. One fact, short, true. Personal "
+        "data (contacts, addresses, phones) is kept only if the user approves it. Do not keep secrets. Never say you "
+        "remembered something without this tool.",
+        "parameters": TOOLS[1]["parameters"],
+    },
+    {
+        "name": "recall",
+        "description": "Search the facts kept for good - in earlier chats and by the user's agents - before you ask "
+        "the user something they may have told you already.",
+        "parameters": TOOLS[2]["parameters"],
+    },
+]
+CHAT_NAMES = frozenset(t["name"] for t in CHAT_TOOLS)
 
 
 class MemoryError_(ValueError):

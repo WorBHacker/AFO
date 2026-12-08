@@ -13,8 +13,10 @@ import pytest
 from hub import schedule as sc
 from hub.db import Database, migrate
 from hub.events import EventBus
-from tests.test_autonomous import Scripted, ended, use
+from hub.gateway.base import Model
+from tests.test_autonomous import PLAN, Scripted, ended, results, step, use
 from tests.test_changes import wait
+from tests.test_claude_code import LiveHub
 from tests.test_tools import hub  # noqa: F401 - the hub fixture
 
 GOAL = {"goal": "Собрать сводку за день", "model_id": "agent/m", "autonomy": "free"}
@@ -502,3 +504,147 @@ def test_run_now_while_its_last_run_goes_says_so_in_words(hub):  # noqa: F811
     finally:
         gate.set()
     assert ended(hub, run_id)["status"] == "done"
+
+
+# --- «План по рекомендациям К4–Н4», Л4: a run started by a new file may read that file ---
+
+BILL = "Итого к оплате: 1200 ₽"
+
+
+def file_schedule(inbox, model_id="agent/m"):
+    return {"title": "Счета", "goal": {**GOAL, "goal": "Разобрать новый счёт", "model_id": model_id},
+            "trigger": {"kind": "file", "folder": str(inbox), "pattern": "*.txt"}}  # fmt: skip
+
+
+def started_by_a_file(hub, inbox, model_id="agent/m"):  # noqa: F811
+    """A schedule waiting for *.txt in `inbox`, its folder watched (the hub's clock does it, off in tests), and a new
+    `счёт.txt` written there: the run it started."""
+    sid = hub.post("/v1/schedules", json=file_schedule(inbox, model_id)).json()["id"]
+    hub.portal.call(hub.app.state.scheduler.tick)
+    (inbox / "счёт.txt").write_text(BILL, encoding="utf-8")
+    return wait(lambda: runs_of(hub, sid))[0]["conversation_id"]
+
+
+def test_a_run_started_by_a_new_file_reads_that_file_and_only_it(hub, tmp_path, monkeypatch):  # noqa: F811
+    """Л4 (the live check of 2026-12-07, problem 157): a schedule «по новому файлу» started its run with the file's
+    path in its goal - and the agent could not read it: `folder_read` let it into the folders of «Папки и сайты для
+    агента» alone, and the schedule's folder is not one of them. Now the run a new file started may read that one
+    file - not the folder's other files, not the folder's list, and not write it. A real folder, the hub's own watch."""
+    monkeypatch.setattr(sc, "FILE_SETTLE_S", 0.2)
+    hub.put("/v1/agent/quiet", json={"enabled": False})
+    inbox = tmp_path / "Входящие"
+    inbox.mkdir()
+    (inbox / "старый.txt").write_text("прошлогодний счёт", encoding="utf-8")  # there before: not the run's
+    bill = inbox / "счёт.txt"
+    agent = use(hub, Scripted("agent", [
+        [("folder_read", {"path": str(bill)})],
+        [("folder_read", {"path": str(inbox / "старый.txt")})],
+        [("folder_list", {"path": str(inbox)})],
+        [PLAN], [step(1, "running")],
+        [("folder_write", {"path": str(bill), "content": "оплачено"})],
+        [("finish", {"summary": "Счёт на 1200 ₽ разобран.", "goal_met": True})],
+    ]))  # fmt: skip
+    run_id = started_by_a_file(hub, inbox)
+    assert ended(hub, run_id)["status"] == "done"
+    said = results(agent)
+    assert said[0] == BILL, said  # the old code: «outside the folders the user allowed you»
+    assert "outside the folders" in said[1] and "outside the folders" in said[2], said
+    assert "for reading only" in said[5] and bill.read_text(encoding="utf-8") == BILL, said
+    assert hub.get(f"/v1/runs/{run_id}").json()["read_files"] == [str(bill.resolve())]
+    role = "\n".join(str(m["content"]) for m in agent.prompts[0] if m["role"] == "system")
+    assert f"- {bill.resolve()}" in role and "reading only" in role  # the model is told it may
+
+
+def test_a_cloud_model_is_not_given_the_file_and_is_told_why(hub, tmp_path, monkeypatch):  # noqa: F811
+    """Л4: the new file goes to a local model only, as a folder of «Папки и сайты для агента» the user did not let the
+    cloud see - and the refusal says so, not «outside the folders»."""
+    monkeypatch.setattr(sc, "FILE_SETTLE_S", 0.2)
+    hub.put("/v1/agent/quiet", json={"enabled": False})
+    inbox = tmp_path / "Входящие"
+    inbox.mkdir()
+    cloudy = Scripted("cloudy", [[("folder_read", {"path": str(inbox / "счёт.txt")})],
+                                 [("finish", {"summary": "Не прочитан.", "goal_met": False})]])  # fmt: skip
+    cloudy.models = [Model("cloudy/m", "cloudy", "m", "Cloudy", "cloud", {}, {})]
+    use(hub, cloudy)
+    run_id = started_by_a_file(hub, inbox, "cloudy/m")
+    ended(hub, run_id)
+    said = results(cloudy)
+    assert "cloud model" in said[0] and "«Папки и сайты для агента»" in said[0], said  # the old code: «outside …»
+    assert "1200" not in str(cloudy.prompts)
+
+
+def test_a_file_events_run_is_given_the_files_of_its_folder_only(db, tmp_path):
+    """Л4: what a run started by new files may read is taken from the events it is told - the files of its trigger's
+    folder that fit its pattern. An event kept for a folder the schedule watches no more (changed meanwhile), a file
+    of another pattern, and a run started by something else get nothing to read."""
+    inbox, other = tmp_path / "in", tmp_path / "other"
+    inbox.mkdir()
+    other.mkdir()
+    noon = datetime(2026, 12, 7, 12, 0)
+    agents = Agents()
+    scheduler = sc.Scheduler(db, EventBus(db), agents, now=lambda: noon)
+    trigger = {"kind": "file", "folder": str(inbox), "pattern": "*.txt"}
+    files = db.call(lambda c: sc.add_schedule(c, {"goal": GOAL, "trigger": trigger}, noon))
+    db.call(lambda c: sc.add_schedule(c, {"goal": GOAL, "trigger": {"kind": "telegram", "contains": ""}}, noon))
+
+    async def go():
+        for name in (other / "b.txt", inbox / "c.pdf"):
+            await scheduler.keep("file", f"новый файл: {name}", lambda t: True)
+        await scheduler.event("file", f"новый файл: {inbox / 'a.txt'}", lambda t: True)
+        await scheduler.event("telegram", f"сообщение боту: новый файл: {inbox / 'a.txt'}", lambda t: True)
+        await scheduler.stop()
+
+    asyncio.run(go())
+    by_file, by_bot = agents.started
+    assert by_file["schedule_id"] == files["id"] and by_file["read_files"] == [str((inbox / "a.txt").resolve())]
+    assert not by_bot.get("read_files")
+
+
+def test_the_file_is_still_the_runs_to_read_after_the_hub_restarts(tmp_path, monkeypatch):
+    """Л4: what the run may read is kept with it in the database (075): the hub stopped in the middle of the run, and
+    the next one, going on with it, still lets it read its file. The hub really stops, the next starts on the same
+    data."""
+    from tests.test_together import the_next_hub_has  # here only: that module comes with the window's tests
+
+    class Waits(Scripted):
+        """Its first request waits - the hub stops there; the next hub goes on with the rest of the script."""
+
+        def __init__(self, script):
+            super().__init__("agent", script)
+            self.waiting = threading.Event()
+
+        async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+            if not self.prompts:
+                self.prompts.append(messages)
+                self.waiting.set()
+                while not cancel.is_set():
+                    await asyncio.sleep(0.02)
+                return
+            async for event in super().stream_chat(model_ref, messages, effort, cancel, tools):
+                yield event
+
+    monkeypatch.setattr(sc, "FILE_SETTLE_S", 0.2)
+    inbox = tmp_path / "Входящие"
+    inbox.mkdir()
+    agent = Waits([[("folder_read", {"path": str(inbox / "счёт.txt")})],
+                   [("finish", {"summary": "Счёт на 1200 ₽ прочитан.", "goal_met": False})]])  # fmt: skip
+    the_next_hub_has(monkeypatch, agent)  # this one and the next
+    first = LiveHub()
+    try:
+        first.http.put("/v1/agent/quiet", json={"enabled": False})
+        sid = first.http.post("/v1/schedules", json=file_schedule(inbox)).json()["id"]
+        loop = first.server.servers[0].get_loop()
+        asyncio.run_coroutine_threadsafe(first.app.state.scheduler.tick(), loop).result(10)  # the folder watched
+        (inbox / "счёт.txt").write_text(BILL, encoding="utf-8")
+        assert agent.waiting.wait(20)
+        (run,) = [r for r in first.http.get("/v1/runs").json()["runs"] if r["schedule_id"] == sid]
+    finally:
+        first.close()
+    after = LiveHub()
+    try:
+        done = wait(lambda: (r := after.http.get(f"/v1/runs/{run['id']}").json())["status"] in ("done", "error",
+                                                                                               "cancelled") and r,
+                    timeout=30)  # fmt: skip
+        assert done["status"] == "done" and results(agent)[0] == BILL, results(agent)  # old: «outside the folders»
+    finally:
+        after.close()

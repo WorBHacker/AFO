@@ -30,6 +30,7 @@ def test_fresh_database_gets_every_migration(db):
     }
     assert {"clients", "settings", "models", "conversations", "messages", "usage", "events"} <= tables
     assert "run_notices" in tables  # 073 (A8): what a task is to hear, kept through a restart
+    assert "answer_drafts" in tables  # 076 (П4): what an answer has written, kept as it comes
 
 
 def test_second_run_applies_nothing(db):
@@ -303,5 +304,31 @@ def test_a_scenes_take_before_gets_its_place_in_the_scenes_row(tmp_path, monkeyp
         assert tuple(row) == ("j1", "done", "")
         assert dict(database.call(lambda conn: conn.execute(
             "SELECT version, name FROM schema_migrations").fetchall()))[74] == "scene_before"  # fmt: skip
+    finally:
+        database.close()
+
+
+def test_a_runs_files_to_read_get_their_place_in_its_row(tmp_path, monkeypatch):
+    """«План по рекомендациям К4–Н4» Л4: migration 075 gives a run the files it may read beyond the agent's folders
+    (`read_files`, JSON; '[]' - none) - the new file a schedule's run was started by -, kept with the run through a
+    restart of the hub. The runs made before it read none."""
+    every = available_migrations()
+    monkeypatch.setattr(migrate_module, "available_migrations", lambda: [m for m in every if m[0] < 75])
+    database = Database(tmp_path / "hub.db")
+    try:
+        database.call(migrate)
+
+        def ran(conn):
+            conn.execute("INSERT INTO conversations (id, kind) VALUES ('r1', 'agent_run')")
+            conn.execute("INSERT INTO agent_runs (conversation_id, profile_name, model_id, max_steps, max_minutes, "
+                         "task) VALUES ('r1', 'Агент', 'agent/m', 10, 5, 'Цель: счёт')")  # fmt: skip
+
+        database.call(ran)
+        monkeypatch.setattr(migrate_module, "available_migrations", lambda: every)
+        assert 75 in database.call(migrate)
+        row = database.call(lambda conn: conn.execute("SELECT task, read_files FROM agent_runs").fetchone())
+        assert tuple(row) == ("Цель: счёт", "[]")
+        assert dict(database.call(lambda conn: conn.execute(
+            "SELECT version, name FROM schema_migrations").fetchall()))[75] == "run_read_files"  # fmt: skip
     finally:
         database.close()

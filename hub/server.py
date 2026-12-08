@@ -440,6 +440,8 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             log.info("films left going by the last hub wait for «Продолжить»")
         app.state.scheduler.start(clock=settings.schedule_tick_s > 0)
         servers = asyncio.create_task(app.state.mcp.start())  # in the background: a slow server holds nothing up
+        if kept := await app.state.chat.recover():  # (П4) before a goal or an agent goes on: it sees them
+            log.info("answers the last hub was writing when it stopped all at once, kept as broken off: %d", kept)
         if await app.state.autonomy.expire_all():  # questions the last hub left open: the agents ask again
             log.info("open questions of autonomous runs expired")
         resumed = await app.state.agents.start()

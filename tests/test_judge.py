@@ -210,7 +210,8 @@ def test_a_file_with_cyrillic_in_its_name_is_seen_as_it_is(repo):
 
 class SeeingCloud:
     """A cloud model's server (the OpenAI chat API) that sees pictures: keeps what it was sent; `answers` - its
-    answers in turn; with none left it sends nothing and holds the connection, as a model that hung does."""
+    answers in turn; with none left - or None in its turn (М4: silent over one question, answers the next) - it
+    sends nothing and holds the connection, as a model that hung does."""
 
     def __init__(self, answers):
         self.asked, self.answers = [], list(answers)
@@ -236,7 +237,9 @@ class SeeingCloud:
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
                 self.wfile.flush()
-                if not cloud.answers:
+                if not cloud.answers or cloud.answers[0] is None:
+                    if cloud.answers:
+                        cloud.answers.pop(0)
                     try:  # not a word: only the hub closing the connection ends this
                         while self.connection.recv(1024):
                             pass
@@ -282,7 +285,7 @@ def test_a_question_outside_a_chat_takes_pictures_a_time_limit_and_a_stop(hub): 
         assert metas == [{"purpose": "director"}]
 
         began = time.monotonic()  # the server has no answer left: it hangs
-        with pytest.raises(judge.JudgeError, match="did not answer in 1 s"):
+        with pytest.raises(judge.JudgeError, match="не ответила за 1 с"):  # the person's words (2026-12-07)
             hub.portal.call(lambda: ask("studio-cloud/eye", "You direct.", "Again.", read, conversation_id=None,
                                         meta={"purpose": "director"}, form="{}", timeout_s=1))  # fmt: skip
         assert time.monotonic() - began < 10
@@ -299,3 +302,45 @@ def test_a_question_outside_a_chat_takes_pictures_a_time_limit_and_a_stop(hub): 
         assert time.monotonic() - began < 10
     finally:
         cloud.close()
+
+
+def test_a_question_may_ask_less_thinking_and_a_shorter_answer(hub):  # noqa: F811
+    """М4 (the live check of 2026-12-07): a director's model on this computer thought over a scene for longer than
+    its 120 s. A question may now ask its own depth (`effort`) and cap the answer's length (`max_tokens`: llama.cpp
+    counts the reasoning in it) - a person's own smaller cap stays, a model that does not take the depth asked gets
+    the nearest one it takes (0.1.13); asked neither, the question is as it was. Why there is no answer is told apart:
+    none in the time given («timeout»), answers not in the form asked («form»), with what they cost."""
+    near = SeeingCloud(['{"ok": true}', '{"ok": true}', '{"ok": true}', "Сначала посмотрю…", "Кадр первый…"])
+    try:
+        provider = use(hub, OpenAICompatProvider("studio-near", near.url, locality="local"))
+        ask = hub.app.state.judge.complete
+
+        def read(answer):
+            return json.loads(answer) if answer.startswith("{") else None
+
+        def question(timeout_s=30, **how):
+            return hub.portal.call(lambda: ask("studio-near/eye", "You direct.", "Look.", read, conversation_id=None,
+                                               meta={"purpose": "director"}, form="{}", timeout_s=timeout_s,
+                                               **how))  # fmt: skip
+
+        question()
+        question(effort="low", max_tokens=4096)
+        assert [(a["reasoning_effort"], a.get("max_tokens")) for a in near.asked] == [("medium", None), ("low", 4096)]
+
+        async def depths():
+            return {"eye": ["medium", "high"]}
+
+        provider.efforts = depths  # its chat template names its depths, and «low» is not one of them
+        own = {"model_id": "studio-near/eye", "settings": {"params": {"max_tokens": 1000}}}
+        assert hub.put("/v1/model_settings", json=own).status_code == 200
+        question(effort="low", max_tokens=4096)
+        assert (near.asked[-1]["reasoning_effort"], near.asked[-1]["max_tokens"]) == ("medium", 1000)
+
+        with pytest.raises(judge.JudgeError, match="не в том виде") as wrong:
+            question(effort="low", max_tokens=4096)
+        assert (wrong.value.kind, wrong.value.tokens) == ("form", 2 * 920)
+        with pytest.raises(judge.JudgeError, match="не ответила за 1 с") as silent:  # no answer left: it hangs
+            question(timeout_s=1, effort="low", max_tokens=4096)
+        assert (silent.value.kind, silent.value.tokens) == ("timeout", 0)
+    finally:
+        near.close()
