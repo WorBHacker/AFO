@@ -320,17 +320,29 @@ class OnAMac(Quitting):
 def test_a_mac_has_no_card_to_give_models(qapp, tmp_path):  # noqa: F811
     """M2.3: Apple Silicon has one graphics, in the chip, and no Windows' «Графика» to move programs off it: the hub
     says the switch is not possible here and looks at nothing; the window shows neither its section nor its tray
-    item - on «Запуск и трей», the tray's page since the new look (Д2.3); the tray menu has no item for it."""
+    item - on «Запуск и трей», the tray's page since the new look (Д2.3); the tray menu has no item for it. The
+    switch, a program's choice and «Вернуть как было» asked all the same answer the state, nothing kept or moved: «на
+    встроенную» reached Windows' registry here - the hub's 500 (No module named 'winreg')."""
     if sys.platform != "win32":  # the hub's own answer on this Mac: Windows' looks are never made
         from hub import gpu_prefs
 
         settings = HubSettings(paths=data_paths(), llama_swap_url="http://127.0.0.1:9", status_interval_s=0,
                                process_interval_s=0)  # fmt: skip
-        with TestClient(create_app(settings), base_url="http://127.0.0.1") as hub:
-            token = {"Authorization": "Bearer " + (data_paths().tokens / "app.token").read_text(encoding="utf-8")}
-            state = hub.get("/v1/gpu", headers=token).json()
+        with TestClient(create_app(settings), base_url="http://127.0.0.1", raise_server_exceptions=False) as hub:
+            hub.headers["Authorization"] = "Bearer " + (data_paths().tokens / "app.token").read_text(encoding="utf-8")
+            state = hub.get("/v1/gpu").json()
+            asked = {"off": hub.put("/v1/gpu", json={"on": False}),
+                     "integrated": hub.put("/v1/gpu/programs", json={"exe": sys.executable, "where": "integrated"}),
+                     "card": hub.put("/v1/gpu/programs", json={"exe": sys.executable, "where": "card"}),
+                     "give back": hub.post("/v1/gpu/give-back"), "go on": hub.post("/v1/gpu/continue")}  # fmt: skip
+            kept = hub.app.state.db.call(lambda conn: [gpu_prefs._get(conn, key, None) for key in (
+                gpu_prefs.ON_SETTING, gpu_prefs.CHOICES_SETTING, gpu_prefs.MOVED_SETTING)])  # fmt: skip
         assert state["possible"] is False and state["available"] is False and state["programs"] == []
         assert gpu_prefs.POSSIBLE is False
+        assert {name: answer.status_code for name, answer in asked.items()} == dict.fromkeys(asked, 200)
+        assert [asked[name].json() for name in ("off", "integrated", "card")] == [state] * 3
+        assert asked["give back"].json() == {"given_back": [], "left": [], "state": state}
+        assert kept == [None, None, None]
     from PySide6.QtCore import QMetaObject, QObject
 
     from app.ui.main import QuickApp

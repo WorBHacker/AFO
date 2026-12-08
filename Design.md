@@ -1286,7 +1286,10 @@ Mac:
   графика (Д7): живое стекло под окнами и меню, блик, пружина; окно в строке меню отдаёт память графики (Д6.6).
   Тест `test_a_macs_window_is_drawn_by_metal_on_its_chip_with_the_live_glass` (настоящее окно на Metal, свой процесс;
   пропуск без Metal) и `test_a_macs_ways_to_draw_are_the_processor_and_its_chip`; таблица и запуск — строки Mac в
-  `test_graphics`.
+  `test_graphics`. Сборка проверяет `AFO.app` тем же окном (`installer/build.py`, `METAL_CHECK` — его же запускает
+  тест выше): Metal, первый кадр и метка, живое стекло под окном настроек и под полем, блик, без предупреждений QML;
+  Mac без Metal — пропуск со словами. Тест `test_a_macs_app_is_checked_drawn_by_metal_with_the_live_glass`. На
+  `AFO.app` из ветки: «metal: ok (Apple M1 Pro)», подпись после проверки цела, `QtQuick.Effects` в программе.
 - Д8.4 **Стекло Mac:** свой системный материал — проба; не выходит — стекло окна, как в Windows.
   Проба (2026-12-09): `ui/macGlass=system` в app.ini, окно на Metal — окно не непрозрачное, под видом Qt —
   `NSVisualEffectView` (материал боковой панели, смешивание с тем, что за окном), фон окна под навигатором не

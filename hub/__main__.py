@@ -253,7 +253,11 @@ def let_go(python: Path | None = None) -> int:
     for process in mine:
         with contextlib.suppress(psutil.Error):
             process.terminate()
-    psutil.wait_procs(mine, timeout=5)
+    _, alive = psutil.wait_procs(mine, timeout=5)
+    for process in alive:  # a Mac's SIGTERM waits while a hub is still stopping (uvicorn): ended as Windows ends it
+        with contextlib.suppress(psutil.Error):
+            process.kill()
+    psutil.wait_procs(alive, timeout=5)
     return 0
 
 

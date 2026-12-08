@@ -847,14 +847,20 @@ class Watcher:
 
     async def set_on(self, on: bool) -> dict[str, Any]:
         """The switch: off moves nothing more and gives nothing back («Вернуть как было» does). After a look going on
-        (Н8): one that read «включено» before would move programs past the switch."""
+        (Н8): one that read «включено» before would move programs past the switch. Where it is not possible (a Mac,
+        M2.3) - nothing kept, the state as it is."""
+        if not POSSIBLE:
+            return dict(self.state)
         async with self._lock:
             await self._db.acall(lambda conn: _put(conn, ON_SETTING, bool(on)))
             return await self._check()
 
     async def choose(self, exe: str, where: str) -> dict[str, Any]:
         """The person's choice for a program: "card" (a moved one comes back at once), "integrated" (moved now, even
-        a game, over a choice Windows has for it - Н43), "" (AFO decides again)."""
+        a game, over a choice Windows has for it - Н43), "" (AFO decides again). Where it is not possible (a Mac,
+        M2.3) - nothing kept or moved: «integrated» reached Windows' registry there, the hub's 500."""
+        if not POSSIBLE:
+            return dict(self.state)
         low = exe.lower()
 
         def keep(conn) -> None:
@@ -875,7 +881,10 @@ class Watcher:
 
     async def give_back(self) -> dict[str, Any]:
         """«Вернуть как было»: every value AFO wrote back as it was, and the switch off (or they would go again).
-        After a look going on (Н8): one that read «включено» before moved every program again."""
+        After a look going on (Н8): one that read «включено» before moved every program again. Where it is not
+        possible (a Mac, M2.3) - nothing was moved, nothing is given back or kept."""
+        if not POSSIBLE:
+            return {"given_back": [], "left": [], "state": dict(self.state)}
         async with self._lock:
             await self._db.acall(lambda conn: _put(conn, ON_SETTING, False))
             back = await self.prefs.give_back()

@@ -872,7 +872,9 @@ def test_the_installer_lets_the_programs_files_go(tmp_path, monkeypatch):
 def test_a_macs_update_lets_the_programs_files_go(tmp_path, monkeypatch):
     """M4.2: before AFO.app is replaced (`python -m hub stop --program` from its update's script) every other process
     of its Python ends - the window, a hub that did not stop: their file is the one the link in Contents/MacOS leads
-    to. Only an AFO.app's (its Info.plist names AFO): a checkout's Python is shared with other programs."""
+    to. Only an AFO.app's (its Info.plist names AFO): a checkout's Python is shared with other programs. A hub still
+    stopping holds SIGTERM until it has stopped (uvicorn): what is left after 5 s is killed, as Windows ends it - else
+    AFO.app is replaced under a living hub that then calls its own update «failed»."""
     import psutil
 
     from hub import __main__ as hub_main
@@ -885,21 +887,26 @@ def test_a_macs_update_lets_the_programs_files_go(tmp_path, monkeypatch):
     (app / "Contents" / "MacOS" / "python").symlink_to(Path("..", "Resources", "python", "bin", "python3.14"))
 
     class Process:
-        def __init__(self, pid, exe):
-            self.pid, self.info, self.ended = pid, {"exe": exe}, False
+        def __init__(self, pid, exe, stopping=False):
+            self.pid, self.info, self.ended, self.killed, self.stopping = pid, {"exe": exe}, False, False, stopping
 
         def terminate(self):
-            self.ended = True
+            self.ended = not self.stopping
 
-    window, hub = Process(11, str(real)), Process(12, str(real))
+        def kill(self):
+            self.ended = self.killed = True
+
+    window, hub = Process(11, str(real)), Process(12, str(real), stopping=True)
     other = Process(13, str(tmp_path / "uv" / "python" / "bin" / "python3.14"))
     monkeypatch.setattr(psutil, "process_iter", lambda attrs: iter([window, hub, other]))
-    monkeypatch.setattr(psutil, "wait_procs", lambda procs, timeout: (procs, []))
+    monkeypatch.setattr(psutil, "wait_procs", lambda procs, timeout: tuple(
+        [p for p in procs if p.ended == gone] for gone in (True, False)))  # fmt: skip
     assert hub_main.let_go(app / "Contents" / "MacOS" / "python") == 1  # no Info.plist: not AFO.app
     assert not any(p.ended for p in (window, hub, other))
     (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps(build.info_plist("9.9.9")))
     assert hub_main.let_go(app / "Contents" / "MacOS" / "python") == 0
     assert (window.ended, hub.ended, other.ended) == (True, True, False)
+    assert (window.killed, hub.killed) == (False, True)  # SIGTERM first; only the one still stopping is killed
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows only")

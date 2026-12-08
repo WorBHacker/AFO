@@ -364,6 +364,36 @@ def test_an_installer_that_did_not_start_or_ended_while_the_hub_lives_is_said(hu
     assert not pending.exists()
 
 
+@pytest.mark.skipif(not MAC, reason="a Mac's update")
+def test_a_macs_update_that_did_not_start_or_ended_while_the_hub_lives_is_said(hub, github, monkeypatch, tmp_path):  # noqa: F811
+    """Н19 on a Mac (M4.2): the update's script (`MAC_UPDATE`, in a session of its own) is the installer the hub
+    watches. One the updates folder does not take - a folder in the script's place - did not start: said, the download
+    kept, no note left; a real script that ends while the hub lives - it gave up before it stopped the hub - makes the
+    job «failed» in the words of its log's «Error» line, its note gone. A normal update never ends so: its first step
+    (`python -m hub stop --program`) waits until this hub's process has ended."""
+    published()
+    hub.post("/v1/release/check")
+    hub.post("/v1/release/download")
+    wait_for(hub, "ready", timeout=60)
+    folder = hub.app.state.releases.folder
+    pending = folder / release.PENDING
+    program = app_frame(tmp_path / "Applications" / "AFO.app", __version__)
+    monkeypatch.setattr(release, "program_folder", lambda: program)
+    (folder / release.MAC_SCRIPT).mkdir()  # the script cannot be written: nothing to start
+    refused = hub.post("/v1/release/install")
+    assert refused.status_code == 409 and "установщик не запустился" in refused.json()["detail"]
+    assert not pending.exists() and hub.get("/v1/release").json()["job"]["status"] == "ready"
+    (folder / release.MAC_SCRIPT).rmdir()
+    gives_up = '#!/bin/sh\nexec >>"$3" 2>&1\nsleep 0.5\necho "Error: AFO.app was not replaced ($1)"\nexit 2\n'
+    monkeypatch.setattr(release, "MAC_UPDATE", gives_up)  # a real script: <installed> <new> <log> <open>
+    assert hub.post("/v1/release/install").json()["job"]["status"] == "installing"
+    assert json.loads(pending.read_text(encoding="utf-8"))["to"] == "0.2.0"  # for the hub after it, as before
+    failed = wait_for(hub, "failed")
+    said = f"Error: AFO.app was not replaced ({program})"
+    assert failed["job"]["error"] == f"Установщик закрылся, не поставив AFO 0.2.0: {said}"
+    assert not pending.exists()
+
+
 def test_after_an_update_the_hub_says_how_it_went(tmp_path):
     """The installer stops the hub; the hub that starts after it reads the note left before and tells the window."""
     folder = tmp_path / "updates"
