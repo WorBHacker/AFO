@@ -26,11 +26,12 @@ def streaming(markdown: str) -> str:
     return UNDERLINE.sub("", markdown)
 
 
-def segments(markdown: str) -> list[dict[str, str]]:
+def segments(markdown: str, *, paragraphs: bool = False) -> list[dict[str, str]]:
     """An answer as pieces for QML: prose HTML, and code blocks with their language, coloured HTML and raw text.
-    Every piece has the same keys: the view keeps them in a ListModel, whose roles come from the first piece."""
+    Every piece has the same keys: the view keeps them in a ListModel, whose roles come from the first piece.
+    `paragraphs`: its prose cut at paragraphs too (live_segments)."""
     out = []
-    for segment in render_segments(markdown) if markdown else []:
+    for segment in render_segments(markdown, paragraphs=paragraphs) if markdown else []:
         if isinstance(segment, Code):
             spans = highlight_code(segment.code, segment.lang)
             html = f'<pre style="margin:0; font-family:{palette.MONO_CSS}; line-height:140%;">{spans}</pre>'
@@ -38,6 +39,14 @@ def segments(markdown: str) -> list[dict[str, str]]:
         else:
             out.append({"kind": "prose", "lang": "", "html": page(segment.html), "code": ""})
     return out
+
+
+def live_segments(markdown: str) -> list[dict[str, str]]:
+    """An answer as it streams, as pieces: its prose a piece per paragraph (Design.md, Д9.3) - the view lays out again
+    only the piece that changed, so a new word lays out its own paragraph, not the whole answer (one piece of 40
+    paragraphs was laid out whole on every word); a last line of «-» waits (streaming). Ended, the answer is pieces
+    again only at its code (segments): a selection goes through its paragraphs, as before."""
+    return segments(streaming(markdown), paragraphs=True)
 
 
 def thinking(text: str, elapsed: float | None, *, running: bool = False, open_: bool = False) -> dict[str, Any]:
@@ -633,7 +642,7 @@ def restyled(row: dict[str, Any]) -> dict[str, Any]:
     """The same row with its HTML rendered in the current theme."""
     if row["role"] == "assistant":
         text = row["markdown"]
-        return {**row, "segments": segments(streaming(text) if row.get("streaming") else text)}
+        return {**row, "segments": live_segments(text) if row.get("streaming") else segments(text)}
     if row["role"] == "hub":
         return row
     return {**row, "html": page(render_plain(row["text"]))}

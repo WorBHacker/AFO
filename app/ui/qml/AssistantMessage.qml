@@ -91,6 +91,8 @@ Column {
 
     // The pieces live in a ListModel that changes only where the answer did: while an answer streams, its new
     // text re-renders the last piece alone. A Repeater over the plain list would rebuild every piece on each tick.
+    // While it streams its prose is a piece a paragraph (rows.live_segments, Д9.3): the column's gap between two
+    // pieces (Theme.gap.xl) is rich text's own between two paragraphs, so they stand as in the answer's one piece.
     property var segments: answer.row?.segments || []
     onSegmentsChanged: syncSegments()
     Component.onCompleted: syncSegments()

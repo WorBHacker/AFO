@@ -21083,3 +21083,84 @@ def test_some_of_a_list_is_chosen_by_one_tick_its_check_in_the_middle(qapp):
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def test_a_long_answer_without_code_streams_a_piece_a_paragraph(qapp):
+    """Design.md, Д9.3: an answer with no code was one piece - each word it streamed laid out its whole text again.
+    While it streams its prose is a piece a paragraph (never inside a list, a quote or a table): a new word lays out
+    the paragraph it is in, the pieces before stay the same items and are not laid out again. They stand as the
+    answer does in one piece, to the pixel; ended, it is one piece again - a selection goes through its paragraphs."""
+    import shiboken6
+    from PySide6.QtCore import SIGNAL, QMetaObject, QObject, QPointF, QRect
+
+    from app.ui.main import QuickApp
+
+    blocks = [f"Абзац {n}: функция считает **итог**, [ссылка](https://example.com/{n}) и `данные`." for n in range(12)]
+    blocks[2] = "| итог | строк |\n|---|---|\n| a.py | 10 |"  # a table goes with the piece before it (no room above)
+    blocks[4] = "## Итог по частям"  # so does a heading (more room above it)
+    blocks[7] = "- итог первый\n- итог второй"
+    blocks[9] = "> Итог: так сказано в документации."
+    text = "\n\n".join(blocks)
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        quick.window.resize(1200, 2000)  # the chat shorter than its view: nothing scrolls between the shots
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        opened(app)
+
+        def pieces() -> list:
+            """The pieces of the answer being written, top down (a list's rows are not QObject children)."""
+            found, todo = [], [quick.window.contentItem()]
+            while todo:
+                item = todo.pop()
+                todo.extend(item.childItems())
+                html = item.property("html") if item.metaObject().className().startswith("Prose") else ""
+                if html and ("Абзац" in html or "тог" in html):
+                    found.append(item)
+            return sorted(found, key=lambda item: item.mapToScene(QPointF(0, 0)).y())
+
+        def stream(part: str) -> None:
+            for at in range(0, len(part), 9):
+                app.on_event(event("chat.delta", kind="content", text=part[at : at + 9]))
+                app._render_live()
+            for _ in range(5):
+                QApplication.processEvents()
+
+        def shot(shown: list) -> QImage:
+            top, last = shown[0].mapToScene(QPointF(0, 0)), shown[-1]
+            bottom = last.mapToScene(QPointF(last.width(), last.height()))
+            return quick.window.grabWindow().copy(QRect(int(top.x()), int(top.y()), int(bottom.x() - top.x()),
+                                                        int(bottom.y() - top.y()) + 1))  # fmt: skip
+
+        app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
+        middle = text.index(blocks[6]) + 20
+        stream(text[:middle])  # the seventh paragraph begun
+        before = pieces()
+        assert len(before) == len(app.messages.rows[-1]["segments"]) == 5, len(before)  # the old code: one piece
+        laid = Counter()
+        for n, piece in enumerate(before):
+            QObject.connect(piece, SIGNAL("textChanged()"), lambda n=n: laid.update([n]))
+        QMetaObject.invokeMethod(before[0], "selectAll")  # a paragraph chosen while the answer goes on
+        stream(text[middle:])
+        after = pieces()
+        assert [shiboken6.getCppPointer(p)[0] for p in after[:4]] == [shiboken6.getCppPointer(p)[0] for p in before[:4]]
+        assert laid[4] and not any(laid[n] for n in range(4)), laid  # only the piece being written was laid out
+        assert "Абзац 0" in after[0].property("selectedText")  # still chosen (one piece: gone with the next word)
+        QMetaObject.invokeMethod(after[0], "deselect")
+        assert len(after) == len(app.messages.rows[-1]["segments"]) == 10
+        split, place = shot(after), after[0].mapToScene(QPointF(0, 0))
+
+        final = {"id": 3, "role": "assistant", "model_id": "llama-swap/coder", "usage": None,
+                 "content": [{"type": "text", "text": text}]}  # fmt: skip
+        app.on_event(event("chat.message", message=final))
+        wait_until(lambda: len(pieces()) == 1)
+        (whole,) = pieces()
+        assert whole.mapToScene(QPointF(0, 0)) == place
+        assert shot([whole]) == split  # the same look: the room between two pieces is the paragraphs' own
+        QMetaObject.invokeMethod(whole, "selectAll")
+        chosen = whole.property("selectedText")
+        assert "Абзац 0" in chosen and "итог второй" in chosen and "Абзац 11" in chosen
+        assert quick.warnings == []
+    finally:
+        quick.close()

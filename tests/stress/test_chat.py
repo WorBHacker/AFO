@@ -44,6 +44,98 @@ def fill(conn, cid: str) -> None:
                                                    "output": output}])  # fmt: skip
 
 
+def prose(paragraphs: int) -> str:
+    """A long answer with no code (Design.md, Д9.3): headings, lists, a quote and a table among plain paragraphs."""
+    blocks = []
+    for n in range(paragraphs):
+        if n % 10 == 3:
+            blocks.append(f"## Часть {n}")
+        if n % 10 == 6:
+            blocks.append(f"- пункт {n}: **важное**\n- второй пункт с [ссылкой](https://example.com/{n})\n- третий")
+        elif n % 10 == 8:
+            blocks.append(f"> Цитата {n}: так сказано в документации, и это стоит помнить при каждой правке.")
+        elif n == paragraphs // 2:
+            blocks.append("| файл | строк |\n|---|---|\n| a.py | 10 |\n| b.py | 20 |")
+        else:
+            blocks.append(f"Абзац {n}: функция считает **итог**, проверяет `данные` и пишет отчёт. " * 3)
+    return "\n\n".join(blocks)
+
+
+def test_a_long_answer_without_code_streams(qapp):
+    """Д9.3: an answer of 40 paragraphs and no code, streamed - how long one update of it holds the window's thread
+    (the render of the row, the pieces laid out again) and the frame after it, and how much is laid out again; and
+    its end, when it is one piece again. Measured 2026-12-08, the answer one piece: an update 7.2 ms on average,
+    11.4-12.3 at its longest, 10 472 characters of HTML laid out again each; a piece a paragraph: 2.7-3.1 and 3.9-5.2,
+    892."""
+    import time
+
+    import shiboken6
+    from test_ui import event, opened
+
+    from app.ui.main import QuickApp
+
+    text = prose(40)
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        opened(app)
+        swapped = []
+        quick.window.frameSwapped.connect(lambda: swapped.append(1))
+
+        def pieces() -> dict[int, str]:
+            found, todo = {}, [quick.window.contentItem()]
+            while todo:
+                item = todo.pop()
+                todo.extend(item.childItems())
+                if item.metaObject().className().startswith(("Prose", "CodeBlock")):
+                    found[shiboken6.getCppPointer(item)[0]] = item.property("html")
+            return found
+
+        app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
+        updates, frames, laid, chars, before = [], [], [], [], {}
+        step = 60  # ~80 ms of a model that writes ~50 tokens a second
+        for end in range(step, len(text) + step, step):
+            app.on_event(event("chat.delta", kind="content", text=text[end - step : end]))
+            app._render_timer.stop()
+            began = time.perf_counter()
+            app._render_live()
+            updates.append(time.perf_counter() - began)
+            swapped.clear()
+            began = time.perf_counter()
+            while not swapped and time.perf_counter() - began < 2:
+                QApplication.processEvents()
+            frames.append(time.perf_counter() - began)
+            after = pieces()
+            again = [html for at, html in after.items() if before.get(at) != html]
+            laid.append(len(again))
+            chars.append(sum(len(h) for h in again))
+            before = after
+        pieces_streamed = len(app.messages.rows[-1]["segments"])
+        with Clock() as parsed:
+            for _ in range(10):
+                rows.live_segments(text)
+        final = {"id": 3, "role": "assistant", "model_id": "llama-swap/coder", "usage": None,
+                 "content": [{"type": "text", "text": text}]}  # fmt: skip
+        with Clock() as ended:
+            app.on_event(event("chat.message", message=final))
+        assert len(app.messages.rows[-1]["segments"]) == 1
+        last = len(updates) // 10  # the answer at its longest
+        note("окно: ответ в 40 абзацев без кода пишется — обновление, в среднем", 1000 * sum(updates) / len(updates),
+             "мс", 30)  # fmt: skip
+        note("  обновление, последние 10 %", 1000 * sum(updates[-last:]) / last, "мс", 40)
+        note("  из него разбор markdown целиком (Python)", parsed.s * 100, "мс", 30)
+        note("  кадр после обновления, последние 10 %", 1000 * sum(frames[-last:]) / last, "мс", 30)
+        note("  кусков разложено заново за обновление, последние 10 %", sum(laid[-last:]) / last, "шт", 3)
+        note("  знаков HTML разложено заново за обновление, последние 10 %", sum(chars[-last:]) / last, "шт", 4000)
+        note("  кусков в ответе, пока пишется", pieces_streamed, "шт", 100)
+        note("  ответ дописан: снова один кусок, один раз", ended.s * 1000, "мс", 200)
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_long_reasoning_opened_as_one_text(qapp):
     """24.2: a finished reasoning up to Thinking.qml's `wholeSize` (100 000 characters) is one text - a selection
     goes through it; opening it lays it all out at once."""
