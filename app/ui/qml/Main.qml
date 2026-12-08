@@ -259,9 +259,11 @@ Window {
     }
     MenuPopup {
         id: themeMenu
+        objectName: "themeMenu"
         menuWidth: 220
         items: [
-            { id: "system", name: qsTr("Как в системе"), icon: "layers", selected: Theme.mode === "system" },
+            { id: "system", name: Qt.platform.os === "osx" ? qsTr("Как в системе", "macos") : qsTr("Как в системе"),
+              icon: "layers", selected: Theme.mode === "system" },
             { id: "light", name: qsTr("Светлая"), icon: "sun", selected: Theme.mode === "light" },
             { id: "dark", name: qsTr("Тёмная"), icon: "moon", selected: Theme.mode === "dark" }
         ]

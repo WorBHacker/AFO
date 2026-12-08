@@ -26,8 +26,9 @@ SettingsPage {
         SettingRow {
             title: qsTr("Тема")
             Segmented {
+                objectName: "theme"
                 options: [
-                    { id: "system", name: qsTr("Как в системе") },
+                    { id: "system", name: Qt.platform.os === "osx" ? qsTr("Как в системе", "macos") : qsTr("Как в системе") },
                     { id: "light", name: qsTr("Светлая") },
                     { id: "dark", name: qsTr("Тёмная") }
                 ]
