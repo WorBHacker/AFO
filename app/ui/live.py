@@ -55,8 +55,9 @@ class Drawing:
 
 DRAWINGS: dict[str, Drawing] = {}
 # frames a second by place (Design.md, Д10.0): (the processor draws the window, graphics draw it)
-# the orb under the mouse: "orb-touched" - its particles answer the cursor, more often
-RATES = {"orb": (12, 30), "orb-touched": (24, 30), "figure": (10, 30), "dots": (11, 11)}
+# the orb under the mouse: "orb-touched" - its particles answer the cursor, more often; "breath" - the glow of a
+# button whose work has no percent (ProgressButton)
+RATES = {"orb": (12, 30), "orb-touched": (24, 30), "figure": (10, 30), "dots": (11, 11), "breath": (12, 30)}
 DEFAULT_RATE = (10, 30)
 
 

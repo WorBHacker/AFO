@@ -3,9 +3,9 @@ import QtQuick
 // A «живой элемент»'s drawing (Design.md, Д10.0): frames of a drawing of app/ui/live.py, stepped by the one clock
 // `Live` at the place's rate (`fps`), each the drawing's frame of the clock's time at its own speed. While it goes and
 // is seen it shows the frame of the clock's time; not going, less motion asked, the window minimized or hidden - the
-// frame it rests on, and the clock stands when nothing goes. Its frames are asked for at twice its size (sharp on a 2x
-// screen), each its own picture (cache off: the orb's frames do not come round for twelve seconds; live.py keeps those
-// that do).
+// frame it rests on, and the clock stands when nothing goes. Its frames are asked for at the screen's pixels
+// (`density`), each its own picture (cache off: the orb's frames do not come round for twelve seconds; live.py keeps
+// those that do).
 Item {
     id: live
     property string picture: ""  // which drawing of app/ui/live.py
@@ -14,6 +14,9 @@ Item {
     property int level: -1  // the orb's: how far the work has come, 0-100, or its other states (live.py); -1 - none
     property var colours: [Theme.p.accent]
     property var more: []  // the drawing's own numbers after the level (the orb's: its figures, the mouse)
+    // pixels a point its frames are drawn at: the screen's (Д10.8: at twice that, on a 1x screen, the orb's and the
+    // figure's every frame was four times the pixels the screen shows)
+    property real density: Math.max(1, Screen.devicePixelRatio)
     readonly property bool seen: visible && Window.window !== null && Window.visibility !== Window.Minimized
                                  && Window.visibility !== Window.Hidden
     readonly property bool going: running && !Theme.still && seen && picture !== ""
@@ -46,7 +49,7 @@ Item {
     Image {
         objectName: "liveImage"
         anchors.fill: parent
-        sourceSize: Qt.size(Math.round(live.width * 2), Math.round(live.height * 2))
+        sourceSize: Qt.size(Math.ceil(live.width * live.density), Math.ceil(live.height * live.density))
         source: live.picture === "" || live.width <= 0 || !live.visible ? ""  // hidden: no frame asked for
                 : "image://live/" + live.picture + "/" + live.frame
                   + (live.level !== -1 || live.more.length ? "/" + live.level : "")

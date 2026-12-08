@@ -17,5 +17,6 @@ LiveImage {
     running: true
     fps: Live.fps("dots")
     colours: [Theme.p.accent, Theme.p.text]
+    density: 2  // its grid is counted in pixels (5 x 5 from 48: live.py's _grid); its frames are drawn once
     Accessible.ignored: true
 }

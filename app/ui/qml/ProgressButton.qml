@@ -32,6 +32,9 @@ AbstractButton {
     readonly property bool working: shownPhase === "going" || shownPhase === "paused"
     readonly property bool resting: shownPhase === "idle"
     readonly property bool crossShown: cancellable && working
+    // no percent known while it works: its glow breathes, where it is seen
+    readonly property bool breathing: percent < 0 && working && !Theme.still && visible && Window.window !== null
+                                      && Window.visibility !== Window.Minimized && Window.visibility !== Window.Hidden
     property bool went: false  // it went: a `finished` now is this work's, said for a moment
 
     onPhaseChanged: if (phase === "going" || phase === "paused") went = true
@@ -103,12 +106,29 @@ AbstractButton {
                     GradientStop { position: 1.0; color: Qt.alpha(button.glowColour, 0.55) }
                 }
             }
-            QtObject { id: breath; property real value: 0.6 }
-            SequentialAnimation {  // no percent known: the glow breathes
-                running: button.percent < 0 && button.working && !Theme.still && button.visible
-                loops: Animation.Infinite
-                NumberAnimation { target: breath; property: "value"; from: 0.35; to: 1; duration: Theme.move.gather; easing.type: Easing.InOutSine }
-                NumberAnimation { target: breath; property: "value"; from: 1; to: 0.35; duration: Theme.move.gather; easing.type: Easing.InOutSine }
+            // no percent known: the glow breathes, 0.35 to 1 and back in twice Theme.move.gather - on the living
+            // elements' one clock at its rate (Design.md, Д10.8: an animation of its own stepped the window at the
+            // screen's 60 frames a second)
+            QtObject {
+                id: breath
+                readonly property bool going: button.breathing
+                readonly property int period: 2 * Theme.move.gather
+                readonly property real value: going && period > 0
+                                              ? 0.675 - 0.325 * Math.cos(2 * Math.PI * (Live.time % period) / period) : 0.6
+                property int told: 0  // the rate the clock was told of it; 0 - not breathing
+                onGoingChanged: tell()
+                Component.onCompleted: tell()
+                Component.onDestruction: if (told) Live.going(told, false)
+                function tell() {
+                    const now = going ? Live.fps("breath") : 0
+                    if (now === told)
+                        return
+                    if (told)
+                        Live.going(told, false)
+                    told = now
+                    if (now)
+                        Live.going(now, true)
+                }
             }
         }
     }

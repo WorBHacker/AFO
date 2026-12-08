@@ -1,7 +1,9 @@
 """What drawing the window costs, measured on the screen of this computer (Design.md, Д6.1): the window on the tests'
-fake hub, drawn each way in a process of its own (the drawing is chosen before the first window), goes through four
-states - standing with the 1000-message chat open, scrolling it, a 960×960 clip playing over it, hidden in the tray -
-and shown again from there (how long its first frame took).
+fake hub, drawn each way in a process of its own (the drawing is chosen before the first window), goes through its
+states - standing with the 1000-message chat open, scrolling it, a 960×960 clip playing over it, the living elements
+of Д10 each alone over it (Д10.8: the orb of a video being made, the same under the mouse, the dots of a wait, the
+glowing figure, the button with its work inside), hidden in the tray - and shown again from there (how long its first
+frame took).
 
 From outside, by Windows' counters (as hub/gpu_prefs reads them): the window's and dwm's video memory on each adapter
 (its own and shared), how busy each engine of each adapter is kept by them, the window's private memory and CPU. The
@@ -43,10 +45,11 @@ def window(way: str, clip: str) -> None:
     sys.path[:0] = [str(REPO), str(REPO / "tests")]
     os.chdir(REPO)
     began = time.perf_counter()
-    from PySide6.QtCore import QEventLoop, QObject, QTimer, QUrl, Slot
+    from PySide6.QtCore import QEventLoop, QObject, QPoint, QTimer, QUrl, Slot
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtQml import QQmlComponent
     from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
+    from PySide6.QtTest import QTest
     from starlette.testclient import TestClient
 
     from app.ui.main import QuickApp
@@ -214,6 +217,48 @@ def window(way: str, clip: str) -> None:
         player.deleteLater()
         wait(1.0)
 
+    # 3б. the living elements of Д10 (Design.md, Д10.8), each alone over the chat, as large as its largest place: the
+    # orb of a video being made (420, the Studio's), the same under the mouse (its quicker pace), the dots of a wait
+    # (the largest, 32), the glowing figure (360, over the Studio's video improved), the button with its work inside
+    # breathing (no percent known)
+    elements = (
+        ("orb", "WorkOrb { size: 420; active: true; percent: 45; video: true }"),
+        ("orb-touched", "WorkOrb { size: 420; active: true; percent: 45; video: true }"),
+        ("dots", 'DotLoader { kind: "lava"; size: "lg" }'),
+        ("figure", "GlowFigure { width: 360; height: 360 }"),
+        ("button", 'ProgressButton { phase: "going"; word: "Скачать"; goingWord: "Скачивается" }'),
+    )
+    for name, source in elements:
+        component = QQmlComponent(quick.engine)
+        component.setData(f"import QtQuick\n{source}".encode(),
+                          QUrl.fromLocalFile(str(REPO / "app" / "ui" / "qml" / "Measured.qml")))  # fmt: skip
+        element = component.create(quick.engine.rootContext())
+        if element is None:
+            say(event="error", what=f"{name} did not load: " + component.errorString())
+            continue
+        element.setParentItem(shown.contentItem())
+        element.setProperty("z", 1000)
+        element.setProperty("x", round((WIDTH - element.width()) / 2))
+        element.setProperty("y", round((HEIGHT - element.height()) / 2))
+        middle = QPoint(WIDTH // 2, HEIGHT // 2)
+        if name == "orb-touched":  # the mouse over it, moving a little: the particles give way at the quicker pace
+            QTest.mouseMove(shown, middle)
+        wait(2.0)
+        before = len(frames.at)
+        say(phase=name, at="begin")
+        late.start()
+        if name == "orb-touched":
+            for n in range(int(PHASE_S * 10)):
+                QTest.mouseMove(shown, middle + QPoint(n % 7 * 6, n % 5 * 6))
+                wait(0.1)
+        else:
+            wait(PHASE_S)
+        say(phase=name, at="end", frames_per_s=round((len(frames.at) - before) / PHASE_S, 1), **late.stop())
+        QTest.mouseMove(shown, QPoint(4, HEIGHT - 4))
+        element.setParentItem(None)
+        element.deleteLater()
+        wait(1.0)
+
     # 4. hidden in the tray: the window hidden, AFO goes on (its quit on the last window hidden held back)
     quick.quit_app = lambda: None
     shown.hide()
@@ -376,7 +421,7 @@ def table(result: dict) -> str:
         lines.append(f"{way}: {shown.get('api')}, first frame {shown.get('first_frame_ms')} ms, {record.get('env')}")
         for state, s in record["states"].items():
             rest = {k: v for k, v in s.items() if not k.startswith(("cpu_", "ram_", "vram_", "busy_"))}
-            lines.append(f"  {state:7} CPU {s['cpu_pct_of_a_core']:5.1f}% RAM {s['ram_private_mib']:5d} MiB  window: "
+            lines.append(f"  {state:11} CPU {s['cpu_pct_of_a_core']:5.1f}% RAM {s['ram_private_mib']:5d} MiB  window: "
                          f"card {mib(s['vram_window'], 'NVIDIA'):>7} Intel {mib(s['vram_window'], 'Intel'):>7} MiB  "
                          f"busy {s['busy_window']}  {rest}")  # fmt: skip
     return "\n".join(lines)

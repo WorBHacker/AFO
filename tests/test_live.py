@@ -982,3 +982,58 @@ def test_files_dragged_over_the_composer_show_where_to_let_them_go(qapp, tmp_pat
     finally:
         app.setMotion("system")
         quick.close()
+
+
+def test_the_living_elements_draw_their_frames_at_the_screen_s_pixels_and_the_glow_breathes_on_the_clock(qapp):  # noqa: F811
+    """Д10.8 (the measure on the user's computer: the orb 13 % of a core, the figure 7 %, the breathing button 6 %): a
+    living drawing's frames are asked for at the screen's pixels - at twice them, on a 1x screen, every frame of the
+    orb and the figure was four times what the screen shows; the dots keep twice (their grid is counted in pixels,
+    their frames are drawn once). The glow of a button whose work has no percent breathes on the one clock at 12 a
+    second - its own animation stepped the window at the screen's 60."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import item_named
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.setMotion("on")
+        window.show()
+        density = window.screen().devicePixelRatio()
+        box = made(quick, """Item {
+            x: 20; y: 200; width: 900; height: 500
+            WorkOrb { objectName: "orb"; size: 420; active: true; percent: 45; video: true }
+            GlowFigure { objectName: "figure"; x: 440; width: 360; height: 360 }
+            DotLoader { objectName: "dots"; x: 440; y: 380; kind: "lava"; size: "lg" }
+        }""")  # fmt: skip
+        window.grabWindow()
+        for name, side in (("orb", 420 * density), ("figure", 360 * density), ("dots", 64)):
+            image = item_named(item_named(box, name), "liveImage")
+            wait_until(lambda image=image: image.property("implicitWidth") > 0)  # its frame came
+            assert image.property("sourceSize").toTuple() == (round(side), round(side)), name
+            assert image.property("implicitWidth") == round(side), name  # the frame drawn at that size
+
+        box.setProperty("visible", False)  # hidden: they stand (the orb's own `visible` is a binding of its own)
+        clock = quick.live
+        wait_until(lambda: not clock._timer.isActive())
+        button = made(quick, 'ProgressButton { x: 40; y: 300; word: "Скачать"; goingWord: "Скачивается" }')
+        button.setProperty("phase", "going")  # no percent known: it breathes
+        wait_until(lambda: clock._timer.isActive())
+        assert clock._timer.interval() == round(1000 / live.RATES["breath"][0])
+        glow = item_named(button, "progressGlow")
+        seen = set()
+        end = time.monotonic() + 1.4
+        while time.monotonic() < end:
+            qapp.processEvents()
+            seen.add(round(glow.property("opacity"), 2))
+            time.sleep(0.01)
+        assert min(seen) < 0.45 and max(seen) > 0.9  # it breathes, 0.35 to 1 and back
+        assert len(seen) <= 1.4 * live.RATES["breath"][0] + 3  # stepped by the clock, not at every frame
+        button.setProperty("percent", 40)  # a percent: no breathing, the clock stands
+        wait_until(lambda: not clock._timer.isActive())
+        assert glow.property("opacity") == 1
+        for _ in range(10):
+            qapp.processEvents()
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()
