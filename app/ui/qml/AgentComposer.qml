@@ -441,23 +441,15 @@ Item {
         }
     }
 
-    // what the chosen mode means, always in sight: one line, all of it in the hint (Д4.2: a paragraph of three lines
-    // under the input)
-    Text {
+    // what the chosen mode means, always in sight: one line to a whole word, «Подробнее» - all of it right here, the
+    // input going up for it (Д4.2: a paragraph of three lines under the input; Д4.6: the line cut in a word, the rest
+    // in a tooltip only the mouse found)
+    FoldNote {
         id: hint
         objectName: "agentModeHint"
         x: card.x + 4
         y: card.y + card.height + 6
         width: card.width - 8
-        elide: Text.ElideRight
-        maximumLineCount: 1
         text: qsTr("«%1» — %2").arg(Autonomy.modeName).arg(Autonomy.modeHint)
-        color: Theme.p.faint
-        font.family: Theme.uiFont
-        font.pixelSize: Theme.font.sm
-        HoverHandler { id: hintHover }
-        ToolTip.visible: hintHover.hovered && hint.truncated
-        ToolTip.delay: 300
-        ToolTip.text: hint.text
     }
 }

@@ -30,19 +30,6 @@ Item {
         font.weight: Font.DemiBold
     }
     // an explanation of one line, all of it in the hint (Д4.1, З25: two grey paragraphs in the middle of the form)
-    component Hint: Text {
-        id: hint
-        width: parent ? parent.width : 300
-        elide: Text.ElideRight
-        maximumLineCount: 1
-        color: Theme.p.faint
-        font.family: Theme.uiFont
-        font.pixelSize: Theme.font.sm
-        HoverHandler { id: hintHover }
-        ToolTip.visible: hintHover.hovered && hint.truncated
-        ToolTip.delay: 300
-        ToolTip.text: hint.text
-    }
     component Area: Rectangle {  // a text of several lines
         id: area
         property alias text: edit.text
@@ -565,7 +552,7 @@ Item {
                     text: Films.state === "writing" ? qsTr("Стоп") : Films.writeText
                     onClicked: Films.state === "writing" ? Films.stop() : Films.write()
                 }
-                Hint {
+                FoldNote {  // a line to a whole word, «Подробнее» - the rest right here (Design.md, Д4.6)
                     objectName: "filmDirectorNote"
                     text: Films.directorNote
                 }
@@ -577,7 +564,7 @@ Item {
                     checked: Films.checks
                     onSwitched: (on) => Films.setChecks(on)
                 }
-                Hint {
+                FoldNote {
                     objectName: "filmChecksNote"
                     text: qsTr("Режиссёр смотрит шесть кадров каждой снятой сцены и фото товара. Брак — товар не тот, нет движения, искажения, ушёл цвет — переснимается с исправленным описанием, не больше двух раз. Облачной модели кадры уходят в облако.")
                 }

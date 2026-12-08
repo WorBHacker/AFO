@@ -14242,6 +14242,78 @@ def test_the_capsule_in_the_title_bar_says_what_goes_on_and_lists_it_all(qapp):
         quick.close()
 
 
+def test_a_long_word_under_a_control_ends_at_a_whole_word_and_opens_by_more(qapp):
+    """Design.md, Д4.6 (the shots of 2026-12-08, З32): «Режиссёр»'s two words under its controls and the agent's word of
+    its mode were cut with «…» in the middle of a word, the whole of them only in a tooltip the mouse finds. A line
+    ends at a whole word now, and «Подробнее» after it opens the whole right there - a click, or Space with the focus
+    on it - «Скрыть» folds it. The agent's input grows up for it, not past the window's bottom."""
+    from PySide6.QtCore import QObject, QPointF
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    def check(note, whole):
+        more = item_saying(note, "Подробнее")
+        assert more is not None, "the rest of it in a tooltip alone"  # the old code: a Text cut, a tooltip
+        line = item_named(note, "noteLine")
+        assert note.property("truncated") and more.objectName() == "noteMore"
+        cut = line.property("text")
+        assert cut.endswith("…") and not line.property("truncated"), cut
+        start = cut[:-1]
+        assert whole.startswith(start) and whole[len(start)] in " ,.:;—", cut  # it ends where a word ends
+        assert more.mapToItem(note, QPointF(more.width(), 0)).x() <= note.width()
+        click(window, more)
+        wait_until(lambda: note.property("open"))
+        window.grabWindow()
+        body = item_named(note, "noteWhole")
+        assert body.isVisible() and body.property("text") == whole and body.property("lineCount") > 1
+        assert not note.property("truncated") and more.property("text") == "Скрыть"
+        assert note.height() >= body.height() + more.height()
+        return body
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending = []
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1280, 800)
+        window.show()
+        root = window.contentItem()
+        app.setMode("studio")
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and app.visual_view.hasModels)
+        window.grabWindow()
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        director = item_named(studio, "directorView")
+        wait_until(lambda: director.isVisible() and not app.bg.busy)
+        window.grabWindow()
+        checks = item_named(director, "filmChecksNote")
+        check(checks, checks.property("text"))
+        checks.forceActiveFocus()
+        QTest.keyClick(window, Qt.Key.Key_Space)  # the keyboard folds it, as the click opened it
+        wait_until(lambda: not checks.property("open"))
+        check(item_named(director, "filmDirectorNote"), app.film_view.directorNote)
+
+        app.setMode("agent")
+        app.autonomy_view.newTask()
+        window.grabWindow()
+        hint = item_named(root, "agentModeHint")
+        whole = f"«{app.autonomy_view.modeName}» — {app.autonomy_view.modeHint}"
+        body = check(hint, whole)
+        assert body.mapToItem(root, QPointF(0, body.height())).y() <= root.height()  # the input went up for it
+        card = item_named(root, "agentInput")
+        assert card.mapToItem(root, QPointF(0, card.height())).y() <= hint.mapToItem(root, QPointF(0, 0)).y()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_capsules_words_and_its_number_say_one_thing(qapp):
     """Design.md, Д3.2б (the shots of 2026-12-08, З35): the capsule said «Ждут подтверждения: 1» and beside it the
     number «2» - the number counted all that waits (the approval and a new program), the words the first of them. One
@@ -14921,7 +14993,7 @@ def test_the_studios_form_stands_in_the_navigator_and_the_centre_is_the_works(qa
         at = form.mapToItem(root, QPointF(0, 0))
         assert at.x() == 0 and form.width() == edge and at.y() >= top
         note = item_named(director, "filmChecksNote")
-        assert note.property("lineCount") == 1 and note.property("truncated")  # the whole of it in the hint
+        assert note.property("lineCount") == 1 and note.property("truncated")  # «Подробнее» opens the rest (Д4.6)
 
         click(window, item_saying(item_named(studio, "studioKind"), "Вручную"))
         click(window, item_saying(item_named(studio, "visualMode"), "Аудио"))
