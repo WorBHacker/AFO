@@ -10314,7 +10314,7 @@ def test_the_first_run_wizard(qapp):
         wait_until(lambda: not app.bg.busy and client.install_calls[-1][0] == "install")
         assert client.install_calls[-1][1]["repo"] == "ggml-org/gemma-4-E4B-it-GGUF"
         wait_until(lambda: not app.bg.busy and view.updateAvailable)
-        assert view.updateText.startswith("llama.cpp b11800 — есть проверенная новее: b11899")
+        assert view.updateText.startswith("llama.cpp b11800 — есть версия новее, проверенная с AFO: b11899")
         view.updateEngine()
         wait_until(lambda: not app.bg.busy and client.install_calls[-1] == ("update", "checked"))
         view.dismiss()
@@ -10525,12 +10525,12 @@ def test_the_wizard_says_which_llama_cpp_build_runs(qapp):
         assert words == ("llama.cpp b12318 — новее проверенной b11899: AFO на ней не проверялась. Сама AFO её не "
                          "заменит.")  # fmt: skip
         back = named("wizardCheckedEngine")
-        assert back.property("visible") and back.property("text") == "Поставить проверенную b11899"
+        assert back.property("visible") and back.property("text") == "Поставить проверенную"
         assert not named("wizardUpdateEngine").property("visible")
         for _ in range(3):
             QMetaObject.invokeMethod(back, "clicked")
         QApplication.processEvents()
-        assert not back.property("visible") and view.jobText == "Скачиваю сборку…"  # at once, the hub still silent
+        assert not back.property("visible") and view.jobText == "Скачиваю новую версию движка…"  # at once
         gate.set()
         wait_until(lambda: not app.bg.busy and ("update", "checked") in client.install_calls)
         for _ in range(10):
@@ -10540,7 +10540,7 @@ def test_the_wizard_says_which_llama_cpp_build_runs(qapp):
         client.build_info = {**client.build_info, "current": "b11899", "state": "checked", "newest_newer": True}
         done = {"status": "done", "update": True, "tag": "b12444", "checked": "b11899", "unchecked": True}
         app.on_event({"type": "setup.changed", "payload": {"job": done}})
-        assert view.jobText == ("Движок обновлён. Проверенной сборки b11899 на GitHub уже нет — поставлена b12444, "
+        assert view.jobText == ("Движок обновлён. Проверенной версии на GitHub уже нет — поставлена самая новая, "
                                 "AFO на ней не проверялась.")  # fmt: skip
         wait_until(lambda: not app.bg.busy and "проверенная сборка" in view.updateText)
         assert view.updateText == "llama.cpp b11899 — проверенная сборка: AFO проверена на ней."
@@ -10582,11 +10582,11 @@ def test_the_newest_llama_cpp_build_is_put_only_after_a_warning(qapp):
                                                           "новая сейчас — b12400.")  # fmt: skip
         QMetaObject.invokeMethod(put, "clicked")
         wait_until(lambda: bool(app.question))
-        assert app.question["title"] == "Поставить самую новую сборку llama.cpp?"
+        assert app.question["title"] == "Поставить самую новую версию движка?"
         assert app.question["confirm"] == "Поставить b12400" and "не проверялась" in app.question["text"]
         assert app.question["text"] == (
-            "Сборка b12400 новее проверенной b11899: AFO на ней не проверялась, что-то может работать иначе. Она "
-            "нужна, если новая модель не запускается на проверенной. Прежняя сборка останется рядом, вернуться можно "
+            "Версия b12400 новее проверенной b11899: AFO на ней не проверялась, что-то может работать иначе. Она "
+            "нужна, если новая модель не запускается на проверенной. Прежняя версия останется рядом, вернуться можно "
             "кнопкой «Поставить проверенную». Поставить b12400?")  # fmt: skip
         app.answer(False)
         for _ in range(10):
@@ -20709,6 +20709,105 @@ def test_installing_a_model_is_cards_and_rows_with_one_main_button(qapp):
         row = next(r for r in rows_ if r.property("title").startswith("Q8_0"))
         wait_until(lambda: row.property("lit"))
         assert sheet.property("opened") and view.repoName == view.found[0]["repo"]
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_first_run_says_no_development_words_and_its_settings_are_rows_the_search_finds(qapp):
+    """Design.md, Д2.8 (the shots of 2026-12-08, З40): «Первый запуск» was of the old look - paragraphs and buttons in
+    a column, a main button on each model, its words unseen by the settings' search - and it said development words to
+    the person: «llama-swap», «llama.cpp b11800», «конфиг». Now it is rows in cards: the person reads «программа,
+    которая запускает модели», «есть версия новее»; the programs' names and the build numbers wait under «Подробнее» -
+    with the engine in place, with none yet and while it downloads. One main button on the page; its rows are found by
+    the settings' search. Real QML."""
+    from PySide6.QtCore import QEvent, QMetaObject, QObject
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    development = re.compile(r"llama-swap|llama\.cpp|конфиг|\bb\d{3,}\b", re.IGNORECASE)
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()  # the engine in place, a newer checked build (b11800 → b11899), a newest one on GitHub
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1440, 900)
+        window.show()
+        view = app.setup_view
+        sheet = window.findChild(QObject, "wizardSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and view.updateAvailable and view.models)
+
+        def seen():
+            """Every visible line of the page, down to its bottom: words, buttons' labels."""
+            window.grabWindow()
+            return [i.property("text") for i in items_below(sheet)
+                    if i.isVisible() and i.inherits("QQuickText") and i.property("text")]  # fmt: skip
+
+        def rows():
+            window.grabWindow()
+            return {r.property("title"): r for r in items_below(sheet)
+                    if r.property("settingRow") and r.isVisible() and r.property("title")}  # fmt: skip
+
+        def mains():
+            return [b for b in items_below(sheet) if b.isVisible() and b.property("kind") == "primary"]
+
+        # the old code: «llama-swap уже работает — движок ставить не нужно», «llama.cpp b11800 — есть проверенная
+        # новее: b11899. … конфиг llama-swap получит путь к новой …», «…новая сборка llama.cpp…»
+        assert [t for t in seen() if development.search(t)] == []
+        found = rows()
+        for title in ("Видеокарта", "Программа, которая запускает модели", "Версия", "Самая новая версия", "Разговоры"):
+            assert title in found, (title, sorted(found))
+        assert found["Версия"].property("hint") == "Есть версия новее — проверенная с AFO"
+        assert len(mains()) == 1  # «Готово» - the old code: «Установить» on each model was a main button too
+        version = found["Версия"]
+        click(window, item_named(version, "rowMore"))  # the numbers are there, under «Подробнее»
+        more = item_named(version, "rowMoreText")
+        wait_until(lambda: more.isVisible())
+        assert "b11800" in more.property("text") and "b11899" in more.property("text")
+        click(window, item_named(version, "rowMore"))
+        wait_until(lambda: not more.isVisible())
+
+        client.setup = {**client.setup, "needed": True, "answering": False, "folder": "C:/Users/u/AFO/engines",
+                        "engine": {"config_found": False}, "job": {"status": "idle"},
+                        "cards": [{"name": "Radeon RX 9070", "vendor": "amd", "vram_gib": 16.0}],
+                        "build": {"build": "vulkan", "card": "Radeon RX 9070",
+                                  "why": "видеокарта AMD или Intel: сборка с Vulkan"},
+                        "builds": {"cuda-13": "NVIDIA, CUDA 13", "vulkan": "Vulkan (AMD, Intel, NVIDIA)",
+                                   "cpu": "только процессор"}}  # fmt: skip
+        view.load()  # no engine yet
+        wait_until(lambda: not app.bg.busy and view.needed)
+        assert [t for t in seen() if development.search(t)] == []  # the old: «AFO скачает llama.cpp и llama-swap …»
+        assert mains() == [item_named(sheet, "wizardInstallEngine")]
+        assert "Вариант для этого компьютера" in rows()  # the build to fetch: a row with its choice
+
+        view.installEngine()
+        wait_until(lambda: not app.bg.busy and view.jobStatus == "downloading")
+        job = {"status": "downloading", "build": "vulkan", "done": 12_000_000, "total": 48_000_000,
+               "step": "llama.cpp b200 (Vulkan) и llama-swap v300"}  # fmt: skip
+        app.on_event({"type": "setup.progress", "payload": {"job": job}})
+        assert [t for t in seen() if development.search(t)] == []  # the old: «Скачиваю llama.cpp b200 … llama-swap»
+        assert "Скачиваю движок…" in rows()
+
+        settings = window.findChild(QObject, "settingsWindow")
+        nav = item_named(settings.property("contentItem"), "settingsNav")
+        field = item_named(nav, "settingsSearch")
+        click(window, field)
+        for char in "запускает модели":
+            for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+                QApplication.sendEvent(
+                    window, QKeyEvent(kind, Qt.Key.Key_unknown, Qt.KeyboardModifier.NoModifier, char)
+                )
+        window.grabWindow()
+        listed = item_named(settings.property("contentItem"), "settingsFound")
+        hits = [(h.property("text"), h.property("where"))
+                for h in items_below(listed) if h.objectName() == "settingsHit"]  # fmt: skip
+        assert ("Программа, которая запускает модели", "Первый запуск") in hits, hits
+        QTest.keyClick(window, Qt.Key.Key_Escape)
         assert quick.warnings == []
     finally:
         quick.close()
