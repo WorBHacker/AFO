@@ -21628,3 +21628,139 @@ def test_a_jobs_step_changes_its_one_row_of_the_capsules_list_in_place(qapp):
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def director_read(run) -> tuple[Counter, Counter]:
+    """What of «Режиссёр» runs while `run` runs, by name - the getters of its properties («Film.statusText») and the
+    building of its scenes' cards («FilmView._sync_cards») -, split by who asks: (QML's bindings and the views' own
+    Python, the capsule). The capsule (app/ui/activity.py) hears every change of the Studio's view and reads the film's
+    state itself, a ring of its own (Design.md, Д9.5). Counted as `views_read` does (Д9.6)."""
+    from PySide6.QtCore import Property
+
+    from app.ui.film_view import FilmView
+
+    names = {value.fget.__code__: f"Film.{name}" for name, value in vars(FilmView).items()
+             if isinstance(value, Property) and value.fget is not None}  # fmt: skip
+    names[FilmView._sync_cards.__code__] = "FilmView._sync_cards"
+    seen, capsule, before = Counter(), Counter(), sys.getprofile()
+
+    def hook(frame, event, _arg):
+        if event == "call" and frame.f_code in names:
+            caller = frame.f_back
+            asks = caller is not None and os.path.basename(caller.f_code.co_filename) == "activity.py"
+            (capsule if asks else seen)[names[frame.f_code]] += 1
+
+    sys.setprofile(hook)
+    try:
+        run()
+    finally:
+        sys.setprofile(before)
+    return seen, capsule
+
+
+def test_typing_in_the_studio_reads_nothing_of_the_director(qapp):
+    """Design.md, Д9.6: «Режиссёр» heard every change of the Studio's view - each letter typed in the Studio's
+    description, each switch of its form re-read all of «Режиссёр» (its menus, its cards, its sound: some 140 getters)
+    and built its scenes' cards anew, «Режиссёр» hidden behind the form or not. Now it hears the Studio's jobs and
+    video models alone: typing and the form's switches read nothing of it - and a video model installed still shows
+    «Вручную | Режиссёр», a scene's job finishing still shows: the film's words take the time a video took here, the
+    scene's card says it is filmed, the player gets the MP4 the hub made for it. Real QML, real key presses and
+    clicks, no screen."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        ltx = {"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8, "cfg": 1.0,
+               "modes": ["text", "picture", "frames"], "clip": {"fps": 24, "step": 8}}  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        media = app.paths.media / "2026-11"
+        media.mkdir(parents=True, exist_ok=True)
+        (media / "j1.webp").write_bytes(animated_clip(COLOURS))
+        makes = client.visual_mp4
+
+        def visual_mp4(job_id):  # as the hub does: the MP4 beside the clip, made when it is first asked for
+            (media / f"{job_id}.mp4").write_bytes(mjpeg_mp4(COLOURS))
+            return makes(job_id)
+
+        client.visual_mp4 = visual_mp4
+        film = {"id": "f1", "idea": "Ролик о латунной лампе", "seconds": 15, "shape": "wide", "photo": "",
+                "director": "", "model_id": "ltx", "status": "filming", "error": "", "file": "", "fade": 0.0,
+                "tokens": 0, "cost_usd": 0.0, "checks": True, "checking": 0, "sound": True, "voice": "", "music": "",
+                "music_words": "", "music_file": "", "updated_at": "2026-12-08T10:01:00.000Z",
+                "scenes": film_scenes("filming", "new", "new", "new", s1={"job_id": "j1"})}  # fmt: skip
+        client.films_list[:] = [film]
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, films = app.visual_view, app.film_view
+        view.open("")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        films.load()
+        wait_until(lambda: not app.bg.busy and films.hasFilm and len(films.scenes) == 4)
+        window.grabWindow()
+        kinds = item_named(studio, "studioKind")
+        assert not kinds.property("visible")  # no video model yet: no «Вручную | Режиссёр»
+        # a video model installed, the Studio asks again - and the hub does not give its latest jobs this time: the
+        # models alone tell «Режиссёр» (`videoModelsChanged`)
+        client.visual_videos, lists = [ltx], client.visual_jobs
+
+        def no_jobs(limit=30):
+            raise HubError("хаб не ответил")
+
+        client.visual_jobs = no_jobs
+        view.load()
+        wait_until(lambda: not app.bg.busy and view.hasVideo)
+        window.grabWindow()
+        assert kinds.property("visible") and view.listError == "Последние не загрузились: хаб не ответил"
+        client.visual_jobs = lists
+        director = item_named(studio, "directorView")
+        assert not director.property("visible")  # «Вручную»: «Режиссёр» stands behind the Studio's form
+        click(window, item_named(studio, "visualPrompt"))
+        keys = [getattr(Qt.Key, f"Key_{letter.upper()}") for letter in "foxinthesnowatsunset"]
+        read, capsule = director_read(lambda: [QTest.keyClick(window, key) for key in keys])
+        assert view.prompt == "foxinthesnowatsunset"
+        assert not read, read  # on the old code: some 140 getters a letter, and the cards built anew at each
+        assert set(capsule) <= {"Film.busy", "Film.statusText", "Film.percent"}, capsule  # the capsule's own (Д9.5)
+        shape, quality = item_named(studio, "visualShape"), item_named(studio, "visualQuality")
+        read, _capsule = director_read(lambda: (click(window, item_saying(shape, "Широкая")),
+                                                click(window, item_saying(quality, "Качественнее"))))  # fmt: skip
+        assert (view.shape, view.quality) == ("wide", "quality") and not read, read
+
+        films.setKind("director")
+        window.grabWindow()
+        assert director.property("visible")
+        words = item_named(director, "filmCanvasText")
+        wait_until(lambda: item_named(director, "filmOrb").property("visible"))  # it fades in: the film's words then
+        assert words.property("text") == "Снимаю сцену 1 из 4"  # nothing filmed here yet to tell the time by
+        # the Studio's job of scene 1 done: what a frame takes here is known - 80 s for its 97 frames, 364 to film
+        j1 = {"id": "j1", "kind": "video", "prompt": "a brass lamp on a desk", "model_id": "ltx", "status": "done",
+              "width": 768, "height": 432, "frames": 97, "fps": 24, "seed": 7, "error": "", "seconds": 80.0,
+              "file": "2026-11/j1.webp", "updated_at": "2026-12-08T10:02:00.000Z"}  # fmt: skip
+        send(app, "visual.changed", {"job": j1})
+        window.grabWindow()
+        assert words.property("text") == "Снимаю сцену 1 из 4 · ещё ≈ 5 мин"
+        # the hub's film: scene 1 filmed, scene 2 being filmed - its card says so, the film's words go on
+        film = {**film, "updated_at": "2026-12-08T10:02:01.000Z",
+                "scenes": film_scenes("done", "filming", "new", "new", s2={"job_id": "j2"},
+                                      s1={"job_id": "j1", "clip": "2026-11/j1.webp", "took": 80.0})}  # fmt: skip
+        send(app, "film.changed", {"film": film})
+        window.grabWindow()
+        assert item_saying(item_named(director, "filmCard_1"), "снята за 1 мин") is not None
+        assert films.scenes[0]["thumb"].endswith("j1.webp")
+        assert item_named(director, "filmStatus").property("text") == "снимаю сцену 2 из 4 · ещё ≈ 4 мин"
+        # the scene just filmed plays: its MP4, which the hub makes when it is first asked for, reaches the player -
+        # rung by the Studio's view (`jobsChanged`), not by the film
+        player = item_named(director, "filmVideo")
+        wait_until(lambda: not app.bg.busy and player.property("source").endswith("j1.mp4"))
+        assert ("mp4", "j1") in client.visual_calls and films.playNote == ""
+        assert quick.warnings == []
+    finally:
+        quick.close()

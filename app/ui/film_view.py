@@ -8,7 +8,7 @@ narrator's line.
 
 The hub does it all (hub/director.py): this asks and shows. A film's changes come with `film.changed`. A scene's clip
 is a video of the Studio's: its step, its time and its MP4 for the player are the Studio view's
-(app/ui/visual_view.py), whose changes are this view's too.
+(app/ui/visual_view.py), whose jobs' and video models' changes are this view's too - not its form's (Д9.6).
 """
 
 from __future__ import annotations
@@ -72,7 +72,11 @@ class FilmView(QObject):
         super().__init__(app)
         self.app = app
         self.studio = app.visual_view
-        self.studio.changed.connect(self.changed.emit)  # a scene's job's state, its MP4 made, the video models
+        # (Design.md, Д9.6) of the Studio, what this view reads alone: its jobs - a scene's job's state, its MP4 made,
+        # the times its videos took, the improved videos - and its video models. Not its form: each letter typed in
+        # its description, each switch, re-read the whole «Режиссёр» and built its scenes' cards anew
+        self.studio.jobsChanged.connect(self.changed.emit)
+        self.studio.videoModelsChanged.connect(self.changed.emit)
         self.studio.stepped.connect(self.progressChanged)  # a scene's step, an improved video's (Д9.1)
         app.modelChanged.connect(self.changed.emit)  # the models that may write the script
         self.changed.connect(self._sync_cards)

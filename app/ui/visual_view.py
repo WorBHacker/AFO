@@ -231,6 +231,11 @@ class VisualView(QObject):
     # a job's progress alone - its step, its time, its wait, the preview -, for the Python that follows it: «Режиссёр»
     # (a scene's step), the capsule; never rung with `changed`, which they hear apart
     stepped = Signal()
+    # (Design.md, Д9.6) what the director's view (film_view.py) reads of this one, each rung after the `changed` of
+    # its change: the jobs - their states, the latest, a video's MP4 made or not -, and the video models. The form's
+    # typing and switches ring `changed` alone: each letter of the description re-read the whole director's view
+    jobsChanged = Signal()
+    videoModelsChanged = Signal()
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -524,15 +529,18 @@ class VisualView(QObject):
                 if not mp4.is_file():  # a hub with another data folder: nothing here to play
                     self._unplayable[key] = tr("MP4 нет в папке данных")
                 self.changed.emit()
+                self.jobsChanged.emit()
 
             def failed(error: Exception) -> None:
                 self._making.discard(key)
                 self._unplayable[key] = str(error)
                 self.changed.emit()
+                self.jobsChanged.emit()
 
             def ask() -> None:
                 self.app._call(make, made, failed)
                 self.changed.emit()  # its note: being made
+                self.jobsChanged.emit()
 
             QTimer.singleShot(0, ask)
         return ""
@@ -862,6 +870,7 @@ class VisualView(QObject):
         """A job the hub took from elsewhere - an improved video (54.6) - among the latest: the queue shows it."""
         self._keep(job)
         self.changed.emit()
+        self.jobsChanged.emit()
 
     def open_job(self, job_id: str) -> None:
         """A job of the Studio's on its canvas - from «Режиссёр» (54.6: a film's improved video): one of the latest,
@@ -881,6 +890,7 @@ class VisualView(QObject):
                 self._show(job)
                 self._prompt = job.get("prompt", "")
                 self.changed.emit()
+                self.jobsChanged.emit()
 
         self.app._call(lambda: self.app.client.visual_job(job_id), got, lambda _e: None)
 
@@ -1057,11 +1067,13 @@ class VisualView(QObject):
                 self._model = ""
             self._fit_video_mode()
             self.changed.emit()
+            self.videoModelsChanged.emit()
 
         def jobs(data: dict[str, Any]) -> None:
             self._list_error = ""
             self._listed(data.get("jobs") or [])
             self.changed.emit()
+            self.jobsChanged.emit()
 
         def no_jobs(error: Exception) -> None:
             self._listing -= 1
@@ -1121,6 +1133,7 @@ class VisualView(QObject):
         def got(result: dict[str, Any]) -> None:
             if self._took((result or {}).get("job") or {}):
                 self.changed.emit()
+                self.jobsChanged.emit()
 
         def failed(error: Exception) -> None:
             if getattr(error, "status", None) == 404:
@@ -1261,6 +1274,7 @@ class VisualView(QObject):
             if not queued:
                 self._show(next((j for j in self._recent if j["id"] == job.get("id")), job))
             self.changed.emit()
+            self.jobsChanged.emit()
 
         def failed(error: Exception) -> None:
             if not queued:
@@ -1409,6 +1423,7 @@ class VisualView(QObject):
         def stopped(result: dict[str, Any]) -> None:
             if self._took((result or {}).get("job") or {}):
                 self.changed.emit()
+                self.jobsChanged.emit()
 
         def failed(error: Exception) -> None:
             self.app.show_error(tr("Не остановить: {error}", error=error))
@@ -1466,6 +1481,7 @@ class VisualView(QObject):
         if self._job.get("id") == job_id:
             self._show({})
         self.changed.emit()
+        self.jobsChanged.emit()
 
     @Slot(str)
     def setGallery(self, kind: str) -> None:
@@ -1585,6 +1601,7 @@ class VisualView(QObject):
             return
         if self._took(payload.get("job") or {}):
             self.changed.emit()
+            self.jobsChanged.emit()
 
 
 def _tuning_value(key: str, text: str) -> int | float | str:
