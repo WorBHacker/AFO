@@ -414,6 +414,7 @@
 - `app/ui/icons.py` — поставщик значков для QML
 - `app/ui/install_view.py` — установка моделей
 - `app/ui/links_text.py` — связи проектов текстом
+- `app/ui/live.py` — «живые элементы» (Д10): рисунки кадрами для QML и их общие часы `Live`
 - `app/ui/logo.png` — логотип AFO
 - `app/ui/mail_view.py` — почта агента
 - `app/ui/main.py` — запуск QML-окна
@@ -494,6 +495,7 @@
 - `app/ui/qml/InstallSheet.qml` — страница настроек: установка моделей («Модели», Д2.4)
 - `app/ui/qml/Kbd.qml` — подсказка клавиш
 - `app/ui/qml/KeysSection.qml` — раздел ключей API агента
+- `app/ui/qml/LiveImage.qml` — кадр рисунка «живого элемента» по часам `Live` (Д10.0)
 - `app/ui/qml/LoginElsewhere.qml` — при входе в Windows запускается другая копия AFO: её папка и «Запускать эту»
 - `app/ui/qml/MailSection.qml` — раздел почты агента
 - `app/ui/qml/Main.qml` — главное окно
@@ -635,6 +637,7 @@
 - `tests/test_judge.py` — судья цели
 - `tests/test_license.py` — лицензия
 - `tests/test_links.py` — связи проектов
+- `tests/test_live.py` — «живые элементы»: кадры, часы, движения и пружины по имени (Д10)
 - `tests/test_llama_config.py` — `config.yaml` llama-swap
 - `tests/test_logging.py` — журналы
 - `tests/test_mail.py` — почта агента

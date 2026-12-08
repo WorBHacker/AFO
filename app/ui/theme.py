@@ -174,6 +174,11 @@ class Theme(QObject):
     def move(self) -> QObject:
         return self._sizes["move"]
 
+    @Property("QVariantMap", constant=True)
+    def spring(self) -> dict:
+        """Theme.spring.soft.spring, Theme.spring.bouncy.damping (palette.SPRINGS, Д10.0)."""
+        return palette.SPRINGS
+
     @Property(bool, notify=motionChanged)
     def still(self) -> bool:
         """Less motion asked: every move is 0 ms, and a scene (Scene.qml) stands on its frame."""

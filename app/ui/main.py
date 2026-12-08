@@ -26,6 +26,7 @@ from .computer_view import install_stop_key
 from .controller import Controller
 from .ground import Frost, GroundProvider
 from .icons import IconProvider
+from .live import Live, LiveProvider
 from .notify import Notifier
 from .scenes import SceneProvider
 from .theme import Theme
@@ -127,6 +128,8 @@ class QuickApp:
         self.engine.warnings.connect(self._warned)
         self.engine.addImageProvider("icons", IconProvider())
         self.engine.addImageProvider("scenes", SceneProvider())  # «уютные сценки» (Д5)
+        self.engine.addImageProvider("live", LiveProvider())  # «живые элементы» (Д10)
+        self.live = Live()  # their clock
         self.ground = GroundProvider()  # the window's ground with its spots (Д1.2)
         self.engine.addImageProvider("ground", self.ground)
         self.frost = Frost(self.ground)  # the dialogs' frozen glass (Д1.4)
@@ -175,6 +178,7 @@ class QuickApp:
         context.setContextProperty("Gpu", self.controller.gpu_view)
         context.setContextProperty("Activity", self.controller.activity)  # the title bar's capsule (Д3.2)
         context.setContextProperty("Scenes", self.controller.scenes)  # their clock and «Уютные сценки» (Д5)
+        context.setContextProperty("Live", self.live)  # the clock of the living elements (Д10)
         context.setContextProperty("StartHidden", hidden)
         self.engine.load(str(QML_DIR / "Main.qml"))
         roots = self.engine.rootObjects()
