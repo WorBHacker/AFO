@@ -161,7 +161,9 @@ def test_the_check_says_who_holds_llama_swaps_port():
     taken = {"port": 8080, "pid": 4242, "name": "strata.exe", "exe": "C:\\Strata\\engine\\strata.exe"}
     line = diagnostics.llama_swap_line("http://127.0.0.1:8080", False, taken)
     assert line["id"] == "llama-swap" and line["ok"] is False
-    assert line["text"] == "порт 8080 занят: strata.exe (pid 4242, C:\\Strata\\engine\\strata.exe)"
+    # (DirectorIssues 193б) the engine's place in the line, as the sidebar says it; the port, pid and file - detail
+    assert line["text"] == "место движка занято другой программой: strata.exe"
+    assert line["detail"].endswith("strata.exe: порт 8080, pid 4242, C:\\Strata\\engine\\strata.exe")
     assert "Закройте strata.exe" in line["advice"] and "сам" in line["advice"]
     assert diagnostics.llama_swap_line("http://127.0.0.1:8080", True, None)["ok"] is True
 

@@ -688,11 +688,13 @@ def model_view(text: str, model_id: str) -> dict[str, Any]:
     editable = runtime.flags and edited_here
     view: dict[str, Any] = {"id": model_id, "name": name, "engine": engine, "editable": editable, "ttl": ttl,
                             "command": cmd}  # fmt: skip
+    # the problems the sheet shows beside the launch settings, in AFO's words (DirectorIssues 193б): the file by its
+    # name is under the line's «Подробнее» (the window has its path from the listing)
     if runtime.flags and not edited_here:
-        view["problem"] = tr("команда записана в одну строку — её настройки меняются в самом config.yaml")
+        view["problem"] = tr("команда записана в одну строку — её настройки меняются в самом файле настроек движка")
     if WINDOWS and any(word.startswith("'") for word in tokens):  # ВО84: the file the sheet shows is not the program's
-        said = tr("одинарные кавычки в команде на Windows не работают: llama-swap передаёт программе то, что в них, "
-                  "по частям и вместе с кавычками — замените их на двойные")  # fmt: skip
+        said = tr("одинарные кавычки в команде на Windows не работают: движок передаёт программе то, что в них, по "
+                  "частям и вместе с кавычками — замените их на двойные")  # fmt: skip
         view["problem"] = f"{view['problem']}; {said}" if view.get("problem") else said
     if engine == runtimes.STRATA:
         view["profile"] = value("model") or next((_argument(tokens[i + 1]) for i, t in enumerate(tokens)

@@ -3,13 +3,19 @@ a model that does not fit the memory, llama-swap that is not running, a key the 
 asks to wait or wants money. The technical text stays beside it, for whoever helps. The title and the advice say the
 engine's things in AFO's words (DirectorIssues 193): «движок», «файл настроек движка», «Запуск модели» - llama-swap,
 llama.cpp and config.yaml stay in the technical text under them.
+
+`plain` (DirectorIssues 193б): a hub's refusal the window puts into its own line («Не записано: {error}») - «llama-swap
+не принял правку (…) — конфиг возвращён», «llama-bench не смог: …» - in AFO's words; the hub's text itself waits under
+«Подробнее» where the line has one, and in the window's log.
 """
 
 from __future__ import annotations
 
 import re
+import string
+from functools import cache
 
-from .i18n import N_, tr
+from .i18n import LANGUAGES, N_, SOURCE, catalog, tr
 
 # (what the technical text says, a short title, what to do) - the first that matches wins
 RULES: list[tuple[re.Pattern[str], str, str]] = [
@@ -191,3 +197,183 @@ def explain(text: str) -> tuple[str, str] | None:
         if pattern.search(text or ""):
             return tr(title), tr(hint)
     return None
+
+
+# (193б) the engine's programs and its settings file by name - the developers' words, not the person's («the config
+# is back»: the English of the tuning's «конфиг возвращён», the one hub text that says only that)
+DEVELOPMENT = re.compile(
+    r"(?i)llama-swap|llama\.cpp|llama-bench|llama-server|sd-server|config\.yaml|конфиг|the config is back"  # i18n: keep
+)
+# the hub's own refusals that say them (the hub's keys, as it writes them), and what a person reads for each: the
+# engine, its settings file, the speed's measure; a model's id, a path, the program's own words stay in the hub's text.
+# A field the line keeps ({advice}, {name}) is said plainly too; a line the same as its key - only its fields change
+ENGINE_SAID: list[tuple[str, str]] = [
+    # the engine's settings file written: the engine took it, or the earlier came back
+    (N_("llama-swap не принял правку ({problem}) — конфиг возвращён"),
+     N_("движок не принял новые настройки — прежние возвращены")),
+    (N_("llama-swap не принял новую модель ({problem}) — конфиг возвращён"),
+     N_("движок не принял новую модель — прежние настройки возвращены")),
+    (N_("llama-swap не принял новый конфиг ({problem}) — возвращён прежний"),
+     N_("движок не принял новый файл настроек — возвращён прежний")),
+    (N_("копии прежних настроек ({backup}) уже нет — настройки модели остались как записаны"),
+     N_("копии прежних настроек уже нет — настройки модели остались как записаны")),
+    (N_("копия прежних настроек ({backup}) сохранена не в UTF-8 — настройки модели остались как записаны"),
+     N_("копия прежних настроек сохранена не в UTF-8 — настройки модели остались как записаны")),
+    (N_("прежние настройки не возвращены: {error}"), N_("прежние настройки не возвращены: {error}")),
+    (N_("llama-swap не видит: {models}"), N_("движок не видит модели")),
+    (N_("llama-swap ещё не перечитал файл"), N_("движок ещё не перечитал файл настроек")),
+    (N_("config.yaml не записан: {error}"), N_("файл настроек движка не записан")),
+    (N_("config.yaml сохранён не в UTF-8 — AFO его не меняет; сохраните файл в UTF-8"),
+     N_("файл настроек движка сохранён не в UTF-8 — AFO его не меняет; сохраните его в UTF-8")),
+    (N_("слишком много копий config.yaml за одну секунду"),
+     N_("слишком много копий файла настроек движка за одну секунду")),
+    (N_("кавычка переходит на другую строку — правьте config.yaml вручную"),
+     N_("кавычка в команде модели переходит на другую строку — поправьте файл настроек движка вручную")),
+    (N_("в config.yaml нет раздела models"), N_("в файле настроек движка нет списка моделей")),
+    (N_("в config.yaml нет макроса {name}"), N_("в файле настроек движка нет подстановки из команды модели")),
+    (N_("в config.yaml нет модели {model}"), N_("этой модели нет в файле настроек движка")),
+    (N_("модель {model} в config.yaml уже есть"), N_("такая модель в файле настроек движка уже есть")),
+    (N_("модель {model} входит в группу (groups:) — уберите её оттуда в config.yaml сами"),
+     N_("модель входит в группу моделей — уберите её оттуда в файле настроек движка сами")),
+    (N_("в config.yaml нет llama-server: сначала нужна сборка llama.cpp (мастер первого запуска)"),
+     N_("в файле настроек движка нет его программы: сначала установите движок в «Первом запуске»")),
+    (N_("нет конфига llama-swap ({path}): сначала нужен llama-swap (мастер первого запуска)"),
+     N_("нет файла настроек движка: сначала установите движок в «Первом запуске»")),
+    (N_("нет конфига llama-swap"), N_("нет файла настроек движка: сначала установите движок в «Первом запуске»")),
+    (N_("в config.yaml llama-server указан в каждой модели, а не в макросе — поменяйте путь на {server} сами"),
+     N_("в файле настроек движка путь к его программе записан у каждой модели — поменяйте его сами")),
+    # a setting this version of the engine has not
+    (N_("эта сборка llama.cpp не умеет угадывать вперёд — {advice}"),
+     N_("эта версия движка не умеет угадывать вперёд — {advice}")),
+    (N_("эта сборка llama.cpp не знает кэша экспертов MoE (--moe-cache-mib) — {advice}"),
+     N_("эта версия движка не знает кэша экспертов MoE — {advice}")),
+    (N_("{key}: 0 (как решит llama.cpp) или от {low} до {high}"),
+     N_("{key}: 0 (как решит движок) или от {low} до {high}")),
+    # installs and their trials
+    (N_("«{model}» ставил не AFO — удалите её из config.yaml сами"),
+     N_("эту модель ставил не AFO — удалите её из файла настроек движка сами")),
+    (N_("продолжить можно приостановленную или неудачную установку, а вернуть в llama-swap — модель, которой нет в "
+        "config.yaml"),
+     N_("продолжить можно приостановленную или неудачную установку, а вернуть в движок — модель, которой в нём нет")),
+    (N_("в config.yaml нет движка картинок (sd-server) — поставьте модель заново"),
+     N_("в файле настроек движка нет движка картинок — поставьте модель заново")),
+    (N_("в пути не может быть «{mark}» — llama-swap прочтёт это как свой макрос: {path}"),
+     N_("в пути к модели не может быть «{mark}» — движок прочтёт это как свою подстановку")),
+    (N_("в этом репозитории нет файлов GGUF для llama.cpp"), N_("в этом репозитории нет файлов GGUF для движка")),
+    (N_("llama-swap не отвечает — модель проверится при первом разговоре"),
+     N_("движок не отвечает — модель проверится при первом разговоре")),
+    (N_("llama-swap не отвечает — модель проверится при первой картинке"),
+     N_("движок не отвечает — модель проверится при первой картинке")),
+    (N_("llama-swap всё время останавливал модели (перечитывал файл) — модель проверится при первом разговоре"),
+     N_("движок всё время останавливал модели — модель проверится при первом разговоре")),
+    (N_("хаб не видит модель в списке llama-swap"), N_("хаб не видит модель в списке движка")),
+    (N_("модель скачана, но не запустилась: {error}. Файлы остались — «Повторить» попробует снова; или удалите"),
+     N_("модель скачана, но не запустилась. Файлы остались — «Повторить» попробует снова; или удалите")),
+    (N_("модель скачана, но пробная картинка не вышла: {error}. Файлы остались — «Повторить» попробует снова; или "
+        "удалите"),
+     N_("модель скачана, но пробная картинка не вышла. Файлы остались — «Повторить» попробует снова; или удалите")),
+    (N_("модель скачана, но пробное видео не вышло: {error}. Файлы остались — «Повторить» попробует снова; или "
+        "удалите"),
+     N_("модель скачана, но пробное видео не вышло. Файлы остались — «Повторить» попробует снова; или удалите")),
+    # the engine itself
+    (N_("llama-swap не отвечает"), N_("движок не отвечает")),
+    (N_("llama-swap не ответил ({error})"), N_("движок не ответил")),
+    (N_("llama-swap не выгрузил модели: {error}"), N_("движок не выгрузил модели")),
+    (N_("llama-swap закрылся сразу после запуска — подробности в журнале {log}"),
+     N_("движок закрылся сразу после запуска — подробности в журнале движка")),
+    (N_("порт {port} занят: {name} (pid {pid}) — закройте эту программу, и хаб запустит llama-swap сам"),
+     N_("место движка занято другой программой: {name} — закройте её, и хаб запустит движок сам")),
+    (N_("llama-swap не запустился: {why}"), N_("движок не запустился: {why}")),
+    (N_("не найден llama-server, который можно обновить"), N_("не найден движок, который можно обновить")),
+    (N_("в последних выпусках llama.cpp нет сборки {build} для Windows"),
+     N_("в последних выпусках движка нет версии для этой видеокарты")),
+    (N_("в последнем выпуске llama-swap нет архива для Windows"),
+     N_("в последнем выпуске движка нет архива для Windows")),
+    (N_("в {folder} нет llama-server.exe"), N_("в папке движка нет его программы")),
+    (N_("в {folder} нет sd-server.exe"), N_("в папке движка картинок нет его программы")),
+    (N_("в архиве llama-swap нет llama-swap.exe ({folder})"), N_("в архиве движка нет его программы")),
+    # the speed's measure (the tuning)
+    (N_("рядом с llama-server нет llama-bench ({path}) — {advice}"),
+     N_("рядом с движком нет программы замера скорости — {advice}")),
+    (N_("в команде «{model}» есть макрос llama-swap, который AFO не подставит"),
+     N_("в команде модели есть подстановка движка, которую AFO не подставит")),
+    (N_("«{model}» запускается не llama.cpp или её команда записана в одну строку — подбирать нечего"),
+     N_("эта модель запускается другим движком или её команда записана в одну строку — подбирать нечего")),
+    (N_("в команде «{model}» AFO не разобрала {flags} — запишите в config.yaml число, тогда подбор пойдёт"),
+     N_("AFO не разобрала числа в команде модели — запишите их в файл настроек движка, тогда подбор пойдёт")),
+    (N_("«{model}» убрали из config.yaml, пока шёл замер"),
+     N_("модель убрали из файла настроек движка, пока шёл замер")),
+    (N_("с новыми настройками модель не запустилась ({error}) — конфиг возвращён"),
+     N_("с новыми настройками модель не запустилась — прежние настройки возвращены")),
+    (N_("с новыми настройками модель не запустилась ({error}); возвращать нечего — модели уже нет в config.yaml"),
+     N_("с новыми настройками модель не запустилась; возвращать нечего — модели уже нет в файле настроек движка")),
+    (N_("с новыми настройками модель не запустилась ({error}); прежние настройки уже на месте"),
+     N_("с новыми настройками модель не запустилась; прежние настройки уже на месте")),
+    (N_("с новыми настройками модель не запустилась ({error}); прежние настройки не возвращены — подробности в "
+        "журнале хаба"),
+     N_("с новыми настройками модель не запустилась; прежние настройки не возвращены — подробности в журнале хаба")),
+    (N_("llama-bench не дал замеров — подробности в журнале хаба"),
+     N_("замер скорости ничего не дал — подробности в журнале хаба")),
+    (N_("llama-bench не смог: {error}"), N_("замер скорости не удался")),
+    (N_("llama-server не ответил: {error}"), N_("модель не ответила на замере")),
+    (N_("llama-server не ответил"), N_("модель не ответила на замере")),
+    (N_("llama-server не запустился: {error}"), N_("модель не запустилась на замере")),
+    (N_("llama-server не загрузил модель за {seconds} с"), N_("модель не загрузилась на замере за {seconds} с")),
+    (N_("llama.cpp не взял черновую модель: {error}"), N_("движок не взял черновую модель")),
+    (N_("llama.cpp не стал угадывать слоем MTP модели: {error}"), N_("движок не стал угадывать слоем MTP модели")),
+]  # fmt: skip
+UNKNOWN = N_("движок сообщил об ошибке")  # a text that names the engine's programs and no rule knows
+CLAUSES = (": ", "; ", "(", "\n")  # where the part of a text that says them begins
+
+
+def _shape(text: str) -> re.Pattern[str]:
+    """A text with fields - «llama-swap не принял правку ({problem}) — …» - as a pattern that finds it filled in:
+    a field any text, the last one to the text's end; a field met again - the same text."""
+    parts = list(string.Formatter().parse(text))
+    out, named = [], set()
+    for i, (literal, field, _spec, _conversion) in enumerate(parts):
+        out.append(re.escape(literal))
+        if field is None:
+            continue
+        name = field.split(".")[0].split("[")[0]
+        if name in named:
+            out.append(f"(?P={name})")
+            continue
+        named.add(name)
+        out.append(f"(?P<{name}>.*)" if i == len(parts) - 1 else f"(?P<{name}>.*?)")
+    return re.compile("".join(out), re.S)
+
+
+@cache
+def _said() -> list[tuple[re.Pattern[str], str]]:
+    """ENGINE_SAID as patterns, the hub's text in each language AFO speaks (the hub may speak another than the window
+    for a moment: the person just chose); the longer texts first - a shorter one may stand inside a longer."""
+    found = []
+    for key, line in ENGINE_SAID:
+        texts = {key, *(catalog(code).get(key) or key for code in LANGUAGES if code != SOURCE)}
+        found += [(text, _shape(text), line) for text in texts]
+    return [(pattern, line) for _text, pattern, line in sorted(found, key=lambda f: -len(f[0]))]
+
+
+def _lower(text: str) -> str:
+    return text[:1].lower() + text[1:]
+
+
+def plain(text: str) -> str:
+    """A text with the hub's refusals in it as a person reads it (DirectorIssues 193б): as it is when it names none of
+    the engine's programs or its settings file; else each refusal of the hub's own (ENGINE_SAID) in AFO's words, its
+    fields too, and what still names them - from where its part begins (after «: », «; », «(») - as its usual error's
+    title (`explain`), or «движок сообщил об ошибке». Begins as it began: the hub's texts in lower case, the window's
+    lines with their own words before them. The text itself is for «Подробнее» and the log."""
+    if not text or not DEVELOPMENT.search(text):
+        return text
+    for pattern, line in _said():
+        text = pattern.sub(lambda m, line=line: tr(line, **{k: plain(v or "") for k, v in m.groupdict().items()}),
+                           text)  # fmt: skip
+    found = DEVELOPMENT.search(text)
+    if found is None:
+        return text
+    start = max((i + len(mark) for mark in CLAUSES if (i := text.rfind(mark, 0, found.start())) >= 0), default=0)
+    head, usual = text[:start], explain(text[start:])
+    said = _lower(usual[0]) if usual else tr(UNKNOWN)
+    return head + said + (")" if head.count("(") > head.count(")") else "")

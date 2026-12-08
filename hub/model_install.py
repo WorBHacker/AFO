@@ -158,9 +158,10 @@ PICTURE_VERDICTS = {
 # words, «Установить» refused
 FOREIGN_WORDS = {
     "amd": N_("не для этой видеокарты: формат для видеокарт AMD (ROCm), движок AFO его не читает"),
-    "other": N_("формат другой сборки llama.cpp — движок AFO его не читает"),
+    # (DirectorIssues 193б) said as the engine: «другой движок», not the program's name
+    "other": N_("формат для другого движка — движок AFO его не читает"),
     # (portion 9, step 4) what the first file's table of tensors says, read before the download
-    "removed": N_("формат весов, который llama.cpp больше не читает — движок AFO эту модель не прочтёт"),
+    "removed": N_("формат весов, который движок больше не читает — AFO эту модель не прочтёт"),
     "unknown": N_("формат весов, которого движок AFO не знает — эту модель он не прочтёт"),
 }
 

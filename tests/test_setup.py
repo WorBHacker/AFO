@@ -322,7 +322,10 @@ def test_a_computer_with_nothing_gets_the_engine_by_itself(github, monkeypatch, 
         mine = tmp_path / "mine" / "llama-swap.exe"
         client.app.state.db.call(lambda conn: autostart.set_choice(conn, autostart.START_SETTING, str(mine)))
         checked = client.post("/v1/setup/check").json()
-        assert checked["resources"]["status"] == "own" and str(mine) in checked["resources"]["words"]
+        assert checked["resources"]["status"] == "own" and str(mine) in checked["resources"]["detail"]
+        # (DirectorIssues 193б) the words a person reads say the engine; its program and the path - in the detail
+        assert checked["resources"]["words"].startswith("Движок — ваш собственный")
+        assert "llama-swap" not in checked["resources"]["words"] and str(mine) not in checked["resources"]["words"]
         assert checked["job"]["status"] == "done"  # nothing fetched again
 
 

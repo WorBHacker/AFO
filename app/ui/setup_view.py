@@ -178,11 +178,13 @@ class SetupView(QObject):
         total, done = job.get("total") or 0, job.get("done") or 0
         far = tr("{done} из {total}", done=amount(done), total=amount(total)) if total else ""
         if job["status"] == "starting":
-            text = tr("Запускаю движок…")
+            text = tip = tr("Запускаю движок…")
         else:
             text = tr("Скачиваю программу для локальных моделей…") + (f" {far}" if far else "")
-        return {"text": text, "short": far or text, "percent": done / total if total else 0.0,
-                "tip": job_text(job)}  # fmt: skip
+            # the tip in plain words (DirectorIssues 193б): «llama.cpp b8000 (…) и llama-swap v180» stood in it - the
+            # programs and their numbers are the wizard's, under «Подробнее»
+            tip = tr("Скачиваю движок — {far}", far=far) if far else tr("Скачиваю движок…")
+        return {"text": text, "short": far or text, "percent": done / total if total else 0.0, "tip": tip}
 
     @Property(str, notify=changed)
     def jobStatus(self) -> str:

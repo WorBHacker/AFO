@@ -127,5 +127,6 @@ def test_the_feed_says_so():
 
     payload = {"tool": "ripgrep", "version": "14.1.1", "path": "C:/LocalChat/tools/ripgrep/rg.exe"}
     row = describe({"type": "tools.fetched", "payload": payload}, projects={}, chats={})
-    assert (row["title"], row["detail"]) == ("Поставлен ripgrep 14.1.1 — поиск по проектам теперь быстрый",
-                                             payload["path"])  # fmt: skip
+    # (DirectorIssues 193б) by what it does: the program's name and version are not the person's words, its path is
+    # in the row's detail
+    assert (row["title"], row["detail"]) == ("Поставлена программа быстрого поиска по проектам", payload["path"])

@@ -8,6 +8,7 @@ The hub does the work (hub/model_install.py); this only shows it and asks. Words
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import sys
@@ -20,7 +21,7 @@ from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
 from common import kept_json
 from common.i18n import N_, decimal, language, tr
 from common.llama_memory import RESERVE_BOUNDS
-from common.plain_errors import explain
+from common.plain_errors import explain, plain
 
 from .visual_view import VIDEO_MODES
 
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
 
     from .controller import Controller
 
+log = logging.getLogger("app.ui")
 PURPOSES = [("", N_("Все")), ("chat", N_("Разговоры")), ("code", N_("Код")), ("vision", N_("Понимать картинки")),
             ("image", N_("Рисовать"))]  # fmt: skip
 PICTURES = "pictures:"  # a picture model's row (29.3): no repository of its own - a set of files from several
@@ -447,7 +449,7 @@ def job_state(job: dict[str, Any] | None) -> dict[str, Any]:
     elif job["status"] == "paused":
         line = f"{words} · {pct:.0f} %" + (f" · {progress}" if progress else "")
     elif job["status"] == "failed":
-        line = tr("не вышло: {error}", error=job.get("error") or "").rstrip(": ")
+        line = tr("не вышло: {error}", error=plain(job.get("error") or "")).rstrip(": ")  # 193б: plain words
     else:
         line = words
     return {"id": job["id"], "status": job["status"], "live": job["status"] in (*LIVE, "paused"), "percent": pct,
@@ -506,15 +508,18 @@ def trial_line(jobs: list[dict[str, Any]]) -> str:
 
 
 def with_hint(error: str) -> str:
-    """An install's error with what to do, when it is one of the usual (10.6)."""
-    plain = explain(error) if error else None
-    return f"{error}\n{plain[1]}" if plain and plain[1] not in error else error
+    """An install's error with what to do, when it is one of the usual (10.6) - the hub's refusal in it in plain words
+    (DirectorIssues 193б: «llama-swap не принял новую модель (…) — конфиг возвращён» stood whole; the window's log
+    keeps it), what to do read from the hub's own."""
+    usual = explain(error) if error else None
+    said = plain(error)
+    return f"{said}\n{usual[1]}" if usual and usual[1] not in said else said
 
 
 def trial_text(job: dict[str, Any]) -> str:
     trial = job.get("trial") or {}
-    if trial.get("skipped"):
-        return trial["skipped"]
+    if trial.get("skipped"):  # «llama-swap не отвечает — …»: as the engine (193б)
+        return plain(trial["skipped"])
     if job.get("status") == "done" and trial.get("seconds") is not None:
         parts = [tr("загрузилась и ответила за {seconds} с", seconds=decimal(str(trial["seconds"])))]
         if trial.get("tok_s"):
@@ -1732,8 +1737,10 @@ class InstallView(QObject):
                 self.app.load_studio()  # installed from the empty Studio: it appears there (the Studio's audit, А1)
                 self._catalog = []
                 self._load_catalog()
-            elif job.get("status") == "failed" and before != "failed":
-                self.app.flash(tr("«{name}»: {error}", name=job.get("name"), error=job.get("error")), error=True)
+            elif job.get("status") == "failed" and before != "failed":  # the hub's words whole in the log (193б)
+                log.warning("install of %s failed: %s", job.get("name"), job.get("error"))
+                self.app.flash(tr("«{name}»: {error}", name=job.get("name"), error=plain(job.get("error") or "")),
+                               error=True)  # fmt: skip
             elif job.get("status") == "added" and before not in ("added", "trialwait"):  # in the config now (34.5)
                 if advice := advice_of(job):
                     self.app.flash(tr("«{name}» добавлена. {advice}", name=job.get("name"), advice=advice))

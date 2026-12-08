@@ -163,3 +163,40 @@ def test_a_project_only_local_models_may_see_says_what_to_do():
     for said in (cc, held):
         assert said["title"] == "Проект только для локальных моделей"  # the old code: «Ошибка»
         assert "«Локальные и облачные»" in said["hint"] and "новый чат" in said["hint"]
+
+
+def test_the_hubs_refusals_in_plain_words():
+    """DirectorIssues 193б: a hub's refusal the window puts into its own line is said in AFO's words - each of the
+    hub's own by its line, in the language the hub spoke it; what no rule knows, from where it names the engine's
+    programs on, by its usual error's title; a text that names none of them stays as it is."""
+    from common import i18n
+    from common.i18n import tr
+    from common.plain_errors import plain
+
+    def refused():
+        hub = tr("llama-swap не принял правку ({problem}) — конфиг возвращён",
+                 problem=tr("llama-swap не видит: {models}", models="big"))  # fmt: skip
+        return tr("Не записано: {error}", error=hub)
+
+    assert plain(refused()) == "Не записано: движок не принял новые настройки — прежние возвращены"
+    assert plain(tr("рядом с llama-server нет llama-bench ({path}) — {advice}", path="D:/e/llama-bench.exe",
+                    advice="обновите движок в «Первом запуске»")) == (
+        "рядом с движком нет программы замера скорости — обновите движок в «Первом запуске»")  # fmt: skip
+    taken = tr("порт {port} занят: {name} (pid {pid}) — закройте эту программу, и хаб запустит llama-swap сам",
+               port=8080, name="strata.exe", pid=4242)  # fmt: skip
+    assert plain(tr("llama-swap не запустился: {why}", why=taken)) == (
+        "движок не запустился: место движка занято другой программой: strata.exe — закройте её, и хаб запустит "
+        "движок сам")  # a field the line keeps: said plainly too  # fmt: skip
+    # no rule: from where it names them, the usual error's title - or that the engine said an error
+    assert plain("Не вышло: llama-swap: HTTP 502: CUDA error: out of memory") == "Не вышло: не хватает памяти"
+    assert plain("Не вышло (llama.cpp: что-то новое)") == "Не вышло (движок сообщил об ошибке)"
+    assert plain("хаб не отвечает (ReadTimeout)") == "хаб не отвечает (ReadTimeout)"  # nothing of the engine's
+    i18n.set_language("en")
+    try:  # the hub's English: the same rules
+        engine = "the engine did not accept the new settings — the earlier ones are back"
+        assert plain(refused()) == tr("Не записано: {error}", error=engine)
+        back = tr("с новыми настройками модель не запустилась ({error}) — конфиг возвращён", error="no answer")
+        assert "config" in back
+        assert plain(back) == "the model did not start with the new settings — the earlier settings are back"
+    finally:
+        i18n.set_language("ru")

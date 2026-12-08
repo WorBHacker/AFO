@@ -135,12 +135,13 @@ def llama_swap_line(url: str, answering: bool, taken: dict[str, Any] | None) -> 
     """Does llama-swap answer - and when another program holds its port (23.4), which one and where its file is."""
     title = tr("Движок локальных моделей")
     where = f"llama-swap, {url}"  # the program and its address: for whoever helps
-    if taken:
-        said = tr("порт {port} занят: {name} (pid {pid}, {exe})", port=taken["port"], name=taken["name"],
-                  pid=taken["pid"], exe=taken.get("exe") or "?")  # fmt: skip
+    if taken:  # the engine's place, as the sidebar says it (DirectorIssues 193б); its port, pid, file - in `detail`
+        said = tr("место движка занято другой программой: {name}", name=taken["name"])
         advice = tr("Место движка занято. Закройте {name} — это другая программа с моделью (например, Strata или LM "
                     "Studio): хаб запустит движок сам.", name=taken["name"])  # fmt: skip
-        return _line("llama-swap", title, False, said, advice, where)
+        holder = tr("{name}: порт {port}, pid {pid}, {exe}", name=taken["name"], port=taken["port"], pid=taken["pid"],
+                    exe=taken.get("exe") or "?")  # fmt: skip
+        return _line("llama-swap", title, False, said, advice, f"{where}\n{holder}")
     if answering:
         return _line("llama-swap", title, True, tr("отвечает"), detail=where)
     return _line("llama-swap", title, False, tr("не отвечает"),

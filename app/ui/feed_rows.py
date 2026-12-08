@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Any
 
 from common.i18n import N_, tr
+from common.plain_errors import plain
 
 from .. import presenter
 from . import links_text
@@ -119,10 +120,9 @@ def describe(event: dict[str, Any], *, projects: dict[str, str], chats: dict[str
             note = f" ({p['description']})" if p.get("description") else ""
             return item("projects", "layers", tr("Связь: {a} → {b}, {kind}{note}", a=p.get("a_name"), b=p.get("b_name"),
                                                  kind=kind, note=note))  # fmt: skip
-        case "tools.fetched":  # ripgrep, fetched by the hub when there was none (2026-10-28)
-            what = f"{p.get('tool', '')} {p.get('version', '')}".strip()
-            return item("projects", "search", tr("Поставлен {what} — поиск по проектам теперь быстрый", what=what),
-                        p.get("path", ""))  # fmt: skip
+        case "tools.fetched":  # ripgrep, fetched by the hub when there was none (2026-10-28) - said by what it does
+            # (DirectorIssues 193б), the program by its path in the detail
+            return item("projects", "search", tr("Поставлена программа быстрого поиска по проектам"), p.get("path", ""))
         case "links.proposed":  # the hub looked again by itself after a change (2026-10-28)
             found = p.get("links") or []
             shown = "; ".join(f"{k.get('a')} → {k.get('b')}, {_kind(k.get('kind', ''))}"
@@ -152,7 +152,7 @@ def describe(event: dict[str, Any], *, projects: dict[str, str], chats: dict[str
             level = "error" if run.get("status") == "error" else ""
             title = tr("Агент «{name}»: {status}", name=run.get("profile_name", ""),
                        status=words.get(run.get("status", ""), run.get("status", "")))  # fmt: skip
-            return item("chats", "agent", title, run.get("detail") or "", level)
+            return item("chats", "agent", title, plain(run.get("detail") or ""), level)  # 193б: the engine plainly
         case "file.changed" | "file.reverted":
             change = p.get("change") or {}
             path = change.get("path", "")
@@ -172,7 +172,7 @@ def describe(event: dict[str, Any], *, projects: dict[str, str], chats: dict[str
             return item("projects", "check", tr("Карточка «{name}» подтверждена, версия {version}", name=name,
                                                 version=version))  # fmt: skip
         case "card.failed":
-            return item("projects", "edit", tr("Черновик карточки не составлен"), p.get("detail", ""), "error")
+            return item("projects", "edit", tr("Черновик карточки не составлен"), plain(p.get("detail", "")), "error")
         case "process.stopped":
             return item("processes", "power", tr("Завершён {name} (PID {pid})", name=p.get("name", ""),
                                                  pid=p.get("pid", "")), p.get("cmdline", ""))  # fmt: skip
@@ -203,7 +203,7 @@ def describe(event: dict[str, Any], *, projects: dict[str, str], chats: dict[str
         case "chat.error":
             title = tr("Отказ модели в чате «{chat}»", chat=chat) if p.get("refusal") else \
                 tr("Ошибка в чате «{chat}»", chat=chat)  # fmt: skip
-            return item("chats", "chat", title, p.get("detail", ""), "error")
+            return item("chats", "chat", title, plain(p.get("detail", "")), "error")  # 193б: llama-swap's words
         case "budget.warning" | "budget.exceeded":
             budget = p.get("budget") or {}
             level = "warn" if kind == "budget.warning" else "error"

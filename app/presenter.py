@@ -344,13 +344,16 @@ def gpu_load(status: dict[str, Any] | None) -> str:
 
 
 def _down(local: dict[str, Any], *, with_pid: bool = False) -> str:
-    """llama-swap does not answer - or cannot: another program holds its port (23.4). Said as the engine (193)."""
+    """llama-swap does not answer - or cannot: another program holds its port (23.4). Said as the engine (193): its
+    place taken, by which program - short, the program's name whole in the navigator's width (193б: «место движка
+    занято другой программой: strata.exe» was cut before the name); the port and the pid - in the card's tooltip."""
     taken = local.get("taken_by")
     if not taken:
         return tr("движок не отвечает")
     if with_pid:
-        return tr("порт {port} занят: {name} (pid {pid})", port=taken["port"], name=taken["name"], pid=taken["pid"])
-    return tr("порт {port} занят: {name}", port=taken["port"], name=taken["name"])
+        return tr("место движка занято другой программой: {name} (pid {pid}, порт {port})", port=taken["port"],
+                  name=taken["name"], pid=taken["pid"])  # fmt: skip
+    return tr("место движка занято: {name}", name=taken["name"])
 
 
 def local_model(status: dict[str, Any] | None) -> str:

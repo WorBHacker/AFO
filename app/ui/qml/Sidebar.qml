@@ -535,7 +535,8 @@ Glass {
         width: parent.width - 24
         spacing: Theme.gap.md
 
-        // the machine (Д3.1): the local model in memory (or «видеопамять свободна», or llama-swap not answering), how
+        // the machine (Д3.1): the local model in memory (or «видеопамять свободна», «движок не отвечает», «место движка
+        // занято: strata.exe» - another program on its port, DirectorIssues 193б; the port in the tooltip), how
         // full VRAM and Windows' memory are - in the colour of «внимание» when tight - and a way to give the model's VRAM
         // and RAM back (asked first); the hub's own word on all of it - its tooltip
         Rectangle {

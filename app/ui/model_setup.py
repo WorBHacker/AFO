@@ -19,6 +19,7 @@ from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
 from common.i18n import N_, decimal, tr
 from common.llama_memory import RESERVE_GIB, draft_load, estimate, moe_load, quantized_cache
+from common.plain_errors import plain
 from hub.gateway.base import PRICES_FRESH_DAYS
 
 from .. import presenter
@@ -314,12 +315,27 @@ STRATA_CHOICES = {
 def launch_problem(view: dict[str, Any], whole: str = "") -> str:
     """What the sheet says is wrong beside a model's launch settings: its block's own problem (a one-line
     command, a block the hub cannot read), the numbers of its command the hub did not read (ВО16: `unread`, as
-    the command says them), and what is wrong with the whole file (`whole`: saved not in UTF-8)."""
-    said = [view.get("problem") or ""]
+    the command says them), and what is wrong with the whole file (`whole`: saved not in UTF-8) - the hub's words
+    in plain ones (DirectorIssues 193б: «…правьте config.yaml вручную»)."""
+    said = [plain(view.get("problem") or "")]
     if view.get("unread"):
         said.append(tr("AFO не разобрала в команде модели: {words}. В поле показано обычное значение, а в файле "
                        "написанное остаётся, пока вы не поменяете это поле.", words=view["unread"]))  # fmt: skip
-    return " ".join(s for s in (*said, whole) if s)
+    return " ".join(s for s in (*said, plain(whole)) if s)
+
+
+def launch_problem_more(view: dict[str, Any], whole: str = "", path: str = "") -> str:
+    """«Подробнее» under that problem (193б): the engine's settings file by its name and place, the hub's own words
+    where the line says them otherwise."""
+    if not (view.get("problem") or view.get("unread") or whole):
+        return ""
+    own = [s for s in (view.get("problem") or "", whole) if s and plain(s) != s]
+    return "\n".join([*own, tr("Файл настроек движка: {path}", path=path) if path else ""]).strip()
+
+
+def hub_words(text: str) -> str:
+    """A hub's refusal as it said it, for «Подробнее» (193б) - when the line says it in other words; else ''."""
+    return text if text and plain(text) != text else ""
 
 
 def strata_draft(view: dict[str, Any]) -> dict[str, str]:
@@ -393,7 +409,7 @@ def moe_text(state: dict[str, Any], model_id: str, launch: dict[str, Any]) -> tu
     result = ((state.get("results") or {}).get(model_id) or {}).get("moe") or {}
     where = experts_words(launch)
     if result.get("status") == "failed":
-        return tr("Эксперты MoE не подобраны: {error}", error=result.get("error") or ""), "error"
+        return tr("Эксперты MoE не подобраны: {error}", error=plain(result.get("error") or "")), "error"
     if result.get("status") in ("better", "same") and result.get("placed") == placement(launch):
         before, after = result.get("before") or {}, result.get("after") or {}
         if result.get("kind") == "now":
@@ -536,7 +552,7 @@ def launch_estimate(draft: dict[str, str], view: dict[str, Any], vram_total_mib:
 
 def check_text(result: dict[str, Any]) -> str:
     if not result.get("ok"):
-        return tr("Не ответила: {error}", error=result.get("error") or result.get("text") or tr("нет ответа"))
+        return tr("Не ответила: {error}", error=plain(result.get("error") or result.get("text") or tr("нет ответа")))
     parts = [tr("«{text}»", text=result.get("text") or "…")]
     if result.get("ttft_s") is not None:
         parts.append(tr("первое слово через {seconds} с", seconds=result["ttft_s"]))
@@ -596,7 +612,7 @@ def spec_text(state: dict[str, Any], model_id: str, launch: dict[str, Any], draf
         if drafting.get("looking"):  # 0.1.15 step 6: from the first second of «Ускорить»
             return tr("Ищу черновую модель для ускорения на Hugging Face…"), ""
         if drafting.get("error"):
-            return tr("Черновая модель не скачалась: {error}", error=drafting["error"]), "error"
+            return tr("Черновая модель не скачалась: {error}", error=plain(drafting["error"])), "error"
         if drafting.get("total"):
             return tr("Качаю черновую модель {name}: {done} из {total}…", name=drafting.get("name") or "",
                       done=rows.mb(drafting.get("done") or 0), total=rows.mb(drafting["total"])), ""  # fmt: skip
@@ -608,7 +624,7 @@ def spec_text(state: dict[str, Any], model_id: str, launch: dict[str, Any], draf
             return tr("Эта версия движка не умеет угадывать вперёд — {advice}.", advice=spec["advice"]), ""
         return tr("Эта версия движка не умеет угадывать вперёд — обновите движок в «Первом запуске»."), ""
     if spec.get("status") == "failed":
-        return tr("Ускорение не подобрано: {error}", error=spec.get("error") or ""), "error"
+        return tr("Ускорение не подобрано: {error}", error=plain(spec.get("error") or "")), "error"
     if spec.get("status") in ("better", "same") and (spec.get("kind") == "none") == (not kinds):
         if spec["kind"] == "none":
             text = tr("Угадывание вперёд не дало выигрыша — выключено (ответ {speed} ток/с).",
@@ -715,7 +731,7 @@ def tune_text(state: dict[str, Any], model_id: str) -> str:
     if result.get("status") == "same":
         return tr("Замерено {when}: эти настройки и так самые быстрые — ответ {speed} ток/с.", when=when,
                   speed=speed(result.get("after"), "tg"))  # fmt: skip
-    return tr("Не подобрано ({when}): {error}", when=when, error=result.get("error") or "")
+    return tr("Не подобрано ({when}): {error}", when=when, error=plain(result.get("error") or ""))
 
 
 class ModelSetup(QObject):
@@ -761,6 +777,10 @@ class ModelSetup(QObject):
         self._vram_mib: int | None = None
         self._reserve_gib: float | None = None  # the video memory a model may not count on, the hub's (38.3)
         self._launch_status = ""
+        # (193б) a line said in plain words -> the hub's own, for its «Подробнее»: shown while that line is
+        self._launch_more: tuple[str, str] = ("", "")
+        self._check_more: tuple[str, str] = ("", "")
+        self._config_path = ""  # the engine's settings file, as the hub's listing names it: «Подробнее» of a problem
         self._launch_failed = False  # the launch's status says it went wrong: red
         self._launch_asked = False  # llama-swap's config is being read for this model (stage 40: where its context is)
         self._launch_busy = False
@@ -842,6 +862,7 @@ class ModelSetup(QObject):
         return {"engine": view.get("engine", ""), "editable": bool(view.get("editable")),
                 "profile": view.get("profile", ""), "file": view.get("file", ""), "mmproj": view.get("mmproj", ""),
                 "problem": launch_problem(view, self._config_problem),
+                "problemMore": launch_problem_more(view, self._config_problem, self._config_path),
                 "strata": bool(view.get("strata"))} if view else {}  # fmt: skip
 
     @Property("QVariantMap", notify=changed)
@@ -887,7 +908,8 @@ class ModelSetup(QObject):
 
         def failed(error: Exception) -> None:
             self._launch_busy = False
-            self._launch_status, self._launch_failed = tr("Не изменено: {error}", error=error), True
+            self._launch_status, self._launch_failed = tr("Не изменено: {error}", error=plain(str(error))), True
+            self._launch_more = (self._launch_status, hub_words(str(error)))
             self.changed.emit()
 
         self.app.call_or_fail(lambda: self.app.client.strata_settings(ref, changes), done, failed)
@@ -976,6 +998,12 @@ class ModelSetup(QObject):
     def launchStatus(self) -> str:
         return self._launch_status
 
+    @Property(str, notify=changed)
+    def launchMore(self) -> str:
+        """«Подробнее» of the launch's line (193б): the hub's refusal as it said it - while that line stands."""
+        line, more = self._launch_more
+        return more if line == self._launch_status else ""
+
     @Property(bool, notify=changed)
     def launchFailed(self) -> bool:
         return self._launch_failed
@@ -1007,6 +1035,7 @@ class ModelSetup(QObject):
             self._vram_mib = listing.get("vram_total_mib")
             self._reserve_gib = listing.get("vram_reserve_gib")
             self._config_problem = listing.get("problem") or ""
+            self._config_path = listing.get("path") or ""
             self._launch_asked = False
             self.changed.emit()
             self.launchFieldsChanged.emit(True)
@@ -1104,9 +1133,10 @@ class ModelSetup(QObject):
             self.launchFieldsChanged.emit(False)  # as written; the field typed in meanwhile keeps what it has
             self.app.load_models()
 
-        def failed(error: Exception) -> None:
+        def failed(error: Exception) -> None:  # the hub's refusal in plain words, as it said it under «Подробнее»
             self._launch_busy = False
-            self._launch_status, self._launch_failed = tr("Не записано: {error}", error=error), True
+            self._launch_status, self._launch_failed = tr("Не записано: {error}", error=plain(str(error))), True
+            self._launch_more = (self._launch_status, hub_words(str(error)))
             self.changed.emit()
 
         self.app.call_or_fail(lambda: self.app.client.change_llama_model(ref, changes), done, failed)
@@ -1126,19 +1156,23 @@ class ModelSetup(QObject):
             if result.get("over"):  # it answered from the shared memory the video card's driver lent it (stage 28)
                 said += tr(". Не поместилась в видеопамять и ответила из общей памяти — в разы медленнее. Оценка: "
                            "{estimate}", estimate=result["over"])  # fmt: skip
-            if result.get("restored"):  # (193) the copy it came back from - its path - is the hub's log's
-                said += tr(". Модель не запустилась — прежние настройки запуска возвращены")
+            if result.get("restored"):  # (193) the copy it came back from - its path - is the hub's log's; that it
+                # did not start the line has said already, in plain words (193б)
+                said += tr(". Прежние настройки запуска возвращены")
                 if self._model == model_id:
                     self._load_launch(model_id)
             if result.get("not_restored"):  # ВО15: nothing was put back, and the hub says why - shown, not dropped
-                said += ". " + tr("Прежние настройки не вернулись: {why}", why=result["not_restored"])
+                said += ". " + tr("Прежние настройки не вернулись: {why}", why=plain(result["not_restored"]))
             self._launch_status = said
+            own = (hub_words(result.get(key) or "") for key in ("error", "not_restored"))
+            self._launch_more = (said, "\n".join(filter(None, own)))
             self._launch_failed = not result.get("ok") or bool(result.get("restored") or result.get("over"))
             self.changed.emit()
 
         def failed(error: Exception) -> None:
             self._launch_busy = False
-            self._launch_status, self._launch_failed = tr("Не проверено: {error}", error=error), True
+            self._launch_status, self._launch_failed = tr("Не проверено: {error}", error=plain(str(error))), True
+            self._launch_more = (self._launch_status, hub_words(str(error)))
             self.changed.emit()
 
         self.app.call_or_fail(lambda: self.app.client.trial_llama_model(ref), done, failed)
@@ -1257,6 +1291,15 @@ class ModelSetup(QObject):
     def tuneText(self) -> str:
         return tune_text(self._tune, self._tune_id())
 
+    def _result(self) -> dict[str, Any]:
+        return (self._tune.get("results") or {}).get(self._tune_id()) or {}
+
+    @Property(str, notify=tuneChanged)
+    def tuneMore(self) -> str:
+        """«Подробнее» of the tuning's line (193б): a failure as the hub said it («llama-bench не смог: …»)."""
+        result = self._result()
+        return hub_words(result.get("error") or "") if result.get("status") == "failed" else ""
+
     @Property(str, notify=changed)
     def tuneTone(self) -> str:
         result = (self._tune.get("results") or {}).get(self._tune_id()) or {}
@@ -1281,6 +1324,15 @@ class ModelSetup(QObject):
     def specTone(self) -> str:
         return spec_text(self._tune, self._tune_id(), self._launch, self._drafting)[1]
 
+    @Property(str, notify=draftingChanged)
+    def specMore(self) -> str:
+        """«Подробнее» of the guessing ahead's line (193б): its draft's or its measure's failure as the hub said it."""
+        drafting = self._drafting
+        if drafting.get("model_id") == self._tune_id() and drafting.get("error"):
+            return hub_words(drafting["error"])
+        spec = self._result().get("spec") or {}
+        return hub_words(spec.get("error") or "") if spec.get("status") == "failed" else ""
+
     @Property(str, notify=changed)
     def moeText(self) -> str:
         return moe_text(self._tune, self._tune_id(), self._launch)[0]
@@ -1288,6 +1340,12 @@ class ModelSetup(QObject):
     @Property(str, notify=changed)
     def moeTone(self) -> str:
         return moe_text(self._tune, self._tune_id(), self._launch)[1]
+
+    @Property(str, notify=changed)
+    def moeMore(self) -> str:
+        """«Подробнее» of the experts' line (193б): their measure's failure as the hub said it."""
+        moe = self._result().get("moe") or {}
+        return hub_words(moe.get("error") or "") if moe.get("status") == "failed" else ""
 
     @Property(bool, notify=changed)
     def specOn(self) -> bool:
@@ -1431,6 +1489,12 @@ class ModelSetup(QObject):
     def checkText(self) -> str:
         return self._check
 
+    @Property(str, notify=changed)
+    def checkMore(self) -> str:
+        """«Подробнее» of the check's line (193б): the hub's refusal as it said it, while that line stands."""
+        line, more = self._check_more
+        return more if line == self._check else ""
+
     @Property(bool, notify=changed)
     def checkFailed(self) -> bool:
         return self._check_failed
@@ -1476,7 +1540,7 @@ class ModelSetup(QObject):
 
         def failed(error: Exception) -> None:
             self._probing = False
-            self._probe = (model_id, tr("Не проверено: {error}", error=error), True)
+            self._probe = (model_id, tr("Не проверено: {error}", error=plain(str(error))), True)
             self.changed.emit()
 
         self.app.call_or_fail(lambda: self.app.client.probe_tools(model_id), done, failed)
@@ -1636,11 +1700,13 @@ class ModelSetup(QObject):
             self._checking = False
             if self._model == model_id:
                 self._check, self._check_failed = check_text(result), not result.get("ok")
+                self._check_more = (self._check, hub_words(result.get("error") or ""))
             self.changed.emit()
 
         def failed(error: Exception) -> None:
             self._checking = False
-            self._check, self._check_failed = tr("Не проверено: {error}", error=error), True
+            self._check, self._check_failed = tr("Не проверено: {error}", error=plain(str(error))), True
+            self._check_more = (self._check, hub_words(str(error)))
             self.changed.emit()
 
         self.app.call_or_fail(lambda: self.app.client.check_model(model_id), done, failed)

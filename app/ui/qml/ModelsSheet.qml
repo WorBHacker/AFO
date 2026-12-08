@@ -101,25 +101,61 @@ SettingsPage {
         LaunchText { input: launchInput; fieldId: launchRow.fieldId }
     }
     // what a button set going or what came of it, under the row it belongs to: the words whole, wrapped - a row with no
-    // name of its own, seen while it says something; the dots of a wait while its words end in «…»
+    // name of its own, seen while it says something; the dots of a wait while its words end in «…». `detail`
+    // (DirectorIssues 193б): the hub's own words of a refusal the line says plainly, the engine's file by its name -
+    // under «Подробнее» after the line
     component Said: SettingRow {
         id: said
         property string text
         property string lineName
+        property string detail
+        property bool detailShown: false
         property color tone: Theme.p.text_soft
         property int size: Theme.font.md
         below: true
         visible: text !== ""
-        Text {
-            objectName: said.lineName
+        onDetailChanged: detailShown = false
+        Column {
             width: parent.width
-            wrapMode: Text.Wrap
-            text: said.text
-            leftPadding: saidDots.room
-            WaitDots { id: saidDots }
-            color: said.tone
-            font.family: Theme.uiFont
-            font.pixelSize: said.size
+            spacing: Theme.gap.xxs
+            Text {
+                objectName: said.lineName
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: said.text
+                leftPadding: saidDots.room
+                WaitDots { id: saidDots }
+                color: said.tone
+                font.family: Theme.uiFont
+                font.pixelSize: said.size
+            }
+            Text {
+                objectName: "saidMore"
+                visible: said.detail !== ""
+                text: said.detailShown ? qsTr("Скрыть") : qsTr("Подробнее")
+                color: saidMoreMouse.containsMouse ? Theme.p.accent_hover : Theme.p.link
+                font.family: Theme.uiFont
+                font.pixelSize: Theme.font.sm
+                MouseArea {
+                    id: saidMoreMouse
+                    anchors.fill: parent
+                    anchors.margins: -4
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: said.detailShown = !said.detailShown
+                }
+            }
+            Text {
+                objectName: "saidMoreText"
+                visible: said.detailShown && said.detail !== ""
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: said.detail
+                color: Theme.p.muted
+                font.family: Theme.uiFont
+                font.pixelSize: Theme.font.sm
+                lineHeight: 1.15
+            }
         }
     }
     component Prompt: Rectangle {
@@ -536,6 +572,7 @@ SettingsPage {
         Said {
             lineName: "modelCheck"
             text: ModelSetup.checkText
+            detail: ModelSetup.checkMore
             tone: ModelSetup.checkFailed ? Theme.p.error : Theme.p.text_soft
         }
     }
@@ -619,7 +656,9 @@ SettingsPage {
                 }
             }
             Said {  // a block the window does not edit: a one-line command, or one the hub cannot read
+                lineName: "launchProblem"
                 text: ModelSetup.launch.problem || ""
+                detail: ModelSetup.launch.problemMore || ""  // the file's name, the hub's words (193б)
                 tone: Theme.p.warn
                 size: Theme.font.sm
             }
@@ -788,6 +827,7 @@ SettingsPage {
             Said {
                 lineName: "launchStatus"
                 text: ModelSetup.launchStatus
+                detail: ModelSetup.launchMore
                 tone: ModelSetup.launchFailed ? Theme.p.error : Theme.p.text_soft
                 size: Theme.font.sm
             }
@@ -824,11 +864,13 @@ SettingsPage {
                 Said {
                     lineName: "tuneText"
                     text: ModelSetup.tuneText
+                    detail: ModelSetup.tuneMore
                     tone: ModelSetup.tuneTone === "error" ? Theme.p.error : ModelSetup.tuneTone === "ok" ? Theme.p.ok : Theme.p.text_soft
                 }
                 Said {
                     lineName: "moeText"
                     text: ModelSetup.moeText
+                    detail: ModelSetup.moeMore
                     tone: ModelSetup.moeTone === "error" ? Theme.p.error : ModelSetup.moeTone === "ok" ? Theme.p.ok : Theme.p.text_soft
                 }
                 SettingRow {
@@ -882,6 +924,7 @@ SettingsPage {
                 Said {
                     lineName: "specText"
                     text: ModelSetup.specText
+                    detail: ModelSetup.specMore
                     tone: ModelSetup.specTone === "error" ? Theme.p.error : ModelSetup.specTone === "ok" ? Theme.p.ok : Theme.p.text_soft
                 }
             }

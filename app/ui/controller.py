@@ -27,6 +27,7 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication
 from common import i18n
 from common.i18n import N_, tr
 from common.paths import DataPaths
+from common.plain_errors import plain
 
 from .. import palette, presenter
 from ..events import EventThread
@@ -2967,5 +2968,7 @@ class Controller(QObject):
 
     @Slot(str)
     def show_error(self, message: str) -> None:
+        """An error's flash: a hub's refusal in it in plain words (DirectorIssues 193б: «llama-swap не принял правку
+        (…) — конфиг возвращён» stood in it whole); the log keeps it whole, for whoever helps."""
         log.warning("%s", message)
-        self.flash(message, error=True, ms=10000)
+        self.flash(plain(message), error=True, ms=10000)

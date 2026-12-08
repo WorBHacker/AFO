@@ -2632,7 +2632,7 @@ def test_a_variant_whose_weights_the_engine_does_not_read_is_refused_before_its_
                                              "folder": str(tmp_path / "models")})  # fmt: skip
 
     engine("b11899")
-    for quant, words in (("Q4_K_M", "которого движок AFO не знает"), ("Q4_0", "llama.cpp больше не читает")):
+    for quant, words in (("Q4_K_M", "которого движок AFO не знает"), ("Q4_0", "движок больше не читает")):
         refused = install(quant)
         assert refused.status_code == 422 and words in refused.json()["detail"], refused.text
     assert hub.get("/v1/install/jobs").json()["jobs"] == []  # nothing started
