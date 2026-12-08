@@ -7,7 +7,8 @@ title (З28), the keys said as a Mac says them (З29), and the menu bar's «На
   the title as tall as the window's own bars (TitleBar, the navigator's brand row: 52 points), so the lights stand in
   their middle - AppKit's own title is 28 points, and the lights sat at the bars' top. Through ctypes, as
   `computer_view_mac` (no pyobjc in the program).
-- The keys: Qt takes Ctrl in a shortcut for ⌘ on a Mac, so the window's Ctrl+K is ⌘K - only the words said Ctrl.
+- The keys: Qt takes Ctrl in a shortcut for ⌘ on a Mac, so the window's Ctrl+K is ⌘K - only the words said Ctrl;
+  Qt's Meta is the key marked Control there, ⌃ (the terminals' ⌃`: ⌘` is the system's next window of AFO).
 - The menu bar: «Настройки…» (⌘,) and «Завершить AFO» (⌘Q) in AFO's own menu, where every Mac program has them; Qt
   puts an action of their roles there and names it in the language of the window (qtbase's translations). ⌘Q is the
   tray's «Выход»: everything stops.
@@ -37,18 +38,18 @@ TITLE_POINTS = 52  # the window's own bars: TitleBar.qml, the navigator's brand 
 UNIFIED = 3  # NSWindowToolbarStyleUnified: the title and the toolbar in one bar of 52 points
 TITLE_HIDDEN = 1  # NSWindowTitleHidden: the window's title is AFO's own bar's
 # a key as a Mac says it: its modifiers in the Mac's order (⌃⌥⇧⌘), then the key itself
-_MODIFIERS = {"Ctrl": "⌘", "Alt": "⌥", "Shift": "⇧"}
+_MODIFIERS = {"Ctrl": "⌘", "Alt": "⌥", "Shift": "⇧", "Meta": "⌃"}  # Qt's names: Meta is the key marked Control
 _ORDER = "⌃⌥⇧⌘"
 _KEYS = {"Enter": "↩", "Esc": "⎋", "Tab": "⇥", "Backspace": "⌫", "Del": "⌦"}
 _SHORTCUT = re.compile(
-    r"\b((?:(?:Ctrl|Alt|Shift)[+ ])+)"  # the modifiers, then one key: a word, an arrow, a sign
+    r"\b((?:(?:Ctrl|Alt|Shift|Meta)[+ ])+)"  # the modifiers, then one key: a word, an arrow, a sign
     r"(Enter|Esc|Tab|Backspace|Del|Space|F\d{1,2}|[→←↑↓]|[A-Za-z0-9](?![A-Za-z0-9])|[,.`/\\\[\];'=-])"
 )
 
 
 def mac_keys(text: str) -> str:
-    """«Поиск и команды (Ctrl+K)» -> «Поиск и команды (⌘K)», «Ctrl Shift A» -> «⇧⌘A», «Ctrl+Alt+Enter» -> «⌥⌘↩».
-    A word that only begins with a key's letter («Ctrl+click») is left as it is."""
+    """«Поиск и команды (Ctrl+K)» -> «Поиск и команды (⌘K)», «Ctrl Shift A» -> «⇧⌘A», «Ctrl+Alt+Enter» -> «⌥⌘↩»,
+    «Meta Shift `» -> «⌃⇧`». A word that only begins with a key's letter («Ctrl+click») is left as it is."""
 
     def said(match: re.Match) -> str:
         found = {_MODIFIERS[m] for m in re.split(r"[+ ]", match.group(1)) if m}

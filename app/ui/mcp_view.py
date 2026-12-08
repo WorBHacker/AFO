@@ -6,6 +6,7 @@ Connections sheet holds.
 
 from __future__ import annotations
 
+import sys
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
@@ -137,6 +138,9 @@ class McpView(QObject):
             self.added.emit()
             if server.get("state") == "error":
                 self.app.flash(tr("Сервер «{name}» добавлен, но не запустился", name=server["name"]), error=True)
+            elif server.get("kept") is False and sys.platform == "darwin":  # a Mac's store is the Keychain (M1.6)
+                self.app.flash(tr("Сервер «{name}» добавлен, но его ключи работают до перезапуска хаба: Связка ключей "
+                                  "недоступна", name=server["name"]), error=True)  # fmt: skip
             elif server.get("kept") is False:  # (ВО115) its keys: in the hub's memory, Windows' store did not open
                 self.app.flash(tr("Сервер «{name}» добавлен, но его ключи работают до перезапуска хаба: хранилище "
                                   "паролей Windows недоступно", name=server["name"]), error=True)  # fmt: skip
@@ -160,7 +164,10 @@ class McpView(QObject):
 
         def done(server: dict[str, Any]) -> None:
             self.envSaved.emit(name)
-            if isinstance(server, dict) and server.get("kept") is False:  # (ВО115) Windows' store did not open
+            if isinstance(server, dict) and server.get("kept") is False and sys.platform == "darwin":  # the Keychain
+                self.app.flash(tr("Ключи сервера «{name}» работают до перезапуска хаба: Связка ключей недоступна; "
+                                  "сервер перезапущен", name=name), error=True)  # fmt: skip
+            elif isinstance(server, dict) and server.get("kept") is False:  # (ВО115) Windows' store did not open
                 self.app.flash(tr("Ключи сервера «{name}» работают до перезапуска хаба: хранилище паролей Windows "
                                   "недоступно; сервер перезапущен", name=name), error=True)  # fmt: skip
             else:

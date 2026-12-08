@@ -92,7 +92,8 @@ Column {
                 objectName: "scheduleFolder"
                 width: parent.width - pattern.width - choose.width - 16
                 text: panel.d.folder
-                placeholderText: qsTr("Папка, например D:\\Входящие")
+                // a Mac's folder as its home names it: the hub reads ~ (hub/schedule.py)
+                placeholderText: Qt.platform.os === "osx" ? qsTr("Папка, например ~/Downloads") : qsTr("Папка, например D:\\Входящие")
                 onEditingFinished: Schedules.setField("folder", text)
             }
             Field {

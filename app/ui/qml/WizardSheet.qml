@@ -46,9 +46,10 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
 
     SettingCard {
         title: qsTr("Этот компьютер")
-        // the card AFO runs on is the first (the fix after 0.1.15); the others under «Подробнее»
+        // the card AFO runs on is the first (the fix after 0.1.15); the others under «Подробнее»; a Mac's is its chip's
+        // graphics (M2.1)
         SettingRow {
-            title: qsTr("Видеокарта")
+            title: Qt.platform.os === "osx" ? qsTr("Графика чипа") : qsTr("Видеокарта")
             hint: Setup.cards.length > 0 ? Setup.cards[0] : ""
             more: Setup.cards.length > 1 ? qsTr("Ещё: %1").arg(Setup.cards.slice(1).join("; ")) : ""
         }
@@ -98,7 +99,7 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         SettingRow {
             visible: Setup.needed && Setup.jobStatus !== "downloading" && Setup.jobStatus !== "starting"
             title: qsTr("Вариант для этого компьютера")
-            hint: qsTr("AFO подобрал его по видеокарте")
+            hint: Qt.platform.os === "osx" ? qsTr("AFO подобрал его по графике чипа") : qsTr("AFO подобрал его по видеокарте")
             more: Setup.why
             below: true
             Segmented {

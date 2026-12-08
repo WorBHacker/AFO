@@ -240,7 +240,9 @@ Column {
             objectName: "mcpNewTarget"
             width: parent.width
             font.family: Theme.monoFont
-            placeholderText: qsTr("Команда (npx -y @modelcontextprotocol/server-filesystem D:/Docs) или адрес https://…/mcp")
+            // a Mac's folder under its home: server-filesystem reads ~ itself
+            placeholderText: Qt.platform.os === "osx" ? qsTr("Команда (npx -y @modelcontextprotocol/server-filesystem ~/Documents) или адрес https://…/mcp")
+                                                      : qsTr("Команда (npx -y @modelcontextprotocol/server-filesystem D:/Docs) или адрес https://…/mcp")
         }
         Field {
             id: newEnv

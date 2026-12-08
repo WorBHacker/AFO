@@ -337,24 +337,23 @@ def hub_port(base_url: str | None) -> str:
 
 
 def vram_meter(status: dict[str, Any] | None) -> tuple[float, str] | None:
+    """A card's video memory. None on a Mac's chip (M2.1): its graphics has none of its own - what it holds is in the
+    RAM the memory meter shows, one memory said once (Design.md, «Правила минимализма», 1); Metal's share of it is in
+    the card's tooltip (status_text)."""
     gpu = (status or {}).get("gpu")
-    if not gpu or not gpu.get("vram_total_mib"):
+    if not gpu or not gpu.get("vram_total_mib") or gpu.get("unified"):
         return None
     ratio = gpu["vram_used_mib"] / gpu["vram_total_mib"]
     return ratio, tr("{used:.1f}/{total:.1f} ГБ", used=gpu["vram_used_mib"] / 1024, total=gpu["vram_total_mib"] / 1024)
 
 
-def vram_label(status: dict[str, Any] | None) -> str:
-    """The first meter's word: a Mac's chip has no video memory of its own (M2.1)."""
-    return "GPU" if ((status or {}).get("gpu") or {}).get("unified") else "VRAM"
-
-
 def commit_meter(status: dict[str, Any] | None) -> tuple[float, str] | None:
-    """Windows' commit (RAM + page file); a Mac's RAM - it has no commit limit (M2.1)."""
+    """Windows' commit (RAM + page file); a Mac's RAM - it has no commit limit (M2.1). Whole numbers, both: the
+    tooltip has the tenths."""
     memory = (status or {}).get("memory")
     if memory and "commit_limit_gib" not in memory and memory.get("ram_total_gib"):
         used, total = memory["ram_used_gib"], memory["ram_total_gib"]
-        return used / total, tr("{used:.1f}/{total:.1f} ГБ", used=used, total=total)
+        return used / total, tr("{used:.0f}/{total:.0f} ГБ", used=used, total=total)
     if not memory or not memory.get("commit_limit_gib"):
         return None
     ratio = memory["commit_used_gib"] / memory["commit_limit_gib"]

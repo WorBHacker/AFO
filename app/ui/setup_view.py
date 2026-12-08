@@ -10,6 +10,7 @@ and the wizard stays closed; once the engine is in, the wizard opens at «Пер
 from __future__ import annotations
 
 import contextlib
+import sys
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
@@ -42,6 +43,8 @@ def card_rows(cards: list[dict[str, Any]]) -> list[str]:
         else:
             memory = tr("память общая с ОЗУ")
         out.append(f"{c['name']} — {memory}")
+    if not out and sys.platform == "darwin":  # a Mac with no Metal (a virtual one): its chip's graphics in its words
+        return [tr("Графика чипа не найдена")]
     return out or [tr("Видеокарта не найдена")]
 
 

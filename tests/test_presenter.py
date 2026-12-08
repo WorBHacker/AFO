@@ -69,8 +69,9 @@ def test_status_line_and_commit_warning():
 
 
 def test_a_macs_status_is_its_chip_and_its_ram():
-    """M2.1: a Mac's graphics holds what Metal lets it of the RAM - «GPU», not «VRAM»; no commit limit: the second
-    meter is the RAM, the swap is said when there is one, «tight» is the RAM's last RAM_TIGHT_GIB."""
+    """M2.1: a Mac's graphics holds what Metal lets it of the RAM - «GPU», not «VRAM», in the card's tooltip; no commit
+    limit: the swap is said when there is one, «tight» is the RAM's last RAM_TIGHT_GIB. М2 (2026-12-09): the card's
+    line has one meter - the RAM, in whole numbers as Windows' «Память 40/79 ГБ»: Metal's share is of that memory."""
     status = {
         "gpu": {"name": "Apple M1 Pro", "vram_used_mib": 6144, "vram_total_mib": 12124, "util_pct": 9, "temp_c": None,
                 "unified": True},
@@ -82,10 +83,9 @@ def test_a_macs_status_is_its_chip_and_its_ram():
     assert "ОЗУ 9.7/16.0 ГБ, подкачка 1.2 ГБ" in line and "выделено" not in line
     status["memory"]["swap_used_gib"] = 0.0
     assert "ОЗУ 9.7/16.0 ГБ  │" in presenter.status_text(status)  # no swap: not a word of it
-    assert presenter.commit_meter(status) == (9.7 / 16.0, "9.7/16.0 ГБ")
-    assert presenter.vram_meter(status) == (6144 / 12124, "6.0/11.8 ГБ")
+    assert presenter.commit_meter(status) == (9.7 / 16.0, "10/16 ГБ")
+    assert presenter.vram_meter(status) is None  # one memory, one meter: its graphics' share - the tooltip's
     assert presenter.gpu_load(status) == "GPU 9%"
-    assert presenter.vram_label(status) == "GPU" and presenter.vram_label({"gpu": {"vram_total_mib": 1}}) == "VRAM"
     assert presenter.local_model(status) == "модель не загружена"  # not «видеопамять»: a Mac has none of its own
     assert not presenter.commit_is_tight(status)
     status["memory"]["ram_used_gib"] = 16.0 - presenter.RAM_TIGHT_GIB + 0.1

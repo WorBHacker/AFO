@@ -1,6 +1,7 @@
 """Long words do not break the window (stage 37): a name from the data wraps or ends in «…» inside what holds it."""
 
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -256,12 +257,16 @@ def test_the_machines_memory_line_is_whole_in_the_narrowest_navigator(qapp):  # 
 
 
 def test_the_search_box_stays_clear_of_the_buttons_in_the_title_bar(long_named):
-    """And the capsule (Д3.2) between the title and the search: the long title gives way to it."""
+    """And the capsule (Д3.2) between the title and the search: the long title gives way to it. A Mac (Д8.2): the
+    window's buttons are AppKit's, on the left - the search keeps its 16 points from the bar's right edge."""
     quick, _ = long_named
     root = quick.window.contentItem()
     settle(quick)
     search, buttons = item_named(root, "titleSearch"), item_named(root, "titleButtons")
-    assert box(search).right() <= box(buttons).left()
+    if sys.platform == "darwin":
+        assert not buttons.isVisible() and box(search).right() <= box(search.parentItem()).right() - 16
+    else:
+        assert buttons.isVisible() and box(search).right() <= box(buttons).left()
     capsule, words = item_named(root, "activityCapsule"), item_named(root, "titleWords")
     assert box(words).right() <= box(capsule).left() and box(capsule).right() <= box(search).left()
     for text in texts_in(words):

@@ -765,9 +765,8 @@ def status_parts(status: dict[str, Any] | None) -> dict[str, Any]:
     return {
         "local": presenter.local_model(status) if status else "",
         "vram": vram[0] if vram else 0.0,
-        "vramText": vram[1] if vram else "—",
-        "vramLabel": presenter.vram_label(status),  # a Mac's chip: «GPU» - no video memory of its own (M2.1)
-        "unified": bool(((status or {}).get("gpu") or {}).get("unified")),  # ... and the picker's words (M2.2)
+        "vramText": vram[1] if vram else "—",  # a Mac's chip: none - one memory, said by «Память» (M2.1)
+        "unified": bool(((status or {}).get("gpu") or {}).get("unified")),  # a Mac's chip: its words (M2.2)
         "commit": commit[0] if commit else 0.0,
         "commitText": commit[1] if commit else "—",
         "commitWarn": presenter.commit_is_tight(status),

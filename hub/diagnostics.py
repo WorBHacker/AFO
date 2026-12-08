@@ -157,6 +157,10 @@ def llama_swap_line(url: str, answering: bool, taken: dict[str, Any] | None) -> 
         return _line("llama-swap", title, False, said, advice, f"{where}\n{holder}")
     if answering:
         return _line("llama-swap", title, True, tr("отвечает"), detail=where)
+    if sys.platform == "darwin":  # the page's name on a Mac: its menu bar, not a tray
+        return _line("llama-swap", title, False, tr("не отвечает"),
+                     tr("Включите «Хаб сам запускает движок» в «Настройки → Запуск и строка меню» и перезапустите "
+                        "хаб; если движка ещё нет — «Первый запуск»."), where)  # fmt: skip
     return _line("llama-swap", title, False, tr("не отвечает"),
                  tr("Включите «Хаб сам запускает движок» в «Настройки → Запуск и трей» и перезапустите хаб; если "
                     "движка ещё нет — «Первый запуск»."), where)  # fmt: skip
@@ -197,7 +201,9 @@ def _local_lines(paths: Any, url: str, answering: bool, taken: dict[str, Any] | 
     try:
         text = llama_config.shown(config)[0]
     except OSError:
-        advice = tr("Укажите его в «Настройки → Запуск и трей» или поставьте движок в «Первом запуске».")
+        advice = tr("Укажите его в «Настройки → Запуск и строка меню» или поставьте движок в «Первом запуске».") \
+            if sys.platform == "darwin" else \
+            tr("Укажите его в «Настройки → Запуск и трей» или поставьте движок в «Первом запуске».")  # fmt: skip
         lines.append(_line("config", tr("Файл настроек движка"), False, tr("нет файла {path}", path=config), advice))
     program = _server_program(text) if text else None
     if text:

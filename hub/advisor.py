@@ -53,9 +53,11 @@ def advise(
     project_ids: list[str] | None = None,
     priority: str = "balanced",
     loaded: set[str] | None = None,
+    unified: bool = False,
 ) -> dict[str, Any]:
     """{recommended, priority, options: [{model_id, name, score, reasons, blocked, estimate_usd}]} - best first,
-    the blocked ones last with why."""
+    the blocked ones last with why. `unified` - a Mac's chip (M2.2): a local model is in its one memory, not in video
+    memory."""
     weights = PRIORITIES.get(priority, PRIORITIES["balanced"])
     seen = {m["model_id"]: m for m in stats.model_stats(conn)}
     projects: list[dict[str, Any]] = []
@@ -96,10 +98,11 @@ def advise(
         if not cloud:
             if ref in loaded:
                 speed = min(speed + 0.3, 1.0)
-                reasons.insert(0, tr("уже в видеопамяти"))
+                reasons.insert(0, tr("уже в памяти") if unified else tr("уже в видеопамяти"))
             else:
                 speed *= 0.7  # a swap first
-                reasons.insert(0, tr("загрузится в видеопамять (до пары минут)"))
+                reasons.insert(0, tr("загрузится в память (до пары минут)") if unified
+                               else tr("загрузится в видеопамять (до пары минут)"))  # fmt: skip
         if mine and mine.get("tok_s"):
             reasons.append(tr("{speed:g} т/с здесь", speed=mine["tok_s"]))
         cost = answer_cost(model, mine)

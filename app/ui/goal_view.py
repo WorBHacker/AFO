@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from common.i18n import N_, decimal, plural, tr
+from hub import shellwords
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -470,6 +471,12 @@ class GoalView(QObject):
     @Property(str, notify=editorChanged)
     def error(self) -> str:
         return self._error
+
+    @Property(str, constant=True)
+    def shell(self) -> str:
+        """The shell a criterion's command runs in - a terminal of the hub (hub/shellwords): on a Mac the person's
+        login shell, for the card's example (the window and the hub are one person's, on one computer)."""
+        return shellwords.name()
 
     @Property(list, notify=editorChanged)
     def projectNames(self) -> list:

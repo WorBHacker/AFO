@@ -11,6 +11,7 @@ Design.md (Д0.1). Drawn offscreen with the tests' fake hub in a data folder of 
 tests/test_shots.py takes three of them in the ordinary run."""
 
 import contextlib
+import json
 import os
 import shutil
 import sys
@@ -351,10 +352,12 @@ def named(popups: list[QObject]) -> list[tuple[QObject, str]]:
 def window(qapp, size: tuple[int, int] = SIZE, hidden: bool = False):
     """The window on the tests' fake hub, as the person sees it at first: the dark theme, a usual screen. Nothing
     moves (Д1.5, ui/motion «off»): a menu is shot open, not on its way. `hidden` - a real window (Д7.5), not shown
-    until it is made one nobody sees (`shown`)."""
+    until it is made one nobody sees (`shown`). On a Mac (Д8.5) the fake hub answers as a Mac's would: the chip's
+    graphics in its one memory, the RAM without a commit limit (M2.1), the agent's two permissions (M5.3) - else the
+    shots never show what only a Mac shows."""
     from app.ui.main import QuickApp
     from common.paths import data_paths
-    from tests.test_ui import FakeClient
+    from tests.test_ui import MAC_ACCESS, MAC_STATUS, FakeClient
 
     paths = data_paths().ensure()
     ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
@@ -364,6 +367,9 @@ def window(qapp, size: tuple[int, int] = SIZE, hidden: bool = False):
     quick = QuickApp(qapp, paths, connect=False, hidden=hidden)
     client = FakeClient()
     client.visual_videos = [dict(WAN)]  # the Studio's video tab with a model to show
+    if sys.platform == "darwin":
+        client.status = lambda: json.loads(json.dumps(MAC_STATUS))
+        client.access_answer = json.loads(json.dumps(MAC_ACCESS))
     quick.controller.attach(client, start_events=False)
     quick.window.setWidth(size[0])
     quick.window.setHeight(size[1])

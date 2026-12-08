@@ -154,6 +154,10 @@ Item {
                 onTapped: (point) => Completer.define(editor.tabKey, body.positionAt(point.position.x,
                                                                                      point.position.y))
             }
+            // a Mac's ⇧⌘G: the match before, while the find bar is open - not the window's «Агенты»
+            Keys.onShortcutOverride: (event) => {
+                event.accepted = findBar.mac && Finder.active && findBar.nextKey(event)
+            }
             Keys.onPressed: (event) => {
                 const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
                 editor.typing = ""
@@ -231,10 +235,10 @@ Item {
                     if (range[0] === range[1]) body.cursorPosition = range[0]
                     else body.select(range[0], range[1])
                     event.accepted = true
-                } else if (ctrl && (event.key === Qt.Key_F || event.key === Qt.Key_H)) {
-                    findBar.open(event.key === Qt.Key_H)
+                } else if (findBar.replaceKey(event) || (ctrl && event.key === Qt.Key_F)) {  // a Mac's keys: FindBar's
+                    findBar.open(findBar.replaceKey(event))
                     event.accepted = true
-                } else if (event.key === Qt.Key_F3) {
+                } else if (findBar.nextKey(event)) {
                     if (Finder.active) findBar.go((event.modifiers & Qt.ShiftModifier) !== 0)
                     else findBar.open(false)
                     event.accepted = true

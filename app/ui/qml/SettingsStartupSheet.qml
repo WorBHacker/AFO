@@ -8,11 +8,12 @@ import QtQuick.Dialogs
 // моделям» (43.7): programs that are not games go to the integrated graphics through Windows' own «Графика» setting
 // (from their next start), each program's place and why, the person's choice for one, «Вернуть как было» - the only
 // way back: the programs stay there after «Выход» too. A Mac (M2.3): its chip's graphics is the only one and there
-// is no «Графика» - neither the card's section nor its item in the tray's menu.
+// is no «Графика» - neither the card's section nor its item in the tray's menu. A Mac says its own words: the menu
+// bar for the tray, the red button for the cross (its traffic light closes the window, Д8.2).
 SettingsPage {
     id: sheet
     objectName: "settingsStartup"
-    title: qsTr("Запуск и трей")
+    title: Qt.platform.os === "osx" ? qsTr("Запуск и строка меню") : qsTr("Запуск и трей")
     iconName: "power"
     navName: "settings_startup"
     // no llama-swap anywhere yet - none chosen, none running, AFO's own engine not installed: one calm line
@@ -43,13 +44,16 @@ SettingsPage {
             LoginElsewhere { width: parent.width }
         }
         SettingRow {
-            title: qsTr("Крестик прячет окно в трей")
-            hint: App.hasTray ? qsTr("AFO работает дальше") : qsTr("Значка в трее сейчас нет — крестик закрывает окно.")
+            title: Qt.platform.os === "osx" ? qsTr("Красная кнопка прячет окно в строку меню") : qsTr("Крестик прячет окно в трей")
+            hint: App.hasTray ? qsTr("AFO работает дальше")
+                  : Qt.platform.os === "osx" ? qsTr("Значка в строке меню сейчас нет — красная кнопка закрывает окно.")
+                  : qsTr("Значка в трее сейчас нет — крестик закрывает окно.")
             warn: !App.hasTray
-            more: qsTr("«Выход» в меню трея останавливает всё: окно, хаб, модели и движок, который запускает AFO.")
+            more: Qt.platform.os === "osx" ? qsTr("«Выход» в строке меню останавливает всё: окно, хаб, модели и движок, который запускает AFO.")
+                                             : qsTr("«Выход» в меню трея останавливает всё: окно, хаб, модели и движок, который запускает AFO.")
             OnOff {
                 objectName: "closeToTray"
-                Accessible.name: qsTr("Крестик прячет окно в трей")
+                Accessible.name: Qt.platform.os === "osx" ? qsTr("Красная кнопка прячет окно в строку меню") : qsTr("Крестик прячет окно в трей")
                 checked: App.closeToTray
                 onSwitched: (on) => App.setCloseToTray(on)
             }
@@ -57,7 +61,7 @@ SettingsPage {
     }
 
     SettingCard {
-        title: qsTr("В меню трея")
+        title: Qt.platform.os === "osx" ? qsTr("В меню значка в строке меню") : qsTr("В меню трея")
         Repeater {
             model: [
                 { id: "projects", name: qsTr("Проекты") },

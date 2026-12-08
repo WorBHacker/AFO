@@ -53,6 +53,13 @@ STATUS = {
     "local": {"reachable": True, "running": [{"model": "coder", "state": "ready"}]},
     "busy": [],
 }
+MAC_STATUS = {  # a Mac's hub (M2.1): its chip's graphics holds Metal's share of its one memory; no commit limit
+    "gpu": {"name": "Apple M2 Pro", "vram_used_mib": 6144, "vram_total_mib": 21845, "util_pct": 5, "temp_c": None,
+            "unified": True},
+    "memory": {"ram_used_gib": 18.0, "ram_total_gib": 32.0, "swap_used_gib": 0.0},
+    "local": {"reachable": True, "running": [{"model": "coder", "state": "ready"}]},
+    "busy": [],
+}  # fmt: skip
 HISTORY = {
     "id": "c1",
     "title": "Первый",
@@ -1835,7 +1842,8 @@ class FakeClient:
 
     def advice(self, *, conversation_id=None, project_ids=None, priority="balanced"):
         self.advice_calls.append((conversation_id, project_ids, priority))  # apart from `log`: it comes often
-        reasons = ["уже в видеопамяти", "102 т/с здесь", "бесплатно", "ещё"]
+        unified = (self.status().get("gpu") or {}).get("unified")  # as the hub says it of its machine (M2.2)
+        reasons = ["уже в памяти" if unified else "уже в видеопамяти", "102 т/с здесь", "бесплатно", "ещё"]
         return {"recommended": "llama-swap/coder", "priority": priority, "options": [
             {"model_id": "llama-swap/coder", "score": 0.8, "reasons": reasons, "blocked": None, "estimate_usd": 0},
             {"model_id": "anthropic/claude-opus-5-5", "score": 0.5, "reasons": [],
@@ -2110,7 +2118,6 @@ def test_models_chats_status_and_session(app):
         ("Старый", "Ранее", False),
     ]
     assert app.status["vramText"] == "8.0/16.0 ГБ" and app.status["local"] == "coder · готова"
-    assert app.status["vramLabel"] == "VRAM"  # a card of its own memory; a Mac's chip - «GPU» (M2.1)
     assert app.hubState == "up" and app.hubPort == ":8765"
     assert app.sessionText == "Сессия: 0 ток. · $0"
 
@@ -5419,8 +5426,8 @@ def test_the_programs_window_part(app):
     ]
     assert progs.access[0]["note"] == "разрешено"
     assert progs.access[1]["note"] == "не разрешено · заработает, когда AFO запустится заново: «Выход» в строке меню"
-    assert progs.accessIntro == ("Чтобы агент видел окна и нажимал в них, macOS должна разрешить это AFO: "
-                                 "«Системные настройки» → «Конфиденциальность и безопасность».")  # fmt: skip
+    assert progs.accessIntro == ("«Системные настройки» → «Конфиденциальность и безопасность» — там macOS разрешает "
+                                 "агенту видеть окна и нажимать в них.")  # fmt: skip
     progs.askAccess("screen_recording")  # the Mac's own question, then its settings; the answer read again
     wait_until(lambda: ("access", "screen_recording") in client.program_calls)
     wait_until(lambda: client.program_calls.count(("access?",)) == 2)
@@ -5528,6 +5535,13 @@ def test_the_program_question_and_list_in_the_window(qapp):
         assert len(allow) == 2 and [b.isVisible() for b in allow] == [False, True]
         allow[1].clicked.emit()
         wait_until(lambda: ("access", "screen_recording") in client.program_calls)
+        # where to go in the Mac's settings is read in the note's one line, under the programs' own (the Mac's shots,
+        # М13: it was cut right at «"Системные настройки" →…»), at the window's width and at its least
+        note = quick.window.findChild(QQuickItem, "computerAccessIntro")
+        place = "«Системные настройки» → «Конфиденциальность и безопасность»"
+        for width in (quick.window.width(), quick.window.minimumWidth()):
+            quick.window.setWidth(width)
+            drawn(lambda: item_named(note, "noteLine").property("text").startswith(place))
         QMetaObject.invokeMethod(sheet, "close")
         assert quick.warnings == []
     finally:
@@ -6368,6 +6382,10 @@ def test_a_macs_keys_in_the_terminal():
     assert not window_keeps(k.Key_V.value, CTRL, mac=True)  # Cmd+V: pasted into the terminal
     assert not window_keeps(k.Key_J.value, META, mac=True)  # Control+J: the terminal's
     assert window_keeps(k.Key_J.value, CTRL, mac=False) and not window_keeps(k.Key_L.value, CTRL, mac=False)
+    # the terminals' own ⌃` and ⌃⇧` (Cmd+` is the system's): the window's in a terminal too; Shift gives the key as ~
+    assert window_keeps(k.Key_QuoteLeft.value, META, mac=True)
+    assert window_keeps(k.Key_AsciiTilde.value, META | SHIFT, mac=True)
+    assert not window_keeps(k.Key_QuoteLeft.value, META, mac=False)  # elsewhere Meta is no key of the window's
 
 
 def test_the_terminals_keys_in_the_window(qapp):
@@ -6416,6 +6434,72 @@ def test_the_terminals_keys_in_the_window(qapp):
             app.copy("pasted")
             press(keys, Qt.Key.Key_V, command)
             wait_until(lambda: [d for _, d in client.inputs][-1:] == ["pasted"])
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_macs_window_takes_its_keys_where_macos_leaves_them(qapp):
+    """The review of a Mac's window (Design.md, Д8.2; М10, М11): a Mac keeps ⌘` and ⇧⌘` for itself (AFO's next
+    window), and its F5 is a media key - the terminals' Ctrl+` and Ctrl+Shift+` never reached the window, the palette
+    said ⌘`, and nothing but F5 refreshed the project. A Mac's terminals are the key marked Control, ⌃` and ⌃⇧`, as in
+    VS Code - the window's in a running terminal too, which takes every other key of the Control key - and ⌘R
+    refreshes, as Safari reloads; the palette, the tree's button and the project's menu say so. Windows keeps Ctrl+`,
+    Ctrl+Shift+` and F5."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtTest import QTest
+
+    from app.ui.mac_window import keys, mac_keys
+    from app.ui.main import QuickApp
+
+    assert [mac_keys(k) for k in ("Meta `", "Meta Shift `", "Meta+Space")] == ["⌃`", "⌃⇧`", "⌃Space"]
+    said = {i["id"]: keys(i["key"]) for i in commands.palette_items("", chats=[], models=[], budgets=[],
+                                                                  has_current=False) if i["id"]}  # fmt: skip
+    assert (said["action:terminals"], said["action:new-terminal"]) == (
+        ("⌃`", "⌃⇧`") if MAC else ("Ctrl `", "Ctrl Shift `"))  # fmt: skip
+    mods = Qt.KeyboardModifier
+    terminal = mods.MetaModifier if MAC else mods.ControlModifier  # the terminals' key: on a Mac the one marked Control
+    refresh = (Qt.Key.Key_R, mods.ControlModifier) if MAC else (Qt.Key.Key_F5, mods.NoModifier)  # ⌘R; F5
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+
+    def press(key, modifiers=mods.NoModifier) -> None:  # through the window's shortcuts, as a keyboard's key comes
+        QTest.keyClick(quick.window, key, modifiers)
+        for _ in range(20):
+            QApplication.processEvents()
+
+    try:
+        app, window, client = quick.controller, quick.window, FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.show()
+        window.requestActivate()
+        app.setMode("projects")
+        app.projects.openProject("p1")
+        terms = app.terminals
+        wait_until(lambda: terms.tabs and not app.bg.busy)
+        assert not terms.panelOpen
+        press(Qt.Key.Key_QuoteLeft, terminal)  # the old code on a Mac: nothing
+        assert terms.panelOpen, "⌃` did not show the terminals"
+        terms.openTerminal("t1")
+        wait_until(lambda: terms._emus["t1"].loaded)
+        screen = window.findChild(QObject, "terminalKeys")
+        screen.forceActiveFocus()
+        assert screen.hasActiveFocus() and terms.takes(Qt.Key.Key_L.value, terminal.value)  # the shell's Ctrl+L
+        press(Qt.Key.Key_QuoteLeft, terminal)  # a running terminal takes the Control key's others, not this one
+        assert not terms.panelOpen, "⌃` in a terminal went to the shell"
+        started = len(client.term_list)
+        press(Qt.Key.Key_QuoteLeft, terminal | mods.ShiftModifier)
+        wait_until(lambda: len(client.term_list) == started + 1 and terms.panelOpen, message="⌃⇧`: no new terminal")
+        press(Qt.Key.Key_QuoteLeft, terminal)
+        assert not terms.panelOpen
+
+        asked = len(client.tree_calls)
+        press(*refresh)
+        wait_until(lambda: len(client.tree_calls) > asked, message="⌘R did not refresh the project")
+        tips = [str(i.property("tip")) for i in items_below(window.contentItem()) if i.property("tip")]
+        assert ("Обновить дерево и git (⌘R)" if MAC else "Обновить дерево и git (F5)") in tips, tips
+        menu = window.findChild(QObject, "projectMoreMenu").property("items").toVariant()
+        assert [e.get("note") for e in menu if e.get("id") == "refresh"] == ["⌘R" if MAC else "F5"]
         assert quick.warnings == []
     finally:
         quick.close()
@@ -8091,12 +8175,15 @@ def test_the_cross_the_trays_items_and_code_completion_go_with_the_file(app, tmp
     assert transfer.openFile(target.as_uri())
     wait_until(lambda: not transfer.busy and transfer.parts)
     window = next(p for p in transfer.parts if p["id"] == "window")
+    mac = sys.platform == "darwin"  # a Mac's words (Д8.5): its red button, its menu bar
+    menu = "в меню значка в строке меню: " if mac else "в меню трея: "
     assert {i["what"]: (i["actionText"], i["detail"]) for i in window["items"]} == {
-        "крестик прячет окно в трей": ("изменится", "нет"),
-        "в меню трея: «Видеокарта — моделям»": ("изменится", "нет"),
-        "в меню трея: загруженная модель": ("без изменений", "да"),
-        "в меню трея: тихие часы": ("пропущено", "неизвестное значение «maybe»"),
+        "красная кнопка прячет окно в строку меню" if mac else "крестик прячет окно в трей": ("изменится", "нет"),
+        ("в меню трея Windows: " if mac else menu) + "«Видеокарта — моделям»": ("изменится", "нет"),
+        menu + "загруженная модель": ("без изменений", "да"),
+        menu + "тихие часы": ("пропущено", "неизвестное значение «maybe»"),
         "дописывание кода в редакторе": ("изменится", "нет")}  # fmt: skip
+    assert ("строка меню" in window["title"]) == mac and ("трей" in window["title"]) != mac
     transfer.apply()
     wait_until(lambda: not app.bg.busy and not transfer.parts)
     assert not app.closeToTray and app.trayItems["gpu"] is False and app.trayItems["model"] is True
@@ -8127,8 +8214,10 @@ def test_the_transfer_sheet_says_what_the_file_carries_of_the_window(qapp):
         wait_until(lambda: sheet.property("opened"))
         text = said(sheet.property("contentItem"))
         assert text is not None
-        for word in ("тема", "раскладка", "крестик", "трея", "дописывание кода", "для новых чатов"):
+        mac = ("красная кнопка", "строке меню") if sys.platform == "darwin" else ("крестик", "трея")  # Д8.5
+        for word in ("тема", "раскладка", *mac, "дописывание кода", "для новых чатов"):
             assert word in text, word  # the old code: «тема окна» alone
+        assert sys.platform != "darwin" or "трей" not in text
         assert quick.warnings == []
     finally:
         quick.close()
@@ -9442,7 +9531,8 @@ def test_the_settings_sections_are_those_of_the_plan_and_login_is_said_once(qapp
         quick.window.grabWindow()
         nav = item_named(win.property("contentItem"), "settingsNav")
         entries = sorted((i for i in items_below(nav) if i.objectName().startswith("settings_")), key=lambda i: i.y())
-        assert [e.property("text") for e in entries] == ["Вид", "Модели", "Подключения", "Агент", "Запуск и трей",
+        startup = "Запуск и строка меню" if sys.platform == "darwin" else "Запуск и трей"  # a Mac's tray: its menu bar
+        assert [e.property("text") for e in entries] == ["Вид", "Модели", "Подключения", "Агент", startup,
                                                          "Хаб и хранение", "Перенос", "О программе"]  # fmt: skip
         app.openUi("settings-tray")  # the old name leads to the page that took it in
         startup = quick.window.findChild(QObject, "settingsStartup")
@@ -11016,6 +11106,8 @@ def test_the_agent_input_as_a_chat(qapp):
         assert all(f["hint"] for f in limits)
         assert view.limitsText == "100 шагов · 60 мин · $1" and view.projectsText == "Без проектов"
         assert view.placeholder.startswith("Что сделать агенту?")
+        # its keys as the system says them (Д8.2, М8): a Mac's ⇧↩
+        assert view.placeholder.endswith("Enter — начать, ⇧↩ — новая строка" if MAC else "Shift+Enter — новая строка")
         assert quick.window.findChild(QObject, "agentMode").property("text") == "Авто"
         assert quick.window.findChild(QObject, "agentModeHint").property("text").startswith("«Авто» — Работает сам")
         view.chooseMode("each_step")  # no task running: the next task's mode, remembered
@@ -14559,6 +14651,96 @@ def test_the_status_bar_is_gone_and_its_readings_are_said_once_each(qapp):
         quick.close()
 
 
+def a_macs_card(qapp):
+    """The window on the fake hub of a Mac (MAC_STATUS), coder loaded, drawn; the QuickApp and the model card."""
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    app = quick.controller
+    client = FakeClient()
+    client.status = lambda: json.loads(json.dumps(MAC_STATUS))
+    app.attach(client, start_events=False)
+    wait_until(lambda: not app.bg.busy and app.status.get("loaded") == ["coder"])
+    quick.window.show()
+    quick.window.grabWindow()
+    return quick, item_named(quick.window.contentItem(), "loadedModelCard")
+
+
+def test_a_macs_machine_card_says_its_one_memory_once_in_whole_numbers(qapp):
+    """М2 (the Mac's shots, 2026-12-09): a Mac's card read «GPU 6.0/21.3 ГБ · Память 18.0/32.0 ГБ» - Metal's share of
+    the chip's one memory beside the whole of it, the same memory twice («Правила минимализма», 1), in English and in
+    tenths where Windows' says «Память 40/79 ГБ». A Mac's chip: «Память 18/32 ГБ» alone, warn-coloured when its RAM is
+    tight (M2.1); Metal's share and load - in the card's tooltip. Windows' card is as it was."""
+    from PySide6.QtGui import QColor
+
+    quick, card = a_macs_card(qapp)
+    try:
+        app, memory = quick.controller, item_named(card, "machineMemory")
+        assert memory.property("text") == "Память 18/32 ГБ"
+        assert memory.property("color") == QColor(app.theme.p["faint"])
+        assert "GPU 6.0/21.3 ГБ · 5%" in app.status["details"] and "ОЗУ 18.0/32.0 ГБ" in app.status["details"]
+        send(app, "system.status", {**MAC_STATUS, "memory": {**MAC_STATUS["memory"], "ram_used_gib": 30.6}})
+        assert memory.property("text") == "Память 31/32 ГБ"
+        assert memory.property("color") == QColor(app.theme.p["warn"])  # less than RAM_TIGHT_GIB free
+        send(app, "system.status", STATUS)  # a card of its own memory: as it was
+        assert memory.property("text") == "VRAM 8.0/16.0 ГБ · Память 40/79 ГБ"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_unloading_a_macs_model_speaks_of_its_one_memory(qapp):
+    """М5 (the Mac's shots, 2026-12-09): «Выгрузить» on a Mac said «Выгрузить модель из видеопамяти и ОЗУ» and asked
+    «Освободятся видеопамять… Видеокарта останется вашей» - a Mac's chip has no video memory of its own and no card.
+    There: the memory is freed, the chip's graphics stays the person's (M2.3: «Графика отдана»). Windows' words are as
+    they were."""
+    from PySide6.QtCore import QObject, QPoint, QPointF
+    from PySide6.QtTest import QTest
+
+    def hint(item) -> list[str]:
+        """What the hints say with the mouse over the item, as a person brings them up."""
+        QTest.mouseMove(window, QPoint(5, 5))
+        window.grabWindow()
+        middle = item.mapToScene(QPointF(item.width() / 2, item.height() / 2))
+        QTest.mouseMove(window, QPoint(round(middle.x()), round(middle.y())))
+
+        def shown():  # the attached ToolTip's one instance is the engine's
+            return [t.property("text") for t in quick.engine.findChildren(QObject)
+                    if t.inherits("QQuickToolTip") and t.property("visible")]  # fmt: skip
+
+        wait_until(shown)
+        return shown()
+
+    quick, card = a_macs_card(qapp)
+    try:
+        app, window, button = quick.controller, quick.window, item_named(card, "unloadModel")
+        assert hint(button) == ["Выгрузить модель из памяти (с подтверждением)"]
+        app.askUnloadLocal()
+        said = app.question["text"]
+        assert said.startswith("Освободится память, которую она занимает. Графика чипа останется вашей"), said
+        assert "видео" not in said and "Видеокарта" not in said
+        app.answer(False)
+        send(app, "system.status", STATUS)  # a card of its own memory: as it was
+        assert hint(button) == ["Выгрузить модель из видеопамяти и ОЗУ (с подтверждением)"]
+        app.askUnloadLocal()
+        assert app.question["text"].startswith("Освободятся видеопамять и оперативная память, которые она занимает. "
+                                               "Видеокарта останется вашей")  # fmt: skip
+        app.answer(False)
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_palette_unloads_a_macs_model_from_its_memory():
+    """М5: the palette's «Выгрузить локальную модель из видеопамяти» on a Mac - whose chip has no video memory of its
+    own: «… из памяти» there; Windows' line as it was."""
+    found = commands.palette_items("выгрузить", chats=[], models=[], budgets=[], has_current=False)
+    unload = next(i for i in found if i["id"] == "action:unload")
+    mac = sys.platform == "darwin"
+    title = "Выгрузить локальную модель из памяти" if mac else "Выгрузить локальную модель из видеопамяти"
+    assert re.sub("</?b>", "", unload["name"]) == title
+
+
 def test_the_capsule_in_the_title_bar_says_what_goes_on_and_lists_it_all(qapp):
     """Design.md, Д3.2: in the middle of the title bar the capsule says what AFO does now - a short message for its
     seconds, else who waits for the person, else what goes on, else «AFO готов» - with «ещё N» and the count of what
@@ -15067,6 +15249,119 @@ def test_a_macs_ways_to_draw_are_the_processor_and_its_chip(qapp, monkeypatch):
         app.setRender("card")  # not a Mac's: not kept
         assert app.settings.value("ui/render") == "cpu" and restarted == [True]
         assert ui_controller.FELL_SAID["integrated"].startswith("Прошлый запуск на графике чипа")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def row_words(page) -> list[tuple[str, str, str]]:
+    """Every settings row below `page`, shown or not: its name, its line and its «Подробнее»."""
+    return [(i.property("title"), i.property("hint"), i.property("more")) for i in items_below(page)
+            if i.property("settingRow")]  # fmt: skip
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's own words; Windows keeps its graphics card")
+def test_a_macs_window_speaks_of_its_chips_graphics_not_a_card(qapp):
+    """The review of the Mac's shots (М4, М6): a Mac has no graphics card, and its window is drawn by its chip (Metal,
+    Д8.3) - yet «О программе» said «Окно рисует процессор, видеопамять остаётся моделям», the coordinator's board
+    «видеокарта одна», the first run «Видеокарта» and «AFO подобрал его по видеокарте», «Вид → Отрисовка →
+    Подробнее» Windows' integrated graphics, screens and card. Each says a Mac's chip now; what draws is said once,
+    in «Вид» (Правила минимализма, 1)."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui import graphics, setup_view
+    from app.ui.main import QuickApp
+    from tests.test_graphics import MAC_CHIP
+    from tests.test_tray import said_on
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    app = quick.controller
+    try:
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.use_drawing(graphics.decide("auto", MAC_CHIP), MAC_CHIP)  # drawn by the chip, as a Mac is by default
+        quick.window.show()
+        rows_of = {}
+        for ui, name in (("settings-about", "settingsAbout"), ("settings-look", "settingsLook"),
+                         ("setup", "wizardSheet")):  # fmt: skip
+            page = quick.window.findChild(QObject, name)
+            app.openUi(ui)
+            wait_until(lambda page=page: page.property("opened"))
+            rows_of[name] = row_words(page)
+        version = next(r for r in rows_of["settingsAbout"] if r[0].startswith("AFO "))
+        assert version[1] == ""  # the old code: «Окно рисует процессор…», while the chip drew it
+        drawing = next(r for r in rows_of["settingsLook"] if r[0] == "Отрисовка")
+        assert drawing[1] == app.renderNow and drawing[1].startswith("Сейчас рисует: графика чипа")
+        assert drawing[2].startswith("«Авто» — графика чипа (Metal), а без Metal — процессор.")
+        wizard = rows_of["wizardSheet"]
+        assert any(r[0] == "Графика чипа" for r in wizard) and any(r[1] == "AFO подобрал его по графике чипа"
+                                                                     for r in wizard)  # fmt: skip
+        assert setup_view.card_rows([]) == ["Графика чипа не найдена"]  # a Mac without Metal
+
+        board = quick.window.findChild(QObject, "tasksSheet")
+        QMetaObject.invokeMethod(board, "open")
+        wait_until(lambda: board.property("opened"))
+        quick.window.grabWindow()
+        note = next(t for t in said_on(board.property("contentItem")) if t.startswith("Подзадачи без зависимостей"))
+        assert "локальные — по одной, графика чипа одна." in note
+
+        words = [*version, *drawing[1:], *(w for r in wizard[:1] for w in r), note]
+        card = [w for w in words if any(c in w.lower() for c in ("видеокарт", "видеопамят", "встроенн", "экран"))]
+        assert card == []  # Windows' card, its memory, its integrated graphics and screens: none on a Mac
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's own examples; Windows keeps D:\\ and PowerShell")
+def test_a_macs_examples_name_its_own_folders_and_shell(qapp):
+    """The review of the Mac's shots (М7): the fields' examples were Windows' on a Mac - «D:\\Отчёты», «D:\\Входящие»,
+    «server-filesystem D:/Docs», «команда PowerShell». A Mac's folders are under its home, and its hub runs a goal's
+    command in a terminal of the person's login shell (hub/pty_mac: zsh, as a Mac comes). Each example is a Mac's now
+    and holds as written: the hub takes «~/Downloads» for a folder to watch; the card names the shell the hub's own
+    goal drafts name."""
+    import os
+    import pwd
+    from pathlib import Path
+
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+    from hub import goals, schedule, shellwords
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        quick.window.show()
+        memory = quick.window.findChild(QObject, "memorySheet")
+        QMetaObject.invokeMethod(memory, "open")
+        wait_until(lambda: memory.property("opened") and not app.bg.busy)
+        fact = next(r for r in row_words(memory.property("contentItem")) if r[0] == "Запомнить самим")
+        assert fact[1] == "Например, «отчёты — в папку ~/Отчёты»"
+        QMetaObject.invokeMethod(memory, "close")
+
+        app.setMode("agent")
+        app.autonomy_view.newTask()
+        folder = quick.window.findChild(QObject, "scheduleFolder").property("placeholderText")
+        assert folder == "Папка, например ~/Downloads"
+        watched = schedule.check_trigger({"kind": "file", "folder": folder.split()[-1]})  # the example, as typed
+        assert watched["folder"] == str((Path.home() / "Downloads").resolve())
+        server = quick.window.findChild(QObject, "mcpNewTarget").property("placeholderText")
+        assert "npx -y @modelcontextprotocol/server-filesystem ~/Documents" in server
+
+        shell = Path(pwd.getpwuid(os.getuid()).pw_shell).name  # the person's login shell, as their account names it
+        assert shellwords.name() == shell and f"one {shell} command line" in goals.DRAFT_SYSTEM
+        sheet = quick.window.findChild(QObject, "goalSheet")
+        app.goal_view.openEditor("тесты проходят")
+        app.goal_view.addCriterion("command")
+        wait_until(lambda: sheet.property("opened") and item_named(sheet.property("contentItem"), "goalCriterion_0"))
+        criterion = item_named(sheet.property("contentItem"), "goalCriterion_0").property("placeholderText")
+        assert criterion == f"команда {shell}, например: pytest -q"
+
+        examples = [fact[1], folder, server, criterion]
+        assert [e for e in examples if "D:" in e or "PowerShell" in e] == []  # the old code: all four
         assert quick.warnings == []
     finally:
         quick.close()
@@ -20722,7 +21017,8 @@ def test_mail_keys_and_mcp_say_when_they_will_not_be_kept(qapp):
     """The internal errors' audit, ВО115: the sections of the sheet that give the hub a secret of their own - the
     mail's password, the agent's keys, an MCP server's environment - said «Почта подключена», «Ключ … сохранён»,
     «Ключи сервера … сохранены» while Windows' store had not opened and all of it was gone at the hub's restart. Now,
-    told so by the hub (`kept: false`), each says it works until the hub's restart."""
+    told so by the hub (`kept: false`), each says it works until the hub's restart - and names the system's store: a
+    Mac's is the Keychain (М14: «хранилище паролей Windows» was said on a Mac too)."""
     from PySide6.QtCore import QMetaObject, QObject
 
     from app.ui.main import QuickApp
@@ -20740,19 +21036,28 @@ def test_mail_keys_and_mcp_say_when_they_will_not_be_kept(qapp):
         wait_until(lambda: sheet.property("opened") and conns.state == "new")
         conns.createPassword("секрет-1", "секрет-1")
         wait_until(lambda: conns.state == "open")
+        mac = sys.platform == "darwin"
+        store = "Связка ключей недоступна" if mac else "хранилище паролей Windows недоступно"  # М14, as connections say
+        said = []
         app.mail_view.save("anna@yandex.ru", "app-password", "", "", "", "")
         wait_until(lambda: app.mail_view.note and not app.mail_view.busy and not app.bg.busy)
         assert "до перезапуска хаба" in app.mail_view.note and app.mail_view.noteOk is False  # old: «подключена»
+        said.append(app.mail_view.note)
         app.agent_keys.save("weather", "api.weather.example", "X-Api-Key", "", "w-secret-1")
         wait_until(lambda: "weather" in app.flashText and not app.bg.busy)
         assert "до перезапуска хаба" in app.flashText and app.flashError  # old: «сохранён в хабе»
+        said.append(app.flashText)
         app.mcp_view.add("notes", "npx notes-server", "TOKEN=t-1")
         wait_until(lambda: "notes" in app.flashText and not app.mcp_view.busy and not app.bg.busy)
         assert "до перезапуска хаба" in app.flashText and app.flashError
+        said.append(app.flashText)
         app.flash("")
         app.mcp_view.setEnv("notes", "TOKEN=t-2")
         wait_until(lambda: "Ключи сервера" in app.flashText and not app.mcp_view.busy and not app.bg.busy)
         assert "до перезапуска хаба" in app.flashText and app.flashError  # old: «сохранены»
+        said.append(app.flashText)
+        assert all(store in text for text in said), said
+        assert not mac or not [text for text in said if "Windows" in text]  # the old code: Windows' on a Mac
 
         client.unkept = ""  # a hub whose store opened: the words as they were
         app.mail_view.save("anna@yandex.ru", "app-password", "", "", "", "")
@@ -21292,7 +21597,8 @@ def test_the_first_run_says_no_development_words_and_its_settings_are_rows_the_s
         # новее: b11899. … конфиг llama-swap получит путь к новой …», «…новая сборка llama.cpp…»
         assert [t for t in seen() if development.search(t)] == []
         found = rows()
-        for title in ("Видеокарта", "Программа, которая запускает модели", "Версия", "Самая новая версия", "Разговоры"):
+        graphics = "Графика чипа" if sys.platform == "darwin" else "Видеокарта"  # a Mac's is its chip's (М4)
+        for title in (graphics, "Программа, которая запускает модели", "Версия", "Самая новая версия", "Разговоры"):
             assert title in found, (title, sorted(found))
         assert found["Версия"].property("hint") == "Есть версия новее — проверенная с AFO"
         assert len(mains()) == 1  # «Готово» - the old code: «Установить» on each model was a main button too

@@ -1277,6 +1277,12 @@ Mac:
   `test_a_macs_window_has_its_traffic_lights_on_the_left_and_says_its_keys_with_cmd` (без экрана, обе системы) и
   `test_a_macs_traffic_lights_stand_in_the_middle_of_its_title_and_its_menu_opens_the_settings` (настоящее окно
   AppKit, свой процесс); на старом коде оба падают.
+  Клавиши, которые macOS берёт себе (после разбора снимков, Д8.5): терминалы — ⌃` и ⌃⇧` (⌘` — следующее окно
+  программы; как в VS Code для Mac; `Meta` в Qt — клавиша Control, `keys` пишет её ⌃); замена — ⌥⌘F (⌘H — «Скрыть
+  AFO»); следующее и прежнее совпадение — ⌘G и ⇧⌘G, обновить проект — ⌘R (F3 и F5 на клавиатуре Mac — клавиши
+  яркости и звука; сами F-клавиши тоже работают); список дописывания — ⌃Space (⌘Space — Spotlight). Подсказки — те же
+  клавиши. Тесты: `test_a_macs_window_takes_its_keys_where_macos_leaves_them`,
+  `test_a_macs_find_and_replace_keys_in_the_window`, ⌃Space — в `test_the_editor_in_the_window`.
 - ✓ Д8.3 **Отрисовка** по таблице Mac выше.
   Сделано (2026-12-09): чип Apple Silicon для таблицы — встроенная графика, к которой подключены экраны
   (`graphics.mac_adapters`: имя — от Metal), — «Авто» рисует Metal; видеокарты у Mac нет; Mac на Intel (сборки AFO

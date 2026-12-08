@@ -115,8 +115,11 @@ Sheet {
                     objectName: "goalCriterion_" + crit.index
                     width: parent.width - (crit.c.kind === "command" ? project.width + code.width + 16 : 0) - 38
                     font.family: crit.c.kind === "command" ? Theme.monoFont : Theme.uiFont
-                    placeholderText: crit.c.kind === "command" ? qsTr("команда PowerShell, например: pytest -q")
-                                                               : qsTr("что должно быть правдой — проверит модель")
+                    // the command runs in a terminal of the hub: PowerShell; on a Mac the person's login shell (zsh)
+                    placeholderText: crit.c.kind === "command"
+                                     ? (Qt.platform.os === "osx" ? qsTr("команда %1, например: pytest -q").arg(Goal.shell)
+                                                                 : qsTr("команда PowerShell, например: pytest -q"))
+                                     : qsTr("что должно быть правдой — проверит модель")
                     text: crit.c.kind === "command" ? (crit.c.command || "") : (crit.c.rule || "")
                     onEditingFinished: Goal.setCriterion(crit.index, crit.c.kind === "command" ? "command" : "rule", text)
                 }

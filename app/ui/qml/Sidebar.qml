@@ -575,7 +575,8 @@ Glass {
             }
             // video memory and Windows' memory, each whole (Design.md, Д3.1б: «GPU 5 % · 4…» was cut even at the
             // navigator's usual width): side by side where they fit, else one under the other; the graphics' load and
-            // heat - the card's tooltip says them
+            // heat - the card's tooltip says them. A Mac's chip: its one memory alone - its graphics holds no memory of
+            // its own, Metal's share is the tooltip's (rows.status_parts, «Правила минимализма», 1)
             TextMetrics {
                 id: oneLine
                 font: memoryLine.font
@@ -585,8 +586,7 @@ Glass {
                 id: memoryLine
                 objectName: "machineMemory"
                 readonly property var parts: [
-                    // a Mac's chip: «GPU» - its graphics has no memory of its own (M2.1)
-                    App.status.vramText && App.status.vramText !== "—" ? (App.status.vramLabel || "VRAM") + " " + App.status.vramText : "",
+                    App.status.vramText && App.status.vramText !== "—" ? "VRAM " + App.status.vramText : "",
                     App.status.commitText && App.status.commitText !== "—" ? qsTr("Память %1").arg(App.status.commitText) : ""
                 ].filter(s => s !== "")
                 x: 10  // from the card's edge, under the mark too: the whole line in the usual width
@@ -612,7 +612,8 @@ Glass {
                 onClicked: App.askUnloadLocal()
                 ToolTip.visible: hovered
                 ToolTip.delay: 600
-                ToolTip.text: qsTr("Выгрузить модель из видеопамяти и ОЗУ (с подтверждением)")
+                ToolTip.text: App.status.unified ? qsTr("Выгрузить модель из памяти (с подтверждением)")  // a Mac's chip: one memory
+                                                 : qsTr("Выгрузить модель из видеопамяти и ОЗУ (с подтверждением)")
             }
         }
 

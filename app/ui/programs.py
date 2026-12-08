@@ -191,8 +191,9 @@ class Programs(QObject):
     @Property(str, notify=accessChanged)
     def accessIntro(self) -> str:
         where = next((p.get("where") for p in self._access.get("permissions") or [] if p.get("where")), "")
-        return tr("Чтобы агент видел окна и нажимал в них, macOS должна разрешить это AFO: «Системные настройки» → "
-                  "«{where}».", where=where or "Privacy & Security")  # fmt: skip
+        # the place first: the note is one line, cut at its end (Д4.6) - it was cut right at «→» (the Mac's shots, М13)
+        return tr("«Системные настройки» → «{where}» — там macOS разрешает агенту видеть окна и нажимать в них.",
+                  where=where or "Privacy & Security")  # fmt: skip
 
     # ================= loading =================
 

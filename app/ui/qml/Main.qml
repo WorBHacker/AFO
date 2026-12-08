@@ -414,15 +414,22 @@ Window {
     Shortcut { sequence: "Ctrl+3"; onActivated: App.setMode("agent") }
     Shortcut { sequence: "Ctrl+4"; onActivated: App.setMode("studio") }
     Shortcut { sequence: "F5"; enabled: App.mode === "projects"; onActivated: Projects.refresh() }
+    // a Mac's F5 is a media key: ⌘R there, as Safari reloads
+    Shortcut { sequence: "Ctrl+R"; enabled: root.mac && App.mode === "projects"; onActivated: Projects.refresh() }
+    // the terminals: a Mac's ⌘` and ⇧⌘` are the system's (AFO's next window) - there ⌃` and ⌃⇧`, as in VS Code
+    readonly property string terminalKey: mac ? "Meta" : "Ctrl"
     Shortcut {
-        sequences: ["Ctrl+J", "Ctrl+`"]
+        sequences: ["Ctrl+J", root.terminalKey + "+`"]
         onActivated: {
             App.setMode("projects")
             Terminals.setPanelOpen(!Terminals.panelOpen)
             if (Terminals.panelOpen) terminalPanel.focusScreen()
         }
     }
-    Shortcut { sequence: "Ctrl+Shift+`"; onActivated: { App.setMode("projects"); Terminals.newTerminal() } }
+    Shortcut {
+        sequence: root.terminalKey + "+Shift+`"
+        onActivated: { App.setMode("projects"); Terminals.newTerminal() }
+    }
     Shortcut {
         sequence: "Ctrl+Shift+F"
         onActivated: { App.setMode("projects"); Qt.callLater(sidebar.focusProjectSearch) }
