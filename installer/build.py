@@ -619,13 +619,96 @@ sys.stderr.flush()
 os._exit(1 if amiss else 0)
 """
 
+# AFO.app's window drawn by Metal on a Mac's chip (Design.md, Д8.3): as `python -m app` starts it there - «Авто» takes
+# Metal -, in a real AppKit window seen by nobody: the mark of a window on graphics from its showing to its first frame
+# (Д6.3), the settings window opened over the chat, the live glass under it and under the input's card and the light of
+# the glass (Д7.2: QtQuick.Effects is in AFO.app and its blur builds on Metal), a picture of many colours, no QML
+# warning. A Mac with no Metal device (a virtual one) draws with the processor: nothing of Metal to check, and it says
+# so. The last line says it all (JSON); anything amiss - the exit code. tests/test_installer.py runs it in the tests'
+# Python. Frames are counted by a QObject of this thread: a lambda on frameSwapped is Python on Qt's render thread
+METAL_CHECK = """
+import json, os, sys, time
+os.environ["QT_QPA_PLATFORM"] = "cocoa"  # Metal draws a real AppKit window: offscreen, Qt draws with the processor
+from PySide6.QtCore import QObject, QSettings, Slot
+from PySide6.QtQuick import QQuickItem
+from app.ui import graphics
+from common import mac_hardware
+from common.paths import data_paths
+device = mac_hardware.metal_device()
+if device is None:
+    print("  metal: skipped - this Mac has no Metal device (a virtual one): the processor draws the window")
+    print(json.dumps({"device": None}))
+    sys.exit(0)
+paths = data_paths().ensure()
+root = paths.root
+drawing = graphics.choose(QSettings(str(root / "app.ini"), QSettings.Format.IniFormat), root, graphics.found_adapters())
+graphics.use(drawing)
+from PySide6.QtWidgets import QApplication
+app = QApplication([])  # as python -m app
+from app.ui.main import QuickApp
+quick = QuickApp(app, paths, connect=False, hidden=True)
+window = quick.window
+window.setOpacity(0.0)  # seen by nobody, drawn all the same
+window.resize(1200, 800)
+first = graphics.FirstFrame(window, root, drawing.way)
+
+
+class Frames(QObject):
+    n = 0
+    @Slot()
+    def seen(self):
+        self.n += 1
+
+
+frames = Frames()
+window.frameSwapped.connect(frames.seen)
+window.show()
+marked = (root / graphics.MARK).exists()
+
+
+def settle(seconds, until=lambda: False):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not until():
+        app.processEvents()
+        time.sleep(0.01)
+
+
+settle(30, lambda: frames.n > 0)  # a window on graphics is not grabbed before its first frame: that waits for ever
+quick.controller.openUi("settings-look")
+settle(1.5)
+image = window.grabWindow()
+colours = {image.pixelColor(x, y).name() for x in range(0, image.width(), 40) for y in range(0, image.height(), 40)}
+items = window.findChildren(QQuickItem)
+said = {"device": device["name"], "way": drawing.way, "reason": drawing.reason,
+        "api": window.rendererInterface().graphicsApi().name, "frames": frames.n, "drawn": first.drawn,
+        "marked": marked, "left": (root / graphics.MARK).exists(), "effects": quick.theme.effects,
+        "glass": sorted({o.objectName() for o in items if o.objectName() in ("liveGlass", "glassLight")}),
+        "seen": sum(1 for o in items if o.objectName() == "liveGlass" and o.isVisible()),
+        "colours": len(colours), "warnings": quick.warnings}
+amiss = [what for what, wrong in (
+    ("not Metal: " + said["api"], said["api"] != "Metal"), ("no first frame", not said["drawn"]),
+    ("the mark of a window on graphics", not said["marked"] or said["left"]), ("a blank view", len(colours) <= 5),
+    ("no live glass under the settings window and the input, or no light",
+     said["seen"] < 2 or said["glass"] != ["glassLight", "liveGlass"]),
+    ("QML warnings", bool(said["warnings"]))) if wrong]
+if amiss:
+    print("  metal: " + "; ".join(amiss), file=sys.stderr)
+else:
+    print("  metal: ok (" + device["name"] + ")")
+print(json.dumps(said))
+sys.stdout.flush()
+sys.stderr.flush()
+os._exit(1 if amiss else 0)
+"""
+
 
 def check(program: Path) -> None:
     """The folder works on its own: its Python finds the code and the libraries, the window is built, the video
     player shows a frame - drawn by the processor and by Direct3D 11 -, and the window is drawn by Direct3D 11 (Д6.7:
     what Qt needs for graphics is in the folder). A Mac's AFO.app (M4.1): the window through its launcher, the
-    player's frame by the processor (Direct3D is Windows'), and afterwards its signature still holds - nothing was
-    written into it."""
+    player's frame by the processor (Direct3D is Windows'), the window drawn by Metal on the chip with the live glass
+    (Д8.3; a Mac without Metal says it is skipped), and afterwards its signature still holds - nothing was written
+    into it."""
     mac = program.suffix == ".app"
     python = program / "Contents" / "MacOS" / "python" if mac else program / "python" / "python.exe"
     modules = "hub.server, hub.mcp_server, app.ui.main, tree_sitter_python, PySide6.QtQuick"
@@ -638,7 +721,9 @@ def check(program: Path) -> None:
         else:
             _run([str(python), "-m", "app", "--smoke"], env=env, cwd=scratch)
         _run([str(python), "-c", PLAYER_CHECK], env=env, cwd=scratch)
-        if not mac:  # Direct3D 11 is Windows' (Д6.7)
+        if mac:  # Metal is a Mac's (Д8.3)
+            _run([str(python), "-c", METAL_CHECK], env=env, cwd=scratch)
+        else:  # Direct3D 11 is Windows' (Д6.7)
             _run([str(python), "-c", PLAYER_CHECK, "direct3d"], env=env, cwd=scratch)
             _run([str(python), "-c", GRAPHICS_CHECK], env=env, cwd=scratch)
     if mac:

@@ -7,6 +7,7 @@ hand (docs/journal.md)."""
 
 import contextlib
 import io
+import json
 import os
 import plistlib
 import re
@@ -19,6 +20,7 @@ from pathlib import Path
 import pytest
 from packaging.requirements import Requirement
 
+from common import mac_hardware
 from hub import appcontainer, autostart
 from installer import build
 
@@ -598,6 +600,41 @@ def test_the_programs_folder_is_checked_drawn_by_direct3d_as_well(tmp_path, monk
                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
     assert done.returncode == 0, done.stderr[-3000:]
     assert done.stdout.splitlines()[-1].strip() == "player: ok (Direct3D11)"
+
+
+@pytest.mark.skipif(not MAC, reason="a Mac's AFO.app: Metal")
+def test_a_macs_app_is_checked_drawn_by_metal_with_the_live_glass(tmp_path, monkeypatch):
+    """Design.md, Д8.3: on Apple Silicon the window is drawn by Metal, and only a window drawn by graphics has the live
+    glass - QtQuick.Effects' blur - and its light (Д7.2). The build's check of AFO.app draws the window as `python -m
+    app` starts it there - by Metal on the chip, in a real window seen by nobody: its first frame, the settings window
+    on live glass, the light, a picture, no QML warning; a Mac with no Metal device (a virtual one) says so and is not
+    held up. Here each script of the check runs in the tests' Python, in the check's environment: on the old code none
+    of them drew a window by Metal."""
+    ran = []
+    monkeypatch.setattr(build, "_run", lambda command, **options: ran.append(command[1:]))
+    build.check(tmp_path / "AFO.app")
+    env = {**build.isolated(tmp_path), "PYTHONPATH": str(build.ROOT)}
+    said = []
+    for command in ran:
+        if command[:1] != ["-c"]:  # the launcher's smoke check, the signature
+            continue
+        done = subprocess.run([sys.executable, *command], env=env, cwd=tmp_path, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=180)  # fmt: skip
+        assert done.returncode == 0, done.stderr[-3000:]
+        last = done.stdout.strip().splitlines()[-1]
+        if last.startswith("{"):
+            said.append(json.loads(last))
+    device = mac_hardware.metal_device()
+    if device is None:  # a virtual Mac: the processor draws its window, nothing of Metal to see
+        assert said == [{"device": None}], said
+        return
+    assert len(said) == 1, f"the check draws no window by Metal: {said}"
+    metal = said[0]
+    assert (metal["device"], metal["way"], metal["reason"], metal["api"]) == (device["name"], "integrated", "chip",
+                                                                              "Metal"), metal  # fmt: skip
+    assert metal["frames"] > 0 and metal["drawn"] and metal["marked"] and not metal["left"], metal
+    assert metal["effects"] and metal["glass"] == ["glassLight", "liveGlass"] and metal["seen"] >= 2, metal
+    assert metal["colours"] > 5 and metal["warnings"] == [], metal
 
 
 def test_qts_licence_lies_beside_each_qt_library(tmp_path):

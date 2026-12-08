@@ -454,71 +454,20 @@ def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spri
     assert said["warnings"] == []
 
 
-METAL = """
-import json, os, sys, time
-os.environ["QT_QPA_PLATFORM"] = "cocoa"  # Metal draws a real AppKit window: offscreen, Qt draws with the processor
-from PySide6.QtCore import QObject, QSettings, Slot
-from app.ui import graphics
-found = graphics.found_adapters()
-drawing = graphics.choose(QSettings(), None, found)
-graphics.use(drawing)
-from PySide6.QtWidgets import QApplication
-app = QApplication([])
-from app.ui.main import QuickApp
-from common.paths import data_paths
-paths = data_paths().ensure()
-quick = QuickApp(app, paths, connect=False, hidden=True)
-window = quick.window
-window.setOpacity(0.0)  # seen by nobody, drawn all the same
-window.resize(1200, 800)
-first = graphics.FirstFrame(window, paths.root, drawing.way)
-
-
-class Frames(QObject):
-    n = 0
-
-    @Slot()
-    def seen(self):
-        self.n += 1
-
-
-frames = Frames()
-window.frameSwapped.connect(frames.seen)
-window.show()
-
-
-def pump(seconds):
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        app.processEvents()
-        time.sleep(0.01)
-
-
-pump(1.5)
-quick.controller.openUi("settings-look")
-pump(1.5)
-glass = sorted({o.objectName() for o in window.findChildren(QObject) if o.objectName() in ("liveGlass", "glassLight")})
-said = {"way": drawing.way, "reason": drawing.reason, "api": window.rendererInterface().graphicsApi().name,
-        "frames": frames.n, "drawn": first.drawn, "left": (paths.root / graphics.MARK).exists(),
-        "effects": quick.theme.effects, "glass": glass, "warnings": quick.warnings}
-quick.close()
-print(json.dumps(said))
-"""
-
-
 @pytest.mark.skipif(not (mac_hardware.here() and mac_hardware.metal_device()), reason="a Mac's chip, Metal")
 def test_a_macs_window_is_drawn_by_metal_on_its_chip_with_the_live_glass():
     """Design.md, Д8.3 (the user's word: «если это мак нового поколение то метал»): on Apple Silicon «Авто» draws the
-    window with Metal on the chip - its memory is the models' own anyway -, and what only graphics draws comes: the
-    settings window stands on live glass, a light follows the mouse over the navigator (Д7.2). The mark of a window on
-    graphics lives from its showing to its first frame (Д6.3). On the old code: the processor, no glass."""
-    done = subprocess.run([sys.executable, "-c", METAL], cwd=PROJECT_ROOT, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
+    window with Metal on the chip - its memory is the models' own anyway -, and what only graphics draws comes: live
+    glass under the settings window and under the input's card, the glass's light (Д7.2). The mark of a window on
+    graphics lives from its showing to its first frame (Д6.3). The script is AFO.app's own check (installer/build.py).
+    On the old code: the processor, no glass."""
+    done = subprocess.run([sys.executable, "-c", build.METAL_CHECK], cwd=PROJECT_ROOT, capture_output=True,
+                          text=True, encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
     assert done.returncode == 0, done.stderr[-3000:]
     said = json.loads(done.stdout.strip().splitlines()[-1])
     assert (said["way"], said["reason"], said["api"]) == ("integrated", "chip", "Metal"), said
-    assert said["frames"] > 0 and said["drawn"] and not said["left"] and said["effects"], said
-    assert said["glass"] == ["glassLight", "liveGlass"] and said["warnings"] == [], said
+    assert said["frames"] > 0 and said["drawn"] and said["marked"] and not said["left"] and said["effects"], said
+    assert said["glass"] == ["glassLight", "liveGlass"] and said["seen"] >= 2 and said["warnings"] == [], said
 
 
 MAC_GLASS = """
