@@ -20,6 +20,12 @@ Item {
     // how many of «Параметры» are not as a new chat has them: projects attached, a goal at work
     readonly property int paramsSet: (App.chatProjects.length > 0 ? 1 : 0) + (Goal.shown ? 1 : 0)
     implicitHeight: card.y + card.height + 20
+    // drawn by graphics (Design.md, Д7.2): the card is live glass over `conversation` - the chat, which runs on under
+    // it down to `underCard` (Main.qml): what the card covers of the composer. None while a line stands over the card
+    // (a question, a project to attach, a warning): the chat would show between them
+    property Item conversation: null
+    readonly property real underCard: Theme.effects && visible && !asked.visible && !suggestion.visible
+                                      && !projectNote.visible ? card.y + card.height : 0
 
     function focusInput() { area.forceActiveFocus() }
     // an item of the @-menu replaces what was typed after the @ (deeper: a project with "/" to go on to its files)
@@ -442,6 +448,15 @@ Item {
         }
     }
 
+    // the card's ground drawn by graphics: the conversation under it, blurred as it scrolls (Д7.2)
+    Loader {
+        active: Theme.effects && composer.visible && !!composer.conversation
+        x: card.x
+        y: card.y
+        width: card.width
+        height: card.height
+        sourceComponent: LiveGlass { radius: Theme.radius.lg; source: composer.conversation }
+    }
     Rectangle {
         id: card
         x: (parent.width - composer.column) / 2
@@ -450,7 +465,7 @@ Item {
         width: composer.column
         height: input.y + input.height + controls.height + 18
         radius: Theme.radius.lg
-        color: Theme.p.card
+        color: Theme.effects ? "transparent" : Theme.p.card
         border.color: dropHere.containsDrag ? Theme.p.accent : area.activeFocus ? Theme.p.hairline_strong : Theme.p.hairline
 
         // files dropped on the composer go with the next message (2026-10-29); while they are over it, the place

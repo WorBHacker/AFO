@@ -1,5 +1,6 @@
 """What draws the window (Design.md, «Чем рисует окно», Д6): the table, the person's word in app.ini, this
-computer's adapters as DXGI lists them, and what Qt is asked for - in a process of its own, as AFO starts."""
+computer's adapters as DXGI lists them, and what Qt is asked for - in a process of its own, as AFO starts. What only
+graphics draws (Д7): the live glass, its light, the spring - and nothing of them when the processor draws."""
 
 import json
 import os
@@ -10,7 +11,9 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QSettings
+from PySide6.QtGui import QGuiApplication as QApplication
 
+from app import palette
 from app.ui import graphics
 from installer import build
 from tests.test_ui import qapp  # noqa: F401 - the qapp fixture: offscreen, the processor draws
@@ -185,18 +188,24 @@ def test_the_mark_lives_from_the_window_shown_to_its_first_frame(qapp, tmp_path)
 def test_the_window_is_built_and_drawn_by_direct3d():
     """Д6.5: the second way the window is drawn - Direct3D 11 - on Windows' own renderer (Microsoft Basic Render
     Driver: on every Windows, GitHub's too), a real window in a process of its own, as `python -m app` starts it:
-    the mark from its showing to its first frame (Д6.3), the chat, the settings window, the Studio and the agent drawn
-    (each a picture of many colours), no QML warning. Hidden in the tray it keeps nothing of the graphics (Д6.6: the
-    card's memory given back) and, shown again, draws again. The window is seen by nobody: no opacity, no taskbar.
-    The script is the build's check of the program's folder (installer/build.py, Д6.7); here - the tests' Python."""
+    the mark from its showing to its first frame (Д6.3), the chat, the settings window, the command palette, a menu,
+    the input's «Параметры», the Studio and the agent drawn (each a picture of many colours), no QML warning. Д7.5: the
+    input's card is live glass, and each popup over the chat stands on live glass of its own (Д7.2). Hidden in the tray
+    it keeps nothing of the graphics (Д6.6: the card's memory given back) and, shown again, draws again. The window is
+    seen by nobody: no opacity, no taskbar. The script is the build's check of the program's folder
+    (installer/build.py, Д6.7); here - the tests' Python."""
     done = subprocess.run([sys.executable, "-c", build.GRAPHICS_CHECK], cwd=PROJECT_ROOT, capture_output=True,
-                          text=True, encoding="utf-8", timeout=120)  # fmt: skip
+                          text=True, encoding="utf-8", timeout=180)  # fmt: skip
     assert done.returncode == 0, done.stderr[-3000:]
     said = json.loads(done.stdout.strip().splitlines()[-1])
     assert said["api"] == "Direct3D11" and said["drawn"] and said["marked"] and not said["left"], said
     assert said["kept"] == [False, False]
-    for step, width, height, colours in said["looks"]:
+    glass = {}
+    for step, width, height, colours, seen in said["looks"]:
         assert (width, height) == (1200, 800) and colours > 5, (step, colours)
+        glass[step] = seen
+    assert glass == {"chats": 1, "settings": 2, "palette": 2, "menu": 2, "input": 2, "studio": 0, "agent": 0,
+                     "again": 0}, glass  # fmt: skip
     assert said["warnings"] == []
 
 
@@ -311,3 +320,192 @@ def test_a_window_drawn_by_the_processor_keeps_its_scene_when_hidden(qapp):  # n
         assert quick.window.isPersistentGraphics() and quick.window.isPersistentSceneGraph()
     finally:
         quick.close()
+
+
+# Д7.2: AFO's window drawn by Direct3D 11 (Windows' own renderer), seen by nobody, with motion on: the light over the
+# navigator where the mouse is - over a row of it too -; the settings window opened (its scale while it comes); a point
+# of its glass beside its page before and after the work area under it turned red; whether a picture was taken for its
+# glass (Frost.take); the input's card - its glass and the conversation under it. Frames are counted by a QObject of
+# this thread: a slot on frameSwapped that is a lambda would be Python on Qt's render thread
+LIVE = """
+import json, os, sys, time
+os.environ["QT_QPA_PLATFORM"] = "windows"  # Direct3D needs a real window: offscreen, Qt draws with the processor
+from PySide6.QtCore import QObject, QPoint, QPointF, QSettings, Qt, Slot
+from app.ui import graphics
+found = graphics.found_adapters()
+warp = next(i for i, a in enumerate(found) if a["software"])
+graphics.use(graphics.Drawing("integrated", warp, found[warp]["name"], "the test"))
+from PySide6.QtWidgets import QApplication
+app = QApplication([])
+from PySide6.QtTest import QTest
+from app.ui.main import QuickApp
+from common.paths import data_paths
+paths = data_paths().ensure()
+ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
+ini.setValue("ui/theme", "dark")
+ini.setValue("ui/motion", "on")  # the spring of a window coming
+ini.sync()
+quick = QuickApp(app, paths, connect=False, hidden=True)
+window = quick.window
+window.setFlags(window.flags() | Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
+window.setOpacity(0.0)  # seen by nobody, drawn all the same
+window.resize(1200, 800)
+
+
+class Frames(QObject):
+    n = 0
+    @Slot()
+    def seen(self):
+        self.n += 1
+
+
+def settle(seconds, until=lambda: False):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not until():
+        app.processEvents()
+        time.sleep(0.01)
+
+
+def named(name):
+    return next(o for o in window.findChildren(QObject) if o.objectName() == name)
+
+
+frames = Frames()
+window.frameSwapped.connect(frames.seen)
+window.show()
+settle(30, lambda: frames.n > 0)  # a window on graphics is not grabbed before its first frame: that waits for ever
+settle(0.5)
+said = {"api": window.rendererInterface().graphicsApi().name, "drawn": frames.n > 0, "light": []}
+light = named("sidebar").findChild(QObject, "glassLight")
+dark = window.grabWindow().pixelColor(140, 420)
+for x, y in ((120, 420), (120, 128)):  # the navigator's empty room, its «Новый чат»
+    QTest.mouseMove(window, QPoint(x, y))
+    settle(0.5)
+    at = light.property("at") if light else QPointF(-1, -1)
+    said["light"].append([bool(light and light.property("shown")), round(at.x()), round(at.y())])
+    if y == 420:
+        lit = window.grabWindow().pixelColor(140, 420)  # beside the mouse: what the light makes of the glass
+        said["lit"] = lit.red() + lit.green() + lit.blue() - dark.red() - dark.green() - dark.blue()
+QTest.mouseMove(window, QPoint(700, 300))
+win = named("settingsWindow")
+scales = []
+quick.controller.openUi("settings-look")
+end = time.monotonic() + 1.0
+while time.monotonic() < end:
+    app.processEvents()
+    scales.append(win.property("scale"))
+    time.sleep(0.005)
+settle(0.5)
+point = QPoint(int(win.property("x") + win.property("width") - 18), int(win.property("y") + 300))  # beside the page
+before = window.grabWindow().pixelColor(point)
+named("workArea").setProperty("color", "#ff0000")
+settle(1.0)
+after = window.grabWindow().pixelColor(point)
+said.update({"scales": [min(scales), max(scales)], "red": after.red() - before.red(), "taken": quick.frost.taken,
+             "glass": win.property("background").findChild(QObject, "liveGlass") is not None})
+card = named("composer").findChild(QObject, "liveGlass")
+chat = card.property("under") if card else None
+said["input"] = [chat is not None and chat.inherits("QQuickListView"),
+                 round(chat.mapToScene(QPointF(0, chat.height())).y()) if chat else 0,
+                 round(card.mapToScene(QPointF(0, card.height())).y()) if card else 0]
+said["warnings"] = quick.warnings
+print(json.dumps(said))
+sys.stdout.flush()
+os._exit(0)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Direct3D: Windows")
+def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spring():
+    """Design.md, Д7.2: drawn by graphics, the glass is live - the settings window shows the window under it blurred
+    as it changes: the work area under it turned red, its glass turns red too (the frozen picture of the processor,
+    taken once as it opened, stays as it was), and no picture is taken for it. It comes growing from 0.96 with a
+    spring. The input's card is glass over the conversation, which runs on under it. A soft light follows the mouse
+    over the navigator - over its rows too, where a hover of its own under them would lose it. On the old code: a
+    frozen picture, no spring, no light. Windows' own renderer draws it - on a locked screen too."""
+    done = subprocess.run([sys.executable, "-c", LIVE], cwd=PROJECT_ROOT, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
+    assert done.returncode == 0, done.stderr[-3000:]
+    said = json.loads(done.stdout.strip().splitlines()[-1])
+    assert said["api"] == "Direct3D11" and said["drawn"], said
+    assert said["red"] > 8 and said["glass"] and said["taken"] == 0, said  # live: about +19 of 255 through the tint
+    assert said["scales"][0] <= 0.97, said
+    assert said["light"] == [[True, 120, 420], [True, 120, 128]] and said["lit"] >= 6, said  # seen: ~+5 a channel
+    over_chat, chat_bottom, card_bottom = said["input"]
+    assert over_chat and chat_bottom >= card_bottom, said
+    assert said["warnings"] == []
+
+
+def test_the_processor_draws_nothing_of_the_live_glass(qapp):  # noqa: F811
+    """Design.md, Д7.1: what only graphics draws comes by Theme.effects alone - drawn by the processor (the tests', and
+    the user's «Авто»), no item of the live glass or the light exists, not even hidden, under any kind of popup; none
+    grows as it comes, even with motion on; the dialogs still stand on the frozen picture, and the conversation ends
+    where the input begins. The 340 window tests are drawn so."""
+    from PySide6.QtCore import QMetaObject, QObject, QPointF
+    from PySide6.QtQuick import QQuickItem
+
+    from app.ui.main import QuickApp
+    from common.paths import data_paths
+    from tests.test_ui import FakeClient, opened, wait_until
+
+    def effects():
+        return [item.objectName() or item.metaObject().className() for item in window.findChildren(QQuickItem)
+                if item.objectName() in ("liveGlass", "glassLight") or item.inherits("QQuickShaderEffectSource")
+                or item.inherits("QQuickMultiEffect")]  # fmt: skip
+
+    paths = data_paths().ensure()
+    ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
+    ini.setValue("ui/motion", "on")
+    ini.sync()
+    quick = QuickApp(qapp, paths, connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1200, 800)
+        window.show()
+        opened(app)
+        window.grabWindow()
+        assert effects() == []
+        for name in ("settingsWindow", "budgetsSheet", "palette", "modelMenu", "activityList", "chatParamsPanel",
+                     "contextSheet"):  # fmt: skip
+            popup = window.findChild(QObject, name)
+            QMetaObject.invokeMethod(popup, "open")
+            scales = []
+            while not popup.property("opened"):
+                scales.append(popup.property("scale"))
+                window.grabWindow()
+                QApplication.processEvents()
+            assert set(scales) <= {1.0} and popup.property("scale") == 1.0, (name, scales)
+            assert effects() == [], name
+            QMetaObject.invokeMethod(popup, "close")
+            wait_until(lambda popup=popup: not popup.property("visible"))
+        assert quick.frost.taken >= 2  # the settings window's and the palette's frozen pictures
+        composer = window.findChild(QObject, "composer")
+        chat = composer.property("conversation")
+        assert chat.mapToScene(QPointF(0, chat.height())).y() <= composer.mapToScene(QPointF(0, 0)).y() + 0.5
+    finally:
+        quick.close()
+
+
+@pytest.mark.parametrize("theme", [palette.DARK, palette.LIGHT], ids=["dark", "light"])
+def test_words_read_under_the_light_of_the_glass(theme):
+    """Design.md, Д7.2 and «Точки риска», 8: the light that follows the mouse over the navigator and the inspector lies
+    under their words - at its middle (the glass's light edge, at the strength GlassLight.qml gives it) every word on
+    the glass, on the glass over a spot of the ground and on the inspector's panel still reads at 4.5:1."""
+    import re
+
+    from tests.test_ui_bounds import contrast, over
+
+    source = (PROJECT_ROOT / "app/ui/qml/GlassLight.qml").read_text(encoding="utf-8")
+    strength = float(re.search(r"opacity: light\.shown \? ([\d.]+) : 0", source).group(1))
+    red, green, blue, alpha = re.fullmatch(r"rgba\((\d+), (\d+), (\d+), ([\d.]+)\)", theme.glass_edge).groups()
+    light = f"rgba({red}, {green}, {blue}, {float(alpha) * strength})"
+    spot = over(theme.spot, theme.window)
+    for name, ground in (("glass", over(theme.glass, theme.window)), ("glass on a spot", over(theme.glass, spot)),
+                         ("panel", theme.panel)):  # fmt: skip
+        lit = over(light, ground)
+        assert lit != ground, name  # it is seen
+        for ink in ("text", "text_soft", "muted", "faint", "link", "accent", "warn", "error", "ok"):
+            found = contrast(getattr(theme, ink), lit)
+            assert found >= 4.5, f"{ink} under the light on {name}: {found:.2f}"

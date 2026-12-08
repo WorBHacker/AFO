@@ -40,13 +40,32 @@ Popup {
 
     parent: Overlay.overlay
     width: Math.min(460, (parent ? parent.width : 960) - 32)
-    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.move.normal } }
+    // drawn by graphics (Design.md, Д7.2) it grows from 0.96 with a small spring as it fades in, from the capsule
+    // above it; the processor - a fade alone (growing, it would draw its words anew each frame)
+    transformOrigin: Popup.Top
+    enter: Transition {
+        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.move.normal }
+        NumberAnimation {
+            property: "scale"
+            from: Theme.effects ? 0.96 : 1
+            to: 1
+            duration: Theme.effects ? Theme.move.normal : 0
+            easing.type: Easing.OutBack
+        }
+    }
     exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Theme.move.fast } }
 
     background: Rectangle {
+        id: ground
         radius: Theme.radius.lg
         color: Theme.p.popup
         border.color: Theme.p.hairline_strong
         SoftShadow {}
+        // drawn by graphics: live glass - the window under it blurred as it changes (Д7.2)
+        Loader {
+            active: Theme.effects && ground.visible
+            anchors.fill: parent
+            sourceComponent: LiveGlass { radius: ground.radius; edge: Theme.p.hairline_strong }
+        }
     }
 }

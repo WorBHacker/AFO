@@ -319,14 +319,17 @@ print("  player: ok (" + api + ")")
 # The window in the folder drawn by Direct3D 11 (Design.md, Д6.5, Д6.7): the build keeps of Qt what it needs (Addons
 # cut to the player - its ShaderTools too), and this is a window as `python -m app` starts it on graphics, on Windows'
 # own renderer, seen by nobody - the mark of a window on graphics from its showing to its first frame (Д6.3), the chat,
-# the settings window, the Studio and the agent drawn (each a picture of many colours), no QML warning; hidden in the
-# tray it keeps nothing of the graphics (Д6.6) and, shown again, draws again. The last line says it all (JSON);
-# anything amiss - the exit code. tests/test_graphics.py runs it in the tests' Python
+# the settings window, the command palette, a menu, the input's «Параметры», the Studio and the agent drawn (each a
+# picture of many colours), the live glass under the input and under each popup (Д7.2: QtQuick.Effects is in the
+# folder and its blur builds), no QML warning; hidden in the tray it keeps nothing of the graphics (Д6.6) and, shown
+# again, draws again. The last line says it all (JSON); anything amiss - the exit code. tests/test_graphics.py runs it
+# in the tests' Python
 GRAPHICS_CHECK = """
 import json, os, sys, time
 os.environ["QT_QPA_PLATFORM"] = "windows"  # Direct3D needs a real window: offscreen, Qt draws with the processor
 from pathlib import Path
-from PySide6.QtCore import QObject, Qt, Slot
+from PySide6.QtCore import QMetaObject, QObject, Qt, Slot
+from PySide6.QtQuick import QQuickItem
 from app.ui import graphics
 found = graphics.found_adapters()
 warp = next(i for i, a in enumerate(found) if a["software"])  # Windows' own renderer: on any Windows, CI's too
@@ -357,16 +360,36 @@ end = time.monotonic() + 30
 while not first.drawn and time.monotonic() < end:
     app.processEvents()
     time.sleep(0.01)
+
+
+def named(name):
+    return next(o for o in window.findChildren(QObject) if o.objectName() == name)
+
+
+def glass():  # the live glass seen now (Design.md, Д7.2): the input's card, a popup's ground
+    return sum(1 for o in window.findChildren(QQuickItem) if o.objectName() == "liveGlass" and o.isVisible())
+
+
 looks = []
-for step in ("chats", "settings", "studio", "agent"):  # the frosted glass, the settings window, the Studio's canvas
+OVER = ("settings", "palette", "menu", "input")  # over the chat: each on live glass, the input's card on its own
+for step in ("chats",) + OVER + ("studio", "agent"):
+    for popup in window.findChildren(QObject):
+        if popup.inherits("QQuickPopup") and popup.property("opened"):
+            QMetaObject.invokeMethod(popup, "close")
     if step == "settings":
         quick.controller.openUi("settings-look")
+    elif step == "palette":
+        QMetaObject.invokeMethod(named("palette"), "open")
+    elif step == "menu":
+        quick.controller.openUi("models")  # the model menu over the input
+    elif step == "input":
+        QMetaObject.invokeMethod(named("chatParamsPanel"), "open")  # «Параметры» on glass over the input
     else:
         quick.controller.setMode(step)
     settle(1.0)
     image = window.grabWindow()
     colours = {image.pixelColor(x, y).name() for x in range(0, image.width(), 40) for y in range(0, image.height(), 40)}
-    looks.append([step, image.width(), image.height(), len(colours)])
+    looks.append([step, image.width(), image.height(), len(colours), glass()])
 window.hide()  # in the tray: its video memory let go - and drawn again when shown
 settle(1.0)
 class Frames(QObject):  # of this thread: a lambda on frameSwapped is Python on Qt's render thread
@@ -384,15 +407,17 @@ while not frames.n and time.monotonic() < end:
 settle(0.5)
 image = window.grabWindow()
 colours = {image.pixelColor(x, y).name() for x in range(0, image.width(), 40) for y in range(0, image.height(), 40)}
-looks.append(["again", image.width(), image.height(), len(colours) if frames.n else 0])
+looks.append(["again", image.width(), image.height(), len(colours) if frames.n else 0, glass()])
 said = {"api": window.rendererInterface().graphicsApi().name, "drawn": first.drawn, "marked": marked,
         "left": (root / graphics.MARK).exists(), "looks": looks, "warnings": quick.warnings,
         "kept": [window.isPersistentGraphics(), window.isPersistentSceneGraph()]}
+bare = [step for step, _w, _h, _c, seen in looks if seen < (2 if step in OVER else 1 if step == "chats" else 0)]
 amiss = [what for what, wrong in (
     ("not Direct3D 11", said["api"] != "Direct3D11"), ("no first frame", not said["drawn"]),
     ("the mark of a window on graphics", not said["marked"] or said["left"]),
-    ("a blank view: " + ", ".join(step for step, _w, _h, colours in looks if colours <= 5),
-     any(colours <= 5 for _s, _w, _h, colours in looks)),
+    ("a blank view: " + ", ".join(step for step, _w, _h, colours, _g in looks if colours <= 5),
+     any(colours <= 5 for _s, _w, _h, colours, _g in looks)),
+    ("no live glass: " + ", ".join(bare), bool(bare)),
     ("QML warnings", bool(said["warnings"])), ("graphics kept hidden", said["kept"] != [False, False])) if wrong]
 if amiss:
     print("  graphics: " + "; ".join(amiss), file=sys.stderr)

@@ -38,7 +38,20 @@ Popup {
         x = Math.max(8, Math.min(left, room.width - width - 8))
         y = Math.max(8, Math.min(top, room.height - height - 8))
     }
-    onAboutToShow: place()
+    // opened from inside another popup (a window in the middle, the settings): its live glass would show the window
+    // under that popup, not the popup - such a menu keeps its colour (Design.md, Д7.2)
+    property bool overPopup: false
+    function inPopup(item) {
+        for (; item; item = item.parent) {
+            if (item === Overlay.overlay)
+                return true
+        }
+        return false
+    }
+    onAboutToShow: {
+        overPopup = at.x < 0 && inPopup(anchor)
+        place()
+    }
     onHeightChanged: if (visible) place()
     onWidthChanged: if (visible) place()
     Connections {
@@ -47,14 +60,32 @@ Popup {
         function onHeightChanged() { if (menu.visible) menu.place() }
     }
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.move.normal } }
+    // drawn by graphics (Д7.2) it grows from 0.96 with a small spring as it fades in; the processor - a fade alone
+    // (growing, it would draw its words anew each frame)
+    enter: Transition {
+        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.move.normal }
+        NumberAnimation {
+            property: "scale"
+            from: Theme.effects ? 0.96 : 1
+            to: 1
+            duration: Theme.effects ? Theme.move.normal : 0
+            easing.type: Easing.OutBack
+        }
+    }
     exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Theme.move.fast } }
 
     background: Rectangle {
+        id: ground
         radius: Theme.radius.lg
         color: Theme.p.popup
         border.color: Theme.p.hairline_strong
         SoftShadow {}
+        // drawn by graphics: live glass - the window under the menu blurred as it changes (Д7.2)
+        Loader {
+            active: Theme.effects && ground.visible && !menu.overPopup
+            anchors.fill: parent
+            sourceComponent: LiveGlass { radius: ground.radius; edge: Theme.p.hairline_strong }
+        }
     }
 
     // no taller than the window: a long list (many models) scrolls inside the menu instead of going past an edge.

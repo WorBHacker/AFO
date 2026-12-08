@@ -2,6 +2,9 @@
 Design.md (Д0.1). Drawn offscreen with the tests' fake hub in a data folder of its own - nothing of the person's:
 
     python -m tests.shots <folder>                   every shot (about 90), about two minutes; one run at a time
+    python -m tests.shots <folder> --graphics        the same, the window drawn by Direct3D 11 as on «Видеокарта»
+                                                     (Д7.5: its live glass, its light) - on Windows' own renderer, in a
+                                                     real window seen by nobody; Windows only
     python -m tests.shots compare <before> <after>   the shots that differ, in how many points and where;
                                                      <after>/diff/ shows the changed points in magenta
 
@@ -20,7 +23,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QMetaObject, QObject, QSettings
+from PySide6.QtCore import QMetaObject, QObject, QSettings, Slot
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter
 from PySide6.QtQuick import QQuickItem
 
@@ -345,9 +348,10 @@ def named(popups: list[QObject]) -> list[tuple[QObject, str]]:
     return found
 
 
-def window(qapp, size: tuple[int, int] = SIZE):
+def window(qapp, size: tuple[int, int] = SIZE, hidden: bool = False):
     """The window on the tests' fake hub, as the person sees it at first: the dark theme, a usual screen. Nothing
-    moves (Д1.5, ui/motion «off»): a menu is shot open, not on its way."""
+    moves (Д1.5, ui/motion «off»): a menu is shot open, not on its way. `hidden` - a real window (Д7.5), not shown
+    until it is made one nobody sees (`shown`)."""
     from app.ui.main import QuickApp
     from common.paths import data_paths
     from tests.test_ui import FakeClient
@@ -357,13 +361,62 @@ def window(qapp, size: tuple[int, int] = SIZE):
     ini.setValue("ui/theme", "dark")
     ini.setValue("ui/motion", "off")
     ini.sync()
-    quick = QuickApp(qapp, paths, connect=False)
+    quick = QuickApp(qapp, paths, connect=False, hidden=hidden)
     client = FakeClient()
     client.visual_videos = [dict(WAN)]  # the Studio's video tab with a model to show
     quick.controller.attach(client, start_events=False)
     quick.window.setWidth(size[0])
     quick.window.setHeight(size[1])
     return quick
+
+
+def by_direct3d() -> tuple | None:
+    """Before the first window (Design.md, Д7.5): Direct3D 11 on Windows' own renderer (Microsoft Basic Render Driver -
+    on every Windows, a card or none), as graphics.use draws a window on «Видеокарта»: a real window, offscreen Qt
+    draws with the processor. The drawing and the adapters, for «Отрисовка» to say it; None where there is none."""
+    from app.ui import graphics
+
+    found = graphics.found_adapters()
+    warp = next((i for i, a in enumerate(found) if a["software"]), None)
+    if warp is None:
+        return None
+    os.environ["QT_QPA_PLATFORM"] = "windows"
+    drawing = graphics.Drawing("integrated", warp, found[warp]["name"], "the shots", reason="word")
+    graphics.use(drawing)
+    return drawing, found
+
+
+class Frames(QObject):
+    """The window's frames, counted on this thread: a slot of Python on frameSwapped would run on Qt's render thread
+    (Design.md, «Точки риска», 4)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.n = 0
+
+    @Slot()
+    def seen(self) -> None:
+        self.n += 1
+
+
+def shown(quick) -> None:
+    """The window drawn by graphics, seen by nobody - no opacity, no taskbar, no focus - and its first frame drawn: a
+    window on graphics grabbed before its first frame waits for ever (Д6.7)."""
+    from PySide6.QtCore import Qt
+
+    view = quick.window
+    view.setFlags(view.flags() | Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
+    view.setOpacity(0.0)
+    frames = Frames()
+    view.frameSwapped.connect(frames.seen)
+    view.show()
+    end = time.monotonic() + 30
+    while not frames.n and time.monotonic() < end:
+        QGuiApplication.processEvents()
+        time.sleep(0.01)
+    view.frameSwapped.disconnect(frames.seen)
+    if not frames.n:
+        raise RuntimeError("the window drawn by Direct3D never drew its first frame")
 
 
 def difference(before: QImage, after: QImage) -> tuple[int, tuple[int, int, int, int], QImage]:
@@ -420,6 +473,8 @@ def main(args: list[str]) -> int:
         lines = compare(Path(args[1]), Path(args[2]))
         print("\n".join(lines) if lines else "the same, point for point")
         return 1 if lines else 0
+    graphics = "--graphics" in args
+    args = [arg for arg in args if arg != "--graphics"]
     if len(args) != 1:
         print(__doc__)
         return 2
@@ -431,12 +486,24 @@ def main(args: list[str]) -> int:
     shutil.rmtree(own, ignore_errors=True)
     env = isolation(own)
     os.environ.update(env)  # before anything reads a path of the person's
+    import tests.test_ui  # noqa: F401 - its import asks Qt for the processor (the window tests'): before the choice
     from app.ui.main import use_software_rendering
 
-    use_software_rendering()
+    chosen = None
+    if not graphics:
+        use_software_rendering()
+    elif (chosen := by_direct3d()) is None:
+        print("--graphics: no Direct3D here (Windows' own renderer is not found)")
+        return 2
     qapp = QGuiApplication.instance() or QGuiApplication([])
     with steady():
-        quick = window(qapp)
+        quick = window(qapp, hidden=graphics)
+        if chosen is not None:
+            quick.controller.use_drawing(*chosen)
+            shown(quick)
+            drawn_by = quick.window.rendererInterface().graphicsApi().name
+            if drawn_by != "Direct3D11" or not quick.theme.property("effects"):
+                raise RuntimeError(f"--graphics: the window is drawn by {drawn_by}, not by Direct3D 11")
         shots = Shots(quick, folder)
         shots.settle()
         shots.every()

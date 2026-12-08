@@ -125,7 +125,18 @@ Popup {
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     Overlay.modal: Rectangle { color: Theme.p.scrim }
-    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.move.normal; easing.type: Easing.OutCubic } }
+    // drawn by graphics (Design.md, Д7.2) it grows from 0.96 with a small spring as it fades in; the processor - a
+    // fade alone (growing, it would draw its words anew each frame). Its glass is live there (Frosted.qml)
+    enter: Transition {
+        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.move.normal; easing.type: Easing.OutCubic }
+        NumberAnimation {
+            property: "scale"
+            from: Theme.effects ? 0.96 : 1
+            to: 1
+            duration: Theme.effects ? Theme.move.slow : 0
+            easing.type: Easing.OutBack
+        }
+    }
     exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Theme.move.fast; easing.type: Easing.OutCubic } }
 
     background: Frosted { popup: win }

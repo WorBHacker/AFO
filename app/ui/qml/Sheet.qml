@@ -28,7 +28,15 @@ Drawer {
     exit: Transition { NumberAnimation { duration: Theme.move.fast; easing.type: Easing.OutCubic } }
 
     background: Rectangle {
+        id: ground
         color: Theme.p.panel
+        // drawn by graphics (Design.md, Д7.2): the glass's soft light follows the mouse over the whole panel - its
+        // rows are the popup's, over this ground: the mouse is followed on the popup
+        Loader {
+            active: Theme.effects
+            anchors.fill: parent
+            sourceComponent: GlassLight { scope: ground.parent }
+        }
         Rectangle { width: 1; height: parent.height; color: Theme.p.hairline }
     }
 
