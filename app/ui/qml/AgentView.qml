@@ -102,6 +102,7 @@ Item {
         property string text
         property string title
         property bool framed: false
+        property bool waiting: false  // its title says a wait («Составляю план…»): the dots in its mark's place (Д10.3)
         property color line: Theme.p.hairline_strong
         default property alias extra: toldExtra.data
         width: parent ? parent.width : 400
@@ -116,9 +117,18 @@ Item {
         Icon {
             x: told.framed ? 12 : 0
             y: told.framed ? 13 : 1
+            visible: !told.waiting
             name: "agent"
             size: 17
             tint: Theme.p.accent
+        }
+        DotLoader {
+            objectName: "toldDots"
+            x: told.framed ? 12 : 0
+            y: told.framed ? 14 : 2
+            visible: told.waiting
+            kind: "lava"
+            size: "md"
         }
         Column {
             id: toldBody
@@ -247,6 +257,7 @@ Item {
                     title: view.task.planVersion ? (view.task.progress ? qsTr("План · версия %1 · сделано %2").arg(view.task.planVersion).arg(view.task.progress)
                                                                        : qsTr("План · версия %1").arg(view.task.planVersion))
                                                  : (view.task.live ? qsTr("Составляю план…") : qsTr("Плана нет"))
+                    waiting: !view.task.planVersion && !!view.task.live
                     text: view.task.planReason ? qsTr("Почему новый план: %1").arg(view.task.planReason) : ""
                     Column {
                         objectName: "agentSteps"

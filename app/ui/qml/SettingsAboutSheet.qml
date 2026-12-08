@@ -51,6 +51,7 @@ SettingsPage {
                         enabled: !Release.checking
                         iconName: "refresh"
                         text: Release.checking ? qsTr("Проверяю…") : qsTr("Проверить обновления")
+                        busy: Release.checking
                         onClicked: Release.check()
                     }
                     // the download is in the button itself (Д10.2): its word, its glow, the «×» that stops it

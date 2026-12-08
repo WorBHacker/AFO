@@ -15,6 +15,7 @@ Item {
     property bool below: false
     property bool moreShown: false
     property bool lit: false  // the settings' search led here (Д2.6): the row glows for a moment
+    property bool waiting: false  // its title says a wait («Читаю подключения…»): the dots before it (Д10.3)
     property string titleName: "rowTitle"
     property string hintName: "rowHint"
     default property alias control: slot.data
@@ -56,6 +57,12 @@ Item {
             color: Theme.p.text
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.md
+            leftPadding: titleDots.item ? titleDots.item.room : 0
+            Loader {  // made only while the row waits: the settings have many rows
+                id: titleDots
+                active: row.waiting
+                sourceComponent: WaitDots { line: titleDots.parent; visible: true; size: "md" }
+            }
         }
         Item {
             width: parent.width

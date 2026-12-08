@@ -165,7 +165,13 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         }
     }
     // a slow hub: the sheet says it reads the model, not an empty silence (0.1.15 step 8б)
-    Note { objectName: "modelLoading"; visible: ModelSetup.loading; text: qsTr("Читаю настройки модели…") }
+    Note {
+        objectName: "modelLoading"
+        visible: ModelSetup.loading
+        text: qsTr("Читаю настройки модели…")
+        leftPadding: modelDots.room
+        WaitDots { id: modelDots }
+    }
     MenuPopup {
         id: menu
         menuWidth: 460
@@ -245,6 +251,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         objectName: "pendingFileText"
         visible: ModelSetup.general && text !== ""
         text: ModelSetup.pending.exportTo || ModelSetup.pending.importFrom || ""
+        leftPadding: fileDots.room
+        WaitDots { id: fileDots }
     }
     FileDialog {
         id: exportDialog
@@ -711,6 +719,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                     width: parent.width
                     wrapMode: Text.Wrap
                     text: ModelSetup.tuneText
+                    leftPadding: tuneDots.room
+                    WaitDots { id: tuneDots }
                     color: ModelSetup.tuneTone === "error" ? Theme.p.error : ModelSetup.tuneTone === "ok" ? Theme.p.ok : Theme.p.text_soft
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.md
@@ -764,6 +774,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                     width: parent.width
                     wrapMode: Text.Wrap
                     text: ModelSetup.specText
+                    leftPadding: specDots.room
+                    WaitDots { id: specDots }
                     color: ModelSetup.specTone === "error" ? Theme.p.error : ModelSetup.specTone === "ok" ? Theme.p.ok : Theme.p.text_soft
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.md
@@ -793,6 +805,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                     width: parent.width
                     wrapMode: Text.Wrap
                     text: ModelSetup.pendingText
+                    leftPadding: pendingDots.room
+                    WaitDots { id: pendingDots }
                     color: Theme.p.text_soft
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.sm
@@ -832,6 +846,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                 width: parent.width
                 wrapMode: Text.Wrap
                 text: ModelSetup.launchStatus
+                leftPadding: launchDots.room
+                WaitDots { id: launchDots }
                 color: ModelSetup.launchFailed ? Theme.p.error : Theme.p.text_soft
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.sm
@@ -879,6 +895,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         objectName: "pendingSaveText"
         visible: text !== ""
         text: ModelSetup.pending.save || ModelSetup.pending.revert || ""
+        leftPadding: saveDots.room
+        WaitDots { id: saveDots }
     }
     Text {
         objectName: "modelCheck"

@@ -122,6 +122,7 @@ SettingsPage {
         SettingRow {
             visible: Services.state === "loading"
             title: qsTr("Читаю подключения…")
+            waiting: true
         }
     }
 
@@ -289,7 +290,7 @@ SettingsPage {
                         placeholderText: qsTr("Поиск: например, deepseek, gpt, qwen coder")
                         onTextChanged: Services.filterModels(text)
                     }
-                    Note { text: Services.choicesNote }
+                    Note { text: Services.choicesNote; leftPadding: choicesDots.room; WaitDots { id: choicesDots } }
                     Repeater {
                         model: Services.choosing === entry.row.name ? Services.choices : []
                         delegate: AbstractButton {
@@ -358,6 +359,8 @@ SettingsPage {
                     width: parent.width
                     wrapMode: Text.Wrap
                     text: entry.row.note
+                    leftPadding: entryDots.room
+                    WaitDots { id: entryDots }
                     color: entry.row.noteOk ? Theme.p.ok : Theme.p.error
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.sm

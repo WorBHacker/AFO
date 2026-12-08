@@ -17,6 +17,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         width: parent.width
         wrapMode: Text.Wrap
         text: Check.summary
+        leftPadding: summaryDots.room
+        WaitDots { id: summaryDots }
         color: Theme.p.text
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.lg
@@ -72,6 +74,7 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         PlainButton {
             iconName: "refresh"
             text: Check.busy ? qsTr("Проверяю…") : qsTr("Проверить ещё раз")
+            busy: Check.busy
             enabled: !Check.busy
             onClicked: Check.run()
         }

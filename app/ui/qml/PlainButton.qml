@@ -8,17 +8,21 @@ import QtQuick.Controls.Basic
 // cursor into it instead of doing the act (З26: «Нарисовать» looked switched off when it only waited for words).
 // Switched off (`enabled: false`) the main button has a look of its own: no colour, faint words - not a pale accent.
 // `maxWidth`: for a label made of data - the room there is; past it the label ends in «…», the whole of it in a tooltip.
+// `busy`: its act is on its way («Проверяю…», «Сохраняю…») - the dots of a wait stand in its icon's place (Д10.3),
+// `busyKind` which of them.
 AbstractButton {
     id: button
     property string kind: "plain"
     property string iconName
+    property bool busy: false
+    property string busyKind: "ring"
     property Item waitsFor: null
     readonly property bool waiting: waitsFor !== null && String(waitsFor.text || "").trim() === ""
     readonly property bool primary: kind === "primary"
     readonly property bool bare: text === "" && iconName !== ""
     implicitHeight: 32
     property real maxWidth: Infinity
-    readonly property real around: bare ? 0 : (iconName !== "" ? 23 : 0) + (kind === "quiet" ? 16 : 28)
+    readonly property real around: bare ? 0 : (iconName !== "" || busy ? 23 : 0) + (kind === "quiet" ? 16 : 28)
     implicitWidth: bare ? implicitHeight : Math.min(label.implicitWidth + around, maxWidth)
     hoverEnabled: true
     ToolTip.visible: hovered && label.truncated
@@ -55,11 +59,24 @@ AbstractButton {
             anchors.centerIn: parent
             spacing: Theme.gap.md
             Icon {
-                visible: button.iconName !== ""
+                visible: button.iconName !== "" && !button.busy
                 name: button.iconName
                 size: 15
                 tint: button.primary || button.kind === "danger" ? button.ink : Theme.p.text_soft
                 anchors.verticalCenter: parent.verticalCenter
+            }
+            Loader {  // made only while it waits: the window has hundreds of buttons
+                objectName: "busyDots"
+                active: button.busy
+                visible: active
+                anchors.verticalCenter: parent.verticalCenter
+                sourceComponent: DotLoader {
+                    kind: button.busyKind
+                    size: "md"
+                    // on the bright button its own ink: lavender dots would melt into the lavender ground
+                    colours: button.primary || button.kind === "danger" ? [button.ink, button.ink]
+                                                                        : [Theme.p.accent, Theme.p.text]
+                }
             }
             Text {
                 id: label

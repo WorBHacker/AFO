@@ -108,6 +108,8 @@ SettingsPage {
         width: parent.width
         visible: text !== ""
         text: Installer.pending.reserve || ""
+        leftPadding: reserveDots.room
+        WaitDots { id: reserveDots }
         color: Theme.p.accent
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.sm

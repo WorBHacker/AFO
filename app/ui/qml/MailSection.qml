@@ -112,6 +112,8 @@ Column {
         width: parent.width
         wrapMode: Text.Wrap
         text: Mail.note
+        leftPadding: mailDots.room
+        WaitDots { id: mailDots }
         color: Mail.noteOk ? Theme.p.ok : Theme.p.error
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.sm

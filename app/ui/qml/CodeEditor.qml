@@ -314,6 +314,8 @@ Item {
             Text {
                 visible: Rewriter.busy
                 text: qsTr("Модель правит…")
+                leftPadding: rewriteDots.room
+                WaitDots { id: rewriteDots; kind: "lava" }
                 color: Theme.p.muted
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.sm

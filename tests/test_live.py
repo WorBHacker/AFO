@@ -410,3 +410,160 @@ def test_a_living_drawing_in_the_window_goes_on_the_clock_and_rests_unseen_or_st
     finally:
         app.setMotion("system")
         quick.close()
+
+
+def test_the_dots_of_a_wait_run_round_rise_and_float_and_are_drawn_once(qapp):  # noqa: F811
+    """Д10.3 (the user's choice, variant А: dots only where «…» is now): three kinds, each a matrix of dots - 3 x 3 in
+    the small sizes, 5 x 5 from 24 points on - softly lit in the second colour. «ring»: a bright head runs round the
+    edge, the middle stays dim; «wave»: columns rise one after another; «lava»: drops float up and sink. Every frame
+    of a loop differs, and they come round: drawn once."""
+    lavender, cream = "#b8a4e3", "#f3ede2"
+
+    def frame(kind, f, side=24):
+        return live.frame_image(f"dots-{kind}", f, -1, (lavender, cream), side)
+
+    def light(image, n):
+        """Each dot's light: the alpha in its middle."""
+        pitch = image.width() / n
+        return {(c, r): image.pixelColor(int((c + 0.5) * pitch), int((r + 0.5) * pitch)).alpha()
+                for c in range(n) for r in range(n)}  # fmt: skip
+
+    for kind, frames in (("ring", 16), ("wave", 16), ("lava", 24)):
+        drawing = live.DRAWINGS[f"dots-{kind}"]
+        assert drawing.cached and drawing.frames == frames and drawing.speed == 11  # its step ~90 ms
+        assert len({bytes(frame(kind, f).constBits()) for f in range(frames)}) == frames, kind
+        assert frame(kind, 3).cacheKey() == frame(kind, 3 + frames).cacheKey()  # come round: from memory
+        small, large = light(frame(kind, 5), 3), light(frame(kind, 5, 64), 5)
+        assert min(small.values()) > 40 and min(large.values()) > 40  # every dot of the matrix is there, dim or lit
+        lit = frame(kind, 5)
+        assert any(c.alpha() > 200 and c.red() > 225 and c.green() > 215
+                   for c in (lit.pixelColor(x, y) for y in range(24) for x in range(24))), kind  # fmt: skip # cream
+
+    heads = [max((v, k) for k, v in light(frame("ring", f), 3).items())[1] for f in (0, 4, 8, 12)]
+    assert len(set(heads)) == 4 and (1, 1) not in heads  # the head goes round the edge
+    assert all(light(frame("ring", f), 3)[(1, 1)] < 100 for f in range(16))  # the middle stays dim
+
+    def columns(f):
+        return [sum(light(frame("wave", f), 3)[(c, r)] for r in range(3)) for c in range(3)]
+
+    assert any(len(set(columns(f))) == 3 for f in range(16))  # the columns stand at different heights: a wave
+    tallest = {max(range(3), key=lambda c, f=f: columns(f)[c]) for f in range(16)}
+    assert tallest == {0, 1, 2}  # and it runs along them
+    assert light(frame("lava", 0), 3) != light(frame("lava", 12), 3)  # the drops have moved
+
+
+def test_a_wait_shows_its_dots_before_its_words_in_a_button_and_in_a_line(qapp):  # noqa: F811
+    """Д10.3: a button that waits («Проверяю…») has the dots in its icon's place - made only while it waits; a line
+    whose words end in «…» has them before its first line, its words moved aside, and none when it says something
+    else; in an empty place the large dots stand over the words, in the middle. Hidden, they ask for no frame; less
+    motion - they stand."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import item_named
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window, clock = quick.controller, quick.window, quick.live
+        app.setMotion("on")
+        window.show()
+        column = made(quick, '''Column {
+            property bool busy: false
+            x: 40; y: 200; width: 400
+            PlainButton { objectName: "waitButton"; iconName: "refresh"; busy: parent.busy
+                          text: parent.busy ? "Проверяю…" : "Проверить" }
+            Text { objectName: "waitLine"; text: parent.busy ? "Сохраняю…" : "Сохранено"; leftPadding: lineDots.room
+                   font.pixelSize: Theme.font.sm; WaitDots { id: lineDots; objectName: "lineDots" } }
+            Text { objectName: "waitEmpty"; width: 400; horizontalAlignment: Text.AlignHCenter; text: "Ищу программы…"
+                   topPadding: emptyDots.room
+                   WaitDots { id: emptyDots; objectName: "emptyDots"; kind: "wave"; size: "lg"; above: true
+                              visible: parent.parent.busy } }
+            SettingRow { title: "Читаю подключения…"; titleName: "waitRowTitle"; waiting: parent.busy }
+        }''')  # fmt: skip
+        window.grabWindow()
+        button, line, empty = (item_named(column, n) for n in ("waitButton", "waitLine", "waitEmpty"))
+        line_dots, empty_dots = item_named(column, "lineDots"), item_named(column, "emptyDots")
+        loader = item_named(button, "busyDots")
+        assert loader.property("item") is None  # not waiting: nothing made
+        assert not line_dots.isVisible() and line.property("leftPadding") == 0
+        assert not empty_dots.isVisible() and empty.property("topPadding") == 0
+        row_title = item_named(column, "waitRowTitle")
+        assert row_title.property("leftPadding") == 0  # a settings row that waits: its dots made only then
+        assert item_named(line_dots, "liveImage").property("source").toString() == ""  # hidden: no frame asked
+
+        column.setProperty("busy", True)
+        window.grabWindow()
+        dots = loader.property("item")
+        assert dots is not None and dots.isVisible() and dots.property("picture") == "dots-ring"
+        assert dots.property("width") == 16 and button.property("implicitWidth") > dots.property("width") + 50
+        wait_until(lambda: clock._timer.isActive() and dots.property("going"))
+        assert line_dots.isVisible() and line.property("leftPadding") == 12 + 8  # the dots and a gap before the words
+        assert line_dots.property("x") == 0 and 0 <= line_dots.property("y") <= 4
+        assert empty_dots.isVisible() and empty.property("topPadding") == 32 + 8
+        assert row_title.property("leftPadding") == 16 + 8
+        assert empty_dots.property("x") == (400 - 32) / 2 and empty_dots.property("picture") == "dots-wave"
+        assert item_named(line_dots, "liveImage").property("source").toString().startswith("image://live/dots-ring/")
+
+        app.setMotion("off")  # less motion: they stand
+        wait_until(lambda: not clock._timer.isActive())
+        assert dots.property("frame") == 0
+        app.setMotion("on")
+        column.setProperty("busy", False)  # done: the words alone again
+        assert loader.property("item") is None and line.property("leftPadding") == 0
+        assert row_title.property("leftPadding") == 0
+        wait_until(lambda: not clock._timer.isActive())
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()
+
+
+def test_the_programs_sheet_says_its_search_with_the_dots(qapp):  # noqa: F811
+    """Д10.3 in a real place: «Найти новые» while the hub looks for programs - the button says «Ищу…» with the wave
+    in its icon's place, and the line under the list «Ищу программы…» has the dots before it; found, both go."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import FakeClient, item_named
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.show()
+        app.openUi("programs")
+        sheet = window.findChild(QObject, "programsSheet")
+        wait_until(lambda: sheet.property("opened"))
+        scan = item_named(sheet, "programsScan")
+        status = item_named(sheet, "programsStatusDots")
+        assert item_named(scan, "busyDots").property("item") is None and not status.isVisible()
+        app.programs.scan()
+        wait_until(lambda: ("scan",) in client.program_calls)
+        window.grabWindow()
+        dots = item_named(scan, "busyDots").property("item")
+        assert scan.property("text") == "Ищу…" and dots is not None and dots.property("picture") == "dots-wave"
+        assert status.isVisible() and status.property("line").property("text") == "Ищу программы…"
+        app.programs._show({"programs": client.program_list, "scanning": False})  # the hub has looked
+        assert item_named(scan, "busyDots").property("item") is None and not status.isVisible()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_every_waiting_word_of_the_window_has_its_dots():
+    """Д10.3, variant А: every word of a wait in the window's QML - «Проверяю…», «Читаю…», «Ищу…» (its first word
+    a verb of «I do», its end «…») - has the dots by it: a button's `busy`, a line's WaitDots, a row's `waiting`; or
+    a scene of Д5 or the orb (they stay, the user's word)."""
+    import re
+
+    from app.ui.main import QML_DIR
+
+    word = re.compile(r'qsTr\("([А-ЯЁ][а-яё]*[юу])\b[^"]*…"\)')
+    dots = re.compile(r"\bbusy:|WaitDots|waiting:|\bScene\b|WorkOrb|visualOrb")
+    missing = []
+    for path in sorted(QML_DIR.glob("*.qml")):
+        lines = path.read_text(encoding="utf-8").split("\n")
+        for i, line in enumerate(lines):
+            for found in word.finditer(line):
+                near = "\n".join(lines[max(0, i - 12) : i + 12])
+                if not dots.search(near):
+                    missing.append(f"{path.name}:{i + 1} {found.group(0)}")
+    assert missing == []

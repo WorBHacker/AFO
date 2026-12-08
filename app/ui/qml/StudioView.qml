@@ -722,7 +722,7 @@ Item {
                     tint: Theme.p.faint
                     live: Visual.failure !== "" ? Theme.p.error : Theme.p.accent
                 }
-                Text {
+                Text {  // its waits («Загружаю модель…») have no dots: the orb over them, visualOrb, is their picture
                     objectName: "visualCanvasText"
                     visible: canvas.empty
                     width: parent.width

@@ -71,6 +71,8 @@ Sheet {
             iconName: "sparkle"
             enabled: !Goal.drafting
             text: Goal.drafting ? qsTr("Составляю…") : (sheet.filled ? qsTr("Составить заново") : qsTr("Составить договор"))
+            busy: Goal.drafting
+            busyKind: "lava"
             onClicked: { Goal.setField("wish", wishBox.area.text); Goal.draft() }
         }
         PlainButton {
@@ -262,6 +264,7 @@ Sheet {
             iconName: "play"
             enabled: !Goal.starting && !Goal.drafting
             text: Goal.starting ? qsTr("Запускаю…") : qsTr("Подтвердить и запустить")
+            busy: Goal.starting
             onClicked: { startButton.forceActiveFocus(); sheet.save(); Goal.start() }
         }
         PlainButton { text: qsTr("Отмена"); onClicked: sheet.close() }

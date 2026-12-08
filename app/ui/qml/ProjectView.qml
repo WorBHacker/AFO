@@ -264,6 +264,8 @@ Item {
                     Text {
                         width: parent.width
                         text: view.git.repo === undefined ? qsTr("Читаю git…") : view.git.summary
+                        leftPadding: gitDots.room
+                        WaitDots { id: gitDots; visible: view.git.repo === undefined }
                         elide: Text.ElideRight
                         color: Theme.p.text
                         font.family: Theme.uiFont
@@ -649,6 +651,8 @@ Item {
                                     iconName: "search"
                                     enabled: !view.links.scanning
                                     text: view.links.scanning ? qsTr("Ищу…") : qsTr("Найти связи")
+                                    busy: view.links.scanning
+                                    busyKind: "wave"
                                     onClicked: Projects.scanLinks()
                                     ToolTip.visible: hovered
                                     ToolTip.delay: 600
@@ -1353,6 +1357,7 @@ Item {
                     kind: "primary"
                     iconName: "check"
                     text: Editor.busy ? qsTr("Сохраняю…") : qsTr("Сохранить")
+                    busy: Editor.busy
                     onClicked: Editor.save()  // the shown tab's, its text checked first (editor.py save)
                 }
                 PlainButton {
@@ -1464,6 +1469,8 @@ Item {
                     width: parent.width - 16
                     height: 28
                     verticalAlignment: Text.AlignVCenter
+                    leftPadding: outlineDots.room
+                    WaitDots { id: outlineDots; visible: view.outline.state === "loading" && view.outline.rows.length === 0 }
                     text: view.outline.state === "loading" && view.outline.rows.length === 0 ? qsTr("Читаю…")
                           : view.outline.state === "failed" ? qsTr("Структуру получить не удалось")
                           : view.outline.rows.length === 0 ? qsTr("Определений нет")
@@ -1610,6 +1617,8 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.min(implicitWidth, parent.width / 2)
                 elide: Text.ElideRight
+                leftPadding: ghostDots.room
+                WaitDots { id: ghostDots }
                 text: Ghost.state !== "" ? Ghost.state
                       : Ghost.everywhere && Ghost.inProject(Projects.currentId) ? qsTr("Дописывание: вкл ▾") : qsTr("Дописывание: выкл ▾")
                 color: Ghost.paused !== "" ? Theme.p.warn : Theme.p.faint

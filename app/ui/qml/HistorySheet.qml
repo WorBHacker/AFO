@@ -83,6 +83,7 @@ Popup {
                     kind: "primary"
                     iconName: "history"
                     text: FileHistory.busy ? qsTr("Возвращаю…") : qsTr("Вернуть эту версию")
+                    busy: FileHistory.busy
                     onClicked: FileHistory.restore()
                 }
                 IconButton {
@@ -202,6 +203,13 @@ Popup {
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             visible: !!text
+            topPadding: readingDots.room
+            WaitDots {  // the file's versions are read: the large dots over the word, in the middle
+                id: readingDots
+                visible: FileHistory.state === "loading" && FileHistory.rows.length === 0
+                above: true
+                size: "lg"
+            }
             text: FileHistory.state === "loading" && FileHistory.rows.length === 0 ? qsTr("Читаю…")
                   : FileHistory.empty ? FileHistory.empty
                   : FileHistory.view.empty ? (FileHistory.mode === "current" ? qsTr("Эта версия совпадает с файлом сейчас.")

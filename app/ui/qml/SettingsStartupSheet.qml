@@ -174,6 +174,7 @@ SettingsPage {
                     enabled: !App.restartingLlamaSwap
                     iconName: "refresh"
                     text: App.restartingLlamaSwap ? qsTr("Перезапускаю…") : qsTr("Перезапустить llama-swap")
+                    busy: App.restartingLlamaSwap
                     onClicked: App.restartLlamaSwap()
                 }
             }

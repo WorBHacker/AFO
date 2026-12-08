@@ -148,7 +148,7 @@ class Shots:
 
     def live(self) -> None:
         """Д10's living elements in their states: the orb of a video being made - a model loading, its percent, in the
-        light theme, it did not come out - and «Режиссёр» shooting its scenes."""
+        light theme, it did not come out - and «Режиссёр» shooting its scenes; the dots of a wait in both themes."""
         app, view, client = self.app, self.app.visual_view, self.app.client
         app.setMode("studio")
         view.open("Рыжая лиса бежит по снегу")
@@ -190,6 +190,23 @@ class Shots:
         films.setKind("hand")
         view.pickMode("picture")
         self.settle()
+        # Д10.3: the dots of a wait - «Найти новые» says «Ищу…» with them, and the line under the list
+        sheet = self.quick.window.findChild(QObject, "programsSheet")
+        for theme, name in (("dark", "V6-dots-dark"), ("light", "V7-dots-light")):
+            app.setTheme(theme)
+            self.close_all()
+            QMetaObject.invokeMethod(sheet, "open")
+            end = time.monotonic() + 1.5
+            while not sheet.property("opened") and time.monotonic() < end:
+                QGuiApplication.processEvents()
+                time.sleep(0.01)
+            self.settle()
+            app.programs.scan()  # after it opened: opening reads the list anew
+            self.settle()
+            self.shot(name, clean=False)
+        app.setTheme("dark")
+        app.programs._show({"programs": client.program_list, "scanning": False})
+        self.close_all()
 
     def every_popup(self) -> None:
         """Every sheet, dialog, menu and popup of the window, one at a time over an open chat."""

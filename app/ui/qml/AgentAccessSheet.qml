@@ -29,6 +29,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         width: parent.width
         wrapMode: Text.Wrap
         text: Autonomy.accessNote
+        leftPadding: noteDots.room
+        WaitDots { id: noteDots }
         color: Theme.p.warn
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.md
@@ -109,6 +111,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
             visible: Autonomy.accessBusy
             anchors.verticalCenter: parent.verticalCenter
             text: qsTr("Сохраняю…")
+            leftPadding: savingDots.room
+            WaitDots { id: savingDots }
             color: Theme.p.muted
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.sm
@@ -177,6 +181,7 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
             kind: "primary"
             iconName: "check"
             text: Autonomy.accessBusy ? qsTr("Сохраняю…") : qsTr("Сохранить сайты")
+            busy: Autonomy.accessBusy
             enabled: Autonomy.accessLoaded
             onClicked: Autonomy.setDomains(domains.text)
         }

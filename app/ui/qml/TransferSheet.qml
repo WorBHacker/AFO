@@ -42,6 +42,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
     Text {
         visible: Transfer.busy
         text: qsTr("Смотрю, что изменится…")
+        leftPadding: transferDots.room
+        WaitDots { id: transferDots; kind: "wave"; size: "md" }
         color: Theme.p.muted
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.md

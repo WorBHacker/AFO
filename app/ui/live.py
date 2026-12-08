@@ -4,7 +4,8 @@ image://live/<name>/<frame>[/<level>]?<colour>-<colour>…, and the one clock th
 
 A drawing is a function painting one frame of a square with QPainter (`draw(painter, side, frame, level, colours)`),
 its count of frames and the frame it rests on. Frames that come round again and again (the dots) are drawn once and
-taken from memory (`cached`); the orb's, a turn of twelve seconds, are not kept.
+taken from memory (`cached`); the orb's, a turn of twelve seconds, are not kept. The dots of a wait (Д10.3) stand
+before a word that ends in «…».
 
 The clock: an element that goes and is seen tells `Live.going(fps, True)`; the clock steps at the highest rate any
 element asks and stands when none goes - the window hidden, minimized, the element not shown, less motion asked
@@ -89,7 +90,7 @@ def _paint(name: str, frame: int, level: int, colours: tuple[str, ...], side: in
     return image
 
 
-@functools.lru_cache(maxsize=256)
+@functools.lru_cache(maxsize=512)  # the dots: three kinds, three sizes, two themes
 def _kept(name: str, frame: int, level: int, colours: tuple[str, ...], side: int, more: tuple[int, ...]) -> QImage:
     return _paint(name, frame, level, colours, side, more)
 
@@ -438,3 +439,80 @@ def orb(
         (near if math.sin(a) > 0 else far).append(point)
     _points(painter, far, _mixed(dot, lit, 0, 0.35), 1.3 * unit)
     _points(painter, near, _mixed(dot, lit, 0.4, 0.8), 1.9 * unit)
+
+
+# ---- the dots of a wait (Д10.3): before a word that ends in «…» ----------------------------------------------------
+# A small matrix of dots, softly lit, its frames come round (drawn once). Three kinds: "ring" - a bright head runs round
+# with a fading tail (a short wait: reads, checks, saves); "wave" - columns rise one after another (it looks round:
+# searches, asks a site); "lava" - drops of light float up and sink (a model thinks: a plan, a draft, an edit).
+# 3 x 3 dots in the small sizes, 5 x 5 from 24 points on. Colours: the dots, and the light they come to.
+
+DOTS_FRAMES = {"ring": 16, "wave": 16, "lava": 24}
+DOTS_SPEED = 11  # its step ~90 ms (Design.md, Д10.3)
+
+
+def _grid(side: int) -> int:
+    return 3 if side < 48 else 5  # the frame is asked at twice the size on the screen: below 24 points, 3 x 3
+
+
+def _ring_order(n: int) -> list[tuple[int, int]]:
+    """The matrix's edge, clockwise from the top left."""
+    edge = [(c, 0) for c in range(n)] + [(n - 1, r) for r in range(1, n)]
+    edge += [(c, n - 1) for c in range(n - 2, -1, -1)] + [(0, r) for r in range(n - 2, 0, -1)]
+    return edge
+
+
+def _dots_light(kind: str, n: int, frame: int) -> dict[tuple[int, int], float]:
+    """How lit each dot of the matrix is in this frame, 0-1."""
+    t = frame / DOTS_FRAMES[kind]
+    lit: dict[tuple[int, int], float] = {}
+    if kind == "ring":
+        edge = _ring_order(n)
+        head = t * len(edge)
+        tail = len(edge) * 0.55
+        for i, place in enumerate(edge):
+            behind = (head - i) % len(edge)
+            lit[place] = max(0.0, 1 - behind / tail)
+    elif kind == "wave":
+        for c in range(n):
+            height = (math.sin(2 * math.pi * t - c * 2 * math.pi / (n + 1)) + 1) / 2 * n  # how high the column stands
+            for r in range(n):
+                lit[(c, r)] = min(1.0, max(0.0, height - (n - 1 - r)))
+    else:  # lava: drops float up and sink, each its own pace (whole turns in the loop: it comes round)
+        drops = ((0.2, 1, 0.0), (0.8, 2, 0.3), (0.5, 1, 0.6))[: 2 if n == 3 else 3]  # not in step: no frame twice
+        for c in range(n):
+            for r in range(n):
+                best = 0.0
+                for across, pace, phase in drops:
+                    x = (n - 1) * across + 0.25 * math.cos(2 * math.pi * (t * pace + phase))  # a little aside
+                    y = (n - 1) * (0.5 + 0.5 * math.sin(2 * math.pi * (t * pace + phase)))
+                    best = max(best, math.exp(-((c - x) ** 2 + (r - y) ** 2) / (2 * 0.55**2)))
+                lit[(c, r)] = best
+    return lit
+
+
+def _dots(kind: str) -> Draw:
+    def draw(
+        painter: QPainter, side: int, frame: int, level: int, colours: tuple[QColor, ...], more: tuple[int, ...]
+    ) -> None:
+        dot = colours[0]
+        light = colours[1] if len(colours) > 1 else colours[0]
+        n = _grid(side)
+        pitch = side / n
+        radius = pitch * 0.3
+        painter.setPen(Qt.PenStyle.NoPen)
+        lit = _dots_light(kind, n, frame)
+        for c, r in itertools.product(range(n), range(n)):  # every dot of the matrix: the ring's middle stays dim
+            b = lit.get((c, r), 0.0)
+            centre = QPointF((c + 0.5) * pitch, (r + 0.5) * pitch)
+            if b > 0.45:  # a soft glow round a lit dot
+                painter.setBrush(_mixed(dot, light, b, 0.18 * b))
+                painter.drawEllipse(centre, radius * 1.9, radius * 1.9)
+            painter.setBrush(_mixed(dot, light, b, 0.24 + 0.76 * b))
+            painter.drawEllipse(centre, radius, radius)
+
+    return draw
+
+
+for _kind, _frames in DOTS_FRAMES.items():
+    drawing(f"dots-{_kind}", _frames, cached=True, speed=DOTS_SPEED)(_dots(_kind))

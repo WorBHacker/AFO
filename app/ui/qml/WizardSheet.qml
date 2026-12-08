@@ -50,7 +50,7 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
     Note { visible: Setup.picturesText !== ""; text: Setup.picturesText; color: Theme.p.muted }
 
     SectionTitle { text: qsTr("Движок") }
-    Note { objectName: "wizardEngine"; text: Setup.engineText }
+    Note { objectName: "wizardEngine"; text: Setup.engineText; leftPadding: engineDots.room; WaitDots { id: engineDots; kind: "wave" } }
     Segmented {
         visible: Setup.needed && Setup.jobStatus !== "downloading" && Setup.jobStatus !== "starting"
         width: parent.width
@@ -74,6 +74,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
     Note {
         visible: Setup.jobText !== ""
         text: Setup.jobText
+        leftPadding: jobDots.room
+        WaitDots { id: jobDots }
         color: Setup.jobStatus === "failed" ? Theme.p.error : Setup.jobStatus === "done" ? Theme.p.ok : Theme.p.muted
         font.pixelSize: Theme.font.sm
     }
@@ -140,6 +142,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
     Note {
         visible: Setup.loaded && !Setup.needed && Setup.modelsLoading
         text: qsTr("Подбираю модели под этот компьютер…")
+        leftPadding: wizardDots.room
+        WaitDots { id: wizardDots; kind: "wave"; size: "md" }
         color: Theme.p.faint
     }
     Repeater {

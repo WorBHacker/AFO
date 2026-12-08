@@ -194,6 +194,8 @@ Popup {
                     wrapMode: Text.Wrap
                     visible: text !== ""
                     text: Improve.frameNote
+                    leftPadding: frameDots.room
+                    WaitDots { id: frameDots }
                     color: Theme.p.text_soft
                     style: Text.Outline
                     styleColor: Theme.p.code_bg

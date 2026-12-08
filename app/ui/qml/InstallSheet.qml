@@ -158,6 +158,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
             width: parent.width - (systemRetry.visible ? systemRetry.width + 8 : 0)
             anchors.verticalCenter: parent.verticalCenter
             text: Installer.systemText
+            leftPadding: systemDots.room
+            WaitDots { id: systemDots; kind: "wave" }
             color: Installer.systemError !== "" ? Theme.p.error : Theme.p.text_soft
         }
         PlainButton {
@@ -199,6 +201,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         Note {
             visible: Installer.catalogLoading || Installer.catalogError !== ""
             text: Installer.catalogLoading ? qsTr("Спрашиваю Hugging Face о моделях и прикидываю, что поместится…") : Installer.catalogError
+            leftPadding: catalogDots.room
+            WaitDots { id: catalogDots; kind: "wave"; visible: Installer.catalogLoading }
             color: Installer.catalogError !== "" ? Theme.p.error : Theme.p.faint
         }
         Repeater {
@@ -393,6 +397,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
             visible: Installer.searching || Installer.searchError !== "" || Installer.nothingFound
             text: Installer.searching ? qsTr("Ищу на Hugging Face…") : Installer.searchError !== "" ? Installer.searchError
                   : qsTr("Ничего не нашлось — попробуйте другие слова или фильтры")
+            leftPadding: searchDots.room
+            WaitDots { id: searchDots; kind: "wave"; visible: Installer.searching }
             color: Installer.searchError !== "" ? Theme.p.error : Theme.p.faint
         }
         Repeater {
@@ -469,7 +475,7 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         visible: Installer.repoName === "" && Installer.tab === "local"
         width: parent.width
         spacing: Theme.gap.md
-        Note { text: Installer.scanText; color: Theme.p.faint }
+        Note { text: Installer.scanText; color: Theme.p.faint; leftPadding: scanDots.room; WaitDots { id: scanDots; kind: "wave" } }
         Row {
             spacing: Theme.gap.md
             PlainButton {
@@ -511,7 +517,7 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
             }
         }
         // what was asked of the hub and is not answered yet (0.1.16 step 9а)
-        Note { objectName: "installPending"; visible: text !== ""; text: Installer.pendingText; color: Theme.p.accent }
+        Note { objectName: "installPending"; visible: text !== ""; text: Installer.pendingText; color: Theme.p.accent; leftPadding: pendingDots.room; WaitDots { id: pendingDots } }
         Note { visible: Installer.trialText !== ""; text: Installer.trialText; color: Theme.p.accent }
         FileDialog {
             id: modelFile
@@ -651,6 +657,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         Note {
             visible: Installer.repoLoading || Installer.repoError !== ""
             text: Installer.repoLoading ? qsTr("Смотрю файлы модели и прикидываю память…") : Installer.repoError
+            leftPadding: repoDots.room
+            WaitDots { id: repoDots; kind: "wave"; visible: Installer.repoLoading }
             color: Installer.repoError !== "" ? Theme.p.error : Theme.p.faint
         }
         Note { visible: Installer.repo.notes !== undefined; text: Installer.repo.notes || "" }
@@ -692,6 +700,7 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                 enabled: !Installer.repoChecking
                 iconName: "refresh"
                 text: Installer.repoChecking ? qsTr("Проверяю…") : qsTr("Проверить снова")
+                busy: Installer.repoChecking
                 onClicked: Installer.recheck()
             }
         }
@@ -815,7 +824,7 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         visible: Installer.repoName === "" && Installer.tab === "jobs"
         width: parent.width
         spacing: Theme.gap.md
-        Note { objectName: "jobsPending"; visible: text !== ""; text: Installer.pendingText; color: Theme.p.accent }
+        Note { objectName: "jobsPending"; visible: text !== ""; text: Installer.pendingText; color: Theme.p.accent; leftPadding: jobsPendingDots.room; WaitDots { id: jobsPendingDots } }
         Note {
             visible: Installer.jobs.length === 0 && Installer.partLoads.length === 0 && Installer.partsHere.length === 0
             text: qsTr("Установок пока нет. Выберите модель в «Подборке».")

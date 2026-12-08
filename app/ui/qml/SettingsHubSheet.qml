@@ -115,6 +115,7 @@ SettingsPage {
                 iconName: "trash"
                 enabled: !App.pruning
                 text: App.pruning ? qsTr("Чищу…") : qsTr("Очистить")
+                busy: App.pruning
                 onClicked: App.pruneKept()
             }
         }

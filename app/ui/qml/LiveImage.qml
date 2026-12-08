@@ -47,7 +47,7 @@ Item {
         objectName: "liveImage"
         anchors.fill: parent
         sourceSize: Qt.size(Math.round(live.width * 2), Math.round(live.height * 2))
-        source: live.picture === "" || live.width <= 0 ? ""
+        source: live.picture === "" || live.width <= 0 || !live.visible ? ""  // hidden: no frame asked for
                 : "image://live/" + live.picture + "/" + live.frame
                   + (live.level !== -1 || live.more.length ? "/" + live.level : "")
                   + live.more.map(n => "/" + Math.round(n)).join("") + "?" + live.colours.map(live.hex).join("-")

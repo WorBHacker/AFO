@@ -38,6 +38,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
             objectName: "programsScan"
             iconName: "refresh"
             text: Programs.scanning ? qsTr("Ищу…") : qsTr("Найти новые")
+            busy: Programs.scanning
+            busyKind: "wave"
             enabled: !Programs.scanning
             onClicked: Programs.scan()
         }
@@ -60,6 +62,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         width: parent.width
         wrapMode: Text.Wrap
         text: Programs.status
+        leftPadding: statusDots.room
+        WaitDots { id: statusDots; objectName: "programsStatusDots"; kind: "wave" }
         color: Theme.p.faint
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.sm
@@ -68,9 +72,10 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
     Text {
         visible: Programs.empty
         width: parent.width
-        topPadding: 16
+        topPadding: 16 + programsDots.room
         horizontalAlignment: Text.AlignHCenter
         text: Programs.scanning ? qsTr("Ищу программы…") : qsTr("Здесь ничего нет")
+        WaitDots { id: programsDots; kind: "wave"; size: "lg"; above: true; visible: Programs.scanning }
         color: Theme.p.faint
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.md
