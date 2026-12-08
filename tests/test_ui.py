@@ -21287,3 +21287,77 @@ def test_a_jobs_step_reads_again_only_what_shows_its_progress(qapp):
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def test_a_full_scrollback_keeps_the_terminal_at_its_end_and_the_window_still(qapp, monkeypatch):
+    """Д9.2, found by the measure (tests/stress/test_terminal.py): once the scrollback is full, as many lines go at its
+    top as come in - the view's count and height stay the same, and it stopped following the output (after 8000 lines
+    it showed lines 4963-5000). And ListView's own highlight - an empty item, unseen - crept after its current row,
+    the first, moved up by every line let go, at 400 px a second: the window was redrawn 60 times a second for some
+    40 s after the output stopped. Scrolled up, the view keeps its lines while old ones go - and stands still too."""
+    from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QMetaObject, QObject
+
+    from app.ui import term_screen
+    from app.ui.main import QuickApp
+
+    monkeypatch.setattr(term_screen, "HISTORY_LINES", 60)
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        window, app, client = quick.window, quick.controller, FakeClient()
+        terms = app.terminals
+        client.term_text = ""  # the terminal starts empty: the events below are all it printed
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.setMode("projects")
+        app.projects.openProject("p1")
+        wait_until(lambda: terms.tabs)
+        terms.setPanelOpen(True)
+        terms.openTerminal("t1")
+        emu = terms._emus["t1"]
+        wait_until(lambda: emu.loaded and not emu.loading)
+        view = window.findChild(QObject, "terminalLines")
+        frames: list[float] = []
+        window.frameSwapped.connect(lambda: frames.append(time.monotonic()))
+
+        def idle(seconds: float) -> None:
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                QApplication.processEvents()
+                time.sleep(0.005)
+
+        def row_at(y: float) -> int:
+            return QMetaObject.invokeMethod(view, "indexAt", Qt.ConnectionType.DirectConnection, Q_RETURN_ARG(int),
+                                            Q_ARG(float, 4.0), Q_ARG(float, view.property("contentY") + y))  # fmt: skip
+
+        def output(first: int, count: int) -> None:
+            data = "".join(f"\x1b[32m{n:>5}\x1b[0m line {n}\r\n" for n in range(first, first + count))
+            send(app, "terminal.output", {"terminal_id": "t1", "offset": emu.end, "data": data})
+            idle(0.15)
+
+        idle(0.3)
+        for first in range(0, 600, 100):
+            output(first, 100)
+            bottom = row_at(view.property("height") - 2)
+            # the screen's last line at the view's bottom; the old code: from the second output on, rows far above
+            assert bottom == terms.lines.rowCount() - 1, (first, bottom)
+        assert emu.screen.dropped >= 400  # the scrollback was full from the first output on
+        idle(0.4)
+        before = len(frames)
+        idle(0.6)
+        assert len(frames) - before <= 1, len(frames) - before
+
+        # scrolled up: the lines in sight stay in sight while old ones go above them; the window stands still after
+        line = window.findChild(QObject, "terminalPanel").property("ch")
+        view.setProperty("follow", False)
+        view.setProperty("contentY", view.property("contentY") - 20 * line)
+        idle(0.3)
+        top = terms.lines.rows[row_at(2)]["key"]
+        output(600, 30)
+        assert terms.lines.rows[row_at(2)]["key"] == top and view.property("follow") is False
+        idle(0.4)
+        before = len(frames)
+        idle(0.6)
+        assert len(frames) - before <= 1, len(frames) - before  # the old code: a frame every 16 ms
+        assert quick.warnings == []
+    finally:
+        quick.close()

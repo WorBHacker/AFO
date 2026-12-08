@@ -162,6 +162,10 @@ Rectangle {
             height: panel.ch > 0 ? Math.floor((parent.height - 16) / panel.ch) * panel.ch : parent.height - 16
             clip: true
             model: Terminals.lineModel
+            // no current row (Д9.2): ListView's own highlight - an empty item, unseen - followed row 0 at 400 px a
+            // second; a full scrollback lets old lines go on every output, and it crept after them: the window was
+            // redrawn 60 times a second for some 40 s after a burst of 1000 lines
+            currentIndex: -1
             boundsBehavior: Flickable.StopAtBounds
             flickDeceleration: 4000
             ScrollBar.vertical: ThinScrollBar {}
@@ -244,5 +248,8 @@ Rectangle {
     Connections {
         target: Terminals
         function onCurrentChanged() { lines.follow = true; Qt.callLater(lines.positionViewAtEnd) }
+        // after every output (Д9.2): with the scrollback full (3000 lines) as many lines go at the top as come in -
+        // neither the count nor the height changes, and the view stayed where it was while its lines went
+        function onCursorChanged() { if (lines.follow) Qt.callLater(lines.positionViewAtEnd) }
     }
 }
