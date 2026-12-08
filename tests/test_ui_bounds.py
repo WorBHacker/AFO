@@ -357,11 +357,30 @@ def test_every_colour_of_small_text_reads_on_the_surfaces_it_is_drawn_on(palette
     """4.5:1 on every ground a word stands on (Design.md, Д1.1): a row under the mouse and a chosen one are grounds
     too - the light theme's faint words and links on a chosen row read at 3.9 and 4.1 before «День»."""
     for ink in ("text", "text_soft", "muted", "faint", "link", "accent", "warn", "error", "ok"):
-        for surface in ("window", "panel", "popup", "card", "card_hover", "item_hover", "item_selected", "code_bg"):
+        for surface in ("window", "panel", "popup", "card", "card_hover", "item_selected", "code_bg"):
             found = contrast(getattr(palette, ink), getattr(palette, surface))
             assert found >= 4.5, f"{ink} on {surface}: {found:.1f}"
     for ground in (palette.accent_fill, palette.accent_hover, darker(palette.accent_hover, 1.15)):
         assert contrast(palette.on_accent, ground) >= 4.5, ground
+
+
+@pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
+def test_a_row_under_the_mouse_is_seen_on_every_ground_and_its_words_read(palette):
+    """Design.md, Д1.9 (З43, found 2026-12-08): the row under the mouse was one colour on every ground - in «Ночь»
+    `#272231` on a card `#262130`, 1.01:1, not seen; and since Д2.8 and Д3.7 nearly every row lies on a card. Now it is
+    a see-through layer over whatever the row lies on: seen on each ground at 1.1:1 at least - the window, a panel, a
+    menu, a card, the glass, a dialog's frozen glass over white or black - and its words read on it at 4.5:1. Not on a
+    spot's middle: no row lies there (Д1.2б - the ground's own test checks the rows' places)."""
+    grounds = {"window": palette.window, "panel": palette.panel, "popup": palette.popup, "card": palette.card,
+               "glass": over(palette.glass, palette.window)}  # fmt: skip
+    for under in ("#ffffff", "#000000", palette.window, palette.accent):
+        grounds[f"frost over {under}"] = over(palette.frost, over(palette.frost_dim, under))
+    for name, ground in grounds.items():
+        lit = over(palette.item_hover, ground)
+        assert contrast(lit, ground) >= 1.1, f"{name}: {contrast(lit, ground):.3f}"
+        for ink in ("text", "text_soft", "muted", "faint", "link", "accent", "warn", "error", "ok"):
+            found = contrast(getattr(palette, ink), lit)
+            assert found >= 4.5, f"{ink} on a lit row on {name}: {found:.2f}"
 
 
 @pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])

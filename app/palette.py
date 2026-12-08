@@ -28,7 +28,9 @@ class Palette:
     popup: str  # menus, drop-down lists, tooltips
     card: str  # message cards, inputs, buttons
     card_hover: str
-    item_hover: str  # list rows on the panel
+    # the row under the mouse (Design.md, Д1.9): a see-through layer over whatever the row lies on - the window, a
+    # panel, the glass, a card, a dialog's frozen glass - seen on each at 1.1:1 at least, its words at 4.5:1
+    item_hover: str
     item_selected: str
     # a row of choices (Design.md, Д1.8): the options lie on a track, a step below whatever it stands on; the chosen
     # one is a light plate on it - words on both read at 4.5:1 on every ground the row stands on
@@ -84,7 +86,7 @@ DARK = Palette(  # «Ночь» (Design.md, Д1.1): plum-grey, lavender, cream -
     popup="#251f2e",
     card="#262130",
     card_hover="#2c2638",
-    item_hover="#272231",
+    item_hover="rgba(243, 237, 226, 0.045)",
     item_selected="#30293c",
     segment_track="rgba(10, 8, 14, 0.35)",
     segment_on="#403752",
@@ -100,8 +102,8 @@ DARK = Palette(  # «Ночь» (Design.md, Д1.1): plum-grey, lavender, cream -
     spot="rgba(184, 164, 227, 0.14)",
     glass="rgba(33, 29, 41, 0.45)",
     glass_edge="rgba(243, 237, 226, 0.06)",
-    frost_dim="rgba(0, 0, 0, 0.7)",
-    frost="rgba(37, 31, 46, 0.72)",
+    frost_dim="rgba(0, 0, 0, 0.8)",
+    frost="rgba(37, 31, 46, 0.78)",
     text="#f3ede2",
     text_soft="#ddd6cb",
     muted="#ada5b8",
@@ -132,7 +134,7 @@ LIGHT = Palette(  # «День»: the same build, warm and light; the lavender d
     popup="#fffdf9",
     card="#fffdf9",
     card_hover="#f4efe8",
-    item_hover="#ebe4dc",
+    item_hover="rgba(35, 31, 41, 0.07)",
     item_selected="#e2d9ee",
     segment_track="rgba(35, 31, 41, 0.12)",
     segment_on="#ffffff",

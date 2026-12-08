@@ -17865,7 +17865,7 @@ def test_a_main_button_that_waits_for_words_stays_bright_and_puts_the_cursor_the
         send = next(b for b in window.findChildren(QObject) if b.metaObject().className().startswith("PlainButton")
                     and b.property("iconName") == "send" and b.property("visible"))  # fmt: skip
         assert not send.property("enabled") and send.property("opacity") == 1
-        assert send.property("background").property("color") == QColor(palette.current().item_hover)
+        assert send.property("background").property("color") == QColor(qml_colour(palette.current().item_hover))
         assert quick.warnings == []
     finally:
         quick.close()

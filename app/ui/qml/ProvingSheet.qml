@@ -300,7 +300,7 @@ WindowSheet {  // a window in the middle (Д3.4)
                                 onClicked: { sheet.close(); Proving.openRun(modelData.conversation) }
                                 background: Rectangle {
                                     radius: Theme.radius.sm
-                                    color: box.hovered ? Theme.p.item_hover : Theme.p.card
+                                    color: box.hovered ? Qt.tint(Theme.p.card, Theme.p.item_hover) : Theme.p.card
                                     border.color: box.modelData.status === "passed" ? Theme.p.ok
                                                   : box.modelData.status === "failed" ? Theme.p.warn : Theme.p.hairline
                                 }

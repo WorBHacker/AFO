@@ -89,7 +89,8 @@ AbstractButton {
             color: button.bright ? (!button.enabled ? Theme.p.item_hover : button.down ? Qt.darker(Theme.p.accent_hover, 1.15)
                                                      : button.hovered ? Theme.p.accent_hover : Theme.p.accent_fill)
                                  : button.down && button.resting ? Theme.p.item_selected
-                                 : button.hovered && button.resting ? Theme.p.item_hover : Theme.p.card
+                                 : button.hovered && button.resting ? Qt.tint(Theme.p.card, Theme.p.item_hover)
+                                 : Theme.p.card
             border.color: button.bright ? "transparent" : Theme.p.hairline_strong
             Behavior on color { ColorAnimation { duration: Theme.move.normal } }
             Rectangle {  // the glow: grown from the left as far as the work has come, brightest at its front
@@ -171,7 +172,7 @@ AbstractButton {
         tip: button.cancelTip
         background: Rectangle {
             radius: height / 2
-            color: cross.hovered ? Theme.p.item_hover : Theme.p.card
+            color: cross.hovered ? Qt.tint(Theme.p.card, Theme.p.item_hover) : Theme.p.card
             border.color: Theme.p.hairline_strong
         }
         onClicked: button.cancelled()
