@@ -146,6 +146,51 @@ class Shots:
         self.app.film_view.setKind("hand")
         self.settle()
 
+    def live(self) -> None:
+        """Д10's living elements in their states: the orb of a video being made - a model loading, its percent, in the
+        light theme, it did not come out - and «Режиссёр» shooting its scenes."""
+        app, view, client = self.app, self.app.visual_view, self.app.client
+        app.setMode("studio")
+        view.open("Рыжая лиса бежит по снегу")
+        view.pickMode("video")
+        self.settle()
+        view.draw()
+        self.settle()
+        job = {**client.visual_jobs_list[0], "status": "running"}
+        app.on_event({"type": "visual.changed", "payload": {"job": job}})
+        self.settle()
+        self.shot("V1-orb-loading")
+        app.on_event({"type": "visual.progress", "payload": {"id": job["id"], "step": 9, "steps": 20,
+                                                              "seconds": 40.0, "preview": ""}})  # fmt: skip
+        self.settle()
+        self.shot("V2-orb-percent")
+        app.setTheme("light")
+        try:
+            self.settle()
+            self.shot("V3-orb-light")
+        finally:
+            app.setTheme("dark")
+        app.on_event({"type": "visual.changed", "payload": {"job": {**job, "status": "failed",
+                                                                    "error": "движок остановился"}}})  # fmt: skip
+        self.settle()
+        self.shot("V4-orb-failed")
+        app.on_event({"type": "visual.changed", "payload": {"job": {**job, "status": "cancelled"}}})
+        films = app.film_view
+        films.setKind("director")
+        film = client.new_film({"idea": "Ролик о латунной лампе", "seconds": 15})["film"]
+        films.load()
+        self.settle()
+        from tests.test_ui import film_scenes
+
+        app.on_event({"type": "film.changed", "payload": {"film": {
+            **film, "status": "filming", "updated_at": "2026-12-08T10:00:00.000Z",
+            "scenes": film_scenes("done", "filming", "new", "new")}}})  # fmt: skip
+        self.settle()
+        self.shot("V5-director-orb")
+        films.setKind("hand")
+        view.pickMode("picture")
+        self.settle()
+
     def every_popup(self) -> None:
         """Every sheet, dialog, menu and popup of the window, one at a time over an open chat."""
         self.app.setMode("chats")
@@ -208,8 +253,8 @@ class Shots:
             self.shot("00-at-start", clean=False)
         for what, take in (("chats", self.chats), ("projects", self.projects), ("agent", self.agent),
                            ("studio", self.studio), ("popups", self.every_popup), ("settings", self.settings),
-                           ("light", self.light),
-                           ("narrowest", self.narrowest)):  # fmt: skip
+                           ("light", self.light), ("narrowest", self.narrowest),
+                           ("live", self.live)):  # fmt: skip
             self.step(what, take)
 
 

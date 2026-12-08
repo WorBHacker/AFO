@@ -640,8 +640,8 @@ Item {
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.sm
         }
-        Rectangle {
-            visible: Visual.busy
+        Rectangle {  // the work's line: in the orb while the orb is shown (Д10.1), here over a picture being drawn
+            visible: Visual.busy && !visualOrb.active
             x: 20
             y: 34
             width: parent.width - 40
@@ -694,10 +694,23 @@ Item {
             Column {
                 anchors.centerIn: parent
                 width: parent.width - 48
-                visible: canvas.empty
+                visible: canvas.empty || visualOrb.visible  // done: the orb fades over the picture come
                 spacing: Theme.gap.lg
-                Scene {  // what goes on, or what will (Design.md, Д5.2): one large scene on the screen
+                // the work on the canvas (Design.md, Д10.1): its orb - the percent in it, the camera or the picture;
+                // gone once a picture to show has come (its first preview, or the whole)
+                WorkOrb {
+                    id: visualOrb
+                    objectName: "visualOrb"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    size: Math.round(Math.max(140, Math.min(260, canvas.width * 0.5, canvas.height * 0.5)))
+                    active: Visual.busy && Visual.failure === "" && canvas.empty
+                    failed: Visual.failure !== "" && canvas.empty
+                    percent: Visual.percent > 0 ? Visual.percent : -1
+                    video: Visual.shownVideo
+                }
+                Scene {  // what will be (Design.md, Д5.2): one large scene on the screen; the work's is the orb
                     objectName: "visualScene"
+                    visible: canvas.empty && !visualOrb.visible
                     anchors.horizontalCenter: parent.horizontalCenter
                     size: 64
                     drawing: Visual.failure !== "" ? "candle-out"
@@ -710,6 +723,7 @@ Item {
                 }
                 Text {
                     objectName: "visualCanvasText"
+                    visible: canvas.empty
                     width: parent.width
                     wrapMode: Text.Wrap
                     horizontalAlignment: Text.AlignHCenter

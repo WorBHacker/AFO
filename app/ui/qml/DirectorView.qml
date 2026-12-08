@@ -650,8 +650,8 @@ Item {
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.sm
         }
-        Rectangle {
-            visible: Films.state === "filming"
+        Rectangle {  // the shooting's line: in the orb while the orb is shown (Д10.1), here over a clip
+            visible: Films.state === "filming" && !filmOrb.active
             x: 20
             y: filmStatus.below + 4
             width: parent.width - 40
@@ -817,10 +817,20 @@ Item {
             Column {
                 anchors.centerIn: parent
                 width: parent.width - 40
-                visible: !video.visible
+                visible: !video.visible || filmOrb.visible
                 spacing: Theme.gap.lg
-                Scene {  // the projector - its reels turn while a scene is made (Design.md, Д5.2)
+                WorkOrb {  // the scenes being shot (Design.md, Д10.1): the film's percent in it, the camera
+                    id: filmOrb
+                    objectName: "filmOrb"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    size: Math.round(Math.max(140, Math.min(260, canvas.width * 0.5, canvas.height * 0.5)))
+                    active: Films.state === "filming" && !video.visible
+                    percent: Films.percent > 0 ? Films.percent : -1
+                    video: true
+                }
+                Scene {  // the projector - its reels turn while the script is written (Design.md, Д5.2)
                     objectName: "filmScene"
+                    visible: !filmOrb.visible
                     anchors.horizontalCenter: parent.horizontalCenter
                     drawing: "projector"
                     size: 64
@@ -829,6 +839,7 @@ Item {
                     tint: Theme.p.faint
                 }
                 Text {
+                    visible: !video.visible
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap

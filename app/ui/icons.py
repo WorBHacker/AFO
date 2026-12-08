@@ -2,8 +2,8 @@
 
 Lucide's icons (app/ui/icons, ISC licence in LICENSE-lucide.txt; release 1.57.0), as their SVG files are, by the
 app's own names; a few of the app's own drawing where Lucide has none that fits (the window's minimize and maximize
-glyphs, the filled stop square, a download arrow). Tinted on request, so one icon serves every theme colour. Rendered
-by the CPU.
+glyphs, the filled stop square, a download arrow, a video camera). Tinted on request, so one icon serves every theme
+colour. Rendered by the CPU.
 """
 
 import functools
@@ -49,6 +49,8 @@ PATHS = {
     "max": '<rect x="7" y="7" width="10" height="10" rx="1.5"/>',
     "download": '<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/>',
     "code": '<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/>',  # «Открыть в VS Code» (14.4)
+    # the orb's mark of a video being made (Д10.1)
+    "video": '<rect x="3" y="6.5" width="12.5" height="11" rx="2"/><path d="m15.5 10.5 5.5-3.2v9.4l-5.5-3.2"/>',
 }
 
 NAMES = frozenset(LUCIDE) | frozenset(PATHS)

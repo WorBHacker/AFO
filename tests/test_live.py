@@ -21,7 +21,7 @@ RED = "#ff0000"
 def ring():
     """A drawing of this test: a dot going round a ring of eight places, resting on the fourth."""
 
-    @live.drawing("test-ring", 8, still=3, cached=True)
+    @live.drawing("test-ring", 8, still=3, cached=True, speed=20)
     def draw(painter, side, frame, level, colours):
         painter.setPen(QColor(0, 0, 0, 0))
         painter.setBrush(colours[0])
@@ -86,6 +86,96 @@ def test_the_clock_steps_at_the_highest_rate_asked_and_stands_when_nothing_goes(
     assert (clock.fps("orb"), clock.fps("figure"), clock.fps("dots")) == (12, 10, 11)  # the processor draws here
 
 
+def test_the_orb_is_drawn_turning_lit_filled_to_its_percent_circling_and_settled(qapp):  # noqa: F811
+    """Д10.1: the orb's frames - a ball of points that turns (its frames differ), lit on one edge in the second colour;
+    its percent fills it from the bottom (more of the lower half is drawn at 90 than at 10); a model loading, the
+    particles circle in the middle; failed, the points lie at the bottom, nothing in its upper half."""
+    from app.ui.live import FAILED, LOADING, frame_image
+
+    lavender, cream = ("#b8a4e3", "#f3ede2")
+
+    def drawn(frame, level, top=0, bottom=200):
+        image = frame_image("orb", frame, level, (lavender, cream), 200)
+        return sum(image.pixelColor(x, y).alpha() > 60 for y in range(top, bottom) for x in range(0, 200, 2))
+
+    turning = {bytes(frame_image("orb", f, 40, (lavender, cream), 120).constBits()) for f in (0, 30, 60)}
+    assert len(turning) == 3
+    assert drawn(0, 90, 100, 170) > drawn(0, 10, 100, 170) * 1.3
+    assert drawn(0, LOADING, 90, 110) > drawn(0, 0, 90, 110)  # the ring circling in the middle
+    assert drawn(0, FAILED, 0, 120) == 0 and drawn(0, FAILED, 150, 200) > 200
+    image = frame_image("orb", 0, 40, (lavender, cream), 200)
+    lit = [image.pixelColor(x, y) for y in range(60, 140) for x in range(28, 60)]  # the left edge, lit
+    assert any(c.alpha() > 200 and c.red() > 225 and c.green() > 215 for c in lit)  # cream there
+
+
+def test_the_studio_and_the_director_show_the_work_as_the_orb_with_its_percent_and_its_mark(qapp):  # noqa: F811
+    """Д10.1, the user's word («для видео и картинки… внутри сферы прогресс работы и мелком появляется иконка
+    видеокамеры»): while a video is made on the Studio's empty canvas, the orb stands in place of the scene - its
+    percent in it, the camera under it, the line over the canvas gone into it; a model loading, no percent. It did not
+    come out: the orb settles in the error's colour. Done: it goes. «Режиссёр» shooting its scenes: the film's orb."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import FakeClient, film_scenes, item_named, send
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832,
+                                 "steps": 4, "cfg": 1.0, "modes": ["text"]}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, window = app.visual_view, quick.window
+        view.open("рыжая лиса")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and view.hasModels and view.hasVideo)
+        view.setMode("video")
+        window.show()
+        root = window.contentItem()
+        orb, scene = item_named(root, "visualOrb"), item_named(root, "visualScene")
+        assert not orb.property("visible") and scene.property("visible")  # nothing goes: the scene of what will be
+
+        view.draw()
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        video = {**client.visual_jobs_list[0], "status": "running"}
+        app.on_event({"type": "visual.changed", "payload": {"job": video}})
+        wait_until(lambda: orb.property("visible") and orb.property("opacity") == 1)
+        assert orb.property("active") and not scene.property("visible")
+        assert orb.property("percent") == -1 and not item_named(orb, "orbPercent").property("visible")  # loading
+        assert item_named(orb, "orbMark").property("name") == "video"
+        assert item_named(orb, "orbImage").property("level") == -1
+        app.on_event({"type": "visual.progress", "payload": {"id": video["id"], "step": 3, "steps": 20,
+                                                              "seconds": 30.0, "preview": ""}})  # fmt: skip
+        wait_until(lambda: item_named(orb, "orbPercent").property("text") == "15 %")
+        assert item_named(orb, "orbImage").property("level") == 15
+
+        failed = {**video, "status": "failed", "error": "движок упал"}
+        app.on_event({"type": "visual.changed", "payload": {"job": failed}})
+        wait_until(lambda: orb.property("failed") and not orb.property("active"))
+        assert orb.property("visible") and item_named(orb, "orbImage").property("level") == -2
+        assert item_named(root, "visualCanvasText").property("text").endswith("движок упал")
+        app.on_event({"type": "visual.changed", "payload": {"job": {**video, "status": "cancelled"}}})
+        wait_until(lambda: not orb.property("visible") and scene.property("visible"))  # it went: the scene again
+
+        films = app.film_view
+        films.setKind("director")
+        lamp = client.new_film({"idea": "Ролик о латунной лампе", "seconds": 15})["film"]
+        films.load()
+        wait_until(lambda: not app.bg.busy and films.hasFilm)
+        send(app, "film.changed", {"film": {**lamp, "status": "filming", "updated_at": "2026-12-08T10:00:00.000Z",
+                                            "scenes": film_scenes("done", "filming", "new", "new")}})  # fmt: skip
+        wait_until(lambda: not app.bg.busy and films.state == "filming")
+        film_orb = item_named(root, "filmOrb")
+        wait_until(lambda: film_orb.property("visible") and film_orb.property("active"))
+        assert not item_named(root, "filmScene").property("visible")
+        assert item_named(film_orb, "orbMark").property("name") == "video"
+        assert film_orb.property("percent") == 25
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_living_drawing_in_the_window_goes_on_the_clock_and_rests_unseen_or_still(qapp, ring):  # noqa: F811
     """LiveImage.qml: going and seen, it shows the frame of the clock's time at its rate and the clock steps; the
     window hidden, the element not shown, less motion asked - it rests on its frame and the clock stands."""
@@ -100,19 +190,19 @@ def test_a_living_drawing_in_the_window_goes_on_the_clock_and_rests_unseen_or_st
         window.show()
         source = (
             f'import QtQuick\nimport "{QUrl.fromLocalFile(str(QML_DIR)).toString()}"\n'
-            f'LiveImage {{ width: 32; height: 32; drawing: "{ring}"; fps: 20; running: true; colours: ["{RED}"] }}'
+            f'LiveImage {{ width: 32; height: 32; picture: "{ring}"; fps: 25; running: true; colours: ["{RED}"] }}'
         )
         component = QQmlComponent(quick.engine)
         component.setData(source.encode(), QUrl())
         element = component.create()
         assert element is not None, component.errors()
         element.setParentItem(window.contentItem())
-        wait_until(lambda: clock._timer.isActive() and clock._timer.interval() == 50)
+        wait_until(lambda: clock._timer.isActive() and clock._timer.interval() == 40)  # at its 25 a second
         frames = set()
         end = time.monotonic() + 0.6
         while time.monotonic() < end:
             QApplication.processEvents()
-            assert element.property("frame") == (clock.property("time") * 20 // 1000) % 8
+            assert element.property("frame") == (clock.property("time") * 20 // 1000) % 8  # its own speed
             frames.add(element.property("frame"))
         assert len(frames) > 3
         picture = element.findChild(QObject, "liveImage")

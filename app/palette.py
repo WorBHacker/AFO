@@ -172,13 +172,25 @@ def use(palette: Palette) -> None:
 # here by name, through Theme (app/ui/theme.py) - the look changes in one place. The steps go from the smallest up;
 # a round end is height / 2 in the QML itself, not a name.
 RADII = {"xs": 3, "sm": 4, "md": 10, "lg": 14, "xl": 20}  # md - buttons and fields, lg - cards, xl - dialogs (Д1.1)
-FONT_SIZES = {"xs": 11, "sm": 12, "md": 13, "lg": 14, "xl": 16, "xl2": 18, "xl3": 20, "xl4": 22, "xl5": 24}  # px
+# px; "display" - a number large in its place: the work's percent in the orb (Д10.1)
+FONT_SIZES = {
+    "xs": 11,
+    "sm": 12,
+    "md": 13,
+    "lg": 14,
+    "xl": 16,
+    "xl2": 18,
+    "xl3": 20,
+    "xl4": 22,
+    "xl5": 24,
+    "display": 34,
+}
 # px between the items of a row or a column
 GAPS = {"hair": 1, "xxs": 2, "xs": 4, "sm": 6, "md": 8, "lg": 10, "xl": 12, "xl2": 14, "xl3": 16, "xl4": 18,
         "xl5": 28}  # fmt: skip
-# ms (Д1.5): a hover or a press, a menu or a sheet, a window; (Д10.0) a word changed letter by letter, and the step
-# between its letters or between rows coming one after another
-MOVES = {"fast": 120, "normal": 200, "slow": 320, "morph": 330, "stagger": 30}
+# ms (Д1.5): a hover or a press, a menu or a sheet, a window; (Д10.0) a word changed letter by letter, the step
+# between its letters or between rows coming one after another, particles gathering into a shape
+MOVES = {"fast": 120, "normal": 200, "slow": 320, "morph": 330, "stagger": 30, "gather": 600}
 # SpringAnimation's spring and damping (Д10.0): "soft" - what comes and settles (the orb's particles, a fan of
 # cards), "bouncy" - what is pressed and springs back. Less motion asked: the Behavior that holds one is off
 SPRINGS = {"soft": {"spring": 3.0, "damping": 0.35}, "bouncy": {"spring": 5.0, "damping": 0.18}}
