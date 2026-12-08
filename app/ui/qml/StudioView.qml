@@ -55,6 +55,11 @@ Item {
         font.pixelSize: Theme.font.sm
         font.weight: Font.DemiBold
     }
+    // a name and its row: the name close to it, farther from what stands above (Design.md, Д1.8)
+    component Named: Column {
+        width: parent ? parent.width : 0
+        spacing: Theme.gap.sm
+    }
 
     FileDialog {
         id: sourceDialog
@@ -361,33 +366,37 @@ Item {
                         text: qsTr("Модель: %1").arg(Visual.modelName)
                         onClicked: { modelMenu.anchor = modelChip; modelMenu.open() }
                     }
-                    // each choice named over it, as «Режиссёр» names its own (Design.md, Д4.1б: the rows stood unnamed)
-                    Label { text: qsTr("Основа"); visible: modeRow.visible }
-                    Segmented {  // 48.7б: by words, by a picture, by two frames - as the model films
-                        id: modeRow
-                        objectName: "visualVideoMode"
+                    // each choice named over it, as «Режиссёр» names its own (Design.md, Д4.1б: the rows stood unnamed);
+                    // the name close to its row, farther from the one above (Д1.8)
+                    Named {
                         visible: Visual.mode === "video" && Visual.videoModes.length > 1
-                        options: Visual.videoModes
-                        value: Visual.videoMode
-                        onPicked: (id) => Visual.setVideoMode(id)
+                        Label { text: qsTr("Основа") }
+                        Segmented {  // 48.7б: by words, by a picture, by two frames - as the model films
+                            objectName: "visualVideoMode"
+                            options: Visual.videoModes
+                            value: Visual.videoMode
+                            onPicked: (id) => Visual.setVideoMode(id)
+                        }
                     }
-                    Label { text: qsTr("Форма кадра"); visible: shapeRow.visible }
-                    Segmented {
-                        id: shapeRow
-                        objectName: "visualShape"
+                    Named {
                         visible: !studio.fromPicture  // from a picture: its shape
-                        options: Visual.shapes
-                        value: Visual.shape
-                        onPicked: (id) => Visual.setShape(id)
+                        Label { text: qsTr("Форма кадра") }
+                        Segmented {
+                            objectName: "visualShape"
+                            options: Visual.shapes
+                            value: Visual.shape
+                            onPicked: (id) => Visual.setShape(id)
+                        }
                     }
-                    Label { text: qsTr("Длина"); visible: lengthRow.visible }
-                    Segmented {
-                        id: lengthRow
-                        objectName: "visualLength"
+                    Named {
                         visible: Visual.mode === "video"
-                        options: Visual.lengths
-                        value: Visual.length
-                        onPicked: (id) => Visual.setLength(id)
+                        Label { text: qsTr("Длина") }
+                        Segmented {
+                            objectName: "visualLength"
+                            options: Visual.lengths
+                            value: Visual.length
+                            onPicked: (id) => Visual.setLength(id)
+                        }
                     }
                     OnOff {  // 52.5: a model that films with sound
                         id: soundSwitch
@@ -419,14 +428,15 @@ Item {
                             onTextChanged: if (text !== Visual.soundWords) Visual.setSoundWords(text)
                         }
                     }
-                    Label { text: qsTr("Качество"); visible: qualityRow.visible }
-                    Segmented {
-                        id: qualityRow
-                        objectName: "visualQuality"
+                    Named {
                         visible: Visual.choice
-                        options: Visual.qualities
-                        value: Visual.quality
-                        onPicked: (id) => Visual.setQuality(id)
+                        Label { text: qsTr("Качество") }
+                        Segmented {
+                            objectName: "visualQuality"
+                            options: Visual.qualities
+                            value: Visual.quality
+                            onPicked: (id) => Visual.setQuality(id)
+                        }
                     }
                     // «Настройки модели» («Стабилизация», portion 5; the user's complaint 13): the model's own steps,
                     // «сила подсказки», negative and seed - an empty field: as it was installed; «Как было» - all of them

@@ -14292,6 +14292,93 @@ def test_the_rows_of_the_hand_form_are_named_as_the_directors(qapp):
         quick.close()
 
 
+def test_a_row_of_choices_is_one_track_its_chosen_one_a_plate_its_name_close(qapp):
+    """Design.md, Д1.8 (the shots of 2026-12-08, З33): a row of choices was three or four frames, the chosen one only
+    lavender-edged on nearly the same tone - in the Studio's form four such rows one under another. The options lie on
+    one track now, the others with no frame of their own, the chosen one a light plate that stands out from it in
+    «Ночь» and in «День»; a row's name stands close to it, farther from what is above (Д4.1б: in the middle between
+    the two). The hand form and «Режиссёр». Real QML, by the pixels drawn."""
+    from PySide6.QtCore import QObject, QPointF
+
+    from app.ui.main import QuickApp
+    from tests.test_ui_bounds import contrast
+
+    def colour(image, item, x):
+        point = item.mapToScene(QPointF(x, item.height() / 2))
+        return image.pixelColor(int(point.x()), int(point.y()))
+
+    def near(one, other):
+        return max(abs(a - b) for a, b in zip(one.getRgb()[:3], other.getRgb()[:3], strict=True)) <= 3
+
+    def gaps(row):
+        """From a row's name down to it, and from what stands above down to the name."""
+        seen = [c for c in row.parentItem().childItems() if c.isVisible() and c.height() > 0]
+        at = seen.index(row)
+        name = seen[at - 1]
+        assert name.inherits("QQuickText"), row.objectName()
+        below = row.y() - name.y() - name.height()
+        if at - 1 > 0:
+            over = seen[at - 2]
+            return below, name.y() - over.y() - over.height()
+        column = row.parentItem()  # the name heads a column of its own: what is above stands over that column
+        outer = [c for c in column.parentItem().childItems() if c.isVisible() and c.height() > 0]
+        over = outer[outer.index(column) - 1]
+        return below, column.y() - over.y() - over.height()
+
+    def check(row, theme):
+        image = window.grabWindow()
+        options = options_of(row)
+        assert len(options) >= 3, row.objectName()
+        chosen = [b for b in options.values() if b.property("chosen")]
+        others = [b for b in options.values() if not b.property("chosen")]
+        assert len(chosen) == 1, row.objectName()
+        plate = colour(image, chosen[0], 6)
+        for other in others:
+            inside = colour(image, other, 6)
+            edge = colour(image, other, 0.5)
+            assert near(edge, inside), (theme, row.objectName(), edge.name(), inside.name())  # the old code: a frame
+            found = contrast(plate.name(), inside.name())
+            assert found >= 1.25, (theme, row.objectName(), plate.name(), inside.name(), round(found, 2))  # old: 1.1
+        first, second = sorted(options.values(), key=lambda b: b.x())[:2]
+        if abs(first.y() - second.y()) < 1:  # one track: the gap between two options is the track, not the ground
+            gap = colour(image, second, -second.parentItem().property("spacing") / 2)
+            assert near(gap, colour(image, others[0], 6)), (theme, row.objectName(), gap.name())
+        below, above = gaps(row)
+        assert below < above, (row.objectName(), below, above)  # the old code: the same both ways
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending = []
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text", "picture"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1280, 800)
+        window.show()
+        app.setMode("studio")
+        studio = window.findChild(QObject, "studioView")
+        view = app.visual_view
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and view.hasModels and view.hasVideo)
+        for theme in ("dark", "light"):
+            app.setTheme(theme)
+            window.grabWindow()
+            check(item_named(studio, "visualShape"), theme)
+        app.setTheme("dark")
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        director = item_named(studio, "directorView")
+        wait_until(lambda: director.isVisible() and not app.bg.busy)
+        window.grabWindow()
+        check(item_named(director, "filmLength"), "dark")
+        check(item_named(director, "filmShape"), "dark")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_long_word_under_a_control_ends_at_a_whole_word_and_opens_by_more(qapp):
     """Design.md, Д4.6 (the shots of 2026-12-08, З32): «Режиссёр»'s two words under its controls and the agent's word of
     its mode were cut with «…» in the middle of a word, the whole of them only in a tooltip the mouse finds. A line

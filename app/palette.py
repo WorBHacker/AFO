@@ -30,6 +30,10 @@ class Palette:
     card_hover: str
     item_hover: str  # list rows on the panel
     item_selected: str
+    # a row of choices (Design.md, Д1.8): the options lie on a track, a step below whatever it stands on; the chosen
+    # one is a light plate on it - words on both read at 4.5:1 on every ground the row stands on
+    segment_track: str
+    segment_on: str
     code_bg: str  # code body, a step below the card
     code_head: str  # code header
     # lines; Qt's HTML takes no rgba, so the card's hairline also comes pre-blended
@@ -82,6 +86,8 @@ DARK = Palette(  # «Ночь» (Design.md, Д1.1): plum-grey, lavender, cream -
     card_hover="#2c2638",
     item_hover="#272231",
     item_selected="#30293c",
+    segment_track="rgba(10, 8, 14, 0.35)",
+    segment_on="#403752",
     code_bg="#16131c",
     code_head="#1d1924",
     hairline="rgba(243, 237, 226, 0.08)",
@@ -128,6 +134,8 @@ LIGHT = Palette(  # «День»: the same build, warm and light; the lavender d
     card_hover="#f4efe8",
     item_hover="#ebe4dc",
     item_selected="#e2d9ee",
+    segment_track="rgba(35, 31, 41, 0.12)",
+    segment_on="#ffffff",
     code_bg="#f3eee7",
     code_head="#ece6dd",
     hairline="rgba(35, 31, 41, 0.08)",

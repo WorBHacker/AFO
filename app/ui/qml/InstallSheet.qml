@@ -128,6 +128,7 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         Segmented {
             id: filterChoice
             width: filterRow.width - filterLabel.width - filterRow.spacing
+            quiet: true  // a filter under the page's tabs: words, the chosen one lavender (Design.md, Д1.8)
             onPicked: (id) => filterRow.picked(id)
         }
     }
@@ -193,7 +194,9 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         width: parent.width
         spacing: Theme.gap.lg
         Segmented {
+            objectName: "installPurposes"
             width: parent.width
+            quiet: true  // a filter under the page's tabs: words, the chosen one lavender (Design.md, Д1.8)
             options: Installer.purposes
             value: Installer.purpose
             onPicked: (id) => Installer.setPurpose(id)

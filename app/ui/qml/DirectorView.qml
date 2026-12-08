@@ -29,6 +29,11 @@ Item {
         font.pixelSize: Theme.font.sm
         font.weight: Font.DemiBold
     }
+    // a name and what it names: the name close to it, farther from what stands above (Design.md, Д1.8)
+    component Named: Column {
+        width: parent ? parent.width : 0
+        spacing: Theme.gap.sm
+    }
     component Area: Rectangle {  // a text of several lines
         id: area
         property alias text: edit.text
@@ -466,81 +471,91 @@ Item {
                     enabled: !Films.busy
                     onClicked: { filmMenu.anchor = filmChip; filmMenu.open() }
                 }
-                Label { text: qsTr("Фото товара") }
-                PlainButton {
-                    objectName: "filmPhoto"
-                    visible: !Films.hasPhoto
-                    iconName: "image"
-                    text: qsTr("Выбрать фото…")
-                    onClicked: photoDialog.open()
-                }
-                Row {
-                    objectName: "filmPhotoShown"
-                    visible: Films.hasPhoto
-                    spacing: Theme.gap.lg
-                    Rectangle {
-                        width: 64
-                        height: 64
-                        radius: Theme.radius.md
-                        color: Theme.p.card
-                        border.color: Theme.p.hairline
-                        Image {
-                            anchors.fill: parent
-                            anchors.margins: 3
-                            source: Films.photoSource
-                            sourceSize.width: 128
-                            sourceSize.height: 128
-                            fillMode: Image.PreserveAspectCrop
-                            asynchronous: true
-                            cache: false
+                Named {
+                    Label { text: qsTr("Фото товара") }
+                    PlainButton {
+                        objectName: "filmPhoto"
+                        visible: !Films.hasPhoto
+                        iconName: "image"
+                        text: qsTr("Выбрать фото…")
+                        onClicked: photoDialog.open()
+                    }
+                    Row {
+                        objectName: "filmPhotoShown"
+                        visible: Films.hasPhoto
+                        spacing: Theme.gap.lg
+                        Rectangle {
+                            width: 64
+                            height: 64
+                            radius: Theme.radius.md
+                            color: Theme.p.card
+                            border.color: Theme.p.hairline
+                            Image {
+                                anchors.fill: parent
+                                anchors.margins: 3
+                                source: Films.photoSource
+                                sourceSize.width: 128
+                                sourceSize.height: 128
+                                fillMode: Image.PreserveAspectCrop
+                                asynchronous: true
+                                cache: false
+                            }
+                        }
+                        Column {
+                            spacing: Theme.gap.sm
+                            anchors.verticalCenter: parent.verticalCenter
+                            PlainButton { iconName: "image"; text: qsTr("Другое…"); onClicked: photoDialog.open() }
+                            PlainButton {
+                                objectName: "filmNoPhoto"
+                                iconName: "close"
+                                text: qsTr("Без фото")
+                                onClicked: Films.clearPhoto()
+                            }
                         }
                     }
-                    Column {
-                        spacing: Theme.gap.sm
-                        anchors.verticalCenter: parent.verticalCenter
-                        PlainButton { iconName: "image"; text: qsTr("Другое…"); onClicked: photoDialog.open() }
-                        PlainButton {
-                            objectName: "filmNoPhoto"
-                            iconName: "close"
-                            text: qsTr("Без фото")
-                            onClicked: Films.clearPhoto()
-                        }
+                }
+                Named {
+                    Label { text: qsTr("Идея ролика") }
+                    Area {
+                        id: idea
+                        edit.objectName: "filmIdea"
+                        width: parent.width
+                        height: 120
+                        text: Films.idea
+                        placeholder: qsTr("О чём ролик? Например: латунная лампа на рабочем столе, уютный вечер, тёплый свет")
+                        edit.onTextChanged: if (idea.text !== Films.idea) Films.setIdea(idea.text)
                     }
                 }
-                Label { text: qsTr("Идея ролика") }
-                Area {
-                    id: idea
-                    edit.objectName: "filmIdea"
-                    width: parent.width
-                    height: 120
-                    text: Films.idea
-                    placeholder: qsTr("О чём ролик? Например: латунная лампа на рабочем столе, уютный вечер, тёплый свет")
-                    edit.onTextChanged: if (idea.text !== Films.idea) Films.setIdea(idea.text)
+                Named {
+                    Label { text: qsTr("Длина") }
+                    Segmented {
+                        objectName: "filmLength"
+                        width: parent.width
+                        options: Films.lengths
+                        value: Films.length
+                        onPicked: (id) => Films.setLength(id)
+                    }
                 }
-                Label { text: qsTr("Длина") }
-                Segmented {
-                    objectName: "filmLength"
-                    width: parent.width
-                    options: Films.lengths
-                    value: Films.length
-                    onPicked: (id) => Films.setLength(id)
+                Named {
+                    Label { text: qsTr("Форма кадра") }  // as the hand form's (Д4.1б): «Кадр» there is a way to film
+                    Segmented {
+                        objectName: "filmShape"
+                        width: parent.width
+                        options: Films.shapes
+                        value: Films.shape
+                        onPicked: (id) => Films.setShape(id)
+                    }
                 }
-                Label { text: qsTr("Форма кадра") }  // as the hand form's (Д4.1б): «Кадр» there is a way to film
-                Segmented {
-                    objectName: "filmShape"
-                    width: parent.width
-                    options: Films.shapes
-                    value: Films.shape
-                    onPicked: (id) => Films.setShape(id)
-                }
-                Label { text: qsTr("Сценарий пишет") }
-                Chip {  // «Стабилизация» 2026-11-27: the model was chosen only in «Модели» → «Роли»
-                    id: directorChip
-                    objectName: "filmDirector"
-                    iconName: "sparkle"
-                    text: Films.directorName
-                    enabled: !Films.busy
-                    onClicked: { directorMenu.anchor = directorChip; directorMenu.open() }
+                Named {
+                    Label { text: qsTr("Сценарий пишет") }
+                    Chip {  // «Стабилизация» 2026-11-27: the model was chosen only in «Модели» → «Роли»
+                        id: directorChip
+                        objectName: "filmDirector"
+                        iconName: "sparkle"
+                        text: Films.directorName
+                        enabled: !Films.busy
+                        onClicked: { directorMenu.anchor = directorChip; directorMenu.open() }
+                    }
                 }
                 PlainButton {
                     objectName: "filmWrite"

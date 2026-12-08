@@ -364,6 +364,25 @@ def test_every_colour_of_small_text_reads_on_the_surfaces_it_is_drawn_on(palette
         assert contrast(palette.on_accent, ground) >= 4.5, ground
 
 
+@pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
+def test_words_read_on_a_row_of_choices_wherever_it_stands(palette):
+    """Design.md, Д1.8: a row of choices is a track a step below its ground, the chosen one a light plate on it. On
+    every ground a row stands on - the window, a panel, the glass, a card, a dialog's frozen glass over white or black -
+    its words read at 4.5:1 on the track and on the plate, and the plate stands out from the track."""
+    spot = over(palette.spot, palette.window)
+    grounds = {"window": palette.window, "panel": palette.panel, "popup": palette.popup, "card": palette.card,
+               "glass": over(palette.glass, palette.window), "glass on a spot": over(palette.glass, spot),
+               "frost over white": over(palette.frost, over(palette.frost_dim, "#ffffff")),
+               "frost over black": over(palette.frost, over(palette.frost_dim, "#000000"))}  # fmt: skip
+    for name, ground in grounds.items():
+        track = over(palette.segment_track, ground)
+        for ink in ("text", "text_soft", "muted"):  # the chosen, the others, one with a tip (a filter has no track)
+            found = contrast(getattr(palette, ink), track)
+            assert found >= 4.5, f"{ink} on the track on {name}: {found:.1f}"
+        assert contrast(palette.text, palette.segment_on) >= 4.5
+        assert contrast(palette.segment_on, track) >= 1.25, name
+
+
 def test_a_control_of_qts_own_is_not_left_with_its_colours():
     """Qt's Switch paints its words in the system's colour: near black, unreadable on the dark theme."""
     for path in Path("app/ui/qml").glob("*.qml"):
