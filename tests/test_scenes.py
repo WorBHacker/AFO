@@ -97,6 +97,21 @@ def test_a_large_scene_draws_a_thinner_line_to_its_drawing(qapp):  # noqa: F811
     assert 'stroke-width="0.562"' in scenes.svg("tea", 0, 0, CALM, LIVE, 96)
 
 
+def test_a_small_cat_leaves_out_its_small_lines_and_a_large_one_has_them_all(qapp):  # noqa: F811
+    """The cats are the user's drawing (2026-12-08): whiskers, a mouth, the legs' inner lines, a tail of two lines. At
+    the capsule's 22 points those closed up into a blot: below SMALL points they are left out and the tail is one line;
+    large, the whole drawing - and either way three to five parts, every colour filled in."""
+    from app.ui import scenes
+
+    for name in ("cat-watch", "cat-sleep"):
+        small, large = scenes.svg(name, 0, 0, CALM, LIVE, 22), scenes.svg(name, 0, 0, CALM, LIVE, 96)
+        assert "data-large" not in small and "data-small" not in large, name
+        assert "data-large" in large and "{" not in small + large, name
+        assert len(re.findall("<path", large)) > len(re.findall("<path", small)), name
+        assert pixels(drawn(small, 44)) > 60, name  # still a cat, as the window asks for it: twice its points
+    assert "data-small" in scenes.svg("cat-watch", 0, 0, CALM, LIVE, 22)  # the tail: one line
+
+
 def test_the_provider_draws_a_frame_in_its_two_colours_and_any_word_it_does_not_know_as_tea(qapp):  # noqa: F811
     from app.ui.scenes import SceneProvider, parse
 

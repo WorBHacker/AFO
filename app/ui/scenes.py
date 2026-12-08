@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import functools
 import math
+import re
 from collections.abc import Callable
 
 from PySide6.QtCore import Property, QByteArray, QObject, QRectF, QSize, Qt, QTimer, Signal, Slot
@@ -22,6 +23,7 @@ from PySide6.QtSvg import QSvgRenderer
 
 TICK_MS = 300  # one step of every scene that goes: ~3 a second, one redraw of the window for all of them
 ICON_WIDTH = 1.75  # the icons' line (app/ui/icons.py), in the drawing's 24 units
+SMALL = 28  # points: smaller, a scene leaves out its small lines (data-large) - the capsule's 22 would blot them
 
 
 def part(name: str, body: str, *, live: bool = False, opacity: float = 1.0, transform: str = "") -> str:
@@ -214,31 +216,92 @@ def fireplace(frame: int, _level: int) -> str:
     )
 
 
+# The two cats are the user's drawing (2026-12-08, «вот подходит?»), traced line for line: the sitting one with round
+# eyes and whiskers, the curled one asleep with «zZ» over it. The face's small lines are thinner than the outline
+# ({fine}); below SMALL points the mouth, the whiskers and the legs' inner lines are left out (data-large) and the
+# sitting cat's tail is one line, not two (data-small): at the capsule's 22 points they closed up into a blot.
 def cat_watch(frame: int, _level: int) -> str:
     """Someone waits for the person: the cat sits and watches, its tail swings, now and then it blinks."""
-    swing = 14 * math.sin(2 * math.pi * frame / 8)
+    swing = 6 * math.sin(2 * math.pi * frame / 8)
     eyes = (
-        '<path d="M12.4 8.2h1.2M15 8.2h1.2"/>'
+        '<path d="M11.9 7.3h1.6M16.4 7.3h1.6"/>'
         if frame == 5
-        else ('<circle cx="13" cy="8" r="0.55" fill="{live}"/><circle cx="15.6" cy="8" r="0.55" fill="{live}"/>')
+        else '<circle cx="12.7" cy="7.2" r="1.1" fill="{live}" stroke="none"/>'
+        '<circle cx="17.2" cy="7.2" r="1.1" fill="{live}" stroke="none"/>'
     )
     return (
-        part("head", '<path d="M11.2 6.4l.6-3.2 2.2 2M15.4 5.2l2.4-1.6-.2 3.2"/><circle cx="14.3" cy="8.4" r="3.3"/>')
-        + part("body", '<path d="M11.8 11.4c-3 1.6-4.4 5.2-3.4 8.8h8c.9-3 .6-6.3-1.4-8.6M12 20.2v-3"/>')
-        + part("tail", '<path d="M8.4 20.2c-3 .2-4.6-1.8-3.6-4.4"/>', transform=f"rotate({swing:.2f} 8.4 20.2)")
+        '<g transform="translate(1 0.9) scale(0.92)">'
+        + part(
+            "head",
+            '<path d="M12.7 11.3C11.6 10.9 10.6 10.3 10.2 9.2C9.7 7.6 9.9 5 10.2 3.4L10.5 1.6C10.6 1.2 11 1.1 11.3 1.3'
+            "L13.3 3.3C14.4 3 15.8 3 16.7 3.3L18.9 1.4C19.3 1.1 19.8 1.3 19.9 1.8L20.1 3.8C20.4 5.6 20.3 7.5 19.9 9"
+            'C19.5 10.3 18.4 11.1 17.3 11.4"/>'
+            '<g data-large="1" stroke-width="{fine}"><path d="M14.7 8.2H15.4L15.05 8.6Z" fill="{calm}"/>'
+            '<path d="M13.9 9.1C14.3 9.5 14.9 9.4 15.05 8.7C15.2 9.4 15.8 9.5 16.2 9.1M8.3 8.2L11.2 8.3M8.7 9.8L11 9'
+            'M18.8 8.3L21.5 8.2M19 9.1L21.2 9.8"/></g>',
+        )
+        + part(
+            "body",
+            '<path d="M11 11C9.3 12.5 7.3 14.5 6.6 17C6 19 6 21 6.6 22C7 22.6 7.6 22.9 8.4 22.9H12.6"/>'
+            '<path d="M18.2 11.3C18.5 14.5 18 18 17.4 21.6C17.8 21.6 18.1 21.7 18.2 22C18.4 22.5 17.9 22.9 17.2 22.9'
+            'H14.5C13.8 22.9 13.4 22.5 13.3 21.8L12.5 17"/>'
+            '<g data-large="1"><path d="M15.5 16.6L15.7 21.4M17 16.5L15.6 18.2"/></g>',
+        )
+        + part(
+            "leg",
+            '<path d="M9.7 16.2C11 16.3 11.9 17.3 12.1 18.6C12.3 19.7 12 20.6 11.3 21.1L10.7 21.2C11.6 21.1 12.4 21.4'
+            ' 12.6 22.1C12.7 22.6 12.6 22.9 12.6 22.9"/>',
+        )
+        + part(
+            "tail",
+            '<g data-large="1"><path d="M6.3 21.3C5.4 21.1 4.4 20.6 3.8 19.6C3.2 18.3 3.5 16.4 3.6 15C3.7 13.7 3 12.8'
+            " 2.7 11.9C2.5 11.1 3.1 10.7 3.8 10.8C4.9 10.9 5.8 12 5.7 13.4C5.6 14.7 5 16 5 17.6C5 18.7 5.6 19.6 6.2"
+            ' 20"/></g>'
+            '<g data-small="1"><path d="M6.4 20.8C5.1 20.5 4.3 19.5 4.3 18C4.3 16.5 4.7 15.2 4.6 13.8C4.5 12.6 3.9'
+            ' 12 3.6 11.4"/></g>',
+            transform=f"rotate({swing:.2f} 6.2 20.6)",
+        )
         + part("eyes", eyes, live=True)
+        + "</g>"
     )
 
 
 def cat_sleep(frame: int, _level: int) -> str:
-    """Quiet hours, nothing to do: the cat sleeps curled, a «z» rises over it."""
-    phase = (frame / 6) % 1.0
-    y = 8.6 - 2.6 * phase
+    """Quiet hours, nothing to do: the cat sleeps curled, breathing; a small «z» and then a big «Z» rise over it."""
+    breath = 1 + 0.025 * wave(frame / 6)
+    small, big = (frame / 6) % 1.0, (frame / 6 - 0.25) % 1.0
     return (
-        part("body", '<path d="M5 19.4c-.6-4 3.2-7.4 8-7.4 4.4 0 7.6 2.4 7.4 5.6-.1 1.4-1.2 2.4-2.6 2.4H6.2"/>')
-        + part("head", '<path d="M4.6 14.6l-.2-2.6 2 1.1M7.8 12.6l1.6-1.6.2 2.4"/><circle cx="6.8" cy="16" r="2.9"/>')
-        + part("tail", '<path d="M18 20c2.4.2 3.2-1.8 1.6-3"/>')
-        + part("z", f'<path d="M14 {y:.2f}h2.6l-2.6 2.8h2.6"/>', live=True, opacity=max(0.15, wave(phase)))
+        '<g transform="translate(0.7 1) scale(0.93)">'
+        + part(
+            "body",
+            '<path d="M12.4 10.8C14.5 9.9 17 9.6 19.5 10.1C22.2 10.8 23.9 12.9 23.9 15.3C23.9 18 22 20.4 19.5 21'
+            "C17.5 21.3 15.6 21.2 14.9 20.9C14 20.4 14 18.9 15 18.4C15.6 18.2 17.5 18.3 19.5 18.3C21 18.3 22.3 17.8"
+            ' 22.8 17M19 13.3C17.2 13.5 16.3 15 16.6 16.5C16.8 17.4 17.3 18 17.8 18.3"/>',
+            transform=f"translate(0 21) scale(1 {breath:.3f}) translate(0 -21)",
+        )
+        + part(
+            "head",
+            '<path d="M3.5 18.2C3 16.8 2.6 15.2 2.5 13.5L1.6 10.2C1.5 9.8 1.8 9.6 2.1 9.7L5 10.5C6.4 9.8 7.6 9.3 8.8 9'
+            "L10.6 7.1C10.9 6.8 11.2 6.9 11.3 7.3L12.4 10.8C13.4 12.3 13.8 14.5 13.1 16.2C12.7 17 12 17.4 11.2 17.6"
+            'M7.9 18.6C8.6 17.8 9.8 17.4 12.8 17.3"/>',
+        )
+        + part(
+            "paws",
+            '<path d="M3.5 18.2C3.2 19.6 4 20.3 5.5 20.4H7C7.9 20.3 8.2 19.4 7.9 18.6M8 19.4C8.2 20.4 9 20.5 10 20.4'
+            'L14.3 19.9"/>'
+            '<g stroke-width="{fine}"><path d="M4.9 14.6C5.4 15.2 6.1 15.1 6.5 14.4M9.3 13.7C9.9 14.1 10.6 14 11.1 13.2'
+            '"/></g>'
+            '<g data-large="1" stroke-width="{fine}"><path d="M8 15.1L8.4 15.5M7.2 16.2C7.6 16.6 8.1 16.4 8.3 15.9'
+            "C8.6 16.4 9.3 16.4 9.9 15.6M1.3 16.5L4.3 16M2.2 18.1L4.5 16.9M12.1 13.8L13.7 13.2M12.4 14.7L15.1 14.6"
+            '"/></g>',
+        )
+        + part(
+            "z",
+            f'<path d="M13.7 {5.6 - 0.8 * small:.2f}h1.8l-1.7 1.8h1.8" opacity="{max(0.15, wave(small)):.2f}"/>'
+            f'<path d="M16.8 {2.7 - 0.8 * big:.2f}h2.5l-2.3 2.6h2.4" opacity="{max(0.15, wave(big)):.2f}"/>',
+            live=True,
+        )
+        + "</g>"
     )
 
 
@@ -317,7 +380,8 @@ def svg(name: str, frame: int, level: int, calm: str, live: str, size: float = 2
     draw, count = SCENES[name]
     line = width(size)
     body = draw(frame % count, level).replace("{calm}", calm).replace("{live}", live)
-    body = body.replace("{width2}", f"{line * 1.6:.3f}")
+    body = body.replace("{width2}", f"{line * 1.6:.3f}").replace("{fine}", f"{line * 0.6:.3f}")
+    body = re.sub(r'<g data-large="1"[^>]*>.*?</g>' if size < SMALL else r'<g data-small="1">.*?</g>', "", body)
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke-width="{line:.3f}" '
         f'stroke-linecap="round" stroke-linejoin="round">{body}</svg>'
