@@ -334,19 +334,20 @@ Item {
                         text: Audio.part.error || ""
                         color: Theme.p.error
                     }
-                    PlainButton {
+                    ProgressButton {  // the part's download in the button itself (Д10.2); its «×» stops it
                         objectName: "audioGetPart"
-                        visible: Audio.part.state === "missing"
-                        iconName: Audio.part.error ? "refresh" : "download"
-                        text: Audio.part.error ? qsTr("Повторить") : qsTr("Скачать")
-                        onClicked: Audio.getPart()
-                    }
-                    PlainButton {
-                        objectName: "audioStopPart"
-                        visible: Audio.part.state === "loading"
-                        iconName: "stop"
-                        text: qsTr("Стоп")
-                        onClicked: Audio.stopPart()
+                        visible: Audio.part.state === "missing" || Audio.part.state === "loading" || lingering
+                        kind: "plain"
+                        phase: Audio.part.state === "loading" ? "going" : Audio.part.error ? "failed" : "idle"
+                        finished: Audio.part.state === "ready"
+                        percent: Audio.part.state === "loading" ? Audio.part.percent : -1
+                        iconName: "download"
+                        word: qsTr("Скачать")
+                        goingWord: qsTr("Скачивается")
+                        cancelName: "audioStopPart"
+                        onStarted: Audio.getPart()
+                        onRetried: Audio.getPart()
+                        onCancelled: Audio.stopPart()
                     }
                 }
                 Column {  // pictures and videos, by hand

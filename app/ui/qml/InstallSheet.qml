@@ -48,14 +48,21 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         readonly property bool acting: !!jb.job.id && Installer.pending["job:" + jb.job.id] !== undefined
         signal install()
         spacing: Theme.gap.sm
-        PlainButton {
+        // the install in the button itself (Д10.2): «Установить» → «Устанавливается», its glow as far as it has come,
+        // the warning's colour paused; pausing and stopping stay the hub's acts beside it
+        ProgressButton {
             objectName: jb.name
-            visible: !jb.job.id
+            visible: !jb.job.id || (!!jb.job.live && !jb.job.installed) || lingering
             kind: jb.primary ? "primary" : "plain"
+            phase: !jb.job.live ? "idle" : jb.job.status === "paused" ? "paused" : "going"
+            finished: !!jb.job.installed
+            percent: jb.job.live && jb.job.percent !== undefined ? jb.job.percent : -1
+            cancellable: false
             iconName: "download"
-            text: jb.starting ? qsTr("Устанавливается…") : qsTr("Установить")
-            enabled: !Installer.busy && !jb.starting && jb.can
-            onClicked: jb.install()
+            word: jb.starting ? qsTr("Устанавливается…") : qsTr("Установить")
+            goingWord: qsTr("Устанавливается")
+            enabled: !jb.job.id ? !Installer.busy && !jb.starting && jb.can : true
+            onStarted: jb.install()
         }
         PlainButton {
             objectName: jb.name + "_" + (jb.job.primary || "")
@@ -87,20 +94,6 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
             font.family: Theme.uiFont
             font.pixelSize: Theme.font.md
             anchors.verticalCenter: parent.verticalCenter
-        }
-    }
-    // how an install goes, under its row: a thin bar
-    component JobBar: Rectangle {
-        property var job: ({})
-        visible: !!job.live
-        height: 3
-        radius: height / 2
-        color: Theme.p.hairline
-        Rectangle {
-            width: parent.width * Math.max(0, Math.min(1, (parent.job.percent || 0) / 100))
-            height: parent.height
-            radius: height / 2
-            color: parent.job.status === "paused" ? Theme.p.warn : Theme.p.accent
         }
     }
     onAboutToShow: Installer.load()
@@ -269,7 +262,6 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                             anchors.verticalCenter: parent.verticalCenter
                         }
                     }
-                    JobBar { job: card.modelData.job; width: Math.min(parent.width, 360) }
                     Row {
                         spacing: Theme.gap.md
                         JobButtons {
@@ -813,13 +805,6 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                     can: variant.modelData.tone !== "error" && !Installer.repo.closed  // portion 7: closed - not yet
                     startKey: "variant:" + variant.modelData.key
                     onInstall: Installer.install(variant.modelData.key)  // 48.2б: a family's with the family
-                }
-                JobBar {
-                    job: variant.modelData.job
-                    x: 12
-                    width: parent.width - 24
-                    anchors.bottom: parent.bottom
-                    anchors.bottomMargin: 4
                 }
             }
         }

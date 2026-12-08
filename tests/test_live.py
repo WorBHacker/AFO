@@ -4,8 +4,9 @@ moves and springs they take by name."""
 import time
 
 import pytest
-from PySide6.QtCore import QEvent, QObject, QSize, QUrl
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QUrl
 from PySide6.QtGui import QColor
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from app import palette
@@ -171,6 +172,135 @@ def test_the_studio_and_the_director_show_the_work_as_the_orb_with_its_percent_a
         assert not item_named(root, "filmScene").property("visible")
         assert item_named(film_orb, "orbMark").property("name") == "video"
         assert film_orb.property("percent") == 25
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def made(quick, source: str):
+    """A QML item of the window's engine (its Theme, its Live), put into the window."""
+    from PySide6.QtQml import QQmlComponent
+
+    from app.ui.main import QML_DIR
+
+    component = QQmlComponent(quick.engine)
+    component.setData(
+        f'import QtQuick\nimport "{QUrl.fromLocalFile(str(QML_DIR)).toString()}"\n{source}'.encode(), QUrl()
+    )
+    item = component.create()
+    assert item is not None, component.errors()
+    item.setParentItem(quick.window.contentItem())
+    MADE.append(component)  # gone with its component: kept while the test runs
+    return item
+
+
+MADE: list = []
+
+
+def test_a_progress_button_says_its_work_in_itself_and_its_cross_stops_it(qapp):  # noqa: F811
+    """Д10.2 (the user's example «Micro progress button»): a click - its word changes letter by letter, the letters
+    both words begin with staying; going, a glow inside it as far as the work has come and a round «×» beside it that
+    stops it (Esc as well); paused - the glow in the warning's colour, «Пауза»; done - «Готово ✓» for a moment, the
+    «×» gone; failed - «Повторить», and a click asks again."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import click, item_named
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.setMotion("on")
+        window.show()
+        button = made(quick, 'ProgressButton { x: 40; y: 300; word: "Скачать"; goingWord: "Скачивается"; '
+                             'cancelName: "testStop"; property string said; onStarted: said += "start "; '
+                             'onCancelled: said += "stop "; onRetried: said += "again " }')  # fmt: skip
+        window.grabWindow()
+        morph, cross = item_named(button, "progressWord"), item_named(button, "testStop")
+        assert button.property("text") == "Скачать" and not cross.isVisible()
+        click(window, button)
+        assert button.property("said") == "start "
+        button.setProperty("phase", "going")
+        button.setProperty("percent", 40)
+        assert button.property("text") == "Скачивается"
+        assert (morph.property("kept"), morph.property("gone")) == (4, "ать")  # «Скач» stays, «ать» melts
+        wait_until(lambda: cross.isVisible() and cross.property("scale") > 0.99)
+        glow = item_named(button, "progressGlow")
+        wait_until(lambda: abs(glow.property("width") - 0.4 * button.property("capsuleWidth")) < 1.5)
+        assert QColor(button.property("glowColour")) == QColor(app.theme.p["accent"])
+        click(window, cross)
+        assert button.property("said") == "start stop "
+        button.forceActiveFocus()
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        assert button.property("said") == "start stop stop "
+
+        button.setProperty("phase", "paused")
+        assert button.property("text") == "Пауза" and QColor(button.property("glowColour")) == QColor(
+            app.theme.p["warn"]
+        )
+        button.setProperty("phase", "going")
+        button.setProperty("finished", True)  # it came out: «Готово ✓», the glow to the edge, the cross goes
+        assert button.property("lingering") and button.property("text") == "Готово ✓"
+        wait_until(lambda: not cross.isVisible())
+        wait_until(lambda: not button.property("lingering"), timeout=3)
+        button.setProperty("phase", "failed")
+        assert button.property("text") == "Повторить"
+        click(window, button)
+        assert button.property("said").endswith("again ")
+
+        app.setMotion("off")  # less motion: the new word at once, nothing melting
+        button.setProperty("phase", "idle")
+        assert morph.property("gone") == "" and morph.property("kept") == len("Скачать")
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()
+
+
+def test_a_part_of_sound_is_fetched_and_stopped_in_its_button(qapp):  # noqa: F811
+    """Д10.2 in the Studio's «Аудио»: the part this kind needs - «Скачать» is the button that then says
+    «Скачивается», its glow as far as the part has come; its «×» stops it (it was a second button, «Стоп»); come, it
+    says «Готово ✓» a moment and goes."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+    from tests.test_ui import FakeClient, click, item_named
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.visual_view
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and view.hasModels)
+        view.pickMode("audio")
+        wait_until(lambda: view.mode == "audio" and not app.bg.busy)
+        window.grabWindow()
+        get = item_named(studio, "audioGetPart")
+        assert get.isVisible() and get.property("text") == "Скачать"
+        click(window, get)
+        wait_until(lambda: not app.bg.busy and client.part_calls[-1] == ("sound", "voice", False))
+        app.on_event({"type": "sound.changed", "payload": client.sound()})
+        client.sound_state["parts"][0].update(got=client.sound_state["parts"][0]["total"] // 2)
+        app.on_event({"type": "sound.changed", "payload": client.sound()})
+        wait_until(lambda: get.property("text") == "Скачивается" and get.property("percent") == 50)
+        stop = item_named(get, "audioStopPart")
+        wait_until(lambda: stop.isVisible() and stop.property("scale") > 0.99)
+        click(window, stop)
+        wait_until(lambda: not app.bg.busy and ("stop", "voice") in client.sound_calls)
+
+        client.install_sound("voice")  # again, and it comes
+        app.on_event({"type": "sound.changed", "payload": client.sound()})
+        wait_until(lambda: get.property("phase") == "going")
+        client.sound_state["parts"][0].update(state="ready")
+        app.on_event({"type": "sound.changed", "payload": client.sound()})
+        wait_until(lambda: get.property("text") == "Готово ✓")
+        wait_until(lambda: not get.isVisible(), timeout=3)
         assert quick.warnings == []
     finally:
         quick.close()

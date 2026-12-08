@@ -41,14 +41,6 @@ SettingsPage {
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.sm
                 }
-                Rectangle {
-                    visible: Release.downloading
-                    width: parent.width
-                    height: 4
-                    radius: height / 2
-                    color: Theme.p.hairline_strong
-                    Rectangle { width: parent.width * Release.progress; height: parent.height; radius: height / 2; color: Theme.p.accent }
-                }
                 Flow {
                     width: parent.width
                     spacing: Theme.gap.md
@@ -61,22 +53,26 @@ SettingsPage {
                         text: Release.checking ? qsTr("Проверяю…") : qsTr("Проверить обновления")
                         onClicked: Release.check()
                     }
-                    PlainButton {
+                    // the download is in the button itself (Д10.2): its word, its glow, the «×» that stops it
+                    ProgressButton {
+                        id: releaseDownload
                         objectName: "releaseDownload"
-                        visible: Release.canDownload
-                        kind: "primary"
+                        visible: Release.canDownload || Release.downloading || lingering
+                        phase: Release.downloading ? "going" : Release.failed ? "failed" : "idle"
+                        finished: Release.canInstall
+                        percent: Release.downloading && Release.progress > 0 ? Release.progress * 100 : -1
                         iconName: "download"
-                        text: qsTr("Скачать AFO %1").arg(Release.latest)
-                        onClicked: Release.download()
-                    }
-                    PlainButton {
-                        visible: Release.downloading
-                        text: qsTr("Остановить загрузку")
-                        onClicked: Release.cancel()
+                        word: qsTr("Скачать AFO %1").arg(Release.latest)
+                        goingWord: qsTr("Скачивается AFO %1").arg(Release.latest)
+                        cancelName: "releaseStop"
+                        cancelTip: qsTr("Остановить загрузку")
+                        onStarted: Release.download()
+                        onRetried: Release.download()
+                        onCancelled: Release.cancel()
                     }
                     PlainButton {
                         objectName: "releaseInstall"
-                        visible: Release.canInstall
+                        visible: Release.canInstall && !releaseDownload.lingering
                         kind: "primary"
                         iconName: "sparkle"
                         text: qsTr("Установить и перезапустить…")
