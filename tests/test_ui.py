@@ -21509,3 +21509,122 @@ def test_the_window_says_the_engine_not_its_programs_names(qapp):
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def test_a_jobs_step_changes_its_one_row_of_the_capsules_list_in_place(qapp):
+    """Design.md, Д9.5: the list under the title bar's capsule took Activity's rows as an array given anew at each
+    change, and each step of a job - twice a second while a picture is drawn - made every row's item again, the list
+    open or closed (two rows: 30 items a step), and read again the capsule and its number with them. Now the rows are
+    a RowModel's: a step changes its one row in place - the same items, only that row's words and line - and the
+    capsule's line follows it; a row that comes or goes leaves the others' items as they are, the section's name over
+    the first of each, what waits first; a click on a row still leads where it is seen. Real QML, no screen."""
+    from PySide6.QtCore import Property, QCoreApplication, QEvent, QMetaObject, QObject
+
+    from app.ui.activity import Activity
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending, client.program_list = [], []  # nobody waits: the capsule says the picture
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.conversations)
+        window.show()
+        view = app.visual_view
+        view.open("рыжая лиса в снегу")
+        wait_until(lambda: not app.bg.busy and view.modelChoices)
+        view.draw()
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        job = {**client.visual_jobs_list[0], "status": "running", "updated_at": "2026-12-08T10:00:01.000Z"}
+        send(app, "visual.changed", {"job": job})
+        key, preview = f"studio-{job['id']}", base64.b64encode(PICTURE).decode()
+        capsule = item_named(window.contentItem(), "activityCapsule")
+        click(window, capsule)
+        listed_ = window.findChild(QObject, "activityList")
+        wait_until(lambda: listed_.property("opened"))
+        body = listed_.property("contentItem")
+        assert [r["key"] for r in app.activity.rows] == [key, "session"]
+
+        def under(item):
+            for child in item.childItems():
+                yield child
+                yield from under(child)
+
+        getters = {v.fget.__code__: k for k, v in vars(Activity).items() if isinstance(v, Property) and v.fget}
+
+        def stepped(step, steps):
+            """A step of the job: what of Activity it read - its getters, its list's rows by number - and the items
+            of the list it made."""
+            for item in under(body):
+                item.setProperty("before", True)
+            ours, read = getattr(app.activity, "row_model", None), Counter()
+
+            def hook(frame, event, _arg):
+                if event == "call" and frame.f_code in getters:
+                    read[getters[frame.f_code]] += 1
+                elif event == "call" and frame.f_code is RowModel.data.__code__ and frame.f_locals["self"] is ours:
+                    read[f"row {frame.f_locals['index'].row()}"] += 1
+
+            sys.setprofile(hook)
+            try:
+                send(app, "visual.progress", {"id": job["id"], "step": step, "steps": steps, "preview": preview})
+            finally:
+                sys.setprofile(None)
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            QApplication.processEvents()
+            return read, [item for item in under(body) if not item.property("before")]
+
+        def line(name):
+            found = item_named(body, f"activity-{name}")
+            return found, (found.property("text"), found.property("note"), found.property("percent"))
+
+        job_line, _ = line(key)
+        session, session_said = line("session")
+        read, made = stepped(2, 4)
+        # the same items: none made anew (on the old code: both rows' delegates, 30 items, at each step)
+        assert made == [], [item.metaObject().className() for item in made]
+        assert line(key) == (job_line, ("Картинка", "рисую: шаг 2 из 4", 50.0)) and job_line.property("before")
+        assert line("session") == (session, session_said)  # the other row: as it was
+        assert {k for k in read if k.startswith("row ")} == {"row 0"} and "rows" not in read, read  # its row alone
+        assert capsule.property("text") == "Картинка: рисую: шаг 2 из 4" and read["now"] >= 1, read  # the line
+        bar = item_named(capsule, "activityProgress")
+        assert bar.isVisible() and bar.property("width") > 0
+        half = bar.property("width")
+
+        QMetaObject.invokeMethod(listed_, "close")  # closed, the list is there all the same: its items kept too
+        wait_until(lambda: not listed_.property("visible"))
+        read, made = stepped(3, 4)
+        assert made == [] and line(key) == (job_line, ("Картинка", "рисую: шаг 3 из 4", 75.0))
+        assert capsule.property("text") == "Картинка: рисую: шаг 3 из 4" and bar.property("width") > half
+
+        # someone waits: its row comes first, under its section's name; the others keep their items
+        app.on_event({"type": "approval.requested", "payload": {"approval": dict(APPROVAL)}})
+        app.flash("")
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert [r["key"] for r in app.activity.rows] == ["approvals", key, "session"]
+        assert line(key)[0] is job_line and line("session")[0] is session
+        assert capsule.property("text") == "Ждут подтверждения: 1" and item_saying(capsule, "ещё 1") is not None
+        click(window, capsule)
+        wait_until(lambda: listed_.property("opened"))
+        window.grabWindow()
+        sections = [item.property("text") for item in under(body) if item.isVisible()
+                    and item.property("text") in ("Ждут вас", "Идёт", "Расходы")]  # fmt: skip
+        assert sections == ["Ждут вас", "Идёт", "Расходы"]
+        read, made = stepped(4, 4)  # the capsule says who waits: its line is not read again; the job's row is
+        assert made == [] and "now" not in read and {k for k in read if k.startswith("row ")} == {"row 1"}, read
+        assert line(key) == (job_line, ("Картинка", "рисую: шаг 4 из 4", 100.0))
+        assert capsule.property("text") == "Ждут подтверждения: 1"
+
+        click(window, job_line)  # the row leads where it is seen
+        wait_until(lambda: not listed_.property("visible") and app.mode == "studio")
+        send(app, "visual.changed", {"job": {**job, "status": "done", "seconds": 4.5, "file": "2026-11/v1.png",
+                                             "updated_at": "2026-12-08T10:00:09.000Z"}})  # fmt: skip
+        wait_until(lambda: not app.bg.busy and view.done)
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert [r["key"] for r in app.activity.rows] == ["approvals", "session"]
+        assert item_named(body, f"activity-{key}") is None and line("session")[0] is session
+        assert item_saying(capsule, "ещё 1") is None
+        assert quick.warnings == []
+    finally:
+        quick.close()

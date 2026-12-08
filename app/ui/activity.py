@@ -19,11 +19,15 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from common.i18n import N_, tr
 
+from .models import RowModel
+
 if TYPE_CHECKING:
     from .controller import Controller
 
 WAITING, GOING, SPENT = N_("Ждут вас"), N_("Идёт"), N_("Расходы")
 IDLE = N_("AFO готов")
+# the fields of a row the list under the capsule reads (Д9.5); `head` - the first of its section: its name over it
+LIST_ROLES = ["key", "section", "head", "icon", "text", "note", "percent", "tone", "action"]
 
 
 def row(key: str, section: str, icon: str, text: str, note: str = "", *, percent: float = -1, tone: str = "",
@@ -57,14 +61,28 @@ def headline(rows: list[dict[str, Any]], flash: str, flash_error: bool) -> dict[
             "scene": "cat-sleep"}  # fmt: skip
 
 
+def list_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows as the list under the capsule shows them: its fields, and whether a row is the first of its section."""
+    return [{**{k: r[k] for k in LIST_ROLES if k != "head"}, "head": not i or rows[i - 1]["section"] != r["section"]}
+            for i, r in enumerate(rows)]  # fmt: skip
+
+
 class Activity(QObject):
-    changed = Signal()
+    """The capsule's line (`now`), its number (`waiting`) and its list (`rowModel`), each with its own notify (Д9.5):
+    the list was an array given anew at each change, and each step of a job - twice a second while a picture is drawn -
+    made every row's item again and read again the capsule and its number; now a step changes its one row in place
+    and the capsule's line, and nothing else."""
+
+    nowChanged = Signal()
+    waitingChanged = Signal()
 
     def __init__(self, app: Controller):
         super().__init__(app)
         self.app = app
         self._rows: list[dict[str, Any]] = []
         self._now: dict[str, Any] = headline([], "", False)
+        self._waits = 0  # how many rows wait for the person
+        self.row_model = RowModel(self, LIST_ROLES)  # the list under the capsule, row by row (by `key`)
         rings = (app.busyChanged, app.chatsChanged, app.statusChanged, app.flashChanged, app.sessionChanged,
                  app.subscriptionChanged, app.approvals.changed, app.programs.pendingChanged,
                  app.install_view.statusChanged, app.setup_view.changed, app.visual_view.changed,
@@ -157,24 +175,36 @@ class Activity(QObject):
     def _update(self) -> None:
         rows = self._waiting() + self._going() + self._spent()
         now = headline(rows, self.app.flashText, self.app.flashError)
-        if rows != self._rows or now != self._now:
-            self._rows, self._now = rows, now
-            self.changed.emit()
+        if rows != self._rows:
+            self._rows = rows
+            self.row_model.arrange(list_rows(rows))  # a row that stays is changed in place: its item is kept
+            waits = sum(r["section"] == tr(WAITING) for r in rows)
+            if waits != self._waits:
+                self._waits = waits
+                self.waitingChanged.emit()
+        if now != self._now:
+            self._now = now
+            self.nowChanged.emit()
+
+    @property
+    def rows(self) -> list[dict[str, Any]]:
+        """The rows as gathered, all their fields (for Python; QML reads `rowModel`)."""
+        return self._rows
 
     # ---------- for QML ----------
 
-    @Property("QVariantMap", notify=changed)
+    @Property("QVariantMap", notify=nowChanged)
     def now(self) -> dict:
         return self._now
 
-    @Property(list, notify=changed)
-    def rows(self) -> list:
-        return self._rows
+    @Property(QObject, constant=True)
+    def rowModel(self) -> RowModel:
+        return self.row_model
 
-    @Property(int, notify=changed)
+    @Property(int, notify=waitingChanged)
     def waiting(self) -> int:
         """What waits for the person: the capsule's number in the colour of «внимание» (the shield's, before)."""
-        return sum(r["section"] == tr(WAITING) for r in self._rows)
+        return self._waits
 
     @Slot(str)
     def run(self, action: str) -> None:

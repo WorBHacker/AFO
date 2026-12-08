@@ -108,35 +108,45 @@ CapsulePopup {  // under the capsule (Д3.5)
             width: parent.width
             spacing: Theme.gap.xxs
             Repeater {
-                model: Activity.rows
+                // row by row (Д9.5): a job's step changes its one row in place - an array given anew made every row's
+                // item again at each step, twice a second while a picture is drawn
+                model: Activity.rowModel
                 delegate: Column {
                     id: entry
-                    required property var modelData
                     required property int index
+                    required property string key
+                    required property string section
+                    required property bool head  // the first of its section
+                    required property string icon
+                    required property string text
+                    required property string note
+                    required property real percent
+                    required property string tone
+                    required property string action
                     width: column.width
                     Text {  // the section's name, over its first row
-                        visible: entry.index === 0 || Activity.rows[entry.index - 1].section !== entry.modelData.section
+                        visible: entry.head
                         width: parent.width
                         leftPadding: 10
                         topPadding: entry.index === 0 ? 4 : 10
                         bottomPadding: 4
-                        text: entry.modelData.section
+                        text: entry.section
                         color: Theme.p.faint
                         font.family: Theme.uiFont
                         font.pixelSize: Theme.font.sm
                         font.weight: Font.DemiBold
                     }
                     Line {
-                        objectName: "activity-" + entry.modelData.key
+                        objectName: "activity-" + entry.key
                         width: parent.width
-                        enabled: entry.modelData.action !== ""
-                        iconName: entry.modelData.icon
-                        text: entry.modelData.text
-                        note: entry.modelData.note
-                        tone: entry.modelData.tone
-                        percent: entry.modelData.percent
-                        act: entry.modelData.action === "continue" ? qsTr("Продолжить") : ""
-                        onClicked: list.go(entry.modelData.action)
+                        enabled: entry.action !== ""
+                        iconName: entry.icon
+                        text: entry.text
+                        note: entry.note
+                        tone: entry.tone
+                        percent: entry.percent
+                        act: entry.action === "continue" ? qsTr("Продолжить") : ""
+                        onClicked: list.go(entry.action)
                     }
                 }
             }
