@@ -567,3 +567,94 @@ def test_every_waiting_word_of_the_window_has_its_dots():
                 if not dots.search(near):
                     missing.append(f"{path.name}:{i + 1} {found.group(0)}")
     assert missing == []
+
+
+def test_the_tree_keeps_for_each_row_the_depth_of_the_row_above():
+    """Д10.4: the rail's piece of a row bends from the row above's indent - each row knows it («above», -1 the first),
+    through a reset, a folder opened (rows put in) and closed (taken out), and the tree read anew."""
+    from app.ui.models import TreeModel
+
+    def row(path, depth):
+        return {"key": path, "path": path, "name": path, "depth": depth, "dir": False}
+
+    def above(tree):
+        return [r["above"] for r in tree.rows]
+
+    tree = TreeModel()
+    tree.reset([row("a", 0), row("b", 0)])
+    assert above(tree) == [-1, 0]
+    tree.insert(1, [row("a/x", 1), row("a/y", 1)])
+    assert above(tree) == [-1, 0, 1, 1]
+    tree.insert(2, [row("a/x/z", 2)])
+    assert above(tree) == [-1, 0, 1, 2, 1]
+    tree.remove(1, 3)
+    assert above(tree) == [-1, 0]
+    tree.sync([row("a", 0), row("a/x", 1), row("b", 0)])
+    assert above(tree) == [-1, 0, 1]
+
+
+def test_the_tree_has_a_rail_with_the_open_file_s_dot_and_its_folders_come_in_row_by_row(qapp):  # noqa: F811
+    """Д10.4 (the user's example, a rail in the navigator): a thin line down the tree's left, each row its piece; the
+    first row of a nested list bends it from its folder's place to its own indent; the open file has a dot on the
+    rail, the line above the dot darker, below it the hairline; another file opened - the dot goes there on a spring;
+    a folder opened - its rows come in one after another."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import FakeClient, item_named
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.setMotion("on")
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.setMode("projects")
+        window.show()
+        projects = app.projects
+        projects.openProject("p1")
+        wait_until(lambda: len(projects.tree.rows) == 3)
+        tree = window.findChild(QObject, "projectTree")
+        dot = item_named(tree, "railDot")
+        assert projects.openRow == -1 and not dot.isVisible()
+
+        projects.toggleDir(0)  # «src» opened: its two files come in, one after the other
+        wait_until(lambda: len(projects.tree.rows) == 5)
+        window.grabWindow()
+        first, second = (item_named(tree, "treeRow_" + projects.tree.rows[i]["path"]) for i in (1, 2))
+        assert first.property("opacity") < 1 and second.property("opacity") <= first.property("opacity")
+        wait_until(lambda: first.property("opacity") == 1 and second.property("opacity") == 1)
+        bend = item_named(first, "railPiece")
+        assert (bend.property("from"), bend.property("to")) == (4, 18)  # from the folder's place to its own
+        straight = item_named(second, "railPiece")
+        assert straight.property("from") == straight.property("to") == 18
+        after = item_named(tree, "treeRow_" + projects.tree.rows[3]["path"])
+        assert (item_named(after, "railPiece").property("from"), item_named(after, "railPiece").property("to")) == (
+            18,
+            4,
+        )  # the nested list ended: back to the left
+
+        path = projects.tree.rows[2]["path"]
+        projects.openFile(path, False)
+        wait_until(lambda: projects.openPath == path and projects.openRow == 2 and dot.isVisible())
+        wait_until(lambda: abs(dot.property("y") - (2 * 26 + 13 - 2.5)) < 0.5)
+        assert dot.property("x") == 18 - 2.5 + 0.5  # on the rail at the file's depth
+        darker = [item_named(item_named(tree, "treeRow_" + r["path"]), "railDark") for r in projects.tree.rows]
+        dark = [piece.property("end") if piece.property("visible") else 0 for piece in darker]
+        assert dark == [26, 26, 13, 0, 0]  # the line above the dot darker, below it as it was
+        shot, soft = window.grabWindow(), QColor(app.theme.p["text_soft"])
+
+        def ink(row, y):
+            place = item_named(tree, "treeRow_" + projects.tree.rows[row]["path"]).mapToScene(QPointF(18.5, y))
+            return shot.pixelColor(int(place.x()), int(place.y()))
+
+        assert ink(1, 20) == soft and ink(2, 20).lightness() < soft.lightness() - 60  # drawn so, not only said
+
+        other = projects.tree.rows[4]["path"]  # README.md, at the top level
+        projects.openFile(other, False)  # the dot goes there on a spring, not at once
+        wait_until(lambda: projects.openRow == 4)
+        window.grabWindow()
+        assert dot.property("y") < 4 * 26 + 13 - 2.5 - 1
+        wait_until(lambda: abs(dot.property("y") - (4 * 26 + 13 - 2.5)) < 0.5 and dot.property("x") == 4 - 2.5 + 0.5)
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()

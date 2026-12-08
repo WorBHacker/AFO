@@ -422,7 +422,7 @@
 - `app/ui/memory_view.py` — память агента
 - `app/ui/mentions.py` — фокус по упоминанию
 - `app/ui/model_setup.py` — настройки моделей
-- `app/ui/models.py` — списочные модели для QML
+- `app/ui/models.py` — списочные модели для QML; `TreeModel` — дерево файлов проекта с глубиной строки выше (рельс, Д10.4)
 - `app/ui/notify.py` — уведомления вне окна
 - `app/ui/programs.py` — программы для агента
 - `app/ui/project_rows.py` — данные проекта → строки QML

@@ -21,7 +21,7 @@ from common.i18n import tr
 from .. import palette, vscode
 from ..hub_client import HubError
 from . import editor, links_text, project_rows, rows
-from .models import TREE_ROLES, RowModel
+from .models import RowModel, TreeModel
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -34,6 +34,7 @@ class Projects(QObject):
     projectChanged = Signal()
     gitChanged = Signal()
     fileChanged = Signal()
+    railChanged = Signal()
     fileShownChanged = Signal()
     processesChanged = Signal()
     cardChanged = Signal()
@@ -49,7 +50,10 @@ class Projects(QObject):
         self.app = app
         self.items: list[dict[str, Any]] = []
         self.current: dict[str, Any] | None = None
-        self.tree = RowModel(self, roles=TREE_ROLES)
+        self.tree = TreeModel(self)
+        for moved in (self.tree.rowsInserted, self.tree.rowsRemoved, self.tree.modelReset):  # the dot's row (Д10.4)
+            moved.connect(self.railChanged)
+        self.fileChanged.connect(self.railChanged)
         self._git: dict[str, Any] = {}
         self._marks: dict[str, str] = {}
         self._file: dict[str, Any] = {}
@@ -133,6 +137,20 @@ class Projects(QObject):
     def openPath(self) -> str:
         """For the tree's rows: `file` carries the whole text and its HTML, too much to hand to every row."""
         return self._file.get("path", "")
+
+    def _open_row(self) -> int:
+        path = self._file.get("path", "")
+        return next((i for i, row in enumerate(self.tree.rows) if not row["dir"] and row["path"] == path), -1)
+
+    @Property(int, notify=railChanged)
+    def openRow(self) -> int:
+        """The open file's row in the tree, -1 - not in it (its folder closed): the rail's dot (Design.md, Д10.4)."""
+        return self._open_row() if self._file.get("path") else -1
+
+    @Property(int, notify=railChanged)
+    def openDepth(self) -> int:
+        row = self._open_row() if self._file.get("path") else -1
+        return self.tree.rows[row]["depth"] if row >= 0 else 0
 
     @Property(list, notify=searchChanged)
     def searchRows(self) -> list:
