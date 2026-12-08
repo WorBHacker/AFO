@@ -6759,8 +6759,10 @@ def test_the_projects_view_without_warnings(qapp):
             QApplication.processEvents()
         assert quick.window.findChild(QObject, "searchResults").property("count") == 1
         app.projects.setSymbolSearch(False)
-        assert quick.window.findChild(QObject, "outlineButton").property("visible")
         from PySide6.QtCore import QMetaObject
+
+        more = quick.window.findChild(QObject, "fileMoreMenu")  # the structure: a row of the file's «⋯» (Д4.3б)
+        assert "outline" in [i["id"] for i in more.property("items").toVariant()]
 
         outline = quick.window.findChild(QObject, "outlinePopup")
         app.projects.loadOutline()
@@ -15124,6 +15126,65 @@ def test_the_agents_input_says_its_mode_its_model_and_more_and_its_links_are_in_
         quick.close()
 
 
+def test_the_open_files_head_has_words_or_marks_all_know(qapp):
+    """Design.md, Д4.3б (the shots of 2026-12-08, З37): over a file in a wide window six marks stood without words -
+    the history, the structure, «Закрепить», «Копировать», VS Code, the folder (the rule of minimalism 2: a mark without
+    words only where everyone knows it). On the head now: «Править», «Файл / Изменения», «Копировать» (its mark is
+    known), «⋯» and the cross; the rest are rows of «⋯» with words, «Структура файла» opening under it."""
+    from PySide6.QtCore import QObject, QPointF
+
+    from app.ui.main import QuickApp
+
+    def marks(item):
+        """The buttons below `item` that are a mark alone, no words: their marks' names."""
+        found = []
+        for child in item.childItems():
+            if not child.isVisible():
+                continue
+            if child.property("iconName") and not child.property("text"):
+                found.append(child.property("iconName"))
+            found += marks(child)
+        return found
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending = []
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.conversations)
+        app.openChat("c1")
+        window.resize(1440, 900)
+        window.show()
+        root = window.contentItem()
+        app.setMode("projects")
+        app.projects.openProject("p1")
+        app.projects.openFile("src/app.py", False)
+        wait_until(lambda: not app.bg.busy and app.projects.file.get("path") == "src/app.py")
+        window.grabWindow()
+        head = item_named(root, "fileHead")
+        assert head.width() > 820  # wide: before, every mark stood here
+        assert sorted(marks(head)) == ["back", "close", "copy", "dots"], marks(head)  # the old code: six of them
+
+        more = item_named(head, "fileMore")
+        menu = window.findChild(QObject, "fileMoreMenu")
+        click(window, more)
+        wait_until(lambda: menu.property("opened"))
+        ids = [i["id"] for i in menu.property("items").toVariant()]
+        assert {"history", "pin", "code", "folder"} <= set(ids) and "copy" not in ids, ids  # copy has its mark
+        assert "outline" in ids  # the structure of a Python file: under «⋯», its right edge in line
+        outline = window.findChild(QObject, "outlinePopup")
+        click(window, item_named(menu.property("contentItem"), "menuItem_outline"))
+        wait_until(lambda: outline.property("opened"))
+        right = more.mapToItem(root, QPointF(more.width(), 0)).x()
+        assert abs(outline.property("x") + outline.property("width") - right) <= 2
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_projects_parts_fold_and_its_overview_stands_on_cards(qapp):
     """Design.md, Д4.3 (З17–З19): in the navigator the project's chats stand right under its few files (they stood at
     the bottom, nothing between); a click on «Файлы» or «Чаты проекта» folds it, the other takes the room. The
@@ -15194,7 +15255,7 @@ def test_the_projects_parts_fold_and_its_overview_stands_on_cards(qapp):
         wait_until(lambda: app.projects.file.get("path") == "src/app.py")
         window.grabWindow()
         head = item_named(root, "fileHead")
-        assert item_named(head, "fileMore").isVisible() and not item_named(head, "fileHistory").isVisible()
+        assert item_named(head, "fileMore").isVisible()  # the less used: its rows (Д4.3б - in every width)
         assert quick.warnings == []
     finally:
         quick.close()

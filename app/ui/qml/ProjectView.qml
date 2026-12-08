@@ -1252,9 +1252,8 @@ Item {
         Rectangle {
             id: fileHead
             objectName: "fileHead"
-            // a narrow head: the file's name before the marks - the less used go into «Ещё» (Д4.3, З19: the name
-            // was squeezed to «src….py» beside seven marks)
-            readonly property bool tight: width < 820
+            // the file's name before the marks: those not all know are «Ещё»'s rows in every width (Д4.3, З19: the
+            // name was squeezed to «src….py» beside seven marks; Д4.3б, З37: six stood without words in a wide one)
             y: tabBar.height
             width: parent.width
             height: 44
@@ -1264,20 +1263,22 @@ Item {
                 objectName: "fileMoreMenu"
                 menuWidth: 300
                 below: true
+                // what has no mark all know (Design.md, Д4.3б: six marks stood on the head without words) - with
+                // words, in every width; «Копировать» keeps its mark on the head
                 items: [
                     !view.file.binary ? { id: "history", icon: "history", name: qsTr("История файла") } : null,
+                    !!view.file.outline && !view.file.diffMode && !view.file.missing
+                        ? { id: "outline", icon: "outline", name: qsTr("Структура файла") } : null,
                     !view.file.binary && !view.file.missing && App.currentId !== ""
                         ? { id: "pin", icon: "pin", name: qsTr("Закрепить в контексте чата") } : null,
-                    !view.file.binary && !view.file.diffMode && !view.file.missing
-                        ? { id: "copy", icon: "copy", name: qsTr("Копировать содержимое") } : null,
                     !view.file.missing ? { id: "code", icon: "code", name: qsTr("Открыть в VS Code") } : null,
                     { id: "folder", icon: "external",
                       name: Qt.platform.os === "osx" ? qsTr("Показать в Finder") : qsTr("Показать в проводнике") }
                 ].filter(item => item !== null)
                 onChosen: (id) => {
                     if (id === "history") view.showHistory(view.file.path)
+                    else if (id === "outline") { Projects.loadOutline(); outlinePopup.open() }
                     else if (id === "pin") App.pinFile(Projects.currentId, view.file.path)
-                    else if (id === "copy") Projects.copyFile()
                     else if (id === "code") Projects.openInCode(view.editing ? Editor.line : (view.file.gotoLine || 1))
                     else if (id === "folder") Projects.openFolder(view.file.path)
                 }
@@ -1374,57 +1375,17 @@ Item {
                     value: view.file.diffMode ? "diff" : "file"
                     onPicked: (id) => Projects.showDiff(id === "diff")
                 }
-                IconButton {
-                    objectName: "fileHistory"
-                    visible: !view.file.binary && !fileHead.tight
-                    anchors.verticalCenter: parent.verticalCenter
-                    iconName: "history"
-                    tip: qsTr("История файла: все его версии, которые видел хаб, — сравнить и вернуть")
-                    onClicked: view.showHistory(view.file.path)
-                }
-                IconButton {
-                    id: outlineButton
-                    objectName: "outlineButton"
-                    visible: !!view.file.outline && !view.file.diffMode && !view.file.missing
-                    anchors.verticalCenter: parent.verticalCenter
-                    iconName: "outline"
-                    tip: qsTr("Структура файла: классы, функции, методы")
-                    onClicked: { Projects.loadOutline(); outlinePopup.open() }
-                }
-                IconButton {
-                    objectName: "pinFile"
-                    visible: !view.file.binary && !view.file.missing && App.currentId !== "" && !fileHead.tight
-                    anchors.verticalCenter: parent.verticalCenter
-                    iconName: "pin"
-                    tip: qsTr("Закрепить в контексте открытого чата: «%1»").arg(App.currentTitle)
-                    onClicked: App.pinFile(Projects.currentId, view.file.path)
-                }
-                IconButton {
-                    visible: !view.file.binary && !view.file.diffMode && !view.file.missing && !fileHead.tight
+                IconButton {  // a mark all know (Д4.3б); the rest are «⋯»'s rows, with words
+                    objectName: "copyFile"
+                    visible: !view.file.binary && !view.file.diffMode && !view.file.missing
                     anchors.verticalCenter: parent.verticalCenter
                     iconName: "copy"
                     tip: qsTr("Копировать содержимое")
                     onClicked: Projects.copyFile()
                 }
                 IconButton {
-                    objectName: "openInCode"
-                    visible: !view.file.missing && !fileHead.tight
-                    anchors.verticalCenter: parent.verticalCenter
-                    iconName: "code"
-                    tip: view.editing ? qsTr("Открыть в VS Code на строке курсора") : qsTr("Открыть в VS Code")
-                    onClicked: Projects.openInCode(view.editing ? Editor.line : (view.file.gotoLine || 1))
-                }
-                IconButton {
-                    visible: !fileHead.tight
-                    anchors.verticalCenter: parent.verticalCenter
-                    iconName: "external"
-                    tip: Qt.platform.os === "osx" ? qsTr("Показать в Finder") : qsTr("Показать в проводнике")
-                    onClicked: Projects.openFolder(view.file.path)
-                }
-                IconButton {
                     id: fileMoreButton
                     objectName: "fileMore"
-                    visible: fileHead.tight
                     anchors.verticalCenter: parent.verticalCenter
                     iconName: "dots"
                     tip: qsTr("Ещё")
@@ -1448,8 +1409,8 @@ Item {
             width: 380
             height: Math.min(room, 520, Math.max(outlineList.contentHeight, 40) + 44)
             onAboutToShow: {
-                // under the button, its right edges in line (a binding to mapToItem would not follow the layout)
-                const at = outlineButton.mapToItem(Overlay.overlay, outlineButton.width, outlineButton.height)
+                // under «⋯», its right edges in line (a binding to mapToItem would not follow the layout)
+                const at = fileMoreButton.mapToItem(Overlay.overlay, fileMoreButton.width, fileMoreButton.height)
                 x = Math.max(8, at.x - width)
                 y = at.y + 6
                 room = Math.max(120, Overlay.overlay.height - y - 8)
