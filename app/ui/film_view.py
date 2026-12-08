@@ -63,18 +63,24 @@ class FilmView(QObject):
     changed = Signal()
     scenesChanged = Signal()  # the cards alone: a list given anew takes the row back to its start
     partsChanged = Signal()  # the parts of the engine of sound alone: their rows are not built anew at each change
+    # (Design.md, Д9.1) what shows the shooting's progress - its words, its percent, the improved videos' rows - alone:
+    # a scene's step re-reads those, not the whole «Режиссёр» (its menus, its cards, its sound). Every `changed` rings
+    # it too: they read the film's state as well
+    progressChanged = Signal()
 
     def __init__(self, app: Controller):
         super().__init__(app)
         self.app = app
         self.studio = app.visual_view
-        self.studio.changed.connect(self.changed.emit)  # a scene's step, its MP4 made, the video models
+        self.studio.changed.connect(self.changed.emit)  # a scene's job's state, its MP4 made, the video models
+        self.studio.stepped.connect(self.progressChanged)  # a scene's step, an improved video's (Д9.1)
         app.modelChanged.connect(self.changed.emit)  # the models that may write the script
         self.changed.connect(self._sync_cards)
+        self.changed.connect(self.progressChanged)
         # (step О5 б) the improved videos' rows change in place: a list handed to the view whole made every row anew
         # at each step of the Studio's queue
         self.improved_model = RowModel(self, ITEM_ROLES)
-        self.changed.connect(lambda: self.improved_model.arrange([{"key": j["id"], "row": j} for j in self.improved]))
+        self.progressChanged.connect(self._follow_improved)
         self._kind = "manual"
         self._load_errors: dict[str, str] = {}  # (step О6) what the hub refused at the last `load`: «films», «sound»
         self._films: list[dict[str, Any]] = []
@@ -427,7 +433,7 @@ class FilmView(QObject):
             left += s["frames"] * rate * (1 - step / steps if steps else 1.0)
         return left
 
-    @Property(str, notify=changed)
+    @Property(str, notify=progressChanged)
     def statusText(self) -> str:
         film, scenes = self._film, self._scenes()
         status = film.get("status", "")
@@ -475,7 +481,7 @@ class FilmView(QObject):
         """The status line says what did not come out."""
         return self._film.get("status") not in BUSY and bool(self._film.get("error"))
 
-    @Property(float, notify=changed)
+    @Property(float, notify=progressChanged)
     def percent(self) -> float:
         """How far the shooting is: the scenes filmed and the share of the one being filmed."""
         scenes = self._scenes()
@@ -1070,7 +1076,7 @@ class FilmView(QObject):
         listed = [live.pop(j["id"], j) for j in self._film.get("improved") or []]
         return [*live.values(), *listed]
 
-    @Property(list, notify=changed)
+    @Property(list, notify=progressChanged)
     def improved(self) -> list:
         """Each improved video in a line: what was done, how far (✕ while it goes), done - opened in the Studio."""
         out = []
@@ -1092,6 +1098,10 @@ class FilmView(QObject):
     @Property(QObject, constant=True)
     def improvedModel(self) -> RowModel:
         return self.improved_model
+
+    def _follow_improved(self) -> None:
+        """The improved videos' rows as they are now - at each change, and at each step of theirs (Д9.1)."""
+        self.improved_model.arrange([{"key": j["id"], "row": j} for j in self.improved])
 
     @Slot(str)
     def openImproved(self, job_id: str) -> None:

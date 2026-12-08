@@ -21164,3 +21164,126 @@ def test_a_long_answer_without_code_streams_a_piece_a_paragraph(qapp):
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def views_read(run) -> Counter:
+    """What of the Studio's view and «Режиссёр»'s runs while `run` runs, by name: the getters of their properties -
+    «Visual.percent», «Film.statusText» - and the Python that follows their change («VisualView._follow»). Counted by
+    the interpreter's profile hook on this thread, the window's, where QML reads them (Design.md, Д9.1)."""
+    from PySide6.QtCore import Property
+
+    from app.ui.film_view import FilmView
+    from app.ui.visual_view import VisualView
+
+    names = {}
+    for view, short in ((VisualView, "Visual"), (FilmView, "Film")):
+        for name, value in vars(view).items():
+            if isinstance(value, Property) and value.fget is not None:
+                names[value.fget.__code__] = f"{short}.{name}"
+            elif callable(value) and name in ("_follow", "_follow_queue", "_sync_cards"):
+                names[value.__code__] = f"{view.__name__}.{name}"
+    seen, before = Counter(), sys.getprofile()
+
+    def hook(frame, event, _arg):
+        if event == "call" and frame.f_code in names:
+            seen[names[frame.f_code]] += 1
+
+    sys.setprofile(hook)
+    try:
+        run()
+    finally:
+        sys.setprofile(before)
+    return seen
+
+
+def test_a_jobs_step_reads_again_only_what_shows_its_progress(qapp):
+    """Design.md, Д9.1: the Studio's view and «Режиссёр»'s had one notify for all their properties, and each step of a
+    picture - twice a second, with its preview - or of a film's scene made QML read again every binding of both: the
+    form, its model menu, «Последние», the model's own settings, the film's menus and its sound - some 270 getters for
+    one step of a picture, 290 for a scene's. Now a step reads again what shows progress - the words, the percent, the
+    preview, the queue -, and the Studio still shows the percent and the picture done, «Режиссёр» the scene's step, the
+    capsule its row. Real QML, no screen."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text", "picture", "frames"],
+                                 "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        row = {"model_id": "flux2-klein-4b", "width": 1024, "height": 1024, "seed": 7, "error": "", "seconds": 3.0}
+        client.visual_jobs_list[:] = [{**row, "id": f"old{n}", "prompt": f"картинка {n}", "status": "done",
+                                       "file": f"2026-11/old{n}.png", "updated_at": f"2026-12-01T10:0{n}:00.000Z"}
+                                      for n in range(4)]  # fmt: skip
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, films = app.visual_view, app.film_view
+        view.open("рыжая лиса в снегу")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and len(view.recent) == 4)
+        view.draw()
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        job = {**client.visual_jobs_list[0], "status": "running", "updated_at": "2026-12-08T10:00:01.000Z"}
+        send(app, "visual.changed", {"job": job})
+        window.grabWindow()
+        preview = base64.b64encode(PICTURE).decode()
+        step = {"id": job["id"], "step": 2, "steps": 4, "preview": preview}
+        read = views_read(lambda: send(app, "visual.progress", step))
+        assert {"Visual.percent", "Visual.statusText", "Visual.pictureSource"} <= set(read), read
+        # the form's model menu, «Последние», the model's own settings, the switches: not read again (on the old code
+        # each of them was, and «Режиссёр»'s menus with them)
+        heavy = {"Visual.modelChoices", "Visual.recent", "Visual.tuning", "Visual.modes", "Visual.shapes",
+                 "VisualView._follow", "Film.directorItems", "Film.filmChoices", "Film.voiceChoices",
+                 "FilmView._sync_cards"}  # fmt: skip
+        assert heavy.isdisjoint(read) and sum(read.values()) < 40, read
+        window.grabWindow()
+        assert item_named(studio, "visualStatus").property("text") == "рисую: шаг 2 из 4"
+        assert item_named(studio, "visualPicture").property("source").toString().startswith("image://pictures/preview/")
+        assert listed(app)[f"studio-{job['id']}"]["note"] == "рисую: шаг 2 из 4"  # the capsule follows the step
+        send(app, "visual.progress", {**step, "step": 3})
+        assert item_named(studio, "visualStatus").property("text") == "рисую: шаг 3 из 4" and view.percent == 75.0
+        assert listed(app)[f"studio-{job['id']}"]["percent"] == 75.0
+        send(app, "visual.changed", {"job": {**job, "status": "done", "seconds": 4.5, "file": "2026-11/v1.png",
+                                             "updated_at": "2026-12-08T10:00:09.000Z"}})  # fmt: skip
+        wait_until(lambda: not app.bg.busy and view.done)
+        window.grabWindow()
+        assert item_named(studio, "visualPicture").property("source").toString() == f"image://pictures/job/{job['id']}"
+        assert item_named(studio, "visualStatus").property("text") == "готово за 4,5 с"
+        assert f"studio-{job['id']}" not in listed(app) and len(view.recent) == 5
+
+        # «Режиссёр»: a film's first scene being filmed - its step reads again the film's words and percent alone
+        scene_job = {**row, "id": "j1", "kind": "video", "prompt": "a brass lamp", "status": "running", "file": "",
+                     "model_id": "ltx", "updated_at": "2026-12-08T10:01:00.000Z"}  # fmt: skip
+        client.visual_jobs_list.insert(0, scene_job)
+        send(app, "visual.changed", {"job": scene_job})
+        film = {"id": "f1", "idea": "Ролик о латунной лампе", "seconds": 15, "shape": "wide", "photo": "",
+                "director": "", "model_id": "ltx", "status": "filming", "error": "", "file": "", "fade": 0.0,
+                "tokens": 0, "cost_usd": 0.0, "checks": True, "checking": 0, "sound": True, "voice": "", "music": "",
+                "music_words": "", "music_file": "", "updated_at": "2026-12-08T10:01:00.000Z",
+                "scenes": film_scenes("filming", "new", "new", "new", s1={"job_id": "j1"})}  # fmt: skip
+        client.films_list[:] = [film]
+        films.load()
+        films.setKind("director")
+        wait_until(lambda: not app.bg.busy and films.hasFilm and films.kind == "director")
+        window.grabWindow()
+        director, orb = item_named(studio, "directorView"), item_named(studio, "filmOrb")
+        assert director.property("visible") and len(films.scenes) == 4
+        wait_until(lambda: orb.property("visible"))  # it fades in: the film's words under it then
+        read = views_read(lambda: send(app, "visual.progress", {"id": "j1", "step": 2, "steps": 8, "preview": ""}))
+        assert {"Film.statusText", "Film.percent"} <= set(read) and heavy.isdisjoint(read), read
+        assert sum(read.values()) < 40, read  # on the old code: some 290, the whole Studio and «Режиссёр»
+        window.grabWindow()
+        said = item_named(director, "filmCanvasText").property("text")
+        assert said == "Снимаю сцену 1 из 4: шаг 2 из 8" and orb.property("percent") == 6.2
+        assert listed(app)["film"]["note"] == "снимаю сцену 1 из 4: шаг 2 из 8"
+        assert quick.warnings == []
+    finally:
+        quick.close()

@@ -223,6 +223,14 @@ def improving(step: tuple[int, int], waits: str = "") -> str:
 
 class VisualView(QObject):
     changed = Signal()
+    # (Design.md, Д9.1) What shows a job's progress - its words, its percent, the preview, the queue - has its own
+    # notify: a step re-reads those alone (with `changed` each step of a picture, twice a second, re-read the whole
+    # Studio - its form, its lists, its model menu - and «Режиссёр» with it). They read the job's state too: every
+    # `changed` rings this as well
+    progressChanged = Signal()
+    # a job's progress alone - its step, its time, its wait, the preview -, for the Python that follows it: «Режиссёр»
+    # (a scene's step), the capsule; never rung with `changed`, which they hear apart
+    stepped = Signal()
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -277,14 +285,21 @@ class VisualView(QObject):
         self.queue_rows = RowModel(self, QUEUE_ROLES)
         self.recent_rows = RowModel(self, RECENT_ROLES)
         self.changed.connect(self._follow)
+        self.changed.connect(self.progressChanged)
+        self.stepped.connect(self.progressChanged)
+        self.progressChanged.connect(self._follow_queue)
 
-    def _follow(self) -> None:
-        """After every change: the strips' rows as the lists are now, and of the pictures kept - those shown alone
-        (the Studio's audit, Б19: the bytes of every picture ever drawn stayed while the window was open)."""
-        # the strip shows the jobs besides the one on the canvas (Design.md, Д10.9): that one is the canvas's own -
-        # its orb or its picture, its line, the form's «Стоп»
+    def _follow_queue(self) -> None:
+        """The queue's strip row by row as the jobs going on are now - at each change, and at each step of a job
+        (Д9.1). It shows the jobs besides the one on the canvas (Design.md, Д10.9): that one is the canvas's own - its
+        orb or its picture, its line, the form's «Стоп»."""
         others = [q for q in self.queue if not q["shown"]]
         self.queue_rows.arrange([{"key": q["id"], **{k: q[k] for k in QUEUE_ROLES[1:]}} for q in others])
+
+    def _follow(self) -> None:
+        """After every change but a job's step: «Последние» row by row as the list is now, and of the pictures kept -
+        those shown alone (the Studio's audit, Б19: the bytes of every picture ever drawn stayed while the window was
+        open)."""
         self.recent_rows.arrange([{"key": r["id"], **{k: r[k] for k in RECENT_ROLES[1:]}} for r in self.recent])
         wanted = self._wanted()
         for job_id in [k for k in self.provider.pictures if k not in wanted]:
@@ -616,7 +631,7 @@ class VisualView(QObject):
     def busy(self) -> bool:
         return self._job.get("status") in ("queued", "running")
 
-    @Property(str, notify=changed)
+    @Property(str, notify=progressChanged)
     def statusText(self) -> str:
         status, how = self._job.get("status", ""), self._how()
         if not status:
@@ -638,7 +653,7 @@ class VisualView(QObject):
             return tr("не вышло: {error}", error=self._job.get("error", ""))
         return tr(STATUS[status]) if status in STATUS else status
 
-    @Property(str, notify=changed)
+    @Property(str, notify=progressChanged)
     def workWords(self) -> str:
         """The words under the orb while the job on the empty canvas goes (Design.md, Д10.9): its step - or its time
         - once known, said there and not in a line over the canvas as well; before that, what it is doing."""
@@ -653,7 +668,7 @@ class VisualView(QObject):
             return tr("Снимаю видео — это минута или больше…") if video else tr("Загружаю модель…")
         return going[:1].upper() + going[1:]
 
-    @Property(str, notify=changed)
+    @Property(str, notify=progressChanged)
     def statusTone(self) -> str:
         """The status line's colour by the job's state (step О6: it was chosen by the words «не вышло», and their
         English differs): «error» - failed, or gone a rung lower after a try that did not come out; "" - else."""
@@ -668,11 +683,11 @@ class VisualView(QObject):
         audit, Б19: the status line, one line, cut it); "" - it did not fail."""
         return self.statusText if self._job.get("status") == "failed" else ""
 
-    @Property(float, notify=changed)
+    @Property(float, notify=progressChanged)
     def percent(self) -> float:
         return round(100 * self._step[0] / self._step[1], 1) if self._step[1] else 0.0
 
-    @Property(str, notify=changed)
+    @Property(str, notify=progressChanged)
     def pictureSource(self) -> str:
         """What the big frame shows: the preview while it is drawn, then the picture."""
         job_id = self._job.get("id", "")
@@ -749,7 +764,7 @@ class VisualView(QObject):
             self._held = held
             self.changed.emit()
 
-    @Property(list, notify=changed)
+    @Property(list, notify=progressChanged)
     def queue(self) -> list:
         """The jobs going on (48.7в) - the hub's queue, as they came: each how far it is; ✕ cancels it."""
         out = []
@@ -1549,7 +1564,7 @@ class VisualView(QObject):
         if kind == "visual.deleted":  # (2026-11-25) here or in another window
             self._forget(str(payload.get("id") or ""))
             return
-        if kind == "visual.progress":
+        if kind == "visual.progress":  # what shows progress alone is read again (Д9.1: `stepped`, not `changed`)
             step = (int(payload.get("step") or 0), int(payload.get("steps") or 0))
             self._progress[str(payload.get("id") or "")] = step  # the queue's (48.7в)
             # («доделки» П11) what it waits for: said while it waits, nothing with its next progress
@@ -1557,7 +1572,7 @@ class VisualView(QObject):
             if payload.get("seconds") is not None:
                 self._clock[str(payload.get("id") or "")] = float(payload["seconds"])
             if payload.get("id") != self._job.get("id"):
-                self.changed.emit()
+                self.stepped.emit()
                 return
             self._step = step
             try:
@@ -1566,7 +1581,7 @@ class VisualView(QObject):
                 preview = b""
             if preview:
                 self.provider.preview, self._preview = preview, self._preview + 1
-            self.changed.emit()
+            self.stepped.emit()
             return
         if self._took(payload.get("job") or {}):
             self.changed.emit()

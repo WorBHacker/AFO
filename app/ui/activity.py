@@ -69,7 +69,7 @@ class Activity(QObject):
                  app.subscriptionChanged, app.approvals.changed, app.programs.pendingChanged,
                  app.install_view.statusChanged, app.setup_view.changed, app.visual_view.changed,
                  app.film_view.changed, app.audio_view.changed, app.autonomy_view.tasksChanged,
-                 app.agents.runsChanged)  # fmt: skip
+                 app.agents.runsChanged, app.visual_view.stepped)  # fmt: skip
         for ring in rings:
             ring.connect(self._update)
         self._update()
