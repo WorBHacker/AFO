@@ -703,7 +703,7 @@ Item {
                     id: visualOrb
                     objectName: "visualOrb"
                     anchors.horizontalCenter: parent.horizontalCenter
-                    size: Math.round(Math.max(140, Math.min(260, canvas.width * 0.5, canvas.height * 0.5)))
+                    size: Math.round(Math.max(160, Math.min(420, canvas.width * 0.6, canvas.height * 0.62)))
                     active: Visual.busy && Visual.failure === "" && canvas.empty
                     failed: Visual.failure !== "" && canvas.empty
                     percent: Visual.percent > 0 ? Visual.percent : -1

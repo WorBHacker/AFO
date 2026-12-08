@@ -4,7 +4,7 @@ moves and springs they take by name."""
 import time
 
 import pytest
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, QUrl
+from PySide6.QtCore import QEvent, QObject, QPointF, QSize, Qt, QUrl
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -23,7 +23,7 @@ def ring():
     """A drawing of this test: a dot going round a ring of eight places, resting on the fourth."""
 
     @live.drawing("test-ring", 8, still=3, cached=True, speed=20)
-    def draw(painter, side, frame, level, colours):
+    def draw(painter, side, frame, level, colours, more):
         painter.setPen(QColor(0, 0, 0, 0))
         painter.setBrush(colours[0])
         painter.drawEllipse(int(side * frame / 8), 0, side // 8, side // 8)
@@ -53,8 +53,9 @@ def test_a_living_elements_move_and_spring_are_names_and_stand_still_where_less_
 
 
 def test_a_drawing_is_served_as_frames_and_one_that_comes_round_is_drawn_once(qapp, ring):  # noqa: F811
-    assert live.parse("orb/12/40?b8a4e3-f3ede2") == ("orb", 12, 40, ("#b8a4e3", "#f3ede2"))
-    assert live.parse("dots/3?") == ("dots", 3, -1, ("#888888",))
+    assert live.parse("orb/12/40?b8a4e3-f3ede2") == ("orb", 12, 40, ("#b8a4e3", "#f3ede2"), ())
+    assert live.parse("dots/3?") == ("dots", 3, -1, ("#888888",), ())
+    assert live.parse("orb/1/-1/20/-1/x?ffffff") == ("orb", 1, -1, ("#ffffff",), (20, -1, -1))  # the drawing's own
     provider = live.LiveProvider()
     first = provider.requestImage(f"{ring}/2?ff0000", QSize(), QSize(64, 64))
     assert (first.width(), first.height()) == (64, 64) and seen(first) > 20
@@ -87,26 +88,51 @@ def test_the_clock_steps_at_the_highest_rate_asked_and_stands_when_nothing_goes(
     assert (clock.fps("orb"), clock.fps("figure"), clock.fps("dots")) == (12, 10, 11)  # the processor draws here
 
 
-def test_the_orb_is_drawn_turning_lit_filled_to_its_percent_circling_and_settled(qapp):  # noqa: F811
-    """Д10.1: the orb's frames - a ball of points that turns (its frames differ), lit on one edge in the second colour;
-    its percent fills it from the bottom (more of the lower half is drawn at 90 than at 10); a model loading, the
-    particles circle in the middle; failed, the points lie at the bottom, nothing in its upper half."""
-    from app.ui.live import FAILED, LOADING, frame_image
+def test_the_orb_is_drawn_turning_lit_filled_its_figures_and_mark_of_particles_and_answering_the_mouse(qapp):  # noqa: F811
+    """Д10.1, Д10.1б: the orb's frames - a ball of points that turns (its frames differ), lit on one edge in the second
+    colour; its percent fills it from the bottom (more of the lower half at 90 than at 10). The percent and the mark
+    are its particles (the user's word, «из этих маленьких частиц»): bright points where «45%» and the camera stand,
+    still on the ball while they gather; a figure that stays is not gathered anew. Near the cursor the points give way;
+    a press throws them out past the ball. Failed, the points lie at the bottom."""
+    from app.ui.live import FAILED, frame_image
+    from app.ui.theme import load_fonts
 
+    load_fonts()
     lavender, cream = ("#b8a4e3", "#f3ede2")
+    gathered = (20, -1, 1, -1, -1, 0)  # a camera; no mouse
 
-    def drawn(frame, level, top=0, bottom=200):
-        image = frame_image("orb", frame, level, (lavender, cream), 200)
-        return sum(image.pixelColor(x, y).alpha() > 60 for y in range(top, bottom) for x in range(0, 200, 2))
+    def image(level, more=gathered, frame=0):
+        return frame_image("orb", frame, level, (lavender, cream), 200, more)
 
-    turning = {bytes(frame_image("orb", f, 40, (lavender, cream), 120).constBits()) for f in (0, 30, 60)}
+    def drawn(picture, top, bottom, left=0, right=200):
+        return sum(picture.pixelColor(x, y).alpha() > 60 for y in range(top, bottom) for x in range(left, right, 2))
+
+    def bright(picture, top, bottom, left=0, right=200):
+        seen = (picture.pixelColor(x, y) for y in range(top, bottom) for x in range(left, right))
+        return sum(c.alpha() > 200 and c.red() > 225 and c.green() > 215 for c in seen)
+
+    turning = {bytes(frame_image("orb", f, 40, (lavender, cream), 120, gathered).constBits()) for f in (0, 30, 60)}
     assert len(turning) == 3
-    assert drawn(0, 90, 100, 170) > drawn(0, 10, 100, 170) * 1.3
-    assert drawn(0, LOADING, 90, 110) > drawn(0, 0, 90, 110)  # the ring circling in the middle
-    assert drawn(0, FAILED, 0, 120) == 0 and drawn(0, FAILED, 150, 200) > 200
-    image = frame_image("orb", 0, 40, (lavender, cream), 200)
-    lit = [image.pixelColor(x, y) for y in range(60, 140) for x in range(28, 60)]  # the left edge, lit
-    assert any(c.alpha() > 200 and c.red() > 225 and c.green() > 215 for c in lit)  # cream there
+    assert drawn(image(90), 125, 170) > drawn(image(10), 125, 170) * 1.3  # filled from the bottom
+    lit = image(40)
+    assert bright(lit, 60, 140, 28, 60) > 0  # the left edge, lit in cream
+
+    figures, mark = (78, 102, 60, 140), (118, 145, 82, 120)  # where «45%» and the camera under it stand
+    shown, nothing = image(45), image(-1, (20, -1, 0, -1, -1, 0))
+    assert bright(shown, *figures) > 3 * bright(nothing, *figures) + 20  # the figures, of bright particles
+    assert bright(shown, *mark) > 3 * bright(image(45, (20, -1, 0, -1, -1, 0)), *mark) + 10  # the camera
+    coming = image(45, (0, -1, 1, -1, -1, 0))  # just begun: its particles still on the ball
+    assert bright(coming, *figures) < bright(shown, *figures) / 2
+    staying = image(46, (0, 45, 1, -1, -1, 0))  # 45 → 46: «4» and «%» stay, «6» gathers
+    assert bright(staying, 78, 102, 60, 85) > bright(coming, 78, 102, 60, 85) * 2
+
+    near = (90, 110, 90, 110)  # round the middle
+    touched = image(45, (20, -1, 1, 50, 50, 0))
+    assert drawn(touched, *near) < drawn(shown, *near) / 2  # under the cursor the points have given way
+    thrown = image(45, (20, -1, 1, -1, -1, 20))
+    beyond = sum(drawn(p, 0, 12) + drawn(p, 188, 200) for p in (thrown,))
+    assert beyond > sum(drawn(p, 0, 12) + drawn(p, 188, 200) for p in (shown,)) + 30  # thrown out past the ball
+    assert drawn(image(FAILED), 0, 120) == 0 and drawn(image(FAILED), 150, 200) > 200
 
 
 def test_the_studio_and_the_director_show_the_work_as_the_orb_with_its_percent_and_its_mark(qapp):  # noqa: F811
@@ -143,13 +169,28 @@ def test_the_studio_and_the_director_show_the_work_as_the_orb_with_its_percent_a
         app.on_event({"type": "visual.changed", "payload": {"job": video}})
         wait_until(lambda: orb.property("visible") and orb.property("opacity") == 1)
         assert orb.property("active") and not scene.property("visible")
-        assert orb.property("percent") == -1 and not item_named(orb, "orbPercent").property("visible")  # loading
-        assert item_named(orb, "orbMark").property("name") == "video"
-        assert item_named(orb, "orbImage").property("level") == -1
+        picture = item_named(orb, "orbImage")
+        assert orb.property("percent") == -1 and picture.property("level") == -1  # loading: no percent
+        assert more(picture)[2] == 1  # the camera, of particles
+        source = item_named(picture, "liveImage").property("source").toString()
+        assert source.startswith("image://live/orb/") and "/-1/" in source
         app.on_event({"type": "visual.progress", "payload": {"id": video["id"], "step": 3, "steps": 20,
                                                               "seconds": 30.0, "preview": ""}})  # fmt: skip
-        wait_until(lambda: item_named(orb, "orbPercent").property("text") == "15 %")
-        assert item_named(orb, "orbImage").property("level") == 15
+        wait_until(lambda: picture.property("level") == 15 and more(picture)[0] == 20)  # gathered
+        app.on_event({"type": "visual.progress", "payload": {"id": video["id"], "step": 4, "steps": 20,
+                                                              "seconds": 40.0, "preview": ""}})  # fmt: skip
+        wait_until(lambda: picture.property("level") == 20)
+        assert orb.property("before") == 15  # its figures that stay, stay
+        window.grabWindow()
+        middle = orb.mapToScene(QPointF(orb.property("width") / 2, orb.property("height") / 2))
+        QTest.mouseMove(window, middle.toPoint())
+        wait_until(lambda: more(picture)[3] >= 0)  # the cursor over it, read at the clock's tick
+        assert abs(more(picture)[3] - 50) < 5 and abs(more(picture)[4] - 50) < 5
+        assert picture.property("fps") == app_live_fps(quick, "orb-touched")
+        QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, middle.toPoint())
+        wait_until(lambda: more(picture)[5] > 10)  # a press throws the particles out
+        QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, middle.toPoint())
+        wait_until(lambda: more(picture)[5] == 0, timeout=3)  # and they spring back
 
         failed = {**video, "status": "failed", "error": "движок упал"}
         app.on_event({"type": "visual.changed", "payload": {"job": failed}})
@@ -170,11 +211,21 @@ def test_the_studio_and_the_director_show_the_work_as_the_orb_with_its_percent_a
         film_orb = item_named(root, "filmOrb")
         wait_until(lambda: film_orb.property("visible") and film_orb.property("active"))
         assert not item_named(root, "filmScene").property("visible")
-        assert item_named(film_orb, "orbMark").property("name") == "video"
-        assert film_orb.property("percent") == 25
+        assert more(item_named(film_orb, "orbImage"))[2] == 1  # the camera
+        assert film_orb.property("percent") == 25 and item_named(film_orb, "orbImage").property("level") == 25
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def app_live_fps(quick, name: str) -> int:
+    return quick.live.fps(name)
+
+
+def more(item) -> list:
+    """A LiveImage's own numbers (a QML array comes to Python as a QJSValue)."""
+    value = item.property("more")
+    return value.toVariant() if hasattr(value, "toVariant") else list(value)
 
 
 def made(quick, source: str):

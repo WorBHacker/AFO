@@ -13,6 +13,7 @@ Item {
     property int fps: Live.fps(picture)
     property int level: -1  // the orb's: how far the work has come, 0-100, or its other states (live.py); -1 - none
     property var colours: [Theme.p.accent]
+    property var more: []  // the drawing's own numbers after the level (the orb's: its figures, the mouse)
     readonly property bool seen: visible && Window.window !== null && Window.visibility !== Window.Minimized
                                  && Window.visibility !== Window.Hidden
     readonly property bool going: running && !Theme.still && seen && picture !== ""
@@ -47,8 +48,9 @@ Item {
         anchors.fill: parent
         sourceSize: Qt.size(Math.round(live.width * 2), Math.round(live.height * 2))
         source: live.picture === "" || live.width <= 0 ? ""
-                : "image://live/" + live.picture + "/" + live.frame + (live.level !== -1 ? "/" + live.level : "")
-                  + "?" + live.colours.map(live.hex).join("-")
+                : "image://live/" + live.picture + "/" + live.frame
+                  + (live.level !== -1 || live.more.length ? "/" + live.level : "")
+                  + live.more.map(n => "/" + Math.round(n)).join("") + "?" + live.colours.map(live.hex).join("-")
         cache: false
         smooth: true
     }

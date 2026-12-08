@@ -17,6 +17,7 @@ Rendered by the CPU, as the scenes are; nothing of it runs on Qt's render thread
 from __future__ import annotations
 
 import functools
+import itertools
 import math
 import random
 import time
@@ -24,11 +25,12 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from PySide6.QtCore import Property, QObject, QPointF, QSize, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
+from PySide6.QtCore import Property, QObject, QPointF, QRectF, QSize, Qt, QTimer, Signal, Slot
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 
-Draw = Callable[[QPainter, int, int, int, tuple[QColor, ...]], None]
+# draw(painter, side, frame, level, colours, more): `more` - the numbers after the level, the drawing's own
+Draw = Callable[[QPainter, int, int, int, tuple[QColor, ...], tuple[int, ...]], None]
 
 
 @dataclass(frozen=True)
@@ -42,7 +44,8 @@ class Drawing:
 
 DRAWINGS: dict[str, Drawing] = {}
 # frames a second by place (Design.md, Д10.0): (the processor draws the window, graphics draw it)
-RATES = {"orb": (12, 30), "figure": (10, 30), "dots": (11, 11)}
+# the orb under the mouse: "orb-touched" - its particles answer the cursor, more often
+RATES = {"orb": (12, 30), "orb-touched": (24, 30), "figure": (10, 30), "dots": (11, 11)}
 DEFAULT_RATE = (10, 30)
 
 
@@ -56,18 +59,24 @@ def drawing(name: str, frames: int, *, still: int = 0, cached: bool = False, spe
     return register
 
 
-def parse(live_id: str) -> tuple[str, int, int, tuple[str, ...]]:
-    """`orb/12/40?b8a4e3-f3ede2` -> ("orb", 12, 40, ("#b8a4e3", "#f3ede2")); no level - -1; no colours - grey."""
+def _number(bit: str) -> int | None:
+    return int(bit) if bit.lstrip("-").isdigit() else None
+
+
+def parse(live_id: str) -> tuple[str, int, int, tuple[str, ...], tuple[int, ...]]:
+    """`orb/12/40/7/55?b8a4e3-f3ede2` -> ("orb", 12, 40, ("#b8a4e3", "#f3ede2"), (7, 55)); no level - -1; no colours -
+    grey; the numbers after the level are the drawing's own (a word that is no number - -1)."""
     path, _, colours = live_id.partition("?")
     bits = path.split("/")
-    numbers = [int(b) if b.lstrip("-").isdigit() else None for b in bits[1:3]] + [None, None]
+    numbers = [_number(b) for b in bits[1:3]] + [None, None]
     frame = numbers[0] if numbers[0] is not None else 0
     level = numbers[1] if numbers[1] is not None else -1
+    more = tuple(n if (n := _number(b)) is not None else -1 for b in bits[3:])
     shades = tuple("#" + c for c in colours.split("-") if len(c) in (6, 8)) or ("#888888",)
-    return bits[0], frame, level, shades
+    return bits[0], frame, level, shades, more
 
 
-def _paint(name: str, frame: int, level: int, colours: tuple[str, ...], side: int) -> QImage:
+def _paint(name: str, frame: int, level: int, colours: tuple[str, ...], side: int, more: tuple[int, ...]) -> QImage:
     image = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
     image.fill(Qt.GlobalColor.transparent)
     found = DRAWINGS.get(name)
@@ -75,21 +84,23 @@ def _paint(name: str, frame: int, level: int, colours: tuple[str, ...], side: in
         return image
     painter = QPainter(image)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    found.draw(painter, side, frame % found.frames, level, tuple(QColor(c) for c in colours))
+    found.draw(painter, side, frame % found.frames, level, tuple(QColor(c) for c in colours), more)
     painter.end()
     return image
 
 
 @functools.lru_cache(maxsize=256)
-def _kept(name: str, frame: int, level: int, colours: tuple[str, ...], side: int) -> QImage:
-    return _paint(name, frame, level, colours, side)
+def _kept(name: str, frame: int, level: int, colours: tuple[str, ...], side: int, more: tuple[int, ...]) -> QImage:
+    return _paint(name, frame, level, colours, side, more)
 
 
-def frame_image(name: str, frame: int, level: int, colours: tuple[str, ...], side: int) -> QImage:
+def frame_image(
+    name: str, frame: int, level: int, colours: tuple[str, ...], side: int, more: tuple[int, ...] = ()
+) -> QImage:
     found = DRAWINGS.get(name)
     if found is not None and found.cached:
-        return _kept(name, frame % found.frames, level, colours, side)
-    return _paint(name, frame, level, colours, side)
+        return _kept(name, frame % found.frames, level, colours, side, more)
+    return _paint(name, frame, level, colours, side, more)
 
 
 class LiveProvider(QQuickImageProvider):
@@ -97,9 +108,9 @@ class LiveProvider(QQuickImageProvider):
         super().__init__(QQuickImageProvider.ImageType.Image)
 
     def requestImage(self, live_id: str, size: QSize, requested: QSize) -> QImage:
-        name, frame, level, colours = parse(live_id)
+        name, frame, level, colours, more = parse(live_id)
         side = max(1, min(requested.width() if requested.width() > 0 else 64, 2048))
-        return frame_image(name, frame, level, colours, side)
+        return frame_image(name, frame, level, colours, side, more)
 
 
 class Live(QObject):
@@ -156,20 +167,31 @@ class Live(QObject):
         return DRAWINGS[name].still if name in DRAWINGS else 0
 
 
-# ---- the orb (Д10.1): the work on a picture or a video ---------------------------------------------------------------
-# A ball of points, lit from one edge (a crescent of cream), a few points straying outside it; it turns once in twelve
-# seconds and breathes every three. Inside, the work's particles fill it from the bottom up to its percent; while a
-# model loads (no percent yet) they circle in the middle; when the work did not come out the points settle at the
-# bottom. Each colour's points are drawn by one call (drawPoints with a round pen): ~1000 points a frame stay cheap.
+# ---- the orb (Д10.1, Д10.1б): the work on a picture or a video -------------------------------------------------------
+# A ball of points, lit from one edge (a crescent of cream), points straying round it; it turns once in twelve seconds
+# and breathes every three. Inside, particles fill it from the bottom up to the work's percent, and the percent itself
+# and the mark under it (a camera, a picture) are made of particles - the user's word: «проценты… и значок камеры нужно
+# сделать из этих маленьких частиц». A figure that changes gathers from the ball's points (`more`: how far, 0-20, and
+# the percent before); the ones that stay, stay. The particles answer the mouse: near the cursor they give way, a press
+# throws them out and they spring back. A model loading - no percent: a ring circles, the mark in it. It did not come
+# out: the points settle at the bottom. Each colour's points are drawn by one call (drawPoints with a round pen).
 
 ORB_TURN = 360  # frames of one turn: twelve seconds at the orb's 30 a second
-ORB_SHELL = (700, 1500)  # points of the ball: the processor draws the window, graphics draw it
-ORB_INSIDE = (260, 520)
-ORB_STRAYS = 22
+ORB_RADIUS = 0.36  # of the square: room round the ball for the points that stray and the ones the mouse throws out
+ORB_SHELL = (1800, 3600)  # points of the ball: the processor draws the window, graphics draw it
+ORB_INSIDE = (600, 1200)
+ORB_STRAYS = 60
 LOADING, FAILED = -1, -2  # the orb's levels besides a percent
+GATHERED = 20  # `more[0]`: the figures gathered, of 20
 _GOLDEN = math.pi * (3 - math.sqrt(5))
 _TILT = math.radians(18)
 _LIGHT = (lambda x, y, z: (x / (n := math.sqrt(x * x + y * y + z * z)), y / n, z / n))(-0.86, -0.38, -0.2)
+# the marks, in the icons' 24 units (app/ui/icons.py): their lines are dotted
+MARKS = {
+    "video": (("rect", 3, 6.5, 12.5, 11, 2), ("line", (15.5, 10.5), (21, 7.3), (21, 16.7), (15.5, 13.5))),
+    "image": (("rect", 4, 5, 16, 14, 2), ("circle", 9, 10, 1.6), ("line", (4.5, 17.5), (9.5, 12.5), (13.5, 16.5),
+                                                                       (15.5, 14.5), (19.5, 18.5))),
+}  # fmt: skip
 
 
 @functools.lru_cache(maxsize=2)
@@ -201,13 +223,83 @@ def _strays() -> tuple[tuple[float, float, float, float], ...]:
     rnd = random.Random(2512)
     return tuple(
         (
-            rnd.uniform(1.12, 1.34),
+            rnd.uniform(1.1, 1.4),
             rnd.uniform(0, 2 * math.pi),
-            rnd.uniform(-0.75, 0.75),
+            rnd.uniform(-0.8, 0.8),
             rnd.choice((-1, 1)) * rnd.uniform(0.4, 1.2),
         )
         for _ in range(ORB_STRAYS)
     )
+
+
+def _pitch(side: int) -> float:
+    """The particles' spacing in the figures and the mark: a dot and a gap."""
+    return side / 200 * 2.7
+
+
+def _sampled(path: QPainterPath, pitch: float) -> list[tuple[float, float]]:
+    """The points of a grid of `pitch` within a filled shape."""
+    box, out = path.boundingRect(), []
+    y = box.top() + pitch / 2
+    while y < box.bottom():
+        x = box.left() + pitch / 2
+        while x < box.right():
+            if path.contains(QPointF(x, y)):
+                out.append((x, y))
+            x += pitch
+        y += pitch
+    return out
+
+
+@functools.lru_cache(maxsize=64)
+def _figures(words: str, side: int) -> tuple[tuple[tuple[float, float], ...], ...]:
+    """The percent's characters as particles, each its own group (a figure that changes gathers anew, the others stay),
+    in pixels of a square of `side`, a little above its middle."""
+    radius, pitch = side * ORB_RADIUS, _pitch(side)
+    font = QFont("Inter")
+    font.setPixelSize(max(8, round(radius * 0.6)))
+    font.setWeight(QFont.Weight.DemiBold)
+    metrics = QFontMetricsF(font)
+    width = metrics.horizontalAdvance(words)
+    left, base = side / 2 - width / 2, side / 2 - radius * 0.1 + metrics.capHeight() / 2
+    out = []
+    for i, letter in enumerate(words):
+        path = QPainterPath()
+        path.addText(left + metrics.horizontalAdvance(words[:i]), base, font, letter)
+        out.append(tuple(_sampled(path, pitch)))
+    return tuple(out)
+
+
+@functools.lru_cache(maxsize=16)
+def _mark(name: str, side: int, low: bool) -> tuple[tuple[float, float], ...]:
+    """The mark's lines dotted, 24 units across a third of the ball; under the figures (`low`) or in the middle."""
+    radius, pitch = side * ORB_RADIUS, _pitch(side) * 0.9
+    unit = radius * 0.62 / 24
+    left, top = side / 2 - 12 * unit, side / 2 + (radius * 0.44 if low else 0) - 12 * unit
+    lines: list[list[tuple[float, float]]] = []
+    for shape in MARKS.get(name, ()):
+        if shape[0] == "rect":
+            _kind, x, y, w, h, r = shape
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(x, y, w, h), r, r)
+            lines += [[(q.x(), q.y()) for q in poly] for poly in path.toSubpathPolygons()]
+        elif shape[0] == "circle":
+            _kind, x, y, r = shape
+            lines.append([(x + r * math.cos(a / 8 * math.pi), y + r * math.sin(a / 8 * math.pi)) for a in range(17)])
+        else:
+            lines.append(list(shape[1:]) + ([shape[1]] if name == "video" else []))
+    out: list[tuple[float, float]] = []
+    for line in lines:
+        points = [(left + x * unit, top + y * unit) for x, y in line]
+        carry = 0.0
+        for (ax, ay), (bx, by) in itertools.pairwise(points):
+            length = math.hypot(bx - ax, by - ay)
+            at = carry
+            while at < length:
+                out.append((ax + (bx - ax) * at / length, ay + (by - ay) * at / length))
+                at += pitch
+            carry = at - length
+    return tuple(out)
 
 
 def _mixed(a: QColor, b: QColor, t: float, alpha: float) -> QColor:
@@ -216,7 +308,7 @@ def _mixed(a: QColor, b: QColor, t: float, alpha: float) -> QColor:
         a.redF() + (b.redF() - a.redF()) * t,
         a.greenF() + (b.greenF() - a.greenF()) * t,
         a.blueF() + (b.blueF() - a.blueF()) * t,
-        alpha,
+        min(1.0, max(0.0, alpha)),
     )
 
 
@@ -233,13 +325,22 @@ def _effects() -> int:
     return int(QQuickWindow.sceneGraphBackend() != "software")
 
 
+def _words(level: int) -> str:
+    return f"{level}%" if level >= 0 else ""
+
+
 @drawing("orb", ORB_TURN, speed=30)
-def orb(painter: QPainter, side: int, frame: int, level: int, colours: tuple[QColor, ...]) -> None:
-    """`level`: the work's percent 0-100, filled from the bottom; LOADING - the particles circle inside; FAILED - the
-    points settled at the bottom. colours: the points, the lit edge (the error's colour, failed)."""
+def orb(
+    painter: QPainter, side: int, frame: int, level: int, colours: tuple[QColor, ...], more: tuple[int, ...]
+) -> None:
+    """`level`: the work's percent 0-100; LOADING - the particles circle inside; FAILED - the points settled at the
+    bottom. colours: the points, the lit edge and the figures (the error's colour, failed). `more`: the figures gathered
+    (0-20), the percent before (or -1), the mark ("video" 1, "image" 2, none 0), the cursor's place in hundredths of the
+    square (x, y; -1 - not over it), the press thrown (0-20)."""
+    gathered, before, mark, aim_x, aim_y, thrown = (tuple(more) + (GATHERED, -1, 0, -1, -1, 0)[len(more) :])[:6]
     dot, lit = colours[0], colours[1] if len(colours) > 1 else colours[0]
     middle, unit = side / 2, side / 200  # the dots' widths are for an orb of 200 pixels
-    radius = side * 0.36 * (1 + 0.02 * math.sin(2 * math.pi * frame / 90))  # it breathes every three seconds
+    radius = side * ORB_RADIUS * (1 + 0.02 * math.sin(2 * math.pi * frame / 90))  # it breathes every three seconds
     shell = _shell(ORB_SHELL[_effects()])
     if level == FAILED:  # settled: a low heap at the bottom, dim
         heap = [
@@ -249,47 +350,91 @@ def orb(painter: QPainter, side: int, frame: int, level: int, colours: tuple[QCo
             )
             for x, y, _z in shell
         ]
-        _points(painter, heap, _mixed(dot, dot, 0, 0.5), 1.4 * unit)
+        _points(painter, heap, _mixed(dot, dot, 0, 0.45), 1.2 * unit)
         return
+
+    # the mouse: near the cursor the points give way; a press throws them out from the middle
+    reach = radius * 0.5
+    aim = (side * aim_x / 100, side * aim_y / 100) if aim_x >= 0 and aim_y >= 0 else None
+    throw = max(0, thrown) / 20 * radius * 0.45
+
+    def moved(x: float, y: float, i: int) -> QPointF:
+        if throw:
+            dx, dy = x - middle, y - middle
+            far = math.hypot(dx, dy) or 1.0
+            push = throw * (0.55 + 0.45 * ((i * 2654435761) % 997) / 997)
+            x, y = x + dx / far * push, y + dy / far * push
+        if aim is not None:
+            dx, dy = x - aim[0], y - aim[1]
+            far = math.hypot(dx, dy)
+            if far < reach:
+                push = (1 - far / reach) ** 2 * radius * 0.24
+                far = far or 1.0
+                x, y = x + dx / far * push, y + dy / far * push
+        return QPointF(x, y)
+
     turn = 2 * math.pi * frame / ORB_TURN
     cos_t, sin_t, cos_a, sin_a = math.cos(turn), math.sin(turn), math.cos(_TILT), math.sin(_TILT)
     lx, ly, lz = _LIGHT
     back: dict[int, list[QPointF]] = {}
     front: dict[int, list[QPointF]] = {}
-    for x, y, z in shell:
+    seen: list[tuple[float, float]] = []  # the ball's points on the square: where a figure's particles come from
+    for i, (x, y, z) in enumerate(shell):
         rx, rz = x * cos_t + z * sin_t, z * cos_t - x * sin_t
         ry, rz = y * cos_a - rz * sin_a, y * sin_a + rz * cos_a
         shade = min(5, int(max(0.0, rx * lx + ry * ly + rz * lz) * 6))
-        (front if rz > 0 else back).setdefault(shade, []).append(QPointF(middle + radius * rx, middle + radius * ry))
+        sx, sy = middle + radius * rx, middle + radius * ry
+        seen.append((sx, sy))
+        (front if rz > 0 else back).setdefault(shade, []).append(moved(sx, sy, i))
     for shade, points in sorted(back.items()):
-        _points(painter, points, _mixed(dot, lit, (shade / 5) ** 1.5, 0.14 + 0.06 * shade), 1.5 * unit)
+        _points(painter, points, _mixed(dot, lit, (shade / 5) ** 1.5, 0.12 + 0.05 * shade), 0.85 * unit)
 
     inside: list[QPointF] = []
-    if level == LOADING:  # a model loads: a ring of particles circles in the middle
+    if level == LOADING:  # a model loads: a ring of particles circles round the mark
         spin = 3 * turn
-        for i in range(48):
-            a = spin + 2 * math.pi * i / 48
-            rx, rz = 0.48 * math.cos(a), 0.48 * math.sin(a)
-            inside.append(QPointF(middle + radius * rx, middle + radius * (0.16 * rz - 0.05 * math.sin(2 * a + turn))))
-        _points(painter, inside, _mixed(dot, lit, 0.3, 0.95), 2.6 * unit)
-    elif level >= 0:  # the work's percent: the particles fill it from the bottom up to the line
+        for i in range(72):
+            a = spin + 2 * math.pi * i / 72
+            px = middle + radius * 0.62 * math.cos(a)
+            py = middle + radius * (0.2 * math.sin(a) - 0.04 * math.sin(2 * a + turn))
+            inside.append(moved(px, py, i))
+        _points(painter, inside, _mixed(dot, lit, 0.35, 0.8), 1.6 * unit)
+    elif level >= 0:  # the work's percent: particles fill it from the bottom up to the line, faint behind the figures
         line = 1 - 2 * min(100, level) / 100  # -1 at the top, 1 at the bottom
         swirl = 0.5 * turn
         cos_s, sin_s = math.cos(swirl), math.sin(swirl)
-        for x, y, z in _inside(ORB_INSIDE[_effects()]):
+        for i, (x, y, z) in enumerate(_inside(ORB_INSIDE[_effects()])):
             if y >= line:
-                rx = x * cos_s + z * sin_s
-                inside.append(QPointF(middle + radius * rx, middle + radius * y))
-        _points(painter, inside, _mixed(dot, lit, 0.2, 0.95), 2.6 * unit)
+                inside.append(moved(middle + radius * (x * cos_s + z * sin_s), middle + radius * y, i))
+        _points(painter, inside, _mixed(dot, lit, 0.15, 0.5), 1.5 * unit)
 
     for shade, points in sorted(front.items()):
-        _points(painter, points, _mixed(dot, lit, (shade / 5) ** 1.4, 0.38 + 0.124 * shade), 2.2 * unit)
+        _points(painter, points, _mixed(dot, lit, (shade / 5) ** 1.4, 0.34 + 0.12 * shade), 1.25 * unit)
+
+    # the figures and the mark, of particles; a character that is new gathers from the ball's points
+    ease = 1 - (1 - min(GATHERED, max(0, gathered)) / GATHERED) ** 3
+    words, was = _words(level), _words(before)
+    glyphs: list[QPointF] = []
+    count = len(seen)
+    for c, group in enumerate(_figures(words, side) if words else ()):
+        stays = len(was) == len(words) and was[c] == words[c]
+        for k, (tx, ty) in enumerate(group):
+            if not stays and ease < 1:
+                sx, sy = seen[(c * 131 + k * 37) % count]
+                tx, ty = sx + (tx - sx) * ease, sy + (ty - sy) * ease
+            glyphs.append(moved(tx, ty, c * 1000 + k))
+    name = {1: "video", 2: "image"}.get(mark, "")
+    for k, (tx, ty) in enumerate(_mark(name, side, bool(words)) if name else ()):
+        if ease < 1 and not was:  # first seen, or from loading: the mark gathers too
+            sx, sy = seen[(k * 53) % count]
+            tx, ty = sx + (tx - sx) * ease, sy + (ty - sy) * ease
+        glyphs.append(moved(tx, ty, 5000 + k))
+    _points(painter, glyphs, _mixed(lit, lit, 0, 0.95), 1.9 * unit)
+
     near: list[QPointF] = []
     far: list[QPointF] = []
-    for distance, start, height, pace in _strays():
+    for i, (distance, start, height, pace) in enumerate(_strays()):
         a = start + pace * turn
-        (near if math.sin(a) > 0 else far).append(
-            QPointF(middle + radius * distance * math.cos(a), middle + radius * (height + 0.08 * math.sin(a)))
-        )
-    _points(painter, far, _mixed(dot, lit, 0, 0.35), 1.6 * unit)
-    _points(painter, near, _mixed(dot, lit, 0.4, 0.8), 2.3 * unit)
+        point = moved(middle + radius * distance * math.cos(a), middle + radius * (height + 0.08 * math.sin(a)), i)
+        (near if math.sin(a) > 0 else far).append(point)
+    _points(painter, far, _mixed(dot, lit, 0, 0.35), 1.3 * unit)
+    _points(painter, near, _mixed(dot, lit, 0.4, 0.8), 1.9 * unit)

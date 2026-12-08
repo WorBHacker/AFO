@@ -823,7 +823,7 @@ Item {
                     id: filmOrb
                     objectName: "filmOrb"
                     anchors.horizontalCenter: parent.horizontalCenter
-                    size: Math.round(Math.max(140, Math.min(260, canvas.width * 0.5, canvas.height * 0.5)))
+                    size: Math.round(Math.max(160, Math.min(420, canvas.width * 0.6, canvas.height * 0.62)))
                     active: Films.state === "filming" && !video.visible
                     percent: Films.percent > 0 ? Films.percent : -1
                     video: true
