@@ -17,7 +17,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
     iconName: "download"
 
     // the Studio led to a card (the fix after 0.1.15): the sheet scrolls to it once, when it is open and the card is
-    // made - its cards are made anew at each change of the list, so a little later, once they are laid out
+    // made - its cards come with the list (a purpose picked, the picture models asked for), so a little later, once
+    // they are laid out
     property bool revealShown: false
     function revealFramed() {
         if (!sheet.revealShown || !sheet.opened)
@@ -287,15 +288,16 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
             text: Installer.catalogLoading ? qsTr("Спрашиваю Hugging Face о моделях и прикидываю, что поместится…") : Installer.catalogError
             color: Installer.catalogError !== "" ? Theme.p.error : Theme.p.faint
         }
+        // a card stays itself while its install goes (Д9.8): a step of the download changes its line in place
         Repeater {
             id: cards
-            model: Installer.catalog
+            model: Installer.catalogModel
             onItemAdded: if (sheet.revealShown && sheet.opened) revealTimer.restart()
             delegate: Card {
                 id: card
-                required property var modelData
+                required property var row
                 // the card the Studio led to (the fix after 0.1.15): the checked video model's
-                framed: Installer.purpose === "image" && card.modelData.id === Installer.shownSet
+                framed: Installer.purpose === "image" && card.row.id === Installer.shownSet
                 // its name, what it is for, its marks - and on the right its act
                 Item {
                     width: parent.width
@@ -309,7 +311,7 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                             id: cardName
                             width: Math.max(0, Math.min(implicitWidth, cardHead.width * 0.6))
                             elide: Text.ElideRight
-                            text: card.modelData.name
+                            text: card.row.name
                             color: Theme.p.text
                             font.family: Theme.uiFont
                             font.pixelSize: Theme.font.lg
@@ -321,14 +323,14 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                                                         - (installedBadge.visible ? installedBadge.width + cardHead.spacing : 0)
                                                         - (gatedBadge.visible ? gatedBadge.width + cardHead.spacing : 0)))
                             elide: Text.ElideRight
-                            text: card.modelData.purposes
+                            text: card.row.purposes
                             color: Theme.p.muted
                             font.family: Theme.uiFont
                             font.pixelSize: Theme.font.sm
                             anchors.verticalCenter: parent.verticalCenter
                         }
-                        Badge { id: installedBadge; visible: card.modelData.installed; text: qsTr("установлена"); tint: Theme.p.ok; anchors.verticalCenter: parent.verticalCenter }
-                        Badge { id: gatedBadge; visible: card.modelData.gated; text: qsTr("лицензия на сайте"); tint: Theme.p.warn; anchors.verticalCenter: parent.verticalCenter }
+                        Badge { id: installedBadge; visible: card.row.installed; text: qsTr("установлена"); tint: Theme.p.ok; anchors.verticalCenter: parent.verticalCenter }
+                        Badge { id: gatedBadge; visible: card.row.gated; text: qsTr("лицензия на сайте"); tint: Theme.p.warn; anchors.verticalCenter: parent.verticalCenter }
                     }
                     Row {
                         id: cardActs
@@ -336,23 +338,23 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: Theme.gap.sm
                         PlainButton {
-                            visible: card.modelData.variants  // a picture model is one set of files (29.3)
+                            visible: card.row.variants  // a picture model is one set of files (29.3)
                             kind: "quiet"
                             text: qsTr("Варианты…")
-                            onClicked: Installer.openRepo(card.modelData.repo)
+                            onClicked: Installer.openRepo(card.row.repo)
                         }
                         JobButtons {
-                            name: "installRecommended_" + card.modelData.id
-                            job: card.modelData.job
-                            startKey: "recommended:" + card.modelData.repo
-                            visible: card.modelData.canInstall || !!card.modelData.job.id
-                            onInstall: Installer.installRecommended(card.modelData.repo)
+                            name: "installRecommended_" + card.row.id
+                            job: card.row.job
+                            startKey: "recommended:" + card.row.repo
+                            visible: card.row.canInstall || !!card.row.job.id
+                            onInstall: Installer.installRecommended(card.row.repo)
                         }
                     }
                 }
                 FoldNote {  // one line about it; the rest under «Подробнее»
                     visible: text !== ""
-                    text: card.modelData.about
+                    text: card.row.about
                     color: Theme.p.muted
                 }
                 // its size and how it fits here - or how far its install has come; its licence on the right
@@ -364,7 +366,7 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                         width: 8
                         height: 8
                         radius: height / 2
-                        color: sheet.tone(card.modelData.tone)
+                        color: sheet.tone(card.row.tone)
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Text {
@@ -373,20 +375,20 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                         width: Math.max(0, Math.min(implicitWidth, parent.width - x
                                                     - (cardLicence.visible ? cardLicence.width + Theme.gap.lg : 0)))
                         elide: Text.ElideRight
-                        text: (card.modelData.offer ? card.modelData.offer + " — " : "")
-                              + (card.modelData.job.live ? card.modelData.job.line : card.modelData.words)
-                        color: card.modelData.job.live ? Theme.p.accent : Theme.p.text_soft
+                        text: (card.row.offer ? card.row.offer + " — " : "")
+                              + (card.row.job.live ? card.row.job.line : card.row.words)
+                        color: card.row.job.live ? Theme.p.accent : Theme.p.text_soft
                         font.family: Theme.uiFont
                         font.pixelSize: Theme.font.sm
                     }
                     Text {
                         id: cardLicence
-                        visible: card.modelData.license !== ""
+                        visible: card.row.license !== ""
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         width: Math.min(implicitWidth, parent.width * 0.3)
                         elide: Text.ElideRight
-                        text: qsTr("лицензия %1").arg(card.modelData.license)
+                        text: qsTr("лицензия %1").arg(card.row.license)
                         color: Theme.p.faint
                         font.family: Theme.uiFont
                         font.pixelSize: Theme.font.xs
@@ -914,26 +916,26 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
             visible: Installer.variants.length > 0
             title: qsTr("Варианты")
             Repeater {
-                model: Installer.variants
+                model: Installer.variantsModel  // a variant's row stays itself while its install goes (Д9.8)
                 delegate: SettingRow {
                     id: variant
-                    required property var modelData
-                    title: variant.modelData.quant + " · " + variant.modelData.size
-                           + (variant.modelData.recommended ? qsTr("  — рекомендую")
-                              : variant.modelData.pick !== "" ? "  — " + variant.modelData.pick : "")
-                    hint: variant.modelData.job.live || variant.modelData.job.status === "failed"
-                          ? variant.modelData.job.line
-                          : [variant.modelData.words, variant.modelData.quality].filter(s => s).join(" · ")
-                    warn: !variant.modelData.job.live && (variant.modelData.job.status === "failed"
-                                                          || variant.modelData.tone === "warn" || variant.modelData.tone === "error")
-                    more: variant.modelData.bitsTip || ""
+                    required property var row
+                    title: variant.row.quant + " · " + variant.row.size
+                           + (variant.row.recommended ? qsTr("  — рекомендую")
+                              : variant.row.pick !== "" ? "  — " + variant.row.pick : "")
+                    hint: variant.row.job.live || variant.row.job.status === "failed"
+                          ? variant.row.job.line
+                          : [variant.row.words, variant.row.quality].filter(s => s).join(" · ")
+                    warn: !variant.row.job.live && (variant.row.job.status === "failed"
+                                                    || variant.row.tone === "warn" || variant.row.tone === "error")
+                    more: variant.row.bitsTip || ""
                     JobButtons {
-                        name: "installVariant_" + variant.modelData.key
-                        job: variant.modelData.job
-                        primary: variant.modelData.key === sheet.mainVariant
-                        can: variant.modelData.tone !== "error" && !Installer.repo.closed  // portion 7: closed - not yet
-                        startKey: "variant:" + variant.modelData.key
-                        onInstall: Installer.install(variant.modelData.key)  // 48.2б: a family's with the family
+                        name: "installVariant_" + variant.row.key
+                        job: variant.row.job
+                        primary: variant.row.key === sheet.mainVariant
+                        can: variant.row.tone !== "error" && !Installer.repo.closed  // portion 7: closed - not yet
+                        startKey: "variant:" + variant.row.key
+                        onInstall: Installer.install(variant.row.key)  // 48.2б: a family's with the family
                     }
                 }
             }
@@ -1064,16 +1066,16 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
             }
         }
         Repeater {
-            model: Installer.jobs
+            model: Installer.jobsModel  // an install's row stays itself while it goes (Д9.8)
             delegate: Card {
                 id: job
-                required property var modelData
+                required property var row
                 Row {
                     spacing: Theme.gap.md
                     Text {
                         width: Math.max(0, Math.min(implicitWidth, job.width * 0.6))
                         elide: Text.ElideRight
-                        text: job.modelData.name
+                        text: job.row.name
                         color: Theme.p.text
                         font.family: Theme.uiFont
                         font.pixelSize: Theme.font.md
@@ -1081,42 +1083,42 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Badge {
-                        text: job.modelData.statusWords
-                        tint: job.modelData.status === "done" ? Theme.p.ok : job.modelData.status === "failed"
-                              ? Theme.p.error : job.modelData.live ? Theme.p.accent : Theme.p.muted
+                        text: job.row.statusWords
+                        tint: job.row.status === "done" ? Theme.p.ok : job.row.status === "failed"
+                              ? Theme.p.error : job.row.live ? Theme.p.accent : Theme.p.muted
                         anchors.verticalCenter: parent.verticalCenter
                     }
                 }
                 Rectangle {
-                    visible: job.modelData.progress !== ""
+                    visible: job.row.progress !== ""
                     width: parent.width
                     height: 6
                     radius: height / 2
                     color: Theme.p.hairline
                     Rectangle {
-                        width: parent.width * Math.min(job.modelData.percent, 100) / 100
+                        width: parent.width * Math.min(job.row.percent, 100) / 100
                         height: parent.height
                         radius: Theme.radius.xs
-                        color: job.modelData.status === "downloading" ? Theme.p.accent : Theme.p.muted
+                        color: job.row.status === "downloading" ? Theme.p.accent : Theme.p.muted
                     }
                 }
-                FoldNote { visible: job.modelData.progress !== ""; text: job.modelData.progress; color: Theme.p.faint }
-                FoldNote { visible: job.modelData.trial !== ""; text: job.modelData.trial; color: Theme.p.ok }
+                FoldNote { visible: job.row.progress !== ""; text: job.row.progress; color: Theme.p.faint }
+                FoldNote { visible: job.row.trial !== ""; text: job.row.trial; color: Theme.p.ok }
                 // did not lie on the graphics card whole (0.1.16 step 11б), however it came
-                FoldNote { objectName: "jobAdvice"; visible: text !== ""; text: job.modelData.advice; color: Theme.p.warn }
-                Note { visible: job.modelData.error !== ""; text: job.modelData.error; color: Theme.p.error }
+                FoldNote { objectName: "jobAdvice"; visible: text !== ""; text: job.row.advice; color: Theme.p.warn }
+                Note { visible: job.row.error !== ""; text: job.row.error; color: Theme.p.error }
                 Row {
                     spacing: Theme.gap.md
                     Repeater {
-                        model: job.modelData.actions
+                        model: job.row.actions
                         delegate: PlainButton {
                             required property var modelData
-                            objectName: "installAct_" + modelData.id + "_" + job.modelData.id
+                            objectName: "installAct_" + modelData.id + "_" + job.row.id
                             // a list's acts are ordinary ones: one main button a page (Д2.8б)
                             kind: modelData.kind === "primary" ? "plain" : modelData.kind
                             text: modelData.label
-                            enabled: Installer.pending["job:" + job.modelData.id] === undefined
-                            onClicked: Installer.act(job.modelData.id, modelData.id)
+                            enabled: Installer.pending["job:" + job.row.id] === undefined
+                            onClicked: Installer.act(job.row.id, modelData.id)
                         }
                     }
                 }

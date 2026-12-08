@@ -22241,3 +22241,134 @@ def test_the_studios_the_films_and_the_sounds_failures_say_the_engine_plainly(qa
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def test_a_downloads_step_changes_its_one_card_and_row_in_place(qapp):
+    """Design.md, Д9.8: «Подборка»'s cards, «Установки»' rows and an open repository's variants were Repeaters over
+    lists given anew at each step of a download - once a second, the settings window open or not (its pages stay
+    made) -, and each step made every card, row and variant again: with 12 cards and 7 installs some 1100 items and
+    41-54 ms of the window's thread a step. Now they are rows that change in place: a step makes no item - its card's
+    line, its row's progress and its variant's line follow it in the items they had -; a pause, an install that comes
+    or goes leave the others' items as they were; the buttons still act. Real QML, no screen."""
+    from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    gemma = "ggml-org/gemma-4-E4B-it-GGUF"
+
+    def job(n, name, repo, quant, status, **more):
+        return {"id": f"j{n}", "repo": repo, "quant": quant, "name": name, "model_id": f"m{n}", "status": status,
+                "done_bytes": 0, "total_bytes": 8_590_000_000, "percent": 0.0, "error": "", "trial": {}, "files": [],
+                **more}  # fmt: skip
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.install_jobs_list = [
+            job(1, "Gemma 4 E4B Q8_0", gemma, "Q8_0", "downloading", done_bytes=2_147_500_000, percent=25.0),
+            job(2, "Other Q4_K_M", "org/Other-GGUF", "Q4_K_M", "paused", done_bytes=1_000_000_000),
+            job(3, "Done Q4_K_M", "org/Done-GGUF", "Q4_K_M", "done", percent=100.0),
+        ]
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, sheet = app.install_view, window.findChild(QObject, "installSheet")
+        window.resize(1400, 900)
+        window.show()
+        app.openUi("install-models")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and len(view.catalog) == 2
+                   and len(view.jobs) == 3)  # fmt: skip
+        window.grabWindow()
+        tabs = item_named(sheet, "installTabs")
+
+        def marked():
+            for item in items_below(sheet):
+                item.setProperty("before", True)
+
+        def made():
+            """The sheet's items made since `marked` (those its changes put away are gone first); not the tabs': their
+            words count the installs going («Установки (2)»), made anew when the count changes."""
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            QApplication.processEvents()
+            window.grabWindow()
+            for item in items_below(tabs):
+                item.setProperty("before", True)
+            return [item for item in items_below(sheet) if not item.property("before")]
+
+        def stepped(done):
+            marked()
+            send(app, "install.progress", {"id": "j1", "done_bytes": done, "total_bytes": 8_590_000_000,
+                                           "speed": 21_700_000})  # fmt: skip
+            return made()
+
+        def card_line():
+            card = next(r for r in view.catalog if r["repo"] == gemma)
+            return f"{card['offer']} — {card['job']['line']}"
+
+        # «Подборка»: the card's line and its button's glow follow the step in their own items
+        line = item_saying(sheet, card_line())
+        button = item_named(sheet, "installRecommended_gemma-4-e4b")
+        assert line is not None and button.property("percent") == 25.0
+        assert stepped(4_295_000_000) == []  # on the old code: both cards and the three rows made anew
+        assert line.property("text") == "Q8_0 · 8,0 ГБ — 50 % · 4,3 ГБ из 8,6 ГБ · 21,7 МБ/с · ещё ≈ 3 мин"
+        assert item_named(sheet, "installRecommended_gemma-4-e4b") is button and button.property("percent") == 50.0
+        assert item_saying(tabs, "Установки (1)") is not None
+        # its «Пауза»: the hub asked, the card says so in the same items (its button's word changes letter by letter)
+        marked()
+        click(window, item_named(sheet, "installRecommended_gemma-4-e4b_pause"))
+        wait_until(lambda: not app.bg.busy and view.jobs[0]["status"] == "paused")
+        assert client.install_calls[-1] == ("pause", "j1")
+        made()
+        assert line.property("before") and item_named(sheet, "installRecommended_gemma-4-e4b") is button
+        assert line.property("text") == card_line() and "на паузе" in card_line()
+        assert item_named(sheet, "installRecommended_gemma-4-e4b_resume").isVisible()
+
+        # «Установки»: «Продолжить» on the row, then a step - its progress in its own items, the others' as they were
+        view.setTab("jobs")
+        window.grabWindow()
+        progress = item_saying(sheet, view.jobs[0]["progress"])
+        assert progress is not None
+        marked()
+        click(window, item_named(sheet, "installAct_resume_j1"))
+        wait_until(lambda: not app.bg.busy and view.jobs[0]["status"] == "queued")
+        assert client.install_calls[-1] == ("resume", "j1")
+        made()
+        assert progress.property("before") and progress.property("text") == view.jobs[0]["progress"]
+        assert stepped(6_442_500_000) == []
+        assert view.jobs[0]["percent"] == 75.0 and progress.property("text") == view.jobs[0]["progress"]
+        assert progress.property("text").startswith("6,4 ГБ из 8,6 ГБ · 21,7 МБ/с")
+        assert item_named(sheet, "installAct_pause_j1").isVisible()  # its buttons as its state: downloading
+        assert item_saying(tabs, "Установки (1)") is not None
+        # an install that comes: its row alone is made; one that goes: nothing is
+        marked()
+        send(app, "install.changed", {"job": job(4, "New Q4_K_M", "org/New-GGUF", "Q4_K_M", "queued")})
+        new = made()
+        assert new and item_saying(sheet, "New Q4_K_M") in new and progress.property("before"), new
+        assert item_saying(tabs, "Установки (2)") is not None and view.jobs[0]["id"] == "j4"
+        marked()
+        send(app, "install.forgotten", {"id": "j4"})
+        assert made() == [] and item_saying(sheet, "New Q4_K_M") is None
+        assert progress.property("text") == view.jobs[0]["progress"] and item_saying(tabs, "Установки (1)") is not None
+
+        # the repository open: its variant's line and glow follow the step in their own items too
+        view.openRepo(gemma)
+        wait_until(lambda: not app.bg.busy and len(view.variants) == 2)
+        window.grabWindow()
+        variant = next(v for v in view.variants if v["key"] == "Q8_0")
+        hint = item_saying(sheet, variant["job"]["line"])
+        glow = item_named(sheet, "installVariant_Q8_0")
+        assert hint is not None and glow.property("percent") == 75.0
+        assert stepped(7_516_250_000) == []
+        variant = next(v for v in view.variants if v["key"] == "Q8_0")
+        assert hint.property("text") == variant["job"]["line"] and variant["job"]["line"].startswith("88 % · 7,5 ГБ")
+        assert item_named(sheet, "installVariant_Q8_0") is glow and glow.property("percent") == 87.5
+        view.closeRepo()
+
+        # the settings closed: their pages stay made, and a step makes none of them again
+        QMetaObject.invokeMethod(sheet, "close")
+        wait_until(lambda: (window.grabWindow(), not sheet.property("opened"))[1])
+        assert stepped(8_000_000_000) == []
+        assert view.jobs[0]["percent"] == 93.1 and round(listed(app)["install"]["percent"], 1) == 93.1
+        assert quick.warnings == []
+    finally:
+        quick.close()

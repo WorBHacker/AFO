@@ -23,6 +23,7 @@ from common.i18n import N_, decimal, language, tr
 from common.llama_memory import RESERVE_BOUNDS
 from common.plain_errors import explain, plain
 
+from .models import ITEM_ROLES, RowModel
 from .visual_view import VIDEO_MODES
 
 if TYPE_CHECKING:
@@ -677,6 +678,23 @@ class InstallView(QObject):
         # the hub's refusal once all the tries to read this computer are spent: the reserve (step О7 б) and the install
         # sheet («доделки» П12) say why
         self._system_error = ""
+        # (Design.md, Д9.8) «Подборка»'s cards, «Установки»' rows and an open repository's variants for the sheet's
+        # Repeaters: rows that change in place, by key. Given as lists, each step of a download - once a second, the
+        # settings open or not - made every card and row again (12 cards and 7 installs: ~1100 items, 41-54 ms of the
+        # window's thread); now the step changes the one card, row and variant whose install it is
+        self.catalog_model = RowModel(self, ITEM_ROLES)
+        self.jobs_model = RowModel(self, ITEM_ROLES)
+        self.variants_model = RowModel(self, ITEM_ROLES)
+        self.jobsChanged.connect(self._follow)
+
+    def _follow(self) -> None:
+        """The three lists as they are now, into their models - at each change of the sheet and each step of an
+        install. A card is its repository's (a picture model's and a Strata model's have theirs, prefixed), a row its
+        install's, a variant its repository's own: another repository's variants are other rows."""
+        self.catalog_model.arrange([{"key": r["repo"], "row": r} for r in self.catalog])
+        self.jobs_model.arrange([{"key": r["id"], "row": r} for r in self.jobs])
+        repo = self._repo_name
+        self.variants_model.arrange([{"key": f"{repo}\n{v['key']}", "row": v} for v in self.variants])
 
     # ================= for QML =================
 
@@ -772,6 +790,11 @@ class InstallView(QObject):
                 for r in catalog_rows(self._catalog, self._purpose)]  # fmt: skip
         return rows + [{**r, "job": job_state(self._job_for_strata(r["id"]))}
                        for r in strata_rows(self._strata, self._purpose)]  # fmt: skip
+
+    @Property(QObject, constant=True)
+    def catalogModel(self) -> RowModel:
+        """`catalog` for «Подборка»'s Repeater (Д9.8): a card stays itself while its install goes."""
+        return self.catalog_model
 
     def _job_for_strata(self, key: str) -> dict[str, Any] | None:
         """(45.2г) A Strata model's install still on the list - the newest."""
@@ -939,6 +962,11 @@ class InstallView(QObject):
         return [{**v, "job": job_state(self._job_for(self._repo_name, v["variant"], v["family"]))}
                 for v in variant_rows(self._repo)]  # fmt: skip
 
+    @Property(QObject, constant=True)
+    def variantsModel(self) -> RowModel:
+        """`variants` for the open repository's Repeater (Д9.8): a variant's row stays itself while its install goes."""
+        return self.variants_model
+
     def _job_for(self, repo: str, quant: str, family: str = "") -> dict[str, Any] | None:
         """The install of this variant still on the list (not cancelled, not removed) - the newest; of a family's
         variant - an install as that family's (48.2б)."""
@@ -986,6 +1014,11 @@ class InstallView(QObject):
     @Property(list, notify=jobsChanged)
     def jobs(self) -> list:
         return job_rows(self._jobs)
+
+    @Property(QObject, constant=True)
+    def jobsModel(self) -> RowModel:
+        """`jobs` for «Установки»' Repeater (Д9.8): an install's row stays itself while it goes."""
+        return self.jobs_model
 
     @Property(int, notify=jobsChanged)
     def activeCount(self) -> int:
