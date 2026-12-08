@@ -1,0 +1,228 @@
+{\rtf1\ansi\ansicpg1251\cocoartf2908
+\cocoatextscaling0\cocoaplatform0{\fonttbl\f0\fswiss\fcharset0 Helvetica;}
+{\colortbl;\red255\green255\blue255;}
+{\*\expandedcolortbl;;}
+\paperw11900\paperh16840\margl1440\margr1440\vieww11520\viewh8400\viewkind0
+\pard\tx720\tx1440\tx2160\tx2880\tx3600\tx4320\tx5040\tx5760\tx6480\tx7200\tx7920\tx8640\pardirnatural\partightenfactor0
+
+\f0\fs24 \cf0 1. \uc0\u1069 \u1090 \u1086 \u1090  \u1072 \u1085 \u1080 \u1084 \u1072 \u1094 \u1080 \u1103  \u1076 \u1086 \u1083 \u1078 \u1085 \u1086  \u1089 \u1090 \u1086 \u1080 \u1090 \u1100  \u1074  \u1101 \u1083 \u1077 \u1084 \u1077 \u1085 \u1090 \u1072 \u1093  \u1079 \u1072 \u1075 \u1088 \u1091 \u1079 \u1082 \u1080  \u1090 \u1080 \u1087 \u1072  \u1086 \u1073 \u1085 \u1086 \u1074 \u1083 \u1077 \u1085 \u1080 \u1077  \u1080 \u1083 \u1080  \u1089 \u1082 \u1072 \u1095 \u1080 \u1074 \u1072 \u1085 \u1080 \u1077  \u1084 \u1086 \u1076 \u1077 \u1083 \u1080  \u1080  \u1090 \u1076  \u1077 \u1089 \u1090 \u1100  \u1076 \u1088 \u1091 \u1075 \u1080 \u1077  \u1090 \u1072 \u1082 \u1080 \u1077  \u1101 \u1083 \u1077 \u1084 \u1077 \u1085 \u1090 \u1099 :\
+\'ab# Reference: "Micro progress button interaction" (UI interaction)\
+\
+Recreate this UI interaction (Animation) as a component in my project: same states, timing and easing, built with my project's own components and tokens.\
+\
+- Reference: Micro progress button interaction \'97 a UI interaction from Craftwork Inspiration\
+- Type: Animation\
+- Original source (withAnimation): https://x.com/withAnimationUI/status/2107359197511692380\
+- Reference video (960\'d7960): https://curated-video.b-cdn.net/objects/4f3134529f944bc4f11a04c2cfae593bb1758ed6d92208014f1e5b44e80e71a6/28e208639963690c23afc18e91937f9a3014a91063ee710567dcc8fe970b3b90/retina-v1/detail-video-960.mp4?token=70bL34P135aHHDI4nmJquw4iPdbMdtYN6P9SZioHIMU&expires=2112036532\
+- Craftwork page: https://craftwork.design/curated/interface/micro-progress-button-interaction-2d3692\
+- Tags: Animation, Buttons\
+- Notes: micro progress button interaction \uc0\u9135 \u10209 \'b0 what if progress happened inside the button that started it?\
+\
+## Study the reference first\
+1. Download the reference video into a temporary folder (not into the project) and actually watch it. If you can't play video, extract frames with ffmpeg \'97 `ffmpeg -i reference.mp4 -vf fps=30 frames/%04d.png` \'97 and read them in order: count frames between states to get durations (30 frames = 1 s), and compare positions and opacity frame to frame to see the easing curve.\
+2. Open the original (https://x.com/withAnimationUI/status/2107359197511692380). If it is a live product or site, find this interaction there and inspect it with the browser tools: DOM, CSS transitions/keyframes, animation library calls. If it is a design showcase (Dribbble, X, a portfolio), the video is the spec.\
+3. Write the interaction spec before coding: states (idle, hover, pressed, active, loading, done\'85), what triggers each transition, which properties change, durations, delays, easing or spring values, and stagger between parts.\
+\
+## Build it on this project's design system\
+1. Explore this project before writing code. Find its design system: tokens (CSS variables, Tailwind theme/config, theme files), UI components (Button, Card, Badge, Input, Tabs, Dialog\'85), typography styles, spacing scale, icon set, image component and the animation library already in use. Write down what you'll reuse.\
+2. Build with those components and tokens. Don't hardcode colors, font sizes, radii or shadows; if the reference needs a value the system doesn't have, add it as a token next to the existing ones and tell me.\
+3. Follow the project's conventions: framework, folder structure, file naming, styling approach, i18n, data loading. Don't add a dependency when the project already has one for the job (e.g. use its existing animation library).\
+4. Take the idea, not the brand: don't copy logos, trademarks, product names, copy text, photos or illustrations from the original. Use my project's content, or placeholders of the same size and mood that I can replace.\
+5. Motion: animate transform, opacity and filter only; keep durations and easings as shared values; trigger entrances once; respect `prefers-reduced-motion`; the UI must work without JavaScript animation.\
+6. Responsive down to 360 px with no horizontal scroll, visible `:focus-visible` states, touch targets of at least 44 px, semantic markup and alt text.\
+\
+## The code\
+- One reusable component with its states as props, keyboard-accessible, with correct ARIA for its role.\
+- Match the timing and easing from your spec; put the numbers in named constants.\
+- Add a small demo or story if the project has Storybook or a playground page.\
+\
+## Settle before you start (ask me if unclear)\
+- Where will this component be used, and what does it trigger?\
+\
+## When you're done\
+Report what you built and where, which existing components and tokens you reused, which tokens you added, the motion you implemented (with timings), placeholders I need to replace, and any differences from the reference you couldn't close.\'bb\
+\
+2. \uc0\u1101 \u1090 \u1086 \u1090  \u1101 \u1083 \u1077 \u1084 \u1077 \u1085 \u1090  \u1073 \u1091 \u1076 \u1077 \u1090  \u1089 \u1090 \u1086 \u1080 \u1090 \u1100  \u1074  \u1073 \u1086 \u1082 \u1086 \u1074 \u1086 \u1081  \u1087 \u1072 \u1085 \u1077 \u1083 \u1080  \u1075 \u1076 \u1077  \u1089 \u1090 \u1086 \u1080 \u1090 \u1100  \u1087 \u1072 \u1087 \u1082 \u1080  \u1080  \u1076 \u1088 \u1091 \u1075 \u1080 \u1077  \u1092 \u1072 \u1081 \u1083 \u1099 :\
+\'ab# Reference: "Sidebar by Malay" (UI interaction)\
+\
+Recreate this UI interaction (Animation) as a component in my project: same states, timing and easing, built with my project's own components and tokens.\
+\
+- Reference: Sidebar by Malay \'97 a UI interaction from Craftwork Inspiration\
+- Type: Animation\
+- Original source (Malay): https://x.com/pmalay694/status/2108940000259887273\
+- Reference video (1080\'d71080): https://curated-video.b-cdn.net/objects/14b3ecb7ab182f34669c46c41cfffb15684073c327d3604545f294de5fb015e0/05afb12d583fc20f270ae7ec4d53e2f5a63c27e62fbd65387f1eb0fd3db035c5/retina-v1/detail-video-1080.mp4?token=bAJYYLWKDhP1eskomAyQOYnBlzeWEiShpvJJDjNtNRg&expires=2112036264\
+- Craftwork page: https://craftwork.design/curated/interface/sidebar-by-malay-ceac5a\
+- Tags: Animation, Menus, Navigation\
+\
+## Study the reference first\
+1. Download the reference video into a temporary folder (not into the project) and actually watch it. If you can't play video, extract frames with ffmpeg \'97 `ffmpeg -i reference.mp4 -vf fps=30 frames/%04d.png` \'97 and read them in order: count frames between states to get durations (30 frames = 1 s), and compare positions and opacity frame to frame to see the easing curve.\
+2. Open the original (https://x.com/pmalay694/status/2108940000259887273). If it is a live product or site, find this interaction there and inspect it with the browser tools: DOM, CSS transitions/keyframes, animation library calls. If it is a design showcase (Dribbble, X, a portfolio), the video is the spec.\
+3. Write the interaction spec before coding: states (idle, hover, pressed, active, loading, done\'85), what triggers each transition, which properties change, durations, delays, easing or spring values, and stagger between parts.\
+\
+## Build it on this project's design system\
+1. Explore this project before writing code. Find its design system: tokens (CSS variables, Tailwind theme/config, theme files), UI components (Button, Card, Badge, Input, Tabs, Dialog\'85), typography styles, spacing scale, icon set, image component and the animation library already in use. Write down what you'll reuse.\
+2. Build with those components and tokens. Don't hardcode colors, font sizes, radii or shadows; if the reference needs a value the system doesn't have, add it as a token next to the existing ones and tell me.\
+3. Follow the project's conventions: framework, folder structure, file naming, styling approach, i18n, data loading. Don't add a dependency when the project already has one for the job (e.g. use its existing animation library).\
+4. Take the idea, not the brand: don't copy logos, trademarks, product names, copy text, photos or illustrations from the original. Use my project's content, or placeholders of the same size and mood that I can replace.\
+5. Motion: animate transform, opacity and filter only; keep durations and easings as shared values; trigger entrances once; respect `prefers-reduced-motion`; the UI must work without JavaScript animation.\
+6. Responsive down to 360 px with no horizontal scroll, visible `:focus-visible` states, touch targets of at least 44 px, semantic markup and alt text.\
+\
+## The code\
+- One reusable component with its states as props, keyboard-accessible, with correct ARIA for its role.\
+- Match the timing and easing from your spec; put the numbers in named constants.\
+- Add a small demo or story if the project has Storybook or a playground page.\
+\
+## Settle before you start (ask me if unclear)\
+- Where will this component be used, and what does it trigger?\
+\
+## When you're done\
+Report what you built and where, which existing components and tokens you reused, which tokens you added, the motion you implemented (with timings), placeholders I need to replace, and any differences from the reference you couldn't close.\'bb\
+\
+3. \uc0\u1101 \u1090 \u1086 \u1090  \u1101 \u1083 \u1077 \u1084 \u1077 \u1085 \u1090  \u1090 \u1086 \u1078 \u1077  \u1084 \u1086 \u1078 \u1085 \u1086  \u1087 \u1086 \u1089 \u1090 \u1072 \u1074 \u1080 \u1090 \u1100  \u1074  \u1088 \u1077 \u1078 \u1080 \u1084 \u1077  \u1089 \u1090 \u1091 \u1076 \u1080 \u1103  \u1087 \u1088 \u1080  \u1080 \u1089 \u1087 \u1088 \u1072 \u1074 \u1083 \u1077 \u1085 \u1080 \u1077  \u1080 \u1083 \u1080  \u1087 \u1077 \u1088 \u1077 \u1089 \u1085 \u1080 \u1084 \u1072 \u1083 \u1080  \u1082 \u1086 \u1085 \u1090 \u1077 \u1085 \u1090 :\
+\'ab# Reference: "zach lieberman Animation" (UI interaction)\
+\
+Recreate this UI interaction (Animation) as a component in my project: same states, timing and easing, built with my project's own components and tokens.\
+\
+- Reference: zach lieberman Animation \'97 a UI interaction from Craftwork Inspiration\
+- Type: Animation\
+- Original source (zach lieberman): https://x.com/zachlieberman/status/2111325518335262791\
+- Reference video (1236\'d71080): https://curated-video.b-cdn.net/objects/cd0335ef5b873331470b0c7a6ab26560ea3c1ac018ff83966e156a7c7683b53d/38c49648ad3cf0b2f6c36473125da4509ea7bab61d9eae4fc2963c75cda2ac57/retina-v1/detail-video-1236.mp4?token=0sDXjsuvGAzdIi8xQfAO4rx7HvifDkvd_x1IJnQmkbY&expires=2112036360\
+- Craftwork page: https://craftwork.design/curated/interface/zach-lieberman-animation-07a21d\
+- Tags: Animation\
+\
+## Study the reference first\
+1. Download the reference video into a temporary folder (not into the project) and actually watch it. If you can't play video, extract frames with ffmpeg \'97 `ffmpeg -i reference.mp4 -vf fps=30 frames/%04d.png` \'97 and read them in order: count frames between states to get durations (30 frames = 1 s), and compare positions and opacity frame to frame to see the easing curve.\
+2. Open the original (https://x.com/zachlieberman/status/2111325518335262791). If it is a live product or site, find this interaction there and inspect it with the browser tools: DOM, CSS transitions/keyframes, animation library calls. If it is a design showcase (Dribbble, X, a portfolio), the video is the spec.\
+3. Write the interaction spec before coding: states (idle, hover, pressed, active, loading, done\'85), what triggers each transition, which properties change, durations, delays, easing or spring values, and stagger between parts.\
+\
+## Build it on this project's design system\
+1. Explore this project before writing code. Find its design system: tokens (CSS variables, Tailwind theme/config, theme files), UI components (Button, Card, Badge, Input, Tabs, Dialog\'85), typography styles, spacing scale, icon set, image component and the animation library already in use. Write down what you'll reuse.\
+2. Build with those components and tokens. Don't hardcode colors, font sizes, radii or shadows; if the reference needs a value the system doesn't have, add it as a token next to the existing ones and tell me.\
+3. Follow the project's conventions: framework, folder structure, file naming, styling approach, i18n, data loading. Don't add a dependency when the project already has one for the job (e.g. use its existing animation library).\
+4. Take the idea, not the brand: don't copy logos, trademarks, product names, copy text, photos or illustrations from the original. Use my project's content, or placeholders of the same size and mood that I can replace.\
+5. Motion: animate transform, opacity and filter only; keep durations and easings as shared values; trigger entrances once; respect `prefers-reduced-motion`; the UI must work without JavaScript animation.\
+6. Responsive down to 360 px with no horizontal scroll, visible `:focus-visible` states, touch targets of at least 44 px, semantic markup and alt text.\
+\
+## The code\
+- One reusable component with its states as props, keyboard-accessible, with correct ARIA for its role.\
+- Match the timing and easing from your spec; put the numbers in named constants.\
+- Add a small demo or story if the project has Storybook or a playground page.\
+\
+## Settle before you start (ask me if unclear)\
+- Where will this component be used, and what does it trigger?\
+\
+## When you're done\
+Report what you built and where, which existing components and tokens you reused, which tokens you added, the motion you implemented (with timings), placeholders I need to replace, and any differences from the reference you couldn't close.\
+\'bb\
+\
+4. \uc0\u1055 \u1088 \u1080 \u1084 \u1077 \u1088 \u1099  \u1076 \u1083 \u1103  \u1079 \u1072 \u1075 \u1088 \u1091 \u1079 \u1082 \u1080  \u1080  \u1090 \u1076 :\
+\'ab# Reference: "Loading by Mehran" (UI interaction)\
+\
+Recreate this UI interaction (Icons) as a component in my project: same states, timing and easing, built with my project's own components and tokens.\
+\
+- Reference: Loading by Mehran \'97 a UI interaction from Craftwork Inspiration\
+- Type: Icons\
+- Original source (Mehran): https://x.com/AetherMaker/status/2105381129536647458\
+- Reference video (1080\'d71080): https://curated-video.b-cdn.net/objects/41592e374d589394bd4928a9648fae99b6f0acd4663137e3efef45272801097f/8de4c924cec7ab2638e00a2e8d6f6b75db497fa79cc3c6c35bc528963d32856c/retina-v1/detail-video-1080.mp4?token=oOdO8kzo1J7VMRQ9-2u0qgY7q5M5Vnz1TcSK-k3vomI&expires=2112037140\
+- Craftwork page: https://craftwork.design/curated/interface/loading-by-mehran-a1dc9d\
+- Tags: Icons, Loaders\
+\
+## Study the reference first\
+1. Download the reference video into a temporary folder (not into the project) and actually watch it. If you can't play video, extract frames with ffmpeg \'97 `ffmpeg -i reference.mp4 -vf fps=30 frames/%04d.png` \'97 and read them in order: count frames between states to get durations (30 frames = 1 s), and compare positions and opacity frame to frame to see the easing curve.\
+2. Open the original (https://x.com/AetherMaker/status/2105381129536647458). If it is a live product or site, find this interaction there and inspect it with the browser tools: DOM, CSS transitions/keyframes, animation library calls. If it is a design showcase (Dribbble, X, a portfolio), the video is the spec.\
+3. Write the interaction spec before coding: states (idle, hover, pressed, active, loading, done\'85), what triggers each transition, which properties change, durations, delays, easing or spring values, and stagger between parts.\
+\
+## Build it on this project's design system\
+1. Explore this project before writing code. Find its design system: tokens (CSS variables, Tailwind theme/config, theme files), UI components (Button, Card, Badge, Input, Tabs, Dialog\'85), typography styles, spacing scale, icon set, image component and the animation library already in use. Write down what you'll reuse.\
+2. Build with those components and tokens. Don't hardcode colors, font sizes, radii or shadows; if the reference needs a value the system doesn't have, add it as a token next to the existing ones and tell me.\
+3. Follow the project's conventions: framework, folder structure, file naming, styling approach, i18n, data loading. Don't add a dependency when the project already has one for the job (e.g. use its existing animation library).\
+4. Take the idea, not the brand: don't copy logos, trademarks, product names, copy text, photos or illustrations from the original. Use my project's content, or placeholders of the same size and mood that I can replace.\
+5. Motion: animate transform, opacity and filter only; keep durations and easings as shared values; trigger entrances once; respect `prefers-reduced-motion`; the UI must work without JavaScript animation.\
+6. Responsive down to 360 px with no horizontal scroll, visible `:focus-visible` states, touch targets of at least 44 px, semantic markup and alt text.\
+\
+## The code\
+- One reusable component with its states as props, keyboard-accessible, with correct ARIA for its role.\
+- Match the timing and easing from your spec; put the numbers in named constants.\
+- Add a small demo or story if the project has Storybook or a playground page.\
+\
+## Settle before you start (ask me if unclear)\
+- Where will this component be used, and what does it trigger?\
+\
+## When you're done\
+Report what you built and where, which existing components and tokens you reused, which tokens you added, the motion you implemented (with timings), placeholders I need to replace, and any differences from the reference you couldn't close.\
+\'bb\
+\
+5. \uc0\u1053 \u1091 \u1078 \u1085 \u1086  \u1095 \u1090 \u1086 -\u1090 \u1086  \u1087 \u1086 \u1093 \u1086 \u1078 \u1086 \u1077  \u1085 \u1091 \u1078 \u1085 \u1086  \u1089 \u1076 \u1077 \u1083 \u1072 \u1090 \u1100  \u1076 \u1083 \u1103  \u1087 \u1077 \u1088 \u1077 \u1084 \u1086 \u1090 \u1082 \u1080 :\
+\'ab# Reference: "Progress bar animation, but it squeezes when it's paused" (UI interaction)\
+\
+Recreate this UI interaction (Animation) as a component in my project: same states, timing and easing, built with my project's own components and tokens.\
+\
+- Reference: Progress bar animation, but it squeezes when it's paused \'97 a UI interaction from Craftwork Inspiration\
+- Type: Animation\
+- Original source (Petar Cirkovic): https://x.com/kippe07/status/2105216988855542196\
+- Reference video (1442\'d71080): https://curated-video.b-cdn.net/objects/64d3d603aa8c384414a9a54f1cce676ba4e508af4e21f4bcbd73a37fc930fd7e/ba219fc6dfdb9c377b888831d72ce7246eab05e13b3bbff7ad19d16ae61212a5/retina-v1/detail-video-1442.mp4?token=ysiGz-pquxusBEEmXoqVKQwj36_fGTtg6hmMciOT67U&expires=2112036923\
+- Craftwork page: https://craftwork.design/curated/interface/progress-bar-animation-but-it-squeezes-when-it-s-paused-da64cb\
+- Tags: Animation, Loaders\
+- Notes: progress bar animation, but it squeezes when it's paused\
+\
+## Study the reference first\
+1. Download the reference video into a temporary folder (not into the project) and actually watch it. If you can't play video, extract frames with ffmpeg \'97 `ffmpeg -i reference.mp4 -vf fps=30 frames/%04d.png` \'97 and read them in order: count frames between states to get durations (30 frames = 1 s), and compare positions and opacity frame to frame to see the easing curve.\
+2. Open the original (https://x.com/kippe07/status/2105216988855542196). If it is a live product or site, find this interaction there and inspect it with the browser tools: DOM, CSS transitions/keyframes, animation library calls. If it is a design showcase (Dribbble, X, a portfolio), the video is the spec.\
+3. Write the interaction spec before coding: states (idle, hover, pressed, active, loading, done\'85), what triggers each transition, which properties change, durations, delays, easing or spring values, and stagger between parts.\
+\
+## Build it on this project's design system\
+1. Explore this project before writing code. Find its design system: tokens (CSS variables, Tailwind theme/config, theme files), UI components (Button, Card, Badge, Input, Tabs, Dialog\'85), typography styles, spacing scale, icon set, image component and the animation library already in use. Write down what you'll reuse.\
+2. Build with those components and tokens. Don't hardcode colors, font sizes, radii or shadows; if the reference needs a value the system doesn't have, add it as a token next to the existing ones and tell me.\
+3. Follow the project's conventions: framework, folder structure, file naming, styling approach, i18n, data loading. Don't add a dependency when the project already has one for the job (e.g. use its existing animation library).\
+4. Take the idea, not the brand: don't copy logos, trademarks, product names, copy text, photos or illustrations from the original. Use my project's content, or placeholders of the same size and mood that I can replace.\
+5. Motion: animate transform, opacity and filter only; keep durations and easings as shared values; trigger entrances once; respect `prefers-reduced-motion`; the UI must work without JavaScript animation.\
+6. Responsive down to 360 px with no horizontal scroll, visible `:focus-visible` states, touch targets of at least 44 px, semantic markup and alt text.\
+\
+## The code\
+- One reusable component with its states as props, keyboard-accessible, with correct ARIA for its role.\
+- Match the timing and easing from your spec; put the numbers in named constants.\
+- Add a small demo or story if the project has Storybook or a playground page.\
+\
+## Settle before you start (ask me if unclear)\
+- Where will this component be used, and what does it trigger?\
+\
+## When you're done\
+Report what you built and where, which existing components and tokens you reused, which tokens you added, the motion you implemented (with timings), placeholders I need to replace, and any differences from the reference you couldn't close.\
+\'bb\
+\
+6. \uc0\u1053 \u1091 \u1078 \u1085 \u1086  \u1101 \u1090 \u1086 \u1090  \u1101 \u1083 \u1077 \u1084 \u1077 \u1085 \u1090  \u1076 \u1083 \u1103  \u1079 \u1072 \u1075 \u1088 \u1091 \u1079 \u1082 \u1080  \u1092 \u1072 \u1081 \u1083 \u1086 \u1074  \u1080 \u1079  \u1089 \u1080 \u1089 \u1090 \u1077 \u1084 \u1099  \u1080 \u1083 \u1080  \u1086 \u1073 \u1083 \u1072 \u1082 \u1086 \u1074  \u1085 \u1091 \u1078 \u1085 \u1086  \u1087 \u1088 \u1086 \u1076 \u1091 \u1084 \u1072 \u1090 \u1100  \u1101 \u1090 \u1086 :\
+\'ab# Reference: "File Upload by Flo" (UI interaction)\
+\
+Recreate this UI interaction (Animation) as a component in my project: same states, timing and easing, built with my project's own components and tokens.\
+\
+- Reference: File Upload by Flo \'97 a UI interaction from Craftwork Inspiration\
+- Type: Animation\
+- Original source (Flo): https://x.com/flohoeller/status/2108852654957011295\
+- Reference video (1080\'d7798): https://curated-video.b-cdn.net/objects/f9012240dee9cb80b7969c237edbb73c78a6fa15370cd675ce20436762eb3c8f/399ee7bbfb9e089eb8ecd50bc7285c804f7ff073cc4e3c965b71043e158e13b5/retina-v1/detail-video-1080.mp4?token=qvgn856JPNmikp1nn3Tdx3T8GrED-dyp4_PzQPZmozQ&expires=2112036599\
+- Craftwork page: https://craftwork.design/curated/interface/file-upload-by-flo-c5bf56\
+- Tags: Animation, Buttons, Cards, Loaders\
+\
+## Study the reference first\
+1. Download the reference video into a temporary folder (not into the project) and actually watch it. If you can't play video, extract frames with ffmpeg \'97 `ffmpeg -i reference.mp4 -vf fps=30 frames/%04d.png` \'97 and read them in order: count frames between states to get durations (30 frames = 1 s), and compare positions and opacity frame to frame to see the easing curve.\
+2. Open the original (https://x.com/flohoeller/status/2108852654957011295). If it is a live product or site, find this interaction there and inspect it with the browser tools: DOM, CSS transitions/keyframes, animation library calls. If it is a design showcase (Dribbble, X, a portfolio), the video is the spec.\
+3. Write the interaction spec before coding: states (idle, hover, pressed, active, loading, done\'85), what triggers each transition, which properties change, durations, delays, easing or spring values, and stagger between parts.\
+\
+## Build it on this project's design system\
+1. Explore this project before writing code. Find its design system: tokens (CSS variables, Tailwind theme/config, theme files), UI components (Button, Card, Badge, Input, Tabs, Dialog\'85), typography styles, spacing scale, icon set, image component and the animation library already in use. Write down what you'll reuse.\
+2. Build with those components and tokens. Don't hardcode colors, font sizes, radii or shadows; if the reference needs a value the system doesn't have, add it as a token next to the existing ones and tell me.\
+3. Follow the project's conventions: framework, folder structure, file naming, styling approach, i18n, data loading. Don't add a dependency when the project already has one for the job (e.g. use its existing animation library).\
+4. Take the idea, not the brand: don't copy logos, trademarks, product names, copy text, photos or illustrations from the original. Use my project's content, or placeholders of the same size and mood that I can replace.\
+5. Motion: animate transform, opacity and filter only; keep durations and easings as shared values; trigger entrances once; respect `prefers-reduced-motion`; the UI must work without JavaScript animation.\
+6. Responsive down to 360 px with no horizontal scroll, visible `:focus-visible` states, touch targets of at least 44 px, semantic markup and alt text.\
+\
+## The code\
+- One reusable component with its states as props, keyboard-accessible, with correct ARIA for its role.\
+- Match the timing and easing from your spec; put the numbers in named constants.\
+- Add a small demo or story if the project has Storybook or a playground page.\
+\
+## Settle before you start (ask me if unclear)\
+- Where will this component be used, and what does it trigger?\
+\
+## When you're done\
+Report what you built and where, which existing components and tokens you reused, which tokens you added, the motion you implemented (with timings), placeholders I need to replace, and any differences from the reference you couldn't close.\
+\'bb}
