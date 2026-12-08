@@ -20400,3 +20400,114 @@ def test_the_windows_in_the_middle_name_each_field_and_have_one_main_button(qapp
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def test_the_windows_in_the_middle_are_rows_and_cards_with_one_main_button(qapp):
+    """Design.md, Д3.7б (the shots of 2026-12-08, З39): «Бюджеты», «Правки в песочнице», «Подзадачи координатора» and
+    «Лента событий» in rows and cards, as the settings. Each field of a budget has its name to its left or over it,
+    not only grey inside it; a window has one main button at most - the sandbox had a bright «Применить» on each
+    project's changes and «Применить всё» over them; an introduction is one line and «Подробнее» - no grey paragraph
+    of two or three lines (the budgets' was three, the forecast's two, the tasks' two); the tasks and the feed's events
+    stand in cards; the feed's filter is still a row of choices on its track (Д1.8). Real QML, a window of 1440x900."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        one = [{"index": 0, "header": "@@ -0,0 +1 @@", "text": "+# Новое\n"}]
+        client.sandboxed = [{"project_id": pid, "name": name, "exists": True, "diff": "",
+                             "files": [{"path": f"{pid}.md", "status": "added", "hunks": one}]}
+                            for pid, name in (("p1", "LocalChat"), ("p2", "Сайт"))]  # fmt: skip
+        changed = {"project_id": "p1", "name": "LocalChat", "exists": True, "diff": "",
+                   "files": [{"path": "conf.py", "status": "changed", "hunks": one}]}  # fmt: skip
+        client.task_sandboxes = [{"task_id": "a", "agent": "Правщик", "status": "done", "run_id": "r1",
+                                  "projects": [changed]}]  # fmt: skip
+        task = {"criteria": [], "rounds": 0, "verdict": None, "detail": None, "dependencies": [], "waiting": False,
+                "cost_usd": 0.0, "steps": 1, "started_at": None, "ended_at": None, "run_id": None}  # fmt: skip
+        client.boards["c1"] = [
+            task | {"task_id": "a", "agent": "Правщик", "status": "done", "model_id": MODELS[0]["id"], "run_id": "r1"},
+            task | {"task_id": "b", "agent": "Тестер", "status": "escalated", "run_id": "r2", "rounds": 3,
+                    "criteria": [{"kind": "semantic"}], "verdict": "INCOMPLETE",
+                    "detail": "not passed after 3 rounds: criterion 1"},
+            task | {"task_id": "c", "agent": "Ревьюер", "status": "pending", "dependencies": ["a", "b"]},
+        ]  # fmt: skip
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1440, 900)
+        window.show()
+        opened(app)
+        app.on_event({"type": "run.tasks", "payload": {"run_id": "c1"}})
+        wait_until(lambda: not app.bg.busy and len(app.tasks_view.rows) == 3)
+        app.setChatMode("sandbox")
+        view = app.sandbox_view
+        wait_until(lambda: not app.bg.busy and view.count == 2 and view.taskCount == 1)
+
+        def in_card(item):
+            while item is not None and not item.metaObject().className().startswith("SettingCard"):
+                item = item.parentItem()
+            return item is not None
+
+        def inside(item, owner):
+            while item is not None and item != owner:
+                item = item.parentItem()
+            return item is not None
+
+        for name in ("budgetsSheet", "sandboxSheet", "tasksSheet", "feedSheet"):
+            sheet = window.findChild(QObject, name)
+            QMetaObject.invokeMethod(sheet, "open")
+            wait_until(lambda s=sheet: s.property("opened") and not app.bg.busy)
+            body = sheet.property("contentItem")
+            if name == "budgetsSheet":
+                wait_until(lambda: app.forecastText != "" and app.statsRows)
+                QMetaObject.invokeMethod(sheet, "startNew")
+                fields = [f for f in texts_and_fields(body) if f.isVisible()]
+                assert [f.property("placeholderText") for f in fields] == ["нет", "нет"]
+                fields[-1].setProperty("text", "5")  # a limit: «После лимита» shows
+            if name == "feedSheet":
+                wait_until(lambda: app.feed.items)
+            for _ in range(5):
+                QApplication.processEvents()
+            window.grabWindow()
+            shown = [i for i in items_below(body) if i.isVisible()]
+            texts = [i for i in shown if i.metaObject().className().startswith("QQuickText") and i.property("text")]
+            # an introduction, a forecast, a task's line: one line each, the rest under «Подробнее»
+            assert [t.property("text")[:60] for t in texts if t.property("lineCount") > 1] == [], name
+            buttons = [i for i in shown if i.metaObject().className().startswith("PlainButton")]
+            main = [b.property("text") for b in buttons if b.property("primary")]
+            # the budget's «Сохранить»; the sandbox's «Применить всё» - the projects' own «Применить» are plain
+            assert len(main) == (1 if name in ("budgetsSheet", "sandboxSheet") else 0), (name, main)
+            if name == "budgetsSheet":  # each field named on its left, on its row, or just over it
+                for field in fields:
+                    place = scene_box(field)
+                    names = []
+                    for text in texts:
+                        if inside(text, field):
+                            continue
+                        box = scene_box(text)
+                        left = box.right() <= place.left() and box.top() < place.bottom() and box.bottom() > place.top()
+                        over = (0 <= place.top() - box.bottom() <= 24 and box.left() < place.right()
+                                and box.right() > place.left())  # fmt: skip
+                        if left or over:
+                            names.append(text.property("text"))
+                    assert names, field.property("placeholderText")
+            if name == "sandboxSheet":
+                assert main == [view.taskApplyText]
+                assert [item_named(body, f"sandboxApply_{p}").property("kind") for p in ("p1", "p2")] == ["plain"] * 2
+            if name == "tasksSheet":
+                for row in app.tasks_view.rows:
+                    assert in_card(item_named(body, "taskRow_" + row["id"])), row["id"]
+            if name == "feedSheet":
+                track = next(i for i in shown if i.metaObject().className().startswith("Segmented"))
+                assert not track.property("quiet")  # the filter on its track (Д1.8), not quiet words
+                events = [row for row in app.feed.items if not row["section"]]
+                assert events
+                for row in events:
+                    assert in_card(item_saying(body, row["title"])), row["title"]
+            QMetaObject.invokeMethod(sheet, "close")
+            wait_until(lambda s=sheet: not s.property("visible"))
+        assert quick.warnings == []
+    finally:
+        quick.close()
