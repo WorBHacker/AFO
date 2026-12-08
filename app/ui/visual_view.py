@@ -709,6 +709,14 @@ class VisualView(QObject):
         """Whether the job on the canvas is a video - not the mode chosen for the next one (48.7в)."""
         return self._job.get("kind") == "video"
 
+    @Property(bool, notify=changed)
+    def improvingShown(self) -> bool:
+        """The video shown being improved (Design.md, Д10.5): a job of «Улучшить…» goes on it - the player dims, the
+        glowing figure over it."""
+        shown = self._job.get("id")
+        going = (j for j in self._recent if j.get("status") in ("queued", "running"))
+        return bool(shown) and any((j.get("enhance") or {}).get("job") == shown for j in going)
+
     @Property(list, notify=changed)
     def galleryFilters(self) -> list:
         return [{"id": k, "name": tr(n)} for k, n in GALLERY]

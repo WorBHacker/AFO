@@ -27,7 +27,17 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from PySide6.QtCore import Property, QObject, QPointF, QRectF, QSize, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetricsF,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPolygonF,
+    QRadialGradient,
+)
 from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 
 # draw(painter, side, frame, level, colours, more): `more` - the numbers after the level, the drawing's own
@@ -516,3 +526,83 @@ def _dots(kind: str) -> Draw:
 
 for _kind, _frames in DOTS_FRAMES.items():
     drawing(f"dots-{_kind}", _frames, cached=True, speed=DOTS_SPEED)(_dots(_kind))
+
+
+# ---- the glowing figure (Д10.5): a scene reshot, a video improved ---------------------------------------------------
+# Thin lines, one solid, one dashed, one thin, make a figure - squares one in another, a triangle with the one its
+# sides' middles make and a small ring, one stroke - and flow into the next, four seconds a figure, turning slowly; a
+# soft glow of lavender and a little pink drifts round them (radial gradients: blur drawn once). Each strand has as
+# many points in every figure, so a figure flows into the next point by point.
+
+FIGURE_POINTS = 60
+FIGURE_TIME = 40  # frames of a figure at its 10 a second: four seconds
+FIGURE_HOLD = 0.55  # of them it stands, then flows into the next
+
+
+def _around(corners: list[tuple[float, float]], n: int = FIGURE_POINTS) -> tuple[tuple[float, float], ...]:
+    """`n` points evenly along a closed polygon."""
+    sides = list(zip(corners, corners[1:] + corners[:1], strict=True))
+    lengths = [math.dist(a, b) for a, b in sides]
+    whole = sum(lengths)
+    out = []
+    for i in range(n):
+        at = whole * i / n
+        for k, ((a, b), length) in enumerate(zip(sides, lengths, strict=True)):
+            if at <= length or k == len(sides) - 1:
+                t = at / length if length else 0.0
+                out.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
+                break
+            at -= length
+    return tuple(out)
+
+
+def _polygon(sides: int, radius: float, turn: float) -> list[tuple[float, float]]:
+    return [(radius * math.cos(turn + 2 * math.pi * k / sides), radius * math.sin(turn + 2 * math.pi * k / sides))
+            for k in range(sides)]  # fmt: skip
+
+
+FIGURES = (
+    tuple(_around(_polygon(4, r, math.pi / 4 + k * math.pi / 8)) for k, r in enumerate((1.0, 0.72, 0.46))),
+    # a triangle, the one its sides' middles make (turned over, half its size), a small ring in the middle
+    (_around(_polygon(3, 1.0, -math.pi / 2)), _around(_polygon(3, 0.5, math.pi / 2)), _around(_polygon(12, 0.22, 0))),
+    tuple(_around([(-length, y), (length, y)]) for length, y in ((1.0, 0.0), (0.7, 0.05), (0.4, -0.05))),  # a stroke
+)
+
+
+@drawing("figure", FIGURE_TIME * len(FIGURES), speed=10)
+def figure(
+    painter: QPainter, side: int, frame: int, level: int, colours: tuple[QColor, ...], more: tuple[int, ...]
+) -> None:
+    """colours: the lines (cream in the dark theme, plum in the light), the glow (lavender; its pink is near it)."""
+    line = colours[0]
+    glow = colours[1] if len(colours) > 1 else colours[0]
+    pink = QColor.fromHslF((glow.hslHueF() + 0.2) % 1.0, min(1.0, glow.hslSaturationF() + 0.1), glow.lightnessF())
+    middle, t = side / 2, frame / (FIGURE_TIME * len(FIGURES))
+    painter.setPen(Qt.PenStyle.NoPen)
+    for k, (colour, phase, reach) in enumerate(((glow, 0.0, 0.62), (pink, 0.37, 0.5), (glow, 0.7, 0.45))):
+        a = 2 * math.pi * (t + phase)
+        centre = QPointF(middle + side * 0.12 * math.cos(a + k), middle + side * 0.1 * math.sin(a * (1 + k % 2)))
+        gradient = QRadialGradient(centre, side * reach)
+        gradient.setColorAt(0, _mixed(colour, colour, 0, 0.32))
+        gradient.setColorAt(1, _mixed(colour, colour, 0, 0.0))
+        painter.setBrush(gradient)
+        painter.drawEllipse(centre, side * reach, side * reach)
+    which, within = divmod(frame, FIGURE_TIME)
+    which %= len(FIGURES)
+    flow = max(0.0, (within / FIGURE_TIME - FIGURE_HOLD) / (1 - FIGURE_HOLD))
+    flow = flow * flow * (3 - 2 * flow)
+    now, then = FIGURES[which], FIGURES[(which + 1) % len(FIGURES)]
+    turn, scale = 2 * math.pi * t, side * 0.3  # one turn in the loop
+    cos, sin = math.cos(turn), math.sin(turn)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    for s, (here, there) in enumerate(zip(now, then, strict=True)):
+        points = []
+        for (ax, ay), (bx, by) in zip(here, there, strict=True):
+            x, y = ax + (bx - ax) * flow, ay + (by - ay) * flow
+            points.append(QPointF(middle + (x * cos - y * sin) * scale, middle + (x * sin + y * cos) * scale))
+        pen = QPen(_mixed(line, line, 0, 0.95 if s == 0 else 0.75))
+        pen.setWidthF(max(1.0, side / 110 * (1.4 if s == 0 else 1.0)))
+        if s == 1:
+            pen.setDashPattern([3, 3])
+        painter.setPen(pen)
+        painter.drawPolygon(QPolygonF(points))

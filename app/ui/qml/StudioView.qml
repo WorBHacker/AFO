@@ -676,8 +676,18 @@ Item {
                 anchors.fill: parent
                 anchors.margins: 8
                 visible: Visual.videoFile !== ""
+                opacity: Visual.improvingShown ? 0.35 : 1  // being improved: dim, the figure over it (Д10.5)
+                Behavior on opacity { NumberAnimation { duration: Theme.move.slow } }
                 source: visible ? Visual.videoMp4 : ""  // the Studio hidden, or «Режиссёр» shown: the clip let go
                 fallback: Visual.videoFile
+            }
+            GlowFigure {  // the video shown being improved (Design.md, Д10.5): over the dimmed player
+                objectName: "visualFigure"
+                z: 1
+                anchors.centerIn: parent
+                width: Math.round(Math.min(parent.width, parent.height) * 0.5)
+                height: width
+                visible: Visual.improvingShown && Visual.videoFile !== ""
             }
             Image {
                 objectName: "visualPicture"

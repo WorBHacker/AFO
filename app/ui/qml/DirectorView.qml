@@ -699,6 +699,7 @@ Item {
                     Image {
                         anchors.fill: parent
                         visible: card.modelData.thumb !== ""
+                        opacity: card.modelData.status === "filming" ? 0.35 : 1  // being shot again: dim (Д10.5)
                         source: card.modelData.thumb
                         sourceSize.width: 408
                         sourceSize.height: 168
@@ -707,10 +708,17 @@ Item {
                     }
                     Icon {
                         anchors.centerIn: parent
-                        visible: card.modelData.thumb === ""
+                        visible: card.modelData.thumb === "" && card.modelData.status !== "filming"
                         name: "image"
                         size: 20
                         tint: Theme.p.faint
+                    }
+                    GlowFigure {  // the scene being shot, or shot again (Design.md, Д10.5): over its old frame
+                        objectName: "filmFigure_" + card.modelData.n
+                        anchors.centerIn: parent
+                        width: parent.height - 4
+                        height: width
+                        visible: card.modelData.status === "filming"
                     }
                     MouseArea {
                         objectName: "filmShow_" + card.modelData.n
@@ -947,10 +955,18 @@ Item {
                         objectName: "filmImproved_" + better.row.id
                         width: improvedColumn.width
                         height: 28
+                        GlowFigure {  // being improved (Design.md, Д10.5): the figure before its words
+                            objectName: "filmImprovedFigure_" + better.row.id
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 22
+                            height: width
+                            visible: better.row.going
+                        }
                         Text {
                             objectName: "filmImprovedText_" + better.row.id
                             anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width - betterDo.width - 12
+                            x: better.row.going ? 28 : 0
+                            width: parent.width - betterDo.width - 12 - x
                             elide: Text.ElideRight
                             text: better.row.what + " — " + better.row.state
                             color: better.row.failed ? Theme.p.error : Theme.p.text_soft

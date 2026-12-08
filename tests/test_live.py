@@ -658,3 +658,102 @@ def test_the_tree_has_a_rail_with_the_open_file_s_dot_and_its_folders_come_in_ro
     finally:
         app.setMotion("system")
         quick.close()
+
+
+def test_the_glowing_figure_flows_from_squares_to_a_triangle_to_a_stroke_turning_in_its_glow(qapp):  # noqa: F811
+    """Д10.5 (the user's example): thin lines make squares one in another, then a triangle, then one stroke, each
+    flowing into the next (four seconds a figure) and turning; a soft glow round them, lavender and a little pink.
+    Its frames are not kept: a loop of twelve seconds."""
+    cream, lavender = "#f3ede2", "#b8a4e3"
+
+    def image(frame):
+        return live.frame_image("figure", frame, -1, (cream, lavender), 168)
+
+    def pixels(picture):
+        return [picture.pixelColor(x, y) for y in range(0, 168, 2) for x in range(0, 168, 2)]
+
+    def lines(picture):
+        return sum(c.alpha() > 150 and c.red() > 220 and c.green() > 210 for c in pixels(picture))
+
+    drawing = live.DRAWINGS["figure"]
+    assert (drawing.frames, drawing.speed, drawing.cached) == (120, 10, False)
+    squares, triangle, stroke = image(0), image(40), image(80)
+    assert min(lines(squares), lines(triangle), lines(stroke)) > 20  # each drawn in the lines' cream
+    assert lines(stroke) < lines(squares) / 2  # one stroke: far less line than three squares
+    assert bytes(image(4).constBits()) != bytes(squares.constBits())  # it stands, turning
+    flowing = image(31)  # between the squares and the triangle
+    assert bytes(flowing.constBits()) not in (bytes(squares.constBits()), bytes(triangle.constBits()))
+    glow = [c for c in pixels(squares) if 10 < c.alpha() < 120]
+    assert len(glow) > 1000  # the glow spreads round the lines
+    assert any(c.red() > c.blue() + 10 for c in glow)  # some of it pink, not only lavender
+
+
+def test_what_is_made_again_has_the_glowing_figure_over_it(qapp):  # noqa: F811
+    """Д10.5: the Studio's video being improved - the player dims, the figure over it, both gone when it is done; a
+    scene of «Режиссёр» being shot (or shot again) - the figure over its card's frame, the old frame dim; a film's
+    improved video going - the figure before its words."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import COLOURS, FakeClient, animated_clip, film_scenes, item_named, mjpeg_mp4, send
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832,
+                                 "steps": 4, "cfg": 1.0, "modes": ["text"]}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False
+        clip = app.paths.media / "2026-12" / "f1.webp"
+        clip.parent.mkdir(parents=True, exist_ok=True)
+        clip.write_bytes(animated_clip(COLOURS))
+        client.visual_mp4 = lambda job_id: mjpeg_mp4(COLOURS)
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.visual_view
+        view.open("лиса бежит")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and view.hasVideo)
+        window.show()
+        done = {"id": "f1", "kind": "video", "prompt": "лиса бежит", "model_id": "wan", "status": "done",
+                "seconds": 9.0, "width": 32, "height": 32, "frames": 12, "fps": 8, "seed": 1, "error": "",
+                "file": "2026-12/f1.webp", "updated_at": "2026-12-08T10:00:00.000Z"}  # fmt: skip
+        app.on_event({"type": "visual.changed", "payload": {"job": done}})
+        view.pick("f1")
+        root = window.contentItem()
+        player, figure = item_named(root, "visualVideo"), item_named(root, "visualFigure")
+        wait_until(lambda: player.isVisible() and not app.bg.busy)
+        assert not figure.isVisible() and player.property("opacity") == 1 and not view.improvingShown
+
+        better = {"id": "b1", "kind": "video", "prompt": "лиса бежит", "model_id": "wan", "status": "running",
+                  "enhance": {"job": "f1", "size": 2}, "file": "",
+                  "updated_at": "2026-12-08T10:01:00.000Z"}  # fmt: skip
+        view.queued(better)  # «Улучшить…» of the video shown: the job goes into the queue, the video stays
+        assert view.improvingShown
+        wait_until(lambda: figure.isVisible() and player.property("opacity") < 0.4)
+        assert item_named(figure, "liveImage").property("source").toString().startswith("image://live/figure/")
+        assert figure.property("going")
+        finished = {**better, "status": "done", "updated_at": "2026-12-08T10:02:00.000Z"}
+        app.on_event({"type": "visual.changed", "payload": {"job": finished}})
+        wait_until(lambda: not figure.isVisible() and player.property("opacity") == 1)
+
+        films = app.film_view
+        films.setKind("director")
+        lamp = client.new_film({"idea": "Ролик о латунной лампе", "seconds": 15})["film"]
+        films.load()
+        wait_until(lambda: not app.bg.busy and films.hasFilm)
+        improving = {"id": "b2", "kind": "video", "prompt": "лампа", "model_id": "wan", "status": "running",
+                     "film_id": lamp["id"], "enhance": {"film": lamp["id"]}, "file": ""}  # fmt: skip
+        send(app, "film.changed", {"film": {**lamp, "status": "filming", "updated_at": "2026-12-08T10:03:00.000Z",
+                                            "scenes": film_scenes("done", "filming", "new", "new"),
+                                            "improved": [improving]}})  # fmt: skip
+        wait_until(lambda: not app.bg.busy and films.state == "filming")
+        window.grabWindow()
+        shot, waiting = item_named(root, "filmFigure_2"), item_named(root, "filmFigure_1")
+        wait_until(lambda: shot.isVisible())
+        assert not waiting.isVisible()  # the scene filmed already has no figure
+        assert item_named(root, "filmImprovedFigure_b2").isVisible()
+        text = item_named(root, "filmImprovedText_b2")
+        assert text.property("x") >= 22  # its words after the figure
+        assert quick.warnings == []
+    finally:
+        quick.close()
