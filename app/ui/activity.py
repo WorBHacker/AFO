@@ -83,9 +83,11 @@ class Activity(QObject):
         self._now: dict[str, Any] = headline([], "", False)
         self._waits = 0  # how many rows wait for the person
         self.row_model = RowModel(self, LIST_ROLES)  # the list under the capsule, row by row (by `key`)
+        # of the Studio its jobs and their steps, not its form (Д9.6): a letter typed in its description rebuilt
+        # these rows and read the film's state; its held words come with the hub's status
         rings = (app.busyChanged, app.chatsChanged, app.statusChanged, app.flashChanged, app.sessionChanged,
                  app.subscriptionChanged, app.approvals.changed, app.programs.pendingChanged,
-                 app.install_view.statusChanged, app.setup_view.changed, app.visual_view.changed,
+                 app.install_view.statusChanged, app.setup_view.changed, app.visual_view.jobsChanged,
                  app.film_view.changed, app.audio_view.changed, app.autonomy_view.tasksChanged,
                  app.agents.runsChanged, app.visual_view.stepped)  # fmt: skip
         for ring in rings:

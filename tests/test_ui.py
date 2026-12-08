@@ -21664,8 +21664,9 @@ def test_typing_in_the_studio_reads_nothing_of_the_director(qapp):
     and built its scenes' cards anew, «Режиссёр» hidden behind the form or not. Now it hears the Studio's jobs and
     video models alone: typing and the form's switches read nothing of it - and a video model installed still shows
     «Вручную | Режиссёр», a scene's job finishing still shows: the film's words take the time a video took here, the
-    scene's card says it is filmed, the player gets the MP4 the hub made for it. Real QML, real key presses and
-    clicks, no screen."""
+    scene's card says it is filmed, the player gets the MP4 the hub made for it. The capsule too hears the Studio's
+    jobs, not its form: typing reads nothing of the film for it either. Real QML, real key presses and clicks, no
+    screen."""
     from PySide6.QtCore import QObject
     from PySide6.QtTest import QTest
 
@@ -21728,7 +21729,7 @@ def test_typing_in_the_studio_reads_nothing_of_the_director(qapp):
         read, capsule = director_read(lambda: [QTest.keyClick(window, key) for key in keys])
         assert view.prompt == "foxinthesnowatsunset"
         assert not read, read  # on the old code: some 140 getters a letter, and the cards built anew at each
-        assert set(capsule) <= {"Film.busy", "Film.statusText", "Film.percent"}, capsule  # the capsule's own (Д9.5)
+        assert not capsule, capsule  # nor the capsule: it hears the Studio's jobs, not its form
         shape, quality = item_named(studio, "visualShape"), item_named(studio, "visualQuality")
         read, _capsule = director_read(lambda: (click(window, item_saying(shape, "Широкая")),
                                                 click(window, item_saying(quality, "Качественнее"))))  # fmt: skip
