@@ -460,6 +460,8 @@ def test_the_dots_of_a_wait_are_the_example_s_bubble_pendulum_and_lava_lamp_in_t
 
     assert rows(0) == [6] * 7  # a line on the bottom row as the loop begins
     assert len(set(rows(30))) >= 4  # then waves
+    standing = rows(live.DRAWINGS["dots-wave"].still)  # less motion asked: an arc, not the flat line
+    assert len(set(standing)) >= 3 and 6 not in standing[2:5]
     lit = dots(frame("wave", 30))
     assert {n for n, wanted in enumerate(wheel) for colour in lit.values() if near(colour, wanted, 60)} >= {0, 4}
 

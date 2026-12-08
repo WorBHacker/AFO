@@ -469,6 +469,9 @@ RING = [(c, 0) for c in range(1, 6)] + [(6, r) for r in range(1, 6)]
 RING += [(c, 6) for c in range(5, 0, -1)] + [(0, r) for r in range(5, 0, -1)]  # round the square, its corners cut
 DOTS_FRAMES = {"ring": len(RING), "wave": 96, "lava": 48}
 DOTS_SPEED = 11  # its step ~90 ms (Design.md, Д10.3)
+# the frame each stands on when less motion is asked (and in the shots): one that shows its kind - the wave an arc,
+# not its first frame's flat line on the bottom; the lava its two drops apart
+DOTS_STILL = {"ring": 0, "wave": 8, "lava": 12}
 PENDULUM = 3  # the first column swings 3 times in the wave's loop, each next one once more
 
 
@@ -539,7 +542,7 @@ def _dots(kind: str) -> Draw:
 
 
 for _kind, _frames in DOTS_FRAMES.items():
-    drawing(f"dots-{_kind}", _frames, cached=True, speed=DOTS_SPEED)(_dots(_kind))
+    drawing(f"dots-{_kind}", _frames, still=DOTS_STILL[_kind], cached=True, speed=DOTS_SPEED)(_dots(_kind))
 
 
 # ---- the glowing figure (Д10.5, Д10.5б): a scene reshot, a video improved ------------------------------------------
