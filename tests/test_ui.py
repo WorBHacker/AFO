@@ -20818,3 +20818,110 @@ def test_the_first_run_says_no_development_words_and_its_settings_are_rows_the_s
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def test_the_models_settings_are_rows_and_cards_the_search_finds(qapp):
+    """Design.md, Д2.8а (З40): «Настройка моделей» was of the old look - labels over fields in columns, rows of a label
+    and a switch, grey paragraphs, buttons in columns - and the settings' search found nothing inside it, only the page
+    by its title. Now each of its settings is a row, as on the sections' pages: its name on the left, its control on
+    the right (under its words when it is wide), one line under the name; the rows stand in cards - the model's own,
+    its answer, its launch, the tuning. A setting's name typed in the search finds its row here, and a click opens
+    the page scrolled to it, the row lit."""
+    from PySide6.QtCore import Q_ARG, QEvent, QMetaObject, QObject
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    def row_of(item):
+        while item is not None and not item.property("settingRow"):
+            item = item.parentItem()
+        return item
+
+    def in_card(item):
+        while item is not None and item.property("danger") is None:
+            item = item.parentItem()
+        return item is not None
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy and app.models)
+        app._set_models([*MODELS, {"id": "llama-swap/big", "model_ref": "big", "name": "Big", "locality": "local",
+                                   "provider": "llama-swap", "prices": {}}])  # fmt: skip
+        quick.window.resize(1440, 900)
+        quick.window.show()
+        quick.window.requestActivate()
+        sheet, setup = quick.window.findChild(QObject, "modelsSheet"), app.model_setup
+        QMetaObject.invokeMethod(sheet, "openFor", Q_ARG("QVariant", "llama-swap/big"))
+        wait_until(lambda: sheet.property("opened") and setup.modelId == "llama-swap/big" and not setup.loading
+                   and setup.launch.get("editable") and not app.bg.busy)  # fmt: skip
+        quick.window.grabWindow()
+
+        # the model's own settings, its answer's, its launch's and the tuning's: each control in a named row, in a card
+        for name in ("modelShown", "field_name", "modelRussian", "field_context", "modelTools", "modelPreset",
+                     "field_temperature", "modelThinking", "modelEffort", "launchPreset", "launch_context",
+                     "launchLayers", "launchCache", "launch_ttl_min", "tuneModel", "tuneAuto", "speedUp"):  # fmt: skip
+            control = item_named(sheet, name)
+            assert control is not None and control.isVisible(), name
+            row = row_of(control)
+            assert row is not None and row.property("title"), name  # the old code: a label over it, or beside it
+            assert in_card(row), name
+        rows = [i for i in items_below(sheet) if i.property("settingRow") and i.isVisible()]
+        assert len(rows) >= 20
+        for row in rows:  # as the sections' rows (the test of Д2.2, a setting is one row)
+            assert in_card(row), row.property("title")
+            if row.property("hint"):
+                assert item_saying(row, row.property("hint")).property("lineCount") == 1, row.property("hint")
+            control = item_named(row, "rowControl")
+            if not row.property("title") or row.property("below") or control.width() == 0:
+                continue
+            title, place, box = item_saying(row, row.property("title")), scene_box(control), scene_box(row)
+            assert abs(place.right() - (box.right() - 16)) <= 1, row.property("title")
+            assert abs(scene_box(title).left() - (box.left() + 16)) <= 1, row.property("title")
+            assert scene_box(title).right() <= place.left(), row.property("title")
+        wide = [i for i in items_below(sheet) if i.isVisible() and i.metaObject().className().startswith("QQuickText")
+                and (i.property("lineCount") or 0) > 1]  # fmt: skip
+        for text in wide:  # no grey paragraph: more than a line only under a row's words
+            owner = text.parentItem()
+            while owner is not None and not (owner.property("settingRow") and owner.property("below")):
+                owner = owner.parentItem()
+            assert owner is not None, text.property("text")[:60]
+
+        win = quick.window.findChild(QObject, "settingsWindow")
+        nav = item_named(win.property("contentItem"), "settingsNav")
+        field = item_named(nav, "settingsSearch")
+        found = item_named(win.property("contentItem"), "settingsFound")
+
+        def search(text):
+            click(quick.window, field)
+            QTest.keyClick(quick.window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+            for char in text:  # typed over what was chosen
+                for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+                    QApplication.sendEvent(
+                        quick.window, QKeyEvent(kind, Qt.Key.Key_unknown, Qt.KeyboardModifier.NoModifier, char)
+                    )
+            quick.window.grabWindow()
+            hits = [i for i in items_below(found) if i.objectName() == "settingsHit"]
+            return sorted(hits, key=lambda i: scene_box(i).y())
+
+        def said(hits):
+            return [(h.property("text"), h.property("where")) for h in hits]
+
+        assert ("Своё имя", "Настройка моделей") in said(search("своё имя"))  # the old code: nothing found
+        assert ("Размышления", "Настройка моделей") in said(search("размышления"))
+        hits = search("слои на видеокарте")
+        hit = next(h for h in hits if (h.property("text"), h.property("where")) == ("Слои на видеокарте",
+                                                                                   "Настройка моделей"))  # fmt: skip
+        QMetaObject.invokeMethod(sheet, "reveal", Q_ARG("QVariant", item_named(sheet, "modelShown")))  # at the top
+        click(quick.window, hit)
+        row = row_of(item_named(sheet, "launchLayers"))
+        wait_until(lambda: sheet.property("opened") and row.property("lit"))
+        quick.window.grabWindow()
+        flick = item_named(sheet, "sheetFlick")
+        top = scene_box(row).y() - scene_box(flick).y()
+        assert top >= 0 and top + row.height() <= flick.height()  # scrolled to it
+        assert quick.warnings == []
+    finally:
+        quick.close()
