@@ -20316,3 +20316,87 @@ def test_the_sandbox_shows_what_git_does_not_see(qapp):
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def test_the_windows_in_the_middle_name_each_field_and_have_one_main_button(qapp):
+    """Design.md, Д3.7 (the shots of 2026-12-08, З39): the windows in the middle are rows and cards, as the settings
+    pages. In «Агенты» each field has its name on its left or over it - typed, «Шагов» and «Минут» were «20» and «15»
+    with no name, theirs only grey inside the field - and one main button, «Запустить» («Сохранить» was a second one).
+    «Полигон» and «Память агента» begin with one line and «Подробнее» - grey paragraphs of two lines. Real QML."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    def named_beside(body, field, name):
+        """The visible words with `name` on the field's left or just over it - not the grey ones inside the field."""
+
+        def within(item):
+            while item is not None:
+                if item == field:
+                    return True
+                item = item.parentItem()
+            return False
+
+        place, found = scene_box(field), []
+        for text in items_below(body):
+            if not text.isVisible() or not text.metaObject().className().startswith("QQuickText") or within(text):
+                continue
+            if name not in str(text.property("text") or ""):
+                continue
+            box = scene_box(text)
+            left = box.right() <= place.left() and box.bottom() > place.top() and box.top() < place.bottom()
+            over = 0 <= place.top() - box.bottom() <= 40 and box.left() < place.right() and box.right() > place.left()
+            if left or over:
+                found.append(text.property("text"))
+        return found
+
+    def main_buttons(body):
+        return [b.property("text") for b in items_below(body) if b.isVisible() and b.property("kind") == "primary"
+                and b.metaObject().className().startswith("PlainButton")]  # fmt: skip
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending = []
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the window
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1440, 900)
+        window.show()
+        window.requestActivate()
+        sheet = window.findChild(QObject, "agentsSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and app.agents.runs)
+        window.grabWindow()
+        body = sheet.property("contentItem")
+        steps = item_named(body, "profileSteps")
+        minutes = next(f for f in texts_and_fields(body) if f.isVisible() and f.property("text") == "15")
+        for field, keys, typed_in, name in ((steps, [Qt.Key.Key_1, Qt.Key.Key_2], "12", "Шагов"),
+                                            (minutes, [Qt.Key.Key_4, Qt.Key.Key_5], "45", "Минут")):  # fmt: skip
+            click(window, field)
+            typed(window, [SELECT_ALL, *keys])
+            assert field.property("text") == typed_in
+            window.grabWindow()
+            assert named_beside(body, field, name), name  # the old code: grey inside the field alone, gone once typed
+        typed(window, [Qt.Key.Key_Return])
+        wait_until(lambda: app.agents.draft["max_steps"] == 12 and app.agents.draft["max_minutes"] == 45)
+        assert main_buttons(body) == ["Запустить"]  # the old code: «Сохранить» was a main button too
+        QMetaObject.invokeMethod(sheet, "close")
+        wait_until(lambda: not sheet.property("visible"))
+
+        for name in ("provingSheet", "memorySheet"):
+            other = window.findChild(QObject, name)
+            QMetaObject.invokeMethod(other, "open")
+            wait_until(lambda s=other: s.property("opened") and not app.bg.busy)
+            window.grabWindow()
+            column = item_named(other.property("contentItem"), "sheetFlick").property("contentItem").childItems()[0]
+            first = min((i for i in column.childItems() if i.isVisible() and i.height() > 0), key=lambda i: i.y())
+            assert first.property("lineCount") == 1, name  # the old code: a grey paragraph of two lines
+            assert len(main_buttons(other.property("contentItem"))) <= 1, name
+            QMetaObject.invokeMethod(other, "close")
+            wait_until(lambda s=other: not s.property("visible"))
+        assert quick.warnings == []
+    finally:
+        quick.close()
