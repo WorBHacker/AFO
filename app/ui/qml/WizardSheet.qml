@@ -109,7 +109,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
             }
         }
         // how the download goes: the line in plain words, what is fetched (the programs, their numbers) under
-        // «Подробнее»; a failure's whole word there too
+        // «Подробнее»; a failure's whole word there too - its line says only what did not happen (DirectorIssues
+        // 193: the hub's refusal «llama-swap не запустился: …» stood in it)
         SettingRow {
             id: jobRow
             readonly property bool fetching: Setup.jobStatus === "downloading"
@@ -118,7 +119,7 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
             title: fetching ? qsTr("Скачиваю движок…") : failed ? qsTr("Не вышло") : Setup.jobText
             waiting: title.endsWith("…")
             hint: fetching ? (Setup.jobPercent > 0 ? Math.round(Setup.jobPercent) + " %" : "")
-                  : failed ? sheet.after(Setup.jobText) : ""
+                  : failed ? Setup.jobFailed : ""
             warn: failed
             more: fetching ? Setup.jobText : failed ? sheet.after(Setup.jobText) : ""
             below: fetching

@@ -412,7 +412,7 @@ def checked_choice(path: str, kinds: tuple[str, ...], what: str, *, here_only: b
         try:
             llama_config.model_blocks(llama_config.read(found))
         except (OSError, UnicodeDecodeError, llama_config.ConfigError) as exc:
-            raise ChoiceError(tr("Это не конфиг llama-swap: {error}", error=exc)) from exc
+            raise ChoiceError(tr("Это не файл настроек движка: {error}", error=exc)) from exc  # (193) the window's
     return str(found)
 
 
@@ -776,19 +776,18 @@ class SwapKeeper:
                     await self._catalog()
 
     async def not_restartable(self) -> str:
-        """'' when AFO may start llama-swap again with the config chosen (Н10); else why not, in words."""
+        """'' when AFO may start llama-swap again with the config chosen (Н10); else why not, in words - the window's,
+        «движок» (DirectorIssues 193): the line in «Запуск» shows it."""
         if not self._manage:
-            return tr("этот хаб не запускает llama-swap сам")
+            return tr("этот хаб не запускает движок сам")
         if local_port(self.url) is None:
-            return tr("llama-swap работает на другом компьютере")
+            return tr("движок работает на другом компьютере")
         if not await self._db.acall(llama_swap_wanted):
-            return tr("выключено «Хаб сам запускает llama-swap»")
-        script = llama_swap_script()
-        if not is_program(script):
-            return tr("llama-swap запускает скрипт {script} — перезапустите llama-swap сами", script=script)
-        if sharing := await hubs_sharing(self.url):
-            return tr("через этот llama-swap работает другой хаб AFO (порт {port}) — его не трогаю",
-                      port=sharing[0]["port"])  # fmt: skip
+            return tr("выключено «Хаб сам запускает движок»")
+        if not is_program(llama_swap_script()):
+            return tr("движок запускается вашим скриптом — перезапустите его сами")
+        if await hubs_sharing(self.url):  # its port: the hub's log's
+            return tr("через этот движок работает другой хаб AFO — его не трогаю")
         return ""
 
     async def restart(self) -> str:
@@ -804,9 +803,9 @@ class SwapKeeper:
             started = await ensure_llama_swap(self.url, llama_swap_script(), True, self._log_file)
             self._tried = time.monotonic()
         if started == "missing":
-            raise ChoiceError(tr("нет программы llama-swap: {path}", path=llama_swap_script()))
+            raise ChoiceError(tr("нет программы движка: {path}", path=llama_swap_script()))
         if started == "taken":
-            raise ChoiceError(tr("порт llama-swap занят другой программой"))
+            raise ChoiceError(tr("место движка занято другой программой"))
         if started == "exited":
             raise ChoiceError(exited_words(self._log_file))
         await self._started("started" if started == "running" else started)

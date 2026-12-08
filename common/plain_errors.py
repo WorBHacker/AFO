@@ -1,6 +1,8 @@
 """Errors in plain words (stage 10.6, D37): what a person without technical knowledge can do about the usual ones -
 a model that does not fit the memory, llama-swap that is not running, a key the provider refuses, a provider that
-asks to wait or wants money. The technical text stays beside it, for whoever helps.
+asks to wait or wants money. The technical text stays beside it, for whoever helps. The title and the advice say the
+engine's things in AFO's words (DirectorIssues 193): «движок», «файл настроек движка», «Запуск модели» - llama-swap,
+llama.cpp and config.yaml stay in the technical text under them.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ RULES: list[tuple[re.Pattern[str], str, str]] = [
         N_("Не хватает памяти"),
         N_(
             "Модели не хватило видеопамяти или ОЗУ. Закройте браузер и игры, выберите вариант модели поменьше или "
-            "уменьшите контекст в «Настройке моделей → Запуск в llama-swap»."
+            "уменьшите контекст в «Настройке моделей → Запуск модели»."
         ),
     ),
     (
@@ -29,27 +31,27 @@ RULES: list[tuple[re.Pattern[str], str, str]] = [
         ),
         N_("Локальные модели не запущены"),
         N_(
-            "llama-swap не отвечает. Включите «Хаб сам запускает llama-swap» в «Настройки → Запуск и трей» и "
-            "перезапустите хаб, или откройте «Первый запуск», если движок ещё не установлен."
+            "Движок локальных моделей не отвечает. Включите «Хаб сам запускает движок» в «Настройки → Запуск и "
+            "трей» и перезапустите хаб, или откройте «Первый запуск», если движок ещё не установлен."
         ),
     ),
     (  # llama-swap could not run the model's program at all (found live 2026-10-28)
         re.compile(r"(?i)failed to start command|fork/exec"),  # not a model's own file: that is the next rule
         N_("Программа модели не найдена"),
         N_(
-            "llama-swap не нашёл программу, которой запускается модель: путь в config.yaml неверный или движок "
-            "удалили. Установите движок в «Первом запуске» или поправьте путь в config.yaml; «Проверить систему» "
-            "покажет, где он."
+            "Движок не нашёл программу, которой запускается модель: путь к ней в файле настроек движка неверный или "
+            "движок удалили. Установите движок в «Первом запуске» или поправьте путь в файле настроек; «Проверить "
+            "систему» покажет, где он."
         ),
     ),
     # 0.1.12: llama.cpp's own words beside llama-swap's «exited prematurely» (hub/llama_config.said) - each its own
     (
         re.compile(r"invalid argument: --?[A-Za-z]"),
-        N_("Сборка llama.cpp не знает флаг из команды модели"),
+        N_("Движок не знает настройку из команды модели"),
         N_(
-            "В команде модели в config.yaml есть флаг, которого эта сборка llama.cpp не знает: его убрали или "
-            "переименовали. AFO исправляет такие флаги сам при запуске хаба; если он остался — уберите его из "
-            "config.yaml."
+            "В команде модели есть настройка, которой эта версия движка не знает: её убрали или переименовали. AFO "
+            "исправляет такие настройки сам при запуске хаба; если она осталась — уберите её из файла настроек "
+            "движка («Проверить систему» покажет, где он)."
         ),
     ),
     (
@@ -57,7 +59,7 @@ RULES: list[tuple[re.Pattern[str], str, str]] = [
         N_("Сжатие KV-кэша не подходит модели"),
         N_(
             "Голова внимания этой модели не делится на блоки сжатого KV-кэша (q8_0, q4_0). Выберите сжатие f16 в "
-            "«Настройке моделей → Запуск в llama-swap»."
+            "«Настройке моделей → Запуск модели»."
         ),
     ),
     (
@@ -65,10 +67,11 @@ RULES: list[tuple[re.Pattern[str], str, str]] = [
             r"key not found in model|wrong array length|unknown model architecture|invalid magic|"
             r"error loading model hyperparameters"
         ),
-        N_("llama.cpp не читает этот файл модели"),
+        N_("Движок не читает этот файл модели"),
         N_(  # 0.1.16 step 12д (the user's word): the newest build helps, its button named
-            "Этой модели нужна сборка новее проверенной: нажмите «Поставить самую новую» в «Первом запуске». Если это "
-            "файл Ollama (у Ollama свой формат некоторых моделей) — возьмите эту модель в GGUF с Hugging Face."
+            "Этой модели нужна версия движка новее проверенной: нажмите «Поставить самую новую» в «Первом запуске». "
+            "Если это файл Ollama (у Ollama свой формат некоторых моделей) — возьмите эту модель в GGUF с Hugging "
+            "Face."
         ),
     ),
     (  # 0.1.13: the model's chat template refused the request (Qwen3.8's - a reasoning depth it does not take)
@@ -87,8 +90,8 @@ RULES: list[tuple[re.Pattern[str], str, str]] = [
         ),
         N_("Модель не запустилась"),
         N_(
-            "llama.cpp не смог загрузить файл модели: он повреждён, слишком новый для этой сборки или не помещается "
-            "в память. Переустановите модель или обновите движок в «Первом запуске»."
+            "Движок не смог загрузить файл модели: он повреждён, слишком новый для этой версии движка или не "
+            "помещается в память. Переустановите модель или обновите движок в «Первом запуске»."
         ),
     ),
     (
@@ -142,7 +145,7 @@ RULES: list[tuple[re.Pattern[str], str, str]] = [
         N_("Разговор не помещается в модель"),
         N_(
             "Разговор стал длиннее, чем модель может прочитать. Начните новый чат или выберите модель с большим "
-            "контекстом; у локальной модели контекст можно поднять: «Настройка моделей → Запуск в llama-swap → "
+            "контекстом; у локальной модели контекст можно поднять: «Настройка моделей → Запуск модели → "
             "Контекст» (агенту нужно не меньше 32768)."
         ),
     ),

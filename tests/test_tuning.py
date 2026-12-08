@@ -1221,7 +1221,7 @@ def test_guessing_ahead_that_does_not_start_is_passed_over_or_taken_back(hub, se
     server.write_text(changed, encoding="utf-8")
     old = asyncio.run(tuner(hub, measured={"q8_0": [(512, 900, 40)]}, draft=draft).tune("big"))
     assert old["spec"] == {"status": "unsupported",  # 12д: where the build that can is got - its folder has no number
-                           "advice": "обновите сборку llama.cpp в мастере первого запуска"}  # fmt: skip
+                           "advice": "обновите движок в «Первом запуске»"}  # fmt: skip
 
 
 def test_a_draft_llama_cpp_does_not_take_is_not_measured(hub, setup, spec_server):  # noqa: F811
@@ -1641,10 +1641,10 @@ models:
       --port ${{PORT}}
 """  # fmt: skip
 
-    newest = "нужна сборка новее: «Поставить самую новую» в мастере первого запуска"
-    for folder, words in (("b90-cuda-13", "поставьте проверенную сборку b100: «Обновить движок» в мастере первого "
-                                          "запуска"), ("b100-cuda-13", newest), ("b120-cuda-13", newest),
-                          ("my-own", "обновите сборку llama.cpp в мастере первого запуска")):  # fmt: skip
+    newest = "нужна версия движка новее: «Поставить самую новую» в «Первом запуске»"
+    for folder, words in (("b90-cuda-13", "поставьте проверенную версию движка: «Обновить движок» в «Первом "
+                                          "запуске»"), ("b100-cuda-13", newest), ("b120-cuda-13", newest),
+                          ("my-own", "обновите движок в «Первом запуске»")):  # fmt: skip
         text = config(folder)
         with pytest.raises(tuning.TuneError) as bench:
             tuning.bench_path(text)

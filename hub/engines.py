@@ -267,15 +267,16 @@ def build_state(current: str, checked: str) -> str:
 def advice(server: Path | None) -> str:
     """Where a build with what this llama.cpp lacks is got (12д), by its number against the checked one: older - the
     checked one («Обновить движок»); the checked one or newer - the newest («Поставить самую новую»); a build whose
-    number is not known - the wizard. Blocking: a look at the build's folder."""
+    number is not known - the wizard. Blocking: a look at the build's folder. In the window's words (DirectorIssues
+    193): the advice stands in the models' sheet - «версия движка», no build number (the wizard says it under
+    «Подробнее»)."""
     running = running_build(server) if server else None
     state = build_state((running or {}).get("tag", ""), LLAMA_TAG)
     if state == "older":
-        return tr("поставьте проверенную сборку {checked}: «Обновить движок» в мастере первого запуска",
-                  checked=LLAMA_TAG)  # fmt: skip
+        return tr("поставьте проверенную версию движка: «Обновить движок» в «Первом запуске»")
     if state in ("checked", "newer"):
-        return tr("нужна сборка новее: «Поставить самую новую» в мастере первого запуска")
-    return tr("обновите сборку llama.cpp в мастере первого запуска")
+        return tr("нужна версия движка новее: «Поставить самую новую» в «Первом запуске»")
+    return tr("обновите движок в «Первом запуске»")
 
 
 def server_in(folder: Path) -> Path:

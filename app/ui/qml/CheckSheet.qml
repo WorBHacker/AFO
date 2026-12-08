@@ -44,8 +44,9 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                 title: modelData.title
                 hint: said
                 warn: modelData.advice !== "" && modelData.tone !== "ok"
-                more: modelData.advice !== "" ? [modelData.text, modelData.advice].filter(s => s).join("\n")
-                                              : cut ? modelData.text : ""
+                // the programs' names, paths and addresses (`detail`) only here (DirectorIssues 193)
+                more: (modelData.advice !== "" ? [modelData.text, modelData.advice, modelData.detail]
+                                               : [cut ? modelData.text : "", modelData.detail]).filter(s => s).join("\n")
                 TextMetrics { id: measure; font.family: Theme.uiFont; font.pixelSize: Theme.font.sm; text: line.said }
                 Row {
                     id: mark

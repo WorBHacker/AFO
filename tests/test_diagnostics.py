@@ -90,7 +90,7 @@ models:
     assert lines["ripgrep"]["advice"].endswith("когда будет связь (сейчас: нет связи с GitHub (ConnectError)).")
     assert lines["hub"]["ok"] and lines["llama-swap"]["ok"] is False and "Запуск" in lines["llama-swap"]["advice"]
     assert lines["config"]["ok"] and "моделей — 1" in lines["config"]["text"]
-    assert lines["gpu"]["ok"] is None and "сборка для процессора" in lines["gpu"]["advice"]
+    assert lines["gpu"]["ok"] is None and "вариант для процессора" in lines["gpu"]["advice"]
     assert "CUDA 13.3" in lines["gpu"]["text"] and "RTX 4060 (8 ГБ)" in lines["gpu"]["text"]
     assert lines["memory"]["ok"] is None and "файл подкачки ≈ 4 ГБ" in lines["memory"]["text"]
     # pictures and videos (29.2): what this computer can make, before the engine is there

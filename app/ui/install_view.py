@@ -46,15 +46,16 @@ TONES = {"gpu": "ok", "tight": "warn", "split": "warn", "split_moe": "warn", "cp
 FOREIGN_FIT = N_("не для этой видеокарты: формат для видеокарт AMD (ROCm), движок AFO его не читает")
 TONES_PICTURES = {"fast": "ok", "slow": "warn", "no": "error"}  # no: a video model where videos are the cloud's
 STATUS = {"queued": N_("в очереди"), "downloading": N_("загружается"), "paused": N_("на паузе"),
-          "trialwait": N_("ждёт пробного запуска"), "configuring": N_("записываю в llama-swap"),
+          "trialwait": N_("ждёт пробного запуска"), "configuring": N_("добавляю в движок"),
           "trial": N_("пробный запуск"), "added": N_("добавлена, не проверена"), "done": N_("установлена"),
           "failed": N_("не вышло"), "cancelled": N_("отменена"), "removed": N_("удалена")}  # fmt: skip
-LOST = N_("нет в config.yaml")  # 34.4: «установлена», but its block is gone from llama-swap's config
-LOST_WHY = N_("Модель убрана из config.yaml llama-swap: в чате её нет. «Вернуть в llama-swap» запишет её снова.")
+# 34.4: «установлена», but its block is gone from llama-swap's config - said as the engine (DirectorIssues 193)
+LOST = N_("убрана из движка")
+LOST_WHY = N_("Модель убрана из настроек движка: в чате её нет. «Вернуть в движок» запишет её снова.")
 # a model in the config that did not lie on the graphics card whole (0.1.16 step 11б)
 SPLIT_ADVICE = N_("Поместилась не вся: часть в обычной памяти — в несколько раз медленнее. Меньшие модели: «Поиск» → "
                   "размер «поместится».")  # fmt: skip
-LOST_ACTIONS = [("resume", N_("Вернуть в llama-swap"), "primary"), ("remove", N_("Удалить"), "danger")]
+LOST_ACTIONS = [("resume", N_("Вернуть в движок"), "primary"), ("remove", N_("Удалить"), "danger")]
 ACTIONS = {
     "queued": [("pause", N_("Пауза"), "plain"), ("cancel", N_("Отменить"), "danger")],
     "downloading": [("pause", N_("Пауза"), "plain"), ("cancel", N_("Отменить"), "danger")],
@@ -559,7 +560,7 @@ def scan_text(found: dict[str, Any]) -> str:
         return tr("Найдено моделей: {count}. Список хранится до следующего поиска.",
                   count=len(found.get("models") or []))  # fmt: skip
     return tr("Модели, что уже лежат на ваших дисках: LM Studio, Ollama, скачанные вручную. Поиск идёт по всем дискам "
-              "в фоне и может занять несколько минут; модель добавляется в llama-swap прямо оттуда, где лежит, без "
+              "в фоне и может занять несколько минут; модель добавляется прямо оттуда, где лежит, без "
               "копии.")  # fmt: skip
 
 
@@ -1290,7 +1291,7 @@ class InstallView(QObject):
         def done(result: dict[str, Any]) -> None:
             job = result.get("job") or {}
             self._upsert(job)
-            self.app.flash(tr("«{name}» добавляется в llama-swap; проверить её — «Пробный запуск»",
+            self.app.flash(tr("«{name}» добавляется к локальным моделям; проверить её — «Пробный запуск»",
                               name=job.get("name", "")))  # fmt: skip
             self.loadLocal()
 
@@ -1653,18 +1654,18 @@ class InstallView(QObject):
 
             def decide(yes: bool) -> None:
                 if yes:
-                    gone = tr("«{name}» удалена: файлы и запись в llama-swap", name=job["name"])
-                    kept = tr("«{name}» убрана из llama-swap, файл остался на диске", name=job["name"])
+                    gone = tr("«{name}» удалена вместе с файлами", name=job["name"])
+                    kept = tr("«{name}» убрана из локальных моделей, файл остался на диске", name=job["name"])
                     said = gone if own else kept
                     self._do(job, lambda: self.app.client.install_remove(job["model_id"]), said)
 
             if not own:  # found on the drives: the file is the person's (15.1)
-                text = tr("Её запись в config.yaml llama-swap удалится (копия конфига останется рядом); файл модели "
-                          "останется на диске, где лежал.")  # fmt: skip
+                text = tr("Её запись уйдёт из настроек движка (прежние останутся копией рядом); файл модели останется "
+                          "на диске, где лежал.")  # fmt: skip
             else:
                 text = tr(
-                    "Её файлы ({size}) удалятся с диска, запись в config.yaml llama-swap — тоже "
-                    "(копия конфига останется рядом).",
+                    "Её файлы ({size}) удалятся с диска, а запись — из настроек движка (прежние останутся копией "
+                    "рядом).",
                     size=gb(job["total_bytes"]),
                 )
             self.app._ask(tr("Удалить модель «{name}»?", name=job["name"]), text, tr("Удалить"), decide)
@@ -1737,7 +1738,7 @@ class InstallView(QObject):
                 if advice := advice_of(job):
                     self.app.flash(tr("«{name}» добавлена. {advice}", name=job.get("name"), advice=advice))
                 self.app.load_models()
-                self.loadLocal()  # its row says «в llama-swap: …»
+                self.loadLocal()  # its row says «Добавлена»
             self.changed.emit()
         elif kind == "install.progress":
             if not any(j["id"] == payload.get("id") for j in self._jobs) and not self._jobs_loading:

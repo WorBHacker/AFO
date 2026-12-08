@@ -4377,8 +4377,8 @@ def test_a_config_chosen_while_llama_swap_runs_says_it_waits_for_a_restart(qapp)
             self.started |= {"llama_swap_config": r"D:\new\config.yaml", "llama_swap_config_source": "chosen",
                              "llama_swap_config_found": True, "llama_swap_config_running": r"C:\old\config.yaml",
                              "llama_swap_restart": False,
-                             "llama_swap_restart_why": "через этот llama-swap работает другой хаб AFO (порт 8766) — "
-                                                       "его не трогаю"}  # fmt: skip
+                             "llama_swap_restart_why": "через этот движок работает другой хаб AFO — его не "
+                                                       "трогаю"}  # fmt: skip
 
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
     try:
@@ -4392,32 +4392,33 @@ def test_a_config_chosen_while_llama_swap_runs_says_it_waits_for_a_restart(qapp)
         line = quick.window.findChild(QObject, "llamaSwapOldConfig")
         restart = quick.window.findChild(QObject, "restartLlamaSwap")
         assert line is not None and line.property("visible")  # the old code: no such line
-        # «План исправлений мелочей», step О8 г: not AFO's to restart - the line says why, its button is not there
-        assert line.property("text") == ("llama-swap сейчас работает со старым конфигом (C:\\old\\config.yaml). "
-                                         "Новый вступит в силу после перезапуска llama-swap. Перезапустить отсюда "
-                                         "нельзя: через этот llama-swap работает другой хаб AFO (порт 8766) — его не "
-                                         "трогаю.")  # fmt: skip
+        row = line.parentItem().parentItem()  # the row: its line under the title, its «Подробнее»
+        # «План исправлений мелочей», step О8 г: not AFO's to restart - the line says why, its button is not there;
+        # (DirectorIssues 193) in the engine's words, the old file's path under «Подробнее»
+        assert line.property("text") == "Движок работает со старым файлом настроек"
+        assert row.property("hint") == "Перезапустить отсюда нельзя: через этот движок работает другой хаб AFO — его " \
+                                       "не трогаю."  # fmt: skip
+        assert "C:\\old\\config.yaml" in row.property("more")
         assert not restart.property("visible")  # not AFO's to restart (another copy goes through it, or not its own)
         app._set_autostart({**app.autostart, "llama_swap_restart": True, "llama_swap_restart_why": ""})
         QApplication.processEvents()
         assert restart.property("visible")
-        assert line.property("text") == ("llama-swap сейчас работает со старым конфигом (C:\\old\\config.yaml). "
-                                         "Новый вступит в силу после перезапуска llama-swap.")  # fmt: skip
+        assert row.property("hint") == "Новый вступит в силу после перезапуска движка"
         click(quick.window, restart)
-        assert app.question["title"] == "Перезапустить llama-swap?" and not [e for e in client.log if e[0] ==
-                                                                              "restart llama-swap"]  # fmt: skip
+        assert app.question["title"] == "Перезапустить движок?" and not [e for e in client.log if e[0] ==
+                                                                         "restart llama-swap"]  # fmt: skip
         app.answer(True)
         wait_until(lambda: not app.bg.busy and ("restart llama-swap",) in client.log)
         assert not line.property("visible") and not restart.property("visible")
-        assert app.flashText == "llama-swap перезапущен с конфигом D:\\new\\config.yaml"
+        assert app.flashText == "Движок перезапущен с новым файлом настроек"
         # refused: the hub's words
-        client.restart_llama_swap = lambda: (_ for _ in ()).throw(HubError("llama-swap запущен не AFO", status=409))
+        client.restart_llama_swap = lambda: (_ for _ in ()).throw(HubError("движок запущен не AFO", status=409))
         app._set_autostart({**app.autostart, "llama_swap_config_running": r"C:\old\config.yaml",
                             "llama_swap_restart": True})  # fmt: skip
         app.restartLlamaSwap()
         app.answer(True)
         wait_until(lambda: not app.bg.busy and app.flashError)
-        assert app.flashText == "llama-swap не перезапущен: llama-swap запущен не AFO"
+        assert app.flashText == "Движок не перезапущен: движок запущен не AFO"
         assert quick.warnings == []
     finally:
         quick.close()
@@ -5042,7 +5043,7 @@ def test_model_setup_fields_back_and_forth():
     items = ms.choices(models, "llama-swap/coder")
     assert [i.get("section") or i["name"] for i in items] == [
         "Все модели — общий системный промпт",
-        "Локальные · llama-swap",
+        "Локальные",  # 193: the program's name was here
         "Coder",
         "Claude",
         "Claude Opus 5.5",
@@ -5829,7 +5830,7 @@ def test_feed_rows():
                                     ("llama_swap.started", {"ready": True})]}  # fmt: skip
     assert titles == {"secrets.changed": "Подключение «Google Gemini» задано",
                       "connections.denied": "Неверный пароль подключений",
-                      "llama_swap.started": "Хаб запустил llama-swap"}  # fmt: skip
+                      "llama_swap.started": "Хаб запустил движок"}  # fmt: skip
 
 
 def test_the_feed(app):
@@ -7691,7 +7692,7 @@ def test_tuning_by_measurement_in_the_models_sheet(app):
     from app.ui import model_setup as ms
 
     state = {"job": {"status": "idle", "queue": []}, "results": {}, "auto": True}
-    assert "замерит на этом компьютере" in ms.tune_text(state, "big")
+    assert "замерит скорость модели на этом компьютере" in ms.tune_text(state, "big")  # not «llama-bench» (193)
     measuring = {"status": "measuring", "model_id": "big", "done": 3, "total": 12}
     assert ms.tune_text({**state, "job": measuring}, "big") == "Замер настроек: 3 из 12…" + UNLOADED
     assert ms.tune_text({**state, "job": {"status": "waiting", "model_id": "big"}}, "big").startswith("Жду")
@@ -7800,10 +7801,10 @@ def test_a_local_models_launch_in_the_window(app):
     wait_until(lambda: not app.bg.busy and not setup.launchBusy)
     launched = next(c for c in reversed(app.client.model_calls) if c[0] == "launch")
     assert launched == ("launch", "big", {"context": 262144, "gpu_layers": "auto"})
-    assert "llama-swap перечитал" in setup.launchStatus and not setup.launchDirty
+    assert "движок перечитал настройки" in setup.launchStatus and not setup.launchDirty
     setup.trialLaunch()
     wait_until(lambda: not app.bg.busy and not setup.launchBusy)
-    assert "не запустилась — конфиг возвращён из config.yaml.bak-1" in setup.launchStatus
+    assert "не запустилась — прежние настройки запуска возвращены" in setup.launchStatus
     gone = "копии прежних настроек (config.yaml.bak-1) уже нет — настройки модели остались как записаны"
     app.client.trial_llama_model = lambda model_id: {"ok": False, "error": "не поднялась", "not_restored": gone}
     setup.trialLaunch()  # ВО15: nothing was put back - the sheet says so, in the hub's words
@@ -8239,7 +8240,7 @@ def test_the_agent_mode_in_the_window(qapp):
         run = next(r for r in view._runs if r["id"] == "auto1")
         run["detail"] = "llama-swap: HTTP 400: request (15961 tokens) exceeds the available context size (8192 tokens)"
         assert view.task["detailPlain"].startswith("Разговор не помещается в модель — ")
-        assert "Запуск в llama-swap → Контекст" in view.task["detailPlain"]
+        assert "Запуск модели → Контекст" in view.task["detailPlain"]  # the card's name (193)
         run["detail"] = ""
         assert view.task["detailPlain"] == ""
         assert quick.window.findChild(QObject, "agentQuestion").property("visible")
@@ -10246,9 +10247,10 @@ def test_choosing_where_llama_swap_is(qapp):
         url, path = picked("E:/models/swap.yaml", "/Users/me/models/swap.yaml")
         app.chooseLlamaSwap("llama_swap_config", url)
         wait_until(lambda: not app.bg.busy and app.autostart["llama_swap_config"] == path)
-        assert app.flashText == f"Конфиг llama-swap: {path}"
+        assert app.flashText == "Файл настроек движка выбран"  # 193: the path is in its row, not in the flash
         app.chooseLlamaSwap("llama_swap_start", "")
         wait_until(lambda: not app.bg.busy and app.autostart.get("llama_swap_start") == "")
+        wait_until(lambda: app.flashText == "Программа запуска движка — как по умолчанию")
         app.chooseLlamaSwap("login", "x")  # only the two paths
         assert "login" not in [k for k, v in app.autostart.items() if v == "x"]
         for _ in range(10):
@@ -10583,11 +10585,11 @@ def test_the_newest_llama_cpp_build_is_put_only_after_a_warning(qapp):
         QMetaObject.invokeMethod(put, "clicked")
         wait_until(lambda: bool(app.question))
         assert app.question["title"] == "Поставить самую новую версию движка?"
-        assert app.question["confirm"] == "Поставить b12400" and "не проверялась" in app.question["text"]
-        assert app.question["text"] == (
-            "Версия b12400 новее проверенной b11899: AFO на ней не проверялась, что-то может работать иначе. Она "
+        assert app.question["confirm"] == "Поставить самую новую" and "не проверялась" in app.question["text"]
+        assert app.question["text"] == (  # 193: the build numbers are under the row's «Подробнее», not here
+            "Самая новая версия движка новее проверенной: AFO на ней не проверялась, что-то может работать иначе. Она "
             "нужна, если новая модель не запускается на проверенной. Прежняя версия останется рядом, вернуться можно "
-            "кнопкой «Поставить проверенную». Поставить b12400?")  # fmt: skip
+            "кнопкой «Поставить проверенную».")  # fmt: skip
         app.answer(False)
         for _ in range(10):
             QApplication.processEvents()
@@ -15651,7 +15653,7 @@ def test_stopping_the_hub_from_its_sheet_stops_everything_and_says_what_goes(app
     wait_until(lambda: stops and not app.bg.busy)
     assert stops == [True]
     assert asked["title"] == "Остановить хаб?" and asked["confirm"] == "Остановить"
-    assert "модели выгрузятся" in asked["text"] and "llama-swap" in asked["text"] and "на паузу" in asked["text"]
+    assert "модели выгрузятся" in asked["text"] and "движок" in asked["text"] and "на паузу" in asked["text"]
 
 
 def test_stopping_the_hub_asks_about_unsaved_edits_first(qapp):
@@ -16188,7 +16190,7 @@ def test_models_found_on_the_drives_are_listed_and_added(app):
     assert gemma["note"] == "3,3 ГБ · понимает картинки · Ollama" and gemma["inConfig"] == "gemma3"
     view.addLocal(qwen["path"], qwen["projector"], qwen["name"])
     wait_until(lambda: ("local", qwen["path"], "", "Qwen3-8B-Q4_K_M") in app.client.install_calls)
-    wait_until(lambda: "«Qwen3-8B-Q4_K_M» добавляется в llama-swap" in app._flash)  # 34.5: no trial said
+    wait_until(lambda: "«Qwen3-8B-Q4_K_M» добавляется к локальным моделям" in app._flash)  # 34.5: no trial said
     view.addLocal(gemma["path"], gemma["projector"], gemma["name"])  # 34.2: its id comes from Ollama's name
     wait_until(lambda: ("local", gemma["path"], gemma["projector"], "gemma3:4b") in app.client.install_calls)
     view.addFile("file:///D:/LLM/other.gguf")  # «Добавить файл…»: any GGUF on this computer, by its file's name
@@ -16254,9 +16256,9 @@ def test_an_install_gone_from_the_config_and_one_waiting_for_the_card_say_so():
             "files": [{"path": "sha256-bb", "role": "model"}], "own_files": 0, "error": "", "trial": {},
             "status": "done", "lost": True}  # fmt: skip
     lost = job_rows([base])[0]
-    assert lost["statusWords"] == "нет в config.yaml" and "убрана из config.yaml" in lost["error"]
+    assert lost["statusWords"] == "убрана из движка" and "убрана из настроек движка" in lost["error"]  # 193
     assert [(a["id"], a["label"]) for a in lost["actions"]] == [
-        ("resume", "Вернуть в llama-swap"), ("show", SHOWN), ("remove", "Удалить")]  # fmt: skip
+        ("resume", "Вернуть в движок"), ("show", SHOWN), ("remove", "Удалить")]  # fmt: skip
     kept = job_rows([{**base, "lost": False}])[0]
     assert kept["statusWords"] == "установлена" and kept["error"] == ""
     waiting = {**base, "lost": False, "status": "trialwait", "own_files": 1, "total_bytes": 9, "done_bytes": 9}
@@ -16398,7 +16400,8 @@ def test_a_long_llama_swap_id_stays_out_of_the_rows_text(qapp):
         def left(item):
             return item.mapToScene(QPointF(0, 0)).x()
 
-        assert said.property("text") == f"в llama-swap: {blob}" and said.property("truncated")
+        # (DirectorIssues 193) the line says «Добавлена»; the id - the name in the engine's file - on the pointer
+        assert said.property("text") == "Добавлена" and not said.property("truncated")
         assert said.width() <= 0.4 * row.width() + 1 and left(said) + said.width() <= left(row) + row.width()
         shown = [t for t in note.childItems() if t.isVisible()]
         assert [t.property("text") for t in shown] == ["7,5 ГБ · Q4_K_M · Ollama",
@@ -16563,11 +16566,11 @@ def test_guessing_ahead_in_the_models_sheet(app):
     assert said(nothing, plain) == ("Угадывание вперёд не дало выигрыша — выключено (ответ 40 ток/с). Черновой "
                                     "модели не хватило 0,4 ГБ видеопамяти; с контекстом 16 тыс. она поместится — его "
                                     "можно уменьшить выше.", "")  # fmt: skip
-    assert said({"status": "unsupported"}, plain)[0].startswith("Эта сборка llama.cpp не умеет угадывать вперёд")
-    newest = "нужна сборка новее: «Поставить самую новую» в мастере первого запуска"  # 12д: the hub's
+    assert said({"status": "unsupported"}, plain)[0].startswith("Эта версия движка не умеет угадывать вперёд")
+    newest = "нужна версия движка новее: «Поставить самую новую» в «Первом запуске»"  # 12д: the hub's (193: plain)
     assert said({"status": "unsupported", "advice": newest}, plain) == (
-        "Эта сборка llama.cpp не умеет угадывать вперёд — нужна сборка новее: «Поставить самую новую» в мастере "
-        "первого запуска.", "")  # fmt: skip
+        "Эта версия движка не умеет угадывать вперёд — нужна версия движка новее: «Поставить самую новую» в «Первом "
+        "запуске».", "")  # fmt: skip
     assert said({"status": "failed", "error": "не встала"}, plain) == ("Ускорение не подобрано: не встала", "error")
     assert said(draft, plain)[0].startswith("Угадывание вперёд не настроено")  # taken off by hand since: as it is
     coming = {"model_id": "big", "name": "Qwen3 0.6B", "done": 300 * 1024**2, "total": 767 * 1024**2}
@@ -16637,7 +16640,7 @@ def test_where_the_experts_are_in_the_models_sheet(app):
 
     state = {"job": {"status": "idle", "queue": []}, "results": {}, "auto": True}
     assert ms.moe_text(state, "big", LLAMA[1]) == ("", "")  # no experts: no line
-    assert ms.moe_text(state, "big", moe) == ("Эксперты MoE: как раскладывает llama.cpp (--fit).", "")
+    assert ms.moe_text(state, "big", moe) == ("Эксперты MoE: как раскладывает движок.", "")  # 193
     tuned = {**moe, "gpu_layers": "all", "n_cpu_moe": 14}
     found = {"status": "better", "kind": "layers", "before": {"tg": 102.4, "pp": 1455.0},
              "after": {"tg": 110.6, "pp": 1425.0},
@@ -16650,8 +16653,8 @@ def test_where_the_experts_are_in_the_models_sheet(app):
                            "1425 ток/с.", "ok")  # fmt: skip
     same = {**found, "status": "same", "kind": "now", "after": found["before"],
             "placed": {"gpu_layers": "auto", "cpu_moe": False, "n_cpu_moe": 0, "moe_cache_mib": 0}}  # fmt: skip
-    assert said(same, moe) == ("Эксперты MoE: быстрее всего как сейчас — как раскладывает llama.cpp (--fit) "
-                               "(ответ 102 ток/с).", "")  # fmt: skip
+    assert said(same, moe) == ("Эксперты MoE: быстрее всего как сейчас — как раскладывает движок (ответ 102 ток/с).",
+                               "")  # fmt: skip
     assert said(found, placed) == ("Эксперты MoE: все в ОЗУ, их кэш 7,8 ГБ на видеокарте.", "")  # changed since
     assert said({"status": "failed", "error": "не встала"}) == ("Эксперты MoE не подобраны: не встала", "error")
     measuring = {"status": "measuring", "model_id": "big", "step": "moe", "done": 1, "total": 4}
@@ -16869,7 +16872,7 @@ def test_writing_a_model_larger_than_the_card_asks_first(qapp):
         app.answer(True)  # «Записать всё равно»
         wait_until(lambda: not app.bg.busy and not setup.launchBusy)
         assert written() == [("launch", "big", {"context": 16384})]
-        assert "llama-swap перечитал" in setup.launchStatus
+        assert "движок перечитал" in setup.launchStatus
 
         client.llama_reserve = 1.0  # the user's card: 15 GB for models - it fits, written at once
         app._set_models(big)
@@ -16916,14 +16919,15 @@ def test_the_sheets_line_that_llama_swap_does_not_answer_goes_once_it_answers(ap
     setup.setLaunch("context", "16384")
     setup.saveLaunch()
     wait_until(lambda: not app.bg.busy and not setup.launchBusy)
-    assert setup.launchStatus.startswith("Записано, но не проверено: llama-swap не отвечает")
+    # 193: the engine in AFO's words; the copy's path («config.yaml.bak-7») is the hub's log's
+    assert setup.launchStatus.startswith("Записано, но не проверено: движок не отвечает")
     send(app, "system.status", STATUS)  # up again, but no «down» seen since the write: as it was
     assert setup.launchStatus.startswith("Записано, но не проверено")
     send(app, "system.status", {**STATUS, "local": {"reachable": False, "running": []}})
     assert setup.launchStatus.startswith("Записано, но не проверено")
     send(app, "system.status", STATUS)  # down, then up
-    assert setup.launchStatus.startswith("Записано, llama-swap снова отвечает") and "config.yaml.bak-7" in (
-        setup.launchStatus)  # fmt: skip
+    assert setup.launchStatus.startswith("Записано, движок снова отвечает")
+    assert "config.yaml" not in setup.launchStatus
 
     setup.setLaunch("context", "32768")
     setup.saveLaunch()
@@ -21358,6 +21362,150 @@ def test_a_full_scrollback_keeps_the_terminal_at_its_end_and_the_window_still(qa
         before = len(frames)
         idle(0.6)
         assert len(frames) - before <= 1, len(frames) - before  # the old code: a frame every 16 ms
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_window_says_the_engine_not_its_programs_names(qapp):
+    """DirectorIssues 193 (found at Д2.8, 2026-12-08): the settings pages were made plain, but the lines Python and the
+    hub write still said development words to the person - the model's row in «Настройка моделей» («Локальные ·
+    llama-swap · llama-swap/big»), its launch card («Запуск в llama-swap»), the tuning's line («llama-bench той же
+    сборки llama.cpp»), the line after a write («llama-swap перечитал конфиг. Копия прежнего — config.yaml.bak-…»),
+    «в llama-swap: <id>» in «Установка моделей → На этом компьютере», the events feed («Хаб запустил llama-swap»,
+    «logs/llama-swap.out.log»), the restart's question («Перезапустить llama-swap?»), the system check's names
+    («Локальные модели (llama-swap)») and the hub's refusal under the wizard's «Не вышло». Now each says «движок»,
+    «файл настроек движка», «Запуск модели»; the program's name, the id, the paths wait under «Подробнее» where the row
+    has one. Real QML, the hub's own check lines."""
+    from PySide6.QtCore import Q_ARG, QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+    from hub import diagnostics
+
+    development = re.compile(r"llama-swap|llama\.cpp|llama-bench|llama-server|config\.yaml|конфиг|\bb\d{3,}\b",
+                             re.IGNORECASE)  # fmt: skip
+
+    class Client(FakeClient):
+        def feed(self, *, limit=100, before=None, project_id="", types=""):
+            events = [{"id": 3, "ts": "2026-12-08T10:02:00.000Z", "type": "llama_swap.started", "project_id": None,
+                       "payload": {"ready": False}},
+                      {"id": 2, "ts": "2026-12-08T10:01:00.000Z", "type": "autostart.changed", "project_id": None,
+                       "payload": {"login": False, "llama_swap": True}},
+                      {"id": 1, "ts": "2026-12-08T10:00:00.000Z", "type": "autostart.changed", "project_id": None,
+                       "payload": {"login": True, "llama_swap": False}}]  # fmt: skip
+            return {"events": events, "more": False}
+
+        def support_check(self):  # the hub's own lines: llama-swap answering, and not
+            return {"lines": [diagnostics.llama_swap_line("http://127.0.0.1:8080", True, None),
+                              diagnostics.llama_swap_line("http://127.0.0.1:8080", False, None)]}  # fmt: skip
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = Client()
+        client.found = {"job": {"status": "done"}, "models": [
+            {"name": "Qwen3-8B-Q4_K_M", "path": "D:\\models\\Qwen3-8B-Q4_K_M.gguf", "size": 5_000_000_000,
+             "quant": "Q4_K_M", "projector": "", "source": "lmstudio", "verdict": "gpu",
+             "words": "помещается в видеопамять — быстро", "in_config": "qwen3-8b"}]}  # fmt: skip
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.models)
+        app._set_models([*MODELS, {"id": "llama-swap/big", "model_ref": "big", "name": "Big", "locality": "local",
+                                   "provider": "llama-swap", "prices": {}}])  # fmt: skip
+        window.resize(1440, 900)
+        window.show()
+
+        def seen(root):
+            """Every visible line below `root` (a popup's: below its content): titles, the lines under them, buttons'
+            labels, said lines."""
+            window.grabWindow()
+            root = root if root.inherits("QQuickItem") else root.property("contentItem")
+            return [i.property("text") for i in items_below(root)
+                    if i.isVisible() and i.inherits("QQuickText") and i.property("text")]  # fmt: skip
+
+        def said(texts):
+            return [t for t in texts if development.search(str(t))]
+
+        def shut(sheet):
+            QMetaObject.invokeMethod(sheet, "close")
+            wait_until(lambda: not sheet.property("opened"))
+
+        # «Настройка моделей» of a local model: its row, its menu, its launch card, the tuning's line
+        sheet, setup = window.findChild(QObject, "modelsSheet"), app.model_setup
+        QMetaObject.invokeMethod(sheet, "openFor", Q_ARG("QVariant", "llama-swap/big"))
+        wait_until(lambda: sheet.property("opened") and setup.modelId == "llama-swap/big" and not setup.loading
+                   and setup.launch.get("editable") and not app.bg.busy)  # fmt: skip
+        assert said([i.get("section") or i.get("name") or "" for i in setup.choices]) == []  # «Локальные · llama-swap»
+        assert said(seen(sheet)) == []  # the old: «Локальные · llama-swap · llama-swap/big», «Запуск в llama-swap» …
+        assert setup.subtitle.startswith("Локальные")
+        setup.setLaunch("context", "16384")
+        setup.saveLaunch()
+        wait_until(lambda: not app.bg.busy and not setup.launchBusy and setup.launchStatus)
+        assert said([setup.launchStatus, *seen(sheet)]) == []  # the old: «llama-swap перечитал конфиг … config.yaml…»
+        model = next(r for r in items_below(sheet) if r.property("settingRow") and r.property("title") == "Модель")
+        click(window, item_named(model, "rowMore"))  # the id is there, under «Подробнее»
+        more = item_named(model, "rowMoreText")
+        wait_until(lambda: more.isVisible())
+        assert "llama-swap/big" in more.property("text")
+        shut(sheet)
+
+        # the controller's questions: the engine's restart, the hub's stop
+        app.restartLlamaSwap()
+        assert said([app.question["title"], app.question["text"], app.question["confirm"]]) == []
+        app.answer(False)
+        app.stopHub()
+        assert said([app.question["title"], app.question["text"]]) == []  # the old: «…llama-swap, который запускает…»
+        app.answer(False)
+
+        # «Установка моделей → На этом компьютере»: a model already in the engine, the words before a search
+        view, sheet = app.install_view, window.findChild(QObject, "installSheet")
+        app.openUi("install-models")
+        view.setTab("local")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and view.localModels)
+        assert said(seen(sheet)) == []  # the old: «в llama-swap: qwen3-8b», «…добавляется в llama-swap…»
+        assert "Добавлена" in seen(sheet)
+        found = view.localModels[0]
+        view.addLocal(found["path"], found["projector"], found["name"])
+        wait_until(lambda: not app.bg.busy and app.flashText.startswith("«Qwen3-8B-Q4_K_M»"))
+        assert said([app.flashText]) == []  # the old: «добавляется в llama-swap»
+        lost = install_view.job_rows([{"id": "j1", "name": "Gemma", "model_id": "gemma", "repo": "", "folder": "C:\\m",
+                                       "files": [], "own_files": 0, "error": "", "trial": {}, "status": "done",
+                                       "lost": True}])[0]  # fmt: skip
+        assert said([lost["statusWords"], lost["error"], *(a["label"] for a in lost["actions"])]) == []
+        shut(sheet)
+
+        # the events feed
+        sheet = window.findChild(QObject, "feedSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and app.feed.items)
+        lines = seen(sheet)
+        assert "Хаб запустил движок" in lines and said(lines) == []  # the old: «Хаб запустил llama-swap», its log
+        shut(sheet)
+
+        # the system check: the hub's lines - the program and its address under «Подробнее»
+        sheet = window.findChild(QObject, "checkSheet")
+        app.openUi("check-system")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and app.check_view.lines)
+        assert said(seen(sheet)) == []  # the old: «Локальные модели (llama-swap)», «Хаб сам запускает llama-swap»
+        line = next(r for r in items_below(sheet) if r.property("settingRow") and r.property("hint") == "отвечает")
+        click(window, item_named(line, "rowMore"))
+        more = item_named(line, "rowMoreText")
+        wait_until(lambda: more.isVisible())
+        assert "llama-swap, http://127.0.0.1:8080" in more.property("text")
+        shut(sheet)
+
+        # the wizard: the hub's refusal under «Не вышло» - its whole word under «Подробнее»
+        client.setup = {**client.setup, "needed": True, "answering": False, "folder": "C:/Users/u/AFO/engines",
+                        "engine": {"config_found": False}, "cards": [{"name": "RTX 4060", "vendor": "nvidia",
+                                                                      "vram_gib": 8.0}],
+                        "build": {"build": "cuda-13", "card": "RTX 4060", "why": "NVIDIA"},
+                        "builds": {"cuda-13": "NVIDIA, CUDA 13", "cpu": "только процессор"},
+                        "job": {"status": "failed", "error": "llama-swap не запустился: порт 8080 занят"}}  # fmt: skip
+        sheet = window.findChild(QObject, "wizardSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and app.setup_view.jobStatus == "failed")
+        assert said(seen(sheet)) == []  # the old: «llama-swap не запустился: порт 8080 занят» under «Не вышло»
+        failed = next(r for r in items_below(sheet) if r.property("settingRow") and r.property("title") == "Не вышло")
+        assert failed.property("hint") == "Движок не установлен" and "llama-swap" in failed.property("more")
         assert quick.warnings == []
     finally:
         quick.close()

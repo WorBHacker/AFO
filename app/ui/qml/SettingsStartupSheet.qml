@@ -45,7 +45,7 @@ SettingsPage {
             title: qsTr("Крестик прячет окно в трей")
             hint: App.hasTray ? qsTr("AFO работает дальше") : qsTr("Значка в трее сейчас нет — крестик закрывает окно.")
             warn: !App.hasTray
-            more: qsTr("«Выход» в меню трея останавливает всё: окно, хаб, модели и llama-swap, который запускает AFO.")
+            more: qsTr("«Выход» в меню трея останавливает всё: окно, хаб, модели и движок, который запускает AFO.")
             OnOff {
                 objectName: "closeToTray"
                 Accessible.name: qsTr("Крестик прячет окно в трей")
@@ -78,14 +78,17 @@ SettingsPage {
         }
     }
 
+    // the engine in AFO's words (DirectorIssues 193): «движок», «файл настроек движка»; the program's name - llama-swap,
+    // its config.yaml - under «Подробнее»
     SettingCard {
-        title: qsTr("llama-swap")
+        title: qsTr("Движок")
         SettingRow {
-            title: qsTr("Хаб сам запускает llama-swap")
-            hint: qsTr("Если тот не отвечает")
+            title: qsTr("Хаб сам запускает движок")
+            hint: qsTr("Если он не отвечает")
+            more: qsTr("Движок — программа llama-swap, которая запускает локальные модели. Хаб запускает её сам, когда она не отвечает.")
             OnOff {
                 objectName: "autostartLlamaSwap"
-                Accessible.name: qsTr("Хаб сам запускает llama-swap")
+                Accessible.name: qsTr("Хаб сам запускает движок")
                 checked: App.autostart.llama_swap !== false
                 onSwitched: (on) => App.setAutostart("llama_swap", on)
             }
@@ -95,7 +98,7 @@ SettingsPage {
             visible: sheet.engineMissing
             title: qsTr("Движок локальных моделей ещё не установлен")
             hint: qsTr("Его скачает и запустит мастер первого запуска")
-            more: qsTr("Если llama-swap у вас уже есть — запустите его или укажите его конфиг и программу ниже.")
+            more: qsTr("Если llama-swap у вас уже есть — запустите его или укажите ниже его файл настроек (config.yaml) и программу.")
             PlainButton {
                 iconName: "sparkle"
                 text: qsTr("Мастер…")
@@ -104,10 +107,12 @@ SettingsPage {
         }
         Repeater {
             model: [
-                { id: "llama_swap_config", name: qsTr("Конфиг llama-swap"), path: App.autostart.llama_swap_config || "",
-                  found: App.autostart.llama_swap_config_found, source: App.autostart.llama_swap_config_source || "" },
-                { id: "llama_swap_start", name: qsTr("Запуск llama-swap"), path: App.autostart.llama_swap_script || "",
-                  found: App.autostart.llama_swap_found, source: App.autostart.llama_swap_script_source || "" }
+                { id: "llama_swap_config", name: qsTr("Файл настроек движка"), path: App.autostart.llama_swap_config || "",
+                  found: App.autostart.llama_swap_config_found, source: App.autostart.llama_swap_config_source || "",
+                  more: qsTr("config.yaml программы llama-swap: какие модели есть и как запускается каждая.") },
+                { id: "llama_swap_start", name: qsTr("Запуск движка"), path: App.autostart.llama_swap_script || "",
+                  found: App.autostart.llama_swap_found, source: App.autostart.llama_swap_script_source || "",
+                  more: qsTr("Программа llama-swap или скрипт, которым хаб запускает движок.") }
             ]
             delegate: SettingRow {
                 id: place
@@ -116,9 +121,10 @@ SettingsPage {
                 title: modelData.name
                        + (modelData.source === "chosen" ? qsTr(" (выбран вами)")
                           : modelData.source === "env" ? qsTr(" (задан переменной окружения)")
-                          : modelData.source === "found" ? qsTr(" (у запущенного llama-swap)") : "")
+                          : modelData.source === "found" ? qsTr(" (у запущенного движка)") : "")
                 hint: (modelData.path || "—") + (lost ? qsTr(" — файла нет") : "")
                 warn: lost
+                more: modelData.more
                 below: true
                 Row {
                     spacing: Theme.gap.sm
@@ -149,45 +155,38 @@ SettingsPage {
         }
         // a config chosen while llama-swap runs: the hub reads it at once, llama-swap at its next start (the settings'
         // audit, Н10); restarted from here only when AFO started it and no other AFO goes through it - else the line
-        // says why (step О8 г: no word why the button was not there)
+        // says why (step О8 г: no word why the button was not there). The old file's path under «Подробнее» (193)
         SettingRow {
+            id: oldConfig
+            readonly property bool may: App.autostart.llama_swap_restart === true
+            readonly property string why: !may && !!App.autostart.llama_swap_restart_why
+                                          ? qsTr("Перезапустить отсюда нельзя: %1.").arg(App.autostart.llama_swap_restart_why) : ""
             visible: !!App.autostart.llama_swap_config_running
-            below: true
-            Column {
-                width: parent.width
-                spacing: Theme.gap.sm
-                Text {
-                    objectName: "llamaSwapOldConfig"
-                    width: parent.width
-                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere  // the words whole, a long path wherever it must
-                    text: qsTr("llama-swap сейчас работает со старым конфигом (%1). Новый вступит в силу после перезапуска llama-swap.")
-                          .arg(App.autostart.llama_swap_config_running || "")
-                          + (App.autostart.llama_swap_restart !== true && !!App.autostart.llama_swap_restart_why
-                             ? " " + qsTr("Перезапустить отсюда нельзя: %1.").arg(App.autostart.llama_swap_restart_why) : "")
-                    color: Theme.p.warn
-                    font.family: Theme.uiFont
-                    font.pixelSize: Theme.font.sm
-                }
-                PlainButton {
-                    objectName: "restartLlamaSwap"
-                    visible: App.autostart.llama_swap_restart === true
-                    enabled: !App.restartingLlamaSwap
-                    iconName: "refresh"
-                    text: App.restartingLlamaSwap ? qsTr("Перезапускаю…") : qsTr("Перезапустить llama-swap")
-                    busy: App.restartingLlamaSwap
-                    onClicked: App.restartLlamaSwap()
-                }
+            title: qsTr("Движок работает со старым файлом настроек")
+            titleName: "llamaSwapOldConfig"
+            hint: why !== "" ? why : qsTr("Новый вступит в силу после перезапуска движка")
+            warn: true
+            more: [qsTr("Новый файл настроек вступит в силу после перезапуска движка."), why,
+                   qsTr("Сейчас движок читает %1.").arg(App.autostart.llama_swap_config_running || "")].filter(s => s).join(" ")
+            PlainButton {
+                objectName: "restartLlamaSwap"
+                visible: oldConfig.may
+                enabled: !App.restartingLlamaSwap
+                iconName: "refresh"
+                text: App.restartingLlamaSwap ? qsTr("Перезапускаю…") : qsTr("Перезапустить движок")
+                busy: App.restartingLlamaSwap
+                onClicked: App.restartLlamaSwap()
             }
         }
     }
     FileDialog {
         id: pathDialog
         property string what
-        title: what === "llama_swap_config" ? qsTr("Конфиг llama-swap") : qsTr("Программа или скрипт запуска llama-swap")
+        title: what === "llama_swap_config" ? qsTr("Файл настроек движка") : qsTr("Программа или скрипт запуска движка")
         fileMode: FileDialog.OpenFile
-        nameFilters: what === "llama_swap_config" ? [qsTr("Конфиг llama-swap (*.yaml *.yml)")]
-                                                   : Qt.platform.os === "osx" ? [qsTr("llama-swap или скрипт (llama-swap *.sh *.command)")]
-                                                   : [qsTr("llama-swap или скрипт (*.exe *.cmd *.bat)")]
+        nameFilters: what === "llama_swap_config" ? [qsTr("Файл настроек движка (*.yaml *.yml)")]
+                                                   : Qt.platform.os === "osx" ? [qsTr("Программа движка или скрипт (llama-swap *.sh *.command)")]
+                                                   : [qsTr("Программа движка или скрипт (*.exe *.cmd *.bat)")]
         onAccepted: App.chooseLlamaSwap(what, selectedFile.toString())
     }
 

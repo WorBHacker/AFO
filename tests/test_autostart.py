@@ -361,7 +361,7 @@ def test_the_window_chooses_the_paths(hub, tmp_path, monkeypatch):  # noqa: F811
     not_swap = tmp_path / "other.yaml"
     not_swap.write_text("name: x\n", encoding="utf-8")
     refused = hub.put("/v1/autostart", json={"llama_swap_config": str(not_swap)})
-    assert "не конфиг llama-swap" in refused.json()["detail"]
+    assert "не файл настроек движка" in refused.json()["detail"]
     back = hub.put("/v1/autostart", json={"llama_swap_config": "", "llama_swap_start": ""}).json()
     assert back["llama_swap_config_source"] == "default" and back["llama_swap_script_source"] == "default"
 
@@ -722,7 +722,7 @@ def test_a_config_chosen_while_llama_swap_runs_is_said_and_llama_swap_is_started
         # said only «после перезапуска llama-swap», with no word why its button was not there)
         off = hub.put("/v1/autostart", json={"llama_swap": False}).json()
         assert off["llama_swap_restart"] is False and off["llama_swap_config_running"] == str(old)
-        assert off["llama_swap_restart_why"] == "выключено «Хаб сам запускает llama-swap»"  # the old code: no such key
+        assert off["llama_swap_restart_why"] == "выключено «Хаб сам запускает движок»"  # the old code: no such key
         hub.put("/v1/autostart", json={"llama_swap": True})
         again = hub.post("/v1/autostart/llama-swap/restart")
         assert again.status_code == 200, again.text

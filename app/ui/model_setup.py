@@ -36,7 +36,8 @@ TOOLS_TRIED = {
     "text": N_("Проба: модель пишет вызовы текстом — хаб их читает, но с проектом надёжнее модель, что вызывает сама."),
     "none": N_("Проба: модель не вызвала инструмент — для работы с проектом возьмите другую."),
 }
-PROVIDERS = {"llama-swap": N_("Локальные · llama-swap"), "anthropic": "Claude", "claude-code": "Claude Code",
+# the local models' provider is the engine: said «Локальные», not by the program's name (DirectorIssues 193)
+PROVIDERS = {"llama-swap": N_("Локальные"), "anthropic": "Claude", "claude-code": "Claude Code",
              "openai": "OpenAI", "gemini": "Gemini", "vertex": "Vertex AI", "deepseek": "DeepSeek",
              "openrouter": "OpenRouter"}  # fmt: skip
 NUMBERS = ("temperature", "top_p", "top_k", "min_p", "repeat_penalty", "max_tokens")
@@ -380,7 +381,7 @@ def experts_words(view: dict[str, Any]) -> str:
         n = int(view["n_cpu_moe"])
         return tr("{n} {layers} в ОЗУ", n=n, layers=presenter.plural(n, "первый слой", "первых слоя", "первых слоёв"))
     if view.get("gpu_layers") == "auto":
-        return tr("как раскладывает llama.cpp (--fit)")
+        return tr("как раскладывает движок")
     return tr("все на видеокарте")
 
 
@@ -506,7 +507,7 @@ def launch_judged(draft: dict[str, str], view: dict[str, Any], vram_total_mib: i
     if _cache_refused(draft, info):  # 0.1.12
         head = next(n for n in (info.get("value_length"), info.get("key_length")) if n and n % 32)
         return tr("Сжатие KV-кэша {type} этой модели не подходит: её голова внимания — {head} значений, а {type} "
-                  "хранит их блоками по 32. llama.cpp её так не запустит — выберите f16.", type=draft["cache_type"],
+                  "хранит их блоками по 32. Движок её так не запустит — выберите f16.", type=draft["cache_type"],
                   head=head), "error"  # fmt: skip
     return found["text"], ESTIMATE_TONES.get(found["verdict"], "")
 
@@ -604,8 +605,8 @@ def spec_text(state: dict[str, Any], model_id: str, launch: dict[str, Any], draf
     kinds = current.get("type") or ""
     if spec.get("status") == "unsupported":  # 12д: the hub says where a build that can is got, by the one running
         if spec.get("advice"):
-            return tr("Эта сборка llama.cpp не умеет угадывать вперёд — {advice}.", advice=spec["advice"]), ""
-        return tr("Эта сборка llama.cpp не умеет угадывать вперёд — обновите её в мастере первого запуска."), ""
+            return tr("Эта версия движка не умеет угадывать вперёд — {advice}.", advice=spec["advice"]), ""
+        return tr("Эта версия движка не умеет угадывать вперёд — обновите движок в «Первом запуске»."), ""
     if spec.get("status") == "failed":
         return tr("Ускорение не подобрано: {error}", error=spec.get("error") or ""), "error"
     if spec.get("status") in ("better", "same") and (spec.get("kind") == "none") == (not kinds):
@@ -702,8 +703,8 @@ def tune_text(state: dict[str, Any], model_id: str) -> str:
         return tr("В очереди на замер.")
     result = (state.get("results") or {}).get(model_id)
     if not result:
-        return tr("AFO замерит на этом компьютере несколько настроек (llama-bench той же сборки llama.cpp) и запишет "
-                  "самые быстрые. Модель на это время выгружается — несколько минут.")  # fmt: skip
+        return tr("AFO замерит скорость модели на этом компьютере с разными настройками и запишет самые быстрые. "
+                  "Модель на это время выгружается — несколько минут.")  # fmt: skip
     when = local_time(result.get("at", ""))
     if result.get("status") == "better":
         return tr("Подобрано {when}: ответ {before} → {after} ток/с, чтение подсказки {pp_before} → {pp_after} ток/с "
@@ -763,7 +764,7 @@ class ModelSetup(QObject):
         self._launch_failed = False  # the launch's status says it went wrong: red
         self._launch_asked = False  # llama-swap's config is being read for this model (stage 40: where its context is)
         self._launch_busy = False
-        self._unanswered: tuple[str, str] | None = None  # «не проверено: llama-swap не отвечает» shown, its backup
+        self._unanswered: str | None = None  # «Записано, но не проверено…» shown (the engine did not answer)
         self._seen_down = False  # llama-swap seen not answering since that line
         # (portion 9, step 5) the tools probe: of which model, its words now, whether they say it failed, going on
         self._probe: tuple[str, str, bool] = ("", "", False)
@@ -797,12 +798,18 @@ class ModelSetup(QObject):
             return tr("Общий системный промпт — перед промптом модели и чата")
         model = self._info.get("model") or self.app.models.get(self._model) or {}
         caps = model.get("capabilities") or {}
-        parts = [provider_name(model.get("provider", "")), self._model]
+        # the model's id («llama-swap/big») under «Подробнее» (DirectorIssues 193), not in the line
+        parts = [provider_name(model.get("provider", "") or self._model.partition("/")[0])]
         if caps.get("context"):
             parts.append(tr("контекст {size}K", size=caps["context"] // 1000))
         if model.get("locality") == "cloud":
             parts += price_words(caps, date.today())
         return " · ".join(p for p in parts if p)
+
+    @Property(str, notify=changed)
+    def subtitleMore(self) -> str:
+        """«Подробнее» of the model's row: the name the hub and the programs through its proxy know it by."""
+        return "" if self._model == GENERAL else tr("Полное имя модели: {id}", id=self._model)
 
     @Property(bool, notify=changed)
     def local(self) -> bool:
@@ -894,20 +901,19 @@ class ModelSetup(QObject):
         return preset_of(self._launch_draft, self._launch, self._vram_mib, self._reserve_gib)
 
     def llama_seen(self, reachable: bool | None) -> None:
-        """The window's look at llama-swap (system.status): the line «Записано, но не проверено: llama-swap не
-        отвечает» stood till the next click even once it answered again (portion 8, step 7; DirectorIssues 47). Now,
-        while the line is still that, llama-swap down and then up says so."""
+        """The window's look at llama-swap (system.status): the line «Записано, но не проверено: …» stood till the
+        next click even once it answered again (portion 8, step 7; DirectorIssues 47). Now, while the line is still
+        that, llama-swap down and then up says so - as the engine (193), the copy's path left to the hub's log."""
         if self._unanswered is None:
             return
-        line, backup = self._unanswered
-        if self._launch_status != line:  # something else was said meanwhile
+        if self._launch_status != self._unanswered:  # something else was said meanwhile
             self._unanswered = None
         elif reachable is False:
             self._seen_down = True
         elif reachable and self._seen_down:
             self._unanswered = None
-            self._launch_status = tr("Записано, llama-swap снова отвечает. Копия прежнего — {backup}. «Проверить "
-                                     "запуск» загрузит модель с новыми настройками.", backup=backup)  # fmt: skip
+            self._launch_status = tr("Записано, движок снова отвечает. «Проверить запуск» загрузит модель с новыми "
+                                     "настройками.")  # fmt: skip
             self.changed.emit()
 
     @Property(bool, notify=changed)
@@ -1048,7 +1054,7 @@ class ModelSetup(QObject):
                 self.changed.emit()
 
         self.app._ask(tr("Модель сейчас отвечает"),
-                      tr("Она отвечает в чате «{chats}». Если записать сейчас, llama-swap перезапустит модель, и ответ "
+                      tr("Она отвечает в чате «{chats}». Если записать сейчас, движок перезапустит модель, и ответ "
                          "оборвётся на полуслове. Можно дождаться конца ответа и записать потом.",
                          chats="», «".join(chats)),
                       tr("Записать сейчас"), decide)  # fmt: skip
@@ -1073,7 +1079,7 @@ class ModelSetup(QObject):
 
     def _write_launch(self, model_id: str, ref: str, changes: dict[str, Any]) -> None:
         self._launch_busy, self._launch_failed = True, False
-        self._launch_status = tr("Записываю в config.yaml и жду, что llama-swap его перечитает…")
+        self._launch_status = tr("Записываю настройки запуска и жду, что движок их перечитает…")
         self.changed.emit()
 
         def done(result: dict[str, Any]) -> None:
@@ -1081,19 +1087,17 @@ class ModelSetup(QObject):
             if self._model == model_id:
                 self._launch = next((m for m in result.get("models") or [] if m["id"] == ref), self._launch)
                 self._launch_draft = launch_draft(self._launch)
+            # (193) the engine in AFO's words; the copy of the file before - its path - is the hub's log's: the row
+            # «Записать настройки запуска» says the earlier ones stay as a copy
             if result.get("verified"):
-                self._launch_status = tr(
-                    "Записано, llama-swap перечитал конфиг. Копия прежнего — {backup}. «Проверить "
-                    "запуск» загрузит модель с новыми настройками.",
-                    backup=result.get("backup"),
-                )
-            else:
-                self._launch_status = tr("Записано, но не проверено: {problem}. Копия прежнего — {backup}. «Проверить "
-                                         "запуск» загрузит модель с новыми настройками.", problem=result.get("problem"),
-                                         backup=result.get("backup"))  # fmt: skip
+                self._launch_status = tr("Записано, движок перечитал настройки. «Проверить запуск» загрузит модель с "
+                                         "новыми настройками.")  # fmt: skip
+            else:  # the hub says «not verified» only when llama-swap does not answer (hub/api/llama.py); else 502
+                self._launch_status = tr("Записано, но не проверено: движок не отвечает. «Проверить запуск» загрузит "
+                                         "модель с новыми настройками.")  # fmt: skip
                 # the line goes once llama-swap answers again (portion 8, step 7) - from a «не отвечает» seen
                 # after it, not from a look older than the write
-                self._unanswered = (self._launch_status, str(result.get("backup") or ""))
+                self._unanswered = self._launch_status
                 self._seen_down = self.app.llama_reachable is False
             self._launch_failed = False
             self.changed.emit()
@@ -1122,8 +1126,8 @@ class ModelSetup(QObject):
             if result.get("over"):  # it answered from the shared memory the video card's driver lent it (stage 28)
                 said += tr(". Не поместилась в видеопамять и ответила из общей памяти — в разы медленнее. Оценка: "
                            "{estimate}", estimate=result["over"])  # fmt: skip
-            if result.get("restored"):
-                said += tr(". Модель не запустилась — конфиг возвращён из {backup}", backup=result["restored"])
+            if result.get("restored"):  # (193) the copy it came back from - its path - is the hub's log's
+                said += tr(". Модель не запустилась — прежние настройки запуска возвращены")
                 if self._model == model_id:
                     self._load_launch(model_id)
             if result.get("not_restored"):  # ВО15: nothing was put back, and the hub says why - shown, not dropped

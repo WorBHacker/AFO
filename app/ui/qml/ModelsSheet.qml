@@ -156,6 +156,7 @@ SettingsPage {
         SettingRow {
             title: qsTr("Модель")
             hint: ModelSetup.subtitle
+            more: ModelSetup.subtitleMore  // its id, not in the line (DirectorIssues 193)
             PlainButton {
                 id: chooser
                 objectName: "chooseModelToSet"
@@ -546,9 +547,10 @@ SettingsPage {
         visible: ModelSetup.launch.engine !== undefined
         width: parent.width
         spacing: Theme.gap.xl
-        // the name the error texts lead to («Настройка моделей → Запуск в llama-swap», common/plain_errors.py)
+        // the name the error texts lead to («Настройка моделей → Запуск модели», common/plain_errors.py); the
+        // program's name is not the person's word (DirectorIssues 193)
         SettingCard {
-            title: qsTr("Запуск в llama-swap")
+            title: qsTr("Запуск модели")
             SettingRow {
                 visible: ModelSetup.launch.engine === "strata" && !ModelSetup.launch.strata
                 title: qsTr("Запускается через Strata")

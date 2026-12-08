@@ -344,10 +344,10 @@ def gpu_load(status: dict[str, Any] | None) -> str:
 
 
 def _down(local: dict[str, Any], *, with_pid: bool = False) -> str:
-    """llama-swap does not answer - or cannot: another program holds its port (23.4)."""
+    """llama-swap does not answer - or cannot: another program holds its port (23.4). Said as the engine (193)."""
     taken = local.get("taken_by")
     if not taken:
-        return tr("llama-swap не отвечает")
+        return tr("движок не отвечает")
     if with_pid:
         return tr("порт {port} занят: {name} (pid {pid})", port=taken["port"], name=taken["name"], pid=taken["pid"])
     return tr("порт {port} занят: {name}", port=taken["port"], name=taken["name"])

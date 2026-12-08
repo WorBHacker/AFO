@@ -105,9 +105,9 @@ async def set_autostart(body: Change, request: Request, client: Annotated[Client
     state = request.app.state
     # before anything is changed; a choice taken back ('') goes: it clears what would take over without the variable
     if body.llama_swap_config:
-        _not_overridden(llama_config.CONFIG_ENV, tr("Конфиг llama-swap"))
+        _not_overridden(llama_config.CONFIG_ENV, tr("Файл настроек движка"))
     if body.llama_swap_start:
-        _not_overridden(autostart.LLAMA_SWAP_START_ENV, tr("Запуск llama-swap"))
+        _not_overridden(autostart.LLAMA_SWAP_START_ENV, tr("Запуск движка"))
     if body.login is not None:  # the registry (a LaunchAgent's file on a Mac), off the hub's loop (N1 г)
         await asyncio.to_thread(autostart.set_login, state.run_store, body.login)
     if body.llama_swap is not None:
@@ -115,11 +115,11 @@ async def set_autostart(body: Change, request: Request, client: Annotated[Client
         if body.llama_swap:  # (the settings' audit, Н46) turned on: brought up now, not at the hub's next start
             state.swap_keeper.soon("the switch turned on")
     if body.llama_swap_config is not None:
-        chosen = await _checked(body.llama_swap_config, autostart.CONFIG_KINDS, tr("Конфиг llama-swap"))
+        chosen = await _checked(body.llama_swap_config, autostart.CONFIG_KINDS, tr("Файл настроек движка"))
         await state.db.acall(lambda conn: autostart.set_choice(conn, llama_config.CONFIG_SETTING, chosen))
         await state.gateway.sync_catalog()  # the models of that config
     if body.llama_swap_start is not None:
-        chosen = await _checked(body.llama_swap_start, autostart.START_KINDS, tr("Запуск llama-swap"))
+        chosen = await _checked(body.llama_swap_start, autostart.START_KINDS, tr("Запуск движка"))
         await state.db.acall(lambda conn: autostart.set_choice(conn, autostart.START_SETTING, chosen))
     found = await _state(request)
     await state.bus.publish("autostart.changed", {"login": found["login"], "llama_swap": found["llama_swap"]})

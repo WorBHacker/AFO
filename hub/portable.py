@@ -636,13 +636,14 @@ def _hub_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loading) 
         if key in value:
             on = bool(value[key])
             one(what, now(conn), on, tr("да") if on else tr("нет"), lambda p=put, o=on: p(conn, o))
+    # the engine's settings by the names «Запуск и трей» gives them (DirectorIssues 193)
     if "llama_swap_autostart" in value:
         wanted = bool(value["llama_swap_autostart"])
-        one(tr("хаб сам запускает llama-swap"), autostart.llama_swap_wanted(conn), wanted,
+        one(tr("хаб сам запускает движок"), autostart.llama_swap_wanted(conn), wanted,
             tr("да") if wanted else tr("нет"), lambda: autostart.set_llama_swap_wanted(conn, wanted))  # fmt: skip
-    files = (("llama_swap_start", autostart.START_SETTING, autostart.START_KINDS, tr("запуск llama-swap")),
+    files = (("llama_swap_start", autostart.START_SETTING, autostart.START_KINDS, tr("запуск движка")),
              ("llama_swap_config", llama_config.CONFIG_SETTING, autostart.CONFIG_KINDS,
-              tr("конфиг llama-swap")))  # fmt: skip
+              tr("файл настроек движка")))  # fmt: skip
     for key, setting, kinds, what in files:
         chosen = str(value.get(key) or "")
         if not chosen:  # LocalChat's default in the file: this hub's own choice stays
@@ -652,8 +653,8 @@ def _hub_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loading) 
         except autostart.ChoiceError as exc:
             items.append(_item(what, "skip", str(exc)))
             continue
-        warn = tr("AFO будет сам запускать этот файл, когда llama-swap не отвечает: загружайте, только если это ваш "
-                  "llama-swap") if key == "llama_swap_start" else ""  # fmt: skip
+        warn = tr("AFO будет сам запускать этот файл, когда движок не отвечает: загружайте, только если это ваш "
+                  "движок") if key == "llama_swap_start" else ""  # fmt: skip
         # the hub reads it again after loading (autostart.load_choices); a config's models - the catalog's
         changed = one(what, _setting(conn, setting, ""), chosen, chosen,
                       lambda s=setting, c=chosen: agent_tools.set_setting(conn, s, c), warn)  # fmt: skip
@@ -814,7 +815,7 @@ PARTS = (  # in the order of loading: what a later part names comes first
     Part("schedules", N_("Расписания"), _schedules_out, _schedules_in),
     Part("access", N_("Папки и сайты для агента"), _access_out, _access_in),
     Part("programs", N_("Программы для агента: что разрешено, что нет"), _programs_out, _programs_in),
-    Part("hub", N_("Хаб: тихие часы, хранение, llama-swap"), _hub_out, _hub_in),
+    Part("hub", N_("Хаб: тихие часы, хранение, движок"), _hub_out, _hub_in),
     Part("connections", N_("Подключения: адреса, выбранные модели, почта"), _connections_out, _connections_in, True),
     Part("mcp", N_("MCP-серверы"), _mcp_out, _mcp_in, True),
 )

@@ -234,7 +234,7 @@ def describe(event: dict[str, Any], *, projects: dict[str, str], chats: dict[str
             on = tr("AFO запускается при входе в macOS") if sys.platform == "darwin" else \
                 tr("AFO запускается при входе в Windows")  # fmt: skip
             login = on if p.get("login") else tr("без автозапуска при входе")
-            swap = tr("llama-swap запускает хаб") if p.get("llama_swap") else tr("llama-swap — вручную")
+            swap = tr("движок запускает хаб") if p.get("llama_swap") else tr("движок — вручную")  # 193
             return item("all", "power", tr("Запуск изменён"), f"{login}; {swap}")
         case "editor.command":
             code = p.get("exit_code")
@@ -242,9 +242,9 @@ def describe(event: dict[str, Any], *, projects: dict[str, str], chats: dict[str
             said = tr("код {code}", code=code) if code is not None else ""
             detail = " · ".join(x for x in (said, p.get("terminal", "")) if x)
             return item("terminals", "terminal", f"VS Code: {p.get('command', '')}", detail, "error" if failed else "")
-        case "llama_swap.started":
-            detail = "" if p.get("ready") else tr("ещё не отвечает — подробности в logs/llama-swap.out.log")
-            return item("all", "cpu", tr("Хаб запустил llama-swap"), detail, "" if p.get("ready") else "warn")
+        case "llama_swap.started":  # as the engine (193): its log's name is in «Собрать журналы» of the check
+            detail = "" if p.get("ready") else tr("ещё не отвечает — подробности в журнале движка")
+            return item("all", "cpu", tr("Хаб запустил движок"), detail, "" if p.get("ready") else "warn")
         case "hub.started":
             return item("all", "layers", tr("Хаб запущен"), tr("версия {version}", version=p.get("version", "")))
         case "hub.stopping":

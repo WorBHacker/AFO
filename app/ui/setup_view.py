@@ -194,6 +194,15 @@ class SetupView(QObject):
             return tr("Скачиваю новую версию движка…")
         return job_text(self._state.get("job") or {})
 
+    @Property(str, notify=changed)
+    def jobFailed(self) -> str:
+        """The line under «Не вышло» (DirectorIssues 193): what did not happen, in plain words - the hub's refusal
+        («llama-swap не запустился: …», a port, an archive) waits under «Подробнее»."""
+        job = self._state.get("job") or {}
+        if job.get("status") != "failed":
+            return ""
+        return tr("Движок не обновлён") if job.get("update") else tr("Движок не установлен")
+
     @Property(float, notify=changed)
     def jobPercent(self) -> float:
         job = self._state.get("job") or {}
@@ -312,13 +321,12 @@ class SetupView(QObject):
 
     @Slot()
     def putNewest(self) -> None:
-        """«Поставить самую новую» (12г, the user's word): only after a question - AFO was not checked on it."""
-        latest, checked = self._update.get("latest", ""), self._update.get("checked", "")
-        text = tr("Версия {latest} новее проверенной {checked}: AFO на ней не проверялась, что-то может работать "
+        """«Поставить самую новую» (12г, the user's word): only after a question - AFO was not checked on it. The
+        build numbers are under the row's «Подробнее», not in the question (DirectorIssues 193)."""
+        text = tr("Самая новая версия движка новее проверенной: AFO на ней не проверялась, что-то может работать "
                   "иначе. Она нужна, если новая модель не запускается на проверенной. Прежняя версия останется рядом, "
-                  "вернуться можно кнопкой «Поставить проверенную». Поставить {latest}?", latest=latest,
-                  checked=checked)  # fmt: skip
-        self.app._ask(tr("Поставить самую новую версию движка?"), text, tr("Поставить {latest}", latest=latest),
+                  "вернуться можно кнопкой «Поставить проверенную».")  # fmt: skip
+        self.app._ask(tr("Поставить самую новую версию движка?"), text, tr("Поставить самую новую"),
                       lambda yes: self._put("newest") if yes else None)  # fmt: skip
 
     def _put(self, target: str) -> None:

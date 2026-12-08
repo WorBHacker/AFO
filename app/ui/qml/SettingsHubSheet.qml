@@ -45,7 +45,7 @@ SettingsPage {
         }
         SettingRow {
             title: qsTr("Список моделей")
-            hint: qsTr("Прочитать заново у llama-swap и поставщиков")
+            hint: qsTr("Прочитать заново у движка и поставщиков")
             PlainButton { iconName: "refresh"; text: qsTr("Обновить"); onClicked: App.syncModels() }
         }
         // asked first, as the sidebar's button (the settings' audit, Н53): an answer going on is cut
@@ -140,7 +140,7 @@ SettingsPage {
         title: qsTr("Осторожно")
         SettingRow {
             title: qsTr("Остановить хаб и выйти")
-            hint: qsTr("Остановятся окно, хаб, модели и llama-swap")
+            hint: qsTr("Остановятся окно, хаб, модели и движок")
             more: qsTr("Идущие ответы и работа «Студии» прервутся, загрузки моделей встанут на паузу, модели выгрузятся. AFO сначала спросит.")
             PlainButton {
                 objectName: "hubStop"

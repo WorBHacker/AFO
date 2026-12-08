@@ -4,7 +4,9 @@ what to do, and one file to send to whoever helps.
 The check looks at the hub (and the window's and its own crashes of the last days), llama-swap (does it answer, its
 config, llama-server's program), the local models, the graphics card and its driver against the llama.cpp build, RAM
 and the page file, the disks the models live on, the internet (Hugging Face, GitHub). Each line: ok (true), a warning
-(null) or a problem (false), its words and advice.
+(null) or a problem (false), its words and advice - in AFO's words, «движок» and «файл настроек движка» (DirectorIssues
+193); the programs' names, their paths and addresses go in `detail`, which the window shows under «Подробнее» and the
+report keeps for whoever helps.
 
 The report is a zip in <data>/reports: the check, the versions, the last part of each log with secrets taken out
 (hub/secret_filter.py) and llama-swap's config - never the database, keys or tokens.
@@ -46,8 +48,8 @@ def _n(value: float) -> str:
     return decimal(f"{value:g}")
 
 
-def _line(key: str, title: str, ok: bool | None, text: str, advice: str = "") -> dict[str, Any]:
-    return {"id": key, "title": title, "ok": ok, "text": text, "advice": advice}
+def _line(key: str, title: str, ok: bool | None, text: str, advice: str = "", detail: str = "") -> dict[str, Any]:
+    return {"id": key, "title": title, "ok": ok, "text": text, "advice": advice, "detail": detail}
 
 
 def _server_program(text: str) -> Path | None:
@@ -131,18 +133,19 @@ def crashes_line(logs: Path, now: datetime) -> dict[str, Any]:
 
 def llama_swap_line(url: str, answering: bool, taken: dict[str, Any] | None) -> dict[str, Any]:
     """Does llama-swap answer - and when another program holds its port (23.4), which one and where its file is."""
-    title = tr("Локальные модели (llama-swap)")
+    title = tr("Движок локальных моделей")
+    where = f"llama-swap, {url}"  # the program and its address: for whoever helps
     if taken:
         said = tr("порт {port} занят: {name} (pid {pid}, {exe})", port=taken["port"], name=taken["name"],
                   pid=taken["pid"], exe=taken.get("exe") or "?")  # fmt: skip
-        advice = tr("llama-swap не может слушать этот порт. Закройте {name} — это другая программа с моделью "
-                    "(например, Strata или LM Studio): хаб запустит llama-swap сам.", name=taken["name"])  # fmt: skip
-        return _line("llama-swap", title, False, said, advice)
+        advice = tr("Место движка занято. Закройте {name} — это другая программа с моделью (например, Strata или LM "
+                    "Studio): хаб запустит движок сам.", name=taken["name"])  # fmt: skip
+        return _line("llama-swap", title, False, said, advice, where)
     if answering:
-        return _line("llama-swap", title, True, tr("отвечает на {url}", url=url))
-    return _line("llama-swap", title, False, tr("не отвечает на {url}", url=url),
-                 tr("Включите «Хаб сам запускает llama-swap» в «Настройки → Запуск и трей» и перезапустите хаб; если "
-                    "движка ещё нет — «Мастер первого запуска»."))  # fmt: skip
+        return _line("llama-swap", title, True, tr("отвечает"), detail=where)
+    return _line("llama-swap", title, False, tr("не отвечает"),
+                 tr("Включите «Хаб сам запускает движок» в «Настройки → Запуск и трей» и перезапустите хаб; если "
+                    "движка ещё нет — «Первый запуск»."), where)  # fmt: skip
 
 
 def model_files(text: str) -> list[Path]:
@@ -159,8 +162,8 @@ def _local_lines(paths: Any, url: str, answering: bool, taken: dict[str, Any] | 
                  trouble: str) -> list[dict[str, Any]]:  # fmt: skip
     """`check`'s lines that read this computer, in their order (blocking: in a thread)."""
     lines = []
-    lines.append(_line("hub", tr("Хаб"), True, tr("AFO {version} работает, данные в {folder}", version=__version__,
-                                                  folder=paths.root)))  # fmt: skip
+    lines.append(_line("hub", tr("Хаб"), True, tr("AFO {version} работает", version=__version__),
+                       detail=tr("Данные — в {folder}", folder=paths.root)))  # fmt: skip
     lines.append(crashes_line(paths.logs, datetime.now()))
     if lost and sys.platform == "darwin":  # the Keychain (the macOS plan, M1.6)
         advice = tr("Ключи и пароли работают только до перезапуска AFO — потом их придётся ввести снова. Откройте "
@@ -180,17 +183,16 @@ def _local_lines(paths: Any, url: str, answering: bool, taken: dict[str, Any] | 
     try:
         text = llama_config.shown(config)[0]
     except OSError:
-        advice = tr("Укажите его в «Настройки → Запуск и трей» или поставьте движок в «Мастере первого запуска».")
-        lines.append(_line("config", tr("Конфиг llama-swap"), False, tr("нет файла {path}", path=config), advice))
+        advice = tr("Укажите его в «Настройки → Запуск и трей» или поставьте движок в «Первом запуске».")
+        lines.append(_line("config", tr("Файл настроек движка"), False, tr("нет файла {path}", path=config), advice))
     program = _server_program(text) if text else None
     if text:
         found = program is not None and program.is_file()
         count = len(llama_config.model_blocks(text)) if "models:" in text else 0
-        said = tr("{config}: моделей — {count}; llama-server — {program}", config=config, count=count,
-                  program=program or tr("не указан"))  # fmt: skip
-        lines.append(_line("config", tr("Конфиг llama-swap"), found, said + ("" if found else tr(" (файла нет)")),
-                           "" if found else tr("Программа llama-server не найдена: обновите движок в «Мастере "
-                           "первого запуска».")))  # fmt: skip
+        detail = tr("{config}; llama-server — {program}", config=config, program=program or tr("не указан"))
+        lines.append(_line("config", tr("Файл настроек движка"), found, tr("моделей — {count}", count=count),
+                           "" if found else tr("Программа движка не найдена: обновите движок в «Первом запуске»."),
+                           detail + ("" if found else tr(" (файла нет)"))))  # fmt: skip
 
     cards = hardware.adapters()
     nvidia = hardware.nvidia_driver()
@@ -204,8 +206,8 @@ def _local_lines(paths: Any, url: str, answering: bool, taken: dict[str, Any] | 
     driver = tr("; драйвер NVIDIA {version}, CUDA {cuda}", version=nvidia["version"],
                 cuda=f"{nvidia['cuda'] // 1000}.{nvidia['cuda'] % 1000 // 10}") if nvidia else ""  # fmt: skip
     mismatch = build == "cpu" and wanted["build"] != "cpu"
-    advice = tr("llama.cpp здесь — сборка для процессора, а видеокарта есть: поставьте сборку для неё в «Мастере "
-                "первого запуска» — будет в разы быстрее.") if mismatch else ""  # fmt: skip
+    advice = tr("Движок здесь — вариант для процессора, а видеокарта есть: поставьте вариант для неё в «Первом "
+                "запуске» — будет в разы быстрее.") if mismatch else ""  # fmt: skip
     lines.append(_line("gpu", tr("Видеокарта"), None if mismatch else True, names + driver, advice))
 
     memory = memory_sample()
@@ -235,17 +237,19 @@ def _local_lines(paths: Any, url: str, answering: bool, taken: dict[str, Any] | 
         lines.append(_line(f"disk-{letter}", title, None if advice else True, said, " ".join(advice)))
     missing = [f for f in files if not f.exists()]
     if missing:
-        advice = tr("Модель удалили или перенесли: поправьте путь в config.yaml или удалите её запись.")
+        advice = tr("Модель удалили или перенесли: поправьте путь в файле настроек движка или удалите её запись.")
         said = tr("нет файлов: {files}", files=", ".join(str(f) for f in missing[:3]))
         lines.append(_line("files", tr("Файлы моделей"), False, said, advice))
 
     rg = search.ripgrep()
     advice = ""
     if not rg:
-        advice = tr("Хаб скачает ripgrep с GitHub сам, когда будет связь (сейчас: {trouble}).", trouble=trouble) \
-            if trouble else tr("Хаб скачает ripgrep с GitHub сам, когда будет связь.")  # fmt: skip
-    said = f"ripgrep: {rg}" if rg else tr("ripgrep нет — поиск идёт медленнее, обходом файлов")
-    lines.append(_line("ripgrep", tr("Поиск по проектам"), True if rg else None, said, advice))
+        advice = tr("Хаб скачает программу быстрого поиска с GitHub сам, когда будет связь (сейчас: {trouble}).",
+                    trouble=trouble) if trouble else \
+            tr("Хаб скачает программу быстрого поиска с GitHub сам, когда будет связь.")  # fmt: skip
+    said = tr("быстрый") if rg else tr("медленнее, обходом файлов: программы быстрого поиска нет")
+    lines.append(_line("ripgrep", tr("Поиск по проектам"), True if rg else None, said, advice,
+                       f"ripgrep: {rg}" if rg else "ripgrep"))  # fmt: skip
     return lines
 
 

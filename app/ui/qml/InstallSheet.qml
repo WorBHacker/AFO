@@ -766,14 +766,16 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                             width: Math.min(implicitWidth, parent.width)
                             elide: Text.ElideMiddle
                             visible: local.modelData.inConfig !== ""
-                            text: qsTr("в llama-swap: %1").arg(local.modelData.inConfig)
+                            // the name it has in the engine's file - an id - on the pointer, not in the line
+                            // (DirectorIssues 193)
+                            text: qsTr("Добавлена")
                             color: Theme.p.ok
                             font.family: Theme.uiFont
                             font.pixelSize: Theme.font.sm
                             HoverHandler { id: inConfigHover }
-                            ToolTip.visible: inConfig.truncated && inConfigHover.hovered
+                            ToolTip.visible: inConfigHover.hovered
                             ToolTip.delay: 600
-                            ToolTip.text: local.modelData.inConfig
+                            ToolTip.text: qsTr("В движке под именем %1").arg(local.modelData.inConfig)
                         }
                     }
                 }

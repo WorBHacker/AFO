@@ -1178,21 +1178,23 @@ class Controller(QObject):
 
     @Slot()
     def restartLlamaSwap(self) -> None:
-        """«Перезапустить llama-swap» of «Запуск», asked first: the models it holds unload, a local answer going on is
-        cut (the settings' audit, Н10). The hub refuses one not AFO's to restart - in its words."""
+        """«Перезапустить движок» of «Запуск», asked first: the models it holds unload, a local answer going on is
+        cut (the settings' audit, Н10). The hub refuses one not AFO's to restart - in its words. The question and the
+        flash say «движок» and «файл настроек»; the file's path is in «Запуск» already (DirectorIssues 193)."""
 
         def done(found: dict[str, Any]) -> None:
             self._set_autostart(found)
-            self.flash(tr("llama-swap перезапущен с конфигом {path}", path=found.get("llama_swap_config", "")))
+            self.flash(tr("Движок перезапущен с новым файлом настроек"))
 
         def decide(yes: bool | None) -> None:
             if yes:
                 self._do("restart", lambda: self.client.restart_llama_swap(), done,
-                         lambda e: self.show_error(tr("llama-swap не перезапущен: {error}", error=e)))  # fmt: skip
+                         lambda e: self.show_error(tr("Движок не перезапущен: {error}", error=e)))  # fmt: skip
 
-        self._ask(tr("Перезапустить llama-swap?"),
-                  tr("llama-swap остановится и запустится снова с выбранным конфигом: загруженные модели выгрузятся, "
-                     "локальные ответы, которые идут сейчас, прервутся."), tr("Перезапустить"), decide)  # fmt: skip
+        self._ask(tr("Перезапустить движок?"),
+                  tr("Движок локальных моделей остановится и запустится снова с выбранным файлом настроек: загруженные "
+                     "модели выгрузятся, локальные ответы, которые идут сейчас, прервутся."), tr("Перезапустить"),
+                  decide)  # fmt: skip
 
     @Slot(str, bool)
     def setAutostart(self, what: str, on: bool) -> None:
@@ -1225,11 +1227,14 @@ class Controller(QObject):
             return
         path = QUrl(url).toLocalFile() if url.startswith("file:") else url
 
-        def done(found: dict[str, Any]) -> None:
+        def done(found: dict[str, Any]) -> None:  # the path: in its row of «Запуск», not in the flash (193)
             self._set_autostart(found)
-            shown = found["llama_swap_config"] if what == "llama_swap_config" else found["llama_swap_script"]
-            self.flash(tr("Конфиг llama-swap: {path}", path=shown) if what == "llama_swap_config"
-                       else tr("Запуск llama-swap: {path}", path=shown))  # fmt: skip
+            config = what == "llama_swap_config"
+            if path:
+                self.flash(tr("Файл настроек движка выбран") if config else tr("Программа запуска движка выбрана"))
+            else:
+                self.flash(tr("Файл настроек движка — как по умолчанию") if config
+                           else tr("Программа запуска движка — как по умолчанию"))  # fmt: skip
 
         self.call_or_fail(lambda: self.client.set_autostart(**{what: path}), done,
                           lambda e: self.show_error(tr("Не выбрано: {error}", error=e)))  # fmt: skip
@@ -1979,7 +1984,7 @@ class Controller(QObject):
 
         self._ask(tr("Остановить хаб?"),
                   tr("Остановятся хаб и окно: идущие ответы и работа «Студии» прервутся, загрузки моделей встанут на "
-                     "паузу; модели выгрузятся, llama-swap, который запускает AFO, остановится."),
+                     "паузу; модели выгрузятся, движок, который запускает AFO, остановится."),
                   tr("Остановить"), decide)  # fmt: skip
 
     # ================= sending =================

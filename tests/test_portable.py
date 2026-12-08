@@ -204,7 +204,7 @@ def test_llama_swaps_program_and_config_from_the_file_are_checked_as_in_the_wind
     notes.write_bytes(b"a note")
     script.write_bytes(b"@echo off\r\n")
     config.write_bytes(b"models:\n  a:\n    cmd: llama-server -m a.gguf\n")
-    start, chosen = "запуск llama-swap", "конфиг llama-swap"
+    start, chosen = "запуск движка", "файл настроек движка"  # the names «Запуск и трей» gives them (193)
 
     def items(hub_part):
         data = {"kind": "localchat-settings", "version": 1, "hub": hub_part}
