@@ -18065,7 +18065,9 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
             return None
 
         expect = {"language": lambda key: key == i18n.language() or wait_until(lambda: restarted) is None,
-                  "chatMode": chat_mode, "agentTool": one_tool_kept, "render": render_absent}  # fmt: skip
+                  "chatMode": chat_mode, "agentTool": one_tool_kept, "render": render_absent,
+                  # a part of a settings file (Д2.8в): the hub tells again what will load - till then the parts wait
+                  "part": lambda key: wait_until(lambda: not app.transfer_view.busy)}  # fmt: skip
         seen, broken = set(), []
 
         def go(root):
@@ -18150,6 +18152,11 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
                                 "job": {"status": "idle"}, "build": {"build": "cpu", "card": "", "why": ""},
                                 "builds": {"cuda-13": "NVIDIA, CUDA 13", "cpu": "только процессор"}}  # fmt: skip
                 app.setup_view.load()
+            elif kind == "TransferSheet":  # a settings file being looked at: each of its parts an on/off (Д2.8в)
+                sample = tmp_path / "settings.json"
+                sample.write_bytes(json.dumps(client.export_settings()).encode("utf-8"))
+                assert app.transfer_view.openFile(sample.as_uri())
+                wait_until(lambda: app.transfer_view.parts)
             QMetaObject.invokeMethod(sheet, "open")
             wait_until(lambda s=sheet: s.property("opened") and not app.bg.busy)
             body = sheet.property("contentItem")
