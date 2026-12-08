@@ -11,13 +11,13 @@ Popup {
     parent: Overlay.overlay
     x: (parent.width - width) / 2
     y: 96
-    width: Math.min(640, parent.width - 80)
+    width: Math.min(Theme.window.normal, parent.width - 80)  // the usual window's width (Д3.4)
     padding: 0
     modal: true
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-    Overlay.modal: Rectangle { color: Theme.dark ? Qt.rgba(0.02, 0.02, 0.03, 0.55) : Qt.rgba(0.1, 0.1, 0.12, 0.22) }
-    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 110 } }
+    Overlay.modal: Rectangle { color: Theme.p.scrim }
+    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.move.normal } }
 
     onOpened: {
         search.text = ""
@@ -46,12 +46,7 @@ Popup {
         App.runCommand(id)
     }
 
-    background: Rectangle {
-        radius: 10
-        color: Theme.p.popup
-        border.color: Theme.p.hairline_strong
-        SoftShadow { corner: 10 }
-    }
+    background: Frosted { popup: palette }
 
     contentItem: Column {
         Item {
@@ -69,7 +64,7 @@ Popup {
                 color: Theme.p.text
                 selectionColor: Theme.p.selection
                 font.family: Theme.uiFont
-                font.pixelSize: 16
+                font.pixelSize: Theme.font.xl
                 background: null
                 onTextChanged: palette.refresh()
                 Keys.onUpPressed: palette.move(-1)
@@ -110,7 +105,7 @@ Popup {
             text: qsTr("Ничего не найдено")
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
         }
     }
 
@@ -126,7 +121,7 @@ Popup {
             text: info.section || ""
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             font.weight: Font.DemiBold
         }
     }
@@ -141,7 +136,7 @@ Popup {
             hoverEnabled: true
             onHoveredChanged: if (hovered) palette.current = row
             onClicked: palette.run(row)
-            background: Rectangle { radius: 6; color: entry.chosen ? Theme.p.item_selected : "transparent" }
+            background: Rectangle { radius: Theme.radius.md; color: entry.chosen ? Theme.p.item_selected : "transparent" }
             contentItem: Item {
                 Icon {
                     x: 12
@@ -158,7 +153,7 @@ Popup {
                     elide: Text.ElideRight
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                 }
                 Text {
                     id: note
@@ -170,7 +165,7 @@ Popup {
                     text: entry.info.note || ""
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 Kbd {
                     id: hint

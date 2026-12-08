@@ -15,7 +15,7 @@ Rectangle {
         x: 16
         width: parent.width - 32
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 10
+        spacing: Theme.gap.lg
         Icon { name: "branch"; size: 15; tint: Theme.p.accent; anchors.verticalCenter: parent.verticalCenter }
         Text {
             width: parent.width - review.width - 40
@@ -23,7 +23,7 @@ Rectangle {
             text: Sandbox.summary
             color: Theme.p.text_soft
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             anchors.verticalCenter: parent.verticalCenter
         }
         PlainButton {

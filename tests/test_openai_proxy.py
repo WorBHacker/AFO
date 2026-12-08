@@ -225,6 +225,7 @@ class Slow:
         self.pieces = 100
         self.silent = False
         self.fail = False
+        self.broken = False  # the connection closed after the pieces: no end, no count, no [DONE]
         self.asked: list[dict] = []
         self.began = threading.Event()  # an answer's first piece went out
         self.closed = threading.Event()
@@ -283,6 +284,8 @@ class Slow:
                                 return
                         if self.gone(Slow.PIECE_S):
                             return
+                    if slow.broken:
+                        return
                     self.say({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
                     self.say({"choices": [], "usage": Slow.USAGE})
                     self.wfile.write(b"data: [DONE]\n\n")
@@ -420,6 +423,55 @@ def test_a_client_that_left_stops_the_model_and_its_answer_is_counted(served, sl
     print(f"\nthe provider's connection closed {took:.3f} s after the client left; the row: {row}")
 
 
+def test_a_chats_answer_stopped_midway_counts_what_was_sent(served, slow):
+    """The «Чаты» audit, Ч12 (the audit of internal errors, ВО79): «Стоп» on a paid model of the chat API (DeepSeek,
+    OpenRouter, OpenAI's compatible ones) - the service's count comes with the answer's end, which never comes, and
+    the row said 0 tokens in: the service took its money for the whole prompt, the spending and the budgets counted
+    the few words that came. The row is an estimate now, as a request its client cut off is (ВО53): the prompt by the
+    size of what was sent."""
+    served.app.state.gateway.register(Paid(slow.url))
+    assert served.http.post("/v1/models/sync").status_code == 200
+    cid = served.http.post("/v1/conversations", json={}).json()["id"]
+    body = {"content": LONG[0]["content"], "model_id": "paid/big"}
+    assert served.http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
+    assert slow.began.wait(10)
+    assert served.http.post(f"/v1/conversations/{cid}/cancel").json()["cancelled"] is True
+    answer = served.wait_idle(cid, timeout=10)["messages"][-1]
+    assert answer["role"] == "assistant" and answer["usage"]["cancelled"] is True
+    asked = "SELECT input_tokens, output_tokens, cost_usd, estimated FROM usage WHERE conversation_id = ?"
+    rows = served.app.state.db.call(lambda c: [dict(r) for r in c.execute(asked, (cid,))])
+    assert len(rows) == 1, rows
+    sent = len(LONG[0]["content"]) // 4  # at least: no measure of the hub's counts a token longer than four signs
+    assert rows[0]["input_tokens"] >= sent and rows[0]["estimated"] == 1, rows  # on the old code: 0 in, not marked
+    assert rows[0]["cost_usd"] >= sent * Paid.PRICES["input"] / 1_000_000
+    assert answer["usage"]["input_tokens"] == rows[0]["input_tokens"]  # the window shows the same
+
+
+def test_an_answer_the_provider_broke_off_counts_its_prompt(served, slow):
+    """The internal errors' audit, ВО79, the part left after Ч12: an answer the provider broke off - its connection
+    closed midway, no end, no count - is kept (Ч13), and its row said 0 tokens in, not an estimate: the service took
+    its money for the whole prompt, the spending and the budgets counted a token per piece. Now it is counted as a
+    stopped one is - the prompt by the size of what was sent, marked an estimate -, in a chat and through
+    /v1/openai."""
+    client = paid(served, slow)
+    slow.pieces, slow.broken = 2, True
+    sent = len(LONG[0]["content"]) // 4  # at least: no measure of the hub's counts a token longer than four signs
+    cid = served.http.post("/v1/conversations", json={}).json()["id"]
+    body = {"content": LONG[0]["content"], "model_id": "paid/big"}
+    assert served.http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
+    answer = served.wait_idle(cid, timeout=10)["messages"][-1]
+    assert answer["role"] == "assistant" and answer["content"][0]["text"] == Slow.PIECE * 2, answer
+    asked = "SELECT input_tokens, estimated, meta FROM usage WHERE conversation_id = ?"
+    rows = served.app.state.db.call(lambda c: [dict(r) for r in c.execute(asked, (cid,))])
+    assert len(rows) == 1 and json.loads(rows[0]["meta"])["stop_reason"] == "broken_off", rows
+    assert rows[0]["input_tokens"] >= sent and rows[0]["estimated"] == 1, rows  # on the old code: 0 in, not marked
+    proxied = client.post("/v1/openai/chat/completions", json={"model": "paid/big", "messages": LONG})
+    assert proxied.status_code == 200, proxied.text
+    row = spent(served)[-1]
+    assert row["name"] == "cline" and row["meta"]["stop_reason"] == "broken_off", row
+    assert row["input_tokens"] >= sent and row["estimated"] == 1 and row["meta"]["cancelled"] is False, row
+
+
 def test_a_request_that_ended_leaves_one_row_and_one_the_provider_failed_none(served, slow):
     """The other endings of a request to a paid model, on the same sockets: an answer that ended, whole or streamed -
     one row each, the provider's own count, neither an estimate nor cut off; a request the provider failed - none,
@@ -448,6 +500,60 @@ def test_a_request_that_ended_leaves_one_row_and_one_the_provider_failed_none(se
     assert "error" in json.loads(lines[-1]) and "[DONE]" not in lines
     assert len(spent(served)) == 2
     assert at_work(served) == []
+
+
+def test_half_a_smiley_in_a_request_is_mended_and_the_model_answers(served, slow):
+    """The internal errors' audit, ВО105: half a smiley - a lone surrogate, JSON's «\\ud83d», what a JavaScript client
+    sends when it cuts a string between the two halves - passed JSON's reading, and the provider's request could not
+    be written as UTF-8: the request without a stream was answered 400 «the body is not JSON» (any ValueError while
+    the answer was read was taken for that) and a stream was cut with no error line. Now every text of the body, the
+    keys too, is mended («?») as it is read, and the model answers."""
+    client = paid(served, slow)
+    slow.pieces = 1
+    tool = {"type": "function", "function": {"name": "f", "description": "half \ud83d a tool",
+            "parameters": {"type": "object", "properties": {"x\ud83d": {"type": "string"}}}}}  # fmt: skip
+    body = {"model": "paid/big", "messages": [{"role": "user", "content": "half \ud83d smiley"}], "tools": [tool]}
+    raw = json.dumps(body)  # ASCII: the lone half as its escape, as a client sends it
+    assert "\\ud83d" in raw
+    headers = {"Content-Type": "application/json"}
+    whole = client.post("/v1/openai/chat/completions", content=raw, headers=headers)
+    assert whole.status_code == 200, whole.text  # on the old code: 400 «the body is not JSON», the model not asked
+    assert whole.json()["choices"][0]["message"]["content"] == Slow.PIECE
+    asked = slow.asked[0]
+    assert asked["messages"][-1]["content"] == "half ? smiley"
+    assert asked["tools"][0]["function"]["description"] == "half ? a tool"
+    assert list(asked["tools"][0]["function"]["parameters"]["properties"]) == ["x?"]
+    streamed = json.dumps({**body, "stream": True})
+    with client.stream("POST", "/v1/openai/chat/completions", content=streamed, headers=headers) as response:
+        lines = [line.removeprefix("data: ") for line in response.iter_lines() if line.startswith("data: ")]
+    assert lines[-1] == "[DONE]" and len(slow.asked) == 2
+    not_json = client.post("/v1/openai/chat/completions", content=b'{"model": ', headers=headers)
+    assert not_json.status_code == 400 and not_json.json()["error"]["message"] == "the body is not JSON"
+
+
+class Breaking(Scripted):
+    """A provider whose own reading of the answer fails with what no provider's error is: its JSON, a number in it."""
+
+    async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+        self.asked.append({"messages": messages})
+        yield StreamEvent("content", "При")
+        raise ValueError("invalid literal for int() with base 10: 'x'")
+
+
+def test_a_failure_while_the_answer_is_read_is_the_upstreams_error(hub):
+    """The internal errors' audit, ВО105: an error of another kind than the provider's while the answer was read - a
+    ValueError above all - was answered 400 «the body is not JSON» to a request without a stream, and cut a stream
+    with no word. Now both are the upstream's error in OpenAI's shape, 502 or the stream's error line."""
+    provider = use(hub, Breaking(ANSWER))
+    body = {"model": "fake/echo", "messages": USER}
+    whole = hub.post("/v1/openai/chat/completions", json=body)
+    assert whole.status_code == 502, whole.text
+    assert whole.json()["error"]["type"] == "upstream_error" and "ValueError" in whole.json()["error"]["message"]
+    with hub.stream("POST", "/v1/openai/chat/completions", json={**body, "stream": True}) as response:
+        lines = [line.removeprefix("data: ") for line in response.iter_lines() if line.startswith("data: ")]
+    said = [json.loads(line) for line in lines if line != "[DONE]"]
+    assert "[DONE]" not in lines and said[-1]["error"]["type"] == "upstream_error", lines
+    assert len(provider.asked) == 2
 
 
 def budget(served, hard_usd: float) -> None:

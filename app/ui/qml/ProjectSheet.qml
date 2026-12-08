@@ -20,7 +20,7 @@ Sheet {
         elide: Text.ElideMiddle
         color: Theme.p.faint
         font.family: Theme.monoFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 
     SectionTitle { text: qsTr("Название") }
@@ -40,7 +40,7 @@ Sheet {
         color: Theme.p.faint
         lineHeight: 1.3
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 
     SectionTitle { text: qsTr("Какие модели могут видеть проект") }
@@ -60,7 +60,7 @@ Sheet {
         color: Theme.p.muted
         lineHeight: 1.3
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     Text {
         width: parent.width
@@ -69,11 +69,11 @@ Sheet {
         color: Theme.p.faint
         lineHeight: 1.3
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 
     Row {
-        spacing: 8
+        spacing: Theme.gap.md
         topPadding: 8
         PlainButton {
             kind: "primary"

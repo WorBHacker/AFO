@@ -47,9 +47,10 @@ from typing import Any
 
 from common.i18n import N_, tr
 
-from . import gpu_card, guard, judge, memory, store
+from . import cancelling, gpu_card, guard, judge, memory, store
 from .db import Database, utc_now
 from .events import EventBus
+from .gateway.base import STOP_LEFT_S
 from .projects import Project, ProjectError, get_project
 
 log = logging.getLogger("hub.autonomous")
@@ -280,6 +281,22 @@ def step_start(conn: sqlite3.Connection, run_id: str, version: int, n: int) -> t
     return (json.loads(row["base"]), row["started_at"]) if row is not None and row["started_at"] else None
 
 
+def baselines_kept(conn: sqlite3.Connection, run_id: str) -> bool:
+    row = conn.execute("SELECT baselines FROM agent_runs WHERE conversation_id = ?", (run_id,)).fetchone()
+    return row is not None and row["baselines"] is not None
+
+
+def keep_baselines(conn: sqlite3.Connection, run_id: str, trees: dict[str, str]) -> None:
+    """Where the files stood as the run's first plan was saved - the agent's or the person's (A8): once."""
+    conn.execute("UPDATE agent_runs SET baselines = ? WHERE conversation_id = ? AND baselines IS NULL",
+                 (json.dumps(trees), run_id))  # fmt: skip
+
+
+def drop_notices(conn: sqlite3.Connection, run_id: str) -> None:
+    """The run ended: what it was to hear before its next step is nobody's now (A8)."""
+    conn.execute("DELETE FROM run_notices WHERE conversation_id = ?", (run_id,))
+
+
 def run_start(conn: sqlite3.Connection, run_id: str) -> tuple[dict[str, str], str] | None:
     """Where the files stood as the run's first plan was saved, and when; None - no plan yet (or a run from before
     25.1: nothing kept)."""
@@ -389,7 +406,6 @@ class Autonomy:
         self._bus = bus
         self.approvals = approvals
         self._answers: dict[str, asyncio.Future[str]] = {}
-        self._notices: dict[str, list[str]] = {}
         self._nudges: dict[str, int] = {}
         self._acts: dict[str, int] = {}  # actions since the plan last moved
         self._resumed: dict[str, asyncio.Event] = {}  # a paused run waits on its event
@@ -441,7 +457,11 @@ class Autonomy:
         if before is not None:
             if not reason:
                 raise AutonomyError("a new plan needs its reason: what did not work, what you learnt")
-            replans = before["version"]  # the first plan is not a re-plan
+            # the first plan is not a re-plan - and the user's own edits of the plan are not the agent's: the
+            # count was the plan's version, which they raise too (the agents' audit, #14)
+            replans = await self._db.acall(lambda conn: conn.execute(
+                "SELECT COUNT(*) FROM run_plans WHERE conversation_id = ? AND made_by = 'agent'", (run_id,)
+            ).fetchone()[0])  # fmt: skip
             if replans > (run["max_replans"] if run["max_replans"] is not None else DEFAULTS["max_replans"]):
                 raise AutonomyError("the limit of new plans is reached: ask the user (ask_user) or finish with an "
                                     "honest report")  # fmt: skip
@@ -456,15 +476,17 @@ class Autonomy:
                         "or ask_user what they want."), True  # fmt: skip
             approved = "user"
         trees = None
-        if before is None:  # nothing acts before the first plan: where the files stand now is the run's start (25.1)
+        # nothing acts before the first plan: where the files stand now is the run's start (25.1) - unless the
+        # person's plan came first and kept it (A8)
+        if before is None or not await self._db.acall(lambda conn: baselines_kept(conn, run_id)):
             trees = await self._trees(run_id, await self._projects(run_id))
-            self._marks[run_id] = (trees, utc_now())
+            if before is None:
+                self._marks[run_id] = (trees, utc_now())
 
         def write(conn):
             made = save_plan(conn, run_id, steps, reason=reason, made_by="agent", approved=approved)
             if trees is not None:
-                conn.execute("UPDATE agent_runs SET baselines = ? WHERE conversation_id = ?",
-                             (json.dumps(trees), run_id))  # fmt: skip
+                keep_baselines(conn, run_id, trees)
             return made
 
         version = await self._db.acall(write)
@@ -562,12 +584,15 @@ class Autonomy:
         )
         future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
         self._answers[qid] = future
-        await self._bus.publish("run.question", {"run_id": conversation_id, "id": qid, "question": question,
-                                                 "options": offered})  # fmt: skip
         stopping = asyncio.create_task(cancel.wait())
         try:
+            await self._bus.publish("run.question", {"run_id": conversation_id, "id": qid, "question": question,
+                                                     "options": offered})  # fmt: skip
             with gpu_card.aside():  # a turn waiting for the person holds nothing back on the card (portion 6)
                 await asyncio.wait({future, stopping}, return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:  # its turn cancelled - the hub stops, a stop said again (ВО89): the question
+            await asyncio.shield(self._expire(qid))  # is not left «pending» with nobody waiting for its answer
+            raise
         finally:
             stopping.cancel()
             self._answers.pop(qid, None)
@@ -825,10 +850,8 @@ class Autonomy:
         stopping = asyncio.create_task(cancel.wait())
         await asyncio.wait({asking, stopping}, return_when=asyncio.FIRST_COMPLETED)
         stopping.cancel()
-        if not asking.done():
-            asking.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await asking
+        if not asking.done():  # said again: a lost cancel holds no run (the audit of internal errors, ВО89)
+            await cancelling.ended(asking, limit_s=STOP_LEFT_S)
             raise AutonomyError("not done: the run was stopped while waiting for the user")
         return asking.result()
 
@@ -875,17 +898,29 @@ class Autonomy:
         plan = await self._db.acall(lambda conn: current_plan(conn, run_id))
         running = next((s for s in (plan or {}).get("steps") or [] if s["status"] == "running"), None)
         where = f"step {running['n']} «{running['title']}» is still running" if running else "no step is running"
-        self.notify(run_id, f"{count} actions since the plan last moved ({where}). If the step's check is met, mark "
-                            "it done now. If you cannot see the result, put what you saw and what you could not "
-                            "confirm into `check` and go on - do not repeat the same look. Stuck: change the plan, "
-                            "ask the user, or finish with an honest report.")  # fmt: skip
+        await self.notify(run_id, f"{count} actions since the plan last moved ({where}). If the step's check is met, "
+                                  "mark it done now. If you cannot see the result, put what you saw and what you "
+                                  "could not confirm into `check` and go on - do not repeat the same look. Stuck: "
+                                  "change the plan, ask the user, or finish with an honest report.")  # fmt: skip
 
-    def notify(self, run_id: str, text: str) -> None:
-        """Something the agent should hear before its next step (the user changed its plan)."""
-        self._notices.setdefault(run_id, []).append(f"{NOTE} {text}")
+    async def notify(self, run_id: str, text: str) -> None:
+        """Something the agent should hear before its next step (the user changed its plan, or wrote to it). Kept in
+        the database (A8): it lived in the hub's memory, and a restart lost the person's word."""
+        said = f"{NOTE} {text}"
+        await self._db.acall(lambda conn: conn.execute(
+            "INSERT INTO run_notices (conversation_id, text) VALUES (?, ?)", (run_id, said)))  # fmt: skip
 
-    def take_notices(self, run_id: str) -> list[str]:
-        return self._notices.pop(run_id, [])
+    async def take_notices(self, run_id: str) -> list[str]:
+        """What the run is to hear now: read and gone in one call - nobody else takes the same twice."""
+
+        def take(conn: sqlite3.Connection) -> list[str]:
+            rows = conn.execute("SELECT id, text FROM run_notices WHERE conversation_id = ? ORDER BY id",
+                                (run_id,)).fetchall()  # fmt: skip
+            if rows:
+                conn.execute("DELETE FROM run_notices WHERE conversation_id = ? AND id <= ?", (run_id, rows[-1][0]))
+            return [r[1] for r in rows]
+
+        return await self._db.acall(take)
 
     def take_switch(self, run_id: str) -> str | None:
         return self._switch.pop(run_id, None)
@@ -905,26 +940,49 @@ class Autonomy:
         return resumed is not None and not resumed.is_set()
 
     async def pause(self, run_id: str) -> None:
-        """The run stops before its next model call (what runs now finishes) until resumed."""
-        self._resumed.setdefault(run_id, asyncio.Event()).clear()
+        """The run stops before its next model call (what runs now finishes) until resumed. Kept with the run (the
+        agents' audit, #8): it lived here only, and after a restart of the hub the task went on by itself."""
+        self.hold(run_id)
+        await self._keep_paused(run_id, 1)
         await self._bus.publish("run.paused", {"run_id": run_id})
+
+    def hold(self, run_id: str) -> None:
+        """Paused, with nobody told: a run the user had paused when the hub stopped (`AgentRunner.start`)."""
+        self._resumed.setdefault(run_id, asyncio.Event()).clear()
 
     async def resume(self, run_id: str) -> None:
         self._resumed.setdefault(run_id, asyncio.Event()).set()
+        await self._keep_paused(run_id, 0)
         await self._bus.publish("run.resumed", {"run_id": run_id})
+
+    async def _keep_paused(self, run_id: str, paused: int) -> None:
+        await self._db.acall(lambda conn: conn.execute(
+            "UPDATE agent_runs SET paused = ? WHERE conversation_id = ?", (paused, run_id)))  # fmt: skip
 
     async def edit_plan(self, run_id: str, steps: Any, reason: str, *, by: str) -> dict:
         """The user's own plan: a new version, approved; the agent hears it before its next step."""
         checked = check_steps(steps)
         reason = " ".join(reason.split())[:500] or tr("правка человека")
-        version = await self._db.acall(lambda conn: save_plan(conn, run_id, checked, reason=reason, made_by=by,
-                                                              approved="user"))  # fmt: skip
-        self.notify(run_id, f"The user changed your plan (version {version}, {reason}). The plan now:\n"
-                            f"{plan_text(checked)}\nGo on with it: the steps start again from 1.")  # fmt: skip
+        # (A8) the person's plan before the agent's first: where the files stand now is the run's start, as at the
+        # agent's own first plan - written only there, it was never written, and the run's diff at «finish» was empty
+        trees = None
+        if not await self._db.acall(lambda conn: baselines_kept(conn, run_id)):
+            trees = await self._trees(run_id, await self._projects(run_id))
+            self._marks.setdefault(run_id, (trees, utc_now()))
+
+        def write(conn):
+            made = save_plan(conn, run_id, checked, reason=reason, made_by=by, approved="user")
+            if trees is not None:
+                keep_baselines(conn, run_id, trees)
+            return made
+
+        version = await self._db.acall(write)
+        await self.notify(run_id, f"The user changed your plan (version {version}, {reason}). The plan now:\n"
+                                  f"{plan_text(checked)}\nGo on with it: the steps start again from 1.")  # fmt: skip
         await self._published(run_id)
         return await self._db.acall(lambda conn: current_plan(conn, run_id))
 
     def forget(self, run_id: str) -> None:
-        for store_ in (self._notices, self._nudges, self._acts, self._resumed, self._switch, self._disputes,
-                       self._marks):  # fmt: skip
+        # its notices are the database's: gone with the run's end (`drop_notices`, hub/agents.py `_record_end`)
+        for store_ in (self._nudges, self._acts, self._resumed, self._switch, self._disputes, self._marks):
             store_.pop(run_id, None)

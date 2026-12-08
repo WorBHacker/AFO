@@ -39,6 +39,7 @@ import ctypes
 import dataclasses
 import filecmp
 import functools
+import logging
 import os
 import re
 import shutil
@@ -57,6 +58,8 @@ from . import changes as edits
 from . import projects
 from .changes import write_atomic
 from .projects import Project
+
+log = logging.getLogger(__name__)
 
 GIT_TIMEOUT = 60
 DIFF_MAX = 400_000
@@ -584,6 +587,7 @@ def apply(folder: Path, conversation_id: str, project: Project, only: list[str] 
         except OSError as exc:  # the project's file, open in a program that shares it with nobody
             raise SandboxError(_unwritten(f["path"], exc)) from exc
         planned.append((f["path"], *merged))
+    unseen_taken = set()
     for row in taking:  # what git does not see: the copy's file as it is
         inside = _inside(path / row["path"]) if row.get("folder") else None
         for name in [row["path"]] if inside is None else [row["path"] + one for one in inside]:
@@ -591,18 +595,58 @@ def apply(folder: Path, conversation_id: str, project: Project, only: list[str] 
                 planned.append((name, (path / name).read_bytes(), True))
             except OSError as exc:
                 raise SandboxError(_unwritten(name, exc)) from exc
+            unseen_taken.add(name)
     # and every file looked at before the first write (ВО36): one that cannot be replaced stops it all too
     looked = [(name, _looked_at(project.root, name, data), data) for name, data, _clean in planned]
+    # a file git does not see, over the project's own (ВО117): no git, no «Изменения» keeps the old one - kept here
+    replaced = _keep_replaced(folder, conversation_id, [(name, found_there[1]) for name, found_there, _data in looked
+                                                        if name in unseen_taken and found_there is not None
+                                                        and found_there[1] is not None])  # fmt: skip
     _write_all([(name, *found_there, data) for name, found_there, data in looked if found_there is not None])
     kept = [f["path"] for f in found["files"] if f not in files or f["path"] in taken]
-    if kept or keep:
-        if files:
-            _advance(project, path, conversation_id, base, [f["path"] for f in files], taken)
-    else:
-        discard(folder, conversation_id, project)
-    return said({"applied": [name for name, _data, _clean in planned],
-                 "conflicts": [name for name, _data, clean in planned if not clean], "kept": kept},
-                bool(kept or keep))  # fmt: skip
+    result: dict[str, Any] = {"applied": [name for name, _data, _clean in planned], "kept": kept,
+                              "conflicts": [name for name, _data, clean in planned if not clean]}  # fmt: skip
+    if replaced is not None:
+        result["replaced"] = replaced
+    try:
+        if kept or keep:
+            if files:
+                _advance(project, path, conversation_id, base, [f["path"] for f in files], taken)
+        else:
+            discard(folder, conversation_id, project)
+    except SandboxError as exc:  # the files are in the project (ВО70): that is said done, what is left - unfinished
+        log.warning("applied to %s, but the copy of %s was not moved on: %s", project.root, conversation_id, exc)
+        result["unfinished"] = tr("копию песочницы обновить не вышло — git занят другой программой. Нажмите "
+                                  "«Применить» ещё раз чуть позже: перенесённое не повторится")  # fmt: skip
+    return said(result, bool(kept or keep))
+
+
+REPLACED = "replaced"  # data/replaced/<chat>/<when>/<path>: the project's files a hidden one went over (ВО117)
+
+
+def _keep_replaced(folder: Path, conversation_id: str, files: list[tuple[str, bytes]]) -> dict[str, Any] | None:
+    """The project's own files that ticked hidden ones of the copy go over, kept as they are before anything is
+    written - beside the copies, in the hub's data folder, never in the project (a kept `.env` there could be
+    committed, and a model reads the project): {folder, files}. One that cannot be kept stops it all, in words."""
+    if not files:
+        return None
+    base = folder.parent / REPLACED / re.sub(r"[^A-Za-z0-9_-]", "_", conversation_id)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    where = base / stamp
+    number = 1
+    while where.exists():
+        number += 1
+        where = base / f"{stamp}-{number}"
+    for name, data in files:
+        try:
+            target = where / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        except OSError as exc:
+            said = tr("прежний файл {name} не сохранился ({error}) — ничего не перенесено", name=name,
+                      error=exc.strerror or exc)  # fmt: skip
+            raise SandboxError(said) from exc
+    return {"folder": str(where), "files": [name for name, _data in files]}
 
 
 # «Применить» is all or nothing (the audit of internal errors, ВО36): the files were written one after another, and

@@ -1,7 +1,11 @@
+import os
 import sqlite3
+import subprocess
 import sys
+import time
 
 import pytest
+from fastapi.testclient import TestClient
 
 from common.paths import data_paths
 from hub.db import Database, available_migrations, current_version, migrate
@@ -25,6 +29,8 @@ def test_fresh_database_gets_every_migration(db):
         r[0] for r in db.call(lambda c: c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall())
     }
     assert {"clients", "settings", "models", "conversations", "messages", "usage", "events"} <= tables
+    assert "run_notices" in tables  # 073 (A8): what a task is to hear, kept through a restart
+    assert "answer_drafts" in tables  # 076 (П4): what an answer has written, kept as it comes
 
 
 def test_second_run_applies_nothing(db):
@@ -74,6 +80,72 @@ def test_failed_migration_is_rolled_back(db, monkeypatch):
         db.call(migrate)
     assert db.call(current_version) == real[-1][0]
     assert db.call(lambda c: c.execute("SELECT name FROM sqlite_master WHERE name = 'half_done'").fetchone()) is None
+
+
+def _command(*args: str) -> subprocess.CompletedProcess:
+    """`python -m hub …` as the person runs it, on the test's own data folder (the environment is inherited)."""
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    return subprocess.run([sys.executable, "-m", "hub", *args], capture_output=True, text=True, encoding="utf-8",
+                          env=env, timeout=120)  # fmt: skip
+
+
+def test_a_database_not_this_programs_is_refused_in_words(db, monkeypatch):
+    """The audit of internal errors, ВО110: a database a newer AFO had brought up was used by an older one silently -
+    old code on a new schema - and a command of a newer checkout (`token`, `telegram`, `connections reset`) brought
+    up whatever database it found, the installed AFO's too, while that older hub ran on it; migrations were matched
+    by their numbers alone, so a database brought up by another build (this branch's 070 and portion 11's 070) lost
+    the other's quietly. Now the hub and the commands refuse such a database in words that name the way back, the
+    window says it at once instead of «хаб не запустился за 30 с», and a command leaves an older database to the
+    hub, which keeps a copy first."""
+    from hub import locate
+    from hub.server import create_app
+    from hub.settings import LLAMA_SWAP_URL_ENV, HubSettings
+
+    monkeypatch.setenv(LLAMA_SWAP_URL_ENV, "http://127.0.0.1:9")  # nothing of the person's llama-swap is asked
+    db.call(migrate)
+    top = available_migrations()[-1][0]
+    db.call(lambda c: c.execute("INSERT INTO schema_migrations (version, name) VALUES (?, 'from_a_newer_afo')",
+                                (top + 1,)))  # fmt: skip
+    done = _command("token", "list")
+    assert done.returncode == 2 and "новее" in done.stderr, (done.returncode, done.stdout, done.stderr)  # old: 0
+    assert "python -m hub db restore" in done.stderr
+    with pytest.raises(migrate_module.SchemaMismatch, match="новее"), TestClient(create_app(HubSettings.from_env())):
+        pass  # the hub does not start on it (the old code served)
+    paths = data_paths()
+    assert "новее" in paths.refused.read_text(encoding="utf-8")
+    paths.refused.unlink()
+    began = time.monotonic()
+    with pytest.raises(locate.HubUnavailable, match="новее"):  # the window: the reason, not 30 s and «hub.log»
+        locate.running_hub(paths, timeout=60)
+    assert time.monotonic() - began < 30
+
+    db.call(lambda c: c.execute("DELETE FROM schema_migrations WHERE version = ?", (top + 1,)))
+    db.call(lambda c: c.execute("UPDATE schema_migrations SET name = 'another_builds' WHERE version = ?", (top,)))
+    done = _command("token", "list")  # another build's migration of the same number
+    assert done.returncode == 2 and "another_builds" in done.stderr, (done.returncode, done.stderr)  # old: 0
+
+    every = available_migrations()
+    older = Database(paths.root / "older.db")
+    try:
+        monkeypatch.setattr(migrate_module, "available_migrations", lambda: every[:-1])
+        older.call(migrate)
+    finally:
+        older.close()
+        monkeypatch.setattr(migrate_module, "available_migrations", lambda: every)
+    db.close()
+    paths.db.unlink()
+    for suffix in ("-wal", "-shm"):
+        paths.db.with_name(paths.db.name + suffix).unlink(missing_ok=True)
+    (paths.root / "older.db").rename(paths.db)
+    done = _command("token", "list")  # an older database: the hub brings it up, with a copy, not a command
+    assert done.returncode == 2 and "старше" in done.stderr, (done.returncode, done.stderr)  # old: 0, brought up
+    reopened = Database(paths.db)
+    try:
+        assert reopened.call(current_version) == top - 1
+    finally:
+        reopened.close()
+    paths.db.unlink()
+    assert _command("token", "list").returncode == 0  # a new database is made by the command as before
 
 
 def test_transaction_rolls_back_on_error(db):
@@ -177,5 +249,86 @@ def test_a_goals_checks_stay_as_they_were_after_the_migration_for_accepted_tests
         assert rows == kept and len(kept) == 1 and new == kept[0][0] + 1
         assert goal["tests_accepted_at"] is None and base == ("abc", None) and "goal_checks_goal" in indexed
         assert database.call(lambda conn: goals.checks(conn, goal_id))[-1]["route"] == "tests_accepted"
+    finally:
+        database.close()
+
+
+def test_the_games_remembered_before_are_forgotten_once(tmp_path, monkeypatch):
+    """«Стабилизация», portion 11, step 3 (the user's complaint of 2026-12-04): what 43.6 remembered as games by one
+    look of drawing - Telegram, AFO's own engines among the user's real games - kept an install's trial waiting.
+    Migration 072 (070 on its branch; the audits' fixes took 070 and 071 before the merge) forgets the list once; the
+    games come back by their folders or by GAME_LOOKS looks of drawing. The rest of «Видеокарта — моделям» - the
+    programs moved, the person's choices, the switch - stays."""
+    every = available_migrations()
+    monkeypatch.setattr(migrate_module, "available_migrations", lambda: [m for m in every if m[0] < 72])
+    database = Database(tmp_path / "hub.db")
+    try:
+        database.call(migrate)
+        kept = {"gpu.moved": '{"C:\\\\Apps\\\\Telegram.exe": {"before": null, "wrote": "GpuPreference=1;"}}',
+                "gpu.choices": '{"c:\\\\apps\\\\keep.exe": "card"}', "gpu.on": "true"}  # fmt: skip
+        games = '["c:\\\\apps\\\\telegram desktop\\\\telegram.exe", "e:\\\\games\\\\cs2.exe"]'
+
+        def before(conn):
+            for key, value in {**kept, "gpu.games": games}.items():
+                conn.execute("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, 'then')", (key, value))
+
+        database.call(before)
+        monkeypatch.setattr(migrate_module, "available_migrations", lambda: every)
+        assert 72 in database.call(migrate)
+        after = dict(database.call(lambda conn: conn.execute("SELECT key, value FROM settings").fetchall()))
+        assert "gpu.games" not in after
+        assert {key: after.get(key) for key in kept} == kept
+    finally:
+        database.close()
+
+
+def test_a_scenes_take_before_gets_its_place_in_the_scenes_row(tmp_path, monkeypatch):
+    """«Мелочи» С9: migration 074 gives a film's scene the place for its take before a new one (`before`, JSON; ''
+    - none), kept there while the new take is filmed: a hub that dies meanwhile gives it back when it starts. The
+    scenes filmed before it are as they were. (073 is another step's, on its own branch.)"""
+    every = available_migrations()
+    monkeypatch.setattr(migrate_module, "available_migrations", lambda: [m for m in every if m[0] < 74])
+    database = Database(tmp_path / "hub.db")
+    try:
+        database.call(migrate)
+
+        def filmed(conn):
+            conn.execute("INSERT INTO films (id, idea, seconds) VALUES ('f1', 'Лампа', 5)")
+            conn.execute("INSERT INTO film_scenes (film_id, n, mode, prompt, frames, job_id, status) VALUES "
+                         "('f1', 1, 'picture', 'a lamp', 25, 'j1', 'done')")  # fmt: skip
+
+        database.call(filmed)
+        monkeypatch.setattr(migrate_module, "available_migrations", lambda: every)
+        assert 74 in database.call(migrate)
+        row = database.call(lambda conn: conn.execute("SELECT job_id, status, before FROM film_scenes").fetchone())
+        assert tuple(row) == ("j1", "done", "")
+        assert dict(database.call(lambda conn: conn.execute(
+            "SELECT version, name FROM schema_migrations").fetchall()))[74] == "scene_before"  # fmt: skip
+    finally:
+        database.close()
+
+
+def test_a_runs_files_to_read_get_their_place_in_its_row(tmp_path, monkeypatch):
+    """«План по рекомендациям К4–Н4» Л4: migration 075 gives a run the files it may read beyond the agent's folders
+    (`read_files`, JSON; '[]' - none) - the new file a schedule's run was started by -, kept with the run through a
+    restart of the hub. The runs made before it read none."""
+    every = available_migrations()
+    monkeypatch.setattr(migrate_module, "available_migrations", lambda: [m for m in every if m[0] < 75])
+    database = Database(tmp_path / "hub.db")
+    try:
+        database.call(migrate)
+
+        def ran(conn):
+            conn.execute("INSERT INTO conversations (id, kind) VALUES ('r1', 'agent_run')")
+            conn.execute("INSERT INTO agent_runs (conversation_id, profile_name, model_id, max_steps, max_minutes, "
+                         "task) VALUES ('r1', 'Агент', 'agent/m', 10, 5, 'Цель: счёт')")  # fmt: skip
+
+        database.call(ran)
+        monkeypatch.setattr(migrate_module, "available_migrations", lambda: every)
+        assert 75 in database.call(migrate)
+        row = database.call(lambda conn: conn.execute("SELECT task, read_files FROM agent_runs").fetchone())
+        assert tuple(row) == ("Цель: счёт", "[]")
+        assert dict(database.call(lambda conn: conn.execute(
+            "SELECT version, name FROM schema_migrations").fetchall()))[75] == "run_read_files"  # fmt: skip
     finally:
         database.close()

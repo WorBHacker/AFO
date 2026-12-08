@@ -1,40 +1,81 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-// Settings → «Язык и вид»: the window's language (it opens again in it, 10.5) and its theme.
-Sheet {
+// Settings → «Вид» (Д2.3): the window's language (it opens again in it, 10.5), its theme, what draws it (Д6.4: it
+// opens again too), its moves and its «уютные сценки» (Д5.3).
+SettingsPage {
     id: sheet
     objectName: "settingsLook"
-    title: qsTr("Язык и вид")
+    title: qsTr("Вид")
     iconName: "sun"
+    navName: "settings_look"
 
-    // both words, whatever the window's language: whoever cannot read one finds the other (10.5)
-    SectionTitle { text: "Язык · Language" }  // i18n: keep
-    Segmented {
-        objectName: "language"
-        width: parent.width
-        options: App.languages
-        value: App.language
-        onPicked: (id) => App.setLanguage(id)
-    }
-    Text {
-        width: parent.width
-        wrapMode: Text.Wrap
-        text: qsTr("Окно откроется заново на выбранном языке; разговоры и агенты в хабе продолжат работу.")
-        color: Theme.p.faint
-        font.family: Theme.uiFont
-        font.pixelSize: 12
-    }
-
-    SectionTitle { text: qsTr("Тема") }
-    Segmented {
-        width: parent.width
-        options: [
-            { id: "system", name: qsTr("Как в системе") },
-            { id: "light", name: qsTr("Светлая") },
-            { id: "dark", name: qsTr("Тёмная") }
-        ]
-        value: Theme.mode
-        onPicked: (id) => App.setTheme(id)
+    SettingCard {
+        // both words, whatever the window's language: whoever cannot read one finds the other (10.5)
+        SettingRow {
+            title: "Язык · Language"  // i18n: keep
+            hint: qsTr("Окно откроется заново на выбранном языке")
+            more: qsTr("Разговоры и агенты в хабе продолжат работу, пока окно открывается заново.")
+            Segmented {
+                objectName: "language"
+                options: App.languages
+                value: App.language
+                onPicked: (id) => App.setLanguage(id)
+            }
+        }
+        SettingRow {
+            title: qsTr("Тема")
+            Segmented {
+                options: [
+                    { id: "system", name: qsTr("Как в системе") },
+                    { id: "light", name: qsTr("Светлая") },
+                    { id: "dark", name: qsTr("Тёмная") }
+                ]
+                value: Theme.mode
+                onPicked: (id) => App.setTheme(id)
+            }
+        }
+        // what draws the window (Design.md, Д6): chosen as it starts - another way, and it opens again
+        SettingRow {
+            title: qsTr("Отрисовка")
+            hint: App.renderNow
+            more: qsTr("«Авто» — встроенная графика, если экраны подключены к ней (ноутбук), иначе процессор: видеокарта остаётся моделям. «Видеокарта» прокручивает плавнее, но держит в её памяти около 60–100 МБ. Окно откроется заново; разговоры и агенты в хабе продолжат работу.")
+            below: true
+            Segmented {
+                objectName: "render"
+                options: App.renderOptions
+                value: App.renderWord
+                onPicked: (id) => App.setRender(id)
+            }
+        }
+        // less motion (Д1.5) by the person's word: at once, the window is not opened again
+        SettingRow {
+            title: qsTr("Движение")
+            hint: qsTr("Плавные переходы меню и окон")
+            more: Qt.platform.os === "osx" ? qsTr("«Как в системе» на Mac — с движением.")
+                                             : qsTr("«Как в системе» — как в Windows: «Специальные возможности → Визуальные эффекты → Анимация в Windows».")
+            Segmented {
+                objectName: "motion"
+                options: [
+                    { id: "system", name: qsTr("Как в системе") },
+                    { id: "on", name: qsTr("Есть") },
+                    { id: "off", name: qsTr("Нет") }
+                ]
+                value: Theme.motion
+                onPicked: (id) => App.setMotion(id)
+            }
+        }
+        // «уютные сценки» (Д5.3): small drawings of what AFO does; off - the plain marks, at once
+        SettingRow {
+            title: qsTr("Уютные сценки")
+            hint: qsTr("Чашка чая, пока модель отвечает, банка, которая наполняется при скачивании")
+            more: qsTr("Маленькие рисунки того, что делает AFO: в капсуле наверху, у «Думает…», на холсте Студии. Выключены — на их местах простые значки. При меньшем движении сценки стоят.")
+            OnOff {
+                objectName: "scenes"
+                Accessible.name: qsTr("Уютные сценки")
+                checked: Scenes.shown
+                onSwitched: (on) => App.setScenes(on)
+            }
+        }
     }
 }

@@ -110,6 +110,38 @@ def test_a_comment_and_a_network_address_are_no_path(pair, tmp_path, monkeypatch
     assert "odd/package.json:1 указывает на папку back" in found[0][1] and "odd/go.mod:1" in found[1][1]
 
 
+def test_a_commented_line_is_no_evidence_and_a_volume_is_cut_at_its_colon(pair, tmp_path):
+    """The internal errors' audit, ВО96: a `#` comment (TOML, YAML, requirements, .gitmodules, setup.cfg's `;` too)
+    and an XML comment of pom.xml named paths and packages all the same - a dependency taken out by a comment was
+    «evidence» that A uses B. ВО97: a compose volume `../back:/app` was one word, `…\\back:\\app`, not inside B - the
+    commonest way compose names another project's folder gave nothing. Real folders."""
+    _front, back = pair
+    odd = tmp_path / "odd"
+    odd.mkdir()
+    files = {
+        "Cargo.toml": '[dependencies]\n# back = { path = "../back" }\n',
+        "requirements.txt": "# -e ../back\n#back-api>=1\nhttpx  # back-api is not needed\n",
+        "pyproject.toml": '[project]\nname = "odd"\n# dependencies = ["back-api"]\n',
+        "setup.cfg": "[options]\n; install_requires = back-api\n",
+        ".gitmodules": '# [submodule "back"]\n#\tpath = ../back\n',
+        "pom.xml": "<project>\n  <!-- <dependency>\n    <systemPath>../back/x.jar</systemPath>\n"
+                   "    <artifactId>back-api</artifactId>\n  </dependency> -->\n</project>\n",
+        "docker-compose.yml": "services:\n  web:\n    # build: ../back\n    image: x\n",
+    }  # fmt: skip
+    for name, text in files.items():
+        (odd / name).write_text(text, encoding="utf-8")
+    assert links.path_evidence(project(odd, "o"), back) == []  # on the old code: six lines of «evidence»
+    assert links.package_evidence(project(odd, "o"), back, "back-api") == []
+    assert links._paths("requirements.txt", "-e ../back#egg=back-api") == ["../back#egg=back-api"]  # no space: kept
+
+    (odd / "docker-compose.yml").write_text("services:\n  web:\n    volumes:\n      - ../back:/app\n"
+                                            "      - ../back/data:/data:ro\n", encoding="utf-8")  # fmt: skip
+    found = links.path_evidence(project(odd, "o"), back)
+    assert [kind for kind, _said in found] == ["deploys_with"] * 2, found  # on the old code: none
+    assert "odd/docker-compose.yml:4" in found[0][1] and "odd/docker-compose.yml:5" in found[1][1]
+    assert links._paths("compose.yaml", "  - C:/work/back:/app:ro") == ["C:/work/back"]
+
+
 def test_proposals_and_choices(pair):
     from hub.db import Database, migrate
 

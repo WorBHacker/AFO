@@ -1,0 +1,1197 @@
+"""«Живые элементы» (Design.md, Д10): their drawings as frames (app/ui/live.py), the one clock that steps them, the
+moves and springs they take by name."""
+
+import itertools
+import math
+import time
+
+import pytest
+from PySide6.QtCore import QEvent, QObject, QPointF, QSize, Qt, QUrl
+from PySide6.QtGui import QColor
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from app import palette
+from app.ui import live
+from app.ui.theme import Theme
+from common.paths import data_paths
+from tests.test_ui import qapp, wait_until  # noqa: F401 - the qapp fixture
+
+RED = "#ff0000"
+
+
+@pytest.fixture
+def ring():
+    """A drawing of this test: a dot going round a ring of eight places, resting on the fourth."""
+
+    @live.drawing("test-ring", 8, still=3, cached=True, speed=20)
+    def draw(painter, side, frame, level, colours, more):
+        painter.setPen(QColor(0, 0, 0, 0))
+        painter.setBrush(colours[0])
+        painter.drawEllipse(int(side * frame / 8), 0, side // 8, side // 8)
+
+    yield "test-ring"
+    live.DRAWINGS.pop("test-ring", None)
+    live._kept.cache_clear()
+
+
+def seen(image, colour=RED) -> int:
+    want = QColor(colour)
+    return sum(
+        image.pixelColor(x, y).alpha() > 200 and image.pixelColor(x, y).red() == want.red()
+        for y in range(image.height())
+        for x in range(image.width())
+    )
+
+
+def test_a_living_elements_move_and_spring_are_names_and_stand_still_where_less_motion_is_asked(qapp):  # noqa: F811
+    """Д10.0: a word changed letter by letter 330 ms, the step between letters or rows 30; springs by name - none of
+    them a number in a screen. Less motion asked: the moves are 0."""
+    moving, still = Theme("dark", "on"), Theme("dark", "off")
+    assert (moving.move.property("morph"), moving.move.property("stagger")) == (330, 30)
+    assert (still.move.property("morph"), still.move.property("stagger")) == (0, 0)
+    assert set(moving.property("spring")) == {"soft", "bouncy"} == set(palette.SPRINGS)
+    assert all({"spring", "damping"} == set(s) for s in moving.property("spring").values())
+
+
+def test_a_drawing_is_served_as_frames_and_one_that_comes_round_is_drawn_once(qapp, ring):  # noqa: F811
+    assert live.parse("orb/12/40?b8a4e3-f3ede2") == ("orb", 12, 40, ("#b8a4e3", "#f3ede2"), ())
+    assert live.parse("dots/3?") == ("dots", 3, -1, ("#888888",), ())
+    assert live.parse("orb/1/-1/20/-1/x?ffffff") == ("orb", 1, -1, ("#ffffff",), (20, -1, -1))  # the drawing's own
+    provider = live.LiveProvider()
+    first = provider.requestImage(f"{ring}/2?ff0000", QSize(), QSize(64, 64))
+    assert (first.width(), first.height()) == (64, 64) and seen(first) > 20
+    other = provider.requestImage(f"{ring}/5?ff0000", QSize(), QSize(64, 64))
+    assert other.pixelColor(8 * 2 + 4, 4) != other.pixelColor(8 * 5 + 4, 4)  # the dot has gone on
+    assert provider.requestImage(f"{ring}/10?ff0000", QSize(), QSize(64, 64)).cacheKey() == first.cacheKey()
+    nothing = provider.requestImage("no-such/1?ff0000", QSize(), QSize(32, 32))
+    assert seen(nothing) == 0 and nothing.width() == 32  # a name not known: an empty square, not a fall
+
+
+def test_the_clock_steps_at_the_highest_rate_asked_and_stands_when_nothing_goes(qapp):  # noqa: F811
+    clock = live.Live()
+    assert not clock._timer.isActive()
+    clock.going(11, True)
+    assert clock._timer.isActive() and clock._timer.interval() == 91
+    clock.going(30, True)  # the orb on graphics as well: the faster rate
+    assert clock._timer.interval() == 33
+    before = clock.property("time")
+    end = time.monotonic() + 0.3
+    while time.monotonic() < end:
+        QApplication.processEvents()
+    assert clock.property("time") > before + 150  # milliseconds of the clock
+    clock.going(30, False)
+    assert clock._timer.interval() == 91
+    clock.going(11, False)
+    assert not clock._timer.isActive()
+    clock.going(11, False)  # told twice: it stays standing, no rate below nothing
+    clock.going(12, True)
+    assert clock._timer.interval() == 83
+    assert (clock.fps("orb"), clock.fps("figure"), clock.fps("dots")) == (12, 10, 11)  # the processor draws here
+
+
+def test_the_orb_is_drawn_turning_lit_filled_its_figures_and_mark_of_particles_and_answering_the_mouse(qapp):  # noqa: F811
+    """Д10.1, Д10.1б: the orb's frames - a ball of points that turns (its frames differ), lit on one edge in the second
+    colour; its percent fills it from the bottom (more of the lower half at 90 than at 10). The percent and the mark
+    are its particles (the user's word, «из этих маленьких частиц»): bright points where «45%» and the camera stand,
+    still on the ball while they gather; a figure that stays is not gathered anew. Near the cursor the points give way;
+    a press throws them out past the ball. Failed, the points lie at the bottom."""
+    from app.ui.live import FAILED, frame_image
+    from app.ui.theme import load_fonts
+
+    load_fonts()
+    lavender, cream = ("#b8a4e3", "#f3ede2")
+    gathered = (20, -1, 1, -1, -1, 0)  # a camera; no mouse
+
+    def image(level, more=gathered, frame=0):
+        return frame_image("orb", frame, level, (lavender, cream), 200, more)
+
+    def drawn(picture, top, bottom, left=0, right=200):
+        return sum(picture.pixelColor(x, y).alpha() > 60 for y in range(top, bottom) for x in range(left, right, 2))
+
+    def bright(picture, top, bottom, left=0, right=200):
+        seen = (picture.pixelColor(x, y) for y in range(top, bottom) for x in range(left, right))
+        return sum(c.alpha() > 200 and c.red() > 225 and c.green() > 215 for c in seen)
+
+    turning = {bytes(frame_image("orb", f, 40, (lavender, cream), 120, gathered).constBits()) for f in (0, 30, 60)}
+    assert len(turning) == 3
+    assert drawn(image(90), 125, 170) > drawn(image(10), 125, 170) * 1.3  # filled from the bottom
+    lit = image(40)
+    assert bright(lit, 60, 140, 28, 60) > 0  # the left edge, lit in cream
+
+    figures, mark = (78, 102, 60, 140), (118, 145, 82, 120)  # where «45%» and the camera under it stand
+    shown, nothing = image(45), image(-1, (20, -1, 0, -1, -1, 0))
+    assert bright(shown, *figures) > 3 * bright(nothing, *figures) + 20  # the figures, of bright particles
+    assert bright(shown, *mark) > 3 * bright(image(45, (20, -1, 0, -1, -1, 0)), *mark) + 10  # the camera
+    coming = image(45, (0, -1, 1, -1, -1, 0))  # just begun: its particles still on the ball
+    assert bright(coming, *figures) < bright(shown, *figures) / 2
+    staying = image(46, (0, 45, 1, -1, -1, 0))  # 45 → 46: «4» and «%» stay, «6» gathers
+    assert bright(staying, 78, 102, 60, 85) > bright(coming, 78, 102, 60, 85) * 2
+
+    near = (90, 110, 90, 110)  # round the middle
+    touched = image(45, (20, -1, 1, 50, 50, 0))
+    assert drawn(touched, *near) < drawn(shown, *near) / 2  # under the cursor the points have given way
+    thrown = image(45, (20, -1, 1, -1, -1, 20))
+    beyond = sum(drawn(p, 0, 12) + drawn(p, 188, 200) for p in (thrown,))
+    assert beyond > sum(drawn(p, 0, 12) + drawn(p, 188, 200) for p in (shown,)) + 30  # thrown out past the ball
+    assert drawn(image(FAILED), 0, 120) == 0 and drawn(image(FAILED), 150, 200) > 200
+
+
+def test_the_studio_and_the_director_show_the_work_as_the_orb_with_its_percent_and_its_mark(qapp):  # noqa: F811
+    """Д10.1, the user's word («для видео и картинки… внутри сферы прогресс работы и мелком появляется иконка
+    видеокамеры»): while a video is made on the Studio's empty canvas, the orb stands in place of the scene - its
+    percent in it, the camera under it, the line over the canvas gone into it; a model loading, no percent. It did not
+    come out: the orb settles in the error's colour. Done: it goes. «Режиссёр» shooting its scenes: the film's orb."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import FakeClient, film_scenes, item_named, send
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832,
+                                 "steps": 4, "cfg": 1.0, "modes": ["text"]}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, window = app.visual_view, quick.window
+        view.open("рыжая лиса")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and view.hasModels and view.hasVideo)
+        view.setMode("video")
+        window.show()
+        root = window.contentItem()
+        orb, scene = item_named(root, "visualOrb"), item_named(root, "visualScene")
+        assert not orb.property("visible") and scene.property("visible")  # nothing goes: the scene of what will be
+
+        view.draw()
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        video = {**client.visual_jobs_list[0], "status": "running"}
+        app.on_event({"type": "visual.changed", "payload": {"job": video}})
+        wait_until(lambda: orb.property("visible") and orb.property("opacity") == 1)
+        assert orb.property("active") and not scene.property("visible")
+        picture = item_named(orb, "orbImage")
+        assert orb.property("percent") == -1 and picture.property("level") == -1  # loading: no percent
+        assert more(picture)[2] == 1  # the camera, of particles
+        source = item_named(picture, "liveImage").property("source").toString()
+        assert source.startswith("image://live/orb/") and "/-1/" in source
+        app.on_event({"type": "visual.progress", "payload": {"id": video["id"], "step": 3, "steps": 20,
+                                                              "seconds": 30.0, "preview": ""}})  # fmt: skip
+        wait_until(lambda: picture.property("level") == 15 and more(picture)[0] == 20)  # gathered
+        app.on_event({"type": "visual.progress", "payload": {"id": video["id"], "step": 4, "steps": 20,
+                                                              "seconds": 40.0, "preview": ""}})  # fmt: skip
+        wait_until(lambda: picture.property("level") == 20)
+        assert orb.property("before") == 15  # its figures that stay, stay
+        window.grabWindow()
+        middle = orb.mapToScene(QPointF(orb.property("width") / 2, orb.property("height") / 2))
+        QTest.mouseMove(window, middle.toPoint())
+        wait_until(lambda: more(picture)[3] >= 0)  # the cursor over it, read at the clock's tick
+        assert abs(more(picture)[3] - 50) < 5 and abs(more(picture)[4] - 50) < 5
+        assert picture.property("fps") == app_live_fps(quick, "orb-touched")
+        QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, middle.toPoint())
+        wait_until(lambda: more(picture)[5] > 10)  # a press throws the particles out
+        QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, middle.toPoint())
+        wait_until(lambda: more(picture)[5] == 0, timeout=3)  # and they spring back
+
+        failed = {**video, "status": "failed", "error": "движок упал"}
+        app.on_event({"type": "visual.changed", "payload": {"job": failed}})
+        wait_until(lambda: orb.property("failed") and not orb.property("active"))
+        assert orb.property("visible") and item_named(orb, "orbImage").property("level") == -2
+        assert item_named(root, "visualCanvasText").property("text").endswith("движок упал")
+        app.on_event({"type": "visual.changed", "payload": {"job": {**video, "status": "cancelled"}}})
+        wait_until(lambda: not orb.property("visible") and scene.property("visible"))  # it went: the scene again
+
+        films = app.film_view
+        films.setKind("director")
+        lamp = client.new_film({"idea": "Ролик о латунной лампе", "seconds": 15})["film"]
+        films.load()
+        wait_until(lambda: not app.bg.busy and films.hasFilm)
+        send(app, "film.changed", {"film": {**lamp, "status": "filming", "updated_at": "2026-12-08T10:00:00.000Z",
+                                            "scenes": film_scenes("done", "filming", "new", "new")}})  # fmt: skip
+        wait_until(lambda: not app.bg.busy and films.state == "filming")
+        film_orb = item_named(root, "filmOrb")
+        wait_until(lambda: film_orb.property("visible") and film_orb.property("active"))
+        assert not item_named(root, "filmScene").property("visible")
+        assert more(item_named(film_orb, "orbImage"))[2] == 1  # the camera
+        assert film_orb.property("percent") == 25 and item_named(film_orb, "orbImage").property("level") == 25
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_studios_work_is_said_once_while_the_orb_stands(qapp):  # noqa: F811
+    """Д10.9 (the shots of 2026-12-08, З31): a video made on the empty canvas had its progress said four times - the
+    capsule, a line over the canvas, the orb, the queue's card below with the same line. While the orb stands: no line
+    over the canvas, its step in the words under the orb; the queue's strip shows only the other jobs - the one on the
+    canvas is the orb, and the form's «Стоп» stops it. «Режиссёр» the same: its line over the scenes goes into the
+    orb's words."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import FakeClient, film_scenes, item_named, send
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832,
+                                 "steps": 4, "cfg": 1.0, "modes": ["text"]}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, window = app.visual_view, quick.window
+        view.open("рыжая лиса")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and view.hasModels and view.hasVideo)
+        view.setMode("video")
+        window.show()
+        root = window.contentItem()
+        orb, status = item_named(root, "visualOrb"), item_named(root, "visualStatus")
+        words, strip = item_named(root, "visualCanvasText"), item_named(root, "visualQueue")
+
+        view.draw()
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        video = {**client.visual_jobs_list[0], "status": "running"}
+        app.on_event({"type": "visual.changed", "payload": {"job": video}})
+        wait_until(lambda: orb.property("visible"))
+        assert words.property("text") == "Снимаю видео — это минута или больше…"  # no step yet: what it does
+        app.on_event({"type": "visual.progress", "payload": {"id": video["id"], "step": 9, "steps": 20,
+                                                              "seconds": 90.0, "preview": ""}})  # fmt: skip
+        wait_until(lambda: orb.property("percent") == 45)
+        assert view.statusText == "снимаю: шаг 9 из 20"  # the line is still there for a picture being shown
+        assert not status.property("visible")
+        assert words.property("text") == "Снимаю: шаг 9 из 20"
+        assert strip.property("count") == 0 and not strip.property("visible")
+
+        view.draw()  # another one into the queue: the strip shows it, and only it
+        wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 2)
+        wait_until(lambda: strip.property("count") == 1)
+        assert [q["id"] for q in view.queue if not q["shown"]] == [client.visual_jobs_list[0]["id"]]
+
+        films = app.film_view  # «Режиссёр» shooting: its line over the scenes said what the orb says
+        films.setKind("director")
+        lamp = client.new_film({"idea": "Ролик о латунной лампе", "seconds": 15})["film"]
+        films.load()
+        wait_until(lambda: not app.bg.busy and films.hasFilm)
+        send(app, "film.changed", {"film": {**lamp, "status": "filming", "updated_at": "2026-12-08T10:00:00.000Z",
+                                            "scenes": film_scenes("done", "filming", "new", "new")}})  # fmt: skip
+        wait_until(lambda: not app.bg.busy and films.state == "filming")
+        film_orb, film_status = item_named(root, "filmOrb"), item_named(root, "filmStatus")
+        wait_until(lambda: film_orb.property("visible") and film_orb.property("active"))
+        assert films.statusText.startswith("снимаю сцену 2 из 4")
+        assert not film_status.property("visible")
+        said = item_named(root, "filmCanvasText").property("text")
+        assert said == "С" + films.statusText[1:]  # under the orb, not «Здесь появится снятая сцена…»
+        cards = item_named(root, "filmScenes")
+        assert cards.property("y") == film_status.property("y") + 16  # gone up into its place (was 16 lower)
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def app_live_fps(quick, name: str) -> int:
+    return quick.live.fps(name)
+
+
+def more(item) -> list:
+    """A LiveImage's own numbers (a QML array comes to Python as a QJSValue)."""
+    value = item.property("more")
+    return value.toVariant() if hasattr(value, "toVariant") else list(value)
+
+
+def made(quick, source: str):
+    """A QML item of the window's engine (its Theme, its Live), put into the window."""
+    from PySide6.QtQml import QQmlComponent
+
+    from app.ui.main import QML_DIR
+
+    component = QQmlComponent(quick.engine)
+    component.setData(
+        f'import QtQuick\nimport "{QUrl.fromLocalFile(str(QML_DIR)).toString()}"\n{source}'.encode(), QUrl()
+    )
+    item = component.create()
+    assert item is not None, component.errors()
+    item.setParentItem(quick.window.contentItem())
+    MADE.append(component)  # gone with its component: kept while the test runs
+    return item
+
+
+MADE: list = []
+
+
+def test_a_progress_button_says_its_work_in_itself_and_its_cross_stops_it(qapp):  # noqa: F811
+    """Д10.2 (the user's example «Micro progress button»): a click - its word changes letter by letter, the letters
+    both words begin with staying; going, a glow inside it as far as the work has come and a round «×» beside it that
+    stops it (Esc as well); paused - the glow in the warning's colour, «Пауза»; done - «Готово ✓» for a moment, the
+    «×» gone; failed - «Повторить», and a click asks again."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import click, item_named
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.setMotion("on")
+        window.show()
+        button = made(quick, 'ProgressButton { x: 40; y: 300; word: "Скачать"; goingWord: "Скачивается"; '
+                             'cancelName: "testStop"; property string said; onStarted: said += "start "; '
+                             'onCancelled: said += "stop "; onRetried: said += "again " }')  # fmt: skip
+        window.grabWindow()
+        morph, cross = item_named(button, "progressWord"), item_named(button, "testStop")
+        assert button.property("text") == "Скачать" and not cross.isVisible()
+        click(window, button)
+        assert button.property("said") == "start "
+        button.setProperty("phase", "going")
+        button.setProperty("percent", 40)
+        assert button.property("text") == "Скачивается"
+        assert (morph.property("kept"), morph.property("gone")) == (4, "ать")  # «Скач» stays, «ать» melts
+        wait_until(lambda: cross.isVisible() and cross.property("scale") > 0.99)
+        glow = item_named(button, "progressGlow")
+        wait_until(lambda: abs(glow.property("width") - 0.4 * button.property("capsuleWidth")) < 1.5)
+        assert QColor(button.property("glowColour")) == QColor(app.theme.p["accent"])
+        click(window, cross)
+        assert button.property("said") == "start stop "
+        button.forceActiveFocus()
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        assert button.property("said") == "start stop stop "
+
+        button.setProperty("phase", "paused")
+        assert button.property("text") == "Пауза" and QColor(button.property("glowColour")) == QColor(
+            app.theme.p["warn"]
+        )
+        button.setProperty("phase", "going")
+        button.setProperty("finished", True)  # it came out: «Готово ✓», the glow to the edge, the cross goes
+        assert button.property("lingering") and button.property("text") == "Готово ✓"
+        wait_until(lambda: not cross.isVisible())
+        wait_until(lambda: not button.property("lingering"), timeout=3)
+        button.setProperty("phase", "failed")
+        assert button.property("text") == "Повторить"
+        click(window, button)
+        assert button.property("said").endswith("again ")
+
+        app.setMotion("off")  # less motion: the new word at once, nothing melting
+        button.setProperty("phase", "idle")
+        assert morph.property("gone") == "" and morph.property("kept") == len("Скачать")
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()
+
+
+def test_a_part_of_sound_is_fetched_and_stopped_in_its_button(qapp):  # noqa: F811
+    """Д10.2 in the Studio's «Аудио»: the part this kind needs - «Скачать» is the button that then says
+    «Скачивается», its glow as far as the part has come; its «×» stops it (it was a second button, «Стоп»); come, it
+    says «Готово ✓» a moment and goes."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+    from tests.test_ui import FakeClient, click, item_named
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.visual_view
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and view.hasModels)
+        view.pickMode("audio")
+        wait_until(lambda: view.mode == "audio" and not app.bg.busy)
+        window.grabWindow()
+        get = item_named(studio, "audioGetPart")
+        assert get.isVisible() and get.property("text") == "Скачать"
+        click(window, get)
+        wait_until(lambda: not app.bg.busy and client.part_calls[-1] == ("sound", "voice", False))
+        app.on_event({"type": "sound.changed", "payload": client.sound()})
+        client.sound_state["parts"][0].update(got=client.sound_state["parts"][0]["total"] // 2)
+        app.on_event({"type": "sound.changed", "payload": client.sound()})
+        wait_until(lambda: get.property("text") == "Скачивается" and get.property("percent") == 50)
+        stop = item_named(get, "audioStopPart")
+        wait_until(lambda: stop.isVisible() and stop.property("scale") > 0.99)
+        click(window, stop)
+        wait_until(lambda: not app.bg.busy and ("stop", "voice") in client.sound_calls)
+
+        client.install_sound("voice")  # again, and it comes
+        app.on_event({"type": "sound.changed", "payload": client.sound()})
+        wait_until(lambda: get.property("phase") == "going")
+        client.sound_state["parts"][0].update(state="ready")
+        app.on_event({"type": "sound.changed", "payload": client.sound()})
+        wait_until(lambda: get.property("text") == "Готово ✓")
+        wait_until(lambda: not get.isVisible(), timeout=3)
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_living_drawing_in_the_window_goes_on_the_clock_and_rests_unseen_or_still(qapp, ring):  # noqa: F811
+    """LiveImage.qml: going and seen, it shows the frame of the clock's time at its rate and the clock steps; the
+    window hidden, the element not shown, less motion asked - it rests on its frame and the clock stands."""
+    from PySide6.QtQml import QQmlComponent
+
+    from app.ui.main import QML_DIR, QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window, clock = quick.controller, quick.window, quick.live
+        app.setMotion("on")
+        window.show()
+        source = (
+            f'import QtQuick\nimport "{QUrl.fromLocalFile(str(QML_DIR)).toString()}"\n'
+            f'LiveImage {{ width: 32; height: 32; picture: "{ring}"; fps: 25; running: true; colours: ["{RED}"] }}'
+        )
+        component = QQmlComponent(quick.engine)
+        component.setData(source.encode(), QUrl())
+        element = component.create()
+        assert element is not None, component.errors()
+        element.setParentItem(window.contentItem())
+        wait_until(lambda: clock._timer.isActive() and clock._timer.interval() == 40)  # at its 25 a second
+        frames = set()
+        end = time.monotonic() + 0.6
+        while time.monotonic() < end:
+            QApplication.processEvents()
+            assert element.property("frame") == (clock.property("time") * 20 // 1000) % 8  # its own speed
+            frames.add(element.property("frame"))
+        assert len(frames) > 3
+        picture = element.findChild(QObject, "liveImage")
+        assert picture.property("source").toString().startswith(f"image://live/{ring}/")
+
+        window.hide()  # in the tray: it rests, the clock stands
+        wait_until(lambda: not clock._timer.isActive())
+        assert element.property("frame") == 3
+        window.show()
+        wait_until(lambda: clock._timer.isActive())
+        element.setProperty("visible", False)
+        wait_until(lambda: not clock._timer.isActive())
+        element.setProperty("visible", True)
+        wait_until(lambda: clock._timer.isActive())
+        app.setMotion("off")  # less motion: it rests
+        wait_until(lambda: not clock._timer.isActive())
+        assert element.property("frame") == 3
+        app.setMotion("on")
+        wait_until(lambda: clock._timer.isActive())
+        element.deleteLater()  # gone: the clock is told
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        wait_until(lambda: not clock._timer.isActive())
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()
+
+
+def test_the_dots_of_a_wait_are_the_example_s_bubble_pendulum_and_lava_lamp_in_the_wheel_s_colours(qapp):  # noqa: F811
+    """Д10.3б (the user's example of a dot-matrix loader, frame by frame; their choice: its colours): soft dots in the
+    wheel's colours. «ring», its bubble: twenty dots round a rounded square, the colours going round after a bright
+    spark with a short dim gap behind it, the middle empty; «wave», its pendulum wave: seven columns, all on the bottom
+    row as the loop begins, then each swinging a little quicker than the one before - waves; «lava», its lava lamp: a
+    column four dots wide, a pink drop and an orange one rising and sinking. Every frame of a loop differs, and they
+    come round: drawn once."""
+    from app import palette
+
+    wheel = palette.DARK.rainbow
+    colours = (*wheel, palette.DARK.text)
+
+    def frame(kind, f, side=70):
+        return live.frame_image(f"dots-{kind}", f, -1, colours, side)
+
+    def dots(image):
+        """Each place of the 7 x 7 matrix: its colour in its middle."""
+        pitch = image.width() / 7
+        return {(c, r): image.pixelColor(int((c + 0.5) * pitch), int((r + 0.5) * pitch))
+                for c in range(7) for r in range(7)}  # fmt: skip
+
+    def near(colour, wanted, by=40):
+        want = QColor(wanted)
+        return colour.alpha() > 200 and max(abs(colour.red() - want.red()), abs(colour.green() - want.green()),
+                                            abs(colour.blue() - want.blue())) < by  # fmt: skip
+
+    for kind, frames in (("ring", 20), ("wave", 96), ("lava", 48)):
+        drawing = live.DRAWINGS[f"dots-{kind}"]
+        assert drawing.cached and drawing.frames == frames and drawing.speed == 11  # its step ~90 ms
+        assert len({bytes(frame(kind, f, 28).constBits()) for f in range(frames)}) == frames, kind
+        assert frame(kind, 3).cacheKey() == frame(kind, 3 + frames).cacheKey()  # come round: from memory
+
+    ring = dots(frame("ring", 0))
+    assert ring[(3, 3)].alpha() == 0 and ring[(0, 0)].alpha() == 0  # the middle empty, the corners cut
+    hues = {n for n, wanted in enumerate(wheel) for colour in ring.values() if near(colour, wanted)}
+    assert len(hues) >= 6  # the wheel's colours round the ring
+    sparks = [next(p for p, c in dots(frame("ring", f)).items() if near(c, palette.DARK.text, 20)) for f in (0, 5, 10)]
+    assert len(set(sparks)) == 3 and all(0 in p or 6 in p for p in sparks)  # the spark goes round the edge
+    assert ring[(0, 1)].alpha() < 120 and ring[(0, 2)].alpha() < 120  # the dim gap behind it (it runs clockwise)
+
+    def rows(f):  # the row of each column's brightest dot
+        found = dots(frame("wave", f))
+        return [max(range(7), key=lambda r, c=c: (found[(c, r)].alpha(), r)) for c in range(7)]
+
+    assert rows(0) == [6] * 7  # a line on the bottom row as the loop begins
+    assert len(set(rows(30))) >= 4  # then waves
+    standing = rows(live.DRAWINGS["dots-wave"].still)  # less motion asked: an arc, not the flat line
+    assert len(set(standing)) >= 3 and 6 not in standing[2:5]
+    lit = dots(frame("wave", 30))
+    assert {n for n, wanted in enumerate(wheel) for colour in lit.values() if near(colour, wanted, 60)} >= {0, 4}
+
+    def lava(f):  # its column four dots wide in the middle: dots between the matrix's places
+        image = frame("lava", f)
+        pitch = image.width() / 7
+        places = itertools.product(range(4), range(7))
+        found = {(c, r): image.pixelColor(int((c + 2) * pitch), int((r + 0.5) * pitch)) for c, r in places}
+        return {p: c for p, c in found.items() if c.alpha() > 200}
+
+    assert lava(0) and lava(0) != lava(24)  # the drops have moved
+    assert dots(frame("lava", 0))[(0, 3)].alpha() == 0  # nothing beside the column
+    pink, orange = wheel[0], wheel[1]
+    assert any(near(c, pink, 60) for c in lava(0).values()) and any(near(c, orange, 60) for c in lava(0).values())
+
+
+def test_a_wait_shows_its_dots_before_its_words_in_a_button_and_in_a_line(qapp):  # noqa: F811
+    """Д10.3: a button that waits («Проверяю…») has the dots in its icon's place - made only while it waits; a line
+    whose words end in «…» has them before its first line, its words moved aside, and none when it says something
+    else; in an empty place the large dots stand over the words, in the middle. Hidden, they ask for no frame; less
+    motion - they stand."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import item_named
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window, clock = quick.controller, quick.window, quick.live
+        app.setMotion("on")
+        window.show()
+        column = made(quick, '''Column {
+            property bool busy: false
+            x: 40; y: 200; width: 400
+            PlainButton { objectName: "waitButton"; iconName: "refresh"; busy: parent.busy
+                          text: parent.busy ? "Проверяю…" : "Проверить" }
+            Text { objectName: "waitLine"; text: parent.busy ? "Сохраняю…" : "Сохранено"; leftPadding: lineDots.room
+                   font.pixelSize: Theme.font.sm; WaitDots { id: lineDots; objectName: "lineDots" } }
+            Text { objectName: "waitEmpty"; width: 400; horizontalAlignment: Text.AlignHCenter; text: "Ищу программы…"
+                   topPadding: emptyDots.room
+                   WaitDots { id: emptyDots; objectName: "emptyDots"; kind: "wave"; size: "lg"; above: true
+                              visible: parent.parent.busy } }
+            SettingRow { title: "Читаю подключения…"; titleName: "waitRowTitle"; waiting: parent.busy }
+        }''')  # fmt: skip
+        window.grabWindow()
+        button, line, empty = (item_named(column, n) for n in ("waitButton", "waitLine", "waitEmpty"))
+        line_dots, empty_dots = item_named(column, "lineDots"), item_named(column, "emptyDots")
+        loader = item_named(button, "busyDots")
+        assert loader.property("item") is None  # not waiting: nothing made
+        assert not line_dots.isVisible() and line.property("leftPadding") == 0
+        assert not empty_dots.isVisible() and empty.property("topPadding") == 0
+        row_title = item_named(column, "waitRowTitle")
+        assert row_title.property("leftPadding") == 0  # a settings row that waits: its dots made only then
+        assert item_named(line_dots, "liveImage").property("source").toString() == ""  # hidden: no frame asked
+
+        column.setProperty("busy", True)
+        window.grabWindow()
+        dots = loader.property("item")
+        assert dots is not None and dots.isVisible() and dots.property("picture") == "dots-ring"
+        assert dots.property("width") == 16 and button.property("implicitWidth") > dots.property("width") + 50
+        wait_until(lambda: clock._timer.isActive() and dots.property("going"))
+        assert line_dots.isVisible() and line.property("leftPadding") == 12 + 8  # the dots and a gap before the words
+        assert line_dots.property("x") == 0 and 0 <= line_dots.property("y") <= 4
+        assert empty_dots.isVisible() and empty.property("topPadding") == 32 + 8
+        assert row_title.property("leftPadding") == 16 + 8
+        assert empty_dots.property("x") == (400 - 32) / 2 and empty_dots.property("picture") == "dots-wave"
+        assert item_named(line_dots, "liveImage").property("source").toString().startswith("image://live/dots-ring/")
+
+        app.setMotion("off")  # less motion: they stand
+        wait_until(lambda: not clock._timer.isActive())
+        assert dots.property("frame") == 0
+        app.setMotion("on")
+        column.setProperty("busy", False)  # done: the words alone again
+        assert loader.property("item") is None and line.property("leftPadding") == 0
+        assert row_title.property("leftPadding") == 0
+        wait_until(lambda: not clock._timer.isActive())
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()
+
+
+def test_the_programs_sheet_says_its_search_with_the_dots(qapp):  # noqa: F811
+    """Д10.3 in a real place: «Найти новые» while the hub looks for programs - the button says «Ищу…» with the wave
+    in its icon's place, and the line under the list «Ищу программы…» has the dots before it; found, both go."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import FakeClient, item_named
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.show()
+        app.openUi("programs")
+        sheet = window.findChild(QObject, "programsSheet")
+        wait_until(lambda: sheet.property("opened"))
+        scan = item_named(sheet, "programsScan")
+        status = item_named(sheet, "programsStatusDots")
+        assert item_named(scan, "busyDots").property("item") is None and not status.isVisible()
+        app.programs.scan()
+        wait_until(lambda: ("scan",) in client.program_calls)
+        window.grabWindow()
+        dots = item_named(scan, "busyDots").property("item")
+        assert scan.property("text") == "Ищу…" and dots is not None and dots.property("picture") == "dots-wave"
+        assert status.isVisible() and status.property("line").property("text") == "Ищу программы…"
+        app.programs._show({"programs": client.program_list, "scanning": False})  # the hub has looked
+        assert item_named(scan, "busyDots").property("item") is None and not status.isVisible()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_every_waiting_word_of_the_window_has_its_dots():
+    """Д10.3, variant А: every word of a wait in the window's QML - «Проверяю…», «Читаю…», «Ищу…» (its first word
+    a verb of «I do», its end «…») - has the dots by it: a button's `busy`, a line's WaitDots, a row's `waiting`; or
+    a scene of Д5 or the orb (they stay, the user's word)."""
+    import re
+
+    from app.ui.main import QML_DIR
+
+    word = re.compile(r'qsTr\("([А-ЯЁ][а-яё]*[юу])\b[^"]*…"\)')
+    dots = re.compile(r"\bbusy:|WaitDots|waiting:|\bScene\b|WorkOrb|visualOrb")
+    missing = []
+    for path in sorted(QML_DIR.glob("*.qml")):
+        lines = path.read_text(encoding="utf-8").split("\n")
+        for i, line in enumerate(lines):
+            for found in word.finditer(line):
+                near = "\n".join(lines[max(0, i - 12) : i + 12])
+                if not dots.search(near):
+                    missing.append(f"{path.name}:{i + 1} {found.group(0)}")
+    assert missing == []
+
+
+def test_the_tree_keeps_for_each_row_the_depth_of_the_row_above():
+    """Д10.4: the rail's piece of a row bends from the row above's indent - each row knows it («above», -1 the first),
+    through a reset, a folder opened (rows put in) and closed (taken out), and the tree read anew."""
+    from app.ui.models import TreeModel
+
+    def row(path, depth):
+        return {"key": path, "path": path, "name": path, "depth": depth, "dir": False}
+
+    def above(tree):
+        return [r["above"] for r in tree.rows]
+
+    tree = TreeModel()
+    tree.reset([row("a", 0), row("b", 0)])
+    assert above(tree) == [-1, 0]
+    tree.insert(1, [row("a/x", 1), row("a/y", 1)])
+    assert above(tree) == [-1, 0, 1, 1]
+    tree.insert(2, [row("a/x/z", 2)])
+    assert above(tree) == [-1, 0, 1, 2, 1]
+    tree.remove(1, 3)
+    assert above(tree) == [-1, 0]
+    tree.sync([row("a", 0), row("a/x", 1), row("b", 0)])
+    assert above(tree) == [-1, 0, 1]
+
+
+def test_the_tree_has_a_rail_with_the_open_file_s_dot_and_its_folders_come_in_row_by_row(qapp):  # noqa: F811
+    """Д10.4 (the user's example, a rail in the navigator): a thin line down the tree's left, each row its piece; the
+    first row of a nested list bends it from its folder's place to its own indent; the open file has a dot on the
+    rail, the line above the dot darker, below it the hairline; another file opened - the dot goes there on a spring;
+    a folder opened - its rows come in one after another."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import FakeClient, item_named
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.setMotion("on")
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.setMode("projects")
+        window.show()
+        projects = app.projects
+        projects.openProject("p1")
+        wait_until(lambda: len(projects.tree.rows) == 3)
+        tree = window.findChild(QObject, "projectTree")
+        dot = item_named(tree, "railDot")
+        assert projects.openRow == -1 and not dot.isVisible()
+
+        projects.toggleDir(0)  # «src» opened: its two files come in, one after the other
+        wait_until(lambda: len(projects.tree.rows) == 5)
+        window.grabWindow()
+        first, second = (item_named(tree, "treeRow_" + projects.tree.rows[i]["path"]) for i in (1, 2))
+        assert first.property("opacity") < 1 and second.property("opacity") <= first.property("opacity")
+        wait_until(lambda: first.property("opacity") == 1 and second.property("opacity") == 1)
+        bend = item_named(first, "railPiece")
+        assert (bend.property("from"), bend.property("to")) == (4, 18)  # from the folder's place to its own
+        straight = item_named(second, "railPiece")
+        assert straight.property("from") == straight.property("to") == 18
+        after = item_named(tree, "treeRow_" + projects.tree.rows[3]["path"])
+        assert (item_named(after, "railPiece").property("from"), item_named(after, "railPiece").property("to")) == (
+            18,
+            4,
+        )  # the nested list ended: back to the left
+
+        path = projects.tree.rows[2]["path"]
+        projects.openFile(path, False)
+        wait_until(lambda: projects.openPath == path and projects.openRow == 2 and dot.isVisible())
+        wait_until(lambda: abs(dot.property("y") - (2 * 26 + 13 - 2.5)) < 0.5)
+        assert dot.property("x") == 18 - 2.5 + 0.5  # on the rail at the file's depth
+        darker = [item_named(item_named(tree, "treeRow_" + r["path"]), "railDark") for r in projects.tree.rows]
+        dark = [piece.property("end") if piece.property("visible") else 0 for piece in darker]
+        assert dark == [26, 26, 13, 0, 0]  # the line above the dot darker, below it as it was
+        shot, soft = window.grabWindow(), QColor(app.theme.p["text_soft"])
+
+        def ink(row, y):
+            place = item_named(tree, "treeRow_" + projects.tree.rows[row]["path"]).mapToScene(QPointF(18.5, y))
+            return shot.pixelColor(int(place.x()), int(place.y()))
+
+        assert ink(1, 20) == soft and ink(2, 20).lightness() < soft.lightness() - 60  # drawn so, not only said
+
+        other = projects.tree.rows[4]["path"]  # README.md, at the top level
+        projects.openFile(other, False)  # the dot goes there on a spring, not at once
+        wait_until(lambda: projects.openRow == 4)
+        window.grabWindow()
+        assert dot.property("y") < 4 * 26 + 13 - 2.5 - 1
+        wait_until(lambda: abs(dot.property("y") - (4 * 26 + 13 - 2.5)) < 0.5 and dot.property("x") == 4 - 2.5 + 0.5)
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()
+
+
+def test_the_glowing_figure_is_the_user_s_cube_in_its_mirror_tunnel_breathing_far_and_near(qapp):  # noqa: F811
+    """Д10.5в (the user's own figure - their prism-tunnel.js and SPEC.md - moved to frames the processor draws): a
+    wireframe cube, 8 vertices and 12 edges, and four echoes behind it, each farther, smaller and dimmer. It breathes
+    between far (nearly face-on: nested squares, the echoes) and near (nearly corner-on: one large «Y», the echoes
+    faded) in 9 s - held 3.3 s, eased over 1.2 s. Its light warm in its middle, fading to nothing by the square's edge:
+    no dark square over the frame it lies on. The loop of 126 s comes round without a jump; less motion - deep in the
+    far phase. Its frames are not kept."""
+    from app import palette
+
+    side, colours = 300, (palette.DARK.text, *palette.DARK.prism)
+    drawing = live.DRAWINGS["figure"]
+    assert (drawing.frames, drawing.speed, drawing.cached) == (3780, 30, False)
+    assert drawing.still * 1000 / drawing.speed == 1600 and live._nearness(1600) == 0
+    assert len(live.CUBE) == 8 and len(live.CUBE_EDGES) == 12
+    assert [live._nearness(ms) for ms in (0, 3300, 4500, 7800, 9000, 126_000)] == [0, 0, 1, 1, 0, 0]
+    assert 0 < live._nearness(3900) < 1 and 0 < live._nearness(8400) < 1
+
+    def reach(layer, middle):  # how far its farthest vertex lies from the middle
+        return max(math.dist(v.toTuple(), middle.toTuple()) for v in layer.vertices)
+
+    def front(layer, middle):  # how near its nearest vertex
+        return min(math.dist(v.toTuple(), middle.toTuple()) for v in layer.vertices)
+
+    n, middle, far = live._cube(1600, side)
+    assert n == 0 and len(far) == 5
+    sizes = [reach(layer, middle) for layer in far]
+    assert all(b < a * 0.85 for a, b in itertools.pairwise(sizes))  # each echo farther and smaller ...
+    assert all(b.alpha < a.alpha for a, b in itertools.pairwise(far))  # ... and dimmer
+    assert front(far[0], middle) > side * 0.07  # nearly face-on: its vertices round the middle, none in it
+    n, middle, near = live._cube(5500, side)
+    assert n == 1
+    assert reach(near[0], middle) > sizes[0] * 1.2  # near: the form comes at the eye
+    assert front(near[0], middle) < side * 0.055  # corner-on: its front vertex in the middle, a «Y»
+    assert all(layer.alpha < 0.11 for layer in near[1:])  # the echoes faded (theirs: to 0.15)
+    last = live._cube((drawing.frames - 1) * 1000 / drawing.speed, side)[2][0]
+    first = live._cube(0, side)[2][0]
+    assert max(math.dist(a.toTuple(), b.toTuple()) for a, b in zip(first.vertices, last.vertices, strict=True)) < 3
+
+    def image(ms):
+        return live.frame_image("figure", round(ms * drawing.speed / 1000), -1, colours, side)
+
+    def cream(picture):
+        every = (picture.pixelColor(x, y) for y in range(0, side, 2) for x in range(0, side, 2))
+        return sum(c.alpha() > 200 and c.red() > 220 and c.green() > 210 and c.blue() > 190 for c in every)
+
+    tunnel, form = image(1600), image(5500)
+    assert cream(tunnel) > 40 and cream(form) > 40  # the lines in cream
+    assert bytes(image(1633).constBits()) != bytes(tunnel.constBits())  # it turns
+    glow = form.pixelColor(round(middle.x()) + side // 8, round(middle.y()) + side // 8)
+    assert glow.red() > glow.blue() + 40 and glow.alpha() > 60  # near: a warm core
+    for picture in (tunnel, form):  # by the square's edge, nothing
+        assert max(picture.pixelColor(x, y).alpha() for x, y in ((0, 0), (side - 1, 0), (0, side - 1))) == 0
+        assert max(picture.pixelColor(side // 2, y).alpha() for y in (0, side - 1)) < 8
+
+
+def test_what_is_made_again_has_the_glowing_figure_over_it(qapp):  # noqa: F811
+    """Д10.5: the Studio's video being improved - the player dims, the figure over it, both gone when it is done; a
+    scene of «Режиссёр» being shot (or shot again) - the figure over its card's frame, the old frame dim; a film's
+    improved video going - the figure before its words."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import COLOURS, FakeClient, animated_clip, film_scenes, item_named, mjpeg_mp4, send
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832,
+                                 "steps": 4, "cfg": 1.0, "modes": ["text"]}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False
+        clip = app.paths.media / "2026-12" / "f1.webp"
+        clip.parent.mkdir(parents=True, exist_ok=True)
+        clip.write_bytes(animated_clip(COLOURS))
+        client.visual_mp4 = lambda job_id: mjpeg_mp4(COLOURS)
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.visual_view
+        view.open("лиса бежит")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and view.hasVideo)
+        window.show()
+        done = {"id": "f1", "kind": "video", "prompt": "лиса бежит", "model_id": "wan", "status": "done",
+                "seconds": 9.0, "width": 32, "height": 32, "frames": 12, "fps": 8, "seed": 1, "error": "",
+                "file": "2026-12/f1.webp", "updated_at": "2026-12-08T10:00:00.000Z"}  # fmt: skip
+        app.on_event({"type": "visual.changed", "payload": {"job": done}})
+        view.pick("f1")
+        root = window.contentItem()
+        player, figure = item_named(root, "visualVideo"), item_named(root, "visualFigure")
+        wait_until(lambda: player.isVisible() and not app.bg.busy)
+        assert not figure.isVisible() and player.property("opacity") == 1 and not view.improvingShown
+
+        better = {"id": "b1", "kind": "video", "prompt": "лиса бежит", "model_id": "wan", "status": "running",
+                  "enhance": {"job": "f1", "size": 2}, "file": "",
+                  "updated_at": "2026-12-08T10:01:00.000Z"}  # fmt: skip
+        view.queued(better)  # «Улучшить…» of the video shown: the job goes into the queue, the video stays
+        assert view.improvingShown
+        wait_until(lambda: figure.isVisible() and player.property("opacity") < 0.4)
+        assert item_named(figure, "liveImage").property("source").toString().startswith("image://live/figure/")
+        assert figure.property("going")
+        wait_until(lambda: figure.property("opacity") == 1 and figure.property("scale") == 1)  # came in (Д10.5в)
+        assert len(item_named(figure, "liveImage").property("source").toString().split("?")[1].split("-")) == 6
+        finished = {**better, "status": "done", "updated_at": "2026-12-08T10:02:00.000Z"}
+        app.on_event({"type": "visual.changed", "payload": {"job": finished}})
+        wait_until(lambda: not figure.isVisible() and player.property("opacity") == 1)
+
+        films = app.film_view
+        films.setKind("director")
+        lamp = client.new_film({"idea": "Ролик о латунной лампе", "seconds": 15})["film"]
+        films.load()
+        wait_until(lambda: not app.bg.busy and films.hasFilm)
+        improving = {"id": "b2", "kind": "video", "prompt": "лампа", "model_id": "wan", "status": "running",
+                     "film_id": lamp["id"], "enhance": {"film": lamp["id"]}, "file": ""}  # fmt: skip
+        send(app, "film.changed", {"film": {**lamp, "status": "filming", "updated_at": "2026-12-08T10:03:00.000Z",
+                                            "scenes": film_scenes("done", "filming", "new", "new"),
+                                            "improved": [improving]}})  # fmt: skip
+        wait_until(lambda: not app.bg.busy and films.state == "filming")
+        window.grabWindow()
+        shot, waiting = item_named(root, "filmFigure_2"), item_named(root, "filmFigure_1")
+        wait_until(lambda: shot.isVisible())
+        assert not waiting.isVisible()  # the scene filmed already has no figure
+        assert item_named(root, "filmImprovedFigure_b2").isVisible()
+        text = item_named(root, "filmImprovedText_b2")
+        assert text.property("x") >= 22  # its words after the figure
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_seek_line_squeezes_at_its_head_when_paused_and_opens_when_played(qapp):  # noqa: F811
+    """Д10.6 (the user's example, a progress bar that squeezes when it is paused, «что-то похожее нужно сделать для
+    перемотки»): playing, the part played is the accent's, its head straight; paused, it turns text_soft and a wave
+    rises at the head, squeezes and springs back into a small bend that stays; played again, the bend opens and
+    smooths out. Held, the head is squeezed. Less motion: only the colour. The video's and the sound's seek lines are
+    this one, going while their player plays."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import item_named
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.setMotion("on")
+        window.show()
+        box = made(quick, """Item {
+            x: 40; y: 300; width: 400; height: 40
+            Item { id: player; property bool held: false; property real position: 4000; property real duration: 10000
+                   property bool seekable: true; property bool loud: false; function toggle() { held = !held }
+                   function seek(ms) { position = ms } }
+            VideoControls { objectName: "controls"; width: 400; target: player; prefix: "test" }
+        }""")  # fmt: skip
+        window.grabWindow()
+        seek = item_named(box, "testSeek")
+        accent, soft = QColor(app.theme.p["accent"]), QColor(app.theme.p["text_soft"])
+        assert seek.property("going") and QColor(seek.property("shownInk")) == accent
+        assert seek.property("bendHeight") == 0  # playing: its head straight
+
+        item_named(box, "controls").property("target").setProperty("held", True)  # paused
+        assert not seek.property("going")
+        rest_height, rest_width = seek.property("restHeight"), seek.property("restWidth")
+        played = item_named(box, "seekPlayed")
+        highest, narrowest, leaned = 0.0, 100.0, 0.0
+        end = time.monotonic() + 2.5
+        while time.monotonic() < end:
+            QApplication.processEvents()
+            highest = max(highest, seek.property("bendHeight"))
+            narrowest = min(narrowest, seek.property("bendWidth"))
+            leaned = max(leaned, played.property("lean"))
+        assert highest > rest_height * 1.2  # it rose past where it stays
+        assert narrowest < rest_width * 0.6 and leaned > 2  # and squeezed past its width: the line all but looped
+        assert abs(seek.property("bendHeight") - rest_height) < 0.1
+        assert abs(seek.property("bendWidth") - rest_width) < 0.1 and played.property("lean") < 1
+        assert QColor(seek.property("shownInk")) == soft  # it sprang back: a narrow high wave stands
+        assert rest_height >= 5  # high enough to be seen: a hump and a dip of a line 2 points thick
+
+        held = seek.mapToScene(QPointF(seek.property("head"), seek.property("height") / 2)).toPoint()
+        QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, held)
+        wait_until(lambda: seek.property("pressed") and seek.property("bendWidth") < 8)  # held: squeezed
+        QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, held)
+        item_named(box, "controls").property("target").setProperty("held", False)  # played again
+        wait_until(lambda: abs(seek.property("bendHeight")) < 0.1 and seek.property("bendWidth") > 2.5 * rest_width,
+                   timeout=3)  # fmt: skip
+        wait_until(lambda: QColor(seek.property("shownInk")) == accent)  # the bend opened and smoothed out
+
+        wait_until(lambda: seek.property("bendHeight") == 0)  # the spring at rest
+        app.setMotion("off")  # less motion: no wave, only the colour
+        item_named(box, "controls").property("target").setProperty("held", True)
+        end = time.monotonic() + 0.5
+        while time.monotonic() < end:
+            QApplication.processEvents()
+            assert seek.property("bendHeight") == 0
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()
+
+
+def test_the_sound_s_seek_line_is_the_same_standing_while_its_player_is_silent(qapp):  # noqa: F811
+    """Д10.6: the sound's player of «Аудио» has the same seek line: silent, it stands, its head bent."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import item_named
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.setMotion("on")
+        window.show()
+        player = made(quick, "AudioPlayer { x: 40; y: 300; width: 400 }")
+        seek = item_named(player, "audioSeek")
+        assert seek.property("going") is False and seek.property("bendHeight") == seek.property("restHeight")
+        assert QColor(seek.property("shownInk")) == QColor(app.theme.p["text_soft"])
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()
+
+
+def held_open(path):
+    """A file another program holds open and shares with no one (an editor, a sync tool can): a real PowerShell."""
+    import os
+    import subprocess
+
+    script = "$f = [System.IO.File]::Open($env:HELD, 'Open', 'ReadWrite', 'None'); 'held'; Start-Sleep -Seconds 60"
+    holder = subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                              env={**os.environ, "HELD": str(path)}, stdout=subprocess.PIPE, text=True,
+                              creationflags=subprocess.CREATE_NO_WINDOW)  # fmt: skip
+    assert holder.stdout.readline().strip() == "held"
+    return holder
+
+
+def test_files_going_with_a_message_are_read_each_in_its_row(qapp, tmp_path):  # noqa: F811
+    """Д10.7 (the user's example of an upload, its rows and their states): a file chosen is a row at once - its icon
+    with its own kind written on it, its name - and is read in a thread of its own: how far and the seconds left, a
+    line the width of the row that fades once it is read, a ✓ by its name; one another program holds says why in red,
+    its line red, and is read again on «прочитать снова»; one over 20 MB says so and does not go; under the rows how
+    many are still read and how much of them, then how many are ready; «Очистить» takes away those that will not go."""
+    from PySide6.QtCore import QMetaObject
+
+    from app.ui.controller import MAX_FILE_BYTES, file_size
+    from app.ui.main import QuickApp
+    from tests.test_ui import FakeClient, click, item_named, opened
+
+    notes, big, held, film = (tmp_path / n for n in ("notes.md", "фильм.mp4", "таблица.xlsx", "сцена.mov"))
+    notes.write_bytes(b"# Notes\n" * 1000)
+    held.write_bytes(b"x" * 3000)
+    film.write_bytes(b"\0" * (2 << 20))
+    with big.open("wb") as handle:
+        handle.truncate(MAX_FILE_BYTES + 1)
+    holder = held_open(held)
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        root = window.contentItem()
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        opened(app)
+        window.show()
+        app.attachFiles([notes.as_uri(), str(big), str(held)])
+        assert [a["phase"] for a in app.attachments] == ["reading", "big", "reading"]  # rows at once, read after
+        assert app.attachSummary.startswith("Читаю 2 из 3 · ")  # the too large one is not read
+        wait_until(lambda: [a["phase"] for a in app.attachments] == ["ready", "big", "failed"])
+        wait_until(lambda: item_named(root, "attachmentLine_0").property("opacity") == 0)  # read: its line fades
+        assert item_named(root, "attachmentNote_0").property("text") == file_size(notes.stat().st_size)
+        assert item_named(root, "attachmentNote_1").property("text") == "больше 20 МБ — не отправится"
+        assert item_named(root, "attachmentNote_2").property("text").startswith("не прочитался: ")
+        assert QColor(item_named(root, "attachmentNote_2").property("color")) == QColor(app.theme.p["error"])
+        assert item_named(root, "attachmentLine_2").property("opacity") == 1
+        assert QColor(item_named(root, "attachmentFill_2").property("color")) == QColor(app.theme.p["error"])
+        assert not item_named(root, "retryAttachment_0").property("visible")
+        kinds = [item_named(root, f"attachmentIcon_{n}").property("kind") for n in range(3)]
+        assert kinds == ["MD", "MP4", "XLSX"]  # one icon, the file's own kind written on it
+        assert item_named(root, "attachmentDone_0").property("visible")  # read: ✓ by its name
+        assert not item_named(root, "attachmentDone_2").property("visible")
+        assert app.attachSummary == "1 из 3 готовы" and item_named(root, "clearUnsent").property("visible")
+        assert item_named(root, "attachTrouble").property("visible")
+
+        holder.kill()  # the other program let it go
+        holder.wait()
+        click(window, item_named(root, "retryAttachment_2"))  # «прочитать снова»
+        wait_until(lambda: [a["phase"] for a in app.attachments] == ["ready", "big", "ready"])
+        assert app.attachSummary == "2 из 3 готовы"
+        click(window, item_named(root, "clearUnsent"))
+        assert [a["name"] for a in app.attachments] == ["notes.md", "таблица.xlsx"] and app.attachSummary == ""
+
+        app.attachFiles([str(film)])  # how far it is read: in its row and under the rows, before it is all read
+        key = app.attachments[2]["key"]
+        app._reader.read.emit(key, 1 << 20, "")  # the reader's word of a megabyte, before its thread's words come
+        QMetaObject.invokeMethod(item_named(root, "attachmentRows"), "forceLayout")  # its row made, events not run
+        note = f"{file_size(1 << 20)} из {file_size(2 << 20)}"
+        assert app.attachments[2]["note"] == note and app.attachments[2]["percent"] == 50
+        assert item_named(root, "attachmentNote_2").property("text") == note
+        assert app.attachSummary == f"Читаю 1 из 3 · {note}"  # of those still read
+        wait_until(lambda: app.attachments[2]["phase"] == "ready")
+        began = time.monotonic() - 2  # read a quarter in two seconds: six more to go, at that pace
+        entry, said = {"size": 4 << 20, "got": 1 << 20, "began": began}, f"{file_size(1 << 20)} из {file_size(4 << 20)}"
+        assert type(app)._reading_note(entry) == said + " · 6 с"
+        assert type(app)._reading_note({**entry, "got": (4 << 20) - 1000}).endswith(" · почти готово")
+        assert type(app)._reading_note({**entry, "began": time.monotonic()}) == said  # its pace not known yet
+
+        app.attachFiles([str(big)])  # too large: it stays out of the message
+        app.send("")
+        wait_until(lambda: not app.bg.busy and client.sent)
+        assert [f["name"] for f in client.files_sent] == ["notes.md", "таблица.xlsx", "сцена.mov"]
+        assert app.attachments == []
+        for _ in range(10):
+            qapp.processEvents()
+        assert quick.warnings == []
+    finally:
+        holder.kill()
+        quick.close()
+
+
+# Qt marks a drag event made by hand old (it has no other way to make one): the window takes it as a person's
+@pytest.mark.filterwarnings("ignore:Function.*QDragEnterEvent:DeprecationWarning")
+def test_files_dragged_over_the_composer_show_where_to_let_them_go(qapp, tmp_path):  # noqa: F811
+    """Д10.7: files dragged over the composer - the place to let them go over it: an arrow up, two files fanned out
+    behind it on a spring (±14°), «Отпустите — файлов: 2»; gone when they leave or are let go (then they are its
+    files). At rest the composer is as it was. Less motion: the files stand straight. Real drag events, in the
+    window."""
+    from PySide6.QtCore import QMimeData
+    from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDropEvent, QGuiApplication
+
+    from app.ui.main import QuickApp
+    from tests.test_ui import FakeClient, item_named, opened
+
+    first, second = tmp_path / "a.txt", tmp_path / "b.png"
+    first.write_bytes(b"a")
+    second.write_bytes(b"b")
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        root = window.contentItem()
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        opened(app)
+        app.setMotion("on")
+        window.show()
+        zone, field = item_named(root, "dropZone"), item_named(root, "composerInput")
+        cards = [item_named(root, f"dropCard_{n}") for n in (0, 1)]
+        assert zone.property("opacity") == 0 and not zone.property("visible")
+        data = QMimeData()
+        data.setUrls([QUrl.fromLocalFile(str(first)), QUrl.fromLocalFile(str(second))])
+        window.grabWindow()
+        point = field.mapToScene(QPointF(field.width() / 2, field.height() / 2)).toPoint()
+        copy, left, none = Qt.DropAction.CopyAction, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+
+        def enter():
+            QGuiApplication.sendEvent(window, QDragEnterEvent(point, copy, data, left, none))
+
+        enter()
+        wait_until(lambda: zone.property("opacity") == 1)
+        assert item_named(root, "dropWords").property("text") == "Отпустите — файлов: 2"
+        assert [card.property("kind") for card in cards] == ["TXT", "PNG"]  # the dragged files' own kinds
+        fanned = (-14, 14)
+        wait_until(lambda: all(abs(c.property("rotation") - at) < 0.2 for c, at in zip(cards, fanned, strict=True)))
+        QGuiApplication.sendEvent(window, QDragLeaveEvent())
+        wait_until(lambda: not zone.property("visible"))
+        wait_until(lambda: abs(cards[0].property("rotation")) < 0.2)
+
+        enter()
+        QGuiApplication.sendEvent(window, QDropEvent(QPointF(point), copy, data, left, none))
+        assert [a["name"] for a in app.attachments] == ["a.txt", "b.png"]
+        wait_until(lambda: not zone.property("visible"))
+
+        def settled():  # the last fan's spring, still running when less motion comes, at rest - not crossing nought
+            before = [card.property("rotation") for card in cards]
+            for _ in range(5):
+                qapp.processEvents()
+                time.sleep(0.02)
+            return all(abs(c.property("rotation")) < 0.01 and abs(c.property("rotation") - b) < 0.001
+                       for c, b in zip(cards, before, strict=True))  # fmt: skip
+
+        app.setMotion("off")  # less motion: the place shows, the files in it stand straight
+        enter()
+        wait_until(lambda: zone.property("opacity") == 1)
+        wait_until(settled)
+        for _ in range(20):
+            qapp.processEvents()
+        assert all(abs(card.property("rotation")) < 0.01 for card in cards)
+        QGuiApplication.sendEvent(window, QDragLeaveEvent())
+        for _ in range(10):
+            qapp.processEvents()
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()
+
+
+def test_the_living_elements_draw_their_frames_at_the_screen_s_pixels_and_the_glow_breathes_on_the_clock(qapp):  # noqa: F811
+    """Д10.8 (the measure on the user's computer: the orb 13 % of a core, the figure 7 %, the breathing button 6 %): a
+    living drawing's frames are asked for at the screen's pixels - at twice them, on a 1x screen, every frame of the
+    orb and the figure was four times what the screen shows; the dots keep twice (their grid is counted in pixels,
+    their frames are drawn once). The glow of a button whose work has no percent breathes on the one clock at 12 a
+    second - its own animation stepped the window at the screen's 60."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import item_named
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.setMotion("on")
+        window.show()
+        density = window.screen().devicePixelRatio()
+        box = made(quick, """Item {
+            x: 20; y: 200; width: 900; height: 500
+            WorkOrb { objectName: "orb"; size: 420; active: true; percent: 45; video: true }
+            GlowFigure { objectName: "figure"; x: 440; width: 360; height: 360 }
+            DotLoader { objectName: "dots"; x: 440; y: 380; kind: "lava"; size: "lg" }
+        }""")  # fmt: skip
+        window.grabWindow()
+        for name, side in (("orb", 420 * density), ("figure", 360 * density), ("dots", 64)):
+            image = item_named(item_named(box, name), "liveImage")
+            wait_until(lambda image=image: image.property("implicitWidth") > 0)  # its frame came
+            assert image.property("sourceSize").toTuple() == (round(side), round(side)), name
+            assert image.property("implicitWidth") == round(side), name  # the frame drawn at that size
+
+        box.setProperty("visible", False)  # hidden: they stand (the orb's own `visible` is a binding of its own)
+        clock = quick.live
+        wait_until(lambda: not clock._timer.isActive())
+        button = made(quick, 'ProgressButton { x: 40; y: 300; word: "Скачать"; goingWord: "Скачивается" }')
+        button.setProperty("phase", "going")  # no percent known: it breathes
+        wait_until(lambda: clock._timer.isActive())
+        assert clock._timer.interval() == round(1000 / live.RATES["breath"][0])
+        glow = item_named(button, "progressGlow")
+        seen = set()
+        end = time.monotonic() + 1.4
+        while time.monotonic() < end:
+            qapp.processEvents()
+            seen.add(round(glow.property("opacity"), 2))
+            time.sleep(0.01)
+        assert min(seen) < 0.45 and max(seen) > 0.9  # it breathes, 0.35 to 1 and back
+        assert len(seen) <= 1.4 * live.RATES["breath"][0] + 3  # stepped by the clock, not at every frame
+        button.setProperty("percent", 40)  # a percent: no breathing, the clock stands
+        wait_until(lambda: not clock._timer.isActive())
+        assert glow.property("opacity") == 1
+        for _ in range(10):
+            qapp.processEvents()
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()

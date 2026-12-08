@@ -277,7 +277,32 @@ def test_a_request_waits_for_the_answer(queue):
     assert [e.type for e in drain(seen)] == ["approval.requested", "approval.decided"]
 
 
-def test_an_answer_for_the_chat_covers_the_same_kind_later(queue):
+def test_a_write_whose_path_holds_a_nul_is_asked_not_broken(queue, tmp_path):
+    """The audit of internal errors, ВО77: a NUL in a write's path broke the asking itself - the card's diff reads the
+    file, and `stat` raises ValueError (embedded null character), which only OSError was caught for: no card, the
+    request (Claude Code's --permission-prompt-tool) failed. The card shows the request as it was asked, and waits."""
+    approvals, seen, _db = queue
+    (tmp_path / "proj").mkdir()
+
+    async def scenario():
+        answers = []
+        for root in (tmp_path / "proj", None):  # a project's write (the hub's planned diff) and one with none
+            for tool, data in (("Write", {"file_path": "a\x00b.txt", "content": "x\n"}),
+                               ("Edit", {"file_path": str(tmp_path / "a\x00b.txt"), "old_string": "a",
+                                         "new_string": "b"})):  # fmt: skip
+                asking = asyncio.create_task(approvals.ask(tool, data, conversation_id="c1", root=root))
+                while not (waiting := await approvals.pending()) and not asking.done():
+                    await asyncio.sleep(0.01)
+                assert not asking.done(), asking.exception()  # the old code: ValueError, no card
+                await approvals.decide(waiting[0]["id"], allow=False, by="app")
+                answers.append(((await asking).allow, waiting[0]["preview"]["kind"]))
+        return answers
+
+    assert asyncio.run(scenario()) == [(False, "diff")] * 4
+    assert [e.type for e in drain(seen)].count("approval.requested") == 4
+
+
+def test_an_answer_for_the_chat_covers_the_same_kind_later(queue, tmp_path):
     approvals, _seen, db = queue
 
     async def answer_next(**kwargs):
@@ -286,10 +311,12 @@ def test_an_answer_for_the_chat_covers_the_same_kind_later(queue):
         await approvals.decide(waiting[0]["id"], by="app", **kwargs)
 
     async def scenario():
-        edit = {"file_path": "a.py", "old_string": "x", "new_string": "y"}
-        first = asyncio.gather(approvals.ask("Edit", edit, conversation_id="c1"), answer_next(allow=True, scope="chat"))
+        edit = {"file_path": "a.py", "old_string": "x", "new_string": "y"}  # in the chat's folder (ВО72)
+        first = asyncio.gather(approvals.ask("Edit", edit, conversation_id="c1", root=tmp_path),
+                               answer_next(allow=True, scope="chat"))  # fmt: skip
         decisions = [(await first)[0]]
-        decisions.append(await approvals.ask("Edit", {**edit, "file_path": "b.py"}, conversation_id="c1"))  # covered
+        decisions.append(await approvals.ask("Edit", {**edit, "file_path": "b.py"}, conversation_id="c1",
+                                             root=tmp_path))  # covered  # fmt: skip
         other = asyncio.gather(approvals.ask("Bash", {"command": "ls"}, conversation_id="c1"), answer_next(allow=True))
         decisions.append((await other)[0])  # a command is not covered by an answer about edits
         push = {"command": "git push"}
@@ -612,6 +639,89 @@ def test_a_write_outside_the_project_is_not_offered_the_projects_rule(queue, tmp
     assert [c["outside"] for c in cards] == [False, True]
 
 
+def test_an_answer_for_the_chat_covers_no_write_outside_its_projects(queue, tmp_path):
+    """The audit of internal errors, ВО72 (a): «Разрешить: все Edit в чате» kept the bare tool's name, and that
+    answer covered every later edit of the chat wherever the file - Claude Code's paths are full ones, so it wrote
+    anywhere on the disk unasked, in a chat with no project too. The answer covers a write inside the chat's projects
+    (or its own folder, when it has none); one outside is asked every time, and its card offers neither the chat nor
+    the project - it says why."""
+    from app.ui.approvals import approval_rows
+
+    approvals, seen, db = queue
+    root, second, outside, own = (tmp_path / name for name in ("proj", "second", "outside", "chat"))
+    for folder in (root, second, outside, own):
+        folder.mkdir()
+    pid = db.call(lambda conn: projects.add_project(conn, str(root))).id
+
+    def edit(path):
+        return {"file_path": str(path), "old_string": "a", "new_string": "b"}
+
+    async def verdict(path, *, where=root, project=pid, others=()):
+        """'auto' - the chat's answer covered it; 'asked' - the person was (and said no)."""
+        asking = asyncio.create_task(approvals.ask("Edit", edit(path), conversation_id="c1", project_id=project,
+                                                   root=where, others=others))  # fmt: skip
+        while not asking.done():
+            if waiting := await approvals.pending():
+                await approvals.decide(waiting[0]["id"], allow=False, by="app")
+                await asking
+                return "asked"
+            await asyncio.sleep(0.01)
+        return "auto" if (await asking).allow else "refused"
+
+    async def scenario():
+        first = asyncio.create_task(approvals.ask("Edit", edit(root / "a.txt"), conversation_id="c1",
+                                                  project_id=pid, root=root))  # fmt: skip
+        while not (waiting := await approvals.pending()):
+            await asyncio.sleep(0.01)
+        await approvals.decide(waiting[0]["id"], allow=True, scope="chat", by="app")  # «Разрешить: все Edit в чате»
+        await first
+        drain(seen)
+        return [
+            await verdict(root / "b.txt"),  # inside the project: covered
+            await verdict(second / "b.txt", others=(second,)),  # inside the chat's other project: covered
+            await verdict(own / "b.txt", where=own, project=None),  # a chat with no project: its own folder
+            await verdict(outside / "b.txt"),  # elsewhere on the disk: asked
+            await verdict(second / "b.txt"),  # a folder that is no project of the chat: asked
+            await verdict(outside / "b.txt", where=None, project=None),  # nothing to count from: asked
+        ]
+
+    said = asyncio.run(scenario())
+    assert said == ["auto", "auto", "auto", "asked", "asked", "asked"]  # the old code: all "auto"
+    requested = [e.payload["approval"] for e in drain(seen) if e.type == "approval.requested"]
+    assert [a["outside"] for a in requested] == [True, True, True]  # the old code: not said with the request
+    rows = approval_rows(requested, projects={pid: {"name": "proj", "path": str(root)}}, chats={"c1": "чат"})
+    assert {(r["alwaysAsk"], r["projectScope"]) for r in rows} == {("elsewhere", "")}
+
+
+def test_a_trusted_chat_asks_for_claude_codes_write_outside_its_projects(hub, tmp_path, monkeypatch):  # noqa: F811
+    """ВО72 (b): «Доверенный» let Claude Code write anywhere unasked - outside the chat's projects, and into the
+    hub's own data folder (its tokens, its database), which only the CLI's own --disallowedTools kept. The hub
+    itself now refuses a write into its data folder every time, and asks about one outside the chat's projects; a
+    write inside them goes unasked, as ever."""
+    outside = tmp_path / "outside" / "x.txt"
+    data = data_paths().root / "notes.txt"  # the hub's own data folder (the stand-in CLI has no --disallowedTools)
+    monkeypatch.setenv("FAKE_CLAUDE_WRITE", json.dumps({"docs/in.md": "x\n", str(data): "y\n", str(outside): "z\n"}))
+    cid = chat_with_project(hub)
+    assert hub.http.put(f"/v1/conversations/{cid}/context", json={"mode": "trusted"}).status_code == 200
+    send(hub, cid, "write them")
+    deadline = time.monotonic() + 60
+    while not (pending := hub.http.get("/v1/approvals").json()["approvals"]):
+        if not hub.http.get(f"/v1/conversations/{cid}").json()["busy"]:
+            break
+        assert time.monotonic() < deadline, "neither a request nor the turn's end"
+        time.sleep(0.05)
+    assert pending, f"the write outside was not asked; written: {outside.exists()}, the data's: {data.exists()}"
+    (asked,) = pending
+    assert asked["input"]["file_path"] == str(outside) and asked["outside"] is True
+    assert hub.http.post(f"/v1/approvals/{asked['id']}", json={"allow": False}).status_code == 200
+    chat = hub.wait_idle(cid)
+    assert chat["messages"][-1]["content"][0]["text"] == f"docs/in.md: allow; {data}: deny; {outside}: deny"
+    assert (hub.repo / "docs" / "in.md").read_text(encoding="utf-8") == "x\n"
+    assert not data.exists() and not outside.exists()
+    blocked = hub.http.get("/v1/approvals/blocked").json()["blocked"]  # «Недавно заблокировано»: the rules' refusal
+    assert [b["input"]["file_path"] for b in blocked] == [str(data)]
+
+
 def test_always_in_the_project_does_not_let_claude_code_write_outside_it(hub, tmp_path, monkeypatch):  # noqa: F811
     """ВО46 the way Claude Code's requests come (its --permission-prompt-tool, the hub's MCP; a stand-in CLI): after
     «Всегда в проекте» on a write, its next write into the project is not asked in another chat of the project, and
@@ -806,3 +916,134 @@ def test_requests_kept_before_the_flags_are_read_after_the_migration(tmp_path, m
         assert sorted(tuple(r) for r in kept) == [("refused", None, None), ("waits", None, None)]
     finally:
         db.close()
+
+
+# the patterns as they were before ВО81: one regex each, the tails looked for from every head
+REST_BEFORE = r"[^;&|\n]*"
+GIT_BEFORE = (r"\bgit(?:\.exe)?\"?(?:\s+(?:-C\s+(?:\"[^\"]*\"|'[^']*'|\S+)|-c\s+\S+|--(?:git-dir|work-tree|namespace|"
+              r"exec-path|config-env)(?:=\S+|\s+\S+)|-p|-P|--no-pager|--paginate|--bare|--no-replace-objects|"
+              r"--(?:literal|glob|noglob|icase)-pathspecs|--no-optional-locks|--no-lazy-fetch))*\s+")  # fmt: skip
+DESTRUCTIVE_BEFORE = re.compile(
+    rf"{GIT_BEFORE}(?:push\b|reset(?={REST_BEFORE}\s--hard\b)|clean(?={REST_BEFORE}\s(?:-[a-z]*f|--force\b))"
+    rf"|branch(?:(?={REST_BEFORE}\s(?-i:-[a-zA-Z]*D))|(?={REST_BEFORE}\s(?:(?-i:-d)|--delete)\b)"
+    rf"(?={REST_BEFORE}\s(?:(?-i:-f)|--force)\b))"
+    rf"|checkout(?={REST_BEFORE}\s(?:--(?:\s|$)|(?-i:-f)\b|--force\b|\.(?:\s|$|[;&|])))"
+    rf"|switch(?={REST_BEFORE}\s(?:(?-i:-f)\b|--force\b|--discard-changes\b))|restore\b|stash\s+(?:drop|clear)\b"
+    rf"|worktree\s+remove(?={REST_BEFORE}\s(?:(?-i:-f)\b|--force\b))"
+    rf"|update-ref(?={REST_BEFORE}\s(?:(?-i:-d)\b|--delete\b))"
+    rf"|reflog\s+(?:expire|delete)\b|gc(?={REST_BEFORE}\s--prune\b)|filter-(?:branch|repo)\b)"
+    r"|\brm\s+-\w*[rf]|\b(?:rmdir|rd)\s+/s|\bdel\s+/[sq]"
+    rf"|\b(?:Remove-Item|ri|rm|del|erase|rd|rmdir)\b(?={REST_BEFORE}\s-r(?:e(?:c(?:u(?:r(?:se?)?)?)?)?)?(?:\s|$|:))"
+    rf"|\b(?:Remove-Item|ri|rm|del|erase)\b(?={REST_BEFORE}\*)|\bClear-Content\b|\bclc\b"
+    r"|\bshutil\.rmtree\b|\brimraf\b|\brmSync\b(?=[^\n]*recursive)"
+    r"|\bformat\s+[a-z]:|\b(?:Format-Volume|Clear-Disk|Initialize-Disk|Remove-Partition|diskpart)\b"
+    rf"|\breg(?:\.exe)?\s+delete\b|\bRemove-ItemProperty\b|\bRemove-Item\b(?={REST_BEFORE}\bHK(?:LM|CU|CR|U|CC):)"
+    rf"|\b(?:vssadmin|wbadmin)\b(?={REST_BEFORE}\bdelete\b)|\bbcdedit\b|\bcipher\b(?={REST_BEFORE}\s/w)"
+    r"|\bdrop\s+(?:table|database)\b|\btruncate\s+table\b|\b(?:shutdown|Stop-Computer|Restart-Computer|mkfs)\b"
+    r"|\b(?:powershell|pwsh)(?:\.exe)?\b(?=[^\n]*\s-(?:e|ec|en\w*)\s+[A-Za-z0-9+/=]{8,})"
+    r"|\b(?:iex|Invoke-Expression)\b",
+    re.IGNORECASE,
+)
+NETWORK_BEFORE = re.compile(
+    r"\b(?:pip3?|uv|poetry|pipx)\s+(?:install|add|sync|download)\b|\b(?:npm|pnpm)\s+(?:i|install|add|ci|exec|dlx)\b"
+    r"|\byarn\s+(?:add|dlx)\b|\b(?:npx|uvx|bunx)\b|\bcurl\b|\bwget\b|\bInvoke-(?:WebRequest|RestMethod)\b|\biwr\b"
+    r"|\birm\b|\bNet\.(?:WebClient|Sockets)\b|\bDownload(?:String|File|Data)\b|\bStart-BitsTransfer\b|\bbitsadmin\b"
+    rf"|\bcertutil\b(?={REST_BEFORE}-urlcache)|{GIT_BEFORE}(?:clone|pull|fetch|ls-remote|submodule\s+update)\b"
+    r"|\bdocker\s+(?:pull|push)\b|\bwinget\b|\bchoco\b|\bscoop\b|\bcargo\s+(?:install|add)\b"
+    r"|\bgo\s+(?:get|install)\b|\bssh\b|\bscp\b",
+    re.IGNORECASE,
+)
+OPAQUE_BEFORE = re.compile(
+    r"\[scriptblock\]::Create|\bNewScriptBlock\b|\.Invoke(?:Script|ReturnAsIs)?\s*\("
+    r"|\b(?:Set-Alias|New-Alias)\b|\b(?:sal|nal)\s+(?:-\w+\s+)?[\w-]+\s+[\w.\\/:-]+|\balias\s+[\w-]+="
+    r"|\b(?:function|filter)\s+[\w-]+\s*(?:\([^)]*\)\s*)?\{|\bfunction:|\b[\w-]+\s*\(\)\s*\{|\beval\s+[\"'$]"
+    r"|(?:^|[;&|]\s*)[\"']?\$\{?\w+\}?[\"']?\s+\w"
+    r"|\bgit\b[^;&|\n]*\balias\.|\bGIT_CONFIG_(?:PARAMETERS|COUNT|KEY_\d+)\b",
+    re.IGNORECASE,
+)
+# the branches ВО81 changed, at their edges: a head and its tail in one command or not, two heads, a tail before its
+# head, git's options, a function's name with dashes, cases
+READ_OR_NOT = (
+    "git reset a; b --hard", "git reset a --hard", "git reset --soft; git reset --hard", "x --hard; git reset",
+    "git reset x | y --hard", "git status; git reset --hard", "GIT RESET --HARD", "git reset\n--hard",
+    "git -C a -c b=c reset --hard", "git -C 'a b' -p reset --hard", "git -C \"git reset --hard\" status",
+    "git branch -d x -f", "git branch -d x; -f", "git branch x -D", "git branch x -d", "git branch -f x -d",
+    "git checkout -- .", "git checkout x .", "git checkout x .;", "git checkout x .y", "git checkout .\n",
+    "git -c a=b clean -fdx", "git clean x; -f", "git switch x --discard-changes", "git worktree remove -f w",
+    "git worktree  remove w --force", "git update-ref -d r", "git gc x --prune", "git gc; --prune",
+    "rm a; rm b -r", "rm b -r", "Remove-Item x -Re:$true", "ri x -recurse", "del x; *.log", "del *.log",
+    "rmSync(x); y; recursive", "rmSync(x)\nrecursive", "Remove-Item a; HKCU:\\x", "Remove-Item a HKCU:\\x",
+    "vssadmin list; delete", "vssadmin delete shadows", "cipher /w:C:", "cipher x; /w",
+    "powershell -nop -e SQBFAFgAIAAoAE4A", "powershell x; y -enc SQBFAFgAIAAoAE4A", "pwsh\n-e SQBFAFgAIAAoAE4A",
+    "certutil -urlcache -f x", "certutil x; -urlcache", "git -C x fetch", "git -C git -C git fetch",
+    "f() { x; }", "a-b() { x; }", "-x() {", "--() {", "a- () {", "x--y(){", "a.b() {", "_() {",
+    "git config alias.x y", "git x; alias.y", "git -c alias.x=!rm x", "gitx alias.y", "git\nalias.y",
+)  # fmt: skip
+
+
+def test_the_patterns_read_in_parts_answer_as_one_regex_did():
+    """ВО81, «прежние случаи дают те же ответы»: every command of this file's lists and the cases above, read in all
+    its spellings, as a request is - the patterns read head by head say what the one regex said. One spelling alone
+    may differ, and is more exact: a `git` inside an option's quoted argument (`git -C "git reset --hard" status`)
+    is no command of its own now - the spelling without quotes still reads it as the regex did."""
+    from hub.approvals import DESTRUCTIVE, NETWORK, OPAQUE, spellings
+
+    lists = (DESTRUCTIVE_COMMANDS, SAFE_COMMANDS, SPELLED_COMMANDS, OPAQUE_COMMANDS, NAMED_COMMANDS, DECODED_OR_NOT,
+             READ_OR_NOT)  # fmt: skip
+    commands = sorted({command for listed in lists for command in listed})
+    assert len(commands) > 200
+    for now, before in ((DESTRUCTIVE, DESTRUCTIVE_BEFORE), (NETWORK, NETWORK_BEFORE), (OPAQUE, OPAQUE_BEFORE)):
+        differ = [c for c in commands if any(now.search(s) for s in spellings(c)) != any(
+            before.search(s) for s in spellings(c))]  # fmt: skip
+        assert differ == []
+    inside = 'git -C "git reset --hard" status'
+    assert not DESTRUCTIVE.search(inside) and DESTRUCTIVE_BEFORE.search(inside)
+    found = [c for c in READ_OR_NOT if DESTRUCTIVE.search(c) or NETWORK.search(c) or OPAQUE.search(c)]
+    assert len(found) > 40 and len(READ_OR_NOT) - len(found) > 15  # both kinds are there
+
+
+# a command of one word or two again and again in one line - what still held the hub after ВО45 (ВО81): the tails
+# looked for from every head, a function's name from each of its letters, git's options given back two ways each
+REPEATED = ("a-" * 8000, "git " * 8000, "Remove-Item a " * 2300, "git reset " * 3200, "git -C " * 3000,
+            "rm " * 5000, "del " * 5000, "cipher " * 3000, "rmSync " * 3000, "powershell " * 2000,
+            "certutil " * 3000)  # fmt: skip
+
+
+@pytest.mark.parametrize("command", REPEATED, ids=lambda c: c[:12].strip())
+def test_a_command_repeated_in_one_line_holds_the_hub_no_more(queue, command):
+    """ВО81: in the event loop - asking reads the request's flags, its key for the chat, the trusted chat's rules -
+    each of these took up to 1.7 s on such a line, and `git -C git -C …` more than 20 s. The loop now goes on beating
+    while the request is asked: no beat waits more than a fifth of a second."""
+    from hub.approvals import grant_key, trusted_refuses
+
+    approvals, seen, _db = queue
+    data = {"command": command}
+    for read in (opaque, destructive, network, grant_key, trusted_refuses):
+        began = time.perf_counter()
+        read("Bash", data)
+        assert time.perf_counter() - began < 0.2, read.__name__
+
+    async def scenario():
+        beats, stop = [], asyncio.Event()
+
+        async def heart():
+            last = time.perf_counter()
+            while not stop.is_set():
+                await asyncio.sleep(0.01)
+                now = time.perf_counter()
+                beats.append(now - last)
+                last = now
+
+        beating = asyncio.create_task(heart())
+        await asyncio.sleep(0.05)
+        asking = asyncio.create_task(approvals.ask("Bash", data, conversation_id="c1"))
+        while seen.queue.empty():
+            await asyncio.sleep(0.005)
+        (waiting,) = await approvals.pending()
+        await approvals.decide(waiting["id"], allow=False, by="app")
+        await asking
+        stop.set()
+        await beating
+        return max(beats)
+
+    assert asyncio.run(scenario()) < 0.2

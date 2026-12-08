@@ -1,24 +1,19 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-// A question at the top of the window (D43): the hub found a new program - may the autonomous agent control it?
+// A question under the title bar's capsule (D43; Д3.5: where the person is asked, not over the title): the hub
+// found a new program - may the autonomous agent control it?
 // Allow, deny or decide later (later: no longer asked, still not allowed). After the first look there is one offer
 // instead: "found N programs, choose". It does not dim the window and stays until answered.
-Popup {
+CapsulePopup {
     id: popup
     objectName: "newProgramPopup"
     readonly property var current: Programs.pending.length > 0 ? Programs.pending[0] : null
     readonly property bool offering: current === null && Programs.offer > 0
 
-    parent: Overlay.overlay
-    width: Math.min(520, (parent ? parent.width : 960) - 32)
-    x: parent ? (parent.width - width) / 2 : 0
-    y: 60
     padding: 18
     modal: false
     closePolicy: Popup.NoAutoClose
-    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 140 } }
-    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100 } }
 
     // from Programs itself: this handler may run before `current` and `offering` follow the same signal. While the
     // open chat's approval card is up, the question waits: that chat stands still, a program does not
@@ -45,18 +40,11 @@ Popup {
     }
     Component.onCompleted: follow()
 
-    background: Rectangle {
-        radius: 10
-        color: Theme.p.popup
-        border.color: Theme.p.hairline_strong
-        SoftShadow {}
-    }
-
     contentItem: Column {
-        spacing: 10
+        spacing: Theme.gap.lg
 
         Row {
-            spacing: 8
+            spacing: Theme.gap.md
             Icon { name: "shield"; size: 16; tint: Theme.p.accent; anchors.verticalCenter: parent.verticalCenter }
             Text {
                 text: popup.offering ? qsTr("Программы для автономного агента")
@@ -64,7 +52,7 @@ Popup {
                       : qsTr("Новая программа")
                 color: Theme.p.muted
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
                 font.weight: Font.DemiBold
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -73,7 +61,7 @@ Popup {
         Column {
             visible: popup.current !== null
             width: parent.width
-            spacing: 2
+            spacing: Theme.gap.xxs
             Text {
                 objectName: "newProgramName"
                 width: parent.width
@@ -81,7 +69,7 @@ Popup {
                 elide: Text.ElideRight
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 15
+                font.pixelSize: Theme.font.xl
                 font.weight: Font.DemiBold
             }
             Text {
@@ -91,7 +79,7 @@ Popup {
                 elide: Text.ElideRight
                 color: Theme.p.muted
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
             Text {
                 width: parent.width
@@ -100,7 +88,7 @@ Popup {
                 elide: Text.ElideMiddle
                 color: Theme.p.faint
                 font.family: Theme.monoFont
-                font.pixelSize: 11
+                font.pixelSize: Theme.font.xs
             }
         }
 
@@ -108,17 +96,17 @@ Popup {
             width: parent.width
             wrapMode: Text.Wrap
             text: popup.offering
-                  ? qsTr("Найдено программ: %1. Выберите, какими может управлять автономный агент — пока ни одной нельзя. О новых программах хаб будет спрашивать сам.").arg(Programs.offer)
-                  : qsTr("Разрешить автономному агенту управлять этой программой? Пока не решено — нельзя.")
+                  ? qsTr("Найдено программ: %1. Выберите, какими может управлять автономный агент — пока ни одна не разрешена. О новых программах хаб будет спрашивать сам.").arg(Programs.offer)
+                  : qsTr("Разрешить автономному агенту управлять этой программой? Пока не решено, агент откроет её, только спросив вас, а в режиме «Полный» — и без вопроса.")
             color: Theme.p.text_soft
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             lineHeight: 1.3
         }
 
         Row {
             visible: popup.current !== null
-            spacing: 8
+            spacing: Theme.gap.md
             PlainButton {
                 objectName: "allowProgram"
                 kind: "primary"
@@ -141,7 +129,7 @@ Popup {
         }
         Row {
             visible: popup.offering
-            spacing: 8
+            spacing: Theme.gap.md
             PlainButton {
                 objectName: "chooseProgramsOffer"
                 kind: "primary"
@@ -160,7 +148,7 @@ Popup {
             textFormat: Text.StyledText
             linkColor: Theme.p.link
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             onLinkActivated: Programs.openList()
             HoverHandler { cursorShape: Qt.PointingHandCursor }
         }

@@ -137,7 +137,7 @@ def _head(root, rel: str, count: int) -> str:
         return ""
     try:
         data = projects.read_file(root, rel, max_bytes=64 * 1024)
-    except ProjectError:
+    except ProjectError, OSError:  # another program holds it with no sharing: the layer goes without it
         return ""
     if data["binary"]:
         return ""
@@ -145,6 +145,16 @@ def _head(root, rel: str, count: int) -> str:
     lines = [line for line in data["text"].replace("\r\n", "\n").split("\n") if not PICTURES.fullmatch(line.strip())]
     text = "\n".join(lines[:count]).strip()
     return text + ("\n[...]" if len(lines) > count else "")
+
+
+def _git(root) -> tuple[dict[str, Any] | None, str]:
+    """git's status of a project's folder - or None and why git could not be read: a repository git itself cannot
+    read (an index cut short), a git that does not answer in its time. The context is built without it then (the
+    «Проекты» audit, finding 1: the message was kept already, and the error left the chat with no answer)."""
+    try:
+        return projects.git_status(root), ""
+    except (ProjectError, OSError) as exc:
+        return None, " ".join(str(exc).split())[:200]
 
 
 def project_layer(project: Project, card: str | None = None, missing: list[str] | None = None) -> str:
@@ -168,8 +178,10 @@ def project_layer(project: Project, card: str | None = None, missing: list[str] 
     if top:
         entries = [e["name"] + ("/" if e["dir"] else "") for e in top if not e.get("secret")][:40]
         parts.append("Top level: " + "  ".join(entries))
-    status = projects.git_status(root)
-    if status["repo"]:
+    status, _why = _git(root)
+    if status is None:  # why is in the live state, said anew with every message: this layer stays the same meanwhile
+        parts.append("Git: could not be read now")
+    elif status["repo"]:
         parts.append(f"Git: a repository, branch {status['branch'] or '(none)'}")
     names = {e["name"] for e in top}
     readme = next((n for n in ("README.md", "README.rst", "README.txt", "README") if n in names), None)
@@ -255,8 +267,10 @@ def live_layer(
     `editor_file`: the file the user has open in VS Code now ("src/app.py:42"), if it is this project's."""
     lines: list[str] = [f"VS Code: the user has {editor_file} open"] if editor_file else []
     if project.root.is_dir():
-        status = projects.git_status(project.root)
-        if status["repo"]:
+        status, why = _git(project.root)
+        if status is None:
+            lines.append(f"git: could not be read ({why})")
+        elif status["repo"]:
             changes = status["changes"]
             head = f"git: branch {status['branch']}, {len(changes)} uncommitted change(s)"
             if status["ahead"] or status["behind"]:
@@ -298,7 +312,7 @@ def pinned_file(project: Project, path: str) -> str:
         return f'<file project="{project.name}" path="{path}">\nholds secrets: not shown\n</file>'
     try:
         data = projects.read_file(project.root, path)
-    except ProjectError as exc:
+    except (ProjectError, OSError) as exc:
         return f'<file project="{project.name}" path="{path}">\nnot readable: {exc}\n</file>'
     if data["binary"]:
         return f'<file project="{project.name}" path="{path}">\na binary file\n</file>'

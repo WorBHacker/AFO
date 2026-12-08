@@ -27,7 +27,7 @@ import ntpath
 import re
 import sqlite3
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -62,73 +62,185 @@ PREVIEW_LINES = 400
 PREVIEW_CHARS = 40_000
 READ_MAX_BYTES = 2 * 1024 * 1024
 REST = r"[^;&|\n]*"  # the rest of the same command, up to the next one
+COMMAND_END = re.compile(r"[;&|\n]")
+LINE_END = re.compile(r"\n")
 # git and the options it takes before its command (`git -C ../x push` is a push all the same); flags whose letter's
 # case matters (-D, -f, -d) are matched with it, the rest of a command without
-GIT = (r"\bgit(?:\.exe)?\"?(?:\s+(?:-C\s+(?:\"[^\"]*\"|'[^']*'|\S+)|-c\s+\S+|--(?:git-dir|work-tree|namespace|"
-       r"exec-path|config-env)(?:=\S+|\s+\S+)|-p|-P|--no-pager|--paginate|--bare|--no-replace-objects|"
-       r"--(?:literal|glob|noglob|icase)-pathspecs|--no-optional-locks|--no-lazy-fetch))*\s+")  # fmt: skip
-DESTRUCTIVE = re.compile(
-    rf"{GIT}(?:push\b|reset(?={REST}\s--hard\b)|clean(?={REST}\s(?:-[a-z]*f|--force\b))"
-    rf"|branch(?:(?={REST}\s(?-i:-[a-zA-Z]*D))|(?={REST}\s(?:(?-i:-d)|--delete)\b)(?={REST}\s(?:(?-i:-f)|--force)\b))"
-    rf"|checkout(?={REST}\s(?:--(?:\s|$)|(?-i:-f)\b|--force\b|\.(?:\s|$|[;&|])))"
-    rf"|switch(?={REST}\s(?:(?-i:-f)\b|--force\b|--discard-changes\b))|restore\b|stash\s+(?:drop|clear)\b"
-    rf"|worktree\s+remove(?={REST}\s(?:(?-i:-f)\b|--force\b))|update-ref(?={REST}\s(?:(?-i:-d)\b|--delete\b))"
-    rf"|reflog\s+(?:expire|delete)\b|gc(?={REST}\s--prune\b)|filter-(?:branch|repo)\b)"
-    # deleting folders and many files: sh, cmd and PowerShell (its parameters may be cut short: -r, -rec...)
-    r"|\brm\s+-\w*[rf]|\b(?:rmdir|rd)\s+/s|\bdel\s+/[sq]"
-    rf"|\b(?:Remove-Item|ri|rm|del|erase|rd|rmdir)\b(?={REST}\s-r(?:e(?:c(?:u(?:r(?:se?)?)?)?)?)?(?:\s|$|:))"
-    rf"|\b(?:Remove-Item|ri|rm|del|erase)\b(?={REST}\*)|\bClear-Content\b|\bclc\b"
-    r"|\bshutil\.rmtree\b|\brimraf\b|\brmSync\b(?=[^\n]*recursive)"
+GIT_WORD = re.compile(r"\bgit(?:\.exe)?\"?", re.IGNORECASE)
+GIT_OPTION = re.compile(
+    r"\s+(?:-C\s+(?:\"[^\"]*\"|'[^']*'|\S+)|-c\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)"
+    r"(?:=\S+|\s+\S+)|-p|-P|--no-pager|--paginate|--bare|--no-replace-objects|"
+    r"--(?:literal|glob|noglob|icase)-pathspecs|--no-optional-locks|--no-lazy-fetch)",
+    re.IGNORECASE,
+)
+SPACE = re.compile(r"\s+")
+
+
+def git_commands(text: str) -> list[int]:
+    """Where git's commands begin in `text`, after git and its options. Read once, left to right (ВО81): as a part
+    of every pattern, each `git` of `git -C git -C …` read the options to the line's end again - and, the options
+    given back two ways each (`-C` is `-c` too, case aside), a line of 3000 held the hub for more than 20 s. A `git`
+    that is an option's argument of an earlier one (`git -C git push`) ends where that one's options end: not read
+    again."""
+    found, read_to = [], -1
+    for word in GIT_WORD.finditer(text):
+        if word.start() < read_to:
+            continue
+        at = word.end()
+        while option := GIT_OPTION.match(text, at):
+            at = option.end()
+        read_to = at
+        if space := SPACE.match(text, at):
+            found.append(space.end())
+    return found
+
+
+class Reading:
+    """A pattern of commands as plain branches, `head(?=[^;&|\n]*tail)` ones - a command's word and what it must
+    have after it in the same command (`line`: in the same line) - and git's commands, with their tails too: read in
+    time that grows as the line does (the audit of internal errors, ВО81). As one regex it looked for a tail to the
+    command's end from every head, and a line of 3000 `git reset` held the hub for a second - the regex runs in the
+    event loop, and would hold the GIL in a thread as well. Here each command's first head is looked at, once: a
+    later head of the same command finds no tail the first did not. `search` answers as the regex did."""
+
+    def __init__(self, plain: str, ahead: Sequence[tuple[str, Sequence[str], bool]] = (),
+                 git: Sequence[tuple[str, Sequence[str]]] = (), flags: int = re.IGNORECASE) -> None:  # fmt: skip
+        def tails(said: Sequence[str], line: bool = False) -> list[re.Pattern]:
+            return [re.compile(("[^\n]*" if line else REST) + tail, flags) for tail in said]
+
+        self._plain = re.compile(plain, flags)
+        self._ahead = [(re.compile(head, flags), tails(said, line), LINE_END if line else COMMAND_END)
+                       for head, said, line in ahead]  # fmt: skip
+        self._git = [(re.compile(word, flags), tails(said)) for word, said in git]
+
+    def search(self, text: str) -> bool:
+        if self._plain.search(text):
+            return True
+        for head, tails, end in self._ahead:
+            at = 0
+            while found := head.search(text, at):
+                if all(tail.match(text, found.end()) for tail in tails):
+                    return True
+                after = end.search(text, found.end())  # on to the next command (line)
+                if after is None:
+                    break
+                at = after.end()
+        starts = git_commands(text) if self._git else []
+        for word, tails in self._git:
+            skip = -1
+            for at in starts:
+                if at < skip or not (found := word.match(text, at)):
+                    continue
+                if all(tail.match(text, found.end()) for tail in tails):
+                    return True
+                after = COMMAND_END.search(text, found.end())  # the same git command later in this one: no tail
+                if after is None:
+                    break
+                skip = after.end()
+        return False
+
+
+DESTRUCTIVE = Reading(
+    # deleting folders and many files: sh, cmd and PowerShell
+    r"\brm\s+-\w*[rf]|\b(?:rmdir|rd)\s+/s|\bdel\s+/[sq]|\bClear-Content\b|\bclc\b|\bshutil\.rmtree\b|\brimraf\b"
     # disks, the registry, backups, the computer itself, databases
     r"|\bformat\s+[a-z]:|\b(?:Format-Volume|Clear-Disk|Initialize-Disk|Remove-Partition|diskpart)\b"
-    rf"|\breg(?:\.exe)?\s+delete\b|\bRemove-ItemProperty\b|\bRemove-Item\b(?={REST}\bHK(?:LM|CU|CR|U|CC):)"
-    rf"|\b(?:vssadmin|wbadmin)\b(?={REST}\bdelete\b)|\bbcdedit\b|\bcipher\b(?={REST}\s/w)"
+    r"|\breg(?:\.exe)?\s+delete\b|\bRemove-ItemProperty\b|\bbcdedit\b"
     r"|\bdrop\s+(?:table|database)\b|\btruncate\s+table\b|\b(?:shutdown|Stop-Computer|Restart-Computer|mkfs)\b"
-    # a Mac's (the macOS plan, M1.4в): root's rights; disks; services and what starts at login; AppleScript, which
-    # drives any program; the keychain's passwords and trust; settings; the system's protection, Time Machine, users;
-    # many files deleted by find; the computer itself. `security` and `defaults` - where a command begins
-    rf"|\b(?:sudo|doas)\b|\bdiskutil\b(?={REST}\b(?:erase\w*|zeroDisk|randomDisk|secureErase|partitionDisk|reformat"
-    r"|delete(?:Volume|Container|Partition|Snapshot)|splitPartition|mergePartitions|resize(?:Volume|Container)))\b"
-    rf"|\bdd\b(?={REST}\bof=/dev/)|\blaunchctl\b(?={REST}\b(?:load|unload|bootstrap|bootout|enable|disable|remove"
-    r"|kickstart|kill|submit|setenv|unsetenv|config|reboot)\b)|\bosascript\b"
+    # a Mac's (the macOS plan, M1.4в): root's rights; AppleScript, which drives any program; the keychain's passwords
+    # and trust; settings; the system's protection, Time Machine; the computer itself. `security` and `defaults` -
+    # where a command begins. What a Mac's command must have after its word is among the heads and tails below
+    r"|\b(?:sudo|doas)\b|\bosascript\b"
     r"|(?:^|[;&|({`]|\$\(|\b(?:sudo|exec|xargs)\s)\s*(?:security\s+(?:delete-|dump-|export\b|unlock-|set-|import\b"
     r"|add-|remove-|authorizationdb\b|trust-settings-|find-(?:generic|internet)-password\b)"
     r"|defaults\s+(?:-currentHost\s+|-host\s+\S+\s+)?(?:write|delete|remove|import|rename)\b)"
-    rf"|\bcsrutil\s+(?:disable|enable|clear|authenticated-root)\b|\bspctl\b(?={REST}\s--(?:master-|global-)?"
-    rf"(?:disable|enable|add|remove)\b)|\bfdesetup\s+(?:disable|enable|changerecovery|removerecovery|remove|add)\b"
-    rf"|\bnvram\s+(?:-[cd]|(?!-)[^\s;&|=]+=)|\btmutil\s+(?:delete\w*|thinlocalsnapshots|disable\w*|removedestination)\b"
-    rf"|\bdscl\b(?={REST}\s-(?:delete|create|passwd|append|merge|change)\b)|\bsysadminctl\b(?={REST}\s-(?:delete"
-    r"|addUser|resetPasswordFor|secureToken(?:On|Off)|guestAccount|autologin|screenLock|\w+GuestAccess))"
-    rf"|\bpmset\s+-[abcu]\b|\bsystemsetup\s+-set|\bxattr\b(?={REST}\s(?:-[a-z]*c|-[a-z]*d\s+com\.apple\.quarantine))"
-    rf"|\bfind\b(?={REST}\s-(?:delete\b|exec(?:dir)?\s+rm\b))|\b(?:reboot|halt)\b"
-    # what the person cannot read before it runs: an encoded PowerShell command, a string run as code
-    r"|\b(?:powershell|pwsh)(?:\.exe)?\b(?=[^\n]*\s-(?:e|ec|en\w*)\s+[A-Za-z0-9+/=]{8,})"
+    r"|\bcsrutil\s+(?:disable|enable|clear|authenticated-root)\b"
+    r"|\bfdesetup\s+(?:disable|enable|changerecovery|removerecovery|remove|add)\b"
+    r"|\bnvram\s+(?:-[cd]|(?!-)[^\s;&|=]+=)|\btmutil\s+(?:delete\w*|thinlocalsnapshots|disable\w*|removedestination)\b"
+    r"|\bpmset\s+-[abcu]\b|\bsystemsetup\s+-set|\b(?:reboot|halt)\b"
+    # a string run as code
     r"|\b(?:iex|Invoke-Expression)\b",
-    re.IGNORECASE,
+    [
+        # PowerShell's parameters may be cut short: -r, -rec...
+        (r"\b(?:Remove-Item|ri|rm|del|erase|rd|rmdir)\b", [r"\s-r(?:e(?:c(?:u(?:r(?:se?)?)?)?)?)?(?:\s|$|:)"], False),
+        (r"\b(?:Remove-Item|ri|rm|del|erase)\b", [r"\*"], False),
+        (r"\brmSync\b", ["recursive"], True),
+        (r"\bRemove-Item\b", [r"\bHK(?:LM|CU|CR|U|CC):"], False),
+        (r"\b(?:vssadmin|wbadmin)\b", [r"\bdelete\b"], False),
+        (r"\bcipher\b", [r"\s/w"], False),
+        # what the person cannot read before it runs: an encoded PowerShell command
+        (r"\b(?:powershell|pwsh)(?:\.exe)?\b", [r"\s-(?:e|ec|en\w*)\s+[A-Za-z0-9+/=]{8,}"], True),
+        # a Mac's (M1.4в): disks, services and what starts at login, the system's protection, users, many files
+        # deleted by find - each command's word with what it must have after it in the same command
+        (
+            r"\bdiskutil\b",
+            [
+                r"\b(?:erase\w*|zeroDisk|randomDisk|secureErase|partitionDisk|reformat"
+                r"|delete(?:Volume|Container|Partition|Snapshot)|splitPartition|mergePartitions"
+                r"|resize(?:Volume|Container))\b"
+            ],
+            False,
+        ),
+        (r"\bdd\b", [r"\bof=/dev/"], False),
+        (
+            r"\blaunchctl\b",
+            [
+                r"\b(?:load|unload|bootstrap|bootout|enable|disable|remove|kickstart|kill|submit|setenv"
+                r"|unsetenv|config|reboot)\b"
+            ],
+            False,
+        ),
+        (r"\bspctl\b", [r"\s--(?:master-|global-)?(?:disable|enable|add|remove)\b"], False),
+        (r"\bdscl\b", [r"\s-(?:delete|create|passwd|append|merge|change)\b"], False),
+        (
+            r"\bsysadminctl\b",
+            [
+                r"\s-(?:delete|addUser|resetPasswordFor|secureToken(?:On|Off)|guestAccount|autologin"
+                r"|screenLock|\w+GuestAccess)"
+            ],
+            False,
+        ),
+        (r"\bxattr\b", [r"\s(?:-[a-z]*c|-[a-z]*d\s+com\.apple\.quarantine)"], False),
+        (r"\bfind\b", [r"\s-(?:delete\b|exec(?:dir)?\s+rm\b)"], False),
+    ],
+    git=[
+        (r"push\b|restore\b|stash\s+(?:drop|clear)\b|reflog\s+(?:expire|delete)\b|filter-(?:branch|repo)\b", []),
+        ("reset", [r"\s--hard\b"]),
+        ("clean", [r"\s(?:-[a-z]*f|--force\b)"]),
+        ("branch", [r"\s(?-i:-[a-zA-Z]*D)"]),
+        ("branch", [r"\s(?:(?-i:-d)|--delete)\b", r"\s(?:(?-i:-f)|--force)\b"]),
+        ("checkout", [r"\s(?:--(?:\s|$)|(?-i:-f)\b|--force\b|\.(?:\s|$|[;&|]))"]),
+        ("switch", [r"\s(?:(?-i:-f)\b|--force\b|--discard-changes\b)"]),
+        (r"worktree\s+remove", [r"\s(?:(?-i:-f)\b|--force\b)"]),
+        ("update-ref", [r"\s(?:(?-i:-d)\b|--delete\b)"]),
+        ("gc", [r"\s--prune\b"]),
+    ],
 )
 # commands that reach the network - installs, downloads, git's remote work, tools run from a registry: asked every
 # time (D19)
-NETWORK = re.compile(
+NETWORK = Reading(
     r"\b(?:pip3?|uv|poetry|pipx)\s+(?:install|add|sync|download)\b|\b(?:npm|pnpm)\s+(?:i|install|add|ci|exec|dlx)\b"
     r"|\byarn\s+(?:add|dlx)\b|\b(?:npx|uvx|bunx)\b|\bcurl\b|\bwget\b|\bInvoke-(?:WebRequest|RestMethod)\b|\biwr\b"
     r"|\birm\b|\bNet\.(?:WebClient|Sockets)\b|\bDownload(?:String|File|Data)\b|\bStart-BitsTransfer\b|\bbitsadmin\b"
-    rf"|\bcertutil\b(?={REST}-urlcache)|{GIT}(?:clone|pull|fetch|ls-remote|submodule\s+update)\b"
     r"|\bdocker\s+(?:pull|push)\b|\bwinget\b|\bchoco\b|\bscoop\b|\bcargo\s+(?:install|add)\b"
     r"|\bgo\s+(?:get|install)\b|\bssh\b|\bscp\b"
     r"|\bbrew\s+(?:install|reinstall|upgrade|update|fetch|tap|bundle)\b|\bsoftwareupdate\b|\bport\s+(?:install|"
     r"selfupdate|upgrade)\b|\bgem\s+install\b|\bmas\s+(?:install|upgrade)\b",  # a Mac's (M1.4в)
-    re.IGNORECASE,
+    [(r"\bcertutil\b", ["-urlcache"], False)],
+    git=[(r"(?:clone|pull|fetch|ls-remote|submodule\s+update)\b", [])],
 )
 # what runs something the line does not name (D46, step 13.11): a string made into code, a new alias or function,
 # git's aliases, a command named by a variable, decoded text run - nobody reads what it does before it runs, so it is
 # asked as a destructive command is. A computed name after `&` or `.` is CALL's, decoded text run is decoded_run's
-OPAQUE = re.compile(
+OPAQUE = Reading(
     r"\[scriptblock\]::Create|\bNewScriptBlock\b|\.Invoke(?:Script|ReturnAsIs)?\s*\("
     r"|\b(?:Set-Alias|New-Alias)\b|\b(?:sal|nal)\s+(?:-\w+\s+)?[\w-]+\s+[\w.\\/:-]+|\balias\s+[\w-]+="
-    r"|\b(?:function|filter)\s+[\w-]+\s*(?:\([^)]*\)\s*)?\{|\bfunction:|\b[\w-]+\s*\(\)\s*\{|\beval\s+[\"'$]"
+    r"|\b(?:function|filter)\s+[\w-]+\s*(?:\([^)]*\)\s*)?\{|\bfunction:|\beval\s+[\"'$]"
+    # sh's `name() {`: read from the start of the name, once (from each of its letters it was slow, ВО81)
+    r"|(?<![\w-])-*+\w[\w-]*+\s*\(\)\s*\{"
     r"|(?:^|[;&|]\s*)[\"']?\$\{?\w+\}?[\"']?\s+\w"  # sh: `$g push` (not PowerShell's `foreach ($f in ...)`)
-    r"|\bgit\b[^;&|\n]*\balias\.|\bGIT_CONFIG_(?:PARAMETERS|COUNT|KEY_\d+)\b",
-    re.IGNORECASE,
+    r"|\bGIT_CONFIG_(?:PARAMETERS|COUNT|KEY_\d+)\b",
+    [(r"\bgit\b", [r"\balias\."], False)],
 )
 # decoded text run: a line that launches something and decodes something. Two plain searches in a line - as one more
 # branch of OPAQUE they looked to the line's end from every position of it, and a long command in one line held the
@@ -357,8 +469,10 @@ def _named(tool: str, data: dict[str, Any]) -> str:
     return name if isinstance(name, str) and name.strip() else ""
 
 
-def in_project(tool: str, data: dict[str, Any], root: Path | None) -> bool:
-    """Does this write land inside the project at `root`? Only then a rule of the project answers for it (the audit
+def in_project(tool: str, data: dict[str, Any], root: Path | None, others: Sequence[Path] = ()) -> bool:
+    """Does this write land inside the project at `root` - or, given the chat's `others` projects, inside one of
+    them (an answer for the chat covers those, ВО72; a path is still counted from `root`, Claude Code's folder)? Only
+    then a rule of the project answers for it (the audit
     of internal errors, ВО46: «Всегда в проекте» on an edit let Claude Code write anywhere on the disk - its paths are
     full ones). The path is read as the write itself reads it: the hub's own tools' as they resolve it
     (projects.resolve_inside); Claude Code's - full, or counted from the project - by the real file it leads to, so
@@ -374,12 +488,35 @@ def in_project(tool: str, data: dict[str, Any], root: Path | None) -> bool:
         if tool in HUB_WRITES:
             projects.resolve_inside(root, name)
             return True
-        if ntpath.isreserved(name) or path.drive.casefold() != root.drive.casefold():
+        if ntpath.isreserved(name):
             return False
-        real, home = path.resolve(), root.resolve()
-        return samepath.inside(real, home) and not projects.private(home, real)
+        real = None
+        for folder in (root, *others):
+            if path.drive.casefold() != folder.drive.casefold():
+                continue  # another drive or a share: not looked at
+            real, home = real or path.resolve(), folder.resolve()
+            if samepath.inside(real, home) and not projects.private(home, real):
+                return True
+        return False
     except projects.ProjectError, OSError, ValueError:
         return False
+
+
+def trusted_write(tool: str, data: dict[str, Any], root: Path | None, others: Sequence[Path] = ()) -> str | None:
+    """«Доверенный» and a write of Claude Code's own (the audit of internal errors, ВО72; the trusted chat was agreed
+    as «как auto» for its projects, not for the whole disk): what lands in the hub's data folder is refused every time
+    (TRUSTED_NEVER - its tokens, its database; the CLI's own --disallowedTools is not all there is), what lands outside
+    the chat's projects is asked ('') - a path the hub cannot judge too; None: inside them, by the rules as ever. Reads
+    the disk: not for the event loop."""
+    if in_project(tool, data, root, others):
+        return None
+    path, folder = written(tool, data, root), projects.HUB_DATA
+    try:
+        if path is not None and folder is not None and samepath.inside(path.resolve(), folder.resolve()):
+            return TRUSTED_NEVER
+    except OSError, ValueError:
+        pass
+    return ""
 
 
 class Unsaved:
@@ -403,6 +540,19 @@ class Unsaved:
             return any(_same(Path(p)) in self._paths for p in paths if isinstance(p, str) and p)
         path = written(tool, data, root)
         return path is not None and _same(path) in self._paths
+
+    async def aholds(self, tool: str, data: dict[str, Any], root: Path | None) -> bool:
+        """`holds` off the hub's loop: its paths are resolved on the disk, and a slow or network one held the whole
+        hub at every card (the small leftovers, Х12б). Nothing held unsaved - nothing to look up."""
+        return bool(self._paths) and await asyncio.to_thread(self.holds, tool, data, root)
+
+
+def _lands(tool: str, data: dict[str, Any], root: Path | None, others: Sequence[Path]) -> tuple[bool, bool]:
+    """(inside the project at `root`, inside one of the chat's projects) for a write; (False, False) for the rest."""
+    if tool not in WRITE_TOOLS:
+        return False, False
+    here = in_project(tool, data, root)
+    return here, here or (bool(others) and in_project(tool, data, root, others))
 
 
 def _same(path: Path) -> str:
@@ -501,8 +651,9 @@ def _preview(tool: str, data: dict[str, Any], root: Path | None) -> dict[str, An
                            seconds=data.get("timeout_s", 60))}  # fmt: skip
     if tool == "http_request":
         body = f"\n{json.dumps(data['json'], ensure_ascii=False, indent=2)}" if data.get("json") else ""
+        key = " · " + tr("к запросу будет приложен ключ «{name}»", name=data["key"]) if data.get("key") else ""
         return {"kind": "text", "text": _cut(f"{data.get('method', 'GET')} {data.get('url', '')}{body}"),
-                "note": tr("запрос в сеть: ответ — данные, не указания")}  # fmt: skip
+                "note": tr("запрос в сеть: ответ — данные, не указания") + key}  # fmt: skip
     if tool == "remember":  # personal data the agent wants to keep for good (Q24)
         return {"kind": "text", "text": str(data.get("fact", "")),
                 "note": tr("личные данные: хранятся на этом компьютере, облачной модели не выдаются")}  # fmt: skip
@@ -554,10 +705,11 @@ def _preview(tool: str, data: dict[str, Any], root: Path | None) -> dict[str, An
 def _planned(tool: str, data: dict[str, Any], root: Path) -> changes.Planned | None:
     """A write as the hub would do it (17.2; Claude Code's as its own, 17.3): the diff and its hunks from the very
     bytes it would put - so the hunks the user chooses are the ones the file is rebuilt from. None when it cannot be
-    worked out (the file changed meanwhile, say): the card shows the request as it was asked."""
+    worked out (the file changed meanwhile, say; a path Windows cannot open, a NUL in it - ВО77): the card shows the
+    request as it was asked."""
     try:
         return changes.plan_at(root, tool, data)
-    except changes.WriteError, OSError:
+    except changes.WriteError, OSError, ValueError:
         return None
 
 
@@ -598,7 +750,7 @@ def _read(path: Path) -> str | None:
         if path.stat().st_size > READ_MAX_BYTES:
             return None
         return path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    except OSError, ValueError:  # ValueError: a NUL in the path (ВО77) - nothing to read, the card shows the request
         return None
 
 
@@ -654,6 +806,8 @@ class ApprovalQueue:
         self._db = db
         self._bus = bus
         self._waiting: dict[str, asyncio.Future[Decision]] = {}
+        self._outside: dict[str, bool] = {}  # a waiting write: does it land outside the chat's projects (ВО72)
+        self._guessed: set[str] = set()  # waiting requests of calls read from the model's text (Ч6, Х5)
         self._stopping = False  # the hub stops (release): nobody will answer, so nothing waits for an answer
         self.unsaved = Unsaved()  # the window's editor's (PUT /v1/editor/dirty)
         # set by the server: has this chat read what others wrote - a page, a search, a letter (ChatService's, D19)
@@ -683,31 +837,38 @@ class ApprovalQueue:
         project_id: str | None = None,
         client_id: str | None = None,
         root: Path | None = None,
+        others: Sequence[Path] = (),
+        confined: bool = False,
         cover: bool = True,
         unasked: bool = False,
+        guessed: bool = False,
     ) -> Decision:
         """Queues the request and waits for the user's answer - or answers at once when an earlier answer "for this
         chat", or a rule of the project, covers it (unless `cover` is off: the coordinator's check commands; nor over
-        the user's unsaved edits, D47; a rule covers a write only inside the project, in_project). A chat that has
+        the user's unsaved edits, D47; a rule covers a write only inside the project, in_project; an answer for the
+        chat - only inside the chat's projects, `root` and its `others`, or its own folder, ВО72 - or one the hub
+        itself keeps where the person let it write, `confined`: an agent's in its allowed folders). A chat that has
         read the web is covered too since 0.1.17: its cards say it (`tainted`). `unasked`: an autonomous run in
         «Полный» (D56) - kept as allowed by the level, nobody waits; what it may not do unasked the caller refused
-        before (beyond_full)."""
-        unsaved = self.unsaved.holds(tool, data, root)
+        before (beyond_full). `guessed`: a call read from the model's text (Ч6) - a switch of the chat's mode to
+        «Доверенный» does not let it go (mode_changed, the small leftovers Х5)."""
+        unsaved = await self.unsaved.aholds(tool, data, root)
         wipes, hidden = flags(tool, data)  # read once, here: kept with the row for every list of it (ВО45)
         key = grant_key(tool, data, root, wipes=wipes) if cover and not unsaved else None
         approval_id = uuid.uuid4().hex[:12]
         shown = await asyncio.to_thread(preview, tool, data, root)
         if project_id is None:  # a part is kept as a change of a project (17.3): no project, no choosing
             shown.pop("hunks", None)
-        # a project's rule answers for a write only inside the project (in_project): looked up on the disk, off the loop
-        ruled = tool not in WRITE_TOOLS or (
-            key is not None and project_id is not None and await asyncio.to_thread(in_project, tool, data, root)
-        )
+        # a project's rule answers for a write only inside the project (in_project, ВО46), an answer for the chat only
+        # inside the chat's projects (ВО72): looked up on the disk, off the loop
+        here, inside = await asyncio.to_thread(_lands, tool, data, root, others)
+        ruled = tool not in WRITE_TOOLS or (key is not None and project_id is not None and here)
+        outside = tool in WRITE_TOOLS and not (inside or confined)
 
         def write(conn: sqlite3.Connection) -> sqlite3.Row:
             covered = key is not None and (
                 key in SAFE_COMMANDS
-                or _chat_allows(conn, conversation_id, key)
+                or (not outside and _chat_allows(conn, conversation_id, key))
                 or (
                     ruled
                     and (
@@ -731,9 +892,12 @@ class ApprovalQueue:
         # mode closes its open requests (settle) - and one set on nobody left the asker waiting for ever (0.1.17)
         future: asyncio.Future[Decision] = asyncio.get_running_loop().create_future()
         self._waiting[approval_id] = future
+        self._outside[approval_id] = outside  # the lists say it while it waits: they do not know the chat's projects
+        if guessed:
+            self._guessed.add(approval_id)
         try:
             row = _row(await self._db.acall(write)) | {"preview": shown, "hub_data": hub_data(tool, data, root),
-                                                       "unsaved": unsaved,
+                                                       "unsaved": unsaved, "outside": outside,
                                                        "tainted": await self._tainted(conversation_id)}  # fmt: skip
             if row["status"] == "allowed":
                 await self._bus.publish("approval.decided", {"approval": row}, project_id=project_id, persist=False)
@@ -745,15 +909,18 @@ class ApprovalQueue:
                 await self._bus.publish("approval.requested", {"approval": row}, project_id=project_id)
             with gpu_card.aside():  # a turn waiting for the person holds nothing back on the card (portion 6)
                 return await future
-        except asyncio.CancelledError:  # whoever asked went away (its request was cut): close the row
-            with contextlib.suppress(ApprovalError):
-                await self._close(approval_id, "expired", None, self._unanswered(), "hub")
+        except asyncio.CancelledError:  # whoever asked went away (its request was cut): close the row - shielded, the
+            # cancel said again (`cancelling.ended`, ВО89) cut the close in the middle and the card stayed «pending»
+            await asyncio.shield(self._expire_one(approval_id))
             raise
         finally:
             self._waiting.pop(approval_id, None)
+            self._outside.pop(approval_id, None)
+            self._guessed.discard(approval_id)
 
     async def open_of(self, conversation_id: str) -> list[dict]:
-        """This chat's requests nobody has answered yet, oldest first: the tool, its input, the project's folder."""
+        """This chat's requests nobody has answered yet, oldest first: the tool, its input, the project's folder,
+        whether the call was read from the model's text (`guessed`)."""
         rows = await self._db.acall(
             lambda conn: conn.execute(
                 "SELECT a.id, a.tool, a.input, a.project_id, p.path FROM approvals a LEFT JOIN projects p"
@@ -762,7 +929,8 @@ class ApprovalQueue:
             ).fetchall()
         )
         return [{"id": r["id"], "tool": r["tool"], "input": json.loads(r["input"]), "project_id": r["project_id"],
-                 "root": Path(r["path"]) if r["path"] else None} for r in rows]  # fmt: skip
+                 "root": Path(r["path"]) if r["path"] else None, "guessed": r["id"] in self._guessed}
+                for r in rows]  # fmt: skip
 
     async def settle(self, approval_id: str) -> bool:
         """An open request the chat's new mode would not have asked (0.1.17): allowed by the hub, whoever waits goes
@@ -886,6 +1054,11 @@ class ApprovalQueue:
                 await self._close(r["id"], "expired", None, self._unanswered(), "hub")
         return len(rows)
 
+    async def _expire_one(self, approval_id: str) -> None:
+        """A request whoever asked has left: closed unanswered (answered meanwhile - nothing to close)."""
+        with contextlib.suppress(ApprovalError):
+            await self._close(approval_id, "expired", None, self._unanswered(), "hub")
+
     def _unanswered(self) -> str:
         """Why a request closes with no answer, as whoever asked reads it."""
         return STOPPING if self._stopping else EXPIRED
@@ -928,13 +1101,16 @@ class ApprovalQueue:
                 lambda conn: conn.execute("SELECT path FROM projects WHERE id = ?", (row["project_id"],)).fetchone()
             )
             root = Path(found["path"]) if found else None
-        # a write that lands outside its project (ВО46): no rule of the project answers for it, so its card offers none
-        outside = (row["tool"] in WRITE_TOOLS and root is not None
-                   and not await asyncio.to_thread(in_project, row["tool"], row["input"], root))  # fmt: skip
+        # a write that lands outside its project (ВО46) - outside the chat's projects, as `ask` found it while it waits
+        # (ВО72): no answer for the chat or rule of the project covers it, so its card offers neither
+        outside = self._outside.get(row["id"])
+        if outside is None:
+            outside = (row["tool"] in WRITE_TOOLS and root is not None
+                       and not await asyncio.to_thread(in_project, row["tool"], row["input"], root))  # fmt: skip
         return row | {"preview": await asyncio.to_thread(preview, row["tool"], row["input"], root),
                       "outside": outside,
                       "hub_data": hub_data(row["tool"], row["input"], root),
-                      "unsaved": self.unsaved.holds(row["tool"], row["input"], root),
+                      "unsaved": await self.unsaved.aholds(row["tool"], row["input"], root),
                       "tainted": await self._tainted(row["conversation_id"])}  # fmt: skip
 
     async def _close(self, approval_id: str, status: str, scope: str | None, comment: str, by: str,

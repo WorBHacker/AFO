@@ -104,7 +104,7 @@ async def restore(
     folder = state.settings.paths.snapshots
     version, project = await _version(request, version_id)
     if version["deleted"]:
-        raise HTTPException(status_code=422, detail="this version is the file deleted: take back one with content")
+        raise HTTPException(status_code=422, detail=tr("эта версия — удалённый файл: возьмите версию с содержимым"))
     try:
         data = await asyncio.to_thread(changes.load, folder, version["hash"])
     except WriteError as exc:
@@ -113,7 +113,8 @@ async def restore(
     def write() -> tuple[changes.Planned, tuple[str | None, str] | None]:
         planned = changes.plan_restore(project, version["path"], data, body.base)
         if planned.before == data:
-            raise WriteError(f"{planned.path} is this version already: nothing to take back")
+            raise WriteError(f"{planned.path} is this version already: nothing to take back",
+                             tr("{path} уже в этой версии: возвращать нечего", path=planned.path))  # fmt: skip
         return planned, changes.save(planned, folder)
 
     try:
@@ -124,8 +125,8 @@ async def restore(
         except ProjectError:
             now = None
         raise HTTPException(status_code=409, detail={"reason": exc.reason, "message": str(exc), "file": now}) from exc
-    except WriteError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (WriteError, OSError) as exc:  # OSError: the disk refused the write itself
+        raise HTTPException(status_code=422, detail=changes.for_window(exc)) from exc
     change = None
     if hashes is not None:
         change = await state.db.acall(lambda conn: changes.record(conn, project.id, planned, hashes,

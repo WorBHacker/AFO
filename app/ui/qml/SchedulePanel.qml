@@ -7,14 +7,14 @@ import QtQuick.Dialogs
 Column {
     id: panel
     objectName: "schedulePanel"
-    spacing: 8
+    spacing: Theme.gap.md
     readonly property var d: Schedules.draft
     property bool chooser: true  // «now / by time / on an event» here; the Agent input has it as a chip
 
     component Label: Text {
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
         font.weight: Font.DemiBold
     }
     component Hint: Text {
@@ -22,7 +22,7 @@ Column {
         wrapMode: Text.Wrap
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 
     Label { visible: panel.chooser; text: qsTr("Когда") }
@@ -38,7 +38,7 @@ Column {
     Column {
         visible: panel.d.when === "time"
         width: parent.width
-        spacing: 8
+        spacing: Theme.gap.md
         Segmented {
             objectName: "scheduleEvery"
             options: Schedules.everyOptions
@@ -47,7 +47,7 @@ Column {
         }
         Flow {
             visible: panel.d.every === "weekdays"
-            spacing: 4
+            spacing: Theme.gap.xs
             Repeater {
                 model: Schedules.dayNames
                 delegate: Chip {
@@ -61,7 +61,7 @@ Column {
             }
         }
         Row {
-            spacing: 8
+            spacing: Theme.gap.md
             Label { text: panel.d.every === "hours" ? qsTr("Каждые, ч") : qsTr("В"); anchors.verticalCenter: parent.verticalCenter }
             Field {
                 objectName: panel.d.every === "hours" ? "scheduleHours" : "scheduleAt"
@@ -77,7 +77,7 @@ Column {
     Column {
         visible: panel.d.when === "event"
         width: parent.width
-        spacing: 8
+        spacing: Theme.gap.md
         Segmented {
             objectName: "scheduleEvent"
             options: Schedules.eventOptions
@@ -87,7 +87,7 @@ Column {
         Row {
             visible: panel.d.event === "file"
             width: parent.width
-            spacing: 8
+            spacing: Theme.gap.md
             Field {
                 objectName: "scheduleFolder"
                 width: parent.width - pattern.width - choose.width - 16
@@ -132,7 +132,7 @@ Column {
 
     Row {
         visible: panel.d.when !== "now"
-        spacing: 10
+        spacing: Theme.gap.lg
         Label { text: qsTr("Управлять компьютером"); anchors.verticalCenter: parent.verticalCenter }
         Segmented {
             objectName: "scheduleComputer"
@@ -153,7 +153,7 @@ Column {
         text: Schedules.error
         color: Theme.p.error
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
 
     FolderDialog {

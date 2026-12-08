@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 from datetime import date, datetime, timedelta
+from urllib.parse import urlsplit
 
 import httpx
 import psutil
@@ -16,7 +17,7 @@ import pytest
 
 from common import crashes, i18n
 from common.paths import DATA_DIR_ENV, PROJECT_ROOT
-from hub.settings import PORT_ENV
+from hub.settings import DEFAULT_LLAMA_SWAP_URL, LLAMA_SWAP_URL_ENV, PORT_ENV
 
 
 def free_port() -> int:
@@ -27,7 +28,9 @@ def free_port() -> int:
 
 @pytest.fixture
 def env(isolated_data_dir):
-    return {**os.environ, DATA_DIR_ENV: str(isolated_data_dir), PORT_ENV: str(free_port())}
+    # nor the person's llama-swap on 8080 (ВО82): port 9, where nothing listens
+    return {**os.environ, DATA_DIR_ENV: str(isolated_data_dir), PORT_ENV: str(free_port()),
+            LLAMA_SWAP_URL_ENV: "http://127.0.0.1:9"}  # fmt: skip
 
 
 def run(env, *args, timeout=60):
@@ -60,6 +63,12 @@ def stop_tree(process: subprocess.Popen) -> None:
     else:
         process.terminate()
     process.wait(timeout=30)
+
+
+def test_the_hubs_started_here_never_reach_the_persons_llama_swap(env):
+    """ВО82: the environment of this file's hubs and windows had no llama-swap address, so they took the default -
+    the person's own llama-swap on 8080: its models into the test's catalog, `/running` in the status loop."""
+    assert urlsplit(env.get(LLAMA_SWAP_URL_ENV, DEFAULT_LLAMA_SWAP_URL)).port != urlsplit(DEFAULT_LLAMA_SWAP_URL).port
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows' terminals are ConPTY's: pywinpty is its own")
@@ -431,3 +440,77 @@ def test_another_language_opens_a_new_window_and_the_old_one_ends_without_a_cras
                 window.terminate()
                 window.wait(timeout=30)
         run(env, "hub", "stop")
+
+
+RESTARTED_WINDOW = """
+import ctypes, os, sys
+from PySide6.QtWidgets import QApplication
+from app.__main__ import watch_for_crashes
+from app.single import first
+from app.ui.main import hand_over
+from common.logging_setup import setup_logging
+from common.paths import data_paths
+
+paths = data_paths().ensure()
+app = QApplication(sys.argv[:1])
+single = first(paths.root)  # the one window: the lock and the ear, as `python -m app` has them
+if single is None:
+    sys.exit(3)
+watch_for_crashes(setup_logging("app", console=False))
+if sys.argv[1:] == ["caught"]:  # an exception Windows raised and caught inside Qt: faulthandler wrote it
+    try:
+        ctypes.windll.kernel32.RaiseException(0x800706BE, 0, 0, None)
+    except OSError:
+        pass
+print("ready", os.getpid(), flush=True)
+sys.stdin.readline()  # another language picked
+hand_over(single)  # what QuickApp.restart does before it starts the new window
+print("handed over", flush=True)
+sys.stdin.readline()  # the new window is up: this one goes, as `quit` lets it
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="an exception Windows itself raises and catches")
+def test_a_restart_for_another_language_writes_the_old_window_down_as_ended_not_crashed(env, isolated_data_dir):
+    """The settings' audit, Н21 (and «рядом» 7): a restart for another language let the one window's lock go and
+    started the new window while the old still lived - the new one, the one window now, found the old one's record of
+    an exception Windows had caught with no end of its session after it, and wrote «crashed» («Проверить систему»
+    showed a crash that never was); and an old window with no such record, ending after the new one's start was
+    written, said «an exception Windows caught» of its normal end. Now the old window's end is written before the lock
+    goes (`hand_over`), and its exit writes nothing more."""
+    offscreen = {**env, "QT_QPA_PLATFORM": "offscreen"}
+    log = isolated_data_dir / "logs" / "app-crash.log"
+    since = datetime.now() - timedelta(hours=1)
+    windows = []
+
+    def start(*args):
+        window = subprocess.Popen([sys.executable, "-c", RESTARTED_WINDOW, *args], cwd=PROJECT_ROOT, env=offscreen,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)  # fmt: skip
+        windows.append(window)
+        word, pid = window.stdout.readline().split()
+        assert word == "ready"
+        return window, pid
+
+    def restart(old):
+        old.stdin.write("\n")
+        old.stdin.flush()
+        assert old.stdout.readline().strip() == "handed over"
+        new = start()  # the new window starts while the old one lives
+        old.stdin.close()
+        assert old.wait(timeout=30) == 0
+        return new
+
+    try:
+        first, first_pid = start("caught")
+        second, second_pid = restart(first)
+        assert crashes.found(log, since) == []  # the old code: «crashed at …: Windows fatal exception: 0x800706be»
+        _third, _third_pid = restart(second)
+        ends = {line.split(" pid ")[1].split()[0]: line.partition("ended normally")[2]
+                for line in log.read_text(encoding="utf-8").splitlines() if "ended normally" in line}  # fmt: skip
+        assert ends[first_pid] == ": " + crashes.CAUGHT  # its own record
+        assert ends[second_pid] == ""  # the old code: «an exception Windows caught» - the third's start mark
+        assert crashes.found(log, since) == []
+    finally:
+        for window in windows:
+            if window.poll() is None:
+                stop_tree(window)

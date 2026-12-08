@@ -9,10 +9,12 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import re
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,15 +27,18 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication
 from common import i18n
 from common.i18n import N_, tr
 from common.paths import DataPaths
+from common.plain_errors import plain
 
 from .. import palette, presenter
 from ..events import EventThread
 from ..hub_client import HubClient, HubError, connect, wanted_port
 from ..tasks import Background
-from . import commands, mentions, rows
+from . import commands, graphics, mentions, rows
+from .activity import Activity
 from .agent_keys_view import AgentKeys
 from .agents import Agents
 from .approvals import Approvals
+from .attach_reader import DONE, FileReader
 from .audio_view import AudioView
 from .autonomy import AutonomyView
 from .chat_folder import ChatFolder
@@ -53,18 +58,19 @@ from .mail_view import MailView
 from .mcp_view import McpView
 from .memory_view import MemoryView
 from .model_setup import ModelSetup
-from .models import RowModel
+from .models import ATTACH_ROLES, CHAT_ROLES, RowModel
 from .programs import Programs
 from .projects import Projects
 from .proving_view import ProvingView
 from .reader import Readers
 from .release_view import ReleaseView
 from .sandbox_view import SandboxView
+from .scenes import Scenes
 from .schedule_view import SchedulesView
 from .setup_view import SetupView
 from .tasks_view import TasksView
 from .terminals import Terminals
-from .theme import Theme
+from .theme import MOTIONS, Theme
 from .transfer_view import TransferView
 from .translator import LANGUAGE_KEY
 from .visual_view import VisualView
@@ -78,12 +84,38 @@ RENDER_INTERVAL_MAX_MS = 1000
 THINK_TICK_MS = 100
 FLASH_MS = 6000
 MOVED_FLASH_MS = 20000  # the hub on another port (43.9): long enough to read and note the address
+FELL_FLASH_MS = 15000  # the window fell back to the processor (Design.md, Д6.3)
+# «Настройки → Вид → Отрисовка» (Design.md, Д6.4): what draws the window, and why the window says it does
+RENDER_NAMES = {"auto": N_("Авто"), "cpu": N_("Процессор"), "integrated": N_("Встроенная графика"),
+                "card": N_("Видеокарта")}  # fmt: skip
+RENDER_WHY = {
+    "screens-integrated": N_("экраны подключены к ней, видеокарта остаётся моделям"),
+    "screens-card": N_("экраны подключены к видеокарте, её память остаётся моделям"),
+    "none": N_("выбранной графики на этом компьютере нет"),
+    "fell": N_("прошлый запуск на графике не показал окно"),
+}
+RENDER_ABSENT = {"integrated": N_("Встроенной графики на этом компьютере нет"),
+                 "card": N_("Видеокарты на этом компьютере нет")}  # fmt: skip
+FELL_SAID = {  # the way the last start was drawn with and never showed the window
+    "card": N_(
+        "Прошлый запуск на видеокарте не показал окно — теперь рисует процессор. Попробовать снова: "
+        "«Настройки → Вид → Отрисовка»"
+    ),
+    "integrated": N_(
+        "Прошлый запуск на встроенной графике не показал окно — теперь рисует процессор. Попробовать "
+        "снова: «Настройки → Вид → Отрисовка»"
+    ),
+}
 MODES = ("chats", "projects", "agent", "studio")  # «Студия» (48.7а): pictures and videos on a screen of their own
 DRAFTS_KEY = "chat/drafts"  # app.ini: what was typed in each chat and not sent - kept across switches and crashes
 NEW_CHAT = "new"  # the drafts' key of a chat not made yet
+# the events that change what a chat's history says - its rows, whether it answers: a history read before one of them
+# reached the window is older than what the window shows (Ч3)
+CHAT_TURNS = ("chat.run_started", "chat.message", "chat.done", "chat.error")
 PROJECT_CONTEXT = 16384  # less context than this in a chat with a project: said (portion 6)
 DRAFT_SAVE_MS = 700  # typing is saved this long after the last key
 NOT_CONNECTED = N_("Хаб ещё не подключён")
+LANGUAGE_WAIT_S = 3.0  # the language switch tells the hub on the window's thread: this long at most (Н20)
 # opens the goal's card
 GOAL_COMMAND = re.compile(r"^/(?:цель|goal)(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)  # i18n: keep
 HUB_STATES = {
@@ -93,6 +125,11 @@ HUB_STATES = {
     "down": N_("недоступен"),
     "stopped": N_("остановлен"),
 }
+
+
+def written_on(row: dict[str, Any]) -> dict[str, Any]:
+    """A broken-off answer's row as the row of the answer being written on from it (Э2): its words, then what comes."""
+    return {**row, "key": "live", "streaming": True, "footer": "", "broken": False}
 
 
 @dataclass
@@ -116,7 +153,11 @@ class LiveRun:
         return bool(self.reasoning) and not self.text
 
 
-SIDEBAR_WIDTH, SIDEBAR_MIN, SIDEBAR_MAX = 264, 200, 560  # the sidebar: as it was, and how far it may go
+# the sidebar: as it was, and how far it may go - no narrower than its four tabs with their names (Design.md, Д3.3)
+SIDEBAR_WIDTH, SIDEBAR_MIN, SIDEBAR_MAX = 264, 232, 560  # «Проекты» in bold: 49 points
+# a mode whose sidebar holds more (Design.md, Д4.1): its usual width and its narrowest - the Studio's form, as wide as
+# it was beside the navigator (320, and 280 in a narrow Studio)
+MODE_SIDEBAR = {"studio": (320, 280)}
 MAX_FILES, MAX_FILE_BYTES = 10, 20 * 1024 * 1024  # with one message, as the hub takes them (hub/attachments.py)
 PICTURE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 
@@ -138,6 +179,20 @@ def read_files(files: list[dict[str, Any]]) -> list[dict[str, str]] | None:
             for f in files]  # fmt: skip
 
 
+def kept_open(row: dict[str, Any], shown: dict[str, Any] | None) -> dict[str, Any]:
+    """(step О3 г) A row made anew from the history, with the thinking and the tool calls the reader had opened in
+    its copy on the screen (`shown`) open still - the history makes them closed."""
+    if shown is None:
+        return row
+    think = row.get("thinking")
+    if think and (shown.get("thinking") or {}).get("open"):
+        row = {**row, "thinking": {**think, "open": True}}
+    opened = {tool.get("id") for tool in shown.get("tools") or [] if tool.get("open")}
+    if opened and row.get("tools"):
+        row = {**row, "tools": [{**tool, "open": True} if tool.get("id") in opened else tool for tool in row["tools"]]}
+    return row
+
+
 def _read_drafts(settings: QSettings) -> dict[str, str]:
     try:
         found = json.loads(str(settings.value(DRAFTS_KEY) or "{}"))
@@ -152,6 +207,9 @@ TRAY_ITEMS = ("projects", "model", "quiet", "gpu")  # the tray menu's optional i
 class Controller(QObject):
     chatsChanged = Signal()
     currentChanged = Signal()  # another chat (or a new one) is open
+    # the open chat's id is another: with `currentChanged`, and when a new chat is made by its first message - the
+    # same chat, so no `currentChanged` (the view keeps its place, the goal's card its text), but an id at last (Ч20)
+    currentIdChanged = Signal()
     headerChanged = Signal()  # its title or the line under it: not a switch, the view keeps its place
     modelChanged = Signal()
     effortChanged = Signal()
@@ -180,6 +238,7 @@ class Controller(QObject):
     sidebarWidthChanged = Signal()  # the sidebar's right edge, dragged
     trayChanged = Signal()  # the tray: there or not, what the cross does, «Выход» going on (43.2)
     retentionChanged = Signal()  # how long and how much the hub keeps (D30)
+    doingChanged = Signal()  # «Очистить старое сейчас», «Перезапустить llama-swap» on their way (Н51, Н10)
     claudeCodeChanged = Signal()
     statsChanged = Signal()
     draftRestored = Signal(str)  # a message that did not go out comes back to the composer
@@ -192,6 +251,13 @@ class Controller(QObject):
         self.paths = paths
         self.settings = settings
         self.theme = theme
+        # the scenes' one clock (Design.md, Д5.2) and the person's «Уютные сценки» (Д5.3)
+        shown = str(settings.value("ui/scenes", "on")).strip().lower() not in ("off", "false")  # a file's word too
+        self.scenes = Scenes(shown=shown, parent=self)
+        self.graphics_fell = ""  # set by `python -m app`: the drawing this start fell back from, told once (Д6.3)
+        # what draws this run and the adapters it was chosen from (`use_drawing`); the tests' window - the processor
+        self._drawing = graphics.Drawing("cpu", why="the tests", reason="elsewhere")
+        self._adapters: list[dict] = []
         self.bg = Background(self)
         self.bg.error.connect(self.show_error)
         self.client: HubClient | None = None
@@ -207,6 +273,8 @@ class Controller(QObject):
         self._run_models: dict[str, str] = {}  # each running chat's model: a run's answers after tool steps, too
         self.llama_reachable: bool | None = None  # llama-swap answers, by the hub's last system.status (None: not yet)
         self.current: str | None = None
+        self._shown: str | None = None  # the chat whose history the rows hold (None: the open one is not read yet)
+        self._chat_seen = 0  # the open chat's turns so far (CHAT_TURNS, a message sent): `_read_chat` notes it (Ч3)
         self.messages = RowModel(self)
         self.session = presenter.Session()
         self.totals: dict[str, Any] | None = None
@@ -214,6 +282,7 @@ class Controller(QObject):
         self._key_set = False
         self._autostart: dict[str, Any] = {}
         self._retention: dict[str, Any] = {}
+        self._doing: set[str] = set()  # "prune", "restart": asked of the hub, not answered (Н51, Н10)
         self._status = rows.status_parts(None)
         self._limits: list[dict[str, Any]] = []  # Claude Code's subscription limits, as it last told them (20.3)
         self._hub_state = "connecting"
@@ -237,6 +306,17 @@ class Controller(QObject):
         self._flash_timer = self._timer(FLASH_MS, lambda: self._set_flash(""), single=True)
         self._drafts = _read_drafts(settings)  # chat id (NEW_CHAT for one not made yet) -> its unsent text
         self._drafts_timer = self._timer(DRAFT_SAVE_MS, self._save_drafts, single=True)
+        # (Ч11) the chats a message is on its way to the hub from, by the drafts' keys - NEW_CHAT: the chat is being
+        # made, for its first message or for `ensure_chat`; and those who wait for that chat: (done, failed)
+        self._sending: set[str] = set()
+        self._chat_waiters: list[tuple[Callable[[str], None], Callable[[Exception], None]]] = []
+        self._chosen = 0  # (step О3 е) the models chosen so far: one chosen while a chat is read stays
+        # (step О2 а) the chats' turns ended so far, and each chat's last end by that count: a message whose turn ended
+        # before the hub's answer to its POST came does not make the chat busy again
+        self._ends = 0
+        self._ended_at: dict[str, int] = {}
+        # (step О2 в) the files of a message that did not go out, by the drafts' keys: back when their chat is opened
+        self._held_files: dict[str, list[dict[str, Any]]] = {}
         theme.changed.connect(self._restyle)
         self.projects = Projects(self)
         self.terminals = Terminals(self)
@@ -252,13 +332,29 @@ class Controller(QObject):
         self._chat_ask: dict[str, Any] = {}  # the open chat's question waiting for the user: {id, question, options}
         # chats whose broken-off answer is written on now (Э2): its row as it was - the run's text starts with it
         self._going_on: dict[str, dict[str, Any]] = {}
-        self._files: list[dict[str, Any]] = []  # files for the next message: {path, name, size, picture}
+        # files for the next message: {path, name, size, picture, key, state, got, why} - the state "reading" (read in
+        # a thread: how far, `got`), "ready", "failed" (`why`; it can be read again), "big" (over MAX_FILE_BYTES: it
+        # stays a row that says so, and does not go) (Design.md, Д10.7)
+        self._files: list[dict[str, Any]] = []
+        self._reader = FileReader(self)
+        self._reader.read.connect(self._file_read)
+        self.attached = RowModel(self, ATTACH_ROLES)  # the same rows for the composer, kept in place
+        self.attachmentsChanged.connect(lambda: self.attached.sync(self.attachments))
         self.modelChanged.connect(self.attachmentsChanged)  # «sees pictures?» is the model's
         self._project_chat = False  # «Проекты»: the open session in the main area instead of the project's overview
         self._new_home = ""  # a session not made yet: its project (it is made with its first message)
         self.modelChanged.connect(self.chatProjectsChanged)  # a cloud model sees local-only projects by name
         for signal in (self.chatsChanged, self.currentChanged, self.modeChanged, self.projects.projectChanged):
             signal.connect(self.projectChatChanged)
+        # (Ч21) the sidebar's chats and the open project's sessions, row by row: a list given to the view anew with
+        # every change took it back to its top
+        self.chat_list = RowModel(self, CHAT_ROLES)
+        self.session_list = RowModel(self, CHAT_ROLES)
+        self.chatsChanged.connect(lambda: self.chat_list.arrange(self.chats))
+        self.projectChatChanged.connect(lambda: self.session_list.arrange(self.projectChats))
+        # (step О3 д) which chats answer changes with `busyChanged` alone too (the hub's status, a chat's read): the dot
+        self.busyChanged.connect(lambda: self.chat_list.arrange(self.chats))
+        self.busyChanged.connect(lambda: self.session_list.arrange(self.projectChats))
         self.projects.projectChanged.connect(self._project_switched)
         self.modelChanged.connect(self.chatRefusalChanged)  # the refusal switch: only a model with Strata's vector
         self.modelChanged.connect(self.fillChanged)  # another model: another window («из»)
@@ -303,6 +399,7 @@ class Controller(QObject):
         self.setup_view.modelsRequested.connect(lambda: self.uiRequested.emit("setup-first-model"))  # 39.3
         self.contextChanged.connect(self.sandbox_view.load)  # another chat, or its mode changed
         self.goal_view = GoalView(self)  # a chat's goal: its bar, its contract card, steering (D44, 11.3)
+        self.currentChanged.connect(self.currentIdChanged)
         self.currentChanged.connect(self.goal_view.load)
         self.currentChanged.connect(self.chat_folder.load)
         self.tasks_view = TasksView(self)  # a coordinator's board: its tasks, live (16.4, D50)
@@ -314,6 +411,7 @@ class Controller(QObject):
         self._stats: dict[str, Any] = {}  # what the hub learnt about its models and spending (stage 6, D11, D12)
         self._advice: dict[str, Any] = {}  # which model for the open chat (D11): shown, never switched to by itself
         self._priority = str(settings.value("chat/priority", "balanced"))
+        self.activity = Activity(self)  # the title bar's capsule (Design.md, Д3.2): it listens to the views above
 
     def _timer(self, interval: int, slot, *, single: bool = False) -> QTimer:
         timer = QTimer(self)
@@ -327,6 +425,14 @@ class Controller(QObject):
     @Property(QObject, constant=True)
     def messageModel(self) -> RowModel:
         return self.messages
+
+    @Property(QObject, constant=True)
+    def chatModel(self) -> RowModel:
+        return self.chat_list
+
+    @Property(QObject, constant=True)
+    def projectChatModel(self) -> RowModel:
+        return self.session_list
 
     @Property(list, notify=chatsChanged)
     def chats(self) -> list:
@@ -349,16 +455,56 @@ class Controller(QObject):
     def _home_of(self, conversation_id: str | None) -> str:
         return next((c.get("home_project") or "" for c in self.conversations if c["id"] == conversation_id), "")
 
+    def sidebar_start(self) -> int:
+        """The width a mode not dragged on its own has: the one width of before Д3.3, or the usual."""
+        return max(SIDEBAR_MIN, int(self.settings.value("ui/sidebarWidth", SIDEBAR_WIDTH) or SIDEBAR_WIDTH))
+
+    @staticmethod
+    def sidebar_least(mode: str) -> int:
+        """The narrowest a mode's sidebar goes: the Studio's holds its form (Д4.1), the others 232."""
+        return MODE_SIDEBAR.get(mode, (SIDEBAR_WIDTH, SIDEBAR_MIN))[1]
+
+    def sidebar_width_of(self, mode: str) -> int | None:
+        """A mode's own width (Design.md, Д3.3: the Studio's form wants room the chats do not); None - not dragged."""
+        found = self.settings.value(f"ui/sidebarWidth/{mode}")
+        return max(self.sidebar_least(mode), int(found)) if found not in (None, "") else None
+
+    def set_sidebar_width_of(self, mode: str, width: int) -> None:
+        """0: the usual width back for it (a double click on the edge)."""
+        if width:
+            self.settings.setValue(f"ui/sidebarWidth/{mode}", max(self.sidebar_least(mode), min(width, SIDEBAR_MAX)))
+        else:
+            self.settings.remove(f"ui/sidebarWidth/{mode}")
+        self.sidebarWidthChanged.emit()
+
+    def set_sidebar_start(self, width: int) -> None:
+        self.settings.setValue("ui/sidebarWidth", max(SIDEBAR_MIN, min(width, SIDEBAR_MAX)))
+        self.sidebarWidthChanged.emit()
+
     @Property(int, notify=sidebarWidthChanged)
     def sidebarWidth(self) -> int:
-        """The sidebar's width, as the user dragged its right edge (2026-10-28, the user's word); kept between runs."""
-        return int(self.settings.value("ui/sidebarWidth", SIDEBAR_WIDTH) or SIDEBAR_WIDTH)
+        """The sidebar's width in the mode shown, as the user dragged its right edge (2026-10-28, the user's word) -
+        each mode its own (Д3.3); kept between runs."""
+        own = self.sidebar_width_of(self._mode)
+        if own is not None:
+            return own
+        start = self.sidebar_start()
+        return max(start, MODE_SIDEBAR[self._mode][0]) if self._mode in MODE_SIDEBAR else start
+
+    @Property(int, notify=sidebarWidthChanged)
+    def sidebarMin(self) -> int:
+        """The narrowest the sidebar goes in the mode shown (Д4.1: the Studio's form is in it)."""
+        return self.sidebar_least(self._mode)
 
     @Slot(int)
     def setSidebarWidth(self, width: int) -> None:
-        """0: the usual width back (a double click on the edge)."""
-        self.settings.setValue("ui/sidebarWidth", max(SIDEBAR_MIN, min(width, SIDEBAR_MAX)) if width else SIDEBAR_WIDTH)
-        self.sidebarWidthChanged.emit()
+        """The mode shown; 0: the usual width back (a double click on the edge)."""
+        if width:
+            self.set_sidebar_width_of(self._mode, width)
+        else:
+            usual = MODE_SIDEBAR.get(self._mode, (SIDEBAR_WIDTH, SIDEBAR_MIN))[0]
+            self.settings.setValue(f"ui/sidebarWidth/{self._mode}", usual)
+            self.sidebarWidthChanged.emit()
 
     @Property(bool, notify=trayChanged)
     def closeToTray(self) -> bool:
@@ -447,7 +593,7 @@ class Controller(QObject):
         if self._project_chat and self._home_of(self.current) != self.projects.currentId:
             self._project_chat = False
 
-    @Property(str, notify=currentChanged)
+    @Property(str, notify=currentIdChanged)
     def currentId(self) -> str:
         return self.current or ""
 
@@ -527,6 +673,12 @@ class Controller(QObject):
     def busyNow(self) -> bool:
         return self.current is not None and self.current in self.busy
 
+    @Property(bool, notify=busyChanged)
+    def sendingNow(self) -> bool:
+        """(Ч11) A message of the open chat is on its way to the hub - for a new chat, the chat is being made: the
+        next message waits in the input till the hub has answered."""
+        return (self.current or NEW_CHAT) in self._sending
+
     @Property(str, notify=hubChanged)
     def hubState(self) -> str:
         return self._hub_state
@@ -576,6 +728,12 @@ class Controller(QObject):
             self.settings.setValue("hub/told_port", port)
             self.flash(said, ms=MOVED_FLASH_MS)
             self.noticed.emit("AFO", said)
+
+    def _tell_fell(self) -> None:
+        """Once, as the window has its hub: the last start on graphics never showed the window (Д6.3)."""
+        if self.graphics_fell in FELL_SAID:
+            self.flash(tr(FELL_SAID[self.graphics_fell]), ms=FELL_FLASH_MS)
+        self.graphics_fell = ""
 
     @Property(str, notify=hubChanged)
     def hubTooltip(self) -> str:
@@ -862,6 +1020,7 @@ class Controller(QObject):
         self._set_hub("up")
         self._set_flash("")
         self._tell_moved()
+        self._tell_fell()
         self.reload_all()
 
     def _on_connected(self, connected: bool) -> None:
@@ -901,13 +1060,25 @@ class Controller(QObject):
         self.autonomy_view.load()
         self.schedules_view.load()
         self.gpu_view.load()
-        self.install_view.connected()  # an install going on: in the status bar before the sheet is opened
+        self.install_view.connected()  # an install going on: in the capsule before the sheet is opened
+        self.load_studio()
         self.loadRetention()
         self._call(lambda: self.client.claude_code(), self._set_claude_code, lambda _e: None)
-        self._call(lambda: self.client.autostart(), self._set_autostart, lambda _e: None)
+        self.loadAutostart()
         if self.current:
-            self.openChat(self.current)
+            # read anew, not opened (Ч10): `openChat` is the way to a chat - from «Проекты» it leads to «Чаты»
+            self._read_chat(self.current)
             self.goal_view.load()  # the same chat again is no change of it: its goal is read anew here
+
+    def load_studio(self) -> None:
+        """The Studio's models, latest jobs, pieces of sound and films, read while «Студия» is the screen shown (the
+        Studio's audit, А1): its QML asks for them only when it becomes visible - a window opened on «Студия», a hub
+        that came back, a model installed from the empty Studio are no such change. Another screen shown: nothing -
+        the Studio reads them itself when it is opened (up to 30 pictures come with them)."""
+        if self._mode == "studio" and self.client is not None:
+            self.visual_view.load()
+            self.audio_view.load()
+            self.film_view.load()
 
     # ---------- what the hub keeps on disk (D30, 2026-10-28) ----------
 
@@ -921,6 +1092,8 @@ class Controller(QObject):
 
     @Slot()
     def loadRetention(self) -> None:
+        """The terms and «Сейчас: …» as the hub has them now: at the connect, and at each opening of «Хаб» (the
+        settings' audit, Н49: read once, at the connect)."""
         if self.client is not None:
             self._call(lambda: self.client.retention(), self._set_retention, lambda _e: None)
 
@@ -930,26 +1103,66 @@ class Controller(QObject):
 
     @Slot(str, str)
     def setRetention(self, days: str, max_gb: str) -> None:
+        """A field of «Хранение» left. Before the hub has said its terms the fields are off: nothing to save, nothing
+        said; «inf» is no number; a refusal puts the term kept back in a field left with the refused one - kept, it
+        was sent again with the other field's next change and refused again (the settings' audit, Н48)."""
+        if not self._retention:
+            return
         try:
             whole, size = int(days.strip()), float(max_gb.strip().replace(",", "."))
         except ValueError:
+            whole, size = 0, math.nan
+        if not math.isfinite(size):
+            self.retentionChanged.emit()
             self.show_error(tr("Хранение: дни — целое число, размер — число гигабайт"))
             return
-        if self._retention and (whole, size) == (self._retention["days"], self._retention["max_gb"]):
+        if (whole, size) == (self._retention["days"], self._retention["max_gb"]):
             return
+
+        def failed(error: Exception) -> None:
+            self.retentionChanged.emit()
+            self.show_error(tr("Не сохранено: {error}", error=error))
+
         self.call_or_fail(lambda: self.client.set_retention(whole, size),
                           lambda found: (self._set_retention(found), self.flash(tr("Сроки хранения сохранены"))),
-                          lambda e: self.show_error(tr("Не сохранено: {error}", error=e)))  # fmt: skip
+                          failed)  # fmt: skip
+
+    @Property(bool, notify=doingChanged)
+    def pruning(self) -> bool:
+        """«Очистить старое сейчас» asked, not answered: «Чищу…», the button off (the settings' audit, Н51)."""
+        return "prune" in self._doing
+
+    def _do(self, action: str, fn, done, failed) -> None:
+        """`fn` asked of the hub as `action`, once at a time: its button off until the answer."""
+        if action in self._doing:
+            return
+        self._doing.add(action)
+        self.doingChanged.emit()
+
+        def end() -> None:
+            self._doing.discard(action)
+            self.doingChanged.emit()
+
+        self.call_or_fail(fn, lambda result: (end(), done(result)), lambda error: (end(), failed(error)))
 
     @Slot()
     def pruneKept(self) -> None:
+        """Up to 10 minutes on a big store - the client waits that long (Н51), and a second click sends nothing."""
+
         def done(found: dict[str, Any]) -> None:
             self._set_retention(found)
             gone = sum((found.get("removed") or {}).values())
             self.flash(tr("Удалено старых файлов: {count}", count=gone) if gone else tr("Старого нет — всё в пределах"))
 
-        self.call_or_fail(lambda: self.client.prune_kept(), done,
-                          lambda e: self.show_error(tr("Не вышло: {error}", error=e)))  # fmt: skip
+        self._do("prune", lambda: self.client.prune_kept(), done,
+                 lambda e: self.show_error(tr("Не вышло: {error}", error=e)))  # fmt: skip
+
+    @Slot()
+    def loadAutostart(self) -> None:
+        """How AFO starts as the hub has it now: at the connect, and at each opening of «Запуск» and «Трей» (the
+        settings' audit, Н49: read once, at the connect)."""
+        if self.client is not None:
+            self._call(lambda: self.client.autostart(), self._set_autostart, lambda _e: None)
 
     def _set_autostart(self, found: dict[str, Any]) -> None:
         self._autostart = found
@@ -957,11 +1170,38 @@ class Controller(QObject):
 
     @Property("QVariantMap", notify=autostartChanged)
     def autostart(self) -> dict:
-        """login, llama_swap, llama_swap_found - how LocalChat starts (Q8)."""
+        """login, llama_swap, llama_swap_found - how LocalChat starts (Q8); llama_swap_config_running - the config
+        the running llama-swap has when another was chosen since, llama_swap_restart - AFO may restart it (Н10)."""
         return self._autostart
+
+    @Property(bool, notify=doingChanged)
+    def restartingLlamaSwap(self) -> bool:
+        return "restart" in self._doing
+
+    @Slot()
+    def restartLlamaSwap(self) -> None:
+        """«Перезапустить движок» of «Запуск», asked first: the models it holds unload, a local answer going on is
+        cut (the settings' audit, Н10). The hub refuses one not AFO's to restart - in its words. The question and the
+        flash say «движок» and «файл настроек»; the file's path is in «Запуск» already (DirectorIssues 193)."""
+
+        def done(found: dict[str, Any]) -> None:
+            self._set_autostart(found)
+            self.flash(tr("Движок перезапущен с новым файлом настроек"))
+
+        def decide(yes: bool | None) -> None:
+            if yes:
+                self._do("restart", lambda: self.client.restart_llama_swap(), done,
+                         lambda e: self.show_error(tr("Движок не перезапущен: {error}", error=e)))  # fmt: skip
+
+        self._ask(tr("Перезапустить движок?"),
+                  tr("Движок локальных моделей остановится и запустится снова с выбранным файлом настроек: загруженные "
+                     "модели выгрузятся, локальные ответы, которые идут сейчас, прервутся."), tr("Перезапустить"),
+                  decide)  # fmt: skip
 
     @Slot(str, bool)
     def setAutostart(self, what: str, on: bool) -> None:
+        """A switch of «Запуск» or «Трей»; refused, not answered, no hub - said, and the switch shows what the hub
+        keeps (the settings' audit, Н9; since Д0.3а a switch does not flip itself at the click)."""
         if what not in ("login", "llama_swap"):
             return
 
@@ -975,7 +1215,11 @@ class Controller(QObject):
                     else tr("Автозапуск при входе в Windows выключен")
                 )  # fmt: skip
 
-        self._call(lambda: self.client.set_autostart(**{what: on}), done)
+        def failed(error: Exception) -> None:
+            self.autostartChanged.emit()  # what the hub keeps, said again
+            self.show_error(tr("Не сохранено: {error}", error=error))
+
+        self.call_or_fail(lambda: self.client.set_autostart(**{what: on}), done, failed)
 
     @Slot(str, str)
     def chooseLlamaSwap(self, what: str, url: str) -> None:
@@ -985,11 +1229,14 @@ class Controller(QObject):
             return
         path = QUrl(url).toLocalFile() if url.startswith("file:") else url
 
-        def done(found: dict[str, Any]) -> None:
+        def done(found: dict[str, Any]) -> None:  # the path: in its row of «Запуск», not in the flash (193)
             self._set_autostart(found)
-            shown = found["llama_swap_config"] if what == "llama_swap_config" else found["llama_swap_script"]
-            self.flash(tr("Конфиг llama-swap: {path}", path=shown) if what == "llama_swap_config"
-                       else tr("Запуск llama-swap: {path}", path=shown))  # fmt: skip
+            config = what == "llama_swap_config"
+            if path:
+                self.flash(tr("Файл настроек движка выбран") if config else tr("Программа запуска движка выбрана"))
+            else:
+                self.flash(tr("Файл настроек движка — как по умолчанию") if config
+                           else tr("Программа запуска движка — как по умолчанию"))  # fmt: skip
 
         self.call_or_fail(lambda: self.client.set_autostart(**{what: path}), done,
                           lambda e: self.show_error(tr("Не выбрано: {error}", error=e)))  # fmt: skip
@@ -1031,11 +1278,33 @@ class Controller(QObject):
         if not self._call(fn, on_done, on_error):
             on_error(HubError(tr(NOT_CONNECTED)))
 
+    def save_copy(self, write: Callable[[], Any], path: str) -> None:
+        """«Сохранить как…» of the Studio's - a film, a picture, a video, a sound - off the window's thread (the
+        Studio's audit, Б12: a film of hundreds of megabytes copied to a slow disk on it held the window): `write`
+        makes the file at `path` on a pool thread; «Сохранено: …» when it is there, or why it is not. No hub is asked:
+        it goes with no hub too."""
+
+        def work() -> str:
+            try:
+                write()
+            except OSError as exc:  # no such folder, no room, no right: said, not a bug of the window's
+                return str(exc.strerror or exc)
+            return ""
+
+        def done(error: str) -> None:
+            if error:
+                self.show_error(tr("Не сохранить: {error}", error=error))
+            else:
+                self.flash(tr("Сохранено: {path}", path=path))
+
+        self.bg.run(work, done, lambda e: self.show_error(tr("Не сохранить: {error}", error=e)))
+
     def shutdown(self) -> None:
+        self._reader.stop_all()  # a file read for the composer: no word of it any more
         if self._drafts_timer.isActive():
             self._save_drafts()
         self.editor.write_drafts()  # an edit of the last moments: on the disk, for the next start (14.4)
-        self.editor.settle()
+        self.editor.close_disk()  # written, and its worker ended (ВО90)
         if self.events is not None:
             self.events.stop()
         self.terminals.shutdown()
@@ -1097,6 +1366,7 @@ class Controller(QObject):
 
     @Slot(str)
     def chooseModel(self, model_id: str) -> None:
+        self._chosen += 1
         if model_id in self.models and model_id != self._model_id:
             self._model_id = model_id
             self.settings.setValue("chat/model", model_id)
@@ -1249,7 +1519,7 @@ class Controller(QObject):
         self._new_home = ""  # an ordinary chat (newProjectChat sets its project after this)
         if self.role_model("chat"):  # the model the user chose for new chats (D39)
             self.chooseModel(self.role_model("chat"))
-        self.current = None
+        self.current = self._shown = None
         self._title, self._meta = tr("Новый чат"), ""
         self._count, self._spent, self._last_author = 0, 0.0, ""
         self.messages.reset([])
@@ -1258,6 +1528,7 @@ class Controller(QObject):
         self._set_context([], None)
         self._set_fill(None)
         self._set_chat_question(None)
+        self._give_files_back()
         self.currentChanged.emit()
         self.headerChanged.emit()
         self.busyChanged.emit()
@@ -1410,7 +1681,7 @@ class Controller(QObject):
             self._project_chat = False
             self.setMode("chats")
         if conversation_id != self.current:
-            self.current = conversation_id
+            self.current, self._shown = conversation_id, None
             self.messages.reset([])
             self._set_fill(None)  # the other chat's figure until this one's comes
             title = next((c["title"] for c in self.conversations if c["id"] == conversation_id), "")
@@ -1418,7 +1689,14 @@ class Controller(QObject):
             self.currentChanged.emit()
             self.headerChanged.emit()
             self.busyChanged.emit()
-        models = self.models
+        self._give_files_back()
+        self._read_chat(conversation_id)
+
+    def _read_chat(self, conversation_id: str) -> None:
+        """The chat's history from the hub into the rows. It is read and laid out on a pool thread, and the chat's
+        events reach the window meanwhile: `seen` tells `_show_conversation` whether any did, `chosen` - whether a
+        model was chosen meanwhile."""
+        models, seen, chosen = self.models, self._chat_seen, self._chosen
 
         def fetch() -> tuple[dict[str, Any], str, list[dict[str, Any]]]:
             # the rows are made here, off the window's thread: a long chat's Markdown and code take a while (D46)
@@ -1426,26 +1704,71 @@ class Controller(QObject):
             data = self.client.conversation(conversation_id)
             return data, theme, rows.rows_for(data["messages"], models)
 
-        self._call(fetch, lambda found: self._show_conversation(conversation_id, *found))
+        self._call(fetch, lambda found: self._show_conversation(conversation_id, *found, seen=seen, chosen=chosen))
 
     def _show_conversation(
-        self, conversation_id: str, data: dict[str, Any], theme: str = "", made: list[dict[str, Any]] | None = None
-    ) -> None:
-        """`made`: the rows, made with the history in `theme`; none, or another theme now - they are made here."""
+        self, conversation_id: str, data: dict[str, Any], theme: str = "", made: list[dict[str, Any]] | None = None,
+        *, seen: int | None = None, chosen: int | None = None,
+    ) -> None:  # fmt: skip
+        """`made`: the rows, made with the history in `theme`; none, or another theme now - they are made here.
+        `seen`: the chat's turns the window knew of when the read began (`_read_chat`); `chosen`: the models chosen
+        by then."""
         if conversation_id != self.current:
             return  # the user moved on while this was loading
-        if data.get("busy"):
+        # (Ч3) the chat's events came while this was read: it may be older than they are - the answer that has ended
+        # since is not in it, and it says the chat still answers. It is read again; rows that show the chat already
+        # (they have those events in them) stay as they are till then, and a chat only now opened shows what came,
+        # with the window's own word on whether it answers
+        late = seen is not None and seen != self._chat_seen
+        first = self._shown != conversation_id  # the chat was switched to; else it is read anew, in its place
+        if late:
+            self._read_chat(conversation_id)
+            if not first:
+                return
+        answering = conversation_id in self.busy if late else bool(data.get("busy"))
+        if answering:
             self._load_chat_question(conversation_id)  # it may be waiting on a question to the user
         else:
             self._set_chat_question(None)
         if made is None or theme != palette.current().name:  # a theme switched meanwhile: made in its colours
             made = rows.rows_for(data["messages"], self.models)
-        self.messages.reset(made)
-        if conversation_id in self._stale_runs and not data.get("busy"):
-            self._end_dead_run(conversation_id)  # read before the hub's status came: this says the same
-        elif conversation_id in self._interrupted and not data.get("busy"):
-            self._mark_interrupted()  # the history has no trace of the cut answer: say what happened
-        self._interrupted.discard(conversation_id)
+        # a run the hub lost (read before the hub's status came: this says the same); an older history says nothing
+        # of it, the next read does
+        dead = not late and not answering and conversation_id in self._stale_runs
+        # (Ч18) «Продолжить» writes the chat's broken-off answer on: its words are in the row of the answer being
+        # written, and the stored answer under the same history would say them a second time
+        went = self._going_on.get(conversation_id)
+        writing = went is not None and not dead and (
+            answering or conversation_id in self.live or conversation_id in self._sending)  # fmt: skip
+        if writing and made and made[-1]["key"] == went["key"]:
+            made = made[:-1]
+        failed = data.get("error")
+        if failed and not (late or answering or writing or conversation_id in self.live):
+            # (Ч2) the error the chat's last answer ended with, as the hub keeps it: the card the event drew when the
+            # chat was open is here whenever it is opened or read anew - and is that same card, not a second one
+            card = rows.error_row("failed", rows.error_text(failed))
+            last = self.messages.rows[-1] if not first and self.messages.rows else None
+            if last is not None and last["role"] == "error" and last["text"] == card["text"]:
+                card["key"] = last["key"]
+            made = [*made, card]
+        if first:
+            self.messages.reset(made)
+        else:
+            # (Ч10) the open chat read anew - the link came back, a click on it in the list, «Стоп» with nothing at
+            # the hub: the rows change only where the history does, and a reader who scrolled up keeps the place (a
+            # reset took the view to the chat's start); the answer being written keeps its row
+            live = self.messages.find("live")
+            going = live >= 0 and not dead and (answering or conversation_id in self.live or writing)
+            shown = {row.get("key"): row for row in self.messages.rows}  # (step О3 г) what the reader opened stays
+            made = [kept_open(row, shown.get(row.get("key"))) for row in made]
+            self.messages.sync([*made, *([self.messages.rows[live]] if going else [])])
+        if not late:
+            self._shown = conversation_id
+            if dead:
+                self._end_dead_run(conversation_id)
+            elif conversation_id in self._interrupted and not answering:
+                self._mark_interrupted()  # the history has no trace of the cut answer: say what happened
+            self._interrupted.discard(conversation_id)
         self._set_chat_projects(data.get("projects") or [], push=False)
         self._set_context(data["messages"], data.get("context"))
         self._set_fill(data.get("fill"))
@@ -1455,12 +1778,21 @@ class Controller(QObject):
         self._last_author = rows.model_name(self.models, last_model) if last_model else ""
         self._title = data.get("title") or tr("Новый чат")
         self._update_meta()
-        if data.get("busy"):
+        if answering:
             self.busy.add(conversation_id)
-        if conversation_id in self.live or data.get("busy"):
+        elif conversation_id not in self.live:
+            # the hub says the chat is free, and no event of a run of its is on the way: free here too - «busy» got
+            # only ever added to (the list of chats, read as an answer ended, put it back for good)
+            self.busy.discard(conversation_id)
+            if not writing:
+                self._going_on.pop(conversation_id, None)
+        if conversation_id in self.live or answering or writing:
             self._ensure_live_row()
             self._render_live()
-        if last_model:
+        if last_model and first and not late and chosen in (None, self._chosen):
+            # the chat goes on with its model - once, as it is opened: read anew, it keeps the model chosen in it since
+            # (Ч10: a reconnect put the last answer's model back, and the next message went to it); one chosen while
+            # it was read is the one wanted (step О3 е)
             self.chooseModel(last_model)
         self.busyChanged.emit()
 
@@ -1477,7 +1809,7 @@ class Controller(QObject):
     @Slot(str, str)
     def renameChat(self, conversation_id: str, title: str) -> None:
         cid = conversation_id or self.current
-        if cid:
+        if cid and title.strip():  # an empty title is no title: the chat would be «Новый чат» in the list (Ч20)
             self._call(lambda: self.client.rename(cid, title.strip()))
 
     @Slot(str)
@@ -1521,6 +1853,18 @@ class Controller(QObject):
     @Slot(str, result=str)
     def draftFor(self, conversation_id: str) -> str:
         return self._drafts.get(conversation_id or NEW_CHAT, "")
+
+    def restore_draft(self, key: str, text: str) -> None:
+        """(Ч11) A message that did not go out comes back to the chat it was written in (`key`: its id, NEW_CHAT),
+        before what was typed there since: into the input when that chat is the open one, else into its draft, for
+        when it is opened."""
+        if not text:
+            return
+        typed = self._drafts.get(key, "")
+        whole = f"{text}\n{typed}" if typed else text
+        self._set_draft(key, whole)
+        if key == (self.current or NEW_CHAT):
+            self.draftRestored.emit(whole)
 
     def _set_draft(self, key: str, text: str) -> None:
         if self._drafts.get(key, "") == text:
@@ -1585,6 +1929,8 @@ class Controller(QObject):
                 "setup",
                 "check-system",
             ):
+                if value == "draw":  # (step О6) a picture by hand, as a chat's «Нарисовать» - not the Studio as left
+                    self.visual_view.open("")
                 self.uiRequested.emit(value)
             elif value == "search-project":
                 self.setMode("projects")
@@ -1617,19 +1963,31 @@ class Controller(QObject):
 
     @Slot()
     def stopHub(self) -> None:
+        """«Остановить хаб и выйти»: everything stops, as «Выход» in the tray (43.2) - the hub, the models it loaded
+        and llama-swap AFO starts (one another AFO copy goes through stays); the hub alone left them in the video
+        memory (the settings' audit, Н52). Unsaved edits in the editor's tabs are asked about first, as «Выход» asks
+        (step О8 в: they went without a word): saved or let go, the window closes for good and everything stops with
+        it (main.py's `_shown`); «Отмена» keeps it all (`closeCancelled` puts `quitting` back)."""
+
         def decide(yes: bool) -> None:
             if not yes:
+                return
+            if not self.editor.mayClose():  # the editor asks; its `closeWindow` closes the window for good
+                self.set_quitting(True)
                 return
 
             def stop() -> None:
                 try:
-                    self.client.shutdown()
+                    self.client.shutdown(everything=True)
                 except HubError as exc:
                     log.warning("shutdown: %s", exc)
 
             self.bg.run(stop, lambda _r: QGuiApplication.quit(), lambda _e: QGuiApplication.quit())
 
-        self._ask(tr("Остановить хаб?"), tr("Идущие ответы прервутся. Окно закроется."), tr("Остановить"), decide)
+        self._ask(tr("Остановить хаб?"),
+                  tr("Остановятся хаб и окно: идущие ответы и работа «Студии» прервутся, загрузки моделей встанут на "
+                     "паузу; модели выгрузятся, движок, который запускает AFO, остановится."),
+                  tr("Остановить"), decide)  # fmt: skip
 
     # ================= sending =================
 
@@ -1637,7 +1995,51 @@ class Controller(QObject):
 
     @Property(list, notify=attachmentsChanged)
     def attachments(self) -> list:
-        return [{"name": f["name"], "size": file_size(f["size"]), "picture": f["picture"]} for f in self._files]
+        """Each file's row: its name, size, kind, its state and how far it is read («1,2 МБ из 4,2 МБ · 3 с» - the
+        seconds left at the pace it has been read), why not."""
+        out = []
+        for f in self._files:
+            state, got = f.get("state", "ready"), f.get("got", f["size"])
+            note = (self._reading_note(f) if state == "reading"
+                    else tr("больше {size} МБ — не отправится", size=MAX_FILE_BYTES // (1024 * 1024)) if state == "big"
+                    else tr("не прочитался: {why}", why=f.get("why", "")) if state == "failed" else "")  # fmt: skip
+            out.append({"key": f.get("key", f["path"]), "name": f["name"], "size": file_size(f["size"]),
+                        "picture": f["picture"], "phase": state, "note": note,
+                        "percent": 100 if state == "ready" else round(100 * got / max(f["size"], 1))})  # fmt: skip
+        return out
+
+    @staticmethod
+    def _reading_note(f: dict[str, Any]) -> str:
+        got, size = f.get("got", 0), f["size"]
+        said = tr("{got} из {size}", got=file_size(got), size=file_size(size))
+        spent = time.monotonic() - f.get("began", time.monotonic())
+        if got <= 0 or spent < 0.5:  # the pace is not known yet
+            return said
+        left = (size - got) / (got / spent)
+        return said + " · " + (tr("почти готово") if left < 1 else tr("{seconds} с", seconds=round(left)))
+
+    @Property(QObject, constant=True)
+    def attachedModel(self) -> RowModel:
+        return self.attached
+
+    @Property(int, constant=True)
+    def attachLimitMb(self) -> int:
+        return MAX_FILE_BYTES // (1024 * 1024)
+
+    @Property(str, notify=attachmentsChanged)
+    def attachSummary(self) -> str:
+        """Under the files (the user's example): while some are read, how many and how much of them is read («Читаю 3
+        из 4 · 3,5 МБ из 8,1 МБ»); then, some that will not go, how many are ready («2 из 4 готовы»: «Очистить» takes
+        the others away); all ready, nothing."""
+        reading = [f for f in self._files if f.get("state") == "reading"]
+        if reading:
+            got, whole = sum(f.get("got", 0) for f in reading), sum(f["size"] for f in reading)
+            return tr("Читаю {reading} из {count} · {got} из {whole}", reading=len(reading), count=len(self._files),
+                      got=file_size(got), whole=file_size(whole))  # fmt: skip
+        ready = sum(f.get("state", "ready") == "ready" for f in self._files)
+        if ready < len(self._files):
+            return tr("{ready} из {count} готовы", ready=ready, count=len(self._files))
+        return ""
 
     @Property(str, notify=attachmentsChanged)
     def attachWarning(self) -> str:
@@ -1653,33 +2055,76 @@ class Controller(QObject):
         self._files = files
         self.attachmentsChanged.emit()
 
+    def _sendable(self) -> list[dict[str, Any]]:
+        return [f for f in self._files if f.get("state", "ready") in ("ready", "reading")]
+
+    def _give_files_back(self) -> None:
+        """(step О2 в) The files of the open chat's message that did not go out, before those chosen since."""
+        held = self._held_files.pop(self.current or NEW_CHAT, None)
+        if held:
+            paths = {f["path"] for f in held}
+            self._set_files([*held, *(f for f in self._files if f["path"] not in paths)])
+            for f in held:  # one still being read when the message went: read on
+                if f.get("state") == "reading":
+                    f.update(got=0, began=time.monotonic())
+                    self._reader.start(f["key"], f["path"])
+
     @Slot(list)
     def attachFiles(self, urls: list) -> None:
-        """Files chosen in the dialog or dropped on the composer (file:// URLs or paths)."""
+        """Files chosen in the dialog or dropped on the composer (file:// URLs or paths): each a row at once, read in a
+        thread of its own (Д10.7) - one over MAX_FILE_BYTES stays a row that says so."""
         files = list(self._files)
+        began = []
         for url in urls:
             text = url.toString() if isinstance(url, QUrl) else str(url)
             path = Path(QUrl(text).toLocalFile() if text.startswith("file:") else text)
-            if not path.is_file():
+            if not path.is_file() or any(f["path"] == str(path) for f in files):
                 continue
-            size = path.stat().st_size
             if len(files) >= MAX_FILES:
                 self.show_error(tr("Не больше {count} файлов в одном сообщении", count=MAX_FILES))
                 break
-            if size > MAX_FILE_BYTES:
-                self.show_error(tr("«{name}» больше {size} МБ — такой не отправить", name=path.name,
-                                   size=MAX_FILE_BYTES // (1024 * 1024)))  # fmt: skip
-                continue
-            if any(f["path"] == str(path) for f in files):
-                continue
-            files.append({"path": str(path), "name": path.name, "size": size,
-                          "picture": path.suffix.lower() in PICTURE_SUFFIXES})  # fmt: skip
+            size = path.stat().st_size
+            entry = {"path": str(path), "name": path.name, "size": size, "key": uuid.uuid4().hex,
+                     "picture": path.suffix.lower() in PICTURE_SUFFIXES, "got": 0, "why": "", "began": time.monotonic(),
+                     "state": "big" if size > MAX_FILE_BYTES else "reading"}  # fmt: skip
+            files.append(entry)
+            if entry["state"] == "reading":
+                began.append(entry)
         self._set_files(files)
+        for entry in began:
+            self._reader.start(entry["key"], entry["path"])
+
+    def _file_read(self, key: str, got: int, why: str) -> None:
+        """A file's reader says how far it has come, that it is all read, or why it is not."""
+        for index, f in enumerate(self._files):
+            if f.get("key") == key and f.get("state") == "reading":
+                done = got == DONE
+                self._files[index] = {**f, "got": f["size"] if done else got, "why": why,
+                                      "state": "failed" if why else "ready" if done else "reading"}  # fmt: skip
+                if done or why:
+                    self._reader.stop(key)
+                self.attachmentsChanged.emit()
+                return
 
     @Slot(int)
     def removeAttachment(self, index: int) -> None:
         if 0 <= index < len(self._files):
+            self._reader.stop(self._files[index].get("key", ""))
             self._set_files([f for i, f in enumerate(self._files) if i != index])
+
+    @Slot(int)
+    def retryAttachment(self, index: int) -> None:
+        """A file that did not read («повторить»): read again."""
+        if 0 <= index < len(self._files) and self._files[index].get("state") == "failed":
+            f = self._files[index] = {**self._files[index], "state": "reading", "got": 0, "why": "",
+                                      "began": time.monotonic()}  # fmt: skip
+            self.attachmentsChanged.emit()
+            self._reader.start(f["key"], f["path"])
+
+    @Slot()
+    def clearUnsent(self) -> None:
+        """«Очистить»: the files that will not go - too large, not read - taken away."""
+        self._set_files([f for f in self._files if f.get("state", "ready") in ("ready", "reading")])
 
     def _clipboard(self):
         """The system clipboard - every read and write of the window's goes through here, so tests put a stand-in
@@ -1722,22 +2167,35 @@ class Controller(QObject):
         if self.busyNow:
             self.stop()
             return
+        here = self.current or NEW_CHAT
+        if self.sendingNow:  # (Ч11) the message before this one is still on its way: these words wait in the input
+            if text.strip() and self._drafts.get(here, "") != text:  # not the input's own (it keeps them itself)
+                self.restore_draft(here, text)
+            return
         text = text.strip()
-        if (not text and not self._files) or self.client is None:
-            if text:
-                self.draftRestored.emit(text)
+        if (not text and not self._sendable()) or self.client is None:
+            self.restore_draft(here, text)
             return
         if self._model_id not in self.models:
             self.show_error(tr("Нет доступной модели"))
-            self.draftRestored.emit(text)
+            self.restore_draft(here, text)
             return
         self._send(text, self._model_id, self._depth(), self.current)
 
     def _send(self, text: str, model_id: str, effort: str, target: str | None, *, confirmed: bool = False,
-              sending: list[dict[str, Any]] | None = None) -> None:  # fmt: skip
+              sending: list[dict[str, Any]] | None = None, origin: str = "",
+              fresh: str | None = None) -> None:  # fmt: skip
+        """`origin`: the chat the message was written in, by its draft's key - a new chat's message is sent again,
+        after the budget's question, to the chat already made for it (`target`), and is the new chat's all the same.
+        `fresh`: that chat, made for this message - removed when the message does not go out this time either."""
         client = self.client
+        origin = origin or target or NEW_CHAT
+        ends = self._ends
+        self._sending.add(origin)
+        self.busyChanged.emit()
         if sending is None:  # the files go with this message; back in the composer if it does not go out
-            sending = list(self._files)
+            sending = self._sendable()  # one still being read is read as the message goes; one too large, or not
+            self._reader.stop_all()  # read, stays out of it (Д10.7)
             self._set_files([])
         # @project attaches the project, @project/file also pins the file (D27) - before the message goes out, so
         # the context stored with it already has them
@@ -1787,19 +2245,35 @@ class Controller(QObject):
         def give_up(made: str | None) -> None:
             if made:  # the chat made for a message that did not go out stays empty: remove it
                 self.bg.run(lambda: client.delete_conversation(made))
-            self.draftRestored.emit(text)
-            if sending and not self._files:
-                self._set_files(sending)
+            self.restore_draft(origin, text)
+            if sending:  # (step О2 в) its files go back to the chat it was written in, not to whichever is open
+                self._held_files[origin] = sending
+                if origin == (self.current or NEW_CHAT):
+                    self._give_files_back()
+
+        def settled(conversation_id: str | None, error: Exception | None = None) -> None:
+            if origin == NEW_CHAT:
+                self._new_chat_settled(conversation_id, error)
+            else:
+                self._sending.discard(origin)
+                self.busyChanged.emit()
+
+        def sent(conversation_id: str) -> None:
+            self._sent(conversation_id, ends)
+            settled(conversation_id)
 
         def failed(error: Exception) -> None:
-            made = getattr(error, "conversation_id", None) if target is None else None
+            settled(None, error)
+            # (step О2 б) the chat made for it on the first try is the message's still when the resend fails
+            made = getattr(error, "conversation_id", None) if target is None else fresh
             if getattr(error, "code", None) == "budget_exceeded":
                 over = error.data.get("budgets", [])
                 if error.data.get("can_confirm"):
 
                     def decide(yes: bool) -> None:
                         if yes:
-                            self._send(text, model_id, effort, made or target, confirmed=True, sending=sending)
+                            self._send(text, model_id, effort, made or target, confirmed=True, sending=sending,
+                                       origin=origin, fresh=made)  # fmt: skip
                         else:
                             give_up(made)
 
@@ -1811,10 +2285,15 @@ class Controller(QObject):
                 self.show_error(str(error))
             give_up(made)
 
-        self.bg.run(send, self._sent, failed)
+        self.bg.run(send, sent, failed)
 
-    def _sent(self, conversation_id: str) -> None:
-        self.busy.add(conversation_id)
+    def _sent(self, conversation_id: str, ends: int | None = None) -> None:
+        """The hub took the message. `ends`: the chats' turns ended when it went out - the turn's own end may have
+        come over the events' link before this answer did (step О2 а): then the chat is not busy."""
+        if ends is None or self._ended_at.get(conversation_id, 0) <= ends:
+            self.busy.add(conversation_id)
+        if conversation_id == self.current:
+            self._chat_seen += 1  # a history read before the hub took the message says the chat is free
         self._adopt(conversation_id)
         self.busyChanged.emit()
         self.chatsChanged.emit()
@@ -1822,6 +2301,7 @@ class Controller(QObject):
     def _adopt(self, conversation_id: str) -> None:
         if self.current is None:  # a new chat was made for this message (or goal)
             self.current = conversation_id
+            self.currentIdChanged.emit()  # F2, the context chip: all in QML that asks whether a chat is open
             # what was typed while it was being made (the sent text left the composer before): this chat's now
             self._set_draft(conversation_id, self._drafts.pop(NEW_CHAT, ""))
             if self._new_home and self._project_chat:  # a project's session: known as such before the list comes
@@ -1836,6 +2316,11 @@ class Controller(QObject):
         if self.current:
             done(self.current)
             return
+        self._chat_waiters.append((done, failed))
+        if NEW_CHAT in self._sending:  # (Ч11) it is being made - for a message, or for who asked before: that chat
+            return
+        self._sending.add(NEW_CHAT)
+        self.busyChanged.emit()
         client = self.client
         attach = list(self._chat_projects)
         refusal = self._context_settings.get("refusal_vector") or ""
@@ -1854,31 +2339,51 @@ class Controller(QObject):
         def made(conversation_id: str) -> None:
             self._adopt(conversation_id)
             self.chatsChanged.emit()
-            done(conversation_id)
+            self._new_chat_settled(conversation_id)
 
-        self.call_or_fail(make, made, failed)
+        self.call_or_fail(make, made, lambda error: self._new_chat_settled(None, error))
+
+    def _new_chat_settled(self, conversation_id: str | None, error: Exception | None = None) -> None:
+        """(Ч11) The chat that the new chat's first message or `ensure_chat` had made is there, or was not made: the
+        new chat takes messages again, and those who waited for the chat hear of it."""
+        self._sending.discard(NEW_CHAT)
+        waiters, self._chat_waiters = self._chat_waiters, []
+        self.busyChanged.emit()
+        for done, failed in waiters:
+            if conversation_id:
+                done(conversation_id)
+            else:
+                failed(error or HubError(tr(NOT_CONNECTED)))
 
     @Slot()
     def continueAnswer(self) -> None:
         """(portion 9, step 6; Э2) «Продолжить» under the chat's last answer, one the server broke off: its model
         writes it on at the hub, and the window shows it going on in the same row - its text, then what comes."""
         conversation_id, client = self.current, self.client
-        last = len(self.messages.rows) - 1
-        if not conversation_id or client is None or self.busyNow or last < 0 or not self.messages.rows[last].get(
-                "broken"):  # fmt: skip
+        shown = self.messages.rows
+        last = next((n for n in reversed(range(len(shown))) if shown[n].get("broken")), -1)
+        if not conversation_id or client is None or self.busyNow or self.sendingNow or last < 0:
             return
-        self._going_on[conversation_id] = dict(self.messages.rows[last])
-        self.messages.update(last, key="live", streaming=True, footer="", broken=False)
-        effort = self._depth()
+        self._going_on[conversation_id] = dict(shown[last])
+        self.messages.remove(last + 1, len(shown) - last - 1)  # the card of why it broke off: written on from here
+        self.messages.update(last, **written_on(shown[last]))
+        effort, ends = self._depth(), self._ends
+        self._sending.add(conversation_id)  # asked of the hub: no message beside it, and a read keeps the row
+        self.busyChanged.emit()
+
+        def asked(_result: Any) -> None:
+            self._sending.discard(conversation_id)
+            self._sent(conversation_id, ends)
 
         def failed(error: Exception) -> None:
+            self._sending.discard(conversation_id)
             self._going_on.pop(conversation_id, None)
+            self.busyChanged.emit()
             self.show_error(str(error))
             if conversation_id == self.current:
-                self.openChat(conversation_id)  # its row as it was
+                self._read_chat(conversation_id)  # its row as it was
 
-        self.bg.run(lambda: client.continue_answer(conversation_id, effort), lambda _: self._sent(conversation_id),
-                    failed)  # fmt: skip
+        self.bg.run(lambda: client.continue_answer(conversation_id, effort), asked, failed)
 
     @Slot()
     def stop(self) -> None:
@@ -1889,10 +2394,10 @@ class Controller(QObject):
                 # (portion 9, step 3) nothing goes on there at the hub: its end did not reach the window - the chat is
                 # free, and what the hub kept is read again
                 if not cancelled and conversation_id in self.busy:
-                    self._run_ended(conversation_id)
+                    went = self._run_ended(conversation_id)
                     if conversation_id == self.current:
-                        self._drop_live_row()
-                        self.openChat(conversation_id)
+                        self._drop_live_row(went)
+                        self._read_chat(conversation_id)
 
             self._call(lambda: self.client.cancel(conversation_id), stopped)
 
@@ -1940,6 +2445,8 @@ class Controller(QObject):
         payload = event.get("payload") or {}
         cid = payload.get("conversation_id")
         self.chat_folder.on_event(kind, payload)
+        if kind in CHAT_TURNS and cid is not None and cid == self.current:
+            self._chat_seen += 1
         if kind == "chat.run_started":
             self.busy.add(cid)
             self.live[cid] = LiveRun(payload.get("model_id", ""))
@@ -1978,9 +2485,12 @@ class Controller(QObject):
                 for index, tools in rows.with_subagent_step(self.messages.rows, parent, step).items():
                     self.messages.update(index, tools=tools)
         elif kind == "chat.done":
-            self._run_ended(cid)
+            went = self._run_ended(cid)
             self.session.add(payload.get("usage"), payload.get("cost_usd"))
             if cid == self.current:
+                # (Ч17) an end with no message - «Стоп» before the first word, a run stopped while paused - leaves
+                # the row «отвечает»: it goes (what it had shown stays, cut), or the next answer is written into it
+                self._drop_live_row(went)
                 self._spent += payload.get("cost_usd") or 0
                 self._update_meta()
                 if payload.get("fill"):  # how full the window is now (a stopped answer may say nothing of it)
@@ -2021,14 +2531,18 @@ class Controller(QObject):
                 self.flash(rows.fallback_note({"from_name": payload.get("from_name"), "reason": payload.get("reason")},
                                               answering=payload.get("name", "")), ms=10000)  # fmt: skip
         elif kind == "chat.error":
-            self._run_ended(cid)
+            went = self._run_ended(cid)
             if cid == self.current:
-                self._drop_live_row()
-                detail = payload.get("detail", tr("ошибка"))
-                if payload.get("refusal") and payload.get("cost_usd"):
-                    detail += tr(" Потрачено: {cost}.", cost=presenter.money(payload["cost_usd"]))
+                self._drop_live_row(went)
                 self._errors += 1
-                self.messages.append(rows.error_row(f"e{self._errors}", detail))
+                self.messages.append(rows.error_row(f"e{self._errors}", rows.error_text(payload)))
+            else:
+                # (Ч2) the error of a chat that is not open was shown nowhere: said here, and its card is under the
+                # question when the chat is opened (the hub's read of the chat says it). An agent's task says its own
+                listed = next((c for c in self.conversations if c["id"] == cid), None)
+                if listed is not None and listed.get("kind", "chat") == "chat":
+                    self.flash(tr("Ошибка в чате «{title}» — подробности в нём",
+                                  title=listed.get("title") or tr("Новый чат")), error=True, ms=10000)  # fmt: skip
             if payload.get("usage"):
                 self.session.add(payload.get("usage"), payload.get("cost_usd"))
                 self.sessionChanged.emit()
@@ -2060,6 +2574,9 @@ class Controller(QObject):
             self._show_status(payload)
         elif kind.startswith(("project.", "processes.", "card.", "note.", "link", "file.", "rules.", "history.")):
             self.projects.on_event(kind, payload)
+            if kind == "project.removed":
+                self.agents.on_event(kind, payload)  # an agent's draft keeps no project that is gone (#7)
+                self.autonomy_view.project_removed(str(payload.get("id") or ""))  # nor the «Агент» form's (A4)
             if kind.startswith(("file.", "history.")):
                 self.history_view.on_event(kind, payload)
         elif kind.startswith("terminal."):
@@ -2105,6 +2622,8 @@ class Controller(QObject):
             self.proving_view.on_event(kind, payload)
         elif kind == "agent.keys":
             self.agent_keys.on_event(kind, payload)
+        elif kind == "agent.access":  # the agent's folders and sites changed (another window, an import): read again
+            self.autonomy_view.loadAccess()
         elif kind.startswith("mail."):
             self.mail_view.on_event(kind, payload)
         elif kind.startswith("schedule."):
@@ -2146,11 +2665,10 @@ class Controller(QObject):
     def _end_dead_run(self, conversation_id: str) -> None:
         """A run the hub no longer has (it stopped or restarted mid-answer): what was shown stays, marked cut. The
         chat is read again after a break, so the mark waits for that, too (`_interrupted`)."""
-        self._run_ended(conversation_id)
-        self._stale_runs.discard(conversation_id)
+        went = self._run_ended(conversation_id)
         self._interrupted.add(conversation_id)
         if conversation_id == self.current:
-            self._drop_live_row()
+            self._drop_live_row(went)
             self._mark_interrupted()
 
     def _mark_interrupted(self) -> None:
@@ -2163,10 +2681,20 @@ class Controller(QObject):
         return [next((c["title"] for c in self.conversations if c["id"] == cid), "") or tr("чат")
                 for cid, model in self._run_models.items() if model == model_id and cid in self.busy]  # fmt: skip
 
-    def _run_ended(self, conversation_id: str | None) -> None:
+    def _run_ended(self, conversation_id: str | None) -> dict[str, Any] | None:
+        """The chat's run is over. Returns the row of the broken-off answer it was writing on (Э2), if it still was:
+        nothing came of it, and `_drop_live_row` puts that answer back."""
         self.busy.discard(conversation_id)
+        if conversation_id:
+            self._ends += 1
+            self._ended_at[conversation_id] = self._ends
         self.live.pop(conversation_id, None)
-        self._going_on.pop(conversation_id or "", None)
+        # (Ч16) an answer whose own end came - replayed after a break of the link, too - is not one the hub lost: the
+        # status that says the chat is free would call it cut; and when the status came first and did (`_end_dead_run`
+        # marks it after this), the mark goes too - the chat's next read would draw the card again
+        self._stale_runs.discard(conversation_id or "")
+        self._interrupted.discard(conversation_id or "")
+        went = self._going_on.pop(conversation_id or "", None)
         if conversation_id == self.current and self._chat_ask:
             self._set_chat_question(None)  # the answer ended: its question went with it
         self._run_models.pop(conversation_id, None)
@@ -2174,9 +2702,16 @@ class Controller(QObject):
             self._think_timer.stop()
         self.busyChanged.emit()
         self.chatsChanged.emit()
+        return went
 
     def _message_arrived(self, message: dict[str, Any], run: LiveRun | None) -> None:
         if self.messages.find(f"m{message['id']}") >= 0:
+            # shown already: a read of the chat brought it before this event did (they come by two ways). The row that
+            # was writing this answer has said its part - left there, it stayed, or ended as a cut copy of the answer
+            live = self.messages.find("live")
+            if message["role"] == "assistant" and live >= 0:
+                self._think_timer.stop()
+                self.messages.remove(live)
             return
         if message["role"] == "tool":  # results join the answers that asked for them
             for index, tools in rows.answered(self.messages.rows, message["content"]).items():
@@ -2212,18 +2747,23 @@ class Controller(QObject):
     def _ensure_live_row(self) -> None:
         if self.messages.find("live") < 0:
             run = self.live.get(self.current)
-            self.messages.append(rows.live_row(run.model_id if run else "", self.models))
+            went = self._going_on.get(self.current or "")  # a broken-off answer written on (Э2): from its words
+            self.messages.append(written_on(went) if went else rows.live_row(run.model_id if run else "", self.models))
 
-    def _drop_live_row(self) -> None:
+    def _drop_live_row(self, went: dict[str, Any] | None = None) -> None:
+        """The row of the answer being written goes: empty - away, with some text - a cut answer. `went`: the
+        broken-off answer it was writing on (`_run_ended`), and nothing came of that (an error, «Стоп» before a word):
+        the row is that answer again, «Продолжить» under it (Ч18: it stayed a cut answer with no button)."""
         self._think_timer.stop()
         index = self.messages.find("live")
         if index < 0:
             return
-        if self.messages.rows[index]["segments"]:
+        if went:
+            self.messages.update(index, **went)
+        elif self.messages.rows[index]["segments"]:
             self._errors += 1
-            text = self.messages.rows[index]["markdown"]
-            whole = {"segments": rows.segments(text)} if rows.streaming(text) != text else {}  # its held «-» too
-            self.messages.update(index, key=f"cut{self._errors}", streaming=False, notice="", **whole)
+            whole = rows.segments(self.messages.rows[index]["markdown"])  # its paragraphs one piece, its held «-» too
+            self.messages.update(index, key=f"cut{self._errors}", streaming=False, notice="", segments=whole)
         else:
             self.messages.remove(index)
 
@@ -2256,6 +2796,7 @@ class Controller(QObject):
             "notice": tr("Загрузка модели: {text}", text=run.loading) + (f"\n{run.memory}" if run.memory else "")
             if run.loading
             else "",
+            "loading": bool(run.loading),  # the kettle by the notice (Design.md, Д5.2)
         }
         if run.reasoning:
             changes["thinking"] = rows.thinking(
@@ -2263,7 +2804,7 @@ class Controller(QObject):
             )
         if run.text != self.messages.rows[index]["markdown"]:
             changes["markdown"] = run.text
-            changes["segments"] = rows.segments(rows.streaming(run.text))  # a heading's «-» waits for its next word
+            changes["segments"] = rows.live_segments(run.text)  # a piece a paragraph; a heading's «-» waits
         self.messages.update(index, **changes)
         if run.thinking and not self._think_timer.isActive():
             self._think_timer.start()
@@ -2296,6 +2837,7 @@ class Controller(QObject):
             self._mode = mode
             self.settings.setValue("ui/mode", mode)
             self.modeChanged.emit()
+            self.sidebarWidthChanged.emit()  # each mode its own width (Д3.3)
             if mode == "chats" and (self._home_of(self.current) or self._new_home):
                 self.newChat()  # «Чаты» never shows a project's session
 
@@ -2303,6 +2845,72 @@ class Controller(QObject):
     def setTheme(self, mode: str) -> None:
         self.settings.setValue("ui/theme", mode)
         self.theme.setMode(mode)
+
+    @Slot(str)
+    def setMotion(self, motion: str) -> None:
+        """«Настройки → Вид → Движение» (Д2.3): kept in app.ini, and the window's moves follow at once."""
+        if motion in MOTIONS:
+            self.settings.setValue("ui/motion", motion)
+            self.theme.setMotion(motion)
+
+    @Slot(bool)
+    def setScenes(self, on: bool) -> None:
+        """«Настройки → Вид → Уютные сценки» (Д5.3): kept in app.ini; off - the plain marks in their places, at once."""
+        self.settings.setValue("ui/scenes", "on" if on else "off")
+        self.scenes.setShown(on)
+
+    renderChanged = Signal()
+
+    def use_drawing(self, drawing: graphics.Drawing, adapters: list[dict]) -> None:
+        """What `python -m app` chose before the window, and from which adapters (Д6.2)."""
+        self._drawing, self._adapters = drawing, list(adapters)
+        self.graphics_fell = drawing.fell
+        self.renderChanged.emit()
+
+    @Property(str, notify=renderChanged)
+    def renderWord(self) -> str:
+        """The person's word: auto, cpu, integrated, card."""
+        return graphics.asked(self.settings)
+
+    @Property(str, notify=renderChanged)
+    def renderNow(self) -> str:
+        """What draws the window now, and why so when it is not plainly the person's word."""
+        drawing = self._drawing
+        said = tr("Сейчас рисует: {way}", way=tr(RENDER_NAMES[drawing.way]).lower())
+        if drawing.adapter:
+            said += f" ({drawing.adapter})"
+        if drawing.reason in RENDER_WHY:
+            said += " — " + tr(RENDER_WHY[drawing.reason])
+        return said
+
+    @Property(list, notify=renderChanged)
+    def renderOptions(self) -> list:
+        """The four ways; one this computer has not - faint, saying so."""
+        here = graphics.present(self._adapters)
+        return [{"id": way, "name": tr(name), **({"tip": tr(RENDER_ABSENT[way])} if way in RENDER_ABSENT
+                                                 and way not in here else {})}
+                for way, name in RENDER_NAMES.items()]  # fmt: skip
+
+    def keep_render(self, word: str) -> bool:
+        """The word kept in app.ini (a fallen way is tried again, Д6.3); whether this run draws otherwise."""
+        self.settings.setValue(graphics.SETTING, word)
+        graphics.chosen_again(self.settings)
+        self.settings.sync()
+        self.renderChanged.emit()
+        target = graphics.decide(word, self._adapters)
+        return (target.way, target.index) != (self._drawing.way, self._drawing.index)
+
+    @Slot(str)
+    def setRender(self, word: str) -> None:
+        """«Настройки → Вид → Отрисовка» (Д6.4): kept; drawn otherwise - the window opens again (as for a language,
+        10.5), the hub, its chats and agents go on. A way this computer has not is not kept: the window says so."""
+        if word not in RENDER_NAMES:
+            return
+        if word in RENDER_ABSENT and word not in graphics.present(self._adapters):
+            self.flash(tr(RENDER_ABSENT[word]))
+            return
+        if self.keep_render(word):
+            self.restartRequested.emit()
 
     @Property(str, constant=True)
     def language(self) -> str:
@@ -2323,7 +2931,9 @@ class Controller(QObject):
         self.settings.sync()
         if self.client is not None:
             try:
-                self.client.set_language(code)  # now, not in the background: the window goes next
+                # now, not in the background: the window goes next - and a moment only: a hub that does not answer
+                # held the whole window for the client's 30 s (the settings' audit, Н20)
+                self.client.set_language(code, timeout=LANGUAGE_WAIT_S)
             except HubError as exc:
                 log.warning("the hub was not told the language (it hears it on the next connect): %s", exc)
         self.restartRequested.emit()
@@ -2359,5 +2969,7 @@ class Controller(QObject):
 
     @Slot(str)
     def show_error(self, message: str) -> None:
+        """An error's flash: a hub's refusal in it in plain words (DirectorIssues 193б: «llama-swap не принял правку
+        (…) — конфиг возвращён» stood in it whole); the log keeps it whole, for whoever helps."""
         log.warning("%s", message)
-        self.flash(message, error=True, ms=10000)
+        self.flash(plain(message), error=True, ms=10000)

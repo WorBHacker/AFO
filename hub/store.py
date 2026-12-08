@@ -156,6 +156,26 @@ def get_title(conn: sqlite3.Connection, conversation_id: str) -> str | None:
     return row["title"] if row else None
 
 
+def last_error(conn: sqlite3.Connection, conversation_id: str) -> dict[str, Any] | None:
+    """The error the chat's last answer ended with, while nothing is stored in the chat after it (the «Чаты» audit,
+    Ч2). An error is kept as an event only (`chat.error`) - a chat read after it had a question with nothing under
+    it. Only the errors' own events are looked through (the index by type), from the chat's last message on."""
+    since = conn.execute(
+        "SELECT max(created_at) FROM messages WHERE conversation_id = ?", (conversation_id,)
+    ).fetchone()
+    found = conn.execute(
+        "SELECT ts, payload FROM events WHERE type = 'chat.error' AND ts >= ? AND instr(payload, ?) > 0"
+        " ORDER BY id DESC",
+        (since[0] or "", conversation_id),
+    )
+    for row in found:
+        payload = json.loads(row["payload"])
+        if payload.get("conversation_id") == conversation_id:
+            return {"detail": payload.get("detail") or "", "refusal": bool(payload.get("refusal")),
+                    "cost_usd": payload.get("cost_usd") or 0, "ts": row["ts"]}  # fmt: skip
+    return None
+
+
 def list_conversations(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """Newest first; each with the model of its last answer (the app marks local and cloud chats)."""
     rows = conn.execute(
@@ -269,7 +289,13 @@ def set_context_settings(conn: sqlite3.Connection, conversation_id: str, *, map_
 
 
 def delete_conversation(conn: sqlite3.Connection, conversation_id: str) -> bool:
-    return bool(conn.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,)).rowcount)
+    """The chat goes, its messages with it - and the events that name it (the «Чаты» audit, Ч7): `chat.message`
+    holds each message whole, so a deleted chat stayed in the base, and in «Лента», word for word. The one thing
+    events are not kept always for (D30). What was spent in it stays counted, with no chat to its name."""
+    if not conn.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,)).rowcount:
+        return False
+    conn.execute("DELETE FROM events WHERE instr(payload, ?) > 0", (conversation_id,))
+    return True
 
 
 def add_message(
@@ -349,6 +375,34 @@ def record_usage(
             json.dumps(meta or {}, ensure_ascii=False),
         ),
     )
+
+
+def keep_draft(conn: sqlite3.Connection, conversation_id: str, model_id: str, text: str, reasoning: str,
+               goes_on: int | None) -> None:  # fmt: skip
+    """(П4) What the model has written of the chat's answer so far, over what was kept before (one per chat); a chat
+    deleted meanwhile keeps none."""
+    conn.execute(
+        """
+        INSERT INTO answer_drafts (conversation_id, model_id, text, reasoning, goes_on, updated_at)
+        SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM conversations WHERE id = ?)
+        ON CONFLICT (conversation_id) DO UPDATE SET model_id = excluded.model_id, text = excluded.text,
+            reasoning = excluded.reasoning, goes_on = excluded.goes_on, updated_at = excluded.updated_at
+        """,
+        (conversation_id, model_id, text, reasoning, goes_on, utc_now(), conversation_id),
+    )
+
+
+def drop_draft(conn: sqlite3.Connection, conversation_id: str) -> None:
+    """(П4) The chat's answer is stored, or its turn ended with none: what was kept of it as it came goes."""
+    conn.execute("DELETE FROM answer_drafts WHERE conversation_id = ?", (conversation_id,))
+
+
+def left_drafts(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """(П4) The answers a hub was writing when it stopped all at once: what each had written, oldest first."""
+    rows = conn.execute(
+        "SELECT conversation_id, model_id, text, reasoning, goes_on FROM answer_drafts ORDER BY updated_at"
+    ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def usage_by_message(conn: sqlite3.Connection, conversation_id: str) -> dict[int, dict[str, Any]]:

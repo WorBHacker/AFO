@@ -13,9 +13,11 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from common.i18n import tr
+
 from .. import mail as ml
 from ..auth import Client
-from .connections import Ticket, _app_only, _open
+from .connections import Ticket, _app_only, _open, unkept_said
 from .deps import require_client
 
 router = APIRouter(prefix="/v1/mail")
@@ -54,12 +56,13 @@ async def set_mail(body: Account, request: Request, client: Annotated[Client, De
     except ml.MailError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if not body.password and not state.secrets.get(ml.PASSWORD):
-        raise HTTPException(status_code=422, detail="the mailbox's app password (the provider's settings make one)")
+        raise HTTPException(status_code=422, detail=tr("нужен пароль приложения для почты — его создают в настройках "
+                                                       "почтового сервиса"))  # fmt: skip
     if body.password:
         state.secrets.set(ml.PASSWORD, body.password)
     await state.db.acall(lambda conn: ml.set_account(conn, checked))
     await state.bus.publish("mail.connected", {"address": checked["address"]})
-    return _shown(state, checked)
+    return unkept_said(state, _shown(state, checked))  # its password: until the hub's restart only? (ВО115)
 
 
 @router.delete("")

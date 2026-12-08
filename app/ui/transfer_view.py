@@ -9,6 +9,8 @@ parts behind the connections' password ask for it here; the ticket lives while t
 from __future__ import annotations
 
 import json
+import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -24,15 +26,41 @@ if TYPE_CHECKING:
 
 KIND = "localchat-settings"
 WINDOW = "window"
+FILE_MAX = 20 * 1024 * 1024  # a settings file is kilobytes; one past this is not one (Н69)
 THEMES = {"system": N_("как в системе"), "light": N_("светлая"), "dark": N_("тёмная")}
+MOTIONS = {"system": N_("как в системе"), "on": N_("есть"), "off": N_("нет")}  # app/ui/theme.py MOTIONS
+RENDERS = {"auto": N_("авто"), "cpu": N_("процессор"), "integrated": N_("встроенная графика"),
+           "card": N_("видеокарта")}  # app/ui/graphics.py WAYS (Design.md, Д6.4)  # fmt: skip
 PRIORITIES = {"balanced": N_("баланс"), "quality": N_("качество"), "speed": N_("скорость"), "price": N_("цена")}
-WINDOW_KEYS = {"ui/theme": N_("тема"), "chat/priority": N_("подбор модели: что важнее"),
+WINDOW_KEYS = {"ui/theme": N_("тема"), "ui/motion": N_("движение окна"),
+               "ui/render": N_("отрисовка окна (со следующего запуска окна)"),
+               "chat/priority": N_("подбор модели: что важнее"),
                "chat/model": N_("модель нового чата"), "chat/effort": N_("глубина размышлений"),
                LEVEL_KEY: N_("режим новой задачи агента")}  # fmt: skip
-LAYOUT_KEYS = {"ui/sidebarWidth": N_("ширина боковой панели"), "projects/chatsHeight": N_("высота «Чаты проекта»"),
+# the sidebar: each mode its own width (Design.md, Д3.3); «ui/sidebarWidth» - the width of a mode not dragged on its
+# own (the one width before, and still in older files)
+SIDEBAR_KEYS = {f"ui/sidebarWidth/{mode}": mode for mode in ("chats", "projects", "agent", "studio")}
+LAYOUT_KEYS = {"ui/sidebarWidth": N_("ширина боковой панели"),
+               "ui/sidebarWidth/chats": N_("ширина боковой панели в «Чатах»"),
+               "ui/sidebarWidth/projects": N_("ширина боковой панели в «Проектах»"),
+               "ui/sidebarWidth/agent": N_("ширина боковой панели в «Агенте»"),
+               "ui/sidebarWidth/studio": N_("ширина боковой панели в «Студии»"),
+               "projects/chatsHeight": N_("высота «Чаты проекта»"),
                "terminals/height": N_("высота панели терминалов"), "terminals/open": N_("панель терминалов открыта"),
                "quick/maximized": N_("окно во весь экран")}  # fmt: skip
 FLAGS = ("terminals/open", "quick/maximized")
+# the window's own yes/no settings (the settings' audit, Н58: they did not go to another computer), each with what
+# it is when app.ini has nothing; in the file «true»/«false», whatever form app.ini keeps it in
+SWITCHES = {"ui/close_to_tray": (N_("крестик прячет окно в трей"), True),
+            "tray/projects": (N_("в меню трея: «Проекты»"), True),
+            "tray/model": (N_("в меню трея: загруженная модель"), True),
+            "tray/quiet": (N_("в меню трея: тихие часы"), True),
+            "tray/gpu": (N_("в меню трея: «Видеокарта — моделям»"), True),
+            "editor/complete": (N_("дописывание кода в редакторе"), True),
+            # «Уютные сценки» (Design.md, Д5.3)
+            "ui/scenes": (N_("уютные сценки"), True)}  # fmt: skip
+YES = ("true", "on")
+NO = ("false", "off")
 ACTIONS = {"add": (N_("добавится"), "ok"), "change": (N_("изменится"), "accent"),
            "same": (N_("без изменений"), "faint"), "skip": (N_("пропущено"), "warn")}  # fmt: skip
 
@@ -48,9 +76,16 @@ def layout_value(key: str, value: Any) -> tuple[str, str] | None:
     return text, tr("по размеру чатов") if key == "projects/chatsHeight" and text == "0" else text
 
 
+def switch_value(value: Any) -> str | None:
+    """A yes/no setting as the file keeps it - «true» or «false»; None - not one it may be."""
+    text = str(value).strip().lower()
+    return "true" if text in YES else "false" if text in NO else None
+
+
 def window_values(models: dict[str, Any]) -> dict[str, dict[str, str]]:
     """What each of the window's keys may be, as a person reads it."""
-    return {"ui/theme": {k: tr(v) for k, v in THEMES.items()},
+    return {"ui/theme": {k: tr(v) for k, v in THEMES.items()}, "ui/motion": {k: tr(v) for k, v in MOTIONS.items()},
+            "ui/render": {k: tr(v) for k, v in RENDERS.items()},
             "chat/priority": {k: tr(v) for k, v in PRIORITIES.items()}, "chat/effort": dict(presenter.efforts()),
             "chat/model": {mid: m.get("name") or mid for mid, m in models.items()},
             LEVEL_KEY: {a: tr(name) for a, name, _hint in AUTONOMY}}  # fmt: skip
@@ -73,6 +108,17 @@ def window_part(saved: dict[str, Any], now: dict[str, str], models: dict[str, An
             continue
         action = "same" if now.get(key) == value else "change"
         items.append({"key": key, "what": tr(what), "action": action, "detail": known[key][value], "warn": ""})
+    for key, (what, _default) in SWITCHES.items():
+        if key not in saved:
+            continue
+        found = switch_value(saved[key])
+        if found is None:
+            items.append({"key": key, "what": tr(what), "action": "skip", "warn": "",
+                          "detail": tr("неизвестное значение «{value}»", value=saved[key])})  # fmt: skip
+            continue
+        action = "same" if now.get(key) == found else "change"
+        items.append({"key": key, "what": tr(what), "action": action, "warn": "",
+                      "detail": tr("да") if found == "true" else tr("нет")})  # fmt: skip
     for key, what in LAYOUT_KEYS.items():
         if key not in saved:
             continue
@@ -83,7 +129,7 @@ def window_part(saved: dict[str, Any], now: dict[str, str], models: dict[str, An
             continue
         action = "same" if now.get(key) == found[0] else "change"
         items.append({"key": key, "what": tr(what), "action": action, "detail": found[1], "warn": ""})
-    return {"id": WINDOW, "title": tr("Окно: тема, раскладка и что выбрано для новых чатов"), "locked": False,
+    return {"id": WINDOW, "title": tr("Окно: тема, раскладка, трей и что выбрано для новых чатов"), "locked": False,
             "items": items}  # fmt: skip
 
 
@@ -124,19 +170,35 @@ class TransferView(QObject):
         self._ticket = ""
         self._busy = False
         self._error = ""
+        # the file open now, numbered: each answer belongs to the file it was asked for, and a late one about a file
+        # closed since never lands on the next (the settings' audit, Н64)
+        self._turn = 0
+        # the window itself (Н66): whether it is maximized, and maximizing it - QuickApp hands them in; without a
+        # window (the controller alone) app.ini's word stands for it
+        self._maximized: Callable[[], bool] | None = None
+        self._maximize: Callable[[bool], None] | None = None
+
+    def use_window(self, maximized: Callable[[], bool], maximize: Callable[[bool], None]) -> None:
+        self._maximized, self._maximize = maximized, maximize
 
     # ---------------------------------------------------------------- out
 
     def _window_now(self) -> dict[str, str]:
         found = {key: self.app.settings.value(key) for key in WINDOW_KEYS}
         now = {key: str(value) for key, value in found.items() if value not in (None, "")}
+        for key, (_what, default) in SWITCHES.items():  # each as it works now: app.ini's word, or its default
+            now[key] = switch_value(self.app.settings.value(key, default)) or ("true" if default else "false")
         terminals = self.app.terminals
         layout = {
-            "ui/sidebarWidth": self.app.sidebarWidth,
+            "ui/sidebarWidth": self.app.sidebar_start(),
+            **{key: self.app.sidebar_width_of(mode) for key, mode in SIDEBAR_KEYS.items()},  # None: not dragged
             "projects/chatsHeight": self.app.projectChatsHeight,
             "terminals/height": terminals.panelHeight,
             "terminals/open": terminals.panelOpen,
-            "quick/maximized": self.app.settings.value("quick/maximized", False),
+            # the window as it is (Н66): app.ini says how it was at the last quit
+            "quick/maximized": self.app.settings.value("quick/maximized", False)
+            if self._maximized is None
+            else self._maximized(),
         }  # as the window has it now
         for key, value in layout.items():
             if (shown := layout_value(key, value)) is not None:
@@ -145,15 +207,34 @@ class TransferView(QObject):
 
     @Slot(str)
     def exportTo(self, url: str) -> None:
+        """The hub's file with the window's part, written off the window's thread (a slow disk held it) into a
+        «.part» beside it that takes the old copy's place only when whole: a write that failed half way left the old
+        copy cut short (the settings' audit, Н69)."""
         path = Path(QUrl(url).toLocalFile() or url)
+        part = path.with_name(path.name + ".part")
         window = self._window_now()
 
-        def write(data: dict[str, Any]) -> None:
-            data = {**data, WINDOW: window}
+        def work() -> tuple[dict[str, Any], str]:
+            data = {**self.app.client.export_settings(), WINDOW: window}
+            text = json.dumps(data, ensure_ascii=False, indent=2)
             try:
-                path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                part.write_bytes(text.encode("utf-8"))
             except OSError as exc:
-                self.app.show_error(tr("Файл не записан: {error}", error=exc))
+                part.unlink(missing_ok=True)
+                return data, tr("Файл не записан: {error}", error=exc.strerror or exc)
+            try:
+                os.replace(part, path)
+            except OSError as exc:
+                part.unlink(missing_ok=True)
+                if isinstance(exc, PermissionError):  # open in an editor that does not let it be replaced
+                    return data, tr("Файл не записан: файл занят другой программой — закройте его и сохраните снова")
+                return data, tr("Файл не записан: {error}", error=exc.strerror or exc)
+            return data, ""
+
+        def written(result: tuple[dict[str, Any], str]) -> None:
+            data, error = result
+            if error:
+                self.app.show_error(error)
                 return
             cut = data.get("redacted") or 0
             if cut:
@@ -162,8 +243,7 @@ class TransferView(QObject):
                 said = tr("Настройки записаны в {file}", file=path.name)
             self.app.flash(said, ms=10000)
 
-        self.app.call_or_fail(lambda: self.app.client.export_settings(), write,
-                              lambda e: self.app.show_error(tr("Не выгружено: {error}", error=e)))  # fmt: skip
+        self.app.call_or_fail(work, written, lambda e: self.app.show_error(tr("Не выгружено: {error}", error=e)))
 
     # ---------------------------------------------------------------- back
 
@@ -172,7 +252,10 @@ class TransferView(QObject):
         """A file read and its preview asked for; False (and said why) when it is not one of ours."""
         path = Path(QUrl(url).toLocalFile() or url)
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            if path.stat().st_size > FILE_MAX:  # read on the window's thread: a huge file held it, then the hub (Н69)
+                self.app.show_error(tr("Файл больше 20 МБ — это не файл настроек AFO"))
+                return False
+            data = json.loads(path.read_text(encoding="utf-8-sig"))  # a BOM too: PowerShell 5.1, the old Notepad
         except (OSError, ValueError) as exc:
             self.app.show_error(tr("Файл не прочитан: {error}", error=exc))
             return False
@@ -192,8 +275,11 @@ class TransferView(QObject):
         self._busy, self._error = True, ""
         self.changed.emit()
         data, chosen, ticket = self._data, None if not self._parts else self._hub_parts(), self._ticket
+        turn = self._turn
 
         def done(result: dict[str, Any]) -> None:
+            if turn != self._turn:  # about a file closed since
+                return
             self._busy = False
             for part in result.get("parts") or []:
                 self._parts[part["id"]] = part
@@ -203,6 +289,8 @@ class TransferView(QObject):
             self.changed.emit()
 
         def failed(error: Exception) -> None:
+            if turn != self._turn:
+                return
             self._busy, self._error = False, tr("Хаб не показал, что загрузится: {error}", error=error)
             self.changed.emit()
 
@@ -245,12 +333,18 @@ class TransferView(QObject):
             return
         self._busy, self._error = True, ""
         self.changed.emit()
+        turn = self._turn
 
         def done(ticket: str) -> None:
+            if turn != self._turn:  # the sheet closed before it came: nobody would lock it (Р3)
+                self._lock(ticket)
+                return
             self._ticket, self._busy = ticket, False
             self._preview()
 
         def failed(error: Exception) -> None:
+            if turn != self._turn:
+                return
             self._busy, self._error = False, str(error)
             self.changed.emit()
 
@@ -264,18 +358,24 @@ class TransferView(QObject):
         self.changed.emit()
         data, hub_parts, ticket = self._data, self._hub_parts(), self._ticket
         window = self._parts.get(WINDOW) if WINDOW in self._chosen else None
+        turn = self._turn
 
         def done(result: dict[str, Any]) -> None:
             parts = list(result.get("parts") or [])
             if window is not None:
                 self._apply_window(data[WINDOW], window)
                 parts.append(window)
-            self.app.flash(summary(parts), ms=15000)
+            self.app.flash(summary(parts), ms=15000)  # loaded, whatever is open now
             self.app.reload_all()
+            if turn != self._turn:  # another file opened meanwhile: its sheet stays (Р5)
+                return
             self.close()
             self.finished.emit()
 
         def failed(error: Exception) -> None:
+            if turn != self._turn:
+                self.app.show_error(tr("Не загружено: {error}", error=error))
+                return
             self._busy, self._error = False, tr("Не загружено: {error}", error=error)
             self.changed.emit()
 
@@ -286,12 +386,23 @@ class TransferView(QObject):
 
     def _apply_window(self, saved: dict[str, Any], part: dict[str, Any]) -> None:
         loaded = {i["key"] for i in part["items"] if i["action"] == "change"}
-        for key in (*WINDOW_KEYS, *LAYOUT_KEYS):
+        for key in (*WINDOW_KEYS, *SWITCHES, *LAYOUT_KEYS):
             if key not in loaded:
                 continue
-            value = str(saved[key]) if key in WINDOW_KEYS else layout_value(key, saved[key])[0]
-            if key == "ui/sidebarWidth":
-                self.app.setSidebarWidth(int(value))
+            value = str(saved[key]) if key in WINDOW_KEYS \
+                else switch_value(saved[key]) if key in SWITCHES else layout_value(key, saved[key])[0]  # fmt: skip
+            if key == "ui/close_to_tray":  # through their owners: what shows them follows (Н58)
+                self.app.setCloseToTray(value == "true")
+            elif key.startswith("tray/"):
+                self.app.setTrayItem(key.removeprefix("tray/"), value == "true")
+            elif key == "editor/complete":
+                self.app.editor.ghost.setEverywhere(value == "true")
+            elif key == "ui/scenes":
+                self.app.setScenes(value == "true")
+            elif key == "ui/sidebarWidth":
+                self.app.set_sidebar_start(int(value))
+            elif key in SIDEBAR_KEYS:
+                self.app.set_sidebar_width_of(SIDEBAR_KEYS[key], int(value))
             elif key == "projects/chatsHeight":
                 self.app.setProjectChatsHeight(int(value))
             elif key == "terminals/height":
@@ -300,21 +411,31 @@ class TransferView(QObject):
                 self.app.terminals.setPanelOpen(value == "true")
             elif key == "ui/theme":
                 self.app.setTheme(value)
+            elif key == "ui/motion":
+                self.app.setMotion(value)
+            elif key == "ui/render":  # kept, not drawn otherwise now: a loaded file does not reopen the window
+                self.app.keep_render(value)
             elif key == "chat/priority":
                 self.app.setPriority(value)
             elif key == "chat/effort":
                 self.app.chooseEffort(value)
             elif key == "chat/model":
                 self.app.chooseModel(value)
+            elif key == "quick/maximized" and self._maximize is not None:  # the window itself, not only app.ini (Н66)
+                self._maximize(value == "true")
             else:
                 self.app.settings.setValue(key, value)
 
     @Slot()
     def close(self) -> None:
-        """The sheet closed: the password's ticket ends at once, the file is forgotten."""
-        if self._ticket and self.app.client is not None:
-            ticket = self._ticket
-            self.app._call(lambda: self.app.client.lock_connections(ticket), None, lambda _e: None)
+        """The sheet closed: the password's ticket ends at once, the file is forgotten - and what is still on its way
+        about it with it."""
+        self._lock(self._ticket)
+        self._turn += 1
         self._data, self._file, self._parts, self._chosen = {}, "", {}, set()
         self._ticket, self._busy, self._error = "", False, ""
         self.changed.emit()
+
+    def _lock(self, ticket: str) -> None:
+        if ticket and self.app.client is not None:
+            self.app._call(lambda: self.app.client.lock_connections(ticket), None, lambda _e: None)

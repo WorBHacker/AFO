@@ -11,14 +11,13 @@ removed.
 from __future__ import annotations
 
 import asyncio
-import re
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from .. import changes, projects, search, symbols
+from .. import changes, projects, schedule, search, symbols
 from ..auth import APP_CLIENT, Client
 from ..projects import ProjectError
 from ..secret_filter import clean
@@ -63,6 +62,8 @@ async def _off_loop(fn, *args, **kwargs):
         return await asyncio.to_thread(fn, *args, **kwargs)
     except ProjectError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:  # a file another program holds, a folder gone meanwhile: words, not a 500 (finding 2)
+        raise HTTPException(status_code=400, detail=f"could not read: {exc.strerror or exc}") from exc
 
 
 @router.get("/projects")
@@ -106,8 +107,15 @@ async def remove_project(project_id: str, request: Request, client: Annotated[Cl
     _app_only(client)
     name = (await _project(request, project_id)).name  # the log keeps it: the row is about to go
     await request.app.state.terminals.end_project(project_id)
-    if not await request.app.state.db.acall(lambda conn: projects.remove_project(conn, project_id)):
+
+    def remove(conn) -> list[dict] | None:  # (A4) its schedules turned off with it, saying why
+        return schedule.project_removed(conn, project_id, name) if projects.remove_project(conn, project_id) else None
+
+    turned_off = await request.app.state.db.acall(remove)
+    if turned_off is None:
         raise HTTPException(status_code=404, detail="no such project")
+    for found in turned_off:
+        await request.app.state.bus.publish("schedule.changed", {"schedule": found})
     await request.app.state.terminals.end_project(project_id)  # one started while the first ones were ending
     request.app.state.watcher.unwatch(project_id)
     request.app.state.symbols.forget(project_id)
@@ -121,6 +129,18 @@ async def project_tree(
 ) -> dict:
     project = await _project(request, project_id, client)
     return {"path": path, "entries": await _off_loop(projects.tree, project.root, path)}
+
+
+@router.get("/projects/{project_id}/trees")
+async def project_trees(
+    project_id: str, request: Request, client: Annotated[Client, Depends(require_client)],
+    path: Annotated[list[str], Query(max_length=500)],
+) -> dict:  # fmt: skip
+    """Several folders at once (`path` given again for each; "" - the project's own), with git asked once: the
+    window reads its tree again with every open folder (the «Проекты» audit, finding 10). A folder that is not
+    there any more is left out of `folders`. The window's alone."""
+    project = await _project(request, project_id, client)
+    return {"folders": await _off_loop(projects.trees, project.root, path)}
 
 
 @router.get("/projects/{project_id}/file")
@@ -165,8 +185,8 @@ async def save_file(
         except ProjectError:
             now = None
         raise HTTPException(status_code=409, detail={"reason": exc.reason, "message": str(exc), "file": now}) from exc
-    except changes.WriteError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (changes.WriteError, OSError) as exc:  # OSError: the disk refused the write itself (finding 4: a 500)
+        raise HTTPException(status_code=422, detail=changes.for_window(exc)) from exc
     change = None
     if hashes is not None:
         change = await state.db.acall(lambda conn: changes.record(conn, project.id, planned, hashes, changes.SAVE_TOOL,
@@ -266,8 +286,4 @@ async def project_diff(
 
 def _diff_for_a_model(root: Path, found: dict) -> dict:
     """A secret file's changes left out whole, the rest through the filter - aside, as a model's search."""
-    sections = re.split(r"(?=^diff --git )", found["diff"], flags=re.M)
-    kept = [d for d in sections
-            if not (m := re.match(r"diff --git a/(.+?) b/", d))
-            or not projects.secret_file(root, m.group(1))]  # fmt: skip
-    return {**found, "diff": clean("".join(kept))}
+    return {**found, "diff": clean(projects.diff_without_secrets(root, found["diff"]))}

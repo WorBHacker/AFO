@@ -16,6 +16,7 @@ import contextlib
 import glob
 import hashlib
 import itertools
+import logging
 import os
 import re
 import shutil
@@ -37,6 +38,7 @@ from common.paths import PROJECT_ROOT, engines_home
 
 from . import engines, runtimes
 
+log = logging.getLogger("hub.llama_config")
 CONFIG_ENV = "LOCALCHAT_LLAMA_SWAP_CONFIG"
 CONFIG_SETTING = "llama_swap.config"  # the file chosen in the window (the settings table)
 DEFAULT_CONFIG = PROJECT_ROOT.parent / "llama-swap" / "config.yaml"
@@ -46,6 +48,9 @@ found: Path | None = None
 KEEP_BACKUPS = 10
 # a write's os.replace refused while another program reads the file (Windows): tried again after these, ~3 s in all
 REPLACE_WAITS_S = (0.05, 0.1, 0.2, 0.4, 0.8, 1.6)
+# (problem 192) a read refused in the moment another write's os.replace puts its text in place (Windows): that moment
+# is short - tried again after these, ~0.4 s in all (a reader on the hub's loop is not held longer)
+READ_WAITS_S = (0.01, 0.03, 0.1, 0.25)
 RELOAD_S = 15.0  # llama-swap rereads the file within a second or two (--watch-config)
 # llama-swap --watch-config looks at the file every 2 s (the real one, 2026-12-01: a change was seen 0.4-1.4 s after
 # the write): a write that nothing in its list tells from the file before it counts as read after this long (ВО18)
@@ -91,10 +96,9 @@ SWITCHES = ("cpu_moe",)  # flags without a value
 MOE_CACHE_MAX_MIB = 1 << 20
 CACHE_TYPES = ("f16", "bf16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0")
 SD_ENGINE = runtimes.SD  # a picture model's sd-server (D55, 29.3)
-# a word of a command: in double quotes a `\"` is a quote character of the word, not its end (ВО20; llama-swap on
-# Windows, seen 2026-12-01: `"{\"a\":false}"` reaches the program as `{"a":false}`) - so is a quote after any odd
-# number of backslashes, Windows' own rule
-_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|\'[^\']*\'|\S+')
+# how llama-swap splits a command into the program's words: by the rules of the system it runs on (the audit of
+# internal errors, ВО84; the real one, v267 on Windows, 2026-12-01) - see `_scan`
+WINDOWS = os.name == "nt"
 _MODEL_KEY = re.compile(r'^  (?:"([^"]+)"|\'([^\']+)\'|([^\s:#][^:]*)):\s*(?:#.*)?$')
 
 
@@ -260,18 +264,89 @@ def _flag(tokens: list[str], names: tuple[str, ...]) -> int | None:
     return next((i for i in range(len(tokens) - 1, -1, -1) if tokens[i] in names), None)
 
 
+def _scan(text: str, start: int = 0, end: int | None = None, *,
+          windows: bool = WINDOWS) -> list[tuple[int, int, str]]:  # fmt: skip
+    """The words of a command (_scanned)."""
+    return _scanned(text, start, end, windows=windows)[0]
+
+
+def _scanned(text: str, start: int = 0, end: int | None = None, *,
+             windows: bool = WINDOWS) -> tuple[list[tuple[int, int, str]], bool]:  # fmt: skip
+    """The words of a command (of `text[start:end]`) as llama-swap splits it for the program: each - where it begins
+    and ends in the text, and what the program gets of it. On Windows by the system's own rules (CommandLineToArgvW;
+    the audit of internal errors, ВО84): a double quote opens or closes a quoted part anywhere in a word
+    (`--alias="a b"` is one word, `a b` in it); a backslash counts only before a quote - 2n of them are n and the quote
+    opens or closes, 2n+1 are n and a quote of the word (ВО20: `"{\\"a\\":false}"` reaches the program as
+    `{"a":false}`); `""` inside quotes is a quote of the word, and the quoted part ends there; a single quote is a
+    letter like any other - `'F:/a b.gguf'` is two words, the quotes in them. Elsewhere (macOS) as a POSIX shell, as
+    Python's shlex: single quotes quote, in double quotes a backslash takes a `"` or a `\\` after it, outside quotes any
+    character. A quote left open runs to the end - the second of the answer: whether one was."""
+    end = len(text) if end is None else end
+    blank = " \t" if windows else " \t\r\n"
+    out: list[tuple[int, int, str]] = []
+    at, quote = start, ""
+    while at < end:
+        if text[at] in blank:
+            at += 1
+            continue
+        begin, got, quote = at, [], ""
+        while at < end and (quote or text[at] not in blank):
+            char = text[at]
+            if windows and char == "\\":
+                after = at
+                while after < end and text[after] == "\\":
+                    after += 1
+                count = after - at
+                if after < end and text[after] == '"':
+                    got.append("\\" * (count // 2) + ('"' if count % 2 else ""))
+                    at = after + count % 2  # an even count: the quote opens or closes, next
+                else:
+                    got.append("\\" * count)
+                    at = after
+            elif windows and char == '"':
+                if quote and text[at + 1 : at + 2] == '"':
+                    got.append('"')
+                    quote, at = "", at + 2
+                else:
+                    quote, at = "" if quote else '"', at + 1
+            elif windows:
+                got.append(char)
+                at += 1
+            elif quote == "'":
+                quote, at = ("" if char == "'" else quote), at + 1
+                got.append("" if char == "'" else char)
+            elif quote == '"' and char == "\\" and text[at + 1 : at + 2] in ('"', "\\"):
+                got.append(text[at + 1])
+                at += 2
+            elif quote == '"':
+                quote, at = ("" if char == '"' else quote), at + 1
+                got.append("" if char == '"' else char)
+            elif char == "\\" and at + 1 < end:
+                got.append(text[at + 1])
+                at += 2
+            elif char in "'\"":
+                quote, at = char, at + 1
+            else:
+                got.append(char)
+                at += 1
+        out.append((begin, at, "".join(got)))
+    return out, bool(quote)
+
+
+def _words(command: str) -> list[str]:
+    """A command's words as they are written, their quotes too (_scan): a flag is found among them by its name."""
+    return [command[begin:end] for begin, end, _ in _scan(command)]
+
+
 def _argument(word: str) -> str:
-    """A command's word as the program gets it: without the quotes around it (a path with spaces); in double quotes
-    `\\"` is a quote (ВО20: a JSON for --chat-template-kwargs), and of the backslashes before a quote - the word's
-    last too - each two are one, as Windows reads a command line."""
-    if len(word) >= 2 and word[0] == word[-1] == '"':
-        return re.sub(r'(\\+)("|$)', lambda m: "\\" * (len(m.group(1)) // 2) + m.group(2), word[1:-1])
-    return _unquote(word)
+    """A command's word as the program gets it (_scan): a path with spaces without the quotes around it, a JSON for
+    --chat-template-kwargs with its own quotes (ВО20)."""
+    return " ".join(got for _, _, got in _scan(word))
 
 
-def arguments(command: str) -> list[str]:
-    """A command's words as the program gets them (_argument)."""
-    return [_argument(t) for t in _TOKEN.findall(command)]
+def arguments(command: str, *, windows: bool = WINDOWS) -> list[str]:
+    """A command's words as the program gets them (_scan) - on Windows, or `windows` False: as on macOS."""
+    return [got for _, _, got in _scan(command, windows=windows)]
 
 
 class _Row:
@@ -282,11 +357,11 @@ class _Row:
     def __init__(self, line: str) -> None:
         body = line.rstrip()
         # a `\` at the line's end is no word: llama-swap takes it off, the next line goes on with the command (ВО19)
-        found = list(_TOKEN.finditer(line, 0, len(body) - body.endswith("\\")))
-        self.words = [m.group(0) for m in found]
-        self.gaps = [line[a.end() : b.start()] for a, b in itertools.pairwise(found)]
-        self.indent = line[: found[0].start()] if found else line[: len(line) - len(line.lstrip())]
-        self.tail = line[found[-1].end() :] if found else line[len(self.indent) :]
+        found, self.open = _scanned(line, 0, len(body) - body.endswith("\\"))  # open: a quote runs on past its end
+        self.words = [line[begin:end] for begin, end, _ in found]
+        self.gaps = [line[a[1] : b[0]] for a, b in itertools.pairwise(found)]
+        self.indent = line[: found[0][0]] if found else line[: len(line) - len(line.lstrip())]
+        self.tail = line[found[-1][1] :] if found else line[len(self.indent) :]
         self.had = bool(found)  # a line emptied by a change, not one that had no words
 
     def said(self) -> str:
@@ -316,11 +391,15 @@ class _Cmd:
     are one command. A line that is only a comment is none of it - not read, not changed, no place for a new flag; a
     `#` inside a line is a word like any other. A `\\` at a line's end is taken off: a flag and its value may stand on
     two lines. Its words are counted through all its lines; changed, they are written back each into its own line
-    (_Row)."""
+    (_Row). A quote opened on a line and closed on a later one (ВО84) is refused in words: llama-swap reads one word
+    across the lines, and each line read on its own gives other words."""
 
     def __init__(self, lines: list[str], first: int, last: int) -> None:
         self.lines = lines
         self.rows = {i: _Row(lines[i]) for i in range(first, last) if not lines[i].lstrip().startswith("#")}
+        spoken = [row for row in self.rows.values() if row.words]
+        if any(row.open for row in spoken[:-1]):
+            raise ConfigError(tr("кавычка переходит на другую строку — правьте config.yaml вручную"))
 
     def _places(self) -> list[tuple[_Row, int]]:
         return [(row, k) for row in self.rows.values() for k in range(len(row.words))]
@@ -573,7 +652,7 @@ def model_view(text: str, model_id: str) -> dict[str, Any]:
     cmd, edited_here = _command(lines, start, end)
     for name, value in macros(text).items():
         cmd = cmd.replace(f"${{{name}}}", value)
-    tokens = _TOKEN.findall(cmd)
+    tokens = _words(cmd)
     runtime = runtimes.engine_of(tokens, block)  # 45.1: llama.cpp, pictures (29.3), Strata or one AFO does not know
     engine = runtime.name
 
@@ -612,8 +691,14 @@ def model_view(text: str, model_id: str) -> dict[str, Any]:
     editable = runtime.flags and edited_here
     view: dict[str, Any] = {"id": model_id, "name": name, "engine": engine, "editable": editable, "ttl": ttl,
                             "command": cmd}  # fmt: skip
+    # the problems the sheet shows beside the launch settings, in AFO's words (DirectorIssues 193б): the file by its
+    # name is under the line's «Подробнее» (the window has its path from the listing)
     if runtime.flags and not edited_here:
-        view["problem"] = tr("команда записана в одну строку — её настройки меняются в самом config.yaml")
+        view["problem"] = tr("команда записана в одну строку — её настройки меняются в самом файле настроек движка")
+    if WINDOWS and any(word.startswith("'") for word in tokens):  # ВО84: the file the sheet shows is not the program's
+        said = tr("одинарные кавычки в команде на Windows не работают: движок передаёт программе то, что в них, по "
+                  "частям и вместе с кавычками — замените их на двойные")  # fmt: skip
+        view["problem"] = f"{view['problem']}; {said}" if view.get("problem") else said
     if engine == runtimes.STRATA:
         view["profile"] = value("model") or next((_argument(tokens[i + 1]) for i, t in enumerate(tokens)
                                                   if t == "--profile" and i + 1 < len(tokens)), "")  # fmt: skip
@@ -996,7 +1081,7 @@ def read(path: Path) -> str:
     file not in UTF-8 - ConfigError, in words (ВО16: it was a UnicodeDecodeError nobody caught): written back, its
     other bytes would not be as they were."""
     try:
-        return path.read_text(encoding="utf-8-sig")
+        return _text(path)
     except UnicodeDecodeError as exc:
         raise ConfigError(tr("config.yaml сохранён не в UTF-8 — AFO его не меняет; сохраните файл в UTF-8")) from exc
 
@@ -1007,33 +1092,29 @@ def shown(path: Path) -> tuple[str, str]:
     try:
         return read(path), ""
     except ConfigError as exc:
-        return path.read_text(encoding="utf-8-sig", errors="replace"), str(exc)
+        return _text(path, errors="replace"), str(exc)
 
 
-def write(path: Path, text: str, *, now: datetime | None = None) -> Path:
-    """A copy of the file as it was beside it, then the new text in its place (whole or not at all). A file that
-    began with the mark (MARK) begins with it again (ВО23): `read` gave its text without it, and the program the
-    person saves the file with reads it by that mark; a text that has the mark itself - a copy's, read as it is -
-    gets no second one."""
-    backup = _new_copy(path, (now or datetime.now()).strftime("%Y-%m-%d-%H%M%S"))
-    with open(backup, "rb") as was:  # the copy just made: the file as this write found it
-        marked = was.read(len(MARK)) == MARK
-    data = text.encode("utf-8")
-    partial = path.with_name(f"{path.name}.part")
-    partial.write_bytes(data if data.startswith(MARK) or not marked else MARK + data)
-    _replace(partial, path)
-    for old in backups(path)[:-KEEP_BACKUPS]:
-        old.unlink(missing_ok=True)
-    return backup
+def _text(path: Path, errors: str = "strict") -> str:
+    """The file's text, without the mark (blocking). (Problem 192) Windows refuses to open the file in the moment
+    another write's os.replace puts its text in place - the reader took that for no config («нет конфига llama-swap»,
+    409, while an install's worker wrote it): that moment is waited out (READ_WAITS_S), as `_replace` waits a
+    reader out. A file held from reading for longer - its PermissionError, as before."""
+    for wait in READ_WAITS_S:
+        try:
+            return path.read_text(encoding="utf-8-sig", errors=errors)
+        except PermissionError:
+            time.sleep(wait)
+    return path.read_text(encoding="utf-8-sig", errors=errors)
 
 
-def _new_copy(path: Path, stamp: str) -> Path:
-    """A copy of the file beside it, named by the second: a second write in the same second (found at M1.7 - the
-    launch sheet's, then an install's) gets `-02`, `-03`... - its copy no longer goes over the one before (a failed
-    trial took back the wrong one). After the last number of that second, not in a gap the oldest copies left: the
-    order of the names, as `backups` sorts them, is the order of the writes. The name is taken by creating the file:
-    two writers never share it."""
-    first = f"{path.name}.bak-{stamp}"
+def free_copy(path: Path, now: datetime | None = None) -> Path:
+    """A name for a copy of the file - `config.yaml.bak-<date-time>`, to the second -, taken by making the file
+    (exclusive create): a second write in the same second gets `-02`, `-03`… (the audit of internal errors, ВО87, and
+    found at M1.7 on a Mac: two writes in one second shared the name, the second's copy wrote over the first's - a
+    failed trial took back the wrong one). After the last number of that second, not in a gap the oldest copies left:
+    the order of the names, as `backups` sorts them, is the order of the writes. Empty until `write` fills it."""
+    first = f"{path.name}.bak-{(now or datetime.now()).strftime('%Y-%m-%d-%H%M%S')}"
 
     def named(n: int) -> str:
         return first + (f"-{n:02d}" if n > 1 else "")
@@ -1043,13 +1124,43 @@ def _new_copy(path: Path, stamp: str) -> Path:
     for n in range(after + 1, 100):
         backup = path.with_name(named(n))
         try:
-            with open(path, "rb") as was, open(backup, "xb") as copy:
-                shutil.copyfileobj(was, copy)
+            os.close(os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
         except FileExistsError:
             continue
-        shutil.copystat(path, backup)
         return backup
     raise ConfigError(tr("слишком много копий config.yaml за одну секунду"))
+
+
+def write(path: Path, text: str, *, now: datetime | None = None, backup: Path | None = None) -> Path:
+    """A copy of the file as it was beside it - under a name of its own (`free_copy`; `backup` - one taken for it
+    already) -, then the new text in its place (whole or not at all). A file that began with the mark (MARK) begins
+    with it again (ВО23): `read` gave its text without it, and the program the person saves the file with reads it by
+    that mark; a text that has the mark itself - a copy's, read as it is - gets no second one. A file whose lines end
+    in CRLF keeps them (ВО85: `read` gives the lines without the CR, and the file the person keeps in Windows' way
+    came back with every line changed). The copies past the last KEEP_BACKUPS go after it; one another program holds
+    stays for the next write (ВО87: its PermissionError, the new text in place, made the callers take the file for not
+    written)."""
+    backup = backup or free_copy(path, now)
+    try:
+        shutil.copy2(path, backup)
+    except BaseException:
+        with contextlib.suppress(OSError):  # the name let go: an empty copy is none
+            backup.unlink()
+        raise
+    was = backup.read_bytes()  # the copy just made: the file as this write found it
+    marked = was.startswith(MARK)
+    if b"\r\n" in was and "\r" not in text:
+        text = text.replace("\n", "\r\n")
+    data = text.encode("utf-8")
+    partial = path.with_name(f"{path.name}.part")
+    partial.write_bytes(data if data.startswith(MARK) or not marked else MARK + data)
+    _replace(partial, path)
+    for old in backups(path)[:-KEEP_BACKUPS]:
+        try:
+            old.unlink(missing_ok=True)
+        except OSError as exc:
+            log.info("an old copy of the config stays for now: %s", exc)
+    return backup
 
 
 def restore(path: Path, backup: Path) -> None:
@@ -1196,7 +1307,7 @@ def _command_facts(view: dict[str, Any]) -> tuple[list[str], bool | None]:
     --chat-template-file, else its --chat-template (a template's text, or a built-in's name - that names no depth,
     its tools not known), else the one in its file's header; neither without Jinja (--no-jinja: llama.cpp's own
     formatting, which reads no reasoning_effort and no tools). Tools not known (None): a file that cannot be read."""
-    tokens = _TOKEN.findall(view["command"])
+    tokens = _words(view["command"])
 
     def value(flag: str) -> str | None:
         at = _flag(tokens, (flag,))
@@ -1321,7 +1432,7 @@ def server_command(text: str) -> str:
         except ConfigError:  # a block it cannot read (a proxy, no cmd): the next one may tell
             continue
         if runtimes.of(view) is runtimes.LLAMA:
-            program = next(t for t in _TOKEN.findall(view["command"]) if runtimes.LLAMA.program in t)
+            program = next(t for t in _words(view["command"]) if runtimes.LLAMA.program in t)
             return program if program.startswith(("'", '"')) else f'"{program}"' if " " in program else program
     raise ConfigError(tr("в config.yaml нет llama-server: сначала нужна сборка llama.cpp (мастер первого запуска)"))
 

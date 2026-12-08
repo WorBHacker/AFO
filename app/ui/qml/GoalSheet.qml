@@ -9,7 +9,6 @@ Sheet {
     objectName: "goalSheet"
     title: qsTr("Цель")
     iconName: "target"
-    width: Math.min(600, (parent ? parent.width : 960) * 0.92)
     readonly property var ed: Goal.editor
     readonly property bool filled: ed.drafted || (ed.criteria || []).length > 0 || (ed.objective || "") !== ""
 
@@ -28,13 +27,13 @@ Sheet {
         wrapMode: Text.Wrap
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     component Box: Rectangle {
         property alias area: inner
         width: parent.width
         height: Math.min(160, Math.max(64, inner.implicitHeight + 4))
-        radius: 6
+        radius: Theme.radius.md
         color: Theme.p.card
         border.color: inner.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
         ScrollView {
@@ -50,7 +49,7 @@ Sheet {
                 selectionColor: Theme.p.selection
                 selectedTextColor: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
                 padding: 8
                 background: null
             }
@@ -65,13 +64,15 @@ Sheet {
         area.placeholderText: qsTr("Своими словами: например, «пусть тесты в src проходят» или «вынеси расчёт цен в отдельный модуль»")
     }
     Row {
-        spacing: 10
+        spacing: Theme.gap.lg
         PlainButton {
             objectName: "goalDraft"
             kind: sheet.filled ? "plain" : "primary"
             iconName: "sparkle"
             enabled: !Goal.drafting
             text: Goal.drafting ? qsTr("Составляю…") : (sheet.filled ? qsTr("Составить заново") : qsTr("Составить договор"))
+            busy: Goal.drafting
+            busyKind: "lava"
             onClicked: { Goal.setField("wish", wishBox.area.text); Goal.draft() }
         }
         PlainButton {
@@ -90,7 +91,7 @@ Sheet {
         objectName: "goalContract"
         visible: sheet.filled
         width: parent.width
-        spacing: 10
+        spacing: Theme.gap.lg
 
         SectionTitle { text: qsTr("Цель") }
         Field {
@@ -159,7 +160,7 @@ Sheet {
             }
         }
         Row {
-            spacing: 8
+            spacing: Theme.gap.md
             PlainButton { objectName: "goalAddCommand"; iconName: "terminal"; text: qsTr("Команда"); onClicked: Goal.addCriterion("command") }
             PlainButton { objectName: "goalAddRule"; iconName: "chat"; text: qsTr("Правило словами"); onClicked: Goal.addCriterion("semantic") }
         }
@@ -183,12 +184,12 @@ Sheet {
 
         SectionTitle { text: qsTr("Пределы") }
         Row {
-            spacing: 10
+            spacing: Theme.gap.lg
             Repeater {
                 model: [{ id: "turns", label: qsTr("ходов") }, { id: "tokens", label: qsTr("тыс. токенов") }, { id: "minutes", label: qsTr("минут") }]
                 delegate: Row {
                     required property var modelData
-                    spacing: 6
+                    spacing: Theme.gap.sm
                     Field {
                         objectName: "goalLimit_" + modelData.id
                         width: 70
@@ -200,7 +201,7 @@ Sheet {
                         text: modelData.label
                         color: Theme.p.text_soft
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                         anchors.verticalCenter: parent.verticalCenter
                     }
                 }
@@ -239,7 +240,7 @@ Sheet {
             text: (sheet.ed.notes || []).join("\n")
             color: Theme.p.warn
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
     }
 
@@ -251,10 +252,10 @@ Sheet {
         text: Goal.error
         color: Theme.p.error
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
     Row {
-        spacing: 10
+        spacing: Theme.gap.lg
         visible: sheet.filled
         PlainButton {
             id: startButton
@@ -263,6 +264,7 @@ Sheet {
             iconName: "play"
             enabled: !Goal.starting && !Goal.drafting
             text: Goal.starting ? qsTr("Запускаю…") : qsTr("Подтвердить и запустить")
+            busy: Goal.starting
             onClicked: { startButton.forceActiveFocus(); sheet.save(); Goal.start() }
         }
         PlainButton { text: qsTr("Отмена"); onClicked: sheet.close() }

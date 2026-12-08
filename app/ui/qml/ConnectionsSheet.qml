@@ -6,99 +6,124 @@ import QtQuick.Dialogs
 // come back out - the sheet shows whether one is set and, while open, its last four characters. A key file (Vertex
 // AI's service account, stage 30) is chosen on disk. Closing the sheet locks it; ten minutes without a change lock
 // it too.
-Sheet {
+SettingsPage {
     id: sheet
     objectName: "connectionsSheet"
     title: qsTr("Подключения")
     iconName: "key"
-    width: Math.min(600, (parent ? parent.width : 960) * 0.92)
+    navName: "settings_connections"
     onAboutToShow: { Services.load(); Mcp.load(); Mail.load(); AgentKeys.load() }
-    onClosed: Services.lock()
+    onClosed: { Services.lock(); clearTyped() }
+
+    // what was typed and not saved goes with the closed sheet (the settings' audit, Н33): the sheet lives on, hidden,
+    // and a key or a password left in a field was back at the next opening
+    signal cleared()
+    function clearTyped() {
+        first.text = ""; again.text = ""; password.text = ""
+        oldPassword.text = ""; newPassword.text = ""; newAgain.text = ""
+        mailSection.clear(); keysSection.clear(); mcpSection.clear()
+        cleared()
+    }
 
     component Note: Text {
         width: parent.width
         wrapMode: Text.Wrap
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 
-    Note {
-        text: Qt.platform.os === "osx"
-              ? qsTr("Ключи и токены хранятся в Связке ключей и не выходят из хаба: окно видит только, задан ли ключ. Менять их можно по паролю подключений.")
-              : qsTr("Ключи и токены хранятся в диспетчере учётных данных Windows и не выходят из хаба: окно видит только, задан ли ключ. Менять их можно по паролю подключений.")
-    }
+    // where the keys are kept - said under «Подробнее» of the password's row, whatever its state
+    readonly property string kept: Qt.platform.os === "osx"
+        ? qsTr("Ключи и токены хранятся в Связке ключей и не выходят из хаба: окно видит только, задан ли ключ. Менять их можно по паролю подключений.")
+        : qsTr("Ключи и токены хранятся в диспетчере учётных данных Windows и не выходят из хаба: окно видит только, задан ли ключ. Менять их можно по паролю подключений.")
+    readonly property string forgot: qsTr("Забыли пароль — в консоли python -m hub connections reset: он сбросится вместе со всеми сохранёнными подключениями, их нужно будет ввести заново.")
 
-    // ---------- the first time: a password ----------
-    Column {
-        visible: Services.state === "new"
-        width: parent.width
-        spacing: 8
-        SectionTitle { text: qsTr("Придумайте пароль подключений") }
-        Note { text: qsTr("Он нужен, чтобы добавить, заменить или удалить ключ и привязать Telegram. Не короче 6 символов.") }
-        Field {
-            id: first
-            objectName: "newPassword"
-            width: parent.width
-            echoMode: TextInput.Password
-            placeholderText: qsTr("Пароль")
+    SettingCard {
+        // ---------- the first time: a password ----------
+        SettingRow {
+            visible: Services.state === "new"
+            below: true
+            title: qsTr("Придумайте пароль подключений")
+            hint: qsTr("Не короче 6 символов")
+            more: qsTr("Он нужен, чтобы добавить, заменить или удалить ключ и привязать Telegram.") + " " + sheet.kept
+            Column {
+                width: parent.width
+                spacing: Theme.gap.md
+                Field {
+                    id: first
+                    objectName: "newPassword"
+                    width: parent.width
+                    echoMode: TextInput.Password
+                    placeholderText: qsTr("Пароль")
+                }
+                Field {
+                    id: again
+                    objectName: "newPasswordAgain"
+                    width: parent.width
+                    echoMode: TextInput.Password
+                    placeholderText: qsTr("Ещё раз")
+                    onAccepted: if (create.enabled) create.clicked()  // clicked() itself fires past `enabled` (Н42 d)
+                }
+                PlainButton {
+                    id: create
+                    objectName: "createPassword"
+                    kind: "primary"
+                    iconName: "lock"
+                    text: qsTr("Задать пароль")
+                    enabled: !Services.busy
+                    waitsFor: first
+                    onClicked: { Services.createPassword(first.text, again.text); first.text = ""; again.text = "" }
+                }
+            }
         }
-        Field {
-            id: again
-            objectName: "newPasswordAgain"
-            width: parent.width
-            echoMode: TextInput.Password
-            placeholderText: qsTr("Ещё раз")
-            onAccepted: create.clicked()
-        }
-        PlainButton {
-            id: create
-            objectName: "createPassword"
-            kind: "primary"
-            iconName: "lock"
-            text: qsTr("Задать пароль")
-            enabled: first.text !== "" && !Services.busy
-            onClicked: { Services.createPassword(first.text, again.text); first.text = ""; again.text = "" }
-        }
-    }
 
-    // ---------- locked ----------
-    Row {
-        visible: Services.state === "locked"
-        width: parent.width
-        spacing: 8
-        Field {
-            id: password
-            objectName: "unlockPassword"
-            width: parent.width - open.width - 8
-            echoMode: TextInput.Password
-            placeholderText: qsTr("Пароль подключений")
-            onAccepted: open.clicked()
+        // ---------- locked ----------
+        SettingRow {
+            visible: Services.state === "locked"
+            below: true
+            title: qsTr("Подключения закрыты")
+            hint: qsTr("Откройте их паролем, чтобы менять ключи")
+            more: sheet.kept + " " + sheet.forgot
+            Row {
+                width: parent.width
+                spacing: Theme.gap.md
+                Field {
+                    id: password
+                    objectName: "unlockPassword"
+                    width: parent.width - open.width - 8
+                    echoMode: TextInput.Password
+                    placeholderText: qsTr("Пароль подключений")
+                    onAccepted: if (open.enabled) open.clicked()
+                }
+                PlainButton {
+                    id: open
+                    objectName: "unlock"
+                    kind: "primary"
+                    iconName: "lock"
+                    text: qsTr("Открыть")
+                    enabled: !Services.busy
+                    waitsFor: password
+                    onClicked: { Services.unlock(password.text); password.text = "" }
+                }
+            }
         }
-        PlainButton {
-            id: open
-            objectName: "unlock"
-            kind: "primary"
-            iconName: "lock"
-            text: qsTr("Открыть")
-            enabled: password.text !== "" && !Services.busy
-            onClicked: { Services.unlock(password.text); password.text = "" }
-        }
-    }
 
-    // ---------- open ----------
-    Row {
-        visible: Services.state === "open"
-        spacing: 10
-        Rectangle { width: 7; height: 7; radius: 3.5; color: Theme.p.ok; anchors.verticalCenter: parent.verticalCenter }
-        Text {
-            text: qsTr("Открыто · закроется через 10 минут без изменений")
-            color: Theme.p.text_soft
-            font.family: Theme.uiFont
-            font.pixelSize: 13
-            anchors.verticalCenter: parent.verticalCenter
+        // ---------- open ----------
+        SettingRow {
+            visible: Services.state === "open"
+            title: qsTr("Открыто")
+            hint: qsTr("Закроется через 10 минут без изменений")
+            more: sheet.kept
+            PlainButton { iconName: "lock"; text: qsTr("Закрыть"); onClicked: Services.lock() }
         }
-        PlainButton { iconName: "lock"; text: qsTr("Закрыть"); onClicked: Services.lock() }
+
+        // ---------- the hub has not said yet ----------
+        SettingRow {
+            visible: Services.state === "loading"
+            title: qsTr("Читаю подключения…")
+            waiting: true
+        }
     }
 
     Text {
@@ -109,7 +134,7 @@ Sheet {
         text: Services.storageWarning
         color: Theme.p.error
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
 
     Text {
@@ -120,219 +145,239 @@ Sheet {
         text: Services.error
         color: Theme.p.error
         font.family: Theme.uiFont
-        font.pixelSize: 13
+        font.pixelSize: Theme.font.md
     }
 
     // ---------- the connections ----------
-    Repeater {
-        model: Services.items
-        delegate: Column {
-            id: entry
-            required property var modelData
-            width: parent ? parent.width : 400
-            spacing: 6
-            topPadding: 8
+    // (step О9) rows changed in place, by name: a list handed over whole made every row anew at a row's change, and
+    // what was typed in another row's field went
+    SettingCard {
+        title: qsTr("Ключи и адреса")
+        Repeater {
+            model: Services.itemModel
+            delegate: Column {
+                id: entry
+                required property var row
+                readonly property bool settingRow: true  // the settings' search finds it by its title (Д2.6)
+                readonly property string title: row.title || ""
+                readonly property string hint: row.purpose || ""
+                readonly property string more: ""
+                x: 16
+                width: (parent ? parent.width : 400) - 32
+                spacing: Theme.gap.sm
+                topPadding: entry.y > 0 ? 0 : 14  // below the hairline of the one above
+                bottomPadding: 14
 
-            Rectangle { width: parent.width; height: 1; color: Theme.p.hairline }
-            Row {
-                spacing: 8
+                Rectangle { visible: entry.y > 0; width: parent.width; height: 1; color: Theme.p.hairline }
+                Item { visible: entry.y > 0; width: 1; height: 6 }
+                Row {
+                    spacing: Theme.gap.md
+                    Text {
+                        id: entryTitle
+                        width: Math.max(0, Math.min(implicitWidth, entry.width * 0.7))
+                        elide: Text.ElideRight
+                        text: entry.row.title
+                        color: Theme.p.text
+                        font.family: Theme.uiFont
+                        font.pixelSize: Theme.font.md
+                    }
+                    Rectangle {
+                        width: 7; height: 7; radius: height / 2
+                        color: entry.row.set ? Theme.p.ok : Theme.p.faint
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        width: Math.max(0, Math.min(implicitWidth, entry.width - entryTitle.width - 23))
+                        elide: Text.ElideRight
+                        text: entry.row.status
+                        color: Theme.p.text_soft
+                        font.family: Theme.uiFont
+                        font.pixelSize: Theme.font.md
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+                Note { text: entry.row.purpose }
                 Text {
-                    id: entryTitle
-                    width: Math.max(0, Math.min(implicitWidth, entry.width * 0.7))
-                    elide: Text.ElideRight
-                    text: entry.modelData.title
-                    color: Theme.p.text
+                    text: qsTr("Где взять →")
+                    color: Theme.p.accent
                     font.family: Theme.uiFont
-                    font.pixelSize: 14
-                    font.weight: Font.DemiBold
-                }
-                Rectangle {
-                    width: 7; height: 7; radius: 3.5
-                    color: entry.modelData.set ? Theme.p.ok : Theme.p.faint
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-                Text {
-                    width: Math.max(0, Math.min(implicitWidth, entry.width - entryTitle.width - 23))
-                    elide: Text.ElideRight
-                    text: entry.modelData.status
-                    color: Theme.p.text_soft
-                    font.family: Theme.uiFont
-                    font.pixelSize: 13
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-            }
-            Note { text: entry.modelData.purpose }
-            Text {
-                text: qsTr("Где взять →")
-                color: Theme.p.accent
-                font.family: Theme.uiFont
-                font.pixelSize: 12
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: Services.openSite(entry.modelData.name)
-                }
-            }
-            PlainButton {
-                objectName: "pickFile_" + entry.modelData.name
-                visible: Services.state === "open" && entry.modelData.file
-                kind: "primary"
-                iconName: "folder"
-                text: entry.modelData.set ? qsTr("Заменить файл ключа…") : qsTr("Выбрать файл ключа…")
-                enabled: !Services.busy
-                onClicked: { keyFile.connection = entry.modelData.name; keyFile.open() }
-            }
-            Row {
-                visible: Services.state === "open" && !entry.modelData.file
-                width: parent.width
-                spacing: 8
-                Field {
-                    id: value
-                    objectName: "value_" + entry.modelData.name
-                    width: parent.width - save.width - 8
-                    echoMode: entry.modelData.secret ? TextInput.Password : TextInput.Normal
-                    placeholderText: entry.modelData.set ? qsTr("Новое значение, чтобы заменить") : entry.modelData.hint
-                    onAccepted: save.clicked()
+                    font.pixelSize: Theme.font.sm
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: Services.openSite(entry.row.name)
+                    }
                 }
                 PlainButton {
-                    id: save
-                    objectName: "save_" + entry.modelData.name
+                    objectName: "pickFile_" + entry.row.name
+                    visible: Services.state === "open" && entry.row.file
                     kind: "primary"
-                    text: qsTr("Сохранить")
-                    enabled: value.text.trim() !== "" && !Services.busy
-                    onClicked: { Services.save(entry.modelData.name, value.text); value.text = "" }
-                }
-            }
-            Flow {
-                visible: Services.state === "open" && entry.modelData.set
-                width: parent.width
-                spacing: 8
-                PlainButton {
-                    iconName: "refresh"
-                    text: qsTr("Проверить")
+                    iconName: "folder"
+                    text: entry.row.set ? qsTr("Заменить файл ключа…") : qsTr("Выбрать файл ключа…")
                     enabled: !Services.busy
-                    onClicked: Services.check(entry.modelData.name)
+                    onClicked: { keyFile.connection = entry.row.name; keyFile.open() }
                 }
-                PlainButton {
-                    kind: "danger"
-                    iconName: "trash"
-                    text: qsTr("Удалить")
-                    onClicked: Services.remove(entry.modelData.name)
-                }
-                PlainButton {
-                    objectName: "chooseModels"
-                    visible: entry.modelData.choose
-                    iconName: "cpu"
-                    text: qsTr("Модели…")
-                    onClicked: Services.openModels(entry.modelData.name)
-                }
-                PlainButton {
-                    visible: entry.modelData.telegram
-                    iconName: "chat"
-                    text: Services.telegramLinked ? qsTr("Привязать другой чат") : qsTr("Привязать чат")
-                    onClicked: Services.linkTelegram()
-                }
-                PlainButton {
-                    visible: entry.modelData.telegram && Services.telegramLinked
-                    text: qsTr("Отвязать")
-                    onClicked: Services.unlinkTelegram()
-                }
-            }
-            Column {
-                objectName: "modelChooser"
-                visible: Services.state === "open" && Services.choosing === entry.modelData.name
-                width: parent.width
-                spacing: 6
-                Field {
+                Row {
+                    visible: Services.state === "open" && !entry.row.file
                     width: parent.width
-                    placeholderText: qsTr("Поиск: например, deepseek, gpt, qwen coder")
-                    onTextChanged: Services.filterModels(text)
+                    spacing: Theme.gap.md
+                    Field {
+                        id: value
+                        objectName: "value_" + entry.row.name
+                        width: parent.width - save.width - 8
+                        echoMode: entry.row.secret ? TextInput.Password : TextInput.Normal
+                        placeholderText: entry.row.set ? qsTr("Новое значение, чтобы заменить") : entry.row.hint
+                        onAccepted: if (save.enabled) save.clicked()
+                        Connections { target: sheet; function onCleared() { value.text = "" } }
+                        // emptied when the hub has it: a refused save (the ticket lapsed) keeps the key typed (Н34)
+                        Connections {
+                            target: Services
+                            function onSaved(name) { if (name === entry.row.name) value.text = "" }
+                        }
+                    }
+                    PlainButton {
+                        id: save
+                        objectName: "save_" + entry.row.name
+                        kind: "primary"
+                        text: qsTr("Сохранить")
+                        enabled: !Services.busy
+                        waitsFor: value
+                        onClicked: Services.save(entry.row.name, value.text)
+                    }
                 }
-                Note { text: Services.choicesNote }
-                Repeater {
-                    model: Services.choosing === entry.modelData.name ? Services.choices : []
-                    delegate: AbstractButton {
-                        id: choice
-                        required property var modelData
-                        width: parent ? parent.width : 400
-                        implicitHeight: 40
-                        hoverEnabled: true
-                        onClicked: Services.toggleModel(modelData.id)
-                        background: Rectangle { radius: 6; color: choice.hovered ? Theme.p.item_hover : "transparent" }
-                        contentItem: Item {
-                            Rectangle {
-                                x: 6
-                                width: 14
-                                height: 14
-                                radius: 3
-                                anchors.verticalCenter: parent.verticalCenter
-                                color: choice.modelData.picked ? Theme.p.accent : "transparent"
-                                border.color: choice.modelData.picked ? Theme.p.accent : Theme.p.hairline_strong
-                                Icon {
-                                    anchors.centerIn: parent
-                                    visible: choice.modelData.picked
-                                    name: "check"
-                                    size: 11
-                                    tint: Theme.p.on_accent
+                Flow {
+                    visible: Services.state === "open" && entry.row.set
+                    width: parent.width
+                    spacing: Theme.gap.md
+                    PlainButton {
+                        iconName: "refresh"
+                        text: qsTr("Проверить")
+                        enabled: !Services.busy
+                        onClicked: Services.check(entry.row.name)
+                    }
+                    PlainButton {
+                        kind: "danger"
+                        iconName: "trash"
+                        text: qsTr("Удалить")
+                        onClicked: Services.remove(entry.row.name)
+                    }
+                    PlainButton {
+                        objectName: "chooseModels"
+                        visible: entry.row.choose
+                        iconName: "cpu"
+                        text: qsTr("Модели…")
+                        onClicked: Services.openModels(entry.row.name)
+                    }
+                    PlainButton {
+                        visible: entry.row.telegram
+                        iconName: "chat"
+                        text: Services.telegramLinked ? qsTr("Привязать другой чат") : qsTr("Привязать чат")
+                        onClicked: Services.linkTelegram()
+                    }
+                    PlainButton {
+                        visible: entry.row.telegram && Services.telegramLinked
+                        text: qsTr("Отвязать")
+                        onClicked: Services.unlinkTelegram()
+                    }
+                }
+                Column {
+                    objectName: "modelChooser"
+                    visible: Services.state === "open" && Services.choosing === entry.row.name
+                    width: parent.width
+                    spacing: Theme.gap.sm
+                    Field {
+                        width: parent.width
+                        placeholderText: qsTr("Поиск: например, deepseek, gpt, qwen coder")
+                        onTextChanged: Services.filterModels(text)
+                    }
+                    Note { text: Services.choicesNote; leftPadding: choicesDots.room; WaitDots { id: choicesDots } }
+                    Repeater {
+                        model: Services.choosing === entry.row.name ? Services.choices : []
+                        delegate: AbstractButton {
+                            id: choice
+                            required property var modelData
+                            width: parent ? parent.width : 400
+                            implicitHeight: 40
+                            hoverEnabled: true
+                            onClicked: Services.toggleModel(modelData.id)
+                            background: Rectangle { radius: Theme.radius.md; color: choice.hovered ? Theme.p.item_hover : "transparent" }
+                            contentItem: Item {
+                                Rectangle {
+                                    x: 6
+                                    width: 14
+                                    height: 14
+                                    radius: Theme.radius.xs
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: choice.modelData.picked ? Theme.p.accent : "transparent"
+                                    border.color: choice.modelData.picked ? Theme.p.accent : Theme.p.hairline_strong
+                                    Icon {
+                                        anchors.centerIn: parent
+                                        visible: choice.modelData.picked
+                                        name: "check"
+                                        size: 11
+                                        tint: Theme.p.on_accent
+                                    }
                                 }
-                            }
-                            Column {
-                                x: 28
-                                width: parent.width - 32
-                                anchors.verticalCenter: parent.verticalCenter
-                                Text {
-                                    width: parent.width
-                                    elide: Text.ElideRight
-                                    text: choice.modelData.name
-                                    color: Theme.p.text
-                                    font.family: Theme.uiFont
-                                    font.pixelSize: 13
-                                }
-                                Text {
-                                    width: parent.width
-                                    elide: Text.ElideRight
-                                    text: choice.modelData.note
-                                    color: Theme.p.faint
-                                    font.family: Theme.uiFont
-                                    font.pixelSize: 11
+                                Column {
+                                    x: 28
+                                    width: parent.width - 32
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    Text {
+                                        width: parent.width
+                                        elide: Text.ElideRight
+                                        text: choice.modelData.name
+                                        color: Theme.p.text
+                                        font.family: Theme.uiFont
+                                        font.pixelSize: Theme.font.md
+                                    }
+                                    Text {
+                                        width: parent.width
+                                        elide: Text.ElideRight
+                                        text: choice.modelData.note
+                                        color: Theme.p.faint
+                                        font.family: Theme.uiFont
+                                        font.pixelSize: Theme.font.xs
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                Row {
-                    spacing: 8
-                    PlainButton {
-                        objectName: "saveModels"
-                        kind: "primary"
-                        text: qsTr("Сохранить выбор (%1)").arg(Services.pickedCount)
-                        enabled: !Services.busy
-                        onClicked: Services.saveModels()
+                    Row {
+                        spacing: Theme.gap.md
+                        PlainButton {
+                            objectName: "saveModels"
+                            kind: "primary"
+                            text: qsTr("Сохранить выбор (%1)").arg(Services.pickedCount)
+                            enabled: !Services.busy
+                            onClicked: Services.saveModels()
+                        }
+                        PlainButton { text: qsTr("Отмена"); onClicked: Services.closeModels() }
                     }
-                    PlainButton { text: qsTr("Отмена"); onClicked: Services.closeModels() }
                 }
-            }
-            Text {
-                visible: entry.modelData.note !== ""
-                width: parent.width
-                wrapMode: Text.Wrap
-                text: entry.modelData.note
-                color: entry.modelData.noteOk ? Theme.p.ok : Theme.p.error
-                font.family: Theme.uiFont
-                font.pixelSize: 12
-            }
-            Text {
-                visible: entry.modelData.telegram && (Services.linkCode !== "" || entry.modelData.set)
-                width: parent.width
-                wrapMode: Text.Wrap
-                textFormat: Text.StyledText
-                text: Services.linkCode !== ""
-                      ? qsTr("Отправьте своему боту в Telegram: <b>/link %1</b> — код действует 10 минут").arg(Services.linkCode)
-                      : Services.telegramLinked ? qsTr("Чат привязан: подтверждения приходят и на телефон")
-                                                   : qsTr("Чат не привязан")
-                color: Theme.p.text_soft
-                font.family: Theme.uiFont
-                font.pixelSize: 12
+                Text {
+                    visible: entry.row.note !== ""
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    text: entry.row.note
+                    leftPadding: entryDots.room
+                    WaitDots { id: entryDots }
+                    color: entry.row.noteOk ? Theme.p.ok : Theme.p.error
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.sm
+                }
+                Text {
+                    visible: entry.row.telegram && (Services.linkCode !== "" || entry.row.set)
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    textFormat: Text.StyledText
+                    text: Services.linkCode !== ""
+                          ? qsTr("Отправьте своему боту в Telegram: <b>/link %1</b> — код действует 10 минут").arg(Services.linkCode)
+                          : Services.telegramLinked ? qsTr("Чат привязан: подтверждения приходят и на телефон")
+                                                       : qsTr("Чат не привязан")
+                    color: Theme.p.text_soft
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.sm
+                }
             }
         }
     }
@@ -347,36 +392,60 @@ Sheet {
     }
 
     // ---------- the agent's mailbox (9.4b) ----------
-    MailSection { width: parent.width }
-
-    // ---------- the user's API keys for the agent (9.4b) ----------
-    KeysSection { width: parent.width }
-
-    // ---------- outside MCP servers (9.5) ----------
-    McpSection { width: parent.width }
-
-    // ---------- the password itself ----------
-    Column {
-        visible: Services.state === "open"
-        width: parent.width
-        spacing: 8
-        Rectangle { width: parent.width; height: 1; color: Theme.p.hairline }
-        SectionTitle { text: qsTr("Сменить пароль") }
-        Field { id: oldPassword; width: parent.width; echoMode: TextInput.Password; placeholderText: qsTr("Текущий пароль") }
-        Field { id: newPassword; width: parent.width; echoMode: TextInput.Password; placeholderText: qsTr("Новый пароль") }
-        Field { id: newAgain; width: parent.width; echoMode: TextInput.Password; placeholderText: qsTr("Новый ещё раз") }
-        PlainButton {
-            text: qsTr("Сменить пароль")
-            enabled: oldPassword.text !== "" && newPassword.text !== "" && !Services.busy
-            onClicked: {
-                Services.changePassword(oldPassword.text, newPassword.text, newAgain.text)
-                oldPassword.text = ""; newPassword.text = ""; newAgain.text = ""
-            }
+    SettingCard {
+        title: qsTr("Почта для агента")
+        SettingRow {
+            below: true
+            hint: qsTr("Агент читает письма и отправляет их только после вашего «да»")
+            more: qsTr("Любой ящик по IMAP и SMTP с паролем приложения (его делают в настройках почты: Яндекс, Gmail, Mail.ru, Outlook). Письма читает только локальная модель, а отправку агент каждый раз спрашивает у вас.")
+            MailSection { id: mailSection; width: parent.width }
         }
     }
-    Note {
-        visible: Services.state !== "new"
-        color: Theme.p.faint
-        text: qsTr("Забыли пароль — в консоли python -m hub connections reset: он сбросится вместе со всеми сохранёнными подключениями, их нужно будет ввести заново.")
+
+    // ---------- the user's API keys for the agent (9.4b) ----------
+    SettingCard {
+        title: qsTr("Ключи API для агента")
+        SettingRow {
+            below: true
+            hint: qsTr("Ключ уходит только на свой сайт, модель его не видит")
+            more: qsTr("Для сервисов, к которым агент обращается сам (погода, задачи, CRM): ключ уходит только на свой сайт в указанном заголовке, модель его не видит, а сайт, который вернул бы ключ в ответе, его не покажет.")
+            KeysSection { id: keysSection; width: parent.width }
+        }
+    }
+
+    // ---------- outside MCP servers (9.5) ----------
+    SettingCard {
+        title: qsTr("Серверы MCP")
+        SettingRow {
+            below: true
+            hint: qsTr("Инструменты внешних программ — новым чатам и задачам агента")
+            more: qsTr("Внешние серверы MCP дают свои инструменты новым чатам и задачам агента. Сервер — программа, она работает от вашего имени: добавляйте только те, которым доверяете. Что только читает — без вопроса; остальное — через подтверждение, как велит класс действия инструмента.")
+            McpSection { id: mcpSection; width: parent.width }
+        }
+    }
+
+    // ---------- the password itself ----------
+    SettingCard {
+        visible: Services.state === "open"
+        SettingRow {
+            below: true
+            title: qsTr("Сменить пароль")
+            more: sheet.forgot
+            Column {
+                width: parent.width
+                spacing: Theme.gap.md
+                Field { id: oldPassword; width: parent.width; echoMode: TextInput.Password; placeholderText: qsTr("Текущий пароль") }
+                Field { id: newPassword; width: parent.width; echoMode: TextInput.Password; placeholderText: qsTr("Новый пароль") }
+                Field { id: newAgain; width: parent.width; echoMode: TextInput.Password; placeholderText: qsTr("Новый ещё раз") }
+                PlainButton {
+                    text: qsTr("Сменить пароль")
+                    enabled: oldPassword.text !== "" && newPassword.text !== "" && !Services.busy
+                    onClicked: {
+                        Services.changePassword(oldPassword.text, newPassword.text, newAgain.text)
+                        oldPassword.text = ""; newPassword.text = ""; newAgain.text = ""
+                    }
+                }
+            }
+        }
     }
 }

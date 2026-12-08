@@ -17,14 +17,22 @@ closed to whatever the page asks for as well - a frame, a script's request, a re
 (`closed`).
 
 A Mac has no Edge of its own (M5.3в): Edge from a folder of programs, else Google Chrome - the same program inside, the
-same switches, and the Keychain not asked (`QUIET`: Chrome's passwords' key, a window of the Mac's own)."""
+same switches, and the Keychain not asked (`QUIET`: Chrome's passwords' key, a window of the Mac's own).
+
+ВО74: the server's address has a mark of the picture's own as the first part of its path, and its first answer gives
+Edge the mark as a cookie (for addresses from the root, `/assets/app.js`): another program of this computer that
+finds the port while the page is drawn gets nothing. A text file it gives goes through the secret filter - a key in
+an ordinary file is not drawn. The ports of the models' own servers - the programs llama-swap started - are closed
+as AFO's are, read from the system's list of connections: llama-swap is asked nothing."""
 
 from __future__ import annotations
 
 import contextlib
+import hmac
 import logging
 import mimetypes
 import os
+import secrets
 import shutil
 import socket
 import socketserver
@@ -43,7 +51,7 @@ from urllib.parse import quote, unquote, urlsplit
 import psutil
 
 from .projects import ProjectError, resolve_inside, secret_file
-from .secret_filter import is_secret_file
+from .secret_filter import clean, is_secret_file
 
 log = logging.getLogger("hub.snapshot")
 
@@ -66,8 +74,13 @@ CHUNK = 64 * 1024  # of a file, at a time
 NO_FILE = "no such file"
 SECRET = "a file of secrets: it is not shown"
 OUTSIDE = "not a file of the project: it is not shown"
-REFUSALS = (NO_FILE, SECRET, OUTSIDE)
+TOO_BIG = "a text file too big to be looked through for keys: it is not shown"
+REFUSALS = (NO_FILE, SECRET, OUTSIDE, TOO_BIG)
 TYPES = mimetypes.MimeTypes()  # Python's own table: the registry of Windows may call .js text/plain
+COOKIE = "afo-page"  # the picture's mark, for the page's addresses from the root (ВО74)
+TEXT_MAX = 8 * 1024 * 1024  # a text file is read whole to go through the secret filter (ВО74): no bigger one is given
+BINARY = frozenset({"application/octet-stream", "application/wasm", "application/pdf", "application/zip",
+                    "application/gzip", "application/x-tar", "application/vnd.ms-fontobject"})  # fmt: skip
 
 PAGE_SNAPSHOT: dict[str, Any] = {
     "name": "page_snapshot",
@@ -215,7 +228,8 @@ class Files:
 
     def __init__(self, root: Path):
         self.root = root.resolve()
-        self.refused: list[tuple[str, str]] = []  # (the path asked for, why not)
+        self.refused: list[tuple[str, str]] = []  # (the path asked for, without the mark; why not)
+        self.mark = secrets.token_urlsafe(16)  # the first part of the page's address: no other program knows it
         files = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -242,8 +256,20 @@ class Files:
             raise
 
     def address(self, rel: str) -> str:
-        """The address of a file inside the root, for Edge."""
-        return f"http://{HOST}:{self.port}/{quote(rel)}"
+        """The address of a file inside the root, for Edge: after the picture's mark."""
+        return f"http://{HOST}:{self.port}/{self.mark}/{quote(rel)}"
+
+    def _unmarked(self, request: BaseHTTPRequestHandler) -> tuple[str, bool]:
+        """The path a request asks for inside the server, and whether it is the picture's own (ВО74): its path
+        begins with the mark, or it carries the cookie the page's first answer gave Edge - an address from the root."""
+        path, mark = request.path, f"/{self.mark}"
+        if path == mark or path.startswith(mark + "/"):
+            return path[len(mark) :] or "/", True
+        for part in request.headers.get("Cookie", "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == COOKIE and hmac.compare_digest(value.encode(), self.mark.encode()):
+                return path, True
+        return path, False
 
     def close(self) -> None:
         """The server is gone: nothing listens on its port, its thread has ended, its open connections are cut."""
@@ -285,34 +311,67 @@ class Files:
             return NO_FILE
 
     def _answer(self, request: BaseHTTPRequestHandler, *, body: bool) -> None:
-        found = self.find(request.headers.get("Host", ""), request.path)
+        path, ours = self._unmarked(request)
+        if ours:
+            found = self.find(request.headers.get("Host", ""), path)
+        else:  # (ВО74) another program, or a page that is not this picture's: Edge's icon only
+            found = NO_FILE if path == "/favicon.ico" else OUTSIDE
         opened = None
         if isinstance(found, Path):
             try:
                 opened = found.open("rb")
             except OSError:  # another program holds it, or it went meanwhile
                 found = NO_FILE
-        if opened is None:
-            if found != NO_FILE:
-                self.refused.append((request.path, str(found)))
-                log.warning("a page asked its server for %s: %s", request.path, found)
-            icon = found == NO_FILE and request.path == "/favicon.ico"  # Edge's own question, not the page's
-            request.send_response(204 if icon else 404, None if icon else str(found))
-            request.send_header("Content-Length", "0")
-            request.end_headers()
-            return
-        with opened:
-            left = os.fstat(opened.fileno()).st_size
-            kind, packed = TYPES.guess_type(found.name)
+        with opened or contextlib.nullcontext():
+            kind, packed = TYPES.guess_type(found.name) if isinstance(found, Path) else (None, None)
+            text = _text(opened, kind, packed) if opened is not None else None
+            if text == TOO_BIG:
+                found, opened = TOO_BIG, None
+            if opened is None:
+                if found != NO_FILE:
+                    self.refused.append((path, str(found)))
+                    log.warning("a page asked its server for %s: %s", path, found)
+                icon = found == NO_FILE and path == "/favicon.ico"  # Edge's own question, not the page's
+                request.send_response(204 if icon else 404, None if icon else str(found))
+                request.send_header("Content-Length", "0")
+                request.end_headers()
+                return
+            left = len(text) if isinstance(text, bytes) else os.fstat(opened.fileno()).st_size
             request.send_response(200)
             if kind and not packed:  # else Edge looks at the bytes, as it did with a file
                 request.send_header("Content-Type", kind)
             request.send_header("Content-Length", str(left))
             request.send_header("Cache-Control", "no-store")
+            if request.path.startswith(f"/{self.mark}"):  # the page's own addresses from the root come with it
+                request.send_header("Set-Cookie", f"{COOKIE}={self.mark}; Path=/; HttpOnly; SameSite=Strict")
             request.end_headers()
+            if isinstance(text, bytes):
+                if body:
+                    request.wfile.write(text)
+                return
             while body and left > 0 and (piece := opened.read(min(CHUNK, left))):
                 request.wfile.write(piece)
                 left -= len(piece)
+
+
+def _text(opened: Any, kind: str | None, packed: str | None) -> bytes | str | None:
+    """A text file's bytes as the page gets them - through the secret filter (ВО74): a key in an ordinary file was
+    given as it was, and drawn -, TOO_BIG for one too big to look through, None for a file given as it is (a picture,
+    a font, anything with a NUL in its first 8 KB)."""
+    if packed or (kind is not None and kind != "image/svg+xml"
+                  and (kind.startswith(("image/", "audio/", "video/", "font/")) or kind in BINARY)):  # fmt: skip
+        return None
+    head = opened.read(8192)
+    if b"\0" in head:
+        opened.seek(0)
+        return None
+    if os.fstat(opened.fileno()).st_size > TEXT_MAX:
+        return TOO_BIG
+    data = head + opened.read()
+    try:
+        return clean(data.decode("utf-8")).encode("utf-8")
+    except UnicodeDecodeError:  # another code page: its letters stay as they are, a key is ASCII
+        return clean(data.decode("latin-1")).encode("latin-1", "replace")
 
 
 @contextlib.contextmanager
@@ -334,9 +393,27 @@ def served(page: str | FilePage) -> Iterator[str]:
 
 def closed(own_ports: Iterable[int]) -> list[str]:
     """Edge's flag that closes AFO's own ports (the hub's, llama-swap's) to whatever a page asks for - a frame, a
-    script's request, a redirect - under any name of this computer: such a host is «not found»."""
-    rules = ", ".join(f"MAP *:{port} ~NOTFOUND" for port in sorted(set(own_ports)))
+    script's request, a redirect - under any name of this computer: such a host is «not found». The models' own
+    servers llama-swap started are closed too (ВО74)."""
+    ports = set(own_ports)
+    rules = ", ".join(f"MAP *:{port} ~NOTFOUND" for port in sorted(ports | started_by(ports)))
     return [f"--host-resolver-rules={rules}"] if rules else []
+
+
+def started_by(ports: set[int]) -> set[int]:
+    """The ports the programs started by whoever listens on `ports` listen on - llama-swap's models' own servers
+    (llama-server, sd-server), which a page could reach as it could llama-swap (ВО74). The hub itself is not looked
+    into: what its terminals start is the person's. From the system's list of connections: nobody is asked."""
+    try:
+        listening = [c for c in psutil.net_connections(kind="tcp") if c.status == psutil.CONN_LISTEN and c.pid]
+    except psutil.Error, OSError:
+        return set()
+    holders = {c.pid for c in listening if c.laddr and c.laddr.port in ports and c.pid != os.getpid()}
+    family: set[int] = set()
+    for pid in holders:
+        with contextlib.suppress(psutil.Error):
+            family |= {child.pid for child in psutil.Process(pid).children(recursive=True)}
+    return {c.laddr.port for c in listening if c.pid in family and c.laddr}
 
 
 def page_file(root: Path, path: Any) -> FilePage:

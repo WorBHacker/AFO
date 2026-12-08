@@ -8,6 +8,8 @@ The hub does the work (hub/model_install.py); this only shows it and asks. Words
 
 from __future__ import annotations
 
+import logging
+import math
 import os
 import sys
 from functools import partial
@@ -18,8 +20,10 @@ from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
 
 from common import kept_json
 from common.i18n import N_, decimal, language, tr
-from common.plain_errors import explain
+from common.llama_memory import RESERVE_BOUNDS
+from common.plain_errors import explain, plain
 
+from .models import ITEM_ROLES, RowModel
 from .visual_view import VIDEO_MODES
 
 if TYPE_CHECKING:
@@ -27,6 +31,7 @@ if TYPE_CHECKING:
 
     from .controller import Controller
 
+log = logging.getLogger("app.ui")
 PURPOSES = [("", N_("Все")), ("chat", N_("Разговоры")), ("code", N_("Код")), ("vision", N_("Понимать картинки")),
             ("image", N_("Рисовать"))]  # fmt: skip
 PICTURES = "pictures:"  # a picture model's row (29.3): no repository of its own - a set of files from several
@@ -44,15 +49,16 @@ TONES = {"gpu": "ok", "tight": "warn", "split": "warn", "split_moe": "warn", "cp
 FOREIGN_FIT = N_("не для этой видеокарты: формат для видеокарт AMD (ROCm), движок AFO его не читает")
 TONES_PICTURES = {"fast": "ok", "slow": "warn", "no": "error"}  # no: a video model where videos are the cloud's
 STATUS = {"queued": N_("в очереди"), "downloading": N_("загружается"), "paused": N_("на паузе"),
-          "trialwait": N_("ждёт пробного запуска"), "configuring": N_("записываю в llama-swap"),
+          "trialwait": N_("ждёт пробного запуска"), "configuring": N_("добавляю в движок"),
           "trial": N_("пробный запуск"), "added": N_("добавлена, не проверена"), "done": N_("установлена"),
           "failed": N_("не вышло"), "cancelled": N_("отменена"), "removed": N_("удалена")}  # fmt: skip
-LOST = N_("нет в config.yaml")  # 34.4: «установлена», but its block is gone from llama-swap's config
-LOST_WHY = N_("Модель убрана из config.yaml llama-swap: в чате её нет. «Вернуть в llama-swap» запишет её снова.")
+# 34.4: «установлена», but its block is gone from llama-swap's config - said as the engine (DirectorIssues 193)
+LOST = N_("убрана из движка")
+LOST_WHY = N_("Модель убрана из настроек движка: в чате её нет. «Вернуть в движок» запишет её снова.")
 # a model in the config that did not lie on the graphics card whole (0.1.16 step 11б)
 SPLIT_ADVICE = N_("Поместилась не вся: часть в обычной памяти — в несколько раз медленнее. Меньшие модели: «Поиск» → "
                   "размер «поместится».")  # fmt: skip
-LOST_ACTIONS = [("resume", N_("Вернуть в llama-swap"), "primary"), ("remove", N_("Удалить"), "danger")]
+LOST_ACTIONS = [("resume", N_("Вернуть в движок"), "primary"), ("remove", N_("Удалить"), "danger")]
 ACTIONS = {
     "queued": [("pause", N_("Пауза"), "plain"), ("cancel", N_("Отменить"), "danger")],
     "downloading": [("pause", N_("Пауза"), "plain"), ("cancel", N_("Отменить"), "danger")],
@@ -64,6 +70,8 @@ ACTIONS = {
 }
 SHOW = ("show", N_("Показать в Finder") if sys.platform == "darwin" else N_("Показать в проводнике"),
         "plain")  # 34.3: an install whose files are there (a Mac's Finder, M1.6)  # fmt: skip
+# a trial waiting for a game, a program or the quiet goes at once («Стабилизация», portion 11; the hub's `forcible`)
+NOW = ("now", N_("Запустить сейчас"), "primary")
 SOUND = ("sound", N_("Добавить звук"), "plain")  # 52.4: a video model installed before its family had sound
 SHOWN = ("done", "added", "failed", "paused", "trialwait")
 LIVE = ("queued", "downloading", "trialwait", "configuring", "trial")
@@ -187,19 +195,28 @@ def _now(space: dict[str, Any]) -> list[str]:
     return parts
 
 
+def _span(key: str) -> str:
+    """How far a reserve may be set (RESERVE_BOUNDS), as the field's line says it: «0–8»."""
+    low, high = RESERVE_BOUNDS[key]
+    return f"{decimal(f'{low:g}')}–{decimal(f'{high:g}')}"
+
+
 def reserve_words(found: dict[str, Any], *, unified: bool) -> dict[str, Any]:
     """«Настройки → Модели»: the reserves as the hub keeps them (38.3), as the fields show them; a Mac's chip (M2.2) -
-    the memory's alone: its graphics has no memory of its own to keep a share of."""
+    the memory's alone: its graphics has no memory of its own to keep a share of. `bounds` - how far they may be set
+    (the settings' audit, Н14: they were said only by a refusal)."""
     default = found.get("default") or {}
     if unified:
         defaults = tr("по умолчанию: {ram} ГБ", ram=decimal(f"{default.get('ram_gib', 0):g}"))
+        bounds = tr("можно: {ram} ГБ", ram=_span("ram_gib"))
     else:
         defaults = tr("по умолчанию: видеопамять {vram} ГБ, ОЗУ {ram} ГБ",
                       vram=decimal(f"{default.get('vram_gib', 0):g}"),
                       ram=decimal(f"{default.get('ram_gib', 0):g}"))  # fmt: skip
+        bounds = tr("можно: видеопамять {vram} ГБ, ОЗУ {ram} ГБ", vram=_span("vram_gib"), ram=_span("ram_gib"))
     return {"vram": decimal(f"{found['vram_gib']:g}"), "ram": decimal(f"{found['ram_gib']:g}"),
             "isDefault": all(found[key] == default.get(key) for key in ("vram_gib", "ram_gib")), "unified": unified,
-            "defaults": defaults}  # fmt: skip
+            "defaults": defaults, "bounds": bounds}  # fmt: skip
 
 
 def kept_text(computer: dict[str, Any]) -> str:
@@ -484,7 +501,7 @@ def job_state(job: dict[str, Any] | None) -> dict[str, Any]:
     elif job["status"] == "paused":
         line = f"{words} · {pct:.0f} %" + (f" · {progress}" if progress else "")
     elif job["status"] == "failed":
-        line = tr("не вышло: {error}", error=job.get("error") or "").rstrip(": ")
+        line = tr("не вышло: {error}", error=plain(job.get("error") or "")).rstrip(": ")  # 193б: plain words
     else:
         line = words
     return {"id": job["id"], "status": job["status"], "live": job["status"] in (*LIVE, "paused"), "percent": pct,
@@ -494,7 +511,7 @@ def job_state(job: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def status_line(jobs: list[dict[str, Any]]) -> dict[str, Any]:
-    """The status bar's word on the install going on: its name, percent, speed, time left; '' - none goes on."""
+    """The capsule's word (Д3.2) on the install going on: its name, percent, speed, time left; '' - none goes on."""
     live = [j for j in jobs if j["status"] in LIVE]
     if not live:
         return {"name": "", "text": "", "short": "", "percent": 0.0, "tip": ""}
@@ -511,12 +528,12 @@ def status_line(jobs: list[dict[str, Any]]) -> dict[str, Any]:
     more = tr(" (и ещё {count})", count=len(live) - 1) if len(live) > 1 else ""
     tip = tr("Установка «{name}»: {state}. Нажмите — «Установки»", name=job["name"],
              state=progress_text(job) or status_words(job["status"]))  # fmt: skip
-    short = f"{pct:.0f} %" if job["status"] == "downloading" else text  # a narrow status bar
+    short = f"{pct:.0f} %" if job["status"] == "downloading" else text  # a narrow line
     return {"name": f"{job['name']}{more}", "text": text, "short": short, "percent": pct / 100, "tip": tip}
 
 
 def parts_line(loads: list[dict[str, Any]]) -> dict[str, Any]:
-    """The status bar's word on a part downloading (`InstallView.partLoads`) - as an install's; '' - none."""
+    """The capsule's word on a part downloading (`InstallView.partLoads`) - as an install's; '' - none."""
     if not loads:
         return {"name": "", "text": "", "short": "", "percent": 0.0, "tip": ""}
     load = loads[0]
@@ -543,15 +560,24 @@ def trial_line(jobs: list[dict[str, Any]]) -> str:
 
 
 def with_hint(error: str) -> str:
-    """An install's error with what to do, when it is one of the usual (10.6)."""
-    plain = explain(error) if error else None
-    return f"{error}\n{plain[1]}" if plain and plain[1] not in error else error
+    """An install's error with what to do, when it is one of the usual (10.6) - the hub's refusal in it in plain words
+    (DirectorIssues 193б: «llama-swap не принял новую модель (…) — конфиг возвращён» stood whole; the window's log
+    keeps it), what to do read from the hub's own."""
+    usual = explain(error) if error else None
+    said = plain(error)
+    return f"{said}\n{usual[1]}" if usual and usual[1] not in said else said
+
+
+def hub_said(error: str) -> str:
+    """An install's failure as the hub said it, for the card's «Подробнее» - when the card says it in other words
+    (DirectorIssues 193: «llama-swap не принял новую модель (…) — конфиг возвращён»); else ''."""
+    return error if error and plain(error) != error else ""
 
 
 def trial_text(job: dict[str, Any], *, unified: bool = False) -> str:
     trial = job.get("trial") or {}
-    if trial.get("skipped"):
-        return trial["skipped"]
+    if trial.get("skipped"):  # «llama-swap не отвечает — …»: as the engine (193б)
+        return plain(trial["skipped"])
     if job.get("status") == "done" and trial.get("seconds") is not None:
         parts = [tr("загрузилась и ответила за {seconds} с", seconds=decimal(str(trial["seconds"])))]
         if trial.get("tok_s"):
@@ -598,7 +624,7 @@ def scan_text(found: dict[str, Any]) -> str:
         return tr("Найдено моделей: {count}. Список хранится до следующего поиска.",
                   count=len(found.get("models") or []))  # fmt: skip
     return tr("Модели, что уже лежат на ваших дисках: LM Studio, Ollama, скачанные вручную. Поиск идёт по всем дискам "
-              "в фоне и может занять несколько минут; модель добавляется в llama-swap прямо оттуда, где лежит, без "
+              "в фоне и может занять несколько минут; модель добавляется прямо оттуда, где лежит, без "
               "копии.")  # fmt: skip
 
 
@@ -611,6 +637,8 @@ def job_file(job: dict[str, Any]) -> str:
 def job_actions(job: dict[str, Any], file: str) -> list[dict[str, str]]:
     """Its buttons; «Показать в проводнике» before the one that deletes or cancels, when its files are there."""
     actions = list(LOST_ACTIONS if job.get("lost") else ACTIONS.get(job["status"], []))
+    if job["status"] == "trialwait" and job.get("forcible"):
+        actions.insert(0, NOW)
     if job.get("sound") == "add" and not job.get("lost"):
         actions.insert(0, SOUND)
     if file and job["status"] in SHOWN:
@@ -638,6 +666,8 @@ def job_rows(jobs: list[dict[str, Any]], *, unified: bool = False) -> list[dict[
              "percent": j.get("percent") or 0.0, "progress": progress_text(j),
              "error": tr(LOST_WHY) if j.get("lost") else with_hint(j.get("error") or ""),
              "trial": trial_text(j, unified=unified),
+             # the hub's own words of a refusal the card says plainly - under its «Подробнее» (DirectorIssues 193)
+             "errorMore": "" if j.get("lost") else hub_said(j.get("error") or ""),
              "live": j["status"] in LIVE, "file": (file := job_file(j)), "actions": job_actions(j, file),
              "advice": advice_of(j)}
             for j in jobs if j["status"] != "removed"]  # fmt: skip
@@ -648,12 +678,25 @@ class InstallView(QObject):
     pendingChanged = Signal()  # an action asked of the hub (0.1.16 step 9а): its button and its word, not the sheet
     shownAsked = Signal()  # the Studio led to a card (the fix after 0.1.15): the sheet scrolls to it once
     partsChanged = Signal()  # a part of «Улучшить…» or «Звук фильма» downloads (2026-11-27): «Установки» lists it
-    statusChanged = Signal()  # the status bar's line: an install's, or a part's download (portion 5)
+    statusChanged = Signal()  # the capsule's line (Д3.2): an install's, or a part's download (portion 5)
+    # the memory reserve alone (the settings' audit, Н4): `changed` comes every second of a download, and the reserve's
+    # fields, bound to it, took the stored number back over the one being typed
+    reserveChanged = Signal()
+    # (Design.md, Д9.1) what the installs make - their rows in «Установки», the line on a model's card in «Подборка»
+    # and on a repository's variant, the counts and «Пробный запуск»'s line - has its own notify: a download's step,
+    # once a second, rang `changed` and re-read the whole sheet - the search and its filters, the repository, the
+    # drives -, open or not (the pages of the settings stay made). Every `changed` rings it as well; it rings the
+    # capsule's `statusChanged`
+    jobsChanged = Signal()
+    # (Д9.1) the search on the drives going on: its line alone - once a second, for minutes, it re-read the whole sheet
+    scanChanged = Signal()
 
     def __init__(self, app: Controller):
         super().__init__(app)
         self.app = app
-        self.changed.connect(self.statusChanged)
+        self.changed.connect(self.jobsChanged)
+        self.changed.connect(self.scanChanged)
+        self.jobsChanged.connect(self.statusChanged)
         self.partsChanged.connect(self.statusChanged)
         self._system: dict[str, Any] = {}
         self._kept: dict[str, Any] = {}  # computer.json, until the hub answers (35.2)
@@ -692,23 +735,60 @@ class InstallView(QObject):
         self._local: dict[str, Any] = {}  # the models found on the drives (15.1)
         self._pending: dict[str, str] = {}  # an action asked of the hub, not answered yet -> its word (0.1.16 step 9а)
         self._reserve_next: tuple[float, float] | None = None  # a reserve typed while one was on its way: after it
+        self._reserve_asked = False  # «Настройки → Модели» has been opened: its reserve is read when the hub comes
+        # the hub's refusal once all the tries to read this computer are spent: the reserve (step О7 б) and the install
+        # sheet («доделки» П12) say why
+        self._system_error = ""
+        # (Design.md, Д9.8) «Подборка»'s cards, «Установки»' rows and an open repository's variants for the sheet's
+        # Repeaters: rows that change in place, by key. Given as lists, each step of a download - once a second, the
+        # settings open or not - made every card and row again (12 cards and 7 installs: ~1100 items, 41-54 ms of the
+        # window's thread); now the step changes the one card, row and variant whose install it is
+        self.catalog_model = RowModel(self, ITEM_ROLES)
+        self.jobs_model = RowModel(self, ITEM_ROLES)
+        self.variants_model = RowModel(self, ITEM_ROLES)
+        self.jobsChanged.connect(self._follow)
+
+    def _follow(self) -> None:
+        """The three lists as they are now, into their models - at each change of the sheet and each step of an
+        install. A card is its repository's (a picture model's and a Strata model's have theirs, prefixed), a row its
+        install's, a variant its repository's own: another repository's variants are other rows."""
+        self.catalog_model.arrange([{"key": r["repo"], "row": r} for r in self.catalog])
+        self.jobs_model.arrange([{"key": r["id"], "row": r} for r in self.jobs])
+        repo = self._repo_name
+        self.variants_model.arrange([{"key": f"{repo}\n{v['key']}", "row": v} for v in self.variants])
 
     # ================= for QML =================
 
-    @Property("QVariantMap", notify=changed)
+    @Property("QVariantMap", notify=reserveChanged)
     def reserve(self) -> dict:
         """«Настройки → Модели»: what a model may not count on of the memory, as the hub keeps it (38.3); {} until it
-        says."""
+        says. `bounds` - how far it may be set (the settings' audit, Н14: they were said only by a refusal)."""
         found = self._system.get("reserve") or {}
         if not found:
             return {}
         return reserve_words(found, unified=bool((self._system.get("space") or {}).get("unified")))
 
+    @Property(str, notify=reserveChanged)
+    def reserveError(self) -> str:
+        """(step О7 б) The hub did not say what it knows of this computer, all the tries spent: why - the reserve's
+        fields stayed off under «Хаб ещё не ответил…» for good. "" while it is asked, or once it has said."""
+        if self._system.get("reserve") or not self._system_error:
+            return ""
+        return tr("Хаб не сказал запас памяти: {error}", error=self._system_error)
+
+    @Property(str, notify=changed)
+    def systemError(self) -> str:
+        """(«доделки» П12) The same refusal on the install sheet: «Смотрю, что умеет этот компьютер…» (or the kept
+        computer's «хаб запускается…») stayed there for good. "" while it is asked, or once it has said."""
+        if self._system or not self._system_error:
+            return ""
+        return tr("Хаб не сказал, что умеет этот компьютер: {error}", error=self._system_error)
+
     @Property(str, notify=changed)
     def systemText(self) -> str:
         if self._system:
             return system_text(self._system)
-        return kept_text(self._kept) or tr("Смотрю, что умеет этот компьютер…")
+        return self.systemError or kept_text(self._kept) or tr("Смотрю, что умеет этот компьютер…")
 
     @Property(str, notify=changed)
     def problem(self) -> str:
@@ -751,7 +831,7 @@ class InstallView(QObject):
         elif kind == "enhance":
             self.app.enhance_view.removePart(part)
 
-    @Property(list, notify=changed)
+    @Property(list, notify=jobsChanged)  # a card's install, its progress in the card (Д9.1)
     def catalog(self) -> list:
         if self._purpose == "image":
             return [{**r, "job": job_state(self._job_for_set(r["id"]))} for r in picture_rows(self._pictures)]
@@ -759,6 +839,11 @@ class InstallView(QObject):
                 for r in catalog_rows(self._catalog, self._purpose)]  # fmt: skip
         return rows + [{**r, "job": job_state(self._job_for_strata(r["id"]))}
                        for r in strata_rows(self._strata, self._purpose)]  # fmt: skip
+
+    @Property(QObject, constant=True)
+    def catalogModel(self) -> RowModel:
+        """`catalog` for «Подборка»'s Repeater (Д9.8): a card stays itself while its install goes."""
+        return self.catalog_model
 
     def _job_for_strata(self, key: str) -> dict[str, Any] | None:
         """(45.2г) A Strata model's install still on the list - the newest."""
@@ -921,10 +1006,15 @@ class InstallView(QObject):
                 "projector": bool(lens),
                 "projectorText": tr("Понимать картинки (+{size})", size=gb(lens["size"])) if lens else ""}  # fmt: skip
 
-    @Property(list, notify=changed)
+    @Property(list, notify=jobsChanged)  # as `catalog`
     def variants(self) -> list:
         return [{**v, "job": job_state(self._job_for(self._repo_name, v["variant"], v["family"]))}
                 for v in variant_rows(self._repo)]  # fmt: skip
+
+    @Property(QObject, constant=True)
+    def variantsModel(self) -> RowModel:
+        """`variants` for the open repository's Repeater (Д9.8): a variant's row stays itself while its install goes."""
+        return self.variants_model
 
     def _job_for(self, repo: str, quant: str, family: str = "") -> dict[str, Any] | None:
         """The install of this variant still on the list (not cancelled, not removed) - the newest; of a family's
@@ -936,20 +1026,20 @@ class InstallView(QObject):
 
     @Property("QVariantMap", notify=statusChanged)
     def status(self) -> dict:
-        """The status bar: the install going on (text, 0-1, tooltip) - or, none going on, a part of «Улучшить…» or
-        «Звук фильма» downloading («Стабилизация», portion 5: it was seen in «Установки» alone)."""
+        """The title bar's capsule (Д3.2): the install going on (text, 0-1, tooltip) - or, none going on, a part of
+        «Улучшить…» or «Звук фильма» downloading («Стабилизация», portion 5: it was seen in «Установки» alone)."""
         line = status_line(self._jobs)
         return line if line["name"] else parts_line(self.partLoads)
 
     @Slot()
     def showJobs(self) -> None:
-        """The status bar clicked: the sheet open on «Установки»."""
+        """The capsule's row clicked: the sheet open on «Установки»."""
         self._repo_name, self._repo, self._repo_error, self._tab = "", {}, "", "jobs"
         self.changed.emit()
         self.app.openUi("install-models")
 
     def load_jobs(self) -> None:
-        """At connecting: an install going on shows in the status bar before the sheet is ever opened."""
+        """At connecting: an install going on shows in the capsule before the sheet is ever opened."""
         if self.app.client is not None:
             self._load_jobs()
 
@@ -970,20 +1060,25 @@ class InstallView(QObject):
     def projector(self) -> bool:
         return self._projector
 
-    @Property(list, notify=changed)
+    @Property(list, notify=jobsChanged)
     def jobs(self) -> list:
         return job_rows(self._jobs, unified=self._unified())
 
-    @Property(int, notify=changed)
+    @Property(QObject, constant=True)
+    def jobsModel(self) -> RowModel:
+        """`jobs` for «Установки»' Repeater (Д9.8): an install's row stays itself while it goes."""
+        return self.jobs_model
+
+    @Property(int, notify=jobsChanged)
     def activeCount(self) -> int:
         return sum(1 for j in self._jobs if j["status"] in LIVE)
 
-    @Property(int, notify=changed)
+    @Property(int, notify=jobsChanged)
     def untried(self) -> int:
         """Models added and not tried (34.5): «Пробный запуск (N)»."""
         return sum(1 for j in self._jobs if j["status"] == "added" and not j.get("lost"))
 
-    @Property(str, notify=changed)
+    @Property(str, notify=jobsChanged)
     def trialText(self) -> str:
         return trial_line(self._jobs)
 
@@ -1054,8 +1149,7 @@ class InstallView(QObject):
             self.changed.emit()
         if self.app.client is None:
             return  # the window came up before the hub (after an update: by 16 s): `connected` loads it (35.1)
-        self._system_tries = 0
-        self._load_system()
+        self._ask_system()
         self._load_jobs()
         self.app.film_view.load_sound()  # the parts that are here (portion 5), the sheets of their own not opened
         self.app.enhance_view.load_parts()
@@ -1064,16 +1158,31 @@ class InstallView(QObject):
 
     @Slot()
     def loadReserve(self) -> None:
-        """«Настройки → Модели» opened: the reserves as the hub keeps them now (38.3)."""
+        """«Настройки → Модели» opened: the reserves as the hub keeps them now (38.3) - or, no hub yet, once it is
+        there (`connected`; the settings' audit, Н15: the sheet says they come when the hub answers)."""
+        self._reserve_asked = True
         if self.app.client is not None:
-            self._system_tries = 0
-            self._load_system()
+            self._ask_system()  # «Повторить» under a reserve the hub did not say (step О7 б) comes here too
+
+    @Slot()
+    def askSystem(self) -> None:
+        """(«доделки» П12) «Повторить» on the install sheet under a computer the hub did not say: it is asked anew."""
+        if self.app.client is not None:
+            self._ask_system()
 
     @Slot(str, str)
     def setReserve(self, vram: str, ram: str) -> None:
+        """A field of the reserve left. Before the hub has said its reserve the fields are off and empty: nothing to
+        save, nothing said (the settings' audit, Н15: «Запас памяти — число гигабайт…» of a field nobody typed in).
+        «inf» and «nan» are no number (they came back from the client's JSON in English)."""
+        if not self._system.get("reserve"):
+            return
         try:
             wanted = float(vram.strip().replace(",", ".")), float(ram.strip().replace(",", "."))
         except ValueError:
+            wanted = (math.nan, math.nan)
+        if not all(math.isfinite(value) for value in wanted):
+            self.reserveChanged.emit()  # a field left with it shows the number kept again (Н14)
             self.app.show_error(tr("Запас памяти — число гигабайт, например 1 или 2,5"))
             return
         self._save_reserve(wanted)
@@ -1097,17 +1206,44 @@ class InstallView(QObject):
         def saved(data: dict[str, Any]) -> None:
             self._system = data
             self.changed.emit()
+            self.reserveChanged.emit()
             self.app.flash(tr("Запас памяти сохранён"))
-            if self._catalog and not self._catalog_loading:
-                self._load_catalog()  # its recommendations were judged with the old reserve
+            self._judged_again()
             after()
 
         def failed(error: Exception) -> None:
+            # a field left with the refused number shows the one the hub keeps again: kept, it was sent once more
+            # with the other field's next change - the same refusal, and that change not saved (the settings' audit,
+            # Н14)
+            self.reserveChanged.emit()
             self.app.show_error(tr("Не сохранено: {error}", error=error))
             after()
 
         self._doing("reserve", tr("Сохраняю запас памяти…"), lambda: self.app.client.install_reserve(*wanted), saved,
                     failed)  # fmt: skip
+
+    def _judged_again(self) -> None:
+        """A new reserve saved: what was judged with the old one is asked again (the settings' audit, Н13: only the
+        curated catalog was) - the catalog and the picture models, the wizard's recommendations, the search shown
+        (as it was sent), the repository open (quietly: its variants stay on the screen meanwhile)."""
+        if self._catalog and not self._catalog_loading:
+            self._load_catalog()
+        if self._pictures and not self._pictures_loading:
+            self._load_pictures()
+        self.app.setup_view.reserve_changed()
+        if self._asked is not None and self._found:
+            self._search(self._asked)
+        repo, client = self._repo_name, self.app.client
+        if repo and self._repo and client is not None:
+
+            def show(data: dict[str, Any]) -> None:
+                if self._repo_name == repo:
+                    self._repo = data
+                    self.changed.emit()
+
+            ask = (lambda: client.install_picture_repo(repo)) if self._repo.get("family") else (
+                lambda: client.install_repo(repo))  # fmt: skip
+            self.app._call(ask, show, lambda _e: None)
 
     @Slot()
     def resetReserve(self) -> None:
@@ -1116,21 +1252,41 @@ class InstallView(QObject):
             self.setReserve(f"{default['vram_gib']:g}", f"{default['ram_gib']:g}")
 
     def connected(self) -> None:
-        """The hub is up: what the status bar shows - and all of the sheet, once it has been opened (35.1)."""
+        """The hub is up: what the capsule shows - and all of the sheet, once it has been opened (35.1)."""
         if self._opened:
             self.load()
         else:
             self.load_jobs()
+            if self._reserve_asked:  # «Настройки → Модели» was opened: its reserve (Н15)
+                self._ask_system()
+
+    def _ask_system(self) -> None:
+        """What the hub knows of this computer, asked anew: the tries from the start, a refusal said before forgotten
+        (the line under the reserve says the hub has not answered yet meanwhile)."""
+        self._system_tries = 0
+        if self._system_error:
+            self._system_error = ""
+            self.changed.emit()
+            self.reserveChanged.emit()
+        self._load_system()
 
     def _load_system(self) -> None:
         def system(data: dict[str, Any]) -> None:
             self._system = data  # no drive chosen: LocalChat's own `model` folder (2026-10-28, the user's word)
+            self._system_error = ""
             self.changed.emit()
+            self.reserveChanged.emit()
 
-        def failed(_error: Exception) -> None:  # the hub still starting: its word is asked again
+        def failed(error: Exception) -> None:  # the hub still starting: its word is asked again
             self._system_tries += 1
-            if not self._system and self._system_tries < RETRIES:
+            if self._system:
+                return
+            if self._system_tries < RETRIES:
                 QTimer.singleShot(RETRY_MS, self._load_system)
+            else:  # all the tries spent: the reserve's sheet (step О7 б) and the install sheet («доделки» П12) say why
+                self._system_error = str(error)
+                self.changed.emit()
+                self.reserveChanged.emit()
 
         if self.app.client is not None:
             self.app._call(lambda: self.app.client.install_system(), system, failed)
@@ -1188,11 +1344,11 @@ class InstallView(QObject):
     def localModels(self) -> list:
         return local_rows(self._local)
 
-    @Property(str, notify=changed)
+    @Property(str, notify=scanChanged)
     def scanText(self) -> str:
         return scan_text(self._local)
 
-    @Property(bool, notify=changed)
+    @Property(bool, notify=scanChanged)
     def scanning(self) -> bool:
         return (self._local.get("job") or {}).get("status") == "scanning"
 
@@ -1232,7 +1388,7 @@ class InstallView(QObject):
         def done(result: dict[str, Any]) -> None:
             job = result.get("job") or {}
             self._upsert(job)
-            self.app.flash(tr("«{name}» добавляется в llama-swap; проверить её — «Пробный запуск»",
+            self.app.flash(tr("«{name}» добавляется к локальным моделям; проверить её — «Пробный запуск»",
                               name=job.get("name", "")))  # fmt: skip
             self.loadLocal()
 
@@ -1390,9 +1546,11 @@ class InstallView(QObject):
         elif row.get("page"):
             self.app.openLink(row["page"])
 
-    def _search(self) -> None:
-        more = dict(self._more)
-        asked = self._asked = (self._query, self._task, self._size, self._sort, self._plain, tuple(more.values()))
+    def _search(self, again: tuple | None = None) -> None:
+        """The search by the sheet's words and filters; `again` - a search sent before, as it was (a new reserve)."""
+        more = dict(self._more) if again is None else dict(zip(self._more, again[5], strict=True))
+        asked = self._asked = again or (self._query, self._task, self._size, self._sort, self._plain,
+                                        tuple(more.values()))  # fmt: skip
         self._searching, self._search_error = True, ""
         self.changed.emit()
         query, task, size, sort, plain, _more = asked
@@ -1507,7 +1665,7 @@ class InstallView(QObject):
         def done(result: dict[str, Any]) -> None:
             self._busy = False
             job = result.get("job") or {}
-            self._upsert(job)  # its row now has «Пауза» and ✕; the status bar shows how it goes
+            self._upsert(job)  # its row now has «Пауза» and ✕; the capsule shows how it goes
             self.app.flash(tr("Устанавливаю «{name}» — ход внизу окна и на вкладке «Установки»",
                               name=job.get("name", "")))  # fmt: skip
             self.changed.emit()
@@ -1613,18 +1771,18 @@ class InstallView(QObject):
 
             def decide(yes: bool) -> None:
                 if yes:
-                    gone = tr("«{name}» удалена: файлы и запись в llama-swap", name=job["name"])
-                    kept = tr("«{name}» убрана из llama-swap, файл остался на диске", name=job["name"])
+                    gone = tr("«{name}» удалена вместе с файлами", name=job["name"])
+                    kept = tr("«{name}» убрана из локальных моделей, файл остался на диске", name=job["name"])
                     said = gone if own else kept
                     self._do(job, lambda: self.app.client.install_remove(job["model_id"]), said)
 
             if not own:  # found on the drives: the file is the person's (15.1)
-                text = tr("Её запись в config.yaml llama-swap удалится (копия конфига останется рядом); файл модели "
-                          "останется на диске, где лежал.")  # fmt: skip
+                text = tr("Её запись уйдёт из настроек движка (прежние останутся копией рядом); файл модели останется "
+                          "на диске, где лежал.")  # fmt: skip
             else:
                 text = tr(
-                    "Её файлы ({size}) удалятся с диска, запись в config.yaml llama-swap — тоже "
-                    "(копия конфига останется рядом).",
+                    "Её файлы ({size}) удалятся с диска, а запись — из настроек движка (прежние останутся копией "
+                    "рядом).",
                     size=gb(job["total_bytes"]),
                 )
             self.app._ask(tr("Удалить модель «{name}»?", name=job["name"]), text, tr("Удалить"), decide)
@@ -1633,6 +1791,11 @@ class InstallView(QObject):
             said = (tr("Убрано из списка вместе с файлами") if job.get("own_files", 1)
                     else tr("Убрано из списка, файл остался на диске"))  # fmt: skip
             self._do(job, lambda: self.app.client.install_forget(job_id), said)
+            return
+        if action == "now":  # portion 11: the person knows what may be on the card
+            said = tr("Пробный запуск «{name}» начат, не дожидаясь видеокарты. Если на ней правда идёт игра, модели "
+                      "достанется меньше видеопамяти.", name=job["name"])  # fmt: skip
+            self._do(job, lambda: self.app.client.install_act(job_id, action), said)
             return
         self._do(job, lambda: self.app.client.install_act(job_id, action), "")
 
@@ -1647,6 +1810,7 @@ class InstallView(QObject):
             self.changed.emit()
             if job["status"] == "done":
                 self.app.load_models()
+                self.app.load_studio()  # a picture or video model removed (the Studio's audit, А1)
                 self._catalog = []
                 self._load_catalog()  # «установлена» there too
 
@@ -1665,9 +1829,9 @@ class InstallView(QObject):
     def on_event(self, kind: str, payload: dict[str, Any]) -> None:
         if kind == "install.found":  # the search on the drives
             job = payload.get("job") or {}
-            if job.get("status") == "scanning":
+            if job.get("status") == "scanning":  # its line alone (Д9.1): the models found come at its end
                 self._local = {**self._local, "job": job}
-                self.changed.emit()
+                self.scanChanged.emit()
             else:
                 self.loadLocal()
             return
@@ -1682,15 +1846,18 @@ class InstallView(QObject):
                           trial=trial_text(job, unified=self._unified()) or tr("готова"))  # fmt: skip
                 self.app.flash(" ".join(s for s in (said, advice_of(job)) if s))
                 self.app.load_models()
+                self.app.load_studio()  # installed from the empty Studio: it appears there (the Studio's audit, А1)
                 self._catalog = []
                 self._load_catalog()
-            elif job.get("status") == "failed" and before != "failed":
-                self.app.flash(tr("«{name}»: {error}", name=job.get("name"), error=job.get("error")), error=True)
+            elif job.get("status") == "failed" and before != "failed":  # the hub's words whole in the log (193б)
+                log.warning("install of %s failed: %s", job.get("name"), job.get("error"))
+                self.app.flash(tr("«{name}»: {error}", name=job.get("name"), error=plain(job.get("error") or "")),
+                               error=True)  # fmt: skip
             elif job.get("status") == "added" and before not in ("added", "trialwait"):  # in the config now (34.5)
                 if advice := advice_of(job):
                     self.app.flash(tr("«{name}» добавлена. {advice}", name=job.get("name"), advice=advice))
                 self.app.load_models()
-                self.loadLocal()  # its row says «в llama-swap: …»
+                self.loadLocal()  # its row says «Добавлена»
             self.changed.emit()
         elif kind == "install.progress":
             if not any(j["id"] == payload.get("id") for j in self._jobs) and not self._jobs_loading:
@@ -1707,7 +1874,7 @@ class InstallView(QObject):
                         status="downloading",
                         percent=round(100 * done / max(total, 1), 1),
                     )
-            self.changed.emit()
+            self.jobsChanged.emit()  # the installs alone (Д9.1): not the search, the repository, the drives
         elif kind == "install.forgotten":
             self._jobs = [j for j in self._jobs if j["id"] != payload.get("id")]
             if self._jobs_loading and payload.get("id"):

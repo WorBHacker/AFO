@@ -88,7 +88,8 @@ class EngineError(Exception):
 
 async def github(http: httpx.AsyncClient, repo: str, path: str = "releases?per_page=30", *,
                  missing_ok: bool = False) -> Any:  # fmt: skip
-    """GitHub's answer about a repository (its releases); `missing_ok` - None when there is none (404)."""
+    """GitHub's answer about a repository (its releases); `missing_ok` - None when there is none (404). Of the shape
+    asked for (ВО93): a list of releases, or one release - a dict; another is said in words, as a page in its place."""
     try:
         wanted = {"Accept": "application/vnd.github+json", **hf.headers()}
         response = await http.get(f"{github_api()}/repos/{repo}/{path}", headers=wanted)
@@ -102,14 +103,28 @@ async def github(http: httpx.AsyncClient, repo: str, path: str = "releases?per_p
                                  status=response.status_code))  # fmt: skip
         raise EngineError(tr("GitHub ответил {status}", status=response.status_code))
     try:
-        return response.json()
+        found = response.json()
     except ValueError as exc:  # ВО33: a 200 that is a network's sign-in page, not GitHub's answer
         raise EngineError(tr("GitHub ответил не тем — похоже на страницу входа сети")) from exc
+    if not isinstance(found, list if path.split("?", 1)[0] == "releases" else dict):
+        raise EngineError(tr("GitHub ответил не тем — похоже на страницу входа сети"))
+    return found
+
+
+def _assets(release: Any) -> list[dict[str, Any]]:
+    """(ВО93) A release's assets of their shape - a name and an address, words -; any other is passed over."""
+    found = release.get("assets") if isinstance(release, dict) else None
+    if not isinstance(found, list):
+        return []
+    return [a for a in found if isinstance(a, dict) and isinstance(a.get("name"), str)
+            and isinstance(a.get("browser_download_url"), str)]  # fmt: skip
 
 
 def _asset(asset: dict[str, Any]) -> dict[str, Any]:
     digest = str(asset.get("digest") or "")
-    return {"name": asset["name"], "url": asset["browser_download_url"], "size": int(asset.get("size") or 0),
+    size = asset.get("size")
+    return {"name": asset["name"], "url": asset["browser_download_url"],
+            "size": size if isinstance(size, int) and not isinstance(size, bool) and size > 0 else 0,
             "sha256": digest.removeprefix("sha256:") if digest.startswith("sha256:") else None}  # fmt: skip
 
 
@@ -119,8 +134,8 @@ def pick_llama_cpp(releases: list[dict[str, Any]], build: str, *, system: str = 
     `system` - whose archives ('' - this one's)."""
     system = system or SYSTEM
     for release in releases:
-        tag = release.get("tag_name") or ""
-        if not re.fullmatch(r"b\d+", tag) or release.get("draft"):
+        tag = release.get("tag_name") if isinstance(release, dict) else None  # (ВО93) one of another shape: passed
+        if not isinstance(tag, str) or not re.fullmatch(r"b\d+", tag) or release.get("draft"):
             continue
         if system == "mac":
             archive = next((a for a in release.get("assets") or [] if (m := MAC_ASSET.match(a["name"]))
@@ -129,7 +144,7 @@ def pick_llama_cpp(releases: list[dict[str, Any]], build: str, *, system: str = 
                 return {"tag": tag, "build": build, "assets": [_asset(archive)]}
             continue
         found = []
-        for asset in release.get("assets") or []:
+        for asset in _assets(release):
             match = ASSET.match(asset["name"])
             if not match or match.group(1) != tag:
                 continue
@@ -144,7 +159,7 @@ def pick_llama_cpp(releases: list[dict[str, Any]], build: str, *, system: str = 
         assets = [_asset(archive)]
         if build.startswith("cuda-"):
             runtime_name = f"cudart-llama-bin-win-cuda-{build.removeprefix('cuda-')}.{minor}-x64.zip"
-            runtime = next((a for a in release.get("assets") or [] if a["name"] == runtime_name), None)
+            runtime = next((a for a in _assets(release) if a["name"] == runtime_name), None)
             if runtime is None:
                 continue
             assets.append(_asset(runtime))
@@ -158,20 +173,21 @@ def pick_llama_swap(release: dict[str, Any], *, system: str = "") -> dict[str, A
     wanted = (
         r"llama-swap_[\w.]+_windows_amd64\.zip" if system == "windows" else r"llama-swap_[\w.]+_darwin_arm64\.tar\.gz"
     )
-    asset = next((a for a in release.get("assets") or [] if re.fullmatch(wanted, a["name"])), None)
-    return {"tag": release.get("tag_name") or "", "assets": [_asset(asset)]} if asset else None
+    asset = next((a for a in _assets(release) if re.fullmatch(wanted, a["name"])), None)
+    tag = release.get("tag_name") if isinstance(release, dict) else None
+    return {"tag": tag if isinstance(tag, str) else "", "assets": [_asset(asset)]} if asset else None
 
 
 def pick_sd_cpp(release: dict[str, Any], build: str) -> dict[str, Any] | None:
     """The pinned release's Windows archive for this build (cuda12 | vulkan | cpu) and, for CUDA, its runtime; a
     Mac's (metal, M3.1) - its one macOS zip: {tag, build, assets}; None when the release is another or lacks them."""
-    if release.get("tag_name") != SD_TAG:
+    if not isinstance(release, dict) or release.get("tag_name") != SD_TAG:
         return None
     if build == "metal":
-        archive = next((a for a in release.get("assets") or [] if (m := SD_MAC_ASSET.match(a["name"]))
+        archive = next((a for a in _assets(release) if (m := SD_MAC_ASSET.match(a["name"]))
                         and m.group(1) == SD_TAG.rsplit("-", 1)[1]), None)  # fmt: skip
         return {"tag": SD_TAG, "build": build, "assets": [_asset(archive)]} if archive is not None else None
-    named = {a["name"]: a for a in release.get("assets") or []}
+    named = {a["name"]: a for a in _assets(release)}
     archive = named.get(f"sd-master-{SD_TAG.rsplit('-', 1)[1]}-bin-win-{build}-x64.zip")
     runtime = named.get(SD_RUNTIME) if build == "cuda12" else None
     if archive is None or (build == "cuda12" and runtime is None):
@@ -325,15 +341,16 @@ def build_state(current: str, checked: str) -> str:
 def advice(server: Path | None) -> str:
     """Where a build with what this llama.cpp lacks is got (12д), by its number against the checked one: older - the
     checked one («Обновить движок»); the checked one or newer - the newest («Поставить самую новую»); a build whose
-    number is not known - the wizard. Blocking: a look at the build's folder."""
+    number is not known - the wizard. Blocking: a look at the build's folder. In the window's words (DirectorIssues
+    193): the advice stands in the models' sheet - «версия движка», no build number (the wizard says it under
+    «Подробнее»)."""
     running = running_build(server) if server else None
     state = build_state((running or {}).get("tag", ""), LLAMA_TAG)
     if state == "older":
-        return tr("поставьте проверенную сборку {checked}: «Обновить движок» в мастере первого запуска",
-                  checked=LLAMA_TAG)  # fmt: skip
+        return tr("поставьте проверенную версию движка: «Обновить движок» в «Первом запуске»")
     if state in ("checked", "newer"):
-        return tr("нужна сборка новее: «Поставить самую новую» в мастере первого запуска")
-    return tr("обновите сборку llama.cpp в мастере первого запуска")
+        return tr("нужна версия движка новее: «Поставить самую новую» в «Первом запуске»")
+    return tr("обновите движок в «Первом запуске»")
 
 
 def server_in(folder: Path) -> Path:

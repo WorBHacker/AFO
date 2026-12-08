@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -87,14 +88,25 @@ class BrokeOff:
     (2026-11-30, portion 8 step 3) - the answer's first piece, then the stream closes cleanly, no [DONE], no
     finish_reason. With `whole`, the same piece ends properly. Its one model is «coder». Each request's body is kept
     (`bodies`); with `no_prefill`, a request ending with an assistant turn is refused, as a server that takes no answer
-    to go on from (portion 9, step 6)."""
+    to go on from (portion 9, step 6). `fail`: that many next requests are answered 500 (a model that did not
+    start). `as_is`: the piece's text goes unescaped, as llama.cpp writes it. `torn`: the connection breaks after
+    the piece - a chunked answer left without its end, as a network that dropped: an error to the reader, not a clean
+    close. `error_after`: the service's error comes after the piece, in the stream (OpenRouter's way); `stall`: after
+    the piece not a word more, until the reader lets the connection go (`released` is set then)."""
 
     PIECE = "При"
+    FAILED = "Provider returned error: upstream overloaded"
 
     def __init__(self):
         self.whole = False
         self.piece = BrokeOff.PIECE
         self.no_prefill = False
+        self.fail = 0
+        self.as_is = False
+        self.torn = False
+        self.error_after = False
+        self.stall = False
+        self.released = threading.Event()
         self.bodies: list[dict] = []
         broke = self
 
@@ -115,23 +127,47 @@ class BrokeOff:
             def do_POST(self) -> None:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 broke.bodies.append(body)
-                if broke.no_prefill and body["messages"][-1]["role"] == "assistant":
-                    data = json.dumps({"error": {"message": "Assistant response prefill is not supported"}}).encode()
-                    self.send_response(400)
+                refused = broke.no_prefill and body["messages"][-1]["role"] == "assistant"
+                if refused or broke.fail:
+                    said = "Assistant response prefill is not supported" if refused else "the model did not start"
+                    broke.fail -= 0 if refused else 1
+                    data = json.dumps({"error": {"message": said}}).encode()
+                    self.send_response(400 if refused else 500)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(data)))
                     self.end_headers()
                     self.wfile.write(data)
                     return
+                piece = {"choices": [{"index": 0, "delta": {"content": broke.piece}, "finish_reason": None}]}
+                if broke.torn:
+                    self.protocol_version = "HTTP/1.1"  # a chunked body: its end is the last chunk, which never comes
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    data = f"data: {json.dumps(piece)}\n\n".encode()
+                    self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
-                piece = {"choices": [{"index": 0, "delta": {"content": broke.piece}, "finish_reason": None}]}
-                self.wfile.write(f"data: {json.dumps(piece)}\n\n".encode())
+                self.wfile.write(f"data: {json.dumps(piece, ensure_ascii=not broke.as_is)}\n\n".encode())
                 if broke.whole:
                     end = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
                     self.wfile.write(f"data: {json.dumps(end)}\n\ndata: [DONE]\n\n".encode())
+                if broke.error_after:
+                    failed = {"error": {"message": BrokeOff.FAILED, "code": 502}}
+                    self.wfile.write(f"data: {json.dumps(failed)}\n\n".encode())
                 self.wfile.flush()
+                if broke.stall:
+                    try:  # not a word more: only the reader closing the connection ends this
+                        while self.connection.recv(1024):
+                            pass
+                    except OSError:
+                        pass
+                    broke.released.set()
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -147,6 +183,34 @@ def broke_off():
     server = BrokeOff()
     yield server
     server.close()
+
+
+SEPARATORS = "Первая строка\u2028вторая\u2029третья\u0085и конец"  # line ends to Python and httpx, text to JSON
+
+
+def test_a_line_separator_in_the_answers_text_does_not_break_the_stream(broke_off):
+    """The «Чаты» audit, Ч8: llama.cpp writes a model's text unescaped, and U+2028, U+2029 or U+0085 in it cut the
+    stream's `data:` line in two for httpx - neither half was JSON, the error was not one the adapter caught, and the
+    whole answer ended as «internal error». The stream is cut into lines at the line feed alone. A line that is not
+    JSON at all is the provider's failure in words, not an error inside the hub."""
+    from hub.gateway.base import ProviderError
+
+    broke_off.whole, broke_off.as_is, broke_off.piece = True, True, SEPARATORS
+    events = asyncio.run(collect(OpenAICompatProvider("llama-swap", broke_off.url)))
+    assert "".join(e.text for e in events if e.kind == "content") == SEPARATORS
+    assert events[-1].kind == "end" and events[-1].stop_reason == "stop"
+
+    def not_json(request):
+        return httpx.Response(200, content=b'data: {"choices": [{"delta": {"content": "a"}}]}\n\ndata: {oops\n\n')
+
+    with pytest.raises(ProviderError, match="could not be read"):
+        asyncio.run(collect(provider_with(not_json)))
+
+    def not_an_object(request):
+        return httpx.Response(200, content=sse('["a list"]', '"a text"', '{"choices": [{"delta": {"content": "b"}}]}'))
+
+    events = asyncio.run(collect(provider_with(not_an_object)))
+    assert [e.text for e in events if e.kind == "content"] == ["b"]  # was: AttributeError, «internal error»
 
 
 def test_list_models_maps_fields():
@@ -349,19 +413,89 @@ def test_cancel_stops_the_stream_but_still_ends():
 def test_a_stream_that_went_silent_is_given_up_after_its_read_timeout(stalled, monkeypatch):
     """A llama-server that hung, a half-open connection to the cloud: the answer stops midway and the socket says
     nothing more. There was no read timeout, so whoever read the stream waited for ever - a goal's turn with nobody
-    to press «Стоп», the judge. Now it fails as the provider's error after READ_TIMEOUT_S (the spare model may
-    answer), and the connection is let go."""
+    to press «Стоп», the judge. Now the stream ends with the provider's error after READ_TIMEOUT_S, and the connection
+    is let go. The piece that came before it was handed on first: the chat keeps it as a broken-off answer (C1); with
+    no word yet the error is the model's failure (the spare model may answer)."""
     from hub.gateway.base import ProviderError
 
     monkeypatch.setattr(OpenAICompatProvider, "READ_TIMEOUT_S", 0.5, raising=False)
     provider = OpenAICompatProvider("llama-swap", stalled.url)
+    came: list[str] = []
 
     async def read():
-        return await asyncio.wait_for(collect(provider), 10)
+        async def each():
+            async for event in provider.stream_chat("coder", [{"role": "user", "content": "hi"}], "medium",
+                                                    asyncio.Event()):  # fmt: skip
+                if event.kind == "content":
+                    came.append(event.text)
+
+        return await asyncio.wait_for(each(), 10)
 
     with pytest.raises(ProviderError, match="nothing came"):
         asyncio.run(read())
+    assert came == [Stalled.PIECE]
     assert stalled.closed.wait(5), "the silent connection was kept"
+
+
+def test_a_stop_ends_the_answer_even_when_the_providers_cancel_was_lost(stalled, monkeypatch, caplog):
+    """ВО89: a cancel that lands while httpx (anyio) is busy is now and then taken by anyio for its own and the request
+    goes on (one of 6000 against a real local server). «Стоп» on an answer whose socket went silent said cancel() to
+    the provider's stream once and then waited for its end - for ever, the chat busy, a new message refused. It says
+    it again now until the stream has ended, and leaves one that still goes on behind after STOP_LEFT_S. The provider
+    here is the test's own: a real stream from a server gone silent, deaf to its first cancel as that one was - and
+    then to every cancel, until the test lets it go."""
+    from hub.gateway.base import StreamEvent, until_cancelled
+
+    monkeypatch.setattr("hub.cancelling.AGAIN_S", 0.05, raising=False)
+    monkeypatch.setattr("hub.gateway.base.STOP_LEFT_S", 0.3, raising=False)
+    lost, deaf_to = [], [1]
+
+    async def deaf(heard: asyncio.Event):
+        yield StreamEvent("content", text=Stalled.PIECE)
+        async with httpx.AsyncClient(timeout=None) as client:
+            try:
+                async with client.stream("POST", f"{stalled.url}/v1/chat/completions", content=b"{}") as answer:
+                    async for _piece in answer.aiter_bytes():
+                        heard.set()  # inside the read of a socket that says nothing more: the cancel lands here
+                return
+            except asyncio.CancelledError:
+                lost.append(True)  # taken for anyio's own
+        while True:  # the request goes on
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                if len(lost) >= deaf_to[0]:
+                    raise
+                lost.append(True)
+
+    async def stopped() -> tuple[bool, list[StreamEvent]]:
+        cancel, heard, events = asyncio.Event(), asyncio.Event(), []
+
+        async def read() -> None:
+            async for event in until_cancelled(deaf(heard), cancel, grace=0.05):
+                events.append(event)
+
+        reading = asyncio.create_task(read())
+        await asyncio.wait_for(heard.wait(), 5)
+        cancel.set()
+        done, _ = await asyncio.wait({reading}, timeout=2)
+        deaf_to[0] = 0  # what goes on hears its next cancel: the loop's own end at the latest
+        if not done:  # the stop still waits: the stream is told once more, so that nothing is left behind
+            reading.cancel()
+            await asyncio.wait({reading}, timeout=5)
+        return bool(done), events
+
+    done, events = asyncio.run(stopped())
+    assert done, "the stop waits for the provider's stream that goes on: its cancel was lost"
+    assert lost == [True] and [event.kind for event in events] == ["content", "end"]
+    assert events[-1].usage == {"output_tokens": 1, "estimated": 1}
+
+    lost.clear()
+    deaf_to[0] = 10**6  # deaf to every cancel: left behind, the answer ends without it
+    with caplog.at_level(logging.ERROR, logger="hub.cancelling"):
+        done, events = asyncio.run(stopped())
+    assert done and len(lost) > 1 and [event.kind for event in events] == ["content", "end"]
+    assert any("left behind" in record.getMessage() for record in caplog.records)
 
 
 @pytest.mark.parametrize(

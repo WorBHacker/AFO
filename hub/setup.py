@@ -76,13 +76,15 @@ def suggestions(models: list[dict[str, Any]]) -> dict[str, dict[str, Any] | None
 class Setup:
     """The first-run wizard's hub side: what this computer has, and the engine's download and start."""
 
-    def __init__(self, db, bus, gateway, installer, *, llama_swap_url: str, logs: Path):
+    def __init__(self, db, bus, gateway, installer, *, llama_swap_url: str, logs: Path,
+                 starting: asyncio.Lock | None = None):  # fmt: skip
         self._db = db
         self._bus = bus
         self._gateway = gateway
         self._installer = installer
         self._url = llama_swap_url
         self._logs = logs
+        self._starting = starting  # the hub's lock on starting llama-swap (the settings' audit, Н46)
         self._task: asyncio.Task | None = None
         self._cancel = threading.Event()
         self.job: dict[str, Any] = {"status": "idle"}  # idle | downloading | starting | done | failed | cancelled
@@ -299,7 +301,8 @@ class Setup:
                 autostart.set_llama_swap_wanted(conn, True)
 
             await self._db.acall(choose)
-            started = await autostart.ensure_llama_swap(self._url, exe, True, self._logs / "llama-swap.out.log")
+            async with self._starting or contextlib.nullcontext():
+                started = await autostart.ensure_llama_swap(self._url, exe, True, self._logs / "llama-swap.out.log")
             with contextlib.suppress(Exception):
                 await self._gateway.sync_catalog()
             if started in ("running", "started", "slow"):
@@ -308,8 +311,12 @@ class Setup:
                 self.job.update(status="failed", error=tr(
                     "порт {port} занят: {name} (pid {pid}) — закройте эту программу, и хаб запустит llama-swap сам",
                     port=taken["port"], name=taken["name"], pid=taken["pid"]))  # fmt: skip
+            elif started == "exited":  # N1 в: it fell at once - not waited for a minute
+                self.job.update(status="failed", error=autostart.exited_words(self._logs / "llama-swap.out.log"))
             else:
-                self.job.update(status="failed", error=tr("llama-swap не запустился ({state})", state=started))
+                # («доделки» П14) why, in words: the state's English word was shown («remote»)
+                self.job.update(status="failed", error=tr("llama-swap не запустился: {why}",
+                                                          why=autostart.state_words(started)))  # fmt: skip
         except engines.EngineError as exc:
             self.job.update(status="failed", error=str(exc))
         except Exception as exc:

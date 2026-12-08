@@ -3,23 +3,26 @@ import QtQuick.Controls.Basic
 
 // The agent's memory (D40, Q24): the facts the hub keeps for good - where each came from and when, personal or not,
 // allowed for a cloud model or not - corrected or deleted here; and the skills, plans of finished tasks kept for
-// similar goals. Everything stays on this computer.
-Sheet {
+// similar goals. Everything stays on this computer. Rows and cards as the settings (Design.md, Д3.7, З39): what the
+// memory is - one line and «Подробнее» (a grey paragraph of two lines); a fact to keep - a field with its name over it;
+// the facts and the skills - rows of a card each.
+WindowSheet {  // a window in the middle (Д3.4)
     id: sheet
     objectName: "memorySheet"
     title: qsTr("Память агента")
     iconName: "layers"
-    width: Math.min(760, (parent ? parent.width : 960) * 0.92)
+    wide: true
     onAboutToShow: Memory.load()
 
     component Toggle: AbstractButton {
         id: toggle
         property bool on: false
+        property bool warn: false  // on, it says so in the colour of a warning: a personal fact (it was the card's edge)
         implicitHeight: 24
         implicitWidth: label.implicitWidth + 26
         hoverEnabled: true
-        background: Rectangle { radius: 5; color: toggle.on ? Theme.p.item_selected : (toggle.hovered ? Theme.p.item_hover : "transparent")
-                                border.color: toggle.on ? Theme.p.accent : Theme.p.hairline }
+        background: Rectangle { radius: Theme.radius.md; color: toggle.on ? Theme.p.item_selected : (toggle.hovered ? Theme.p.item_hover : "transparent")
+                                border.color: toggle.on ? (toggle.warn ? Theme.p.warn : Theme.p.accent) : Theme.p.hairline }
         contentItem: Text {
             id: label
             text: toggle.text
@@ -27,73 +30,96 @@ Sheet {
             verticalAlignment: Text.AlignVCenter
             color: toggle.on ? Theme.p.text : Theme.p.muted
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
     }
-
-    Text {
-        width: parent.width
-        wrapMode: Text.Wrap
-        text: qsTr("Агент запоминает факты сам; каждый виден здесь — исправьте или удалите, если неверно. Личные данные (контакты, адреса, телефоны) он сохраняет только с вашего разрешения и никогда не отдаёт облачной модели. Всё хранится на этом компьютере.")
-        color: Theme.p.muted
-        font.family: Theme.uiFont
-        font.pixelSize: 13
-        lineHeight: 1.25
+    // the hairline over a row of a card but its first (SettingRow's)
+    component Hairline: Rectangle {
+        visible: !!parent && parent.y > 0
+        x: 16
+        width: parent ? parent.width - 32 : 0
+        height: 1
+        color: Theme.p.hairline
     }
-    Field {
+    // a card's row that only says something: the empty list
+    component Said: Item {
+        property alias text: note.text
+        width: parent ? parent.width : 400
+        height: Math.max(48, note.height + 24)
+        Hairline {}
+        FoldNote { id: note; x: 16; y: Math.round((parent.height - height) / 2); width: parent.width - 32; color: Theme.p.muted; pixelSize: Theme.font.md }
+    }
+
+    FoldNote {
+        objectName: "memoryAbout"
+        color: Theme.p.muted
+        text: qsTr("Агент запоминает факты сам; каждый виден здесь — исправьте или удалите, если неверно. Личные данные (контакты, адреса, телефоны) он сохраняет только с вашего разрешения и никогда не отдаёт облачной модели. Всё хранится на этом компьютере.")
+    }
+    Field {  // a search: its mark says so when it holds words
         objectName: "memorySearch"
         width: parent.width
+        leftPadding: 34
         placeholderText: qsTr("Найти в памяти")
         onTextEdited: Memory.search(text)
+        Icon { x: 12; anchors.verticalCenter: parent.verticalCenter; name: "search"; size: 15; tint: Theme.p.muted }
     }
 
-    SectionTitle { text: qsTr("Факты") }
-    Row {
-        width: parent.width
-        spacing: 8
-        Field {
-            id: newFact
-            objectName: "memoryNewFact"
-            width: parent.width - addButton.width - 8
-            placeholderText: qsTr("Запомнить самим: например, «отчёты — в папку D:\\Отчёты»")
-            onAccepted: addButton.clicked()
-        }
-        PlainButton {
-            id: addButton
-            objectName: "memoryAdd"
-            iconName: "plus"
-            text: qsTr("Запомнить")
-            onClicked: { Memory.addFact(newFact.text, "", false); newFact.text = "" }
-        }
-    }
-    Text {
-        visible: Memory.facts.length === 0
-        text: Memory.query ? qsTr("Ничего не найдено.") : qsTr("Пока ничего не запомнено.")
-        color: Theme.p.faint
-        font.family: Theme.uiFont
-        font.pixelSize: 13
-    }
-    Column {
+    // ---------- the facts ----------
+    SettingCard {
         objectName: "memoryFacts"
-        width: parent.width
-        spacing: 6
+        title: qsTr("Факты")
+        SettingRow {
+            title: qsTr("Запомнить самим")
+            hint: qsTr("Например, «отчёты — в папку D:\\Отчёты»")
+            below: true
+            Item {
+                width: parent.width
+                height: newFact.height
+                Field {
+                    id: newFact
+                    objectName: "memoryNewFact"
+                    width: parent.width - addButton.width - Theme.gap.md
+                    placeholderText: qsTr("Что запомнить — Enter")
+                    onAccepted: if (addButton.enabled) addButton.clicked()
+                    // (step О9) emptied once the hub has kept what it held - a refused fact keeps its words
+                    Connections {
+                        target: Memory
+                        function onFactKept(fact) {
+                            if (newFact.text.trim() === fact)
+                                newFact.text = ""
+                        }
+                    }
+                }
+                PlainButton {
+                    id: addButton
+                    objectName: "memoryAdd"
+                    anchors.right: parent.right
+                    enabled: newFact.text.trim() !== ""
+                    iconName: "plus"
+                    text: qsTr("Запомнить")
+                    onClicked: Memory.addFact(newFact.text, "", false)
+                }
+            }
+        }
+        Said {
+            visible: Memory.facts.length === 0
+            text: Memory.query ? qsTr("Ничего не найдено.") : qsTr("Пока ничего не запомнено.")
+        }
         Repeater {
             model: Memory.facts
-            delegate: Rectangle {
+            delegate: Item {
                 id: factRow
                 required property var modelData
                 property bool editing: false
-                width: parent.width
-                height: factBody.height + 20
-                radius: 6
-                color: Theme.p.card
-                border.color: modelData.personal ? Theme.p.warn : Theme.p.hairline
+                width: parent ? parent.width : 400
+                height: factBody.height + 24
+                Hairline {}
                 Column {
                     id: factBody
-                    x: 12
-                    y: 10
-                    width: parent.width - 24 - trash.width
-                    spacing: 6
+                    x: 16
+                    y: 12
+                    width: parent.width - 40 - trash.width
+                    spacing: Theme.gap.sm
                     Text {
                         visible: !factRow.editing
                         width: parent.width
@@ -101,7 +127,7 @@ Sheet {
                         text: factRow.modelData.text
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                         TapHandler { onDoubleTapped: { factEdit.text = factRow.modelData.text; factRow.editing = true } }
                     }
                     Field {
@@ -112,19 +138,20 @@ Sheet {
                         onEditingFinished: factRow.editing = false
                     }
                     Row {
-                        spacing: 6
+                        spacing: Theme.gap.sm
                         Text {
                             width: Math.max(0, Math.min(implicitWidth, 260))
                             elide: Text.ElideRight
                             text: factRow.modelData.meta
                             color: Theme.p.faint
                             font.family: Theme.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: Theme.font.xs
                             anchors.verticalCenter: parent.verticalCenter
                         }
                         Toggle {
                             text: qsTr("личное")
                             on: factRow.modelData.personal
+                            warn: true
                             onClicked: Memory.setFlag(factRow.modelData.id, "personal", !on)
                         }
                         Toggle {
@@ -142,8 +169,8 @@ Sheet {
                 IconButton {
                     id: trash
                     anchors.right: parent.right
-                    anchors.rightMargin: 6
-                    y: 6
+                    anchors.rightMargin: 10
+                    y: 8
                     iconName: "trash"
                     tip: qsTr("Забыть")
                     onClicked: Memory.deleteFact(factRow.modelData.id)
@@ -152,68 +179,61 @@ Sheet {
         }
     }
 
-    SectionTitle { text: qsTr("Навыки — планы удачных задач") }
-    Text {
-        visible: Memory.skills.length === 0
-        width: parent.width
-        wrapMode: Text.Wrap
-        text: qsTr("Пока нет. Когда задача агента достигнет цели, в её отчёте будет «Сохранить как навык»: похожая цель получит этот план подсказкой.")
-        color: Theme.p.faint
-        font.family: Theme.uiFont
-        font.pixelSize: 13
-    }
-    Column {
+    // ---------- the skills ----------
+    SettingCard {
         objectName: "memorySkills"
-        width: parent.width
-        spacing: 6
+        title: qsTr("Навыки — планы удачных задач")
+        Said {
+            visible: Memory.skills.length === 0
+            text: qsTr("Пока нет. Когда задача агента достигнет цели, в её отчёте будет «Сохранить как навык»: похожая цель получит этот план подсказкой.")
+        }
         Repeater {
             model: Memory.skills
-            delegate: Rectangle {
+            delegate: Item {
+                id: skillRow
                 required property var modelData
-                width: parent.width
-                height: skillBody.height + 20
-                radius: 6
-                color: Theme.p.card
-                border.color: Theme.p.hairline
+                width: parent ? parent.width : 400
+                height: skillBody.height + 24
+                Hairline {}
                 Column {
                     id: skillBody
-                    x: 12
-                    y: 10
-                    width: parent.width - 60
-                    spacing: 4
+                    x: 16
+                    y: 12
+                    width: parent.width - 72
+                    spacing: Theme.gap.xs
                     Text {
                         width: parent.width
                         wrapMode: Text.Wrap
-                        text: modelData.name
+                        text: skillRow.modelData.name
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                         font.weight: Font.DemiBold
                     }
                     Text {
                         width: parent.width
                         wrapMode: Text.Wrap
-                        text: modelData.steps
+                        text: skillRow.modelData.steps
                         color: Theme.p.text_soft
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                     }
                     Text {
                         width: parent.width
                         elide: Text.ElideRight
-                        text: modelData.meta
+                        text: skillRow.modelData.meta
                         color: Theme.p.faint
                         font.family: Theme.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.font.xs
                     }
                 }
                 IconButton {
                     anchors.right: parent.right
-                    anchors.rightMargin: 6
-                    y: 6
+                    anchors.rightMargin: 10
+                    y: 8
                     iconName: "trash"
                     tip: qsTr("Удалить навык")
-                    onClicked: Memory.deleteSkill(modelData.id)
+                    onClicked: Memory.deleteSkill(skillRow.modelData.id)
                 }
             }
         }

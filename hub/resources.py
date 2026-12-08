@@ -16,6 +16,7 @@ import threading
 import time
 import weakref
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -123,11 +124,13 @@ class Resources:
                           "strata": await self.strata_check() if own else {"status": "own", "words": ""}}  # fmt: skip
             return self.state
         lacking = ", ".join(m["path"] or m["what"] for m in found["missing"] if m["what"] != "llama-bench")
-        if not await asyncio.to_thread(afo_own):
+        if not await asyncio.to_thread(afo_own):  # in AFO's words (DirectorIssues 193б); the programs, the paths - in
+            # `detail`, for «Подробнее» and whoever helps, and in the log
+            log.info("the person's own llama-swap %s lacks: %s - not touched", found["start"], lacking)
             self.state = {**found, "status": "own", "words": tr(
-                "llama-swap — ваш собственный ({start}), и в нём нет: {missing}. AFO его не трогает: поправьте путь "
-                "в «Настройки → Запуск» или верните выбор по умолчанию — тогда AFO поставит свой",
-                start=found["start"], missing=lacking)}  # fmt: skip
+                "Движок — ваш собственный, и в нём не хватает файлов. AFO его не трогает: поправьте путь в "
+                "«Настройки → Запуск и трей» или верните выбор по умолчанию — тогда AFO поставит свой"),
+                "detail": tr("llama-swap: {start}; нет: {missing}", start=found["start"], missing=lacking)}  # fmt: skip
             return self.state
         if not self._enabled:
             self.state = {**found, "status": "off", "words": tr("нет программы для локальных моделей: {missing}",
@@ -239,9 +242,12 @@ def _keep_seen(conn, paths: list[str]) -> None:
 
 
 async def llama_swap_answers(url: str, transport: httpx.AsyncBaseTransport | None = None) -> bool:
-    """llama-swap answers at `url`: its /running, as the status monitor reads it - not just any program on its port."""
+    """llama-swap answers at `url`: its /running, as the status monitor reads it - not just any program on its port.
+    («Доделки», after П3) A connection to this computer itself is given as long as `autostart.answers` gives it: one
+    that is down cost ≈2 s a look."""
+    connect = autostart.CONNECT_S.get(urlsplit(url).hostname or "", ANSWER_S)
     try:
-        async with httpx.AsyncClient(timeout=ANSWER_S, transport=transport) as http:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(ANSWER_S, connect=connect), transport=transport) as http:
             response = await http.get(f"{url.rstrip('/')}/running")
         return response.status_code == 200 and isinstance(response.json().get("running"), list)
     except httpx.HTTPError, ValueError, AttributeError:

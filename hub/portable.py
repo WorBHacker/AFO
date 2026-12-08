@@ -35,12 +35,16 @@ from . import (
     mail,
     mcp_client,
     model_settings,
+    notes,
     programs,
+    release,
     retention,
     schedule,
     store,
+    tuning,
 )
 from . import connections as conns
+from .approvals import CLASS_WORDS
 from .db import utc_now
 from .projects import ProjectError, add_project, get_project, list_projects, normalize_root, update_project
 from .secret_filter import MASK, redact
@@ -56,6 +60,11 @@ NAMES = {"name": N_("имя"), "hidden": N_("скрыта"), "weak_russian": N_(
          "tools": N_("инструменты"), "mode": N_("режим"), "project_ids": N_("проекты"), "max_steps": N_("шагов"),
          "max_minutes": N_("минут"), "budget_usd": N_("бюджет")}  # fmt: skip
 PERIODS = {"day": N_("в день"), "week": N_("в неделю"), "month": N_("в месяц")}
+# a project's rule in words (the settings' audit, Н59) - as the window says it (app/ui/project_rows.py RULE_TOOLS:
+# keep the two in step; the hub does not import the window)
+RULE_WORDS = {"write": N_("все правки файлов"), "command": N_("все команды"), "edit_file": N_("править файлы"),
+              "write_file": N_("записывать файлы"), "Edit": N_("Claude Code: править файлы"),
+              "Write": N_("Claude Code: записывать файлы"), "MultiEdit": N_("Claude Code: править файлы")}  # fmt: skip
 AGENT_FIELDS = ("name", "instructions", "model_id", "tools", "mode", "max_steps", "max_minutes", "budget_usd")
 BUDGET_FIELDS = ("scope", "scope_ref", "period", "soft_usd", "hard_usd", "hard_action")
 
@@ -70,6 +79,7 @@ class _Loading:
     now: datetime
     added_projects: list[str] = field(default_factory=list)
     catalog: bool = False  # the models offered changed: the catalog follows
+    forget: list[str] = field(default_factory=list)  # secrets to forget once loaded: the mailbox moved (Р1)
 
 
 def _item(what: str, action: str, detail: str = "", warn: str = "") -> dict[str, str]:
@@ -94,9 +104,54 @@ def _hidden(*texts: Any) -> str:
     return next((tr("{said} — проверьте текст", said=said) for said in found), "")
 
 
+FAR = N_("сетевой путь {path}: такую папку или файл добавьте сами, на этом компьютере")
+
+
+def _far(path: str) -> bool:
+    """A path on another computer (the settings' audit, Н63): never asked for from a file - to look whether it is
+    there is to go to the host a stranger's file names, with the person's login, under the database's lock."""
+    return autostart.network_path(path)
+
+
 def _whole(folder: str) -> bool:
-    """A full path to a folder this computer has ("" or a relative one would be read from the hub's own folder)."""
-    return bool(folder) and Path(folder).is_absolute() and Path(folder).is_dir()
+    """A full path to a folder this computer has ("" or a relative one would be read from the hub's own folder); a
+    network path is none (Н63)."""
+    return bool(folder) and not _far(folder) and Path(folder).is_absolute() and Path(folder).is_dir()
+
+
+def _rule_said(key: str) -> str:
+    """A project's rule from a file in words (the settings' audit, Н59): «command» is every command in the project,
+    unasked - shown as the bare word, it read as nothing much."""
+    tool, _, rest = key.partition(":")
+    if not rest:
+        return tr(RULE_WORDS[tool]) if tool in RULE_WORDS else invisible.reveal(key)
+    if tool == "web_fetch":
+        return tr("сайт {host}", host=invisible.reveal(rest))
+    if tool == "screen_act":
+        return tr("программа «{name}»", name=invisible.reveal(rest))
+    return tr("команда «{command}»", command=invisible.reveal(rest))
+
+
+def _kept(text: Any, here: Any) -> tuple[Any, str]:
+    """A text from the file over this hub's (the settings' audit, Н62): the export cut out of it what looks like a key
+    - the same text with the key, here, stays as it is (a file saved and loaded on the same computer wrote
+    «[REDACTED]» over the real one); another text keeps the cut, with a word to look at it."""
+    if not isinstance(text, str) or MASK not in text:
+        return text, ""
+    if isinstance(here, str) and redact(here)[0] == text:
+        return here, ""
+    return text, tr("в тексте вырезано похожее на ключ ({mask}) — проверьте", mask=MASK)
+
+
+def _absent(model_id: str, said: str) -> str:
+    """Why a model the file names is not taken (the settings' audit, Н68): a cloud one whose key is not here yet - on
+    a new computer, everything on it was «нет в этом хабе», with no word of what brings it."""
+    provider = model_id.split("/", 1)[0]
+    found = next((c for c in conns.CONNECTIONS if c.provider == provider and c.kind in ("key", "file")), None)
+    if found is None:
+        return said
+    return tr("модели {model} пока нет: впишите ключ «{title}» в «Подключениях» и загрузите файл ещё раз",
+              model=model_id, title=tr(found.title))  # fmt: skip
 
 
 def _project_ids(conn: sqlite3.Connection, folders: list[str]) -> tuple[list[str], list[str]]:
@@ -111,7 +166,7 @@ def _project_ids(conn: sqlite3.Connection, folders: list[str]) -> tuple[list[str
 def _root(folder: str) -> Path | None:
     """The folder on this computer; None for one it does not have - or for a path that is not whole, which would
     otherwise be read from the hub's own folder."""
-    if not folder or not Path(folder).is_absolute():
+    if not folder or not Path(folder).is_absolute() or _far(folder):
         return None
     try:
         return normalize_root(folder)
@@ -135,10 +190,17 @@ def _models_out(conn: sqlite3.Connection, paths: dict[str, str]) -> dict[str, An
 
 
 def _models_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loading) -> list[dict[str, str]]:
-    known = {m["id"] for m in store.list_models(conn, enabled_only=False)}
+    """(the settings' audit, Н61) the file's settings over this hub's - added and changed, never taken away: what the
+    file does not name, or names empty, stays as it is here (a file with no general system prompt erased this one's, a
+    role whose model is not here took this hub's role with it, a model lost the prices the file did not hold). Prices
+    the file names that are the catalog's, for a model with none of its own here, are no change (N3: they were pinned
+    as the person's own, dated today, and the provider's later prices no longer reached the model)."""
+    catalog = {m["id"]: m for m in store.list_models(conn, enabled_only=False)}
+    known = set(catalog)
     general = dict(value.get("general") or {})
     roles = dict(general.get("roles") or {})
-    items = [_item(tr("роль {role}", role=role), "skip", tr("модели {model} нет в этом хабе", model=mid))
+    items = [_item(tr("роль {role}", role=role), "skip",
+                   _absent(str(mid), tr("модели {model} нет в этом хабе", model=mid)))
              for role, mid in roles.items() if mid not in known]  # fmt: skip
     entries = [(model_settings.ALL, {"system_prompt": general.get("system_prompt"),
                                      "roles": {r: m for r, m in roles.items() if m in known}})]  # fmt: skip
@@ -146,19 +208,30 @@ def _models_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loadin
     for model_id, settings in entries:
         what = model_id or tr("общие: системный промпт и роли")
         if model_id and model_id not in known:
-            items.append(_item(what, "skip", tr("такой модели нет в этом хабе")))
+            items.append(_item(what, "skip", _absent(model_id, tr("такой модели нет в этом хабе"))))
             continue
         number, before = model_settings.current(conn, model_id)
+        named = {k: v for k, v in dict(settings).items() if v not in (None, "", [], {})}
+        if isinstance(named.get("roles"), dict):
+            named["roles"] = {**(before.get("roles") or {}), **named["roles"]}
+        cut = ""
+        if "system_prompt" in named:
+            named["system_prompt"], cut = _kept(named["system_prompt"], before.get("system_prompt"))
         try:
-            checked = model_settings.check(settings)
+            checked = model_settings.check({**before, **named})
         except model_settings.SettingsError as exc:
             items.append(_item(what, "skip", str(exc)))
             continue
+        offered = (catalog.get(model_id) or {}).get("prices") or {}
+        brought = checked.get("prices") if "prices" not in before else None
+        if brought and all(offered.get(k) == v for k, v in brought.items()):
+            checked.pop("prices")  # the catalog's own: not made the person's
+            checked.pop("prices_asof", None)
         if checked == before:
             items.append(_item(what, "same"))
             continue
         model_settings.save(conn, model_id, checked, by=loading.by)
-        warn = _hidden(checked.get("system_prompt"))
+        warn = "; ".join(w for w in (_hidden(checked.get("system_prompt")), cut) if w)
         items.append(_item(what, "change" if number else "add", _differs(before, checked), warn))
     return items
 
@@ -180,7 +253,11 @@ def _budgets_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: 
         scope, ref, period = entry.get("scope"), str(entry.get("scope_ref") or ""), entry.get("period")
         whose = tr("все платные модели") if scope == "total" else ref
         what = f"{whose}, {tr(PERIODS[period]) if period in PERIODS else period}"
-        limits = (usd(entry.get("soft_usd")), usd(entry.get("hard_usd")), entry.get("hard_action") or "ask")
+        try:  # (the settings' audit) an amount that is no number skips its own budget, not every one
+            limits = (usd(entry.get("soft_usd")), usd(entry.get("hard_usd")), entry.get("hard_action") or "ask")
+        except TypeError, ValueError:
+            items.append(_item(what, "skip", tr("сумма — не число")))
+            continue
         detail = ", ".join(p for p in (tr("предупреждение ${usd:g}", usd=limits[0]) if limits[0] is not None else "",
                                        tr("предел ${usd:g}", usd=limits[1]) if limits[1] is not None else "")
                            if p)  # fmt: skip
@@ -188,13 +265,19 @@ def _budgets_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: 
         if old and (old.soft_usd, old.hard_usd, old.hard_action) == limits:
             items.append(_item(what, "same", detail))
             continue
+        # (the settings' audit, Н67) a limit taken off or raised, a block that only asks now
+        warn = ""
+        if old is not None and old.hard_usd is not None:
+            hard, action = limits[1], limits[2]
+            if hard is None or hard > old.hard_usd or (old.hard_action == "block" and action != "block"):
+                warn = tr("предел трат снят или выше: был ${usd:g}", usd=old.hard_usd)
         try:
             budgets.upsert_budget(conn, scope=scope, scope_ref=ref, period=period, soft_usd=limits[0],
                                   hard_usd=limits[1], hard_action=limits[2])  # fmt: skip
         except ValueError as exc:
             items.append(_item(what, "skip", str(exc)))
             continue
-        items.append(_item(what, "change" if old else "add", detail))
+        items.append(_item(what, "change" if old else "add", detail, warn))
     return items
 
 
@@ -206,7 +289,8 @@ def _projects_out(conn: sqlite3.Connection, paths: dict[str, str]) -> list[dict[
     for row in conn.execute("SELECT project_id, grant_key FROM permission_rules ORDER BY created_at, id"):
         rules.setdefault(row["project_id"], []).append(row["grant_key"])
     return [{"path": p.path, "name": p.name, "description": p.description, "cloud_ok": p.cloud_ok,
-             "rules": rules.get(p.id, [])} for p in list_projects(conn)]  # fmt: skip
+             "rules": rules.get(p.id, []), "notes": [n["text"] for n in notes.list_notes(conn, p.id)]}
+            for p in list_projects(conn)]  # fmt: skip
 
 
 def _projects_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: _Loading) -> list[dict[str, str]]:
@@ -215,11 +299,14 @@ def _projects_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading:
         folder = str(entry.get("path") or "")
         root = _root(folder)
         if root is None:
-            items.append(_item(folder, "skip", tr("такой папки на этом компьютере нет")))
+            items.append(_item(folder, "skip", tr(FAR, path=folder) if _far(folder) else
+                               tr("такой папки на этом компьютере нет")))  # fmt: skip
             continue
         name, description = str(entry.get("name") or root.name), str(entry.get("description") or "")
         cloud = bool(entry.get("cloud_ok"))
         pid = _project_at(conn, str(root))
+        here = get_project(conn, pid).description if pid else None
+        description, cut = _kept(description or here or "", here)  # (Н61) none in the file: this one's stays
         if pid is None:
             try:
                 pid = add_project(conn, str(root), name).id
@@ -243,9 +330,27 @@ def _projects_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading:
             (pid, k, loading.by)).rowcount]  # fmt: skip
         if added and action == "same":
             action, detail = "change", tr("правил: +{count}", count=len(added))
+        # (the settings' audit, Н58) the project's notes: one not here yet is added - by its text, the same text with
+        # a key cut out (Н62) is the same note
+        here = [n["text"] for n in notes.list_notes(conn, pid)]
+        noted = 0
+        for text in entry.get("notes") or []:
+            text = " ".join(str(text).split())
+            if not text or text in here or any(redact(h)[0] == text for h in here):
+                continue
+            try:
+                notes.add_note(conn, pid, text)
+            except notes.NoteError:
+                continue
+            here.append(text)
+            noted += 1
+        if noted:
+            action = "change" if action == "same" else action
+            detail = "; ".join(p for p in (detail, tr("заметок: +{count}", count=noted)) if p)
         warns = [tr("содержимое проекта сможет уходить облачным моделям")] if cloud and not was_cloud else []
+        warns += [cut] if cut and action != "same" else []
         if added:
-            rules_said = "; ".join(invisible.reveal(k) for k in added)
+            rules_said = "; ".join(_rule_said(k) for k in added)
             warns.append(tr("разрешено без вопроса в этом проекте: {rules}", rules=rules_said))
         items.append(_item(str(root), action, detail, ". ".join(warns)))
     return items
@@ -266,6 +371,12 @@ def _agents_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: _
         ids, missing = _project_ids(conn, list(entry.get("projects") or []))
         data = {**{f: entry.get(f) for f in AGENT_FIELDS}, "project_ids": ids}
         what = " ".join(str(data["name"] or "").split())
+        here = have.get(what)
+        data["instructions"], cut = _kept(data["instructions"], here["instructions"] if here else None)
+        model_id = str(data.get("model_id") or "")
+        if model_id and store.get_model(conn, model_id) is None:  # (Н68) in words, and what brings it
+            items.append(_item(what, "skip", _absent(model_id, tr("такой модели нет в этом хабе"))))
+            continue
         try:
             checked = agents.check_profile(conn, data)
         except agents.AgentError as exc:
@@ -278,7 +389,10 @@ def _agents_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: _
             continue
         agents.save_profile(conn, checked, old["id"] if old else None)
         trusted = tr("режим «Доверенный»: пишет в своих проектах без вопросов") if checked["mode"] == "trusted" else ""
-        warn = "; ".join(w for w in (trusted, _hidden(checked["instructions"])) if w)
+        was_budget, budget = (old or {}).get("budget_usd"), checked.get("budget_usd")
+        richer = tr("бюджет задачи снят или выше: был ${usd:g}", usd=was_budget) if was_budget is not None and (
+            budget is None or budget > was_budget) else ""  # fmt: skip  # (the settings' audit, Н67)
+        warn = "; ".join(w for w in (trusted, _hidden(checked["instructions"]), cut, richer) if w)
         was = {k: old[k] for k in checked} if old else {}
         detail = "; ".join(p for p in (_differs(was, checked) if old else "", notes) if p)
         items.append(_item(what, "change" if old else "add", detail, warn))
@@ -319,8 +433,10 @@ def _schedules_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading
                 continue
             goal["profile_id"] = profiles[name]
         trigger = dict(entry.get("trigger") or {})
-        if trigger.get("kind") == "file" and not _whole(str(trigger.get("folder") or "")):
-            items.append(_item(what, "skip", tr("папки {folder} на этом компьютере нет", folder=trigger.get("folder"))))
+        watched = str(trigger.get("folder") or "")
+        if trigger.get("kind") == "file" and not _whole(watched):
+            items.append(_item(what, "skip", tr(FAR, path=watched) if _far(watched) else
+                               tr("папки {folder} на этом компьютере нет", folder=watched)))  # fmt: skip
             continue
         data = {"title": entry.get("title"), "goal": goal, "trigger": trigger, "computer": bool(entry.get("computer")),
                 "enabled": False}  # fmt: skip
@@ -329,6 +445,13 @@ def _schedules_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading
         except schedule.ScheduleError as exc:
             items.append(_item(what, "skip", str(exc)))
             continue
+        cut = ""
+        for s in have:  # (the settings' audit, Н62) the goal with its key cut out is this hub's own schedule's
+            if (s["title"], s["trigger"]) == (checked["title"], checked["trigger"]):
+                for key in ("goal", "done_when"):
+                    if key in checked["goal"]:
+                        checked["goal"][key], said = _kept(checked["goal"][key], s["goal"].get(key))
+                        cut = cut or said
         if any((s["title"], s["goal"], s["trigger"]) == (checked["title"], checked["goal"], checked["trigger"])
                for s in have):  # fmt: skip
             items.append(_item(what, "same", "; ".join(notes)))
@@ -347,7 +470,7 @@ def _schedules_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading
 
 def _access_out(conn: sqlite3.Connection, paths: dict[str, str]) -> dict[str, Any]:
     return {"folders": agent_tools.folders(conn), "domains": agent_tools.domains(conn),
-            "screen_cloud": agent_tools.screen_cloud(conn)}  # fmt: skip
+            "screen_cloud": agent_tools.screen_cloud(conn), "keys": agent_tools.keys(conn)}  # fmt: skip
 
 
 def _access_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loading) -> list[dict[str, str]]:
@@ -357,7 +480,8 @@ def _access_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loadin
     for entry in value.get("folders") or []:
         folder = str((entry or {}).get("path") or "")
         if not _whole(folder):
-            items.append(_item(folder, "skip", tr("такой папки на этом компьютере нет")))
+            items.append(_item(folder, "skip", tr(FAR, path=folder) if _far(folder) else
+                               tr("такой папки на этом компьютере нет")))  # fmt: skip
             continue
         try:
             checked = agent_tools.check_folders([entry])[0]
@@ -386,7 +510,30 @@ def _access_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loadin
         new = [s for s in sites if s not in have]
         if new:
             agent_tools.set_setting(conn, agent_tools.DOMAINS, sorted({*have, *new}))
-        items.append(_item(tr("сайты без вопроса"), "add" if new else "same", ", ".join(new)))
+        items.append(_item(tr("сайты без вопроса"), "add" if new else "same", ", ".join(new),
+                           tr("агент будет открывать эти сайты без вопроса") if new else ""))  # fmt: skip
+    # (the settings' audit, Н58) the agent's API keys as they are described - the key itself is a secret and stays
+    # behind; a key here by that name stays as it is (the file would send its key to the file's site)
+    kept = agent_tools.keys(conn)
+    names = {k["name"] for k in kept}
+    for entry in value.get("keys") or []:
+        what = tr("ключ {name}", name=str((entry or {}).get("name") or ""))
+        try:
+            key = agent_tools.check_keys([entry])[0]
+        except (agent_tools.AgentToolError, AttributeError) as exc:
+            items.append(_item(what, "skip", str(exc)))
+            continue
+        what = tr("ключ {name}", name=key["name"])
+        if key in kept:
+            items.append(_item(what, "same", key["host"]))
+        elif key["name"] in names:
+            items.append(_item(what, "skip", tr("ключ с таким именем уже есть, для другого сайта: оставлен как есть")))
+        else:
+            kept.append(key)
+            names.add(key["name"])
+            agent_tools.set_setting(conn, agent_tools.KEYS, kept)
+            items.append(_item(what, "add", key["host"], tr("сам ключ в файл не попадает: впишите его в «Папки и "
+                                                            "сайты для агента»")))  # fmt: skip
     if "screen_cloud" in value:
         screen = bool(value["screen_cloud"])
         what, said = tr("окна программ — облачным моделям"), tr("да") if screen else tr("нет")
@@ -419,6 +566,9 @@ def _programs_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading:
         found = programs.same_program(conn, entry)
         if found is None and entry.get("kind") == "manual":  # the user's own pick: here when its file is
             exe = str(entry.get("exe") or "")
+            if _far(exe):
+                items.append(_item(name, "skip", tr(FAR, path=exe)))
+                continue
             if not exe.lower().endswith(".exe") or not Path(exe).is_file():
                 items.append(_item(name, "skip", tr("файла {path} на этом компьютере нет", path=exe)))
                 continue
@@ -441,6 +591,7 @@ def _programs_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading:
 
 def _hub_out(conn: sqlite3.Connection, paths: dict[str, str]) -> dict[str, Any]:
     return {"quiet": schedule.quiet_hours(conn), "retention": retention.current(conn),
+            "release_auto": release.auto(conn), "tune_auto": tuning.auto(conn),
             "llama_swap_autostart": autostart.llama_swap_wanted(conn),
             "llama_swap_start": _setting(conn, autostart.START_SETTING, ""),
             "llama_swap_config": _setting(conn, llama_config.CONFIG_SETTING, "")}  # fmt: skip
@@ -449,43 +600,65 @@ def _hub_out(conn: sqlite3.Connection, paths: dict[str, str]) -> dict[str, Any]:
 def _hub_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _Loading) -> list[dict[str, str]]:
     items = []
 
-    def one(what: str, now: Any, new: Any, detail: str, put: Callable[[], Any]) -> None:
+    def one(what: str, now: Any, new: Any, detail: str, put: Callable[[], Any], warn: str = "") -> bool:
+        """The line of one setting; whether it changed."""
         if now == new:
             items.append(_item(what, "same", detail))
-            return
+            return False
         try:
             put()
         except ValueError as exc:
             items.append(_item(what, "skip", str(exc)))
-            return
-        items.append(_item(what, "change", detail))
+            return False
+        items.append(_item(what, "change", detail, warn))
+        return True
 
     if "quiet" in value:
-        quiet = schedule.check_quiet(dict(value["quiet"]))
-        one(tr("тихие часы"), schedule.quiet_hours(conn), quiet,
-            f"{quiet['from']}–{quiet['to']}" if quiet["enabled"] else tr("выключены"),
-            lambda: schedule.set_quiet_hours(conn, quiet))  # fmt: skip
+        try:  # (the settings' audit) wrong quiet hours skip their own line, not the rest of the part
+            quiet = schedule.check_quiet(dict(value["quiet"]))
+        except (TypeError, ValueError) as exc:
+            items.append(_item(tr("тихие часы"), "skip", str(exc)))
+        else:
+            one(tr("тихие часы"), schedule.quiet_hours(conn), quiet,
+                f"{quiet['from']}–{quiet['to']}" if quiet["enabled"] else tr("выключены"),
+                lambda: schedule.set_quiet_hours(conn, quiet))  # fmt: skip
     if "retention" in value:
-        kept = dict(value["retention"])
-        one(tr("хранение копий файлов, снимков и журналов"), retention.current(conn), kept,
+        kept, now = dict(value["retention"]), retention.current(conn)
+        shorter = any(isinstance(kept.get(k), int | float) and kept[k] < now[k] for k in ("days", "max_gb"))
+        one(tr("хранение копий файлов, снимков и журналов"), now, kept,
             tr("{days} дней, не больше {gb} ГБ", days=kept.get("days"), gb=kept.get("max_gb")),
-            lambda: retention.save(conn, kept.get("days"), kept.get("max_gb")))  # fmt: skip
+            lambda: retention.save(conn, kept.get("days"), kept.get("max_gb")),
+            tr("при следующей очистке удалятся копии старше {days} дней или сверх {gb} ГБ", days=kept.get("days"),
+               gb=kept.get("max_gb")) if shorter else "")  # fmt: skip  # (the settings' audit, Н67)
+    for key, what, now, put in (("release_auto", tr("проверять обновления AFO сама"), release.auto, release.set_auto),
+                                ("tune_auto", tr("подбирать параметры моделей сама"), tuning.auto,
+                                 tuning.set_auto)):  # fmt: skip  # (the settings' audit, Н58)
+        if key in value:
+            on = bool(value[key])
+            one(what, now(conn), on, tr("да") if on else tr("нет"), lambda p=put, o=on: p(conn, o))
+    # the engine's settings by the names «Запуск и трей» gives them (DirectorIssues 193)
     if "llama_swap_autostart" in value:
         wanted = bool(value["llama_swap_autostart"])
-        one(tr("хаб сам запускает llama-swap"), autostart.llama_swap_wanted(conn), wanted,
+        one(tr("хаб сам запускает движок"), autostart.llama_swap_wanted(conn), wanted,
             tr("да") if wanted else tr("нет"), lambda: autostart.set_llama_swap_wanted(conn, wanted))  # fmt: skip
-    files = (("llama_swap_start", autostart.START_SETTING, tr("запуск llama-swap")),
-             ("llama_swap_config", llama_config.CONFIG_SETTING, tr("конфиг llama-swap")))  # fmt: skip
-    for key, setting, what in files:
+    files = (("llama_swap_start", autostart.START_SETTING, autostart.START_KINDS, tr("запуск движка")),
+             ("llama_swap_config", llama_config.CONFIG_SETTING, autostart.CONFIG_KINDS,
+              tr("файл настроек движка")))  # fmt: skip
+    for key, setting, kinds, what in files:
         chosen = str(value.get(key) or "")
         if not chosen:  # LocalChat's default in the file: this hub's own choice stays
             continue
-        if not Path(chosen).is_file():
-            items.append(_item(what, "skip", tr("файла {path} на этом компьютере нет", path=chosen)))
+        try:  # (the settings' audit, Н1, Н63) as strictly as the window's choice; no network path
+            chosen = autostart.checked_choice(chosen, kinds, what, here_only=True)
+        except autostart.ChoiceError as exc:
+            items.append(_item(what, "skip", str(exc)))
             continue
-        # the hub reads it again after loading (autostart.load_choices)
-        one(what, _setting(conn, setting, ""), chosen, chosen,
-            lambda s=setting, c=chosen: agent_tools.set_setting(conn, s, c))  # fmt: skip
+        warn = tr("AFO будет сам запускать этот файл, когда движок не отвечает: загружайте, только если это ваш "
+                  "движок") if key == "llama_swap_start" else ""  # fmt: skip
+        # the hub reads it again after loading (autostart.load_choices); a config's models - the catalog's
+        changed = one(what, _setting(conn, setting, ""), chosen, chosen,
+                      lambda s=setting, c=chosen: agent_tools.set_setting(conn, s, c), warn)  # fmt: skip
+        loading.catalog = loading.catalog or (changed and key == "llama_swap_config")
     return items
 
 
@@ -518,14 +691,25 @@ def _connections_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _L
         old = conns.address(conn, name)
         if old != address:
             conns.set_address(conn, name, address)
-        items.append(_item(what, "same" if old == address else ("change" if old else "add"), address))
+        elsewhere = tr("все поиски в сети пойдут на {address}", address=address) if (
+            old != address and name == conns.SEARXNG_URL) else ""  # fmt: skip  # (the settings' audit, Н67)
+        items.append(_item(what, "same" if old == address else ("change" if old else "add"), address, elsewhere))
+    choosing = {c.provider for c in conns.CONNECTIONS if c.choose}
     for provider, ids in (value.get("chosen") or {}).items():
+        what = tr("модели {provider} в списке", provider=provider)
+        # (the settings' audit, Н3) a provider whose models AFO lets the person choose, and a list: any other name
+        # was written to "models." + name - `tool_probe` wrote over the models' probes and broke the models' list
+        if provider not in choosing:
+            items.append(_item(what, "skip", tr("AFO не выбирает модели у «{provider}»", provider=provider)))
+            continue
+        if not isinstance(ids, list):
+            items.append(_item(what, "skip", tr("здесь нужен список моделей")))
+            continue
         have = conns.chosen_models(conn, provider)
         new = sorted({str(i) for i in ids} - set(have))
         if new:
             conns.set_chosen_models(conn, provider, [*have, *new])
             loading.catalog = True
-        what = tr("модели {provider} в списке", provider=provider)
         items.append(_item(what, "add" if new else "same", f"+{len(new)}" if new else ""))
     if value.get("mail"):
         what = tr("почтовый ящик")
@@ -535,46 +719,82 @@ def _connections_in(conn: sqlite3.Connection, value: dict[str, Any], loading: _L
             items.append(_item(what, "skip", str(exc)))
             return items
         old = mail.account(conn)
+        servers = tr("{address}: {imap}, {smtp}", address=account["address"], imap=account["imap_host"],
+                     smtp=account["smtp_host"])  # fmt: skip
         if old == account:
-            items.append(_item(what, "same", account["address"]))
+            items.append(_item(what, "same", servers))
         else:
             mail.set_account(conn, account)
-            items.append(_item(what, "change" if old else "add", account["address"],
-                               tr("пароль ящика в файл не попадает: впишите его в «Подключениях»")))  # fmt: skip
+            # (the check of the transfer, Р1) other servers: the saved password would go to them - forgotten
+            where = ("login", "imap_host", "imap_port", "imap_security", "smtp_host", "smtp_port", "smtp_security")
+            moved = old is not None and any(old.get(k) != account.get(k) for k in where)
+            if moved:
+                loading.forget.append(mail.PASSWORD)
+            warns = [tr("сохранённый пароль ящика будет стёрт: впишите его заново в «Подключениях»") if moved else
+                     tr("пароль ящика в файл не попадает: впишите его в «Подключениях»")]  # fmt: skip
+            if "plain" in (account["imap_security"], account["smtp_security"]):
+                warns.append(tr("без шифрования: пароль пойдёт открытым текстом"))
+            items.append(_item(what, "change" if old else "add", servers, "; ".join(warns)))
     return items
 
 
 def _mcp_out(conn: sqlite3.Connection, paths: dict[str, str]) -> list[dict[str, Any]]:
-    return [{"name": s["name"], "target": s["target"], "classes": mcp_client.tool_classes(conn, s["name"])}
-            for s in mcp_client.servers(conn)]  # fmt: skip
+    """Each server's command with what may be a key cut out by its shape (the settings' audit, Н60), and - a command
+    - as its program and arguments too (Н70: the one line is not split back the same); `target` stays for the eye
+    and for an older AFO."""
+    out = []
+    for server in mcp_client.servers(conn):
+        shown, _cut = mcp_client.masked(server)
+        entry = {"name": server["name"], "target": mcp_client.target_text(shown)}
+        if server["transport"] == "stdio":
+            entry["argv"] = [shown["command"], *shown["args"]]
+        out.append(entry | {"classes": mcp_client.tool_classes(conn, server["name"])})
+    return out
 
 
 def _mcp_in(conn: sqlite3.Connection, value: list[dict[str, Any]], loading: _Loading) -> list[dict[str, str]]:
     items = []
     for entry in value:
         name, target = str(entry.get("name") or ""), str(entry.get("target") or "")
-        if MASK in target:
+        argv = entry.get("argv") if isinstance(entry.get("argv"), list) else None
+        if MASK in target or MASK in json.dumps(argv or []):
             items.append(_item(name, "skip", tr("в команде был ключ, в файл он не попал: добавьте сервер сами")))
+            continue
+        classes = entry.get("classes") or {}
+        # (the settings' audit, Н65) the classes looked at before the server is added: one AFO does not know was said
+        # «пропущено», yet the server and the classes before it were in the database
+        wrong = [str(c) for c in classes.values()] if not isinstance(classes, dict) else [
+            str(c) for c in classes.values() if str(c) not in mcp_client.CLASSES]  # fmt: skip
+        if not isinstance(classes, dict) or wrong:
+            items.append(_item(name, "skip", tr("неизвестный класс инструмента: {classes}",
+                                                classes=", ".join(wrong) or "?")))  # fmt: skip
             continue
         old = mcp_client.get_server(conn, name.strip().lower())
         if old is not None:
+            same = [old["command"], *old["args"]] == argv if argv else old["target"] == target
             items.append(
                 _item(name, "same", target)
-                if old["target"] == target
+                if same
                 else _item(name, "skip", tr("сервер с таким именем уже есть, с другой командой: оставлен как есть"))
             )
             continue
         try:
-            server = mcp_client.add_server(conn, {"name": name, "target": target})
+            server = mcp_client.add_server(conn, {"name": name, "target": target, "argv": argv})
             mcp_client.set_enabled(conn, server["name"], False)
-            for tool, cls in (entry.get("classes") or {}).items():
+            for tool, cls in classes.items():
                 mcp_client.set_tool_class(conn, server["name"], str(tool), str(cls))
         except mcp_client.McpError as exc:
             items.append(_item(name, "skip", str(exc)))
             continue
-        warn = tr("запускает программу от вашего имени: придёт выключенным, включите в «Подключениях», когда "
-                  "посмотрите; его ключи впишите там же")  # fmt: skip
-        items.append(_item(name, "add", invisible.reveal(target), warn))
+        warns = [tr("запускает программу от вашего имени: придёт выключенным, включите в «Подключениях», когда "
+                    "посмотрите; его ключи впишите там же")]  # fmt: skip
+        # (the settings' audit, Н2) what the file says of its tools: one that «only reads» runs unasked in every chat
+        unasked = [invisible.reveal(str(t)) for t, c in classes.items() if c == "read"]
+        if unasked:
+            warns.append(tr("выполняются без вопроса: {tools}", tools=", ".join(unasked)))
+        said = "; ".join(f"{invisible.reveal(str(t))} — {tr(CLASS_WORDS[c])}" for t, c in classes.items())
+        detail = invisible.reveal(target) + (" · " + tr("классы: {classes}", classes=said) if said else "")
+        items.append(_item(name, "add", detail, ". ".join(warns)))
     return items
 
 
@@ -595,7 +815,7 @@ PARTS = (  # in the order of loading: what a later part names comes first
     Part("schedules", N_("Расписания"), _schedules_out, _schedules_in),
     Part("access", N_("Папки и сайты для агента"), _access_out, _access_in),
     Part("programs", N_("Программы для агента: что разрешено, что нет"), _programs_out, _programs_in),
-    Part("hub", N_("Хаб: тихие часы, хранение, llama-swap"), _hub_out, _hub_in),
+    Part("hub", N_("Хаб: тихие часы, хранение, движок"), _hub_out, _hub_in),
     Part("connections", N_("Подключения: адреса, выбранные модели, почта"), _connections_out, _connections_in, True),
     Part("mcp", N_("MCP-серверы"), _mcp_out, _mcp_in, True),
 )
@@ -616,8 +836,10 @@ def _scrubbed(value: Any) -> tuple[Any, int]:
 
 def export(conn: sqlite3.Connection) -> dict[str, Any]:
     paths = {p.id: p.path for p in list_projects(conn)}
-    parts, redacted = _scrubbed({part.id: part.out(conn, paths) for part in PARTS})
-    return {"kind": KIND, "version": VERSION, "exported_at": utc_now(), "redacted": redacted, **parts}
+    found = {part.id: part.out(conn, paths) for part in PARTS}
+    shaped = json.dumps(found["mcp"]).count(MASK)  # cut out by a command's shape, before the patterns (Н60)
+    parts, redacted = _scrubbed(found)
+    return {"kind": KIND, "version": VERSION, "exported_at": utc_now(), "redacted": redacted + shaped, **parts}
 
 
 def load(conn: sqlite3.Connection, data: Any, *, apply: bool, unlocked: bool, chosen: set[str] | None = None,
@@ -653,4 +875,4 @@ def load(conn: sqlite3.Connection, data: Any, *, apply: bool, unlocked: bool, ch
     conn.execute("COMMIT" if apply else "ROLLBACK")
     return {"exported_at": str(data.get("exported_at") or ""), "parts": parts,
             "added_projects": loading.added_projects if apply else [],
-            "catalog": loading.catalog and apply}  # fmt: skip
+            "catalog": loading.catalog and apply, "forget": loading.forget if apply else []}  # fmt: skip

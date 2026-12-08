@@ -19,7 +19,7 @@ Item {
         hoverEnabled: true
         onClicked: note.open = !note.open
         contentItem: Row {
-            spacing: 8
+            spacing: Theme.gap.md
             Icon {
                 name: note.row?.goal ? "target" : "bolt"
                 size: 14
@@ -33,7 +33,7 @@ Item {
                 text: note.row?.title || ""
                 color: line.hovered ? Theme.p.text_soft : Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
                 anchors.verticalCenter: parent.verticalCenter
             }
             Text {
@@ -43,7 +43,7 @@ Item {
                 text: "· " + (note.row?.note || "")
                 color: Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
                 anchors.verticalCenter: parent.verticalCenter
             }
             Icon {
@@ -63,7 +63,7 @@ Item {
         y: line.height + 4
         width: parent.width
         height: text.height + 20
-        radius: 6
+        radius: Theme.radius.md
         color: Theme.p.code_bg
         border.color: Theme.p.hairline
         TextEdit {
@@ -80,7 +80,7 @@ Item {
             selectionColor: Theme.p.selection
             selectedTextColor: Theme.p.text
             font.family: Theme.monoFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
     }
 }

@@ -131,8 +131,9 @@ def _text(data: bytes | None) -> bytes | None:
     return None if data is None else projects.decoded(data)["text"].encode("utf-8")
 
 
-def diff(path: str, before: bytes | None, after: bytes | None) -> str:
-    return changes.diff(path, _text(before), _text(after), limit=DIFF_LINES)
+def diff(path: str, before: bytes | None, after: bytes | None, limit: int = DIFF_LINES) -> str:
+    """A diff of two versions as the viewer reads them - «История файла», and «Изменения» with its own `limit`."""
+    return changes.diff(path, _text(before), _text(after), limit=limit)
 
 
 # ---------------------------------------------------------------- the watcher's side

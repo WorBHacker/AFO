@@ -100,6 +100,18 @@ def test_a_streamed_answer_with_a_call():
     assert end.refusal is None and end.stop_reason == "completed"
 
 
+def test_a_line_separator_in_the_text_does_not_lose_the_answer():
+    """The «Чаты» audit, Ч8: U+2028 as it is in a delta cut the stream's line in two - «an answer that could not be
+    read» for one sign."""
+    said = "Первая строка\u2028вторая\u2029третья"
+    done = {"status": "completed", "usage": {"output_tokens": 5}}
+    items = [{"type": "response.output_text.delta", "delta": said}, {"type": "response.completed", "response": done}]
+    answer = "".join(f"event: {e['type']}\ndata: {json.dumps(e, ensure_ascii=False)}\n\n" for e in items)
+    got = collect(provider(Api(answer)).stream_chat("gpt-5.5", [{"role": "user", "content": "x"}], "low",
+                                                    asyncio.Event()))  # fmt: skip
+    assert "".join(e.text for e in got if e.kind == "content") == said and got[-1].stop_reason == "completed"
+
+
 def test_a_conversation_keeps_one_cache_key():
     """`prompt_cache_key` (D46, step 13.9): every request of a conversation carries the same key - its history only
     grows - so OpenAI routes them to its cached prefix; another conversation has its own. Made from the

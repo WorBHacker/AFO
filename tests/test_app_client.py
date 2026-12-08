@@ -1,5 +1,6 @@
 """The app's hub client: its calls against the real API, and finding or starting a real hub process."""
 
+import contextlib
 import http.server
 import json
 import os
@@ -50,6 +51,86 @@ def test_errors_carry_the_hubs_detail(client):
         client.send(cid, "x", "nope/model", "low")
     with pytest.raises(HubError, match="no such conversation"):
         client.conversation("ghost")
+
+
+def test_a_refused_file_says_its_http_status(client):
+    """The Studio's audit, А6 (the window's part): a file asked as bytes (`_raw`: a picture, a video, a film) and
+    refused gave a `HubError` with no status, so «the hub has no such file» (404) could not be told from a lost
+    link - and the window asked for the same missing picture at every opening of the Studio."""
+    with pytest.raises(HubError) as refused:
+        client.visual_file("ghost")
+    assert refused.value.status == 404 and str(refused.value)  # on the old code: None
+    with pytest.raises(HubError) as refused:
+        client.conversation("ghost")  # the JSON calls carried it already
+    assert refused.value.status == 404
+
+
+def test_a_request_that_does_not_fit_is_said_field_by_field(client):
+    """The Studio's audit, Б12: the hub answers a request that does not fit its route (422) with a list - where and
+    what is wrong -, and the window showed that list as Python writes it: «Не нарисовать: [{'type':
+    'string_too_long', 'loc': ['body', 'prompt'], 'msg': …}]». Now it is «field: what is wrong; …»."""
+    with pytest.raises(HubError) as refused:
+        client.visual_draw({"prompt": "x" * 4001, "model": "m", "width": 5000, "height": 64})
+    said = str(refused.value)
+    assert said == "запрос: не длиннее 4000 знаков; ширина: не больше 4096", said  # in words (the settings' audit, Н32)
+    assert refused.value.status == 422
+
+
+def test_cleaning_the_old_now_waits_long_for_the_hub(client):
+    """The settings' audit, Н51: «Очистить старое сейчас» walks every project's folders and git, and waits for a
+    cleaning the hub's timer began - the client gave up after its usual 30 s («хаб не отвечает») while the hub went
+    on. It waits up to 10 minutes now: a long wait, the window's thread let go meanwhile (`long_wait`)."""
+    waited = []
+
+    @contextlib.contextmanager
+    def long_wait():
+        waited.append(True)
+        yield
+
+    client.long_wait = long_wait
+    found = client.prune_kept()
+    assert waited == [True] and "removed" in found  # the old code: no long wait - the 30 s
+
+
+class Restarting(http.server.BaseHTTPRequestHandler):
+    """The hub's restart of llama-swap (the settings' audit, Н10): its state, or 409 with words."""
+
+    def do_POST(self):
+        self.server.asked.append(self.path)
+        if self.server.refuse:
+            code, body = 409, {"detail": "llama-swap запущен не AFO — перезапустите его сами"}
+        else:
+            code, body = 200, {"llama_swap_config_running": "", "llama_swap_restart": False}
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_the_client_restarts_llama_swap_or_says_why_not():
+    """The settings' audit, Н10: «Перезапустить llama-swap» of «Запуск» - POST /v1/autostart/llama-swap/restart, the
+    hub's state back, or its refusal in its words."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Restarting)
+    server.asked, server.refuse = [], False
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    client = HubClient(f"http://127.0.0.1:{server.server_address[1]}", "t")
+    try:
+        assert client.restart_llama_swap() == {"llama_swap_config_running": "", "llama_swap_restart": False}
+        server.refuse = True
+        with pytest.raises(HubError) as refused:
+            client.restart_llama_swap()
+        assert str(refused.value) == "llama-swap запущен не AFO — перезапустите его сами"
+        assert refused.value.status == 409
+        assert server.asked == ["/v1/autostart/llama-swap/restart"] * 2
+    finally:
+        client.close()
+        server.shutdown()
+        server.server_close()
 
 
 def free_port() -> int:

@@ -3,8 +3,8 @@ they want, RAM and the page file; «Движок» - llama.cpp and llama-swap fe
 модель» - for each purpose the curated model that runs best here, installed by the model installer (10.1).
 
 It opens by itself when the hub says the computer has no engine yet - once: «Позже» keeps it closed (app.ini), and
-«Настройки» opens it again. When the hub fetches the engine by itself (39.1) the status bar says how far it is and the
-wizard stays closed; once the engine is in, the wizard opens at «Первая модель» - once, «Позже» or not (39.3).
+«Настройки» opens it again. When the hub fetches the engine by itself (39.1) the title bar's capsule says how far it is
+and the wizard stays closed; once the engine is in, the wizard opens at «Первая модель» - once, «Позже» or not (39.3).
 """
 
 from __future__ import annotations
@@ -54,11 +54,11 @@ def job_text(job: dict[str, Any]) -> str:
             return tr("Скачиваю {what} — {done} из {total}", what=what, done=gb(done), total=gb(total))
         return tr("Скачиваю {what}", what=what)
     if status == "starting":
-        return tr("Запускаю llama-swap…")
+        return tr("Запускаю движок…")
     if status == "done":
         text = tr("Движок обновлён") if job.get("update") else tr("Движок установлен и запущен")
         if job.get("unchecked"):  # 12а: the checked build is no longer on GitHub (or not for this card)
-            text += ". " + tr("Проверенной сборки {checked} на GitHub уже нет — поставлена {tag}, AFO на ней не "
+            text += ". " + tr("Проверенной версии на GitHub уже нет — поставлена самая новая, AFO на ней не "
                               "проверялась.", checked=job.get("checked", ""), tag=job.get("tag", ""))  # fmt: skip
         return text
     if status == "failed":
@@ -173,7 +173,7 @@ class SetupView(QObject):
 
     @Property("QVariantMap", notify=changed)
     def status(self) -> dict:
-        """The status bar's word while the hub fetches the engine by itself (39.3): {text, short, percent, tip}; {}
+        """The capsule's word (Д3.2) while the hub fetches the engine by itself (39.3): {text, short, percent, tip}; {}
         when it does not."""
         job = self._state.get("job") or {}
         if not fetched_by_itself(job):
@@ -181,11 +181,13 @@ class SetupView(QObject):
         total, done = job.get("total") or 0, job.get("done") or 0
         far = tr("{done} из {total}", done=amount(done), total=amount(total)) if total else ""
         if job["status"] == "starting":
-            text = tr("Запускаю llama-swap…")
+            text = tip = tr("Запускаю движок…")
         else:
             text = tr("Скачиваю программу для локальных моделей…") + (f" {far}" if far else "")
-        return {"text": text, "short": far or text, "percent": done / total if total else 0.0,
-                "tip": job_text(job)}  # fmt: skip
+            # the tip in plain words (DirectorIssues 193б): «llama.cpp b8000 (…) и llama-swap v180» stood in it - the
+            # programs and their numbers are the wizard's, under «Подробнее»
+            tip = tr("Скачиваю движок — {far}", far=far) if far else tr("Скачиваю движок…")
+        return {"text": text, "short": far or text, "percent": done / total if total else 0.0, "tip": tip}
 
     @Property(str, notify=changed)
     def jobStatus(self) -> str:
@@ -194,8 +196,17 @@ class SetupView(QObject):
     @Property(str, notify=changed)
     def jobText(self) -> str:
         if self._updating:
-            return tr("Скачиваю сборку…")
+            return tr("Скачиваю новую версию движка…")
         return job_text(self._state.get("job") or {})
+
+    @Property(str, notify=changed)
+    def jobFailed(self) -> str:
+        """The line under «Не вышло» (DirectorIssues 193): what did not happen, in plain words - the hub's refusal
+        («llama-swap не запустился: …», a port, an archive) waits under «Подробнее»."""
+        job = self._state.get("job") or {}
+        if job.get("status") != "failed":
+            return ""
+        return tr("Движок не обновлён") if job.get("update") else tr("Движок не установлен")
 
     @Property(float, notify=changed)
     def jobPercent(self) -> float:
@@ -246,7 +257,7 @@ class SetupView(QObject):
             self.changed.emit()
             if not self._asked:
                 self._asked = True
-                fetching = fetched_by_itself(state.get("job") or {})  # the status bar says it, not the wizard (39.3)
+                fetching = fetched_by_itself(state.get("job") or {})  # the capsule says it, not the wizard (39.3)
                 if state.get("needed") and not fetching and not self.app.settings.value(DISMISSED, False, bool):
                     self.openRequested.emit()
             if not state.get("needed") and not self._models and not self._models_loading:
@@ -274,9 +285,9 @@ class SetupView(QObject):
         if state == "checked":
             return tr("llama.cpp {current} — проверенная сборка: AFO проверена на ней.", current=current)
         if state == "older":
-            return tr("llama.cpp {current} — есть проверенная новее: {checked}. Обновление встанет рядом со старой "
-                      "сборкой, конфиг llama-swap получит путь к новой (копия прежнего — рядом).", current=current,
-                      checked=checked)  # fmt: skip
+            return tr("llama.cpp {current} — есть версия новее, проверенная с AFO: {checked}. Она встанет рядом со "
+                      "старой, настройки запуска моделей получат путь к новой (копия прежних — рядом).",
+                      current=current, checked=checked)  # fmt: skip
         if state == "newer":
             return tr("llama.cpp {current} — новее проверенной {checked}: AFO на ней не проверялась. Сама AFO её не "
                       "заменит.", current=current, checked=checked)  # fmt: skip
@@ -294,7 +305,7 @@ class SetupView(QObject):
 
     @Property(str, notify=changed)
     def checkedText(self) -> str:
-        return tr("Поставить проверенную {checked}", checked=self._update.get("checked", ""))
+        return tr("Поставить проверенную", checked=self._update.get("checked", ""))
 
     @Property(bool, notify=changed)
     def newestAvailable(self) -> bool:
@@ -315,13 +326,12 @@ class SetupView(QObject):
 
     @Slot()
     def putNewest(self) -> None:
-        """«Поставить самую новую» (12г, the user's word): only after a question - AFO was not checked on it."""
-        latest, checked = self._update.get("latest", ""), self._update.get("checked", "")
-        text = tr("Сборка {latest} новее проверенной {checked}: AFO на ней не проверялась, что-то может работать "
-                  "иначе. Она нужна, если новая модель не запускается на проверенной. Прежняя сборка останется рядом, "
-                  "вернуться можно кнопкой «Поставить проверенную». Поставить {latest}?", latest=latest,
-                  checked=checked)  # fmt: skip
-        self.app._ask(tr("Поставить самую новую сборку llama.cpp?"), text, tr("Поставить {latest}", latest=latest),
+        """«Поставить самую новую» (12г, the user's word): only after a question - AFO was not checked on it. The
+        build numbers are under the row's «Подробнее», not in the question (DirectorIssues 193)."""
+        text = tr("Самая новая версия движка новее проверенной: AFO на ней не проверялась, что-то может работать "
+                  "иначе. Она нужна, если новая модель не запускается на проверенной. Прежняя версия останется рядом, "
+                  "вернуться можно кнопкой «Поставить проверенную».")  # fmt: skip
+        self.app._ask(tr("Поставить самую новую версию движка?"), text, tr("Поставить самую новую"),
                       lambda yes: self._put("newest") if yes else None)  # fmt: skip
 
     def _put(self, target: str) -> None:
@@ -343,6 +353,12 @@ class SetupView(QObject):
             self.app.show_error(tr("Движок не обновить: {error}", error=error))
 
         self.app.call_or_fail(lambda: self.app.client.setup_update(target), done, failed)
+
+    def reserve_changed(self) -> None:
+        """The memory reserve was changed in «Настройки → Модели»: the models recommended were judged with the old
+        one - read again, once they have been read (the settings' audit, Н13: once in the window's life)."""
+        if self._models or self._models_loading:
+            self._load_models()
 
     def _load_models(self) -> None:
         self._models_loading = True

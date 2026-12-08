@@ -2,6 +2,7 @@
 Face, and a stand-in of the programs - a real process that writes real files (tests/fake_enhance.py)."""
 
 import asyncio
+import contextlib
 import hashlib
 import io
 import json
@@ -158,6 +159,21 @@ def wait_part(hub, name, *states, timeout=20.0):  # noqa: F811
 def install(hub, name):  # noqa: F811
     assert hub.post(f"/v1/enhance/parts/{name}").status_code == 200
     return wait_part(hub, name, "ready", "missing")
+
+
+def test_download_of_an_improving_part_pressed_twice_at_once_is_one_download(stand):
+    """The Studio's audit, Б19 (two «Скачать») - «Улучшить ролик»'s parts, as the sound's: two requests in the same
+    instant both saw «not fetched» and both began - two downloads into one file. Now one."""
+    hub = stand  # noqa: F811
+    service = hub.app.state.enhance
+
+    async def twice():
+        return await asyncio.gather(service.install("smooth"), service.install("smooth"))
+
+    hub.portal.call(twice)
+    assert wait_part(hub, "smooth", "ready", "missing")["state"] == "ready"
+    asked = [p for p in FakeSources.asked if p.endswith("windows.zip")]
+    assert len(asked) == 1, asked  # the old code: 2
 
 
 def files_in(folder):
@@ -505,6 +521,100 @@ def test_a_video_is_made_twice_as_large_piece_by_piece_then_smoother(stand, tmp_
         make(hub, source, tmp_path / "nothing.mp4", fps=24)
 
 
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_cleaning_old_pictures_leaves_the_folders_of_a_video_being_improved(stand, tmp_path, monkeypatch):
+    """The Studio's audit, А5: the cleaning of old pictures (at the hub's start, every six hours, «Очистить сейчас»)
+    removed every empty folder of data/media it met. «Улучшить» makes its folders before it fills them - the frames
+    of a shot go into `.<video>.work/piece-out` only when RIFE has made them - so a cleaning in that time took the
+    folder from under the program and the improvement failed; the same with a month's folder made before its first
+    picture. Now the cleaning removes only the folders it emptied itself."""
+    from hub import retention
+
+    hub = stand  # noqa: F811
+    source = tmp_path / "two-shots.mp4"
+    two_shots(source)
+    install(hub, "smooth")
+    media = tmp_path / "media"
+    target = media / "2026-12" / "improved.mp4"
+    target.parent.mkdir(parents=True)
+    old = media / "2026-01" / "old.png"
+    old.parent.mkdir()
+    old.write_bytes(b"x" * 100)
+    long_ago = time.time() - 120 * 86400
+    os.utime(old, (long_ago, long_ago))
+    (media / "2027-01").mkdir()  # a month's folder just made: its first picture is on its way
+    monkeypatch.setenv("FAKE_ENHANCE_SLOW", "2")
+    ended = []
+
+    def improve():
+        try:
+            ended.append(make(hub, source, target, fps=24, motion="fps60"))
+        except Exception as exc:  # said below, in the test's own thread
+            ended.append(exc)
+
+    going = threading.Thread(target=improve)
+    going.start()
+    work = media / "2026-12" / ".improved.work"
+    deadline = time.monotonic() + 30
+    while not (work / "piece-out").is_dir():  # RIFE is at the first shot: nothing in its folder yet
+        assert time.monotonic() < deadline and not ended, ended
+        time.sleep(0.02)
+    assert retention.prune_copies(media, "*/*", days=90, max_bytes=10**12) == 1
+    assert not old.parent.exists()  # the month it emptied goes, as before
+    assert (work / "piece-out").is_dir() and (work / "smooth").is_dir()  # the old code: both gone
+    assert (media / "2027-01").is_dir()
+    going.join(60)
+    assert ended == [[0.5, 1.0]], ended  # the old code: the improvement failed
+    assert described(target)["fps"] == 60 and not work.exists()
+
+
+@pytest.mark.parametrize("whose", ["enhance", "sound"])
+def test_what_a_program_of_the_studio_started_goes_with_it(whose, tmp_path, monkeypatch):
+    """The Studio's audit, Б10 (the programs): the programs of «Улучшить» and of sound were started outside any job
+    of Windows. Stopped, the program was killed - and what it had started itself lived on; a hub that died left
+    the program itself at its work, for up to hours, the card and the files held. Now each runs in a job that is
+    closed with it and with the hub: whatever it started goes too."""
+    import psutil
+
+    from hub import audio_cpp
+
+    pid_file = tmp_path / "child.pid"
+    monkeypatch.setenv("FAKE_ENHANCE_SLOW", "60")
+    monkeypatch.setenv("FAKE_ENHANCE_CHILD", str(pid_file))
+    for module in (enhance, audio_cpp):  # a real process that starts one of its own, and waits
+        monkeypatch.setattr(module, "command", lambda program: [sys.executable, str(FAKE), program.name])
+    program, halt, ended = tmp_path / "rife-ncnn-vulkan.exe", threading.Event(), []
+
+    def work():
+        try:
+            if whose == "enhance":
+                enhance.run(program, [], halt)
+            else:
+                audio_cpp._started(program, [], halt, 120.0)
+        except Exception as exc:  # said below, in the test's own thread
+            ended.append(exc)
+
+    going = threading.Thread(target=work)
+    going.start()
+    deadline = time.monotonic() + 30
+    while not (pid_file.is_file() and pid_file.read_text().strip()):
+        assert time.monotonic() < deadline and not ended, ended
+        time.sleep(0.05)
+    child = int(pid_file.read_text())
+    try:
+        assert psutil.pid_exists(child)
+        halt.set()
+        going.join(40)
+        assert len(ended) == 1 and isinstance(ended[0], enhance.Stopped | audio_cpp.Stopped), ended
+        deadline = time.monotonic() + 10
+        while psutil.pid_exists(child) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not psutil.pid_exists(child)  # the old code: it lived on for its minute
+    finally:
+        with contextlib.suppress(psutil.Error):
+            psutil.Process(child).kill()
+
+
 def a_video_job(hub, *, side=64):  # noqa: F811
     """A video the Studio filmed with sound, as it lies in data/media: the engine's WebM, its poster, its MP4."""
     visual, job_id = hub.app.state.visual, uuid.uuid4().hex[:12]
@@ -527,6 +637,140 @@ def wait_job(hub, job_id, *statuses, timeout=30.0):  # noqa: F811
             return found
         time.sleep(0.05)
     raise AssertionError(f"{job_id} is still {found}")
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_an_improvement_waits_for_a_local_answer_going_on_and_its_stop_ends_the_wait(stand, monkeypatch):
+    """The Studio's audit, Б11 - «Улучшить ролик», as a piece of sound (tests/test_sound.py): every model llama-swap
+    holds is unloaded before its programs work on the card, and a local answer going on was cut by it. Now the unload
+    waits for the answer; ✕ of the improvement ends the wait - nothing unloaded, the answer goes on."""
+    from tests.test_visual import FakeDrawSwap, answering
+
+    hub = stand  # noqa: F811
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: Path(FFMPEG))
+    source_id = a_video_job(hub)
+    install(hub, "smooth")
+    FakeDrawSwap.steps_s = 0.1
+    answer, _got = answering(hub, ["слово "] * 20)  # two seconds of an answer
+    job_id = hub.post("/v1/visual/improve", json={"from_job": source_id, "motion": "fps60"}).json()["job"]["id"]
+    done = wait_job(hub, job_id, "done", "failed", "cancelled")
+    assert answer.result(20) == ("stop", "слово " * 20)  # the old code: «broken_off» and a part of it
+    assert done["status"] == "done" and FakeDrawSwap.unloaded.count("unload") == 1  # unloaded - after it
+
+    answer, got = answering(hub, ["слово "] * 200)  # twenty seconds
+    waiting = hub.post("/v1/visual/improve", json={"from_job": source_id, "motion": "slow2"}).json()["job"]["id"]
+    wait_job(hub, waiting, "running")
+    time.sleep(0.5)
+    began, came = time.monotonic(), len(got)
+    assert hub.post(f"/v1/visual/jobs/{waiting}/cancel").status_code == 200
+    stopped = wait_job(hub, waiting, "cancelled", "failed", "done")
+    assert stopped["status"] == "cancelled" and stopped["error"] == "" and time.monotonic() - began < 3
+    assert FakeDrawSwap.unloaded.count("unload") == 1 and not list(hub.app.state.visual.media.glob(f"*/{waiting}*"))
+    time.sleep(0.5)
+    assert len(got) > came and not answer.done()  # the answer goes on
+    FakeDrawSwap.cut = True  # the test's end: the stand-in stops talking
+    assert answer.result(20)[0] == "broken_off"
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_an_improvement_that_waits_for_a_local_answer_says_so(stand, monkeypatch):
+    """«Доделки» П11 (problem 152, Ц3): an improvement waiting for a local answer going on to end before it unloads
+    the models was «улучшаю…», 0 % - as if it went on. Now the hub says what it waits for: the job's progress says
+    «chat» while the answer goes on, and nothing once the wait is over - the improvement's own steps follow. The
+    answer is a real one, over HTTP, from the stand-in of llama-swap."""
+    from tests.test_visual import FakeDrawSwap, answering
+
+    hub = stand  # noqa: F811
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: Path(FFMPEG))
+    source_id = a_video_job(hub)
+    install(hub, "smooth")
+    FakeDrawSwap.steps_s = 0.1
+    answer, _got = answering(hub, ["слово "] * 20)  # two seconds of an answer
+
+    def said(job_id):
+        return [p.get("waits") for kind, p in list(hub.seen) if kind == "visual.progress" and p["id"] == job_id]
+
+    job_id = hub.post("/v1/visual/improve", json={"from_job": source_id, "motion": "fps60"}).json()["job"]["id"]
+    deadline = time.monotonic() + 10
+    while "chat" not in said(job_id) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert said(job_id)[:1] == ["chat"]  # the old code: no word of it - «улучшаю…», 0 %
+    # and a window that reads the list meanwhile - opened, reconnected - hears it too, not only from the event
+    listed = next(j for j in hub.get("/v1/visual/jobs").json()["jobs"] if j["id"] == job_id)
+    assert listed.get("waits") == "chat" and hub.get(f"/v1/visual/jobs/{job_id}").json()["job"].get("waits") == "chat"
+    done = wait_job(hub, job_id, "done", "failed", "cancelled")
+    assert answer.result(20) == ("stop", "слово " * 20) and done["status"] == "done"
+    assert said(job_id)[1] == ""  # the wait is over: said before the improvement's own steps
+    assert hub.get(f"/v1/visual/jobs/{job_id}").json()["job"].get("waits") == ""
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_joining_a_film_anew_leaves_its_improved_videos_and_deleting_it_takes_them(stand, monkeypatch):
+    """The Studio's audit, А3: «Собрать заново» removed «the videos joined before» by the mask `film-<id>-*.mp4` -
+    which is also the name of the film's improved videos («Улучшить…», 54.5: kept while the film is) and of the joined
+    video an improvement that waits or goes on is made from. The improved videos were left «готово» with no file,
+    and the improvement going on ended «исходного ролика уже нет». Now a new join leaves both. And a film deleted
+    took its files while the rows of its improved videos stayed in «Последние» with nothing behind them: they go
+    with the film, one going on stopped first."""
+    from hub import director
+
+    hub = stand  # noqa: F811
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: Path(FFMPEG))
+    media, db = hub.app.state.visual.media, hub.app.state.db
+    install(hub, "smooth")
+    scene_job = a_video_job(hub)
+    film_id = db.call(lambda conn: director.new_film(conn, idea="Ролик о лампе", seconds=3, checks=False))["id"]
+    first = f"2026-11/film-{film_id}-joined.mp4"
+    shutil.copyfile(media / f"2026-11/{scene_job}.mp4", media / first)
+
+    def filmed(conn):
+        conn.execute("UPDATE visual_jobs SET file = ? WHERE id = ?", (f"2026-11/{scene_job}.mp4", scene_job))
+        conn.execute("INSERT INTO film_scenes (film_id, n, mode, words, prompt, frames, job_id, status) VALUES "
+                     "(?, 1, 'picture', 'Лампа', 'a lamp', 72, ?, 'done')", (film_id, scene_job))  # fmt: skip
+        director.update_film(conn, film_id, file=first, status="ready", sound=0)
+
+    db.call(filmed)
+
+    def film():
+        return hub.get(f"/v1/films/{film_id}").json()["film"]
+
+    def joined_anew(before):
+        assert hub.post(f"/v1/films/{film_id}/join").status_code == 200
+        deadline = time.monotonic() + 30
+        while (now := film())["status"] != "ready" or now["file"] == before:
+            assert time.monotonic() < deadline and not now["error"], now
+            time.sleep(0.05)
+        return now["file"]
+
+    slow = hub.post("/v1/visual/improve", json={"film": film_id, "motion": "slow2"}).json()["job"]["id"]
+    improved = wait_job(hub, slow, "done", "failed", "cancelled")
+    assert improved["status"] == "done" and (media / improved["file"]).is_file()
+    monkeypatch.setenv("FAKE_ENHANCE_SLOW", "30")  # ... and one more, going on: made from the film as it is joined
+    going = hub.post("/v1/visual/improve", json={"film": film_id, "motion": "fps60"}).json()["job"]["id"]
+    wait_job(hub, going, "running")
+
+    second = joined_anew(first)
+    assert (media / second).is_file()
+    assert (media / improved["file"]).is_file()  # the old code: gone, its row still «done»
+    assert (media / first).is_file()  # the source of the improvement going on; the old code: gone
+    assert hub.get(f"/v1/visual/jobs/{slow}/file").status_code == 200
+
+    assert hub.post(f"/v1/visual/jobs/{going}/cancel").status_code == 200
+    assert wait_job(hub, going, "cancelled", "failed", "done")["status"] == "cancelled"
+    monkeypatch.delenv("FAKE_ENHANCE_SLOW")
+    third = joined_anew(second)
+    assert not (media / first).exists() and not (media / second).exists()  # nobody's source now: joined before
+    assert (media / third).is_file() and (media / improved["file"]).is_file()
+
+    monkeypatch.setenv("FAKE_ENHANCE_SLOW", "30")
+    last = hub.post("/v1/visual/improve", json={"film": film_id, "motion": "fps60"}).json()["job"]["id"]
+    wait_job(hub, last, "running")
+    assert hub.delete(f"/v1/films/{film_id}").status_code == 200
+    assert not list(media.glob(f"*/film-{film_id}-*"))
+    left = db.call(lambda conn: conn.execute("SELECT id FROM visual_jobs WHERE film_id = ?", (film_id,)).fetchall())
+    assert left == []  # the old code: three rows, two of them «done» with no file
+    gone = {p["id"] for kind, p in hub.seen if kind == "visual.deleted"}
+    assert {slow, going, last} <= gone and hub.get(f"/v1/visual/jobs/{scene_job}").status_code == 200
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
@@ -590,6 +834,8 @@ def test_an_improved_video_is_a_job_of_the_studios_queue_beside_its_source(stand
     stopped = wait_job(hub, stopping, "cancelled", "failed", "done")
     assert stopped["status"] == "cancelled" and stopped["error"] == "" and time.monotonic() - began < 15
     assert not list(media.glob(f"*/{stopping}*")) and not [p for p in media.rglob("*") if p.name.startswith(".")]
+    # («мелочи» С7) its programs run past llama-swap: nothing to unload there - llama-swap was asked for «enhance»
+    assert "enhance" not in FakeDrawSwap.unloaded
     monkeypatch.delenv("FAKE_ENHANCE_SLOW")
 
     db = hub.app.state.db
@@ -622,6 +868,59 @@ def test_an_improved_video_is_a_job_of_the_studios_queue_beside_its_source(stand
         (left, json.dumps({"source": joined}))))  # fmt: skip
     assert hub.portal.call(hub.app.state.visual.start) == 1
     assert wait_job(hub, left, "failed")["error"] == "хаб перезапускался — ролик не улучшен"
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")
+def test_a_stop_at_the_very_end_of_an_improvement_is_a_stop_and_waiting_for_it_does_not_spin(stand, monkeypatch):
+    """The Studio's audit, Б9 (the end of «Улучшить») and Б18. ✕ or a film's «Стоп» while the improved video was
+    being put together of its frames, or its poster made: nothing looked at the stop there, and the job ended
+    «готово» - the video the person had just refused lay in «Последние». Now it ends «отменено» with nothing left.
+    And the one waiting for a stopped job to end (`Visual.until_done`: a film's shooting, a chat's tool) asked the
+    database for it without a pause for as long as the job went on ending - thousands of reads a second, each
+    taking the database's lock from the rest of the hub. Now it asks at the usual step."""
+    from hub import visual
+
+    hub = stand  # noqa: F811
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: Path(FFMPEG))
+    install(hub, "smooth")
+    source_id = a_video_job(hub)
+    at, go, put, stops = threading.Event(), threading.Event(), ffmpeg.from_frames, []
+
+    def held(*args, **kwargs):  # the video is being put together of its frames - the hub's own, a real ffmpeg
+        stops.append(kwargs.get("cancel"))
+        at.set()
+        go.wait(30)
+        return put(*args, **kwargs)
+
+    monkeypatch.setattr(ffmpeg, "from_frames", held)
+    job_id = hub.post("/v1/visual/improve", json={"from_job": source_id, "motion": "slow2"}).json()["job"]["id"]
+    assert at.wait(30), "the improvement did not come to its end"
+    reads, job_of = [], visual.job
+
+    def counted(conn, wanted):
+        reads.append(wanted)
+        return job_of(conn, wanted)
+
+    monkeypatch.setattr(visual, "job", counted)
+    ended = []
+
+    async def stopped():  # as a film's «Стоп» does: the job is stopped, and waited for
+        stop = asyncio.Event()
+        stop.set()
+        return await hub.app.state.visual.until_done(job_id, stop)
+
+    waiting = threading.Thread(target=lambda: ended.append(hub.portal.call(stopped)))
+    waiting.start()
+    time.sleep(1.0)
+    spun = len(reads)
+    go.set()
+    waiting.join(30)
+    assert ended and ended[0]["status"] == "cancelled" and ended[0]["error"] == ""  # the old code: «done»
+    assert spun < 100, spun  # the old code: thousands in that second
+    assert stops[0] is not None and stops[0].is_set()  # (step 12) ffmpeg has the job's stop: it is killed by it
+    media = hub.app.state.visual.media
+    assert not [path.name for path in media.rglob("*") if path.is_file() and path.name.startswith(job_id)]
+    assert (media / f"2026-11/{source_id}.mp4").is_file()
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="no ffmpeg")

@@ -25,7 +25,7 @@ class Choice(BaseModel):
 
 @router.get("/gpu")
 async def get_gpu(request: Request, client: Annotated[Client, Depends(require_app)]) -> dict:
-    return await request.app.state.gpu.check()
+    return await request.app.state.gpu.fresh()  # a look of the last seconds, not one more per opening of the sheet
 
 
 @router.put("/gpu")

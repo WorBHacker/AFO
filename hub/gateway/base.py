@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Protocol
 
+from .. import cancelling
+
 
 class GatewayError(Exception):
     """Base for gateway problems the API turns into a clean error for the client."""
@@ -88,6 +90,7 @@ class Completion:
     fallback: dict[str, Any] | None = None  # the spare answered instead of {from, from_name, reason} (D39)
     window: int | None = None  # the context window of the model asked (stage 40)
     shortened: int = 0  # old messages the request was shortened by to fit that window (hub/fit.py)
+    provider_error: str = ""  # the service's words when its error cut the answer after it began (C1): BROKE_OFF
 
     def blocks(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
@@ -126,6 +129,19 @@ def tool_result_block(call_id: str, name: str, output: str, error: bool = False)
 def blocks_to_prompt_text(blocks: list[dict[str, Any]]) -> str:
     """The text a model should receive as input: visible text only, never reasoning (D14)."""
     return "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+
+
+def own_raw(message: dict[str, Any], provider_name: str, call_ids: Any) -> dict[str, Any] | None:
+    """The answer a provider gave, as it goes back to that provider unchanged - or None when the turn goes as its
+    text and its own calls: another provider's turn, or one whose stored answer holds a call the hub did not keep
+    (`call_ids`: the ids of the calls in a raw answer). Such a call never ran - the answer was stopped or broke off
+    in it - and has no result: a service refuses the whole request for it, and so every later message of the chat
+    (the «Чаты» audit, Ч1). The hub stores no such answer any more; chats stored before are read this way."""
+    raw = message.get("provider_raw")
+    if not raw or message.get("provider") != provider_name:
+        return None
+    kept = {call["id"] for call in message.get("tool_calls") or []}
+    return raw if all(found in kept for found in call_ids(raw)) else None
 
 
 # «Продолжить» under an answer the server broke off (portion 9, step 6; Э2): the answer written on is a message of its
@@ -275,7 +291,22 @@ class Provider(Protocol):
         ...
 
 
+async def stream_lines(response: Any) -> AsyncIterator[str]:
+    """The lines of a streamed answer (SSE, an httpx response), cut at "\\n" alone - "\\r\\n" too. httpx's own
+    `aiter_lines` cuts as `str.splitlines` does: also at U+2028, U+2029, U+0085 and the old control separators, which
+    a JSON string may hold as they are - llama.cpp writes a model's text unescaped. A `data:` line cut there was not
+    JSON any more, and the whole answer was lost for one sign in it (the «Чаты» audit, Ч8)."""
+    held = ""
+    async for text in response.aiter_text():
+        *whole, held = (held + text).split("\n")
+        for line in whole:
+            yield line.removesuffix("\r")
+    if held:
+        yield held.removesuffix("\r")
+
+
 STOP_GRACE_S = 1.0  # after a stop: the time a provider has to see it at its next piece and end with its own count
+STOP_LEFT_S = 5.0  # and a provider still going this long after its cancel is left behind (ВО89)
 
 
 async def until_cancelled(
@@ -287,8 +318,11 @@ async def until_cancelled(
     `grace` to end by itself, with its own end and count; one that does not is cancelled in that task - its HTTP
     stream is closed in the task that opened it - and its end is made here: the pieces that came counted as the
     answer's tokens, an estimate, as llama-swap's count of a stopped stream is. A caller that leaves before the end
-    closes it (`contextlib.aclosing`), and the provider's task goes with it."""
+    closes it (`contextlib.aclosing`), and the provider's task goes with it. The cancel is said again until that task
+    has ended (anyio now and then takes one for its own, ВО89), and after STOP_LEFT_S the task is left behind - named
+    in the log - and the answer ends without it."""
     queue: asyncio.Queue[StreamEvent | None] = asyncio.Queue()
+    left: list[bool] = []
 
     async def pump() -> None:
         try:
@@ -301,7 +335,9 @@ async def until_cancelled(
     async def stop() -> None:
         await cancel.wait()
         await asyncio.wait({reading}, timeout=grace)
-        reading.cancel()
+        if not reading.done() and not await cancelling.ended(reading, limit_s=STOP_LEFT_S):
+            left.append(True)
+            queue.put_nowait(None)  # the answer ends all the same
 
     reading = asyncio.create_task(pump())
     stopping = asyncio.create_task(stop())
@@ -311,12 +347,12 @@ async def until_cancelled(
             pieces += event.kind in ("reasoning", "content")
             ended = ended or event.kind == "end"
             yield event
-        await asyncio.wait({reading})
-        if not reading.cancelled():
+        if not left:
+            await asyncio.wait({reading})
+        if not left and not reading.cancelled():
             reading.result()  # the provider's own error goes on to the caller
         elif not ended:
             yield StreamEvent("end", usage={"output_tokens": pieces, "estimated": 1}, stats={})
     finally:
-        stopping.cancel()
-        reading.cancel()
-        await asyncio.wait({reading, stopping})
+        going = (stopping,) if left else (stopping, reading)
+        await cancelling.ended(*(task for task in going if not task.done()), limit_s=STOP_LEFT_S)

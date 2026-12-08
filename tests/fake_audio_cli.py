@@ -4,6 +4,7 @@ mono, as long as its text read at 12 characters a second; music 48 kHz stereo an
 long as asked - a tone of its own pitch each, so a test can tell them in a mix. What it was asked goes, a line of
 JSON each time, into the file $FAKE_AUDIO_LOG names. $FAKE_AUDIO_SLEEP - seconds it works before it writes;
 $FAKE_AUDIO_FAIL - the family whose piece fails as the engine does, in words and with an exit code;
+$FAKE_AUDIO_BAD - the family whose piece is written as no WAV can be read, and the program says it did well;
 $FAKE_AUDIO_HIGH - so many of the voice's first readings (counted in the log) come a fifth up, as the engine's
 voice that did not hold; $FAKE_AUDIO_LONG - so many go on to the end of their tokens (--max-tokens, 12.5 a second).
 
@@ -125,6 +126,11 @@ def main() -> int:
     if os.environ.get("FAKE_AUDIO_FAIL") == family:
         print("ggml_cuda: CUDA error: out of memory")
         return 1
+    if os.environ.get("FAKE_AUDIO_BAD") == family:  # a RIFF that is not a WAVE: long enough to pass as written
+        with open(out, "wb") as f:
+            f.write(b"RIFF" + struct.pack("<I", 120) + b"JUNK" + bytes(120))
+        print("metrics.wall_ms=12.5")
+        return 0
     frames = int(seconds * rate)
     step = 2 * math.pi * tone / rate
     hiss = random.Random(7)

@@ -17,11 +17,14 @@ MARKS = {True: ("ok", N_("в порядке")), None: ("warn", N_("стоит в
 
 
 def check_rows(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The check's lines as the sheet's rows; `detail` - the programs' names, paths, addresses (DirectorIssues 193) -
+    goes under «Подробнее» only."""
     out = []
     for line in lines:
         tone, word = MARKS.get(line.get("ok"), ("", ""))
         out.append({"id": line["id"], "title": line["title"], "text": line.get("text", ""),
-                    "advice": line.get("advice", ""), "tone": tone, "mark": tr(word) if word else ""})  # fmt: skip
+                    "advice": line.get("advice", ""), "detail": line.get("detail") or "", "tone": tone,
+                    "mark": tr(word) if word else ""})  # fmt: skip
     return out
 
 

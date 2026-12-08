@@ -44,6 +44,12 @@ class DataPaths:
         return self.root / "logs"
 
     @property
+    def refused(self) -> Path:
+        """Why the last hub would not start on this data (a database not the program's, ВО110): the window waiting
+        for it reads it at once instead of waiting out its time; a hub that starts removes it."""
+        return self.logs / "hub-refused.txt"
+
+    @property
     def terminals(self) -> Path:
         return self.root / "terminals"
 

@@ -61,10 +61,11 @@ def test_status_line_and_commit_warning():
     assert presenter.commit_is_tight(status)
     status["memory"]["commit_used_gib"] = 60.0
     assert not presenter.commit_is_tight(status)
-    assert "llama-swap не отвечает" in presenter.status_text({"local": {"reachable": False}})
+    assert "движок не отвечает" in presenter.status_text({"local": {"reachable": False}})  # 193: not «llama-swap»
     taken = {"local": {"reachable": False, "taken_by": {"port": 8080, "pid": 4242, "name": "strata.exe"}}}
-    assert "порт 8080 занят: strata.exe (pid 4242)" in presenter.status_text(taken)  # 23.4
-    assert presenter.local_model(taken) == "порт 8080 занят: strata.exe"
+    # 23.4; 193б: the engine's place, not its port - the port and the pid in the card's tooltip
+    assert "место движка занято другой программой: strata.exe (pid 4242, порт 8080)" in presenter.status_text(taken)
+    assert presenter.local_model(taken) == "место движка занято: strata.exe"
 
 
 def test_a_macs_status_is_its_chip_and_its_ram():

@@ -149,7 +149,8 @@ def approval_rows(
                   else "destructive" if a.get("destructive") else "hub" if a.get("hub_data") else "send" if sends
                   else "outside" if cls == "network" else "network" if a.get("network")
                   or a.get("tool") == "http_request" else "personal" if a.get("tool") == "remember"
-                  else "script" if a.get("tool") == "run_python" else "")  # fmt: skip
+                  else "script" if a.get("tool") == "run_python"
+                  else "elsewhere" if a.get("outside") else "")  # fmt: skip  # a write off the chat's projects (ВО72)
         hunks = hunk_rows(preview, (skipped or {}).get(a["id"], set()))
         ticked = sum(h["ticked"] for h in hunks)
         rows.append({
@@ -483,7 +484,8 @@ class Approvals(QObject):
                 else [approval if a["id"] == approval["id"] else a for a in self._blocked]
             )
             if new and not approval.get("never"):
-                self.app.flash(tr("«Доверенный» не стал выполнять действие — значок щита в заголовке"), ms=8000)
+                self.app.flash(tr("«Доверенный» не стал выполнять действие — «Подтверждения» в капсуле наверху"),
+                               ms=8000)  # fmt: skip
             self.changed.emit()
             return
         self._pending = [a for a in self._pending if a["id"] != approval["id"]]
@@ -497,7 +499,7 @@ class Approvals(QObject):
             here = self.app.mode in ("chats", "agent") or self.app.showProjectChat  # where the chat's card shows
             shown = bool(self._latest) and self._latest == self._open() and here
             if not shown:  # the open chat's card says it itself
-                self.app.flash(tr("{who} ждёт подтверждения — значок щита в заголовке", who=who), ms=8000)
+                self.app.flash(tr("{who} ждёт подтверждения — капсула наверху", who=who), ms=8000)
             self.requested.emit(tr("{who} ждёт подтверждения", who=who),
                                 " · ".join(s for s in (row["title"], row["where"]) if s))  # fmt: skip
         self.changed.emit()

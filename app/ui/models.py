@@ -20,6 +20,7 @@ ROLES = [
     "footer",
     "streaming",
     "notice",
+    "loading",  # the notice says a model loads: the kettle by it (Design.md, Д5.2)
     "tools",
     "title",  # an error card's plain words (10.6); the hub's note to the model (D44)
     "hint",
@@ -27,7 +28,19 @@ ROLES = [
     "files",  # the files and pictures sent with the user's message
     "broken",  # the chat's last answer, one the server broke off: «Продолжить» under it (Э2)
 ]
-TREE_ROLES = ["key", "name", "path", "depth", "dir", "open", "status", "size", "secret"]
+# "above": the depth of the row above (-1 - the first): the rail's piece of a row bends from there (Д10.4)
+TREE_ROLES = ["key", "name", "path", "depth", "dir", "open", "status", "size", "secret", "above"]
+CHAT_ROLES = ["key", "title", "section", "busy", "cloud"]  # the sidebar's chats (rows.chat_rows); key: the chat's id
+# (step О5 б) a list whose rows are a view's dicts as they were: `row` - the whole dict, `key` - its id
+ITEM_ROLES = ["key", "row"]
+
+
+def _linked(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{**row, "above": rows[i - 1]["depth"] if i else -1} for i, row in enumerate(rows)]
+
+
+# a file going with the next message (Д10.7): its phase "reading", "ready", "failed", "big"; how far it is read
+ATTACH_ROLES = ["key", "name", "size", "picture", "phase", "note", "percent"]
 
 
 class RowModel(QAbstractListModel):
@@ -98,9 +111,60 @@ class RowModel(QAbstractListModel):
             if not start <= index < end_new and self._rows[index] != row:
                 self.update(index, **{k: v for k, v in row.items() if self._rows[index].get(k) != v})
 
+    def arrange(self, rows: list[dict[str, Any]]) -> None:
+        """Becomes `rows` row by row, by key: a row that is there stays that row - changed in place, moved when its
+        place is another - and only rows that came or went are put in or taken out. For a list whose rows change
+        places (the chats: the one just answered goes first): `sync` would take out and put back every row between the
+        two places, those in sight too."""
+        wanted = {row.get("key") for row in rows}
+        for index in range(len(self._rows) - 1, -1, -1):
+            if self._rows[index].get("key") not in wanted:
+                self.remove(index)
+        for index, row in enumerate(rows):
+            key = row.get("key")
+            at = next((n for n in range(index, len(self._rows)) if self._rows[n].get("key") == key), -1)
+            if at < 0:
+                self.insert(index, [row])
+                continue
+            if at != index:
+                self.beginMoveRows(QModelIndex(), at, at, QModelIndex(), index)
+                self._rows.insert(index, self._rows.pop(at))
+                self.endMoveRows()
+            if self._rows[index] != row:
+                self.update(index, **{k: v for k, v in row.items() if self._rows[index].get(k) != v})
+
     def remove(self, index: int, count: int = 1) -> None:
         if count <= 0:
             return
         self.beginRemoveRows(QModelIndex(), index, index + count - 1)
         del self._rows[index : index + count]
         self.endRemoveRows()
+
+
+class TreeModel(RowModel):
+    """The project's file tree (Design.md, Д10.4): its rows as RowModel's, and each knows the depth of the row above
+    it - `above`, kept through every change - for the rail down the tree's left, which bends from the row above's
+    place to the row's own."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent, TREE_ROLES)
+
+    def reset(self, rows: list[dict[str, Any]]) -> None:
+        super().reset(_linked(rows))
+
+    def sync(self, rows: list[dict[str, Any]]) -> None:
+        super().sync(_linked(rows))
+
+    def insert(self, at: int, rows: list[dict[str, Any]]) -> None:
+        super().insert(at, rows)
+        self._link()
+
+    def remove(self, index: int, count: int = 1) -> None:
+        super().remove(index, count)
+        self._link()
+
+    def _link(self) -> None:
+        for index, row in enumerate(self._rows):
+            above = self._rows[index - 1]["depth"] if index else -1
+            if row.get("above") != above:
+                self.update(index, above=above)

@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import math
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Annotated, Any
@@ -27,7 +26,7 @@ from .. import budgets, fit, model_settings, store
 from ..auth import Client
 from ..claude_code import PROVIDER as CLAUDE_CODE
 from ..gateway import GatewayError
-from ..gateway.base import StreamEvent, cost_usd, until_cancelled
+from ..gateway.base import BROKE_OFF, StreamEvent, cost_usd, until_cancelled
 from ..gpu_card import GIVEN_WORDS, OPENAI, ask_as
 from ..openai_proxy import (
     EFFORTS,
@@ -41,6 +40,7 @@ from ..openai_proxy import (
 )
 from ..openai_proxy import tool_calls_of as openai_calls
 from ..openai_proxy import usage_of as openai_usage
+from ..utf8 import whole, whole_json
 from .deps import require_client
 
 log = logging.getLogger("hub.openai")
@@ -73,22 +73,6 @@ def _ended(task: asyncio.Task[None]) -> None:
         log.error("a request's answer was not read to its end", exc_info=task.exception())
 
 
-def _cut_usage(usage: dict[str, Any], model: dict[str, Any], messages: list[dict[str, Any]],
-               tools: list[dict[str, Any]] | None, received: int) -> dict[str, Any]:  # fmt: skip
-    """The count of an answer its client cut off (ВО53), an estimate: the provider's own figures where it had them,
-    and where it had not - the prompt's count comes with the answer's end, which never came - the size of what was
-    sent and of the `received` characters, by hub/fit.py's measure. The prompt counts once an answer began or the
-    model is a cloud one: a local request may not have reached its model yet (the card's gate, a model loading)."""
-    prompt = int(usage.get("input_tokens") or 0)
-    answer = max(int(usage.get("output_tokens") or 0), math.ceil(received / fit.CHARS_PER_TOKEN))
-    if not prompt and (received or model["locality"] == "cloud"):
-        prompt = fit.estimate(messages, tools)
-    out = {**usage, "input_tokens": prompt, "output_tokens": answer, "estimated": 1}
-    if (prompt, answer) != (int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)):
-        out.pop("cost_microusd", None)  # the provider's own price was of its count: this one goes by the catalog's
-    return out
-
-
 @router.get("/models")
 async def models(request: Request, client: Annotated[Client, Depends(require_client)]) -> dict:
     return model_list(await request.app.state.db.acall(store.list_models))
@@ -100,11 +84,12 @@ async def completions(
 ) -> JSONResponse | StreamingResponse:
     try:
         body = await request.json()
-        return await _complete(request, client, body if isinstance(body, dict) else {})
+    except ValueError:  # (ВО105) this line's only: a ValueError while the answer was read was «not JSON» too
+        return JSONResponse(ProxyError(400, "invalid_request_error", "the body is not JSON").body(), status_code=400)
+    try:  # (ВО105) half a smiley in a text or a key is mended: the provider's request could not be written
+        return await _complete(request, client, whole_json(body) if isinstance(body, dict) else {})
     except ProxyError as exc:
         return JSONResponse(exc.body(), status_code=exc.status, headers=exc.headers)
-    except ValueError:
-        return JSONResponse(ProxyError(400, "invalid_request_error", "the body is not JSON").body(), status_code=400)
 
 
 async def _complete(request: Request, client: Client, body: dict[str, Any]) -> JSONResponse | StreamingResponse:
@@ -179,13 +164,16 @@ async def _complete(request: Request, client: Client, body: dict[str, Any]) -> J
             cut = cancel.is_set()
             leaving.cancel()
             usage = (end.usage if end else None) or {}
-            if cut:
-                await record(_cut_usage(usage, model, messages, tools, received), end, True)
+            if cut or (end is not None and end.stop_reason == BROKE_OFF):  # (ВО79) broken off: no count came either
+                await record(fit.cut_usage(usage, model, messages, tools, received), end, cut)
             elif end is not None:
                 await record(usage, end, False)
             answer.end = end
         except GatewayError as exc:
             answer.failed = exc
+        except Exception as exc:  # (ВО105) not the provider's error: still the upstream's, said in OpenAI's shape -
+            log.exception("a request's answer could not be read")  # a whole answer was «not JSON», a stream cut
+            answer.failed = GatewayError(f"the answer could not be read: {type(exc).__name__}: {whole(str(exc))[:300]}")
         finally:
             leaving.cancel()
             answer.pieces.put_nowait(None)

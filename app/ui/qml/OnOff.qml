@@ -1,35 +1,57 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-// An on/off of a sheet or a panel: a check when on, a cross when off, its name beside. One for the settings'
-// sheets, the search's filters, a chat's context, the director's look at its scenes (51.4).
+// The window's one on/off (Design.md, Д0.3а): a track with a knob, its name beside - for a setting, a filter, a tool
+// of an agent, a film's sound. `checked` is the owner's state, bound; a click only says `switched(on)` and the owner
+// changes the state: a switch that flipped itself would cut that binding, and the program's own change would no
+// longer show (the lesson of Segmented after 0.1.15).
 AbstractButton {
     id: toggle
-    checkable: true
-    implicitHeight: 30
-    implicitWidth: label.implicitWidth + 40
+    signal switched(bool on)
+    property real maxWidth: Infinity  // the room there is: past it the name wraps
+    implicitWidth: Math.min(Math.ceil(natural.advanceWidth) + 1 + label.x + 6, maxWidth)
+    implicitHeight: Math.max(28, label.implicitHeight + 8)
     hoverEnabled: true
+    opacity: enabled ? 1 : 0.45
+    onClicked: switched(!checked)
+    Accessible.role: Accessible.CheckBox
+    Accessible.checkable: true
+    Accessible.checked: checked
+    TextMetrics { id: natural; font: label.font; text: toggle.text }
     background: Rectangle {
-        radius: 6
-        color: toggle.checked ? Theme.p.item_selected : (toggle.hovered ? Theme.p.item_hover : "transparent")
-        border.color: toggle.checked ? Theme.p.accent : Theme.p.hairline_strong
+        radius: Theme.radius.md
+        color: toggle.hovered ? Theme.p.item_hover : "transparent"
     }
     contentItem: Item {
-        Icon {
-            x: 8
+        Rectangle {
+            id: track
+            x: 6
+            width: 28
+            height: 16
+            radius: height / 2
             anchors.verticalCenter: parent.verticalCenter
-            name: toggle.checked ? "check" : "close"
-            size: 13
-            tint: toggle.checked ? Theme.p.accent : Theme.p.faint
+            color: toggle.checked ? Theme.p.accent_fill : Theme.p.hairline_strong
+            Behavior on color { ColorAnimation { duration: Theme.move.fast } }
+            Rectangle {
+                width: 12
+                height: 12
+                radius: height / 2
+                y: 2
+                x: toggle.checked ? track.width - width - 2 : 2
+                color: toggle.checked ? Theme.p.on_accent : Theme.p.text_soft
+                Behavior on x { NumberAnimation { duration: Theme.move.fast; easing.type: Easing.OutCubic } }
+            }
         }
         Text {
             id: label
-            x: 26
+            x: track.x + track.width + 8
+            width: Math.max(0, toggle.width - x - 6)
             anchors.verticalCenter: parent.verticalCenter
+            wrapMode: toggle.maxWidth < Infinity ? Text.Wrap : Text.NoWrap
             text: toggle.text
-            color: toggle.checked ? Theme.p.text : Theme.p.muted
+            color: toggle.checked ? Theme.p.text : Theme.p.text_soft
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
         }
     }
 }

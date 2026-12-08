@@ -8,12 +8,12 @@ narrator's line.
 
 The hub does it all (hub/director.py): this asks and shows. A film's changes come with `film.changed`. A scene's clip
 is a video of the Studio's: its step, its time and its MP4 for the player are the Studio view's
-(app/ui/visual_view.py), whose changes are this view's too.
+(app/ui/visual_view.py), whose jobs' and video models' changes are this view's too - not its form's (Д9.6). This
+view's own form - its idea typed letter by letter, the music's words - rings its own signal, not the whole view (Д9.7).
 """
 
 from __future__ import annotations
 
-import base64
 import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -22,11 +22,13 @@ from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
 from common.i18n import N_, tr
 from common.picture_sizes import clip_of, scene_modes
+from common.plain_errors import plain
 
 from ..hub_client import HubError
 from .enhance_view import improvement
 from .install_view import gb, part_loading
-from .visual_view import STATUS, improving, seconds_text, still_of
+from .models import ITEM_ROLES, RowModel
+from .visual_view import SOUND_WORDS, STATUS, WAITS_CHAT, improving, seconds_text, still_of, too_long
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -63,15 +65,36 @@ class FilmView(QObject):
     changed = Signal()
     scenesChanged = Signal()  # the cards alone: a list given anew takes the row back to its start
     partsChanged = Signal()  # the parts of the engine of sound alone: their rows are not built anew at each change
+    # (Design.md, Д9.1) what shows the shooting's progress - its words, its percent, the improved videos' rows - alone:
+    # a scene's step re-reads those, not the whole «Режиссёр» (its menus, its cards, its sound). Every `changed` rings
+    # it too: they read the film's state as well
+    progressChanged = Signal()
+    # (Design.md, Д9.7) the form's own fields - the film's idea, typed letter by letter, the music's words - and what
+    # only they change, whether «Собрать сценарий» may be pressed, alone: a letter re-reads those, not the whole
+    # «Режиссёр» (some 140 getters a letter, its scenes' cards built anew). Every `changed` rings it too: a film
+    # opened brings its own idea, and `canWrite` reads the film's state and who writes the script
+    formChanged = Signal()
 
     def __init__(self, app: Controller):
         super().__init__(app)
         self.app = app
         self.studio = app.visual_view
-        self.studio.changed.connect(self.changed.emit)  # a scene's step, its MP4 made, the video models
+        # (Design.md, Д9.6) of the Studio, what this view reads alone: its jobs - a scene's job's state, its MP4 made,
+        # the times its videos took, the improved videos - and its video models. Not its form: each letter typed in
+        # its description, each switch, re-read the whole «Режиссёр» and built its scenes' cards anew
+        self.studio.jobsChanged.connect(self.changed.emit)
+        self.studio.videoModelsChanged.connect(self.changed.emit)
+        self.studio.stepped.connect(self.progressChanged)  # a scene's step, an improved video's (Д9.1)
         app.modelChanged.connect(self.changed.emit)  # the models that may write the script
         self.changed.connect(self._sync_cards)
+        self.changed.connect(self.progressChanged)
+        self.changed.connect(self.formChanged)
+        # (step О5 б) the improved videos' rows change in place: a list handed to the view whole made every row anew
+        # at each step of the Studio's queue
+        self.improved_model = RowModel(self, ITEM_ROLES)
+        self.progressChanged.connect(self._follow_improved)
         self._kind = "manual"
+        self._load_errors: dict[str, str] = {}  # (step О6) what the hub refused at the last `load`: «films», «sound»
         self._films: list[dict[str, Any]] = []
         self._film: dict[str, Any] = {}  # the film open; {} - a new one, not begun in the hub
         self._idea = ""
@@ -92,6 +115,10 @@ class FilmView(QObject):
         self._run: set[int] = set()  # the scenes of the shooting going on: «ещё ≈» counts them
         self._asking = False  # a request of this view's is on its way
         self._cards: list[dict[str, Any]] = []
+        # (the Studio's audit, Б19) the list of films being read - how many requests are on their way -, and what
+        # came meanwhile (id -> the film, None: deleted): newer than what such a request read
+        self._listing = 0
+        self._came: dict[str, dict[str, Any] | None] = {}
 
     # ================= for QML =================
 
@@ -108,7 +135,7 @@ class FilmView(QObject):
     def kind(self) -> str:
         return self._kind if self.available else "manual"
 
-    @Property(str, notify=changed)
+    @Property(str, notify=formChanged)
     def idea(self) -> str:
         return self._idea
 
@@ -174,7 +201,7 @@ class FilmView(QObject):
         """draft, writing, ready, filming, joining; "" - a film not begun."""
         return self._film.get("status", "")
 
-    @Property(bool, notify=changed)
+    @Property(bool, notify=formChanged)
     def canWrite(self) -> bool:
         return bool(self._idea.strip()) and not self.busy and bool(self._writer())
 
@@ -335,7 +362,7 @@ class FilmView(QObject):
         """The film's music: "" - none, "made" - by its description, "file" - the user's own."""
         return self._film.get("music") or "" if self.hasFilm else self._music
 
-    @Property(str, notify=changed)
+    @Property(str, notify=formChanged)
     def musicWords(self) -> str:
         return self._film.get("music_words") or "" if self.hasFilm else self._music_words
 
@@ -374,7 +401,7 @@ class FilmView(QObject):
             elif p["state"] == "loading":
                 note = part_loading(p)  # its speed and time left too (2026-11-27)
             else:
-                note = p.get("error") or tr("не установлено · {size}", size=size)
+                note = plain(p.get("error") or "") or tr("не установлено · {size}", size=size)
             parts.append({"id": p["id"], "name": p["name"], "about": p["about"], "state": p["state"], "note": note,
                           "percent": round(100 * p["got"] / p["total"]) if p.get("total") else 0,
                           "failed": p["state"] == "missing" and bool(p.get("error")),
@@ -418,13 +445,15 @@ class FilmView(QObject):
             left += s["frames"] * rate * (1 - step / steps if steps else 1.0)
         return left
 
-    @Property(str, notify=changed)
+    @Property(str, notify=progressChanged)
     def statusText(self) -> str:
         film, scenes = self._film, self._scenes()
         status = film.get("status", "")
         if status == "writing":
             return tr("режиссёр пишет сценарий…")
         if status == "joining":
+            if film.get("waits") == "chat":  # («доделки», after П11) its sound waits for a chat's answer to end
+                return tr(WAITS_CHAT)
             if self.voice and any(s.get("speaks") and s.get("say") for s in scenes):  # (57.4) MuseTalk: minutes
                 return tr("делаю звук, губы под голос и склеиваю ролик…")
             return tr("делаю звук и склеиваю ролик…") if self.addsSound else tr("склеиваю ролик…")
@@ -439,14 +468,16 @@ class FilmView(QObject):
                 text = tr("переснимаю сцену {n} из {all}", n=now["n"], all=len(scenes))
             step, steps = self.studio.step_of(now.get("job_id") or "")
             clock = self.studio.clock_of(now.get("job_id") or "")
-            if steps:
+            if self.studio.waits_of(now.get("job_id") or "") == "chat":  # (О4) its video waits for a chat's answer
+                text = tr("{text} — {how}", text=text, how=tr(WAITS_CHAT))
+            elif steps:
                 text = tr("{text}: шаг {step} из {steps}", text=text, step=step, steps=steps)
             elif clock is not None:
                 text = tr("{text}: {time}", text=text, time=f"{int(clock) // 60}:{int(clock) % 60:02d}")
             left = self._left()
             return tr("{text} · ещё ≈ {time}", text=text, time=left_text(left)) if left is not None else text
-        if film.get("error"):
-            return film["error"]
+        if film.get("error"):  # the engine's refusal plainly (DirectorIssues 193в), as a scene's and a job's
+            return plain(film["error"])
         if not scenes:
             return ""
         done = sum(s["status"] == "done" for s in scenes)
@@ -464,7 +495,7 @@ class FilmView(QObject):
         """The status line says what did not come out."""
         return self._film.get("status") not in BUSY and bool(self._film.get("error"))
 
-    @Property(float, notify=changed)
+    @Property(float, notify=progressChanged)
     def percent(self) -> float:
         """How far the shooting is: the scenes filmed and the share of the one being filmed."""
         scenes = self._scenes()
@@ -518,8 +549,11 @@ class FilmView(QObject):
         seconds = (scene["frames"] - 1) / fps
         verdict, reason, tries = scene.get("verdict", ""), scene.get("reason", ""), scene.get("tries", 0)
         rejected = status == "done" and verdict == "reject"
+        lost = status == "done" and clip is None  # (step О6) filmed, its clip gone from the disk since
         if self._film.get("checking") == scene["n"]:
             words = tr("режиссёр смотрит…")
+        elif lost:
+            words = tr("клипа нет на диске — переснимите")
         elif rejected:  # the take that stays is not good: the look's retakes are used up
             words = tr("не прошла проверку: {reason}", reason=reason)
         elif status == "done":
@@ -532,7 +566,7 @@ class FilmView(QObject):
         elif status == "filming" and tries and reason:
             words = tr("переснимается: {reason}", reason=reason)
         elif status == "failed":
-            words = tr("не вышла: {error}", error=scene.get("error") or tr("видео не снято"))
+            words = tr("не вышла: {error}", error=plain(scene.get("error") or "") or tr("видео не снято"))
         else:
             words = tr({"new": N_("не снята"), "filming": N_("снимается…"),
                         "stale": N_("устарела — переснимите")}[status])  # fmt: skip
@@ -545,7 +579,7 @@ class FilmView(QObject):
         return {"n": scene["n"], "mode": scene["mode"], "words": scene["words"], "prompt": scene["prompt"],
                 "title": title, "speaks": bool(scene.get("speaks")),
                 "length": str(whole) if abs(seconds - whole) < 0.05 else "", "status": status, "statusText": words,
-                "failed": status == "failed" or rejected, "filmed": clip is not None,
+                "failed": status == "failed" or rejected or lost, "filmed": clip is not None,
                 "sound": scene.get("sound_words") or "", "say": scene.get("say") or "",
                 "heard": heard, "heardHint": hint, "heardBad": amiss,
                 "thumb": QUrl.fromLocalFile(str(still_of(clip))).toString() if clip is not None else "",
@@ -624,26 +658,63 @@ class FilmView(QObject):
             return
 
         def films(data: dict[str, Any]) -> None:
-            first, self._films = not self._films and not self.hasFilm, data.get("films") or []
-            now = next((f for f in self._films if f["id"] == self._film.get("id")), None)
-            if now is not None:
-                self._film = now
-            elif self.hasFilm:  # deleted meanwhile
-                self._open({})
-            elif first and self._films and not self._idea.strip():
-                self._open(self._films[0])
+            self._load_errors.pop("films", None)
+            self._listed(data.get("films") or [])
             self.changed.emit()
 
-        self.app._call(lambda: self.app.client.films(), films, lambda _e: None)
-        self.app._call(lambda: self.app.client.sound(), self._take_sound, lambda _e: None)
+        def no_films(error: Exception) -> None:
+            self._listing -= 1
+            if not self._listing:
+                self._came = {}
+            self._load_errors["films"] = str(error)
+            self.changed.emit()
+
+        self._listing += 1
+        self.app._call(lambda: self.app.client.films(), films, no_films)
+        self.load_sound()
+
+    @Property(str, notify=changed)
+    def loadError(self) -> str:
+        """(step О6) Why the films or the parts of sound are not shown, in words - the hub did not give them; "" -
+        they came."""
+        said = list(dict.fromkeys(self._load_errors.values()))
+        return tr("«Режиссёр» не загрузился: {error}", error="; ".join(said)) if said else ""
+
+    def _no_sound(self, error: Exception) -> None:
+        self._load_errors["sound"] = str(error)
+        self.changed.emit()
+
+    def _listed(self, films: list[dict[str, Any]]) -> None:
+        """The hub's films, read: each taken as any other answer is (`_take`: not over a later state of it that an
+        event brought, `updated_at`), in the hub's order. What came while the list was on its way stays (the Studio's
+        audit, Б19: the answer replaced everything - «пишу сценарий…» again over a script written meanwhile, a film
+        begun meanwhile gone, a deleted one back). A film the list does not have, with nothing heard of it since:
+        deleted while the window was away."""
+        self._listing -= 1
+        came = self._came
+        if not self._listing:
+            self._came = {}
+        first = not self._films and not self.hasFilm
+        listed = [f for f in films if came.get(f["id"], f) is not None]  # not one deleted meanwhile
+        ids = [f["id"] for f in listed]
+        fresh = [f for f in self._films if came.get(f["id"]) is not None and f["id"] not in ids]  # begun meanwhile
+        for film in listed:
+            self._take(film, by_itself=False)
+        known = {f["id"]: f for f in self._films}
+        self._films = [*fresh, *(known[film_id] for film_id in ids)]
+        if self.hasFilm and not any(f["id"] == self._film["id"] for f in self._films):  # deleted meanwhile
+            self._open({})
+        elif first and self._films and not self.hasFilm and not self._idea.strip():
+            self._open(self._films[0])
 
     def load_sound(self) -> None:
         """The engine of sound and its parts, asked of the hub - «Установки» lists those that are here (portion 5)."""
         if self.app.client is not None:
-            self.app._call(lambda: self.app.client.sound(), self._take_sound, lambda _e: None)
+            self.app._call(lambda: self.app.client.sound(), self._take_sound, self._no_sound)
 
     def _take_sound(self, state: dict[str, Any]) -> None:
         """The engine of sound and its parts as the hub has them now (53.6)."""
+        self._load_errors.pop("sound", None)
         self._sounds = state or {}
         parts = self._parts_now()
         if parts != self._parts:
@@ -667,9 +738,12 @@ class FilmView(QObject):
             filmed = [s["n"] for s in self._scenes() if s["status"] == "done" and self._clip(s) is not None]
             self._shown = filmed[-1] if filmed else 0
 
-    def _take(self, film: dict[str, Any]) -> None:
+    def _take(self, film: dict[str, Any], *, by_itself: bool = True) -> None:
         """A film as the hub has it now: among the films, and - the one open - on the screen. What is typed in the
-        fields stays: the hub's changes come while the person writes."""
+        fields stays: the hub's changes come while the person writes. `by_itself` - it came by an event or as a
+        request's answer, not with the list of films: while that list is on its way, this is newer than it."""
+        if by_itself and self._listing:
+            self._came[film["id"]] = film
         at = next((i for i, f in enumerate(self._films) if f["id"] == film["id"]), None)
         if at is None:
             self._films.insert(0, film)
@@ -720,8 +794,10 @@ class FilmView(QObject):
 
     @Slot(str)
     def setIdea(self, idea: str) -> None:
-        self._idea = idea
-        self.changed.emit()
+        """The film's idea, at each letter typed: the form's own (Д9.7) - the rest of «Режиссёр» does not read it."""
+        if idea != self._idea:
+            self._idea = idea
+            self.formChanged.emit()
 
     @Slot(str)
     def setLength(self, length: str) -> None:
@@ -802,7 +878,15 @@ class FilmView(QObject):
         words = " ".join(words.split())
         if words == self.musicWords or self.busy:
             return
+        # («доделки», after П7) longer than the hub keeps: said before it is sent, as «Аудио» does - the hub's refusal
+        # came after the sheet was closed
+        if said := too_long(tr("Описание музыки"), words, SOUND_WORDS):
+            self.app.flash(said, error=True, ms=6000)
+            return
         self._music_words = words
+        if not self.hasFilm:  # kept for «Собрать сценарий»: the form's own (Д9.7), nothing else shows the words
+            self.formChanged.emit()
+            return
         self._added({"music_words": words}, N_("Описание музыки не сохранить: {error}"))
 
     @Slot(str)
@@ -845,12 +929,16 @@ class FilmView(QObject):
 
     @Slot(str)
     def choosePhoto(self, url: str) -> None:
-        """«Фото товара…»: any picture Qt reads, sent as PNG with «Собрать сценарий»."""
-        data = self.studio.png_of(url)
-        if data is not None:
-            shown = url if url.startswith("file:") else QUrl.fromLocalFile(url).toString()
-            self._photo, self._no_photo = {"png": base64.b64encode(data).decode(), "shown": shown}, False
+        """«Фото товара…»: any picture Qt reads, sent as PNG with «Собрать сценарий» - the film's photo once it is
+        prepared, off the window's thread and no larger than the Studio's samples (`png_of`; the Studio's audit,
+        Б12)."""
+        shown = url if url.startswith("file:") else QUrl.fromLocalFile(url).toString()
+
+        def took(_data: bytes, png: str) -> None:
+            self._photo, self._no_photo = {"png": png, "shown": shown}, False
             self.changed.emit()
+
+        self.studio.png_of(url, took)
 
     @Slot()
     def clearPhoto(self) -> None:
@@ -895,7 +983,13 @@ class FilmView(QObject):
             if not film.get("id"):
                 made = client.new_film({k: v for k, v in (fields | added).items() if k != "photo"})["film"]
                 if own:
-                    made = client.update_film(made["id"], {"music_path": own})["film"]
+                    # the hub may refuse the file (no sound, too large) - the film is begun all the same: it is
+                    # opened with the reason said, and the next click is about it (the Studio's audit, Б19: the
+                    # screen stayed on «Новый ролик», and each click began one more draft in the hub)
+                    try:
+                        made = client.update_film(made["id"], {"music_path": own})["film"]
+                    except HubError as exc:
+                        return {"film": made, "error": exc, "said": N_("Файл музыки не взять: {error}")}
             else:
                 new = {k: v for k, v in fields.items() if k in ("photo_png", "photo") or v != film.get(k)}
                 made = client.update_film(film["id"], new)["film"] if new else film
@@ -909,7 +1003,8 @@ class FilmView(QObject):
                 self._film = next((f for f in self._films if f["id"] == result["film"]["id"]), result["film"])
             self._photo, self._no_photo = {}, False
             if result.get("error"):
-                self.app.show_error(tr("Сценарий не собрать: {error}", error=result["error"]))
+                said = result.get("said") or N_("Сценарий не собрать: {error}")
+                self.app.show_error(tr(said, error=result["error"]))
 
         self._request(ask, N_("Сценарий не собрать: {error}"), then)
 
@@ -932,9 +1027,10 @@ class FilmView(QObject):
     @Slot()
     def stop(self) -> None:
         """«Стоп»: the director's question let go, the scene being filmed stopped - or (53.6) the making of the
-        film's added sound: the pieces made stay for the next «Собрать ролик»."""
+        film's added sound: the pieces made stay for the next «Собрать ролик»; (step О6, the hub's С8) a join with no
+        added sound too."""
         status = self._film.get("status")
-        if status in ("writing", "filming") or (status == "joining" and self.addsSound):
+        if status in ("writing", "filming", "joining"):
             film_id = self._film["id"]
             self.app._call(lambda: self.app.client.stop_film(film_id), lambda r: (self._take(r["film"]),
                                                                                   self.changed.emit()),
@@ -999,16 +1095,16 @@ class FilmView(QObject):
         listed = [live.pop(j["id"], j) for j in self._film.get("improved") or []]
         return [*live.values(), *listed]
 
-    @Property(list, notify=changed)
+    @Property(list, notify=progressChanged)
     def improved(self) -> list:
         """Each improved video in a line: what was done, how far (✕ while it goes), done - opened in the Studio."""
         out = []
         for j in self._improved():
             status, step = j.get("status", ""), self.studio.step_of(j["id"])
             if status == "running":
-                state = improving(step)
+                state = improving(step, self.studio.waits_of(j["id"]))  # («доделки» П11) or what it waits for
             elif status == "failed":
-                state = tr("не вышло: {error}", error=j.get("error") or "")
+                state = tr("не вышло: {error}", error=plain(j.get("error") or ""))
             else:
                 state = tr(STATUS[status]) if status in STATUS else status
             here = bool(j.get("file")) and (self.app.paths.media / j["file"]).is_file()
@@ -1017,6 +1113,14 @@ class FilmView(QObject):
                         "failed": status == "failed",
                         "percent": round(100.0 * step[0] / step[1], 1) if step[1] else 0.0})  # fmt: skip
         return out
+
+    @Property(QObject, constant=True)
+    def improvedModel(self) -> RowModel:
+        return self.improved_model
+
+    def _follow_improved(self) -> None:
+        """The improved videos' rows as they are now - at each change, and at each step of theirs (Д9.1)."""
+        self.improved_model.arrange([{"key": j["id"], "row": j} for j in self.improved])
 
     @Slot(str)
     def openImproved(self, job_id: str) -> None:
@@ -1028,16 +1132,15 @@ class FilmView(QObject):
     def saveAs(self, url: str) -> None:
         """«Сохранить как…»: the joined film, an MP4."""
         source, target = self._joined(), QUrl(url).toLocalFile() if url.startswith("file:") else url
-        if source is None or not target:
+        if not target:
+            return
+        if source is None:  # said, not silent (step О6)
+            self.app.show_error(tr("Не сохранить: склеенного ролика нет на диске — соберите его заново"))
             return
         if not target.lower().endswith(".mp4"):
             target += ".mp4"
-        try:
-            shutil.copyfile(source, target)
-        except OSError as exc:
-            self.app.show_error(tr("Не сохранить: {error}", error=exc.strerror or exc))
-            return
-        self.app.flash(tr("Сохранено: {path}", path=target))
+        # off the window's thread (the Studio's audit, Б12): a film is hundreds of megabytes
+        self.app.save_copy(lambda: shutil.copyfile(source, target), target)
 
     @Slot()
     def remove(self) -> None:
@@ -1047,9 +1150,7 @@ class FilmView(QObject):
         film_id = self._film["id"]
 
         def gone(_result: dict[str, Any]) -> None:
-            self._films = [f for f in self._films if f["id"] != film_id]
-            if self._film.get("id") == film_id:
-                self._open({})
+            self._dropped(film_id)
 
         self.app._ask(tr("Удалить ролик?"),
                       tr("Сценарий и склеенный ролик удалятся. Клипы сцен останутся в «Последних» Студии."),
@@ -1057,15 +1158,22 @@ class FilmView(QObject):
                       lambda yes: self._request(lambda: self.app.client.delete_film(film_id) or {},
                                             N_("Не удалить ролик: {error}"), gone) if yes else None)  # fmt: skip
 
+    def _dropped(self, film_id: str) -> None:
+        """A film deleted - here, or `film.deleted` from the hub: out of the films (a list of them on its way may
+        still have it), and a new one on the screen if it was the one open."""
+        if self._listing and film_id:
+            self._came[film_id] = None
+        self._films = [f for f in self._films if f["id"] != film_id]
+        if film_id and self._film.get("id") == film_id:
+            self._open({})
+
     # ================= the hub's events =================
 
     def on_event(self, kind: str, payload: dict[str, Any]) -> None:
         if kind == "film.changed" and (payload.get("film") or {}).get("id"):
             self._take(payload["film"])
         elif kind == "film.deleted":
-            self._films = [f for f in self._films if f["id"] != payload.get("id")]
-            if self.hasFilm and self._film["id"] == payload.get("id"):
-                self._open({})
+            self._dropped(str(payload.get("id") or ""))
         elif kind == "sound.changed":  # (53.6) a part's download: how far, done, stopped
             self._take_sound(payload)
             return

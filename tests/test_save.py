@@ -57,7 +57,7 @@ def test_the_files_own_encoding_and_what_has_no_place_in_it(hub, repo):  # noqa:
     assert (repo / "старый.txt").read_bytes() == "привет\r\nвесь мир\r\n".encode("cp1251")  # cp1251 stays cp1251
     base = opened(hub, pid, "старый.txt")["sha256"]
     refused = save(hub, pid, "старый.txt", "привет\nмир ✓\n", base, "cp1251")
-    assert refused.status_code == 422 and "«✓» (line 2) has no place in cp1251" in refused.json()["detail"]
+    assert refused.status_code == 422 and "«✓» (строка 2)" in refused.json()["detail"]  # in the window's words (Х4)
     assert (repo / "старый.txt").read_bytes() == "привет\r\nвесь мир\r\n".encode("cp1251")
 
     (repo / "wide.txt").write_bytes(b"\xff\xfe" + "a\r\nб\r\n".encode("utf-16-le"))
@@ -65,6 +65,30 @@ def test_the_files_own_encoding_and_what_has_no_place_in_it(hub, repo):  # noqa:
     assert got["encoding"] == "utf-16" and save(hub, pid, "wide.txt", "a\nбв\n", got["sha256"], "utf-16").is_success
     assert (repo / "wide.txt").read_bytes() == b"\xff\xfe" + "a\r\nбв\r\n".encode("utf-16-le")
     assert save(hub, pid, "wide.txt", "x", "", "koi8-r").status_code == 422  # not one the editor knows
+
+
+def test_the_editors_refusals_are_in_the_windows_words_and_the_undo_knows_a_change_by_its_code(hub, repo):  # noqa: F811
+    """The small leftovers, Х4 (P5): after the window's «Не сохранено:» the hub's reasons came in English - a folder,
+    git's own folder, a file over 2 MB, a change undone already, one changed since. They are in the window's words
+    now (a model still reads the English); the window asks «откатить всё равно?» by the answer's code, not by the
+    English words «changed since»."""
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    (repo / "docs").mkdir(exist_ok=True)
+    folder = save(hub, pid, "docs", "x", "")
+    assert folder.status_code == 422 and "папка" in folder.json()["detail"]  # the old code: «docs is a folder…»
+    gits = save(hub, pid, ".git/config", "x", "")
+    assert gits.status_code == 422 and "git" in gits.json()["detail"] and "папк" in gits.json()["detail"]
+    (repo / "big.bin").write_bytes(b"x" * (2 * 1024 * 1024 + 1))
+    big = save(hub, pid, "big.bin", "x", "any")
+    assert big.status_code == 422 and "2 МБ" in big.json()["detail"]  # the old code: «… larger than 2 MB …»
+    made = save(hub, pid, "note.txt", "one\n", "").json()["change"]
+    (repo / "note.txt").write_bytes(b"another program's\n")
+    changed = hub.post(f"/v1/changes/{made['id']}/revert", json={})
+    assert changed.status_code == 409 and changed.json()["detail"]["code"] == "changed"  # the old code: a text
+    assert "изменился" in changed.json()["detail"]["message"]
+    assert hub.post(f"/v1/changes/{made['id']}/revert", json={"force": True}).status_code == 200
+    again = hub.post(f"/v1/changes/{made['id']}/revert", json={"force": True})
+    assert again.status_code == 409 and "уже откачена" in again.json()["detail"]
 
 
 def test_new_gone_secret_and_whose_the_save_is(hub, repo):  # noqa: F811

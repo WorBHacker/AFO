@@ -79,7 +79,8 @@ class Image(BaseModel):
     model: str = Field(default="", max_length=120)
     width: int = Field(default=0, ge=0, le=4096)  # 0: the model's own size
     height: int = Field(default=0, ge=0, le=4096)
-    seed: int | None = None  # none or below 0: a new one
+    # none or below 0: a new one; (the Studio's audit, А7) not one the database cannot hold - the hub failed
+    seed: int | None = Field(default=None, lt=2**31)
     conversation_id: str | None = Field(default=None, max_length=64)
     # «По картинке» (29.6б): one source - a job's picture, a chat's (sha256), a PNG sent (base64) - and how much to
     # change it (0.1-0.95; 0.6 unless said); the size then follows its shape
@@ -110,7 +111,7 @@ class Video(BaseModel):
     shape: Literal["wide", "tall", "square"] = "wide"
     seconds: float = Field(default=2.0, ge=SECONDS[0], le=SECONDS[1])
     hd: bool = False
-    seed: int | None = None
+    seed: int | None = Field(default=None, lt=2**31)
     steps: int | None = Field(default=None, ge=STEPS[0], le=STEPS[1])
     cfg: float | None = Field(default=None, ge=GUIDANCE[0], le=GUIDANCE[1])
     conversation_id: str | None = Field(default=None, max_length=64)
@@ -212,14 +213,15 @@ async def improve_frame(request: Request, client: Annotated[Client, Depends(requ
 
 @router.get("/jobs")
 async def jobs(request: Request, client: Annotated[Client, Depends(require_app)], limit: int = 50) -> dict:
-    return {"jobs": await request.app.state.db.acall(lambda conn: v.jobs(conn, max(1, min(limit, 500))))}
+    found = await request.app.state.db.acall(lambda conn: v.jobs(conn, max(1, min(limit, 500))))
+    return {"jobs": [_visual(request).shown(j) for j in found]}  # («доделки» П11) with what one waits for
 
 
 async def _job(request: Request, job_id: str) -> dict:
     found = await request.app.state.db.acall(lambda conn: v.job(conn, job_id))
     if found is None:
         raise HTTPException(status_code=404, detail=tr("нет такой картинки"))
-    return found
+    return _visual(request).shown(found)
 
 
 @router.get("/jobs/{job_id}")

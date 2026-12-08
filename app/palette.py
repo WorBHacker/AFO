@@ -1,10 +1,14 @@
 """Design tokens (D36): colours for a dark and a light theme, radii, sizes, fonts. One place for the QML colours
 (app/ui/theme.py) and the message HTML (render.py).
 
-Both themes follow the same rules. Neutral greys with a hint of cool; edges are 1px hairlines, not shadows.
+Both themes follow the same rules (Design.md, Д1.1: «Ночь» and «День» from the user's plum-grey #1B1822, lavender
+#B8A4E3 and cream #F3EDE2). Warm, not cool; edges are 1px hairlines, not shadows; every word reads at 4.5:1 on each
+ground it stands on, a row under the mouse and a chosen one too (tests/test_ui_bounds.py).
 - dark: no pure black (#000 smears when scrolling on many panels); surfaces step up in lightness:
-  window < panels < cards and inputs, code a step below the card it is on
-- light: the content area a soft grey, panels a step darker, cards and inputs white, code a step below white
+  window < panels < cards and inputs, code a step below the card it is on; the main button is lavender with words in
+  the window's colour - white and cream do not read on it
+- light: the content area a warm light grey, panels a step darker, cards and inputs a warm white, code a step below;
+  the lavender darker, so that it reads on the light grounds
 
 `current()` is the palette in use; app/ui/theme.py switches it, and whatever shows HTML renders it again.
 """
@@ -20,12 +24,18 @@ class Palette:
     dark: bool
     # surfaces
     window: str  # window background
-    panel: str  # side panel, the status bar
+    panel: str  # side panel
     popup: str  # menus, drop-down lists, tooltips
     card: str  # message cards, inputs, buttons
     card_hover: str
-    item_hover: str  # list rows on the panel
+    # the row under the mouse (Design.md, Д1.9): a see-through layer over whatever the row lies on - the window, a
+    # panel, the glass, a card, a dialog's frozen glass - seen on each at 1.1:1 at least, its words at 4.5:1
+    item_hover: str
     item_selected: str
+    # a row of choices (Design.md, Д1.8): the options lie on a track, a step below whatever it stands on; the chosen
+    # one is a light plate on it - words on both read at 4.5:1 on every ground the row stands on
+    segment_track: str
+    segment_on: str
     code_bg: str  # code body, a step below the card
     code_head: str  # code header
     # lines; Qt's HTML takes no rgba, so the card's hairline also comes pre-blended
@@ -34,6 +44,18 @@ class Palette:
     hairline_on_card: str
     scroll_handle: str
     scroll_handle_hover: str
+    scrim: str  # the dimmed window behind a dialog or a sheet
+    scrim_strong: str  # behind a picture opened whole
+    # the window's ground (app/ui/ground.py, Д1.2): the soft spots' colour and how much of it at their middle - on the
+    # window's top edge, where no rows lie; each theme the most its faint words allow there (4.5:1 bare, Д1.2б)
+    spot: str
+    # a spot among the side panel's rows (its upper part and its foot): faint words on a lit row (item_hover) over
+    # the glass over it still read at 4.5:1 (Д1.2б, Д1.9)
+    spot_rows: str
+    glass: str  # the side panel over that ground: the ground shows through (Д1.3)
+    glass_edge: str  # the glass's light edge at its top
+    frost_dim: str  # a dialog's frozen glass (Д1.4): the window under it, blurred, first dimmed with this
+    frost: str  # then tinted with the popup's colour - its words read over white as over black
     # text
     text: str
     text_soft: str  # long-form answer text
@@ -53,80 +75,112 @@ class Palette:
     warn: str
     error: str
     error_line: str
+    # the living elements' many colours (Design.md, Д10.3б, Д10.5б; the user's choice: as in their examples) - pink to
+    # violet round the wheel: the dots of a wait, the glowing figure's light
+    rainbow: tuple[str, ...]
+    # the glowing figure's light (Д10.5в, the user's own figure: their tokens) - warm, haze, cool, violet, cyan
+    prism: tuple[str, ...]
     code_styles: tuple[str, ...]  # Pygments styles, the first one installed is used
 
 
-DARK = Palette(
+DARK = Palette(  # «Ночь» (Design.md, Д1.1): plum-grey, lavender, cream - the user's three colours
     name="dark",
     dark=True,
-    window="#0f1012",
-    panel="#18191c",
-    popup="#18191c",
-    card="#1f2024",
-    card_hover="#25262b",
-    item_hover="#1f2024",
-    item_selected="#25262b",
-    code_bg="#141518",
-    code_head="#1a1b1f",
-    hairline="rgba(255, 255, 255, 0.08)",
-    hairline_strong="rgba(255, 255, 255, 0.16)",
-    hairline_on_card="#323337",
-    scroll_handle="rgba(255, 255, 255, 0.12)",
-    scroll_handle_hover="rgba(255, 255, 255, 0.24)",
-    text="#e4e5e9",
-    text_soft="#c9cbd1",
-    muted="#95989f",
-    faint="#838790",
-    link="#7cb7ff",
-    inline_code_bg="#2a2b30",
-    accent="#4f8cff",
-    accent_fill="#2f6fec",
-    accent_hover="#2860d1",
-    on_accent="#ffffff",
-    selection="#264f78",
-    find_match="rgba(234, 160, 60, 0.25)",
-    find_current="rgba(234, 160, 60, 0.55)",
-    ok="#3fb950",
-    warn="#d29922",
-    error="#f0883e",
-    error_line="rgba(240, 136, 62, 0.45)",
+    window="#1b1822",
+    panel="#211d29",
+    popup="#251f2e",
+    card="#262130",
+    card_hover="#2c2638",
+    item_hover="rgba(243, 237, 226, 0.045)",
+    item_selected="#30293c",
+    segment_track="rgba(10, 8, 14, 0.35)",
+    segment_on="#403752",
+    code_bg="#16131c",
+    code_head="#1d1924",
+    hairline="rgba(243, 237, 226, 0.08)",
+    hairline_strong="rgba(243, 237, 226, 0.16)",
+    hairline_on_card="#3a3443",
+    scroll_handle="rgba(243, 237, 226, 0.12)",
+    scroll_handle_hover="rgba(243, 237, 226, 0.24)",
+    scrim="rgba(10, 8, 14, 0.55)",
+    scrim_strong="rgba(10, 8, 14, 0.75)",
+    spot="rgba(184, 164, 227, 0.14)",
+    spot_rows="rgba(184, 164, 227, 0.11)",
+    glass="rgba(33, 29, 41, 0.45)",
+    glass_edge="rgba(243, 237, 226, 0.06)",
+    frost_dim="rgba(0, 0, 0, 0.8)",
+    frost="rgba(37, 31, 46, 0.78)",
+    text="#f3ede2",
+    text_soft="#ddd6cb",
+    muted="#ada5b8",
+    faint="#9a92a6",
+    link="#c9bbef",
+    inline_code_bg="#302a3a",
+    accent="#b8a4e3",
+    accent_fill="#b8a4e3",
+    accent_hover="#c6b6ea",
+    on_accent="#1b1822",
+    selection="#4a3d6b",
+    find_match="rgba(226, 181, 107, 0.25)",
+    find_current="rgba(226, 181, 107, 0.55)",
+    ok="#86c99b",
+    warn="#e2b56b",
+    error="#f0a07e",
+    error_line="rgba(240, 160, 126, 0.45)",
+    rainbow=("#ff5fa2", "#ff8a4c", "#ffd447", "#a6e05a", "#3fd99a", "#3cc8f0", "#6f8dff", "#b07bff"),
+    prism=("#f0a26e", "#7fa29c", "#3e7fb4", "#8a6fd1", "#8fe3ff"),
     code_styles=("github-dark", "monokai"),
 )
 
-LIGHT = Palette(
+LIGHT = Palette(  # «День»: the same build, warm and light; the lavender darker so that it reads on light grounds
     name="light",
     dark=False,
-    window="#f5f5f7",
-    panel="#ececef",
-    popup="#ffffff",
-    card="#ffffff",
-    card_hover="#f1f2f5",
-    item_hover="#e3e4e8",
-    item_selected="#dadce1",
-    code_bg="#f6f7f9",
-    code_head="#eef0f3",
-    hairline="rgba(0, 0, 0, 0.08)",
-    hairline_strong="rgba(0, 0, 0, 0.16)",
-    hairline_on_card="#e8e9ec",
-    scroll_handle="rgba(0, 0, 0, 0.18)",
-    scroll_handle_hover="rgba(0, 0, 0, 0.32)",
-    text="#1d2025",
-    text_soft="#2f333a",
-    muted="#5d616a",
-    faint="#666b75",
-    link="#0a63d1",
-    inline_code_bg="#eceef2",
-    accent="#155be4",
-    accent_fill="#155be4",
-    accent_hover="#124fc7",
+    window="#f6f2ec",
+    panel="#eee8e0",
+    popup="#fffdf9",
+    card="#fffdf9",
+    card_hover="#f4efe8",
+    item_hover="rgba(35, 31, 41, 0.07)",
+    item_selected="#e2d9ee",
+    segment_track="rgba(35, 31, 41, 0.12)",
+    segment_on="#ffffff",
+    code_bg="#f3eee7",
+    code_head="#ece6dd",
+    hairline="rgba(35, 31, 41, 0.08)",
+    hairline_strong="rgba(35, 31, 41, 0.16)",
+    hairline_on_card="#ebe5dd",
+    scroll_handle="rgba(35, 31, 41, 0.18)",
+    scroll_handle_hover="rgba(35, 31, 41, 0.32)",
+    scrim="rgba(35, 31, 41, 0.22)",
+    scrim_strong="rgba(35, 31, 41, 0.55)",
+    # the night's lavender, its own strength: the dark lavender of Д1.2 at 11 % was grey and all but unseen (З41: ΔE 4
+    # through the glass at the middle); this one ΔE 7 - as much as a row of choices on the glass over it allows, its
+    # muted words at 4.5:1 (38 % would leave faint words 4.5:1 bare, but those 4.4)
+    spot="rgba(184, 164, 227, 0.32)",
+    spot_rows="rgba(184, 164, 227, 0.22)",
+    glass="rgba(238, 232, 224, 0.45)",
+    glass_edge="rgba(255, 255, 255, 0.7)",
+    frost_dim="rgba(255, 255, 255, 0.65)",
+    frost="rgba(255, 253, 249, 0.72)",
+    text="#231f29",
+    text_soft="#35303d",
+    muted="#5a5364",
+    faint="#625b6d",
+    link="#553a9e",
+    inline_code_bg="#eee7f3",
+    accent="#6247ad",
+    accent_fill="#6a4fb5",
+    accent_hover="#5c43a0",
     on_accent="#ffffff",
-    selection="#cfe0ff",
+    selection="#ddd0f3",
     find_match="rgba(255, 196, 0, 0.35)",
     find_current="rgba(255, 150, 0, 0.55)",
-    ok="#187533",
-    warn="#8b5d00",
-    error="#ad4617",
-    error_line="rgba(196, 80, 26, 0.45)",
+    ok="#1a6b34",
+    warn="#7a5300",
+    error="#a03e17",
+    error_line="rgba(160, 62, 23, 0.45)",
+    rainbow=("#d6246e", "#d9601c", "#b88a00", "#5f9e1a", "#14955f", "#0b8fbf", "#3d5fe0", "#7d43d6"),
+    prism=("#d9783e", "#4f8a82", "#2f6a9e", "#6a4fc0", "#1f9fd0"),  # deeper, to read on cream
     code_styles=("xcode", "default"),
 )
 
@@ -143,12 +197,40 @@ def use(palette: Palette) -> None:
     _current = palette
 
 
+# sizes (Design.md, Д0.2): every radius, font size, gap between items and move of the window takes its number from
+# here by name, through Theme (app/ui/theme.py) - the look changes in one place. The steps go from the smallest up;
+# a round end is height / 2 in the QML itself, not a name.
+RADII = {"xs": 3, "sm": 4, "md": 10, "lg": 14, "xl": 20}  # md - buttons and fields, lg - cards, xl - dialogs (Д1.1)
+# px; "display" - a number large in its place: the work's percent in the orb (Д10.1); "xxs" - the kind written on a
+# file's icon (Д10.7)
+FONT_SIZES = {
+    "xxs": 8,
+    "xs": 11,
+    "sm": 12,
+    "md": 13,
+    "lg": 14,
+    "xl": 16,
+    "xl2": 18,
+    "xl3": 20,
+    "xl4": 22,
+    "xl5": 24,
+    "display": 34,
+}
+# px between the items of a row or a column
+GAPS = {"hair": 1, "xxs": 2, "xs": 4, "sm": 6, "md": 8, "lg": 10, "xl": 12, "xl2": 14, "xl3": 16, "xl4": 18,
+        "xl5": 28}  # fmt: skip
+# ms (Д1.5): a hover or a press, a menu or a sheet, a window; (Д10.0) a word changed letter by letter, the step
+# between its letters or between rows coming one after another, particles gathering into a shape
+MOVES = {"fast": 120, "normal": 200, "slow": 320, "morph": 330, "stagger": 30, "gather": 600}
+# SpringAnimation's spring and damping (Д10.0): "soft" - what comes and settles (the orb's particles, a fan of
+# cards), "bouncy" - what is pressed and springs back. Less motion asked: the Behavior that holds one is off
+SPRINGS = {"soft": {"spring": 3.0, "damping": 0.35}, "bouncy": {"spring": 5.0, "damping": 0.18}}
+# px (Д3.4): two sizes of windows instead of eleven widths - the usual one (and the inspector on the right), the wide
+WINDOWS = {"normal": 640, "wide": 1000}
+SIZES = {"radius": RADII, "font": FONT_SIZES, "gap": GAPS, "move": MOVES, "window": WINDOWS}  # Theme gives QML, by name
+
 # shape
-RADIUS_CONTROL = 6  # buttons, inputs, combo boxes
-RADIUS_SMALL = 4  # chips, list items, scroll handles
-RADIUS_CARD = 8  # message cards, code blocks
 SCROLLBAR = 6  # px, flat, no arrow buttons
-STATUS_BAR = 26  # px
 LINE_HEIGHT = "140%"
 
 # fonts: the first one installed wins (Inter or JetBrains Mono are picked up once installed)

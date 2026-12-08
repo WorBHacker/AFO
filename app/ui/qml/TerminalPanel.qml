@@ -9,7 +9,7 @@ Rectangle {
     objectName: "terminalPanel"
     color: Theme.p.code_bg
 
-    FontMetrics { id: fm; font.family: Theme.monoFont; font.pixelSize: 13 }
+    FontMetrics { id: fm; font.family: Theme.monoFont; font.pixelSize: Theme.font.md }
     readonly property real cw: fm.advanceWidth("M")
     readonly property real ch: Math.ceil(fm.height)
     readonly property var current: Terminals.tabs.find(t => t.selected) || null
@@ -52,7 +52,7 @@ Rectangle {
             Row {
                 id: tabRow
                 height: parent.height
-                spacing: 2
+                spacing: Theme.gap.xxs
                 Repeater {
                     model: Terminals.tabs
                     delegate: AbstractButton {
@@ -64,13 +64,13 @@ Rectangle {
                         hoverEnabled: true
                         onClicked: { Terminals.openTerminal(modelData.id); panel.focusScreen() }
                         background: Rectangle {
-                            radius: 5
+                            radius: Theme.radius.md
                             color: tab.modelData.selected ? Theme.p.item_selected : (tab.hovered ? Theme.p.item_hover : "transparent")
                         }
                         contentItem: Item {
                             Rectangle {
                                 x: 10
-                                width: 7; height: 7; radius: 3.5
+                                width: 7; height: 7; radius: height / 2
                                 anchors.verticalCenter: parent.verticalCenter
                                 color: tab.modelData.running ? Theme.p.ok : Theme.p.faint
                             }
@@ -83,7 +83,7 @@ Rectangle {
                                 elide: Text.ElideRight
                                 color: tab.modelData.selected ? Theme.p.text : Theme.p.text_soft
                                 font.family: Theme.uiFont
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.font.sm
                             }
                             IconButton {
                                 anchors.right: parent.right
@@ -109,7 +109,7 @@ Rectangle {
             anchors.right: parent.right
             anchors.rightMargin: 6
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 2
+            spacing: Theme.gap.xxs
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 rightPadding: 8
@@ -119,7 +119,7 @@ Rectangle {
                 text: panel.current ? panel.current.note : ""
                 color: Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
             IconButton {
                 objectName: "newTerminal"
@@ -162,6 +162,10 @@ Rectangle {
             height: panel.ch > 0 ? Math.floor((parent.height - 16) / panel.ch) * panel.ch : parent.height - 16
             clip: true
             model: Terminals.lineModel
+            // no current row (Д9.2): ListView's own highlight - an empty item, unseen - followed row 0 at 400 px a
+            // second; a full scrollback lets old lines go on every output, and it crept after them: the window was
+            // redrawn 60 times a second for some 40 s after a burst of 1000 lines
+            currentIndex: -1
             boundsBehavior: Flickable.StopAtBounds
             flickDeceleration: 4000
             ScrollBar.vertical: ThinScrollBar {}
@@ -179,7 +183,7 @@ Rectangle {
                 wrapMode: Text.NoWrap
                 color: Theme.p.text
                 font.family: Theme.monoFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
             }
 
             Rectangle {
@@ -223,13 +227,13 @@ Rectangle {
         Column {
             visible: Terminals.tabs.length === 0
             anchors.centerIn: parent
-            spacing: 10
+            spacing: Theme.gap.lg
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: qsTr("Терминалов в этом проекте нет")
                 color: Theme.p.muted
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
             }
             PlainButton {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -244,5 +248,8 @@ Rectangle {
     Connections {
         target: Terminals
         function onCurrentChanged() { lines.follow = true; Qt.callLater(lines.positionViewAtEnd) }
+        // after every output (Д9.2): with the scrollback full (3000 lines) as many lines go at the top as come in -
+        // neither the count nor the height changes, and the view stayed where it was while its lines went
+        function onCursorChanged() { if (lines.follow) Qt.callLater(lines.positionViewAtEnd) }
     }
 }

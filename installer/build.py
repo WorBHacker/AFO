@@ -427,16 +427,28 @@ def isolated(scratch: Path) -> dict[str, str]:
 # The player in the folder (48.12): QML's MediaPlayer plays a picture through FFmpeg and the window's VideoSurface
 # draws its frame, the window drawn as AFO's is (by the CPU) - what Qt loads as it goes (the backend, FFmpeg's
 # libraries) is there, not only what the import tables name; the frame is looked at in the window's picture
-# (48.12.7: the frame reached the player, and the window showed its background)
+# (48.12.7: the frame reached the player, and the window showed its background). With `direct3d` (Design.md, Д6.7) the
+# player is drawn by Direct3D 11 as a window on graphics draws it - Qt's VideoOutput (Д6.8) - on Windows' own renderer
+# (Microsoft Basic Render Driver: on every Windows, with a graphics card or without, GitHub's too), in a real window
+# seen by nobody. Frames are counted by a QObject of this thread: a lambda on frameSwapped is Python on Qt's render
+# thread, which waits for it while this one holds it in grabWindow
 PLAYER_CHECK = """
+import os
 import sys
 from pathlib import Path
-from PySide6.QtCore import QCoreApplication, QElapsedTimer, QUrl
+DIRECT3D = sys.argv[1:] == ["direct3d"]
+if DIRECT3D:
+    os.environ["QT_QPA_PLATFORM"] = "windows"  # Direct3D needs a real window: offscreen, Qt draws with the processor
+from PySide6.QtCore import QCoreApplication, QElapsedTimer, QObject, Qt, QUrl, Slot
 from PySide6.QtGui import QColor, QGuiApplication, QImage
 from PySide6.QtQuick import QQuickView
-from app.ui import video_surface
-from app.ui.main import use_software_rendering
-use_software_rendering()
+from app.ui import graphics, video_surface
+if DIRECT3D:
+    found = graphics.found_adapters()
+    warp = next(i for i, a in enumerate(found) if a["software"])
+    graphics.use(graphics.Drawing("integrated", warp, found[warp]["name"], "the build's check"))
+else:
+    graphics.use(graphics.Drawing("cpu", why="the build's check"))
 app = QGuiApplication([])
 video_surface.register()
 picture = QImage(16, 16, QImage.Format.Format_RGB32)
@@ -445,39 +457,175 @@ for y in range(16):
     for x in range(8, 16):
         picture.setPixelColor(x, y, QColor(0xEE, 0x99, 0x22))
 picture.save("check.webp", "WEBP", 100)
+surface, sink = ("VideoOutput", "out") if DIRECT3D else ("VideoSurface", "out.videoSink")  # as VideoPlayer.qml has it
 Path("check.qml").write_text('''
 import QtQuick
 import QtMultimedia
 import AFO.Video
 Rectangle {
     width: 64; height: 64; color: "white"
-    MediaPlayer { source: "check.webp"; videoOutput: out.videoSink; Component.onCompleted: play() }
-    VideoSurface { id: out; anchors.fill: parent }
-}''', encoding="ascii")
+    MediaPlayer { source: "check.webp"; videoOutput: SINK; Component.onCompleted: play() }
+    SURFACE { id: out; anchors.fill: parent }
+}'''.replace("SINK", sink).replace("SURFACE", surface), encoding="ascii")
 view = QQuickView()
+view.setFlags(view.flags() | Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
+view.setOpacity(0.0)  # seen by nobody, drawn all the same
 view.setSource(QUrl.fromLocalFile("check.qml"))
 if view.status() != QQuickView.Status.Ready:
     sys.exit("the player is not built: " + "; ".join(e.toString() for e in view.errors()))
+class Frames(QObject):
+    n = 0
+    @Slot()
+    def seen(self):
+        self.n += 1
+frames = Frames()
+view.frameSwapped.connect(frames.seen)
 view.show()
+timer = QElapsedTimer()
+timer.start()
+while not frames.n and timer.elapsed() < 15000:  # a window on graphics not drawn yet is not grabbed: that waits forever
+    QCoreApplication.processEvents()
+if not frames.n:
+    sys.exit("the player's window was never drawn")
 def near(colour, r, g, b):
     return abs(colour.red() - r) + abs(colour.green() - g) + abs(colour.blue() - b) < 60
 def drawn():
     shot = view.grabWindow()
-    return near(shot.pixelColor(16, 32), 0x33, 0x66, 0xAA) and near(shot.pixelColor(48, 32), 0xEE, 0x99, 0x22)
+    k = shot.devicePixelRatio()
+    return (near(shot.pixelColor(int(16 * k), int(32 * k)), 0x33, 0x66, 0xAA)
+            and near(shot.pixelColor(int(48 * k), int(32 * k)), 0xEE, 0x99, 0x22))
 timer = QElapsedTimer()
 timer.start()
 while not drawn() and timer.elapsed() < 15000:
     QCoreApplication.processEvents()
 if not drawn():
     sys.exit("the player drew no frame")
-print("  player: ok")
+api = view.rendererInterface().graphicsApi().name
+if api != ("Direct3D11" if DIRECT3D else "Software"):
+    sys.exit("the player was drawn by " + api)
+print("  player: ok (" + api + ")")
+"""
+
+# The window in the folder drawn by Direct3D 11 (Design.md, Д6.5, Д6.7): the build keeps of Qt what it needs (Addons
+# cut to the player - its ShaderTools too), and this is a window as `python -m app` starts it on graphics, on Windows'
+# own renderer, seen by nobody - the mark of a window on graphics from its showing to its first frame (Д6.3), the chat,
+# the settings window, the command palette, a menu, the input's «Параметры», the Studio and the agent drawn (each a
+# picture of many colours), the live glass under the input and under each popup (Д7.2: QtQuick.Effects is in the
+# folder and its blur builds), no QML warning; hidden in the tray it keeps nothing of the graphics (Д6.6) and, shown
+# again, draws again. The last line says it all (JSON); anything amiss - the exit code. tests/test_graphics.py runs it
+# in the tests' Python
+GRAPHICS_CHECK = """
+import json, os, sys, time
+os.environ["QT_QPA_PLATFORM"] = "windows"  # Direct3D needs a real window: offscreen, Qt draws with the processor
+from pathlib import Path
+from PySide6.QtCore import QMetaObject, QObject, Qt, Slot
+from PySide6.QtQuick import QQuickItem
+from app.ui import graphics
+found = graphics.found_adapters()
+warp = next(i for i, a in enumerate(found) if a["software"])  # Windows' own renderer: on any Windows, CI's too
+graphics.use(graphics.Drawing("integrated", warp, found[warp]["name"], "the check"))
+from PySide6.QtWidgets import QApplication
+app = QApplication([])  # as python -m app
+from app.ui.main import QuickApp
+from common.paths import data_paths
+root = data_paths().ensure().root
+quick = QuickApp(app, data_paths().ensure(), connect=False, hidden=True)
+window = quick.window
+window.setFlags(window.flags() | Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
+window.setOpacity(0.0)  # seen by nobody, drawn all the same
+window.resize(1200, 800)
+first = graphics.FirstFrame(window, root, "integrated")
+window.show()
+marked = (root / graphics.MARK).exists()
+
+
+def settle(seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.01)
+
+
+end = time.monotonic() + 30
+while not first.drawn and time.monotonic() < end:
+    app.processEvents()
+    time.sleep(0.01)
+
+
+def named(name):
+    return next(o for o in window.findChildren(QObject) if o.objectName() == name)
+
+
+def glass():  # the live glass seen now (Design.md, Д7.2): the input's card, a popup's ground
+    return sum(1 for o in window.findChildren(QQuickItem) if o.objectName() == "liveGlass" and o.isVisible())
+
+
+looks = []
+OVER = ("settings", "palette", "menu", "input")  # over the chat: each on live glass, the input's card on its own
+for step in ("chats",) + OVER + ("studio", "agent"):
+    for popup in window.findChildren(QObject):
+        if popup.inherits("QQuickPopup") and popup.property("opened"):
+            QMetaObject.invokeMethod(popup, "close")
+    if step == "settings":
+        quick.controller.openUi("settings-look")
+    elif step == "palette":
+        QMetaObject.invokeMethod(named("palette"), "open")
+    elif step == "menu":
+        quick.controller.openUi("models")  # the model menu over the input
+    elif step == "input":
+        QMetaObject.invokeMethod(named("chatParamsPanel"), "open")  # «Параметры» on glass over the input
+    else:
+        quick.controller.setMode(step)
+    settle(1.0)
+    image = window.grabWindow()
+    colours = {image.pixelColor(x, y).name() for x in range(0, image.width(), 40) for y in range(0, image.height(), 40)}
+    looks.append([step, image.width(), image.height(), len(colours), glass()])
+window.hide()  # in the tray: its video memory let go - and drawn again when shown
+settle(1.0)
+class Frames(QObject):  # of this thread: a lambda on frameSwapped is Python on Qt's render thread
+    n = 0
+    @Slot()
+    def seen(self):
+        self.n += 1
+frames = Frames()
+window.frameSwapped.connect(frames.seen)
+window.show()
+end = time.monotonic() + 20
+while not frames.n and time.monotonic() < end:
+    app.processEvents()
+    time.sleep(0.01)
+settle(0.5)
+image = window.grabWindow()
+colours = {image.pixelColor(x, y).name() for x in range(0, image.width(), 40) for y in range(0, image.height(), 40)}
+looks.append(["again", image.width(), image.height(), len(colours) if frames.n else 0, glass()])
+said = {"api": window.rendererInterface().graphicsApi().name, "drawn": first.drawn, "marked": marked,
+        "left": (root / graphics.MARK).exists(), "looks": looks, "warnings": quick.warnings,
+        "kept": [window.isPersistentGraphics(), window.isPersistentSceneGraph()]}
+bare = [step for step, _w, _h, _c, seen in looks if seen < (2 if step in OVER else 1 if step == "chats" else 0)]
+amiss = [what for what, wrong in (
+    ("not Direct3D 11", said["api"] != "Direct3D11"), ("no first frame", not said["drawn"]),
+    ("the mark of a window on graphics", not said["marked"] or said["left"]),
+    ("a blank view: " + ", ".join(step for step, _w, _h, colours, _g in looks if colours <= 5),
+     any(colours <= 5 for _s, _w, _h, colours, _g in looks)),
+    ("no live glass: " + ", ".join(bare), bool(bare)),
+    ("QML warnings", bool(said["warnings"])), ("graphics kept hidden", said["kept"] != [False, False])) if wrong]
+if amiss:
+    print("  graphics: " + "; ".join(amiss), file=sys.stderr)
+else:
+    print("  graphics: ok (Direct3D 11, " + found[warp]["name"] + ")")
+print(json.dumps(said))
+sys.stdout.flush()
+sys.stderr.flush()
+os._exit(1 if amiss else 0)
 """
 
 
 def check(program: Path) -> None:
-    """The folder works on its own: its Python finds the code and the libraries, the window is built, and the video
-    player shows a frame. A Mac's AFO.app (M4.1): the window through its launcher, and afterwards its signature still
-    holds - nothing was written into it."""
+    """The folder works on its own: its Python finds the code and the libraries, the window is built, the video
+    player shows a frame - drawn by the processor and by Direct3D 11 -, and the window is drawn by Direct3D 11 (Д6.7:
+    what Qt needs for graphics is in the folder). A Mac's AFO.app (M4.1): the window through its launcher, the
+    player's frame by the processor (Direct3D is Windows'), and afterwards its signature still holds - nothing was
+    written into it."""
     mac = program.suffix == ".app"
     python = program / "Contents" / "MacOS" / "python" if mac else program / "python" / "python.exe"
     modules = "hub.server, hub.mcp_server, app.ui.main, tree_sitter_python, PySide6.QtQuick"
@@ -490,6 +638,9 @@ def check(program: Path) -> None:
         else:
             _run([str(python), "-m", "app", "--smoke"], env=env, cwd=scratch)
         _run([str(python), "-c", PLAYER_CHECK], env=env, cwd=scratch)
+        if not mac:  # Direct3D 11 is Windows' (Д6.7)
+            _run([str(python), "-c", PLAYER_CHECK, "direct3d"], env=env, cwd=scratch)
+            _run([str(python), "-c", GRAPHICS_CHECK], env=env, cwd=scratch)
     if mac:
         verify(program)
 

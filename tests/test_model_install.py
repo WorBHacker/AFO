@@ -215,6 +215,10 @@ class FakeHub(BaseHTTPRequestHandler):
     licence = "mit"  # the Tiny model's (62: one that forbids commercial use)
     seen: ClassVar[list] = []  # the path of every request (ВО27: none after the hub's stop)
     page = github_page = False  # (ВО33) a network's sign-in page, 200, in place of Hugging Face's answer and GitHub's
+    # (ВО93) answers of the right shape with fields of another kind: Hugging Face's search, the Tiny model's info and
+    # tree; GitHub's release of the picture engine - "list" in its place, or "assets" of other shapes
+    odd = False
+    github_odd = ""
     lock = threading.Lock()
 
     def log_message(self, *args):
@@ -247,6 +251,10 @@ class FakeHub(BaseHTTPRequestHandler):
             self.send_header("Location", self.path.replace(old, RENAMED[old], 1))
             self.send_header("content-length", "0")
             self.end_headers()
+        elif path == "/api/models" and self.odd:
+            self._json([{"id": "test/Odd-GGUF", "downloads": "много", "likes": [1], "trendingScore": "x",
+                         "tags": ["gguf", 5, {"a": 1}], "lastModified": 5, "pipeline_tag": 7, "gguf": ["total"],
+                         "cardData": "mit"}, 5])  # fmt: skip
         elif path == "/api/models":  # as Hugging Face filters: every tag, the words in the id, the count it read
             query = parse_qs(url.query)
             FakeHub.searches.append(query)
@@ -267,6 +275,12 @@ class FakeHub(BaseHTTPRequestHandler):
             if path.endswith("Gated-GGUF") and self.headers.get("Authorization") != "Bearer hf_good":
                 self._json({"error": "gated"}, 401)
                 return
+            if self.odd:
+                self._json({"id": repo, "sha": "abc123", "gated": False, "downloads": "много", "likes": None,
+                            "cardData": ["mit"], "tags": ["license:mit", 5, {"a": 1}], "lastModified": 5,
+                            "pipeline_tag": 7, "gguf": {"total": "много", "architecture": 3,
+                                                        "context_length": "много"}})  # fmt: skip
+                return
             self._json({"id": path.removeprefix("/api/models/"), "sha": "abc123", "gated": False, "downloads": 10,
                         "cardData": {"license": self.licence}, "tags": [f"license:{self.licence}"],
                         "lastModified": "2026-10-01",
@@ -274,7 +288,8 @@ class FakeHub(BaseHTTPRequestHandler):
         elif path in (f"/api/models/{repo}/tree/main", "/api/models/test/Gated-GGUF/tree/main"):
             self._json([{"type": "file", "path": name, "size": len(data), "oid": "x",
                          **({"lfs": {"oid": hashlib.sha256(data).hexdigest(), "size": len(data)}}
-                            if name.endswith(".gguf") else {})} for name, data in FILES.items()])  # fmt: skip
+                            if name.endswith(".gguf") else {"size": "big", "lfs": "x"} if self.odd else {})}
+                        for name, data in FILES.items()])  # fmt: skip
         elif path.startswith(f"/{repo}/resolve/"):
             name = path.split("/resolve/", 1)[1].split("/", 1)[1]
             self.send_response(302)
@@ -307,7 +322,13 @@ class FakeHub(BaseHTTPRequestHandler):
             assets = [{"name": name, "browser_download_url": f"http://127.0.0.1:{self.port}/gh/{name}",
                        "size": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
                       for name, data in (ENGINE | MAC_ENGINE).items()]  # fmt: skip
-            self._json({"tag_name": engines.SD_TAG, "assets": assets})
+            if self.github_odd == "list":
+                self._json([{"tag_name": engines.SD_TAG, "assets": assets}])
+            elif self.github_odd == "assets":
+                odd = [5, {"name": 7}, *({"name": a["name"]} for a in assets)]  # no address; a name not in words
+                self._json({"tag_name": engines.SD_TAG, "assets": odd})
+            else:
+                self._json({"tag_name": engines.SD_TAG, "assets": assets})
         elif path.startswith("/gh/"):
             FakeHub.github_auth.append(self.headers.get("Authorization"))
             self._send_file(path.removeprefix("/gh/"), ENGINE | MAC_ENGINE, slow=self.github_slow)
@@ -384,6 +405,7 @@ def fake_hub(monkeypatch):
     FakeHub.slow_once, FakeHub.break_once, FakeHub.first_byte_s = {}, {}, 0.0
     FakeHub.picture_auth, FakeHub.github_auth, FakeHub.searches, FakeHub.github_slow = [], [], [], None
     FakeHub.licence, FakeHub.seen, FakeHub.page, FakeHub.github_page = "mit", [], False, False
+    FakeHub.odd, FakeHub.github_odd = False, ""
     server = QuietServer(("127.0.0.1", 0), FakeHub)
     FakeHub.port = server.server_port
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -997,14 +1019,49 @@ def test_a_model_installed_tried_and_removed(hub):
     assert again.status_code == 409 and "уже установлена" in again.json()["detail"]
     assert hub.get("/v1/install/catalog").json()["models"][0]["installed"] == ["tiny-q8_0"]
 
-    gone = hub.delete("/v1/install/models/tiny-q8_0").json()["job"]
+    # (the live check of 2026-12-07) llama-swap rereads its file a while after it changed, as the real one does
+    FakeLlamaSwap.reread_s, FakeLlamaSwap.read = 1.5, None
+    try:
+        assert _listed(hub, "tiny-q8_0")  # the stand-in has read the file as it is before the removal
+        gone = hub.delete("/v1/install/models/tiny-q8_0").json()["job"]
+    finally:
+        FakeLlamaSwap.reread_s, FakeLlamaSwap.read = 0.0, None
     assert gone["status"] == "removed" and not folder.exists() and not folder.parent.exists()
     assert hub.config.read_text(encoding="utf-8") == CONFIG
-    assert "llama-swap/tiny-q8_0" not in {m["id"] for m in hub.get("/v1/models").json()["models"]}  # off the list
+    assert not _shown(hub, "tiny-q8_0")  # off the list - not read before llama-swap has reread the file
     assert hub.delete("/v1/install/models/big").status_code == 404  # not one LocalChat put there
 
     other = hub.app.state.db.call(lambda c: create_client(c, "cline"))
     assert hub.get("/v1/install/jobs", headers={"Authorization": f"Bearer {other}"}).status_code == 403
+
+
+def test_removing_a_model_takes_only_its_own_block_and_says_a_file_not_written(hub, monkeypatch):
+    """(models step 12b) «Удалить» took the model's block out by its name: one the person wrote in place of AFO's,
+    under the same name, went with it; and config.yaml not written (read-only: another program keeps it so) was a
+    500, nothing said. Now the install's own blocks go - by its mark, as a cancel takes them out (ВО25) -, and a file
+    not written is said in words, the model's files kept."""
+    monkeypatch.setattr(lc, "REPLACE_WAITS_S", (0.05,))
+    job = hub.post("/v1/install", json={"repo": "test/Tiny-GGUF", "quant": "Q4_K_M"}).json()["job"]
+    assert wait_for(hub, job["id"], "done", "failed")["status"] == "done"
+    model = hub.tmp / "localchat-model" / "test" / "Tiny-GGUF" / "Tiny-Q4_K_M.gguf"
+    text = hub.config.read_text(encoding="utf-8")
+    hub.config.chmod(stat.S_IREAD)  # Windows refuses to replace a read-only file
+    try:
+        refused = hub.delete("/v1/install/models/tiny-q4_k_m")
+    finally:
+        hub.config.chmod(stat.S_IREAD | stat.S_IWRITE)
+    assert refused.status_code == 502 and "config.yaml не записан" in refused.json()["detail"], refused.text
+    assert model.exists() and hub.config.read_text(encoding="utf-8") == text
+
+    added = (  # the person's own block, under the model's name
+        '  "tiny-q4_k_m":\n    cmd: |\n      ${llama_server} -m "F:/models/mine.gguf"\n'
+        "      --host 127.0.0.1 --port ${PORT}"
+    )
+    mine = lc.add_model(lc.remove_model(text, "tiny-q4_k_m"), "tiny-q4_k_m", added)
+    hub.config.write_bytes(mine.encode("utf-8"))
+    gone = hub.delete("/v1/install/models/tiny-q4_k_m").json()["job"]
+    assert gone["status"] == "removed" and not model.exists()
+    assert hub.config.read_text(encoding="utf-8") == mine, "the person's block went with AFO's model"
 
 
 DRAW = {"id": "draw", "name": "Draw", "purposes": ["image"], "tier": "main", "license": "apache-2.0",
@@ -1331,6 +1388,93 @@ def test_a_page_in_place_of_an_answer_is_said_in_words(hub, monkeypatch):
     assert hub.post(f"/v1/install/jobs/{job['id']}/sound").status_code == 200
 
 
+def test_an_answer_with_fields_of_another_kind_is_read_or_said_in_words(hub, monkeypatch):
+    """ВО93 (models step 10): Hugging Face's and GitHub's answers are checked at the top only (ВО33) - one of the right
+    shape with a field of another kind (a tag that is not a word, a date that is a number, a count in words, a list
+    in place of a release, an asset with no address) was a TypeError, a ValueError or a KeyError: a 500. Now what can
+    be read is shown - such a field as none -, and a release AFO cannot read is said in words: 502."""
+    monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{FakeHub.port}")
+    catalog = json.loads(mi.CATALOG.read_text(encoding="utf-8"))
+    catalog["pictures"] = [CLIP]
+    mi.CATALOG.write_text(json.dumps(catalog), encoding="utf-8")
+    monkeypatch.setattr(hub.app.state.installer, "machine", lambda: {**MACHINE, "tiles": False})
+
+    FakeHub.odd = True
+    shown = hub.get("/v1/install/repo/test/Tiny-GGUF")
+    assert shown.status_code == 200, shown.text
+    page = shown.json()
+    assert (page["context_trained"], page["downloads"], page["updated"], page["pipeline"], page["license"]) == (
+        0, 0, "", "", "mit")  # fmt: skip
+    assert [v["quant"] for v in page["variants"]] == ["Q4_K_M", "Q8_0", "BF16"]
+    for path in ("/v1/install/search?q=odd", "/v1/install/search?task=video&sort=trending"):
+        found = hub.get(path)
+        assert found.status_code == 200, (path, found.text)
+        assert [(m["repo"], m["downloads"], m["updated"]) for m in found.json()["models"]] == [("test/Odd-GGUF", 0, "")]
+    FakeHub.odd = False
+
+    for odd, said in (("list", "GitHub ответил не тем"), ("assets", "нет сборки")):
+        FakeHub.github_odd = odd
+        refused = hub.post("/v1/install/pictures", json={"id": "clip"})
+        assert refused.status_code == 502 and said in refused.json()["detail"], (odd, refused.status_code, refused.text)
+    FakeHub.github_odd = ""
+    assert hub.get("/v1/install/jobs").json()["jobs"] == []
+
+
+def test_a_name_or_a_folder_llama_swap_would_misread_is_refused_in_words(hub, tmp_path):
+    """ВО76 (models step 11): a repository's name was checked as «word/word» of letters, dots and dashes - `a/..` was
+    the models' folder itself (and Hugging Face was asked for its list of all models), `con/nul` a folder Windows does
+    not make; a file's name could hold `${…}`, and so could a folder chosen for the models or a model's file on the
+    disk - their paths go into llama-swap's `cmd`, where `${…}` is llama-swap's own macro: one it does not know made
+    it refuse the whole config, one it knows put its value in the path. Each is refused in words, before anything is
+    asked for, queued or written."""
+    for repo in ("a/..", "con/nul", "test/.hidden", "test/-x", "test/Tiny."):
+        refused = hub.post("/v1/install", json={"repo": repo, "quant": "Q4_K_M"})
+        assert refused.status_code == 422 and "автор/модель" in refused.json()["detail"], (repo, refused.text)
+    assert hub.get("/v1/install/repo/con/nul").status_code == 422
+    assert not hf.safe_path("Tiny-${PORT}-Q4_K_M.gguf") and hf.safe_path("Tiny-Q4_K_M.gguf")
+
+    folder = tmp_path / "models ${PORT}"
+    refused = hub.post("/v1/install", json={"repo": "test/Tiny-GGUF", "quant": "Q4_K_M", "folder": str(folder)})
+    assert refused.status_code == 422 and "${" in refused.json()["detail"], refused.text
+    assert not folder.exists()
+    model = tmp_path / "mine ${llama_server}" / "Tiny-Q4_K_M.gguf"
+    model.parent.mkdir()
+    model.write_bytes(FILES["Tiny-Q4_K_M.gguf"])
+    refused = hub.post("/v1/install/local", json={"path": str(model)})
+    assert refused.status_code == 422 and "${" in refused.json()["detail"], refused.text
+    assert hub.get("/v1/install/jobs").json()["jobs"] == []  # nothing queued, nothing written
+
+
+def test_a_model_on_the_disk_is_looked_at_off_the_hubs_loop(hub, tmp_path, monkeypatch):
+    """N1 г: «Добавить файл…» looked at the model's file, its parts and its projector - whether they are there, their
+    sizes - in the hub's event loop: a file on a sleeping disk or a network held every request meanwhile. They are
+    looked at in a worker thread now. Real files; the real look, its thread written down."""
+    model = tmp_path / "own" / "Mine-Q8_0.gguf"
+    model.parent.mkdir()
+    model.write_bytes(tiny_gguf(400_000))
+    lens = model.parent / "mmproj-Mine-F16.gguf"
+    lens.write_bytes(tiny_gguf(100_000))
+    looked_in: list[int] = []
+    is_file, stat = Path.is_file, Path.stat
+
+    def watched(real):
+        def look(self, *args, **kwargs):
+            if self in (model, lens):
+                looked_in.append(threading.get_ident())
+            return real(self, *args, **kwargs)
+
+        return look
+
+    loop = hub.portal.call(threading.get_ident)
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "is_file", watched(is_file))
+        patched.setattr(Path, "stat", watched(stat))
+        job = hub.post("/v1/install/local", json={"path": str(model), "projector": str(lens)})
+    assert job.status_code == 200, job.text
+    assert len(looked_in) >= 4 and loop not in looked_in, f"{looked_in.count(loop)} of {len(looked_in)} in the loop"
+    assert wait_for(hub, job.json()["job"]["id"], "added", "failed")["status"] == "added"
+
+
 def test_a_video_models_engine_keeps_room_on_the_card_for_its_own_work(hub, monkeypatch):
     """«Стабилизация», the user's words of 2026-11-20: «первый ролик падает, если другие программы заняли часть
     видеокарты». Stage 55's probe: sd.cpp `master-1053` keeps LTX-2.3's whole DiT (12.9 GB) on the card, and with
@@ -1623,6 +1767,43 @@ def test_a_model_that_will_not_start_tries_smaller_settings_then_leaves_the_conf
     assert done["status"] == "done" and "tiny-q4_k_m" in lc.model_blocks(hub.config.read_text(encoding="utf-8"))
 
 
+def test_a_model_withdrawn_from_the_config_leaves_the_list_once_llama_swap_has_reread_it(hub):
+    """(the live check of 2026-12-07) A model that would not start leaves the config - and the hub's list was read
+    again at once, while llama-swap still served the file it read before (it looks every 2 s): the model stayed on the
+    window's list. The list is read once llama-swap no longer names it."""
+    FakeLlamaSwap.reread_s, FakeLlamaSwap.read = 1.5, None
+    try:
+        assert _listed(hub, "big")  # the stand-in has read the file as it is
+        hub.portal.call(hub.app.state.installer._withdraw, "big")
+    finally:
+        FakeLlamaSwap.reread_s, FakeLlamaSwap.read = 0.0, None
+    assert "big" not in lc.model_blocks(hub.config.read_text(encoding="utf-8"))
+    assert not _shown(hub, "big")
+
+
+def test_the_trials_layers_taken_off_are_tried_once_llama_swap_has_read_them(hub, monkeypatch):
+    """The audit of internal errors, ВО88: the trial's smaller settings were waited for by their context - and the
+    step that only takes the layers off the card (`smaller`: `-ngl 99` -> `--fit on`, the same context) has a context
+    the old file told already: «read» came at once, the next try met the model as llama-swap still ran it, with its
+    old `-ngl 99`, and the install ended «не запустилась» - `--fit on` never tried. Here the stand-in llama-swap runs
+    the file it read before for 1.5 s after a change (as the real one does until it looks at it), and the model starts
+    only without `-ngl 99`."""
+    monkeypatch.setattr("hub.llama_config.WATCH_S", 2.0)  # llama-swap's look at the file: past the stand-in's reread
+    FakeLlamaSwap.reread_s, FakeLlamaSwap.read, FakeLlamaSwap.unnoticed = 1.5, None, True
+    FakeLlamaSwap.fails_on = "-ngl 99"
+    try:
+        assert not _listed(hub, "tiny-q4_k_m")  # the stand-in has read the file as it is before the install
+        job = hub.post("/v1/install", json=TINY).json()["job"]
+        done = wait_for(hub, job["id"], "done", "failed", timeout=60)
+    finally:
+        FakeLlamaSwap.reread_s, FakeLlamaSwap.read, FakeLlamaSwap.unnoticed = 0.0, None, False
+        FakeLlamaSwap.fails_on = None
+    assert done["status"] == "done", done["error"]
+    assert [(t["context"], t["gpu_layers"], t["ok"]) for t in done["trial"]["tries"]] == [
+        (16384, "all", False), (8192, "all", False), (4096, "all", False), (4096, "auto", True)]  # fmt: skip
+    assert "--fit on" in lc.model_view(hub.config.read_text(encoding="utf-8"), done["model_id"])["command"]
+
+
 def test_an_install_paused_resumed_and_cancelled(hub):
     FakeHub.slow = 0.05
     job = hub.post("/v1/install", json={"repo": "test/Tiny-GGUF", "quant": "BF16", "drive": "T"}).json()["job"]
@@ -1679,9 +1860,29 @@ def test_the_hubs_stop_begins_no_next_download(hub):
     assert wait_for(hub, late["id"], "queued", "downloading", "done")["status"] == "queued"
 
 
+def test_a_late_progress_word_leaves_a_finished_installs_bytes_whole(hub):
+    """The audit of internal errors, ВО78: the download's progress goes to the base from a task of its own (`_send` ->
+    `_report`), and one that reached the base after the install's own last word wrote its smaller count over it - a
+    whole run of the tests saw a Strata model «done» at 80 %. A progress word never takes the count back: here one
+    comes after the install is done, as a late task does."""
+    installer = hub.app.state.installer
+    job = hub.post("/v1/install", json=TINY).json()["job"]
+    done = wait_for(hub, job["id"], "done", "failed")
+    assert done["status"] == "done" and done["percent"] == 100.0, done["error"]
+    total = done["total_bytes"]
+    hub.portal.call(installer._report, job["id"], int(total * 0.8), total)  # the late task's write
+    after = wait_for(hub, job["id"], "done")
+    assert (after["done_bytes"], after["percent"]) == (total, 100.0)
+
+
 def _listed(hub, model_id):
     """Whether the hub's list of models has llama-swap's `model_id`, read from llama-swap anew."""
     hub.portal.call(hub.app.state.gateway.sync_catalog)
+    return f"llama-swap/{model_id}" in {m["id"] for m in hub.get("/v1/models").json()["models"]}
+
+
+def _shown(hub, model_id):
+    """Whether the hub's list of models has llama-swap's `model_id` as the window gets it - not read anew."""
     return f"llama-swap/{model_id}" in {m["id"] for m in hub.get("/v1/models").json()["models"]}
 
 
@@ -1751,6 +1952,80 @@ def test_an_install_cancelled_while_its_trial_waits_leaves_the_config_too(hub, m
     assert gone["status"] == "cancelled", gone
     assert not file.exists() and hub.config.read_text(encoding="utf-8") == CONFIG
     assert not _listed(hub, model_id)
+
+
+def test_an_install_cancelled_while_it_is_written_into_the_config_or_tried_goes_whole(hub):
+    """The audit of internal errors, ВО69: «Отменить» while the worker wrote the model into llama-swap's config or
+    tried it only set an event nobody there looked at - the install ended «done», the cancel was lost, its block and
+    files stayed. Now it is honoured at the next point where nothing is half-written - the block written, the trial's
+    question (let go at once) -, and the install goes whole: its block out of the config, its files away."""
+    # «записываю в llama-swap»: the stand-in rereads the file 1.5 s after it changed - the write waits for it
+    FakeLlamaSwap.reread_s, FakeLlamaSwap.read = 1.5, None
+    try:
+        assert not _listed(hub, "tiny-q4_k_m")  # the stand-in has read the file as it is before the install
+        job = hub.post("/v1/install", json=TINY).json()["job"]
+        wait_for(hub, job["id"], "configuring")
+        assert hub.post(f"/v1/install/jobs/{job['id']}/cancel").status_code == 200
+        gone = wait_for(hub, job["id"], "cancelled", "done", "failed")
+    finally:
+        FakeLlamaSwap.reread_s, FakeLlamaSwap.read = 0.0, None
+    assert gone["status"] == "cancelled", gone
+    assert not (Path(gone["folder"]) / "Tiny-Q4_K_M.gguf").exists() and hub.config.read_text(encoding="utf-8") == CONFIG
+    # (the live check of 2026-12-07) off the window's list too: the list was read again before llama-swap had reread
+    # the file (it looks every 2 s), and the model gone from the config and the disk stayed in the list
+    assert not _shown(hub, "tiny-q4_k_m")
+
+    # the trial: its question is held by the stand-in until the cancel has been said
+    FakeLlamaSwap.answering = answering = threading.Event()
+    try:
+        job = hub.post("/v1/install", json=TINY).json()["job"]
+        deadline = time.monotonic() + 20
+        while not any(b.get("model") == "tiny-q4_k_m" for b in FakeLlamaSwap.asked):
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        assert wait_for(hub, job["id"], "trial")
+        assert hub.post(f"/v1/install/jobs/{job['id']}/cancel").status_code == 200
+        answering.set()  # the answer comes: on the old code the trial went on with it to «done»
+        gone = wait_for(hub, job["id"], "cancelled", "done", "failed")
+    finally:
+        answering.set()
+        FakeLlamaSwap.answering = None
+    assert gone["status"] == "cancelled", gone
+    assert not (Path(gone["folder"]) / "Tiny-Q4_K_M.gguf").exists() and hub.config.read_text(encoding="utf-8") == CONFIG
+    assert not _listed(hub, gone["model_id"])
+
+
+def test_a_cancel_that_meets_the_install_done_takes_nothing_away(hub):
+    """ВО69's neighbour (the audit's «Мельче»): «Отменить» read the install's row, then wrote «cancelled» whatever
+    the row had become - an install the worker finished between the two was cancelled and its model's block and files
+    taken away. The row is changed only while the install is not done; one done meanwhile is refused, in words. The
+    base's own lock holds the cancel's write while the install becomes «done» by another connection to the file."""
+    import sqlite3
+
+    installer = hub.app.state.installer
+    job = hub.post("/v1/install", json=TINY).json()["job"]
+    done = wait_for(hub, job["id"], "done", "failed")
+    assert done["status"] == "done", done["error"]
+    file = Path(done["folder"]) / "Tiny-Q4_K_M.gguf"
+    hub.app.state.db.call(lambda conn: mi._update(conn, job["id"], status="trial"))  # as the cancel reads it
+    other = sqlite3.connect(hub.app.state.db.path, isolation_level=None)
+    try:
+        other.execute("BEGIN IMMEDIATE")  # the base's writes wait
+        going = hub.portal.start_task_soon(installer.cancel, job["id"])
+        deadline = time.monotonic() + 10
+        while job["id"] not in installer._leaving:  # it has read the row: its write is on its way
+            assert time.monotonic() < deadline and not going.done(), going
+            time.sleep(0.01)
+        time.sleep(0.3)
+        other.execute("UPDATE model_installs SET status = 'done' WHERE id = ?", (job["id"],))  # the worker's «done»
+        other.execute("COMMIT")
+        with contextlib.suppress(mi.InstallError):
+            going.result(timeout=20)
+    finally:
+        other.close()
+    after = wait_for(hub, job["id"], "done", "cancelled")
+    assert after["status"] == "done" and file.exists(), "a model finished meanwhile was cancelled"
+    assert done["model_id"] in lc.model_blocks(hub.config.read_text(encoding="utf-8"))
 
 
 def test_a_failed_install_taken_off_the_list_leaves_the_config_too(hub, monkeypatch):
@@ -1923,6 +2198,36 @@ def test_a_pause_holds_while_the_model_waits_for_the_engine(hub, monkeypatch):
     done = wait_for(hub, job["id"], "done", "failed")
     assert done["status"] == "done", done["error"]
     assert done["model_id"] in lc.model_blocks(hub.config.read_text(encoding="utf-8"))
+
+
+def test_a_pause_said_as_the_worker_takes_the_install_from_the_queue_holds(hub):
+    """The audit of internal errors, ВО91: the worker reads the oldest queued install, then begins it; «Пауза» said
+    between the two saw it «в очереди», not yet the worker's, and wrote «paused» past it - the worker went on with the
+    row it had read, wrote «загружается» over the pause, and the model was installed. Now the worker passes over an
+    install a pause is looking at (as over one a cancel takes away, ВО25): it stays paused until «Продолжить»."""
+    installer = hub.app.state.installer
+    FakeHub.slow = 0.05
+    job = hub.post("/v1/install", json=TINY).json()["job"]
+    wait_for(hub, job["id"], "downloading")
+    hub.post(f"/v1/install/jobs/{job['id']}/pause")
+    wait_for(hub, job["id"], "paused")
+    FakeHub.slow = 0.0
+    deadline = time.monotonic() + 10
+    while installer.busy():  # the worker has looked at the queue once more and found nothing
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+
+    async def taken_and_paused():
+        await installer._set(job["id"], status="queued")  # back in the queue, the worker not told yet
+        installer._kick()  # the worker reads the queue...
+        await installer.pause(job["id"])  # ...while «Пауза» reads the install
+
+    hub.portal.call(taken_and_paused)
+    time.sleep(1.0)  # the download is 0.2 s long
+    still = wait_for(hub, job["id"], "paused", "queued", "downloading", "configuring", "trial", "done", "failed")
+    assert still["status"] == "paused", "the worker went on past the pause"
+    assert hub.post(f"/v1/install/jobs/{job['id']}/resume").status_code == 200
+    assert wait_for(hub, job["id"], "done", "failed")["status"] == "done"
 
 
 def test_a_model_is_judged_by_this_computer_not_by_what_is_busy_now(hub):
@@ -2596,7 +2901,7 @@ def test_a_variant_whose_weights_the_engine_does_not_read_is_refused_before_its_
                                              "folder": str(tmp_path / "models")})  # fmt: skip
 
     engine("b11899")
-    for quant, words in (("Q4_K_M", "которого движок AFO не знает"), ("Q4_0", "llama.cpp больше не читает")):
+    for quant, words in (("Q4_K_M", "которого движок AFO не знает"), ("Q4_0", "движок больше не читает")):
         refused = install(quant)
         assert refused.status_code == 422 and words in refused.json()["detail"], refused.text
     assert hub.get("/v1/install/jobs").json()["jobs"] == []  # nothing started
@@ -3665,3 +3970,30 @@ def test_a_report_sent_before_the_end_does_not_put_the_bar_back(hub):
 
     hub.app.state.db.call(lambda conn: add(conn, "late-report"))
     assert hub.portal.call(report_then_end, "late-report")["percent"] == 100.0
+
+
+def test_the_installers_stop_ends_its_tasks_deaf_to_their_first_cancel(hub, monkeypatch):
+    """ВО89 in the installer: its stop cancelled the naming of Ollama's models and the drafts' speeding once and
+    then waited for their end - a cancel taken by anyio for its own (one of 6000 against a real server) held the hub's
+    stop for good. Now they are told again until they end, and one still going after a time is left behind."""
+    monkeypatch.setattr("hub.cancelling.AGAIN_S", 0.05, raising=False)
+    installer = hub.app.state.installer
+
+    async def deaf() -> None:
+        with contextlib.suppress(asyncio.CancelledError):  # taken for anyio's own: it goes on
+            await asyncio.sleep(3600)
+        await asyncio.sleep(3600)  # the next cancel ends it
+
+    async def stopped() -> bool:
+        naming, speeding = asyncio.create_task(deaf()), asyncio.create_task(deaf())
+        installer._naming = naming
+        installer._speeding.add(speeding)
+        stopping = asyncio.create_task(installer.stop())
+        done, _ = await asyncio.wait({stopping}, timeout=5)
+        if not done:  # the test's end: told once more, they end - and the stop with them
+            for task in (naming, speeding):
+                task.cancel()
+            await asyncio.wait({stopping}, timeout=5)
+        return bool(done) and naming.done() and speeding.done()
+
+    assert hub.portal.call(stopped), "the installer's stop waits for a task whose cancel was lost"

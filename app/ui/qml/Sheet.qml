@@ -1,8 +1,10 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-// A panel that slides in from the right over a dimmed window, for budgets and settings. Its content is a column.
-// `backTo`: the sheet it was opened from (a category of the settings - their list): an arrow by the title goes back.
+// The inspector (Design.md, Д3.4): a panel that slides in from the right over a dimmed window - for what belongs to the
+// chat or the project open: the chat's context, its goal, the project's card and settings. One width, the usual one
+// of the windows (what does not belong to the open one is a window in the middle, WindowSheet.qml). Its content is a
+// column. `backTo`: the sheet it was opened from: an arrow by the title goes back.
 Drawer {
     id: sheet
     property string title
@@ -17,13 +19,24 @@ Drawer {
     }
 
     edge: Qt.RightEdge
-    width: Math.min(480, (parent ? parent.width : 960) * 0.9)
+    width: Math.min(Theme.window.normal, (parent ? parent.width : 960) * 0.9)
     height: parent ? parent.height : 600
     modal: true
-    Overlay.modal: Rectangle { color: Theme.dark ? Qt.rgba(0.02, 0.02, 0.03, 0.55) : Qt.rgba(0.1, 0.1, 0.12, 0.22) }
+    Overlay.modal: Rectangle { color: Theme.p.scrim }
+    // a sheet comes in as a menu does (Д1.5), not at the style's own speed; less motion asked - at once
+    enter: Transition { NumberAnimation { duration: Theme.move.normal; easing.type: Easing.OutCubic } }
+    exit: Transition { NumberAnimation { duration: Theme.move.fast; easing.type: Easing.OutCubic } }
 
     background: Rectangle {
+        id: ground
         color: Theme.p.panel
+        // drawn by graphics (Design.md, Д7.2): the glass's soft light follows the mouse over the whole panel - its
+        // rows are the popup's, over this ground: the mouse is followed on the popup
+        Loader {
+            active: Theme.effects
+            anchors.fill: parent
+            sourceComponent: GlassLight { scope: ground.parent }
+        }
         Rectangle { width: 1; height: parent.height; color: Theme.p.hairline }
     }
 
@@ -36,7 +49,7 @@ Drawer {
                 id: headRow
                 x: sheet.backTo ? 10 : 24
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 10
+                spacing: Theme.gap.lg
                 IconButton {
                     objectName: "sheetBack"
                     visible: !!sheet.backTo
@@ -52,7 +65,7 @@ Drawer {
                     text: sheet.title
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 16
+                    font.pixelSize: Theme.font.xl
                     font.weight: Font.DemiBold
                     anchors.verticalCenter: parent.verticalCenter
                 }
@@ -82,7 +95,7 @@ Drawer {
                 id: body
                 x: 24
                 width: parent.width - 48
-                spacing: 12
+                spacing: Theme.gap.xl
             }
         }
     }

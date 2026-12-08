@@ -58,7 +58,7 @@ import threading
 import time
 import uuid
 import zlib
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -561,16 +561,20 @@ def job(conn, job_id: str) -> dict[str, Any] | None:
 
 def film_of(conn, job_id: str) -> str | None:
     """The idea of the film one of whose scenes is this job's clip (50.5 - its latest; 57.4 - the clip with its lips
-    made); None - no film's: deleting it would leave the film without it."""
+    made; «доделки» П6 - its take before, kept while a new one is filmed); None - no film's: deleting it would leave
+    the film without it."""
     row = conn.execute("SELECT f.idea FROM film_scenes s JOIN films f ON f.id = s.film_id WHERE s.job_id = ?",
                        (job_id,)).fetchone()  # fmt: skip
     if row is not None:
         return row[0]
-    for idea, lips in conn.execute("SELECT f.idea, s.lips FROM film_scenes s JOIN films f ON f.id = s.film_id "
-                                   "WHERE s.lips != ''"):  # fmt: skip
-        with contextlib.suppress(json.JSONDecodeError, AttributeError):
-            if json.loads(lips).get("job") == job_id:
-                return idea
+    # («доделки» П6) the take before is given back when the new one does not come out: deleted meanwhile, the scene
+    # was left «не снята»
+    for idea, lips, before in conn.execute("SELECT f.idea, s.lips, s.before FROM film_scenes s JOIN films f ON "
+                                           "f.id = s.film_id WHERE s.lips != '' OR s.before != ''"):  # fmt: skip
+        for kept, key in ((lips, "job"), (before, "job_id")):
+            with contextlib.suppress(json.JSONDecodeError, AttributeError):
+                if kept and json.loads(kept).get(key) == job_id:
+                    return idea
     return None
 
 
@@ -819,25 +823,50 @@ class Visual:
         # (50.7) a film is being shot: the card stays the Studio's between its scenes - `keep`; how the film is
         # stopped when the card is taken from it meanwhile («Выгрузить», its model removed)
         self._kept: Callable[[], None] | None = None
+        self._lent: Callable[[], None] | None = None  # a film's «Стоп» while its director is asked (`lend`)
+        self._asking: set[Callable[[], None]] = set()  # the «Стоп» of films being joined that ask now (`asking`)
+        self._note = ""  # what a chat waiting for the card is told while a film keeps it (`keep`)
         self.enhance: enhance.Enhance | None = None  # «Улучшить ролик»'s programs (54.5), set by the server
         self._enhancing: asyncio.Event | None = None  # the «Стоп» of the video being improved now
+        self._waits_chat: str | None = None  # («доделки» П11) the improvement waiting for a local answer to end
+        # (О4) the «Стоп» of a picture or a video waiting for a local answer to end before it asks llama-swap
+        self._stop_wait: asyncio.Event | None = None
+
+    def shown(self, found: dict[str, Any]) -> dict[str, Any]:
+        """A job as the window is given it in a list or alone: its row and («доделки» П11) `waits` - "chat" while
+        the improvement - (О4) a picture, a video - waits for a local chat's answer to end; "" - nothing. The event
+        alone said it: a window that read the list meanwhile - opened, reconnected - showed «улучшаю…» till the next
+        progress."""
+        return found | {"waits": "chat" if found.get("id") == self._waits_chat else ""}
 
     async def start(self) -> int:
         """Pictures and videos a stopped hub left going or waiting are failed: llama-swap let them go with it - each in
-        its own words (48.10г: a video «не снято», not «картинка не нарисована»)."""
+        its own words (48.10г: a video «не снято», not «картинка не нарисована»). Each is told (the Studio's audit,
+        А2): a window that outlived the hub - an update restarts the hub alone - showed it going on, its «Стоп» doing
+        nothing. And the frames of a video that was being improved (`.<video>.work`, gigabytes) go (Б10): nothing
+        else counts or removes them. How many were failed."""
 
-        def fail(conn) -> int:
-            failed = conn.execute("UPDATE visual_jobs SET status = 'failed', error = ?, updated_at = ? WHERE status "
-                                  "IN ('queued', 'running') AND enhance != ''",
-                                  (tr("хаб перезапускался — ролик не улучшен"), utc_now())).rowcount  # fmt: skip
+        def fail(conn) -> list[str]:
+            left = [row[0] for row in conn.execute("SELECT id FROM visual_jobs WHERE status IN ('queued', 'running')")]
+            conn.execute("UPDATE visual_jobs SET status = 'failed', error = ?, updated_at = ? WHERE status "
+                         "IN ('queued', 'running') AND enhance != ''",
+                         (tr("хаб перезапускался — ролик не улучшен"), utc_now()))  # fmt: skip
             for kind, words in (("image", N_("хаб перезапускался — картинка не нарисована")),
                                 ("video", N_("хаб перезапускался — видео не снято"))):  # fmt: skip
-                failed += conn.execute("UPDATE visual_jobs SET status = 'failed', error = ?, updated_at = ? WHERE "
-                                       "status IN ('queued', 'running') AND kind = ?",
-                                       (tr(words), utc_now(), kind)).rowcount  # fmt: skip
-            return failed
+                conn.execute("UPDATE visual_jobs SET status = 'failed', error = ?, updated_at = ? WHERE "
+                             "status IN ('queued', 'running') AND kind = ?", (tr(words), utc_now(), kind))  # fmt: skip
+            return left
 
-        return await self._db.acall(fail)
+        def frames_gone() -> None:
+            for work in self.media.glob("*/.*.work"):
+                if work.is_dir():
+                    shutil.rmtree(work, ignore_errors=True)
+
+        left = await self._db.acall(fail)
+        for job_id in left:
+            await self._publish(job_id)
+        await asyncio.to_thread(frames_gone)
+        return len(left)
 
     async def stop(self) -> None:
         """The hub stops (48.10г, the review's finding 11): the queue is closed first - the worker took the next job
@@ -1217,17 +1246,45 @@ class Visual:
     def keep(self, stop: Callable[[], None], words: str) -> None:
         """A film is being shot (50.7): from now the card stays the Studio's between its scenes - given after one,
         a waiting chat's model would load, and the video model again for the next scene. `stop` - how the film is
-        stopped when the card is taken from it between two scenes; `words` - what a waiting chat is told."""
-        self._kept = stop
-        self.card.note = words
+        stopped when the card is taken from it between two scenes; `words` - what a waiting chat is told.
+        («Мелочи» С7) The words are the card's while the Studio holds it - the worker says them when it takes the
+        card for the film's scene: a piece of sound holding it now has its own."""
+        self._kept, self._lent, self._note = stop, None, words
+        if self.card.holder == STUDIO:
+            self.card.note = words
 
     def unkeep(self) -> None:
         """The film's shooting is over (50.7): the card is given - by the worker when its job ends, here when none
-        goes on."""
-        self._kept = None
+        goes on. (С7) The film's own words go, not another holder's."""
+        self._kept = self._lent = None
         if self._running is None:
             self.card.give(STUDIO)
-        self.card.note = ""
+        if self._note and self.card.note == self._note:
+            self.card.note = ""
+        self._note = ""
+
+    def lend(self, stop: Callable[[], None]) -> None:
+        """The film lets the card go for a question to its director's model on this computer - the answer comes from
+        the card (51.3, 53.13) - and will `keep` it again. It is a film being shot still (the Studio's audit, Б5):
+        «Выгрузить» in that time found nobody on the card and stopped nobody - the film took the card back for its
+        next scene. `stop` - how the film is stopped then (`hold`)."""
+        self.unkeep()
+        self._lent = stop
+
+    @contextlib.contextmanager
+    def asking(self, stop: Callable[[], None]) -> Iterator[None]:
+        """A film being joined asks its director's model on this computer whether a scene's sound is right («мелочи»
+        С3): the answer comes from the card, nobody holds it. «Выгрузить» in that time stopped nobody, and the
+        question, passing the card's gate as the person's, took the card back. Now `stop` - the film's - is called
+        by `hold`, and at once when the card is the person's already. A slot of each film's own: a film being shot
+        meanwhile keeps the card by `keep`, which this does not touch."""
+        self._asking.add(stop)
+        try:
+            if self.card.given:  # «Выгрузить» came as its sound was heard: the question would take the card back
+                stop()
+            yield
+        finally:
+            self._asking.discard(stop)
 
     def _give(self) -> None:
         """A job of the Studio's is over: the card goes - unless a film keeps it for its next scene (50.7); the film
@@ -1237,8 +1294,12 @@ class Visual:
 
     def hold(self) -> None:
         """«Выгрузить» (48.9г): the queue does not take the card back by itself - the person's next job here does,
-        or «Продолжить»."""
+        or «Продолжить». A film that lent the card for its director's question is stopped (`lend`)."""
         self._held.clear()
+        if self._lent is not None:
+            self._lent()
+        for stop in list(self._asking):  # (С3) a film being joined that asks its director here
+            stop()
         self.card.changed()
 
     def release(self) -> None:
@@ -1284,12 +1345,18 @@ class Visual:
             self._stopping.add(job_id)
             if self._enhancing is not None and job_id == self._running:  # (54.5) a video being improved: its program
                 self._enhancing.set()
+            # (О4) one that waits for a local answer to end: the wait ends, and nothing of it is at llama-swap yet
+            waiting = self._stop_wait is not None and job_id == self._running
+            if waiting:
+                self._stop_wait.set()
             if self._watching is not None:  # its next look at the progress would load the model again
                 self._watch_stop.set()
                 self._watching.cancel()
-            with contextlib.suppress(httpx.HTTPError):
-                async with httpx.AsyncClient(timeout=30.0) as http:
-                    await http.post(f"{self._url}/api/models/unload/{found['model_id']}")
+            if not found["enhance"] and not waiting:  # («мелочи» С7) an improvement's programs run past llama-swap:
+                # nothing to unload
+                with contextlib.suppress(httpx.HTTPError):
+                    async with httpx.AsyncClient(timeout=30.0) as http:
+                        await http.post(f"{self._url}/api/models/unload/{found['model_id']}")
         return await self._db.acall(lambda conn: job(conn, job_id))
 
     async def remove(self, job_id: str) -> None:
@@ -1341,8 +1408,11 @@ class Visual:
             if cancel.is_set() and not stopping:
                 stopping = True
                 await self.cancel(job_id)
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(cancel.wait(), STEP_S)
+            if stopping:  # (the Studio's audit, Б18) `cancel.wait()` returns at once from now: it asked the database
+                await asyncio.sleep(STEP_S)  # for the job without a pause until the job had ended
+            else:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(cancel.wait(), STEP_S)
         return done
 
     async def handle_video(self, conversation_id: str, call: dict[str, Any],
@@ -1575,6 +1645,11 @@ class Visual:
             # job waits «в очереди»; a video holds it from local chats too - before it says «running» (48's full run).
             # After «Выгрузить» the queue waits for the person (48.9г) - not taken back by a chat's message either
             # (50.7) a film's next scene: the card kept since the scene before is the Studio's still
+            if self._kept is not None and self.card.holder == STUDIO:
+                # (the Studio's audit, А4) ... but taken for the job before, which may have been a picture: local
+                # chats were let through and the card said the picture's model - a chat's message pushed the video
+                # model out in the middle of a scene. The job says its own needs on the kept card
+                self.card.keep_on(STUDIO, chats=found.get("kind") == "video", model=found["model_id"])
             while self._kept is None or self.card.holder != STUDIO:
                 await self._held.wait()
                 await self.card.take(STUDIO, chats=found.get("kind") == "video", stop=self._stop_job,
@@ -1585,6 +1660,8 @@ class Visual:
             if self._closing:  # the hub began to stop while it waited for the card (48.10г): it does not begin
                 self.card.give(STUDIO)
                 return
+            if self._kept is not None and self._note:  # (С7) the card is the Studio's: the film's words are its own
+                self.card.note = self._note
             try:
                 self._running = job_id  # the worker's from now (48.10а): ✕ and «Выгрузить» stop it as one going on
                 found = await self._db.acall(functools.partial(job, job_id=job_id))  # «✕» while it waited for the card
@@ -1640,6 +1717,10 @@ class Visual:
             await self._set(job_id, status="running", error="", model_id=rung["model_id"], width=rung["width"],
                             height=rung["height"], tries=tries)  # fmt: skip
             if job_id in self._stopping:  # ✕ or «Выгрузить» while «running» was written (48.10а): nothing asked for
+                break
+            # (О4) each rung is a request of its own: an answer begun while the rung before was drawn holds it as well
+            await self._after_answers(job_id, once=True)
+            if job_id in self._stopping:
                 break
             picture, error, gone, seconds = await self._try(job_id, found, rung, made_with(by_id[rung["model_id"]]),
                                                             source)  # fmt: skip
@@ -1741,6 +1822,8 @@ class Visual:
             for key, kept in (("init_image", found.get("source")), ("end_image", found.get("last_frame"))):  # 48.5
                 if kept:  # the engine crops and resizes it to the video's size; one gone since - not read, said
                     body[key] = base64.b64encode(await asyncio.to_thread((self.media / kept).read_bytes)).decode()
+            # (О4) the card is held from chats: no new answer begins meanwhile - the ones going on are waited for
+            await self._after_answers(job_id, once=False)
             async with httpx.AsyncClient(timeout=60.0) as http:
                 # looked at right before its model is asked for, no `await` between (48.10а): ✕ or «Выгрузить» meanwhile
                 said = None if job_id in self._stopping else await http.post(  # the model loads first
@@ -1863,6 +1946,11 @@ class Visual:
 
         try:
             await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
+            # (the Studio's audit, Б11) a local answer going on is not cut by the unload: waited for - new ones wait
+            # at the card's gate, the card is the Studio's as for a video -, and ✕ or «Выгрузить» ends the wait
+            await self.card.after_answers(cancel, functools.partial(self._waits, job_id))
+            if cancel.is_set():
+                raise VisualError(tr("остановлено"))
             with contextlib.suppress(httpx.HTTPError):
                 async with httpx.AsyncClient(timeout=60.0) as http:
                     await http.post(f"{self._url}/api/models/unload")
@@ -1885,11 +1973,19 @@ class Visual:
             return
         finally:
             self._enhancing = None
+            self._waits_chat = None
         poster = target.with_suffix(POSTER_SUFFIX)
         try:
             await self.with_ffmpeg(poster, lambda program: ffmpeg.poster(program, target, poster))
         except VisualError as exc:
             log.warning("improved video %s: no poster: %s", job_id, exc)
+        if job_id in self._stopping or cancel.is_set():
+            # (the Studio's audit, Б9) ✕ at the very end - the video being put together of its frames, its poster
+            # made: nothing looked at the stop there, and the job the person had refused ended «готово»
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(unlink_all, [target, poster])
+            await self._set(job_id, status="cancelled", error="", seconds=round(time.monotonic() - start, 1))
+            return
         await self._set(job_id, status="done", error="", file=name, frames=frames,
                         seconds=round(time.monotonic() - start, 1))  # fmt: skip
 
@@ -1903,6 +1999,28 @@ class Visual:
         except VisualError as exc:
             log.warning("video %s: not told whether it moves: %s", clip.stem, exc)
             return False
+
+    async def _waits(self, job_id: str, chat: bool) -> None:
+        """(«Доделки» П11) The window is told the job waits for a local chat's answer to end (`chat`) - not
+        «улучшаю…», (О4) «рисую», 0 % - or that the wait is over; a list read meanwhile says it too (`shown`)."""
+        self._waits_chat = job_id if chat else None
+        await self._bus.publish("visual.progress", {"id": job_id, "step": 0, "steps": 0, "preview": "",
+                                                    "waits": "chat" if chat else ""}, persist=False)  # fmt: skip
+
+    async def _after_answers(self, job_id: str, *, once: bool) -> None:
+        """(О4, the live check of 2026-12-07) A picture or a video about to ask llama-swap while a local chat model
+        answers: both models do not fit on the card, and llama-swap held the request until the answer's end while the
+        window said «рисую», 0 %. The hub waits for the answer itself, and says so (`_waits`), as «Улучшить ролик»
+        does; ✕, «Выгрузить», the hub stopping end the wait (`cancel` - the job is «отменено»). `once` - the answers
+        going on now only (`GpuCard.after_answers`): a picture does not hold the card from chats, new ones pass."""
+        self._stop_wait = cancel = asyncio.Event()
+        if job_id in self._stopping:
+            cancel.set()
+        try:
+            await self.card.after_answers(cancel, functools.partial(self._waits, job_id), once=once)
+        finally:
+            self._stop_wait = None
+            self._waits_chat = None
 
     async def _said(self, job_id: str, step: int, steps: int, seconds: float) -> None:
         """A video's step to the window - or, with none (`steps` 0), the time it has taken (48's review)."""

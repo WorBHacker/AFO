@@ -24,6 +24,8 @@ RAM_RESERVE_GIB = 3.0
 # programs keep this much of the RAM; the desktop's share is in it - the card's own reserve is 0
 MAC_RESERVE_GIB = 0.0
 MAC_RAM_RESERVE_GIB = 4.5
+# how far the person may set them (38.3): the hub refuses past these, «Настройки → Модели» says them under the fields
+RESERVE_BOUNDS = {"vram_gib": (0.0, 8.0), "ram_gib": (0.0, 32.0)}
 
 
 def card_reserve(status: dict[str, Any] | None, reserve: dict[str, float]) -> float:
@@ -147,7 +149,7 @@ def _mac_words(verdict: str, held: bool) -> str:
         if held
         else tr(" — помещается на графику чипа целиком"),
         "split": tr(" — часть слоёв на процессоре: работать будет медленнее"),
-        "auto": tr(" — llama.cpp сам положит на графику, что поместится, остальное — на процессор (медленнее)"),
+        "auto": tr(" — движок сам положит на графику, что поместится, остальное — на процессор (медленнее)"),
         "over": tr(" — не поместится на графику чипа: меньше слоёв на графике, меньше контекст или сжатие KV-кэша"),
         "unknown": "",
     }[verdict]
@@ -160,7 +162,7 @@ def _words(verdict: str, held: bool) -> str:
         if held
         else tr(" — помещается в видеопамять целиком"),
         "split": tr(" — часть слоёв в ОЗУ: работать будет медленнее"),
-        "auto": tr(" — llama.cpp сам положит в видеопамять, что поместится, остальное — в ОЗУ (медленнее)"),
+        "auto": tr(" — движок сам положит в видеопамять, что поместится, остальное — в ОЗУ (медленнее)"),
         "over": tr(" — не поместится в видеопамять: меньше слоёв на видеокарте, меньше контекст или сжатие KV-кэша"),
         "unknown": "",
     }[verdict]

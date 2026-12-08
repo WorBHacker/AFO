@@ -205,6 +205,34 @@ def tokenizer_info(source: Path | BinaryIO) -> dict[str, Any]:
             "add_eos": head.get("tokenizer.ggml.add_eos_token")}  # fmt: skip
 
 
+# (Н4) fill in the middle as llama.cpp b11899 finds its tokens - llama-arch.cpp's keys (and their older names, still
+# read), else llama-vocab.cpp's tokens by their text; the strings of its llama.dll checked. /infill needs all three -
+# without them it answers 501. Qwen2.5-Coder's files have no keys: their tokens are found by the text
+FIM_KEYS = {"pre": ("tokenizer.ggml.fim_pre_token_id", "tokenizer.ggml.prefix_token_id"),
+            "suf": ("tokenizer.ggml.fim_suf_token_id", "tokenizer.ggml.suffix_token_id"),
+            "mid": ("tokenizer.ggml.fim_mid_token_id", "tokenizer.ggml.middle_token_id")}  # fmt: skip
+FIM_TEXTS = {
+    "pre": frozenset({"<|fim_prefix|>", "<fim-prefix>", "<fim_prefix>", "<｜fim▁begin｜>", "<PRE>", "▁<PRE>",
+                      "<|code_prefix|>", "<|plamo:fim_prefix|>"}),
+    "suf": frozenset({"<|fim_suffix|>", "<fim-suffix>", "<fim_suffix>", "<｜fim▁hole｜>", "<SUF>", "▁<SUF>",
+                      "<|code_suffix|>", "<|plamo:fim_suffix|>"}),
+    "mid": frozenset({"<|fim_middle|>", "<fim-middle>", "<fim_middle>", "<｜fim▁end｜>", "<MID>", "▁<MID>",
+                      "<|code_middle|>", "<|plamo:fim_middle|>"}),
+}  # fmt: skip
+
+
+def fills_in(source: Path | BinaryIO) -> bool:
+    """(Н4) Whether llama.cpp finds a model's fill-in-the-middle tokens, from its header (a file, or the first bytes
+    of a download): the keys, else a token of each one's texts. The whole header is read - the tokens come after the
+    model's keys -, the weights not. That a model has them does not say it was trained to fill code in (Qwen3 has
+    Qwen2.5-Coder's tokens): it says llama.cpp's /infill takes it."""
+    head = read_header(source, (*(key for keys in FIM_KEYS.values() for key in keys), "tokenizer.ggml.tokens"))
+    tokens = head.get("tokenizer.ggml.tokens")
+    texts = frozenset(t for t in tokens if isinstance(t, str)) if isinstance(tokens, list) else frozenset()
+    return all(any(head.get(key) is not None for key in FIM_KEYS[part]) or texts & FIM_TEXTS[part]
+               for part in FIM_KEYS)  # fmt: skip
+
+
 def same_vocabulary(model: dict[str, Any], draft: dict[str, Any]) -> bool:
     """Whether llama.cpp takes this draft for this model (common_speculative_are_compatible): the same kind, the same
     begin and end tokens, at most VOCAB_SLACK tokens more or less, each token from VOCAB_FROM on the same."""

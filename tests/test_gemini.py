@@ -139,6 +139,17 @@ def test_signed_parts_are_never_joined():
                                            {"text": " потом"}]  # fmt: skip
 
 
+def test_a_line_separator_in_the_text_does_not_lose_the_answer():
+    """The «Чаты» audit, Ч8: U+2028 as it is in a part's text cut the stream's line in two - «an answer that could not
+    be read» for one sign."""
+    said = "Первая строка\u2028вторая\u2029третья"
+    chunk = {"candidates": [{"content": {"parts": [{"text": said}]}, "finishReason": "STOP"}]}
+    answer = f"data: {json.dumps(chunk, ensure_ascii=False)}\r\n\r\n"
+    got = collect(provider(Api(answer)).stream_chat("gemini-3.8-flash", [{"role": "user", "content": "x"}], "low",
+                                                    asyncio.Event()))  # fmt: skip
+    assert "".join(e.text for e in got if e.kind == "content") == said and got[-1].stop_reason == "end_turn"
+
+
 def test_history_on_the_wire():
     own = {"content": {"role": "model", "parts": [
         {"text": "мысль", "thought": True},
@@ -149,7 +160,8 @@ def test_history_on_the_wire():
         {"role": "user", "content": "что в a.py?"},
         {"role": "system", "content": "Projects: LocalChat"},
         {"role": "assistant", "content": "", "provider": "gemini", "provider_raw": own,
-         "tool_calls": [{"id": "fc-1", "name": "read_file", "input": {}}]},
+         "tool_calls": [{"id": "fc-1", "name": "read_file", "input": {}},
+                        {"id": f"{NO_ID}1", "name": "list_projects", "input": {}}]},  # as the hub keeps them: both
         {"role": "tool", "tool_call_id": "fc-1", "name": "read_file", "content": "print(1)", "is_error": False},
         {"role": "tool", "tool_call_id": f"{NO_ID}1", "name": "list_projects", "content": "нет", "is_error": True},
         {"role": "assistant", "content": "Готово.", "provider": "anthropic", "provider_raw": {"content": []}},

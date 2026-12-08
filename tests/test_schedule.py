@@ -4,6 +4,7 @@ still going is not started over; the computer only when the schedule allows it."
 
 import asyncio
 import json
+import threading
 import time
 from datetime import datetime
 
@@ -12,8 +13,10 @@ import pytest
 from hub import schedule as sc
 from hub.db import Database, migrate
 from hub.events import EventBus
-from tests.test_autonomous import Scripted, ended, use
+from hub.gateway.base import Model
+from tests.test_autonomous import PLAN, Scripted, ended, results, step, use
 from tests.test_changes import wait
+from tests.test_claude_code import LiveHub
 from tests.test_tools import hub  # noqa: F401 - the hub fixture
 
 GOAL = {"goal": "Собрать сводку за день", "model_id": "agent/m", "autonomy": "free"}
@@ -35,10 +38,10 @@ def test_triggers_times_and_quiet_hours(tmp_path):
     assert sc.check_trigger({"kind": "file", "folder": str(tmp_path), "pattern": ""})["pattern"] == "*"
     assert sc.check_trigger({"kind": "telegram", "contains": "  отчёт  "})["contains"] == "отчёт"
     assert sc.check_trigger({"kind": "mail", "words": " счёт  "}) == {"kind": "mail", "words": "счёт"}  # 9.4b
-    for bad, said in (({"kind": "time", "at": "25:00"}, "a time like"), ({"kind": "time", "every": "weekdays",
-                      "at": "10:00", "days": []}, "days of the week"), ({"kind": "time", "every": "hours", "hours": 0},
-                      "1 to 168"), ({"kind": "file", "folder": str(tmp_path / "нет")}, "a folder that exists"),
-                      ({"kind": "moon"}, "a trigger")):  # fmt: skip
+    for bad, said in (({"kind": "time", "at": "25:00"}, "время вида"), ({"kind": "time", "every": "weekdays",
+                      "at": "10:00", "days": []}, "дни недели"), ({"kind": "time", "every": "hours", "hours": 0},
+                      "от 1 до 168"), ({"kind": "file", "folder": str(tmp_path / "нет")}, "нужна папка"),
+                      ({"kind": "moon"}, "повод")):  # fmt: skip
         with pytest.raises(sc.ScheduleError, match=said):
             sc.check_trigger(bad)
     tuesday = datetime(2026, 10, 27, 8, 0)
@@ -273,6 +276,32 @@ def test_two_schedules_on_one_folder_do_not_stop_each_other(hub, tmp_path, monke
         ended(hub, run["conversation_id"])
 
 
+def test_a_folder_deleted_and_made_again_between_two_ticks_is_watched_anew(hub, tmp_path, monkeypatch):  # noqa: F811
+    """The internal errors' audit, ВО114: a file schedule's folder deleted and made again within one tick - a build
+    that cleans its output folder, a clone made anew - stayed under its old watch, whose handle sees nothing of the
+    new folder: the schedule waited for files till the hub's restart. Now the watch keeps the folder's (device, file
+    id), as a project's does (cfcbc5e), and a folder with another id is watched anew. Real watchdog, real folders."""
+    import shutil
+
+    monkeypatch.setattr(sc, "FILE_SETTLE_S", 0.2)
+    use(hub, Scripted("agent", [[("finish", {"summary": "Разобрано.", "goal_met": True})]] * 2))
+    hub.put("/v1/agent/quiet", json={"enabled": False})
+    inbox = tmp_path / "in"
+    inbox.mkdir()
+    body = {"title": "Заметки", "goal": {**GOAL, "goal": "Заметки"},
+            "trigger": {"kind": "file", "folder": str(inbox), "pattern": "*.txt"}}  # fmt: skip
+    sid = hub.post("/v1/schedules", json=body).json()["id"]
+    scheduler = hub.app.state.scheduler
+    hub.portal.call(scheduler.tick)  # watched
+    shutil.rmtree(inbox)
+    inbox.mkdir()  # another folder under the same name, before the next tick
+    hub.portal.call(scheduler.tick)
+    (inbox / "a.txt").write_text("новое", encoding="utf-8")
+    started = wait(lambda: runs_of(hub, sid), timeout=sc.FILE_SETTLE_S + 5)  # on the old code: nothing came
+    assert "a.txt" in started[0]["goal"]
+    ended(hub, started[0]["conversation_id"])
+
+
 class Slow(Agents):
     """A runner whose start takes a while - a model being loaded: `begun` once it is asked, going on at `go`."""
 
@@ -354,3 +383,268 @@ def test_a_schedule_changed_while_it_waits_for_the_morning_still_starts(db):
     assert first == ["run-1"]
     assert (moved["next_at"], moved["waiting_until"]) == ("2026-10-29T06:00", None)
     assert (late["next_at"], late["waiting_until"]) == ("2026-10-31T06:00", None) and at_noon == []
+
+
+def test_a_schedule_changed_after_its_morning_came_but_before_the_tick_still_starts(db):
+    """The internal errors' audit, «Мельче» after ВО113: the wait was kept by a change only while its morning was
+    still ahead - a change in the seconds between the morning and the next tick (renamed at 8:00:10, the tick at
+    8:00:20) ended it as if the schedule had been off through the morning, and that start was lost. Now a schedule
+    that was on keeps its wait whatever the time; one that was off through the morning still loses it."""
+    clock = {"now": datetime(2026, 10, 27, 22, 0)}
+    scheduler = sc.Scheduler(db, EventBus(db), Agents(), now=lambda: clock["now"])
+    at_three = {"kind": "time", "every": "day", "at": "03:00"}
+    sid = db.call(lambda c: sc.add_schedule(c, {"goal": GOAL, "trigger": at_three}, clock["now"]))["id"]
+
+    async def go():
+        clock["now"] = datetime(2026, 10, 28, 3, 0, 30)
+        assert await scheduler.tick() == []  # the quiet hours: it waits for eight
+        renamed = db.call(lambda c: sc.change_schedule(c, sid, {"title": "Сводка"}, datetime(2026, 10, 28, 8, 0, 10)))
+        clock["now"] = datetime(2026, 10, 28, 8, 0, 20)
+        return renamed, await scheduler.tick()
+
+    try:
+        renamed, started = asyncio.run(go())
+    finally:
+        asyncio.run(scheduler.stop())
+    assert (renamed["next_at"], renamed["waiting_until"]) == ("2026-10-28T03:00", "2026-10-28T08:00"), renamed
+    assert started == ["run-1"]  # on the old code: nothing, the next time counted a day on
+
+
+def test_a_schedule_whose_project_was_removed_turns_itself_off(hub, repo):  # noqa: F811
+    """«План исправлений мелочей» A4 (A5): a schedule's task named a project the user then removed - every start
+    failed with the hub's «no such project: <id>» in its `last_error`, and it stayed on, failing at each time. Now the
+    removal turns it off, saying in words which project went and that its projects are to be chosen again; one turned
+    on again without that is turned off at its next start, the same words, nothing started."""
+    use(hub, Scripted("agent", [[("finish", {"summary": "Сводка готова.", "goal_met": True})]] * 2))
+    hub.put("/v1/agent/quiet", json={"enabled": False})
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    body = {"title": "Сводка проекта", "goal": {**GOAL, "project_ids": [pid]},
+            "trigger": {"kind": "time", "every": "hours", "hours": 1}}  # fmt: skip
+    sid = hub.post("/v1/schedules", json=body).json()["id"]
+    assert hub.delete(f"/v1/projects/{pid}").status_code == 204
+    (found,) = hub.get("/v1/schedules").json()["schedules"]
+    said = "убран проект задачи: «proj» — расписание выключено; выберите проекты заново и включите его"
+    assert (found["enabled"], found["last_error"]) == (False, said), found  # the old code: on, no word
+    changed = hub.get("/v1/feed", params={"types": "schedule.changed"}).json()["events"]
+    assert changed and changed[-1]["payload"]["schedule"]["id"] == sid  # the window hears it
+
+    assert hub.put(f"/v1/schedules/{sid}", json={"enabled": True}).status_code == 200  # on again, projects as they were
+    hub.app.state.db.call(lambda c: c.execute("UPDATE schedules SET next_at = '2026-01-01T00:00' WHERE id = ?", (sid,)))
+    assert hub.portal.call(hub.app.state.scheduler.tick) == []
+    (found,) = hub.get("/v1/schedules").json()["schedules"]
+    assert (found["enabled"], found["last_error"]) == (False, said) and runs_of(hub, sid) == []
+
+
+def test_run_now_on_a_schedule_that_turned_itself_off_says_why(hub, repo):  # noqa: F811
+    """«План доделок», П15: «Запустить сейчас» on a schedule that turned itself off - its project removed (A4) -
+    answered 409 «not started: no such schedule, or its last run still goes», and the window said those words; why
+    stood only in the schedule's row. Now the refusal is its own words: off, and why. The other refusals as before;
+    a schedule the person turned off still starts by hand."""
+    use(hub, Scripted("agent", [[("finish", {"summary": "Сводка готова.", "goal_met": True})]] * 2))
+    hub.put("/v1/agent/quiet", json={"enabled": False})
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    body = {"title": "Сводка проекта", "goal": {**GOAL, "project_ids": [pid]},
+            "trigger": {"kind": "time", "every": "hours", "hours": 1}}  # fmt: skip
+    sid = hub.post("/v1/schedules", json=body).json()["id"]
+    assert hub.delete(f"/v1/projects/{pid}").status_code == 204
+    said = "убран проект задачи: «proj» — расписание выключено; выберите проекты заново и включите его"
+    refused = hub.post(f"/v1/schedules/{sid}/run")
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == said  # the old code: «not started: no such schedule, or its last run still goes»
+    assert runs_of(hub, sid) == []
+    assert hub.put(f"/v1/schedules/{sid}", json={"enabled": True}).status_code == 200  # on again, projects as they were
+    refused = hub.post(f"/v1/schedules/{sid}/run")  # turned off by this very start: the same words
+    assert (refused.status_code, refused.json()["detail"]) == (409, said) and runs_of(hub, sid) == []
+    assert not hub.get("/v1/schedules").json()["schedules"][0]["enabled"]
+
+    assert hub.post("/v1/schedules/nope/run").status_code == 409  # no such schedule: as before
+    own = hub.post("/v1/schedules", json={**body, "goal": GOAL, "enabled": False}).json()["id"]
+    run_id = hub.post(f"/v1/schedules/{own}/run").json()["run_id"]  # turned off by the person: started by hand
+    assert ended(hub, run_id)["status"] == "done"
+
+
+def test_a_schedule_that_is_gone_is_said_in_words(hub):  # noqa: F811
+    """Problem 156, step Ф6: a schedule removed a moment before - in another window, or by its own last run's end -
+    was refused in the hub's English: «no such schedule», «not started: no such schedule», and the window showed
+    those words. Now in the person's."""
+    asked = (hub.put("/v1/schedules/nope", json={"enabled": True}), hub.delete("/v1/schedules/nope"),
+             hub.post("/v1/schedules/nope/run"))  # fmt: skip
+    gone = "такого расписания уже нет"
+    assert [(r.status_code, r.json()["detail"]) for r in asked] == [(404, gone), (404, gone), (409, gone)]
+
+
+class Held(Scripted):
+    """The agent's model that answers only once `gate` is set: its run goes on meanwhile."""
+
+    def __init__(self, gate: threading.Event):
+        super().__init__("agent", [[("finish", {"summary": "Сводка готова.", "goal_met": True})]])
+        self.gate = gate
+
+    async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+        await asyncio.to_thread(self.gate.wait, 30)
+        async for event in super().stream_chat(model_ref, messages, effort, cancel, tools):
+            yield event
+
+
+def test_run_now_while_its_last_run_goes_says_so_in_words(hub):  # noqa: F811
+    """«План доделок», after П15: «Запустить сейчас» while the schedule's last run still goes was refused with the
+    hub's English «not started: no such schedule, or its last run still goes» - the window showed it as «Не запущено:
+    not started: …». Now in words, and nothing is started over the run that goes."""
+    gate = threading.Event()
+    use(hub, Held(gate))
+    hub.put("/v1/agent/quiet", json={"enabled": False})
+    body = {"title": "Сводка", "goal": GOAL, "trigger": {"kind": "time", "every": "hours", "hours": 1}}
+    sid = hub.post("/v1/schedules", json=body).json()["id"]
+    run_id = hub.post(f"/v1/schedules/{sid}/run").json()["run_id"]
+    try:
+        refused = hub.post(f"/v1/schedules/{sid}/run")
+        assert refused.status_code == 409
+        assert refused.json()["detail"] == "прошлый запуск этого расписания ещё идёт — дождитесь его конца"
+        assert len(runs_of(hub, sid)) == 1
+    finally:
+        gate.set()
+    assert ended(hub, run_id)["status"] == "done"
+
+
+# --- «План по рекомендациям К4–Н4», Л4: a run started by a new file may read that file ---
+
+BILL = "Итого к оплате: 1200 ₽"
+
+
+def file_schedule(inbox, model_id="agent/m"):
+    return {"title": "Счета", "goal": {**GOAL, "goal": "Разобрать новый счёт", "model_id": model_id},
+            "trigger": {"kind": "file", "folder": str(inbox), "pattern": "*.txt"}}  # fmt: skip
+
+
+def started_by_a_file(hub, inbox, model_id="agent/m"):  # noqa: F811
+    """A schedule waiting for *.txt in `inbox`, its folder watched (the hub's clock does it, off in tests), and a new
+    `счёт.txt` written there: the run it started."""
+    sid = hub.post("/v1/schedules", json=file_schedule(inbox, model_id)).json()["id"]
+    hub.portal.call(hub.app.state.scheduler.tick)
+    (inbox / "счёт.txt").write_text(BILL, encoding="utf-8")
+    return wait(lambda: runs_of(hub, sid))[0]["conversation_id"]
+
+
+def test_a_run_started_by_a_new_file_reads_that_file_and_only_it(hub, tmp_path, monkeypatch):  # noqa: F811
+    """Л4 (the live check of 2026-12-07, problem 157): a schedule «по новому файлу» started its run with the file's
+    path in its goal - and the agent could not read it: `folder_read` let it into the folders of «Папки и сайты для
+    агента» alone, and the schedule's folder is not one of them. Now the run a new file started may read that one
+    file - not the folder's other files, not the folder's list, and not write it. A real folder, the hub's own watch."""
+    monkeypatch.setattr(sc, "FILE_SETTLE_S", 0.2)
+    hub.put("/v1/agent/quiet", json={"enabled": False})
+    inbox = tmp_path / "Входящие"
+    inbox.mkdir()
+    (inbox / "старый.txt").write_text("прошлогодний счёт", encoding="utf-8")  # there before: not the run's
+    bill = inbox / "счёт.txt"
+    agent = use(hub, Scripted("agent", [
+        [("folder_read", {"path": str(bill)})],
+        [("folder_read", {"path": str(inbox / "старый.txt")})],
+        [("folder_list", {"path": str(inbox)})],
+        [PLAN], [step(1, "running")],
+        [("folder_write", {"path": str(bill), "content": "оплачено"})],
+        [("finish", {"summary": "Счёт на 1200 ₽ разобран.", "goal_met": True})],
+    ]))  # fmt: skip
+    run_id = started_by_a_file(hub, inbox)
+    assert ended(hub, run_id)["status"] == "done"
+    said = results(agent)
+    assert said[0] == BILL, said  # the old code: «outside the folders the user allowed you»
+    assert "outside the folders" in said[1] and "outside the folders" in said[2], said
+    assert "for reading only" in said[5] and bill.read_text(encoding="utf-8") == BILL, said
+    assert hub.get(f"/v1/runs/{run_id}").json()["read_files"] == [str(bill.resolve())]
+    role = "\n".join(str(m["content"]) for m in agent.prompts[0] if m["role"] == "system")
+    assert f"- {bill.resolve()}" in role and "reading only" in role  # the model is told it may
+
+
+def test_a_cloud_model_is_not_given_the_file_and_is_told_why(hub, tmp_path, monkeypatch):  # noqa: F811
+    """Л4: the new file goes to a local model only, as a folder of «Папки и сайты для агента» the user did not let the
+    cloud see - and the refusal says so, not «outside the folders»."""
+    monkeypatch.setattr(sc, "FILE_SETTLE_S", 0.2)
+    hub.put("/v1/agent/quiet", json={"enabled": False})
+    inbox = tmp_path / "Входящие"
+    inbox.mkdir()
+    cloudy = Scripted("cloudy", [[("folder_read", {"path": str(inbox / "счёт.txt")})],
+                                 [("finish", {"summary": "Не прочитан.", "goal_met": False})]])  # fmt: skip
+    cloudy.models = [Model("cloudy/m", "cloudy", "m", "Cloudy", "cloud", {}, {})]
+    use(hub, cloudy)
+    run_id = started_by_a_file(hub, inbox, "cloudy/m")
+    ended(hub, run_id)
+    said = results(cloudy)
+    assert "cloud model" in said[0] and "«Папки и сайты для агента»" in said[0], said  # the old code: «outside …»
+    assert "1200" not in str(cloudy.prompts)
+
+
+def test_a_file_events_run_is_given_the_files_of_its_folder_only(db, tmp_path):
+    """Л4: what a run started by new files may read is taken from the events it is told - the files of its trigger's
+    folder that fit its pattern. An event kept for a folder the schedule watches no more (changed meanwhile), a file
+    of another pattern, and a run started by something else get nothing to read."""
+    inbox, other = tmp_path / "in", tmp_path / "other"
+    inbox.mkdir()
+    other.mkdir()
+    noon = datetime(2026, 12, 7, 12, 0)
+    agents = Agents()
+    scheduler = sc.Scheduler(db, EventBus(db), agents, now=lambda: noon)
+    trigger = {"kind": "file", "folder": str(inbox), "pattern": "*.txt"}
+    files = db.call(lambda c: sc.add_schedule(c, {"goal": GOAL, "trigger": trigger}, noon))
+    db.call(lambda c: sc.add_schedule(c, {"goal": GOAL, "trigger": {"kind": "telegram", "contains": ""}}, noon))
+
+    async def go():
+        for name in (other / "b.txt", inbox / "c.pdf"):
+            await scheduler.keep("file", f"новый файл: {name}", lambda t: True)
+        await scheduler.event("file", f"новый файл: {inbox / 'a.txt'}", lambda t: True)
+        await scheduler.event("telegram", f"сообщение боту: новый файл: {inbox / 'a.txt'}", lambda t: True)
+        await scheduler.stop()
+
+    asyncio.run(go())
+    by_file, by_bot = agents.started
+    assert by_file["schedule_id"] == files["id"] and by_file["read_files"] == [str((inbox / "a.txt").resolve())]
+    assert not by_bot.get("read_files")
+
+
+def test_the_file_is_still_the_runs_to_read_after_the_hub_restarts(tmp_path, monkeypatch):
+    """Л4: what the run may read is kept with it in the database (075): the hub stopped in the middle of the run, and
+    the next one, going on with it, still lets it read its file. The hub really stops, the next starts on the same
+    data."""
+    from tests.test_together import the_next_hub_has  # here only: that module comes with the window's tests
+
+    class Waits(Scripted):
+        """Its first request waits - the hub stops there; the next hub goes on with the rest of the script."""
+
+        def __init__(self, script):
+            super().__init__("agent", script)
+            self.waiting = threading.Event()
+
+        async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+            if not self.prompts:
+                self.prompts.append(messages)
+                self.waiting.set()
+                while not cancel.is_set():
+                    await asyncio.sleep(0.02)
+                return
+            async for event in super().stream_chat(model_ref, messages, effort, cancel, tools):
+                yield event
+
+    monkeypatch.setattr(sc, "FILE_SETTLE_S", 0.2)
+    inbox = tmp_path / "Входящие"
+    inbox.mkdir()
+    agent = Waits([[("folder_read", {"path": str(inbox / "счёт.txt")})],
+                   [("finish", {"summary": "Счёт на 1200 ₽ прочитан.", "goal_met": False})]])  # fmt: skip
+    the_next_hub_has(monkeypatch, agent)  # this one and the next
+    first = LiveHub()
+    try:
+        first.http.put("/v1/agent/quiet", json={"enabled": False})
+        sid = first.http.post("/v1/schedules", json=file_schedule(inbox)).json()["id"]
+        loop = first.server.servers[0].get_loop()
+        asyncio.run_coroutine_threadsafe(first.app.state.scheduler.tick(), loop).result(10)  # the folder watched
+        (inbox / "счёт.txt").write_text(BILL, encoding="utf-8")
+        assert agent.waiting.wait(20)
+        (run,) = [r for r in first.http.get("/v1/runs").json()["runs"] if r["schedule_id"] == sid]
+    finally:
+        first.close()
+    after = LiveHub()
+    try:
+        done = wait(lambda: (r := after.http.get(f"/v1/runs/{run['id']}").json())["status"] in ("done", "error",
+                                                                                               "cancelled") and r,
+                    timeout=30)  # fmt: skip
+        assert done["status"] == "done" and results(agent)[0] == BILL, results(agent)  # old: «outside the folders»
+    finally:
+        after.close()

@@ -5,6 +5,7 @@ import contextlib
 import stat
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -422,6 +423,53 @@ def test_a_lock_of_the_users_git_is_waited_out(repo, monkeypatch):
     with pytest.raises(sb.SandboxError) as caught:
         sb._git(repo, "branch", "-D", "x", retry=True)
     assert explain(str(caught.value))[0] == "Git занят другой программой"
+
+
+def test_files_written_with_the_copy_not_moved_on_are_said_done_not_refused(repo, tmp_path, monkeypatch):
+    """The audit of internal errors, ВО70: «Применить» wrote the project's files, and then git refused to move the
+    copy's base (the person's git holding its ref - an automatic `gc`, VS Code): the answer was 409 «ничего не
+    перенесено»-like, though the files were in the project, and no `sandbox.applied` went. Now the files' part is
+    said done, with what is left unfinished, and a second «Применить» finishes it."""
+    from app.ui.sandbox_view import applied_text
+
+    folder, project = tmp_path / "worktrees", project_of(repo)
+    inside = sb.ensure(folder, "conv-l", project).root
+    write(inside, "a.md", "a\n")
+    write(inside, "b.md", "b\n")
+    monkeypatch.setattr(sb, "LOCK_WAITS", (0, 0, 0))
+    lock = repo / ".git" / (sb.base_ref("conv-l") + ".lock")  # the person's git at work on that ref
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_bytes(b"")
+    done = sb.apply(folder, "conv-l", project, only=["a.md"])  # the old code: SandboxError, a.md already written
+    assert (repo / "a.md").read_text(encoding="utf-8") == "a\n"
+    assert done["applied"] == ["a.md"] and done["kept"] == ["b.md"] and "git" in done["unfinished"], done
+    assert done["unfinished"] in applied_text(done)  # the window says it beside what went
+    lock.unlink()
+    again = sb.apply(folder, "conv-l", project, only=["a.md"])  # the second press finishes what was left
+    assert "unfinished" not in again and again["kept"] == ["b.md"]
+    assert named(sb.changes(folder, "conv-l", project)) == [{"path": "b.md", "status": "added"}]
+
+
+def test_a_hidden_file_that_replaces_the_projects_leaves_the_old_one_kept(repo, tmp_path):
+    """The audit of internal errors, ВО117: a file git does not see, ticked in the copy, went over the project's own
+    file of that name (the row said «заменит файл проекта»), and the old one was gone for good - git does not keep
+    it, «Изменения» has no record of such a write. Now the old bytes are kept first in the hub's data folder (never
+    in the project, where a kept `.env` could be committed), and the answer and the window's line say where."""
+    from app.ui.sandbox_view import applied_text
+
+    folder, project = tmp_path / "worktrees", project_of(repo)
+    inside = sb.ensure(folder, "conv-r", project).root
+    (inside / "build").mkdir(exist_ok=True)
+    (inside / "build" / "out.bin").write_bytes(b"new")  # the project has its own build/out.bin, \0\1\2
+    write(inside, "fresh.md", "f\n")
+    done = sb.apply(folder, "conv-r", project, only=["build/out.bin", "fresh.md"])
+    assert (repo / "build" / "out.bin").read_bytes() == b"new"
+    kept = done.get("replaced")  # the old code: no such field, the old bytes gone
+    assert kept is not None and kept["files"] == ["build/out.bin"], done
+    where = Path(kept["folder"])
+    assert where.is_relative_to(tmp_path / "replaced") and not where.is_relative_to(repo)
+    assert (where / "build" / "out.bin").read_bytes() == b"\0\1\2"
+    assert kept["folder"] in applied_text(done)
 
 
 def test_a_node_projects_copy_gets_its_packages_and_removing_the_copy_leaves_them(repo, tmp_path):

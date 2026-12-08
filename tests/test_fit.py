@@ -60,7 +60,7 @@ def test_the_oldest_tool_results_give_way_first():
         {"role": r, "content": "слово " * 3000, "provider": "anthropic", "provider_raw": {"x": 1}}
         for r in ("user", "assistant") * 6
     ]
-    out, shortened = fit.fit(talk, window=20000)
+    out, shortened = fit.fit(talk, window=65536)  # the four oldest shortened are enough
     first = out[1]
     assert "[…]" in first["content"] and "provider_raw" not in first and shortened >= 1
     assert out[-1] == talk[-1]
@@ -99,6 +99,43 @@ def test_a_small_window_cuts_the_last_result_too():
     assert "screen_look с part= или find=" in last and prompt[-1]["content"].count("элемент") == 2500
     starved, _ = fit.fit(prompt, window=8192, tools=[{"description": "x" * 21000}])  # tools take the whole room
     assert len(starved[-1]["content"]) >= fit.LAST_MIN  # the last result never goes below its minimum
+
+
+def test_the_task_at_hand_is_not_cut_in_its_middle():
+    """The «Чаты» audit, Ч15: the last eight entries of a request stay whole - but each tool result is an entry, so
+    four steps of work push the person's message out of them, and a long task (a spec sent as a file) lost its
+    middle while the model was still at work on it. The person's last own message (`whole`) is passed by; it is cut
+    only when nothing else is left to give way."""
+    task = "Сделай по описанию:\n" + "\n".join(f"{n}. пункт задачи номер {n}" for n in range(300))
+    prompt = [{"role": "system", "content": "Ты агент."}, {"role": "user", "content": task}]
+    for n in range(5):  # five steps: small old results, big recent ones
+        prompt.append({"role": "assistant", "content": "", "tool_calls": [{"id": f"c{n}", "name": "read_file",
+                                                                           "input": {}}]})  # fmt: skip
+        prompt.append({"role": "tool", "tool_call_id": f"c{n}", "name": "read_file",
+                       "content": "x" * (300 if n < 2 else 6000)})  # fmt: skip
+    assert len(task) > fit.TEXT_MAX and fit.estimate(prompt) > fit.room(8192)
+    out, shortened = fit.fit(prompt, window=8192, whole=1)
+    assert shortened and fit.estimate(out) <= fit.room(8192)
+    assert out[1]["content"] == task  # on the old code: its first 1200 and last 400 characters
+    assert out[-1]["content"] == "x" * 6000  # the last result too: the older recent ones gave way
+    cut, _ = fit.fit(prompt, window=8192)  # nobody's task: as before
+    assert "[…]" in cut[1]["content"]
+    huge = [prompt[0], {"role": "user", "content": task * 10}, *prompt[2:]]
+    out, _ = fit.fit(huge, window=8192, whole=1)  # the task alone is past the window: cut at last, the request goes
+    assert "[…]" in out[1]["content"] and fit.estimate(out) <= fit.room(8192)
+
+    # which message that is, as the chat finds it: the person's last own - not the hub's word between two steps
+    from hub.chat import _task_at, _to_prompt
+    from hub.store import MessageRow
+
+    rows = [MessageRow(1, 1, "user", None, [{"type": "text", "text": "первый вопрос"}], ""),
+            MessageRow(2, 2, "assistant", "fake/echo", [{"type": "text", "text": "ответ"}], ""),
+            MessageRow(3, 3, "user", None, [{"type": "text", "text": task}], ""),
+            MessageRow(4, 4, "assistant", "fake/echo", [{"type": "text", "text": "начал"}], ""),
+            MessageRow(5, 5, "user", None, [{"type": "text", "text": "вызов оборван", "hub": True}], "")]  # fmt: skip
+    asked = [{"role": "system", "content": "Роль."}, *_to_prompt(rows)]
+    assert _task_at(asked, rows) == 3 and asked[3]["content"] == task
+    assert _task_at(asked, rows[:0]) is None
 
 
 def test_a_chat_past_its_window_still_asks_the_model(hub):  # noqa: F811
@@ -224,6 +261,7 @@ class Strict:
     async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
         counted = int(fit.estimate(messages, tools) * 1.6)  # its own count: 1.6 times the guess
         self.sent.append(counted)
+        self.last = messages
         if counted > fit.room(self.window):
             raise ProviderError(f"strict: request exceeds the context window: prompt ({counted} tokens) leaves no "
                                 f"room to answer in the context ({self.window})")  # fmt: skip
@@ -253,3 +291,76 @@ def test_a_request_refused_as_too_long_goes_again_shorter(hub):  # noqa: F811
         drain_until(ws, "chat.done")  # no chat.error: the second request fitted
     assert len(provider.sent) == 2 and provider.sent[1] < provider.sent[0]
     assert provider.sent[1] <= fit.room(16000)
+
+
+def test_a_long_plain_chat_leaves_its_oldest_messages_out_and_goes_on(hub):  # noqa: F811
+    """The «Чаты» audit, Ч5: a long chat of plain questions and answers has nothing `fit` shortens - no tool results,
+    no text over 2000 characters - so past the model's window the same request went three times and every later
+    message ended «Разговор не помещается в модель»: the only way out was a new chat. Now the oldest messages are
+    left out of the request, a note of the hub's in their place with a line of each of the last of them; the stored
+    conversation stays whole. And the correction of the guess lives on between turns: the next message is not
+    refused once more first."""
+    provider = Strict(32000)
+    hub.app.state.gateway.register(provider)
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    conv = hub.post("/v1/conversations", headers=auth(hub), json={"title": "t"}).json()["id"]
+
+    def grow(conn):
+        for n in range(120):
+            store.add_message(conn, conv, "user", [{"type": "text", "text": f"Вопрос {n}: " + "слово " * 60}])
+            store.add_message(conn, conv, "assistant", [{"type": "text", "text": f"Ответ {n}: " + "слово " * 60}],
+                              model_id="strict/m")  # fmt: skip
+
+    hub.app.state.db.call(grow)
+    with hub.websocket_connect("/v1/events", headers={**auth(hub), **WS_HOST}) as ws:
+        ws.receive_json()
+        asking = {"content": "и что в итоге?", "model_id": "strict/m"}
+        hub.post(f"/v1/conversations/{conv}/messages", headers=auth(hub), json=asking)
+        done = drain_until(ws, "chat.done")[-1]["payload"]  # on the old code: chat.error after three equal requests
+        assert provider.sent[-1] <= fit.room(32000) and len(provider.sent) <= 3
+        sent = provider.last
+        assert sent[-1] == {"role": "user", "content": "и что в итоге?"}
+        assert sent[-2]["content"].startswith("Ответ 119: ")  # the last messages are whole
+        note = next(m["content"] for m in sent if "earliest messages" in str(m.get("content")))
+        assert "Вопрос 119:" not in note and "Вопрос 0:" not in str(sent)
+        assert done["fill"]["shortened"] is True
+        asked = len(provider.sent)
+        hub.post(f"/v1/conversations/{conv}/messages", headers=auth(hub), json=asking)
+        drain_until(ws, "chat.done")
+        assert len(provider.sent) == asked + 1, provider.sent  # the guess, corrected last turn, is right at once
+    stored = hub.get(f"/v1/conversations/{conv}", headers=auth(hub)).json()["messages"]
+    assert len(stored) == 244 and stored[0]["content"][0]["text"].startswith("Вопрос 0:")
+
+
+def test_what_is_left_out_of_a_long_chat():
+    """The fold by itself: whole exchanges from the chat's start, never past the task at hand, tool calls with their
+    results, the context layers kept; the place it cuts at moves a few exchanges at a time, so the requests between
+    two moves begin the same (the prompt cache)."""
+
+    def chat(turns):
+        prompt = [{"role": "system", "content": "Роль."}]
+        for n in range(turns):
+            prompt.append({"role": "user", "content": f"Вопрос {n}: " + "слово " * 60})
+            if n == 0:
+                prompt.append({"role": "system", "content": "Projects: none"})
+            prompt.append({"role": "assistant", "content": "", "tool_calls": [{"id": f"c{n}", "name": "get_time",
+                                                                               "input": {}}]})  # fmt: skip
+            prompt.append({"role": "tool", "tool_call_id": f"c{n}", "name": "get_time", "content": "12:00"})
+            prompt.append({"role": "assistant", "content": f"Ответ {n}: " + "слово " * 60})
+        return prompt
+
+    out, shortened = fit.fit(chat(60), window=8192)
+    assert shortened and fit.estimate(out) <= fit.room(8192)
+    assert [m["role"] for m in out[:3]] == ["system", "user", "system"] and "earliest messages" in out[1]["content"]
+    assert out[2]["content"] == "Projects: none" and out[3]["role"] == "user"
+    asked = {c["id"] for m in out for c in m.get("tool_calls") or []}
+    assert asked == {m["tool_call_id"] for m in out if m["role"] == "tool"}  # no call without its result, or back
+    starts = {fit.fit(chat(n), window=8192)[0][3]["content"][:12] for n in range(60, 64)}
+    assert len(starts) <= 2, starts  # four requests in a row: the cut moved at most once
+    kept, _ = fit.fit(chat(60), window=8192, whole=1)  # the first message is the task: nothing before it to leave out
+    assert kept[1]["content"].startswith("Вопрос 0:")
+    short = chat(2)  # eight messages, and still past a tiny window: the last ones are not left out on a guess...
+    out, _ = fit.fit(short, window=2348)
+    assert fit.estimate(short) > fit.room(2348) and [m["role"] for m in out] == [m["role"] for m in short]
+    out, left = fit.fit(short, window=2348, hard=True)  # ...but are once the provider has refused the request
+    assert left == 4 and "earliest messages" in out[1]["content"] and out[3]["content"].startswith("Вопрос 1:")

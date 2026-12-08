@@ -1,12 +1,51 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Shapes
 
 // The projects side of the sidebar: which project (a menu with the list and "add"), then its file tree. Folders
-// open on a click and load then; files changed in git carry their mark.
+// open on a click and load then; files changed in git carry their mark. «Файлы» folds on a click of its head
+// (Design.md, Д4.3); `need` - how tall the files want to be, so that the project's chats stand right under them.
+// The tree's rail (Д10.4, the user's example): a thin line down its left, each row its piece - straight, or bending
+// from the row above's indent to its own where a nested list begins or ends; the open file's dot on it, the line
+// above the dot darker; another file opened - the dot goes there on a spring; a folder opened - its rows come one
+// after another, a little from the right.
 Item {
     id: panel
+    // a row's piece of the rail: from `from` (the row above's place) bending to `to`, then straight down to `end`
+    // (the darker piece ends at the dot: a clip does not cut a Shape the processor draws)
+    component RailPiece: Shape {
+        id: piece
+        property real from
+        property real to
+        property color ink
+        property real end: height
+        readonly property real bend: from === to ? 0 : 8
+        width: parent ? parent.width : 0
+        height: 26
+        ShapePath {
+            strokeColor: piece.ink
+            strokeWidth: 1
+            fillColor: "transparent"
+            startX: piece.from + 0.5
+            startY: 0
+            PathCubic {
+                x: piece.to + 0.5
+                y: piece.bend
+                control1X: piece.from + 0.5
+                control1Y: piece.bend / 2
+                control2X: piece.to + 0.5
+                control2Y: piece.bend / 2
+            }
+            PathLine { x: piece.to + 0.5; y: Math.max(piece.bend, piece.end) }
+        }
+    }
     signal projectMenuRequested(Item anchor)
     signal addRequested()
+    property bool folded: false
+    // the head, and every row of the tree (a row is 26 high: its count, not the list's own height - no loop); a
+    // search's results take what they are given
+    readonly property real need: treeHead.y + treeHead.height
+                                 + (folded ? 0 : Projects.searchActive ? 100000 : tree.count * 26 + 8)
 
     AbstractButton {
         id: picker
@@ -17,7 +56,7 @@ Item {
         hoverEnabled: true
         onClicked: Projects.projectList.length ? panel.projectMenuRequested(picker) : panel.addRequested()
         background: Rectangle {
-            radius: 6
+            radius: Theme.radius.md
             color: picker.hovered ? Theme.p.card_hover : Theme.p.card
             border.color: Theme.p.hairline
         }
@@ -36,7 +75,7 @@ Item {
                 elide: Text.ElideRight
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
             }
             Icon {
                 visible: Projects.projectList.length > 0
@@ -86,7 +125,7 @@ Item {
             id: toggles
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 2
+            spacing: Theme.gap.xxs
             component Toggle: AbstractButton {
                 id: toggle
                 property string tip
@@ -102,7 +141,7 @@ Item {
                         Projects.search(searchField.text, regexToggle.checked, caseToggle.checked)
                 }
                 background: Rectangle {
-                    radius: 5
+                    radius: Theme.radius.md
                     color: toggle.checked ? Theme.p.item_selected : (toggle.hovered ? Theme.p.item_hover : "transparent")
                     border.color: toggle.checked ? Theme.p.accent : "transparent"
                 }
@@ -112,7 +151,7 @@ Item {
                     verticalAlignment: Text.AlignVCenter
                     color: toggle.checked ? Theme.p.text : Theme.p.muted
                     font.family: Theme.monoFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 ToolTip.visible: hovered
                 ToolTip.delay: 600
@@ -136,11 +175,19 @@ Item {
 
     Item {
         id: treeHead
+        objectName: "filesHead"
         visible: Projects.currentId !== ""
         x: 18
         y: searchRow.y + searchRow.height + 6
         width: parent.width - 30
         height: 28
+        Icon {  // a click on the head folds the files (Д4.3)
+            x: -14
+            anchors.verticalCenter: parent.verticalCenter
+            name: panel.folded ? "chevron-right" : "chevron-down"
+            size: 12
+            tint: Theme.p.faint
+        }
         Text {
             width: parent.width - 30
             anchors.verticalCenter: parent.verticalCenter
@@ -148,9 +195,10 @@ Item {
             elide: Text.ElideRight
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             font.weight: Font.DemiBold
         }
+        TapHandler { onTapped: panel.folded = !panel.folded }
         IconButton {
             visible: !Projects.searchActive
             anchors.right: parent.right
@@ -166,7 +214,7 @@ Item {
     ListView {
         id: results
         objectName: "searchResults"
-        visible: Projects.currentId !== "" && Projects.searchActive
+        visible: Projects.currentId !== "" && Projects.searchActive && !panel.folded
         x: 8
         y: treeHead.y + treeHead.height + 2
         width: parent.width - 16
@@ -188,7 +236,7 @@ Item {
             ToolTip.delay: 700
             ToolTip.text: modelData.tip || ""
             background: Rectangle {
-                radius: 4
+                radius: Theme.radius.sm
                 color: hit.hovered ? Theme.p.item_hover : "transparent"
             }
             contentItem: Item {
@@ -210,7 +258,7 @@ Item {
                     text: hit.modelData.name
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                     font.weight: Font.DemiBold
                 }
                 Text {
@@ -222,7 +270,7 @@ Item {
                     elide: Text.ElideMiddle
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                 }
                 Text {
                     visible: hit.isFile
@@ -232,7 +280,7 @@ Item {
                     text: hit.modelData.count
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                 }
                 // a definition from the symbol index: badge, name, its class; file and line under them
                 SymbolBadge {
@@ -251,7 +299,7 @@ Item {
                     elide: Text.ElideRight
                     color: Theme.p.text
                     font.family: Theme.monoFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                     font.weight: Font.DemiBold
                 }
                 Text {
@@ -263,7 +311,7 @@ Item {
                     elide: Text.ElideLeft
                     color: Theme.p.faint
                     font.family: Theme.monoFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                 }
                 Text {
                     visible: hit.isSymbol
@@ -274,7 +322,7 @@ Item {
                     elide: Text.ElideMiddle
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                 }
                 Text {
                     id: lineNo
@@ -286,7 +334,7 @@ Item {
                     text: hit.modelData.line
                     color: Theme.p.faint
                     font.family: Theme.monoFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                 }
                 Item {
                     visible: !hit.isFile && !hit.isSymbol
@@ -300,7 +348,7 @@ Item {
                         textFormat: Text.RichText
                         color: Theme.p.text_soft
                         font.family: Theme.monoFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                     }
                 }
             }
@@ -310,7 +358,7 @@ Item {
     ListView {
         id: tree
         objectName: "projectTree"
-        visible: Projects.currentId !== "" && !Projects.searchActive
+        visible: Projects.currentId !== "" && !Projects.searchActive && !panel.folded
         x: 8
         y: treeHead.y + treeHead.height + 2
         width: parent.width - 16
@@ -319,8 +367,62 @@ Item {
         model: Projects.treeModel
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ThinScrollBar {}
+        // the rail's place at a depth: left of the row's chevron
+        function rail(depth) { return 4 + depth * 14 }
+        // the open file's dot, in the list's own height: the line above it is darker
+        readonly property real dotAt: railDot.visible ? railDot.y + railDot.height / 2 : -1
+        // a folder opened: its rows come one after another, a little from the right (at most twelve wait their turn)
+        add: Transition {
+            id: adding
+            SequentialAnimation {
+                PropertyAction { property: "opacity"; value: 0 }
+                PauseAnimation {
+                    duration: Math.min(adding.ViewTransition.index - adding.ViewTransition.targetIndexes[0], 12)
+                              * Theme.move.stagger
+                }
+                ParallelAnimation {
+                    NumberAnimation { property: "opacity"; to: 1; duration: Theme.move.normal }
+                    NumberAnimation {
+                        property: "x"; from: 4; to: 0; duration: Theme.move.normal; easing.type: Easing.OutCubic
+                    }
+                }
+            }
+        }
+        displaced: Transition {  // the rows below make room; one still coming in comes all the way
+            NumberAnimation { property: "y"; duration: Theme.move.normal; easing.type: Easing.OutCubic }
+            NumberAnimation { property: "opacity"; to: 1; duration: Theme.move.fast }
+            NumberAnimation { property: "x"; to: 0; duration: Theme.move.fast }
+        }
+        Rectangle {  // the open file's dot on the rail
+            id: railDot
+            objectName: "railDot"
+            property bool placed: false  // set the moment after it shows: it does not fly in from the top
+            z: 2
+            visible: Projects.openRow >= 0
+            width: 5
+            height: width
+            radius: width / 2
+            color: Theme.p.accent
+            x: tree.rail(Projects.openDepth) - width / 2 + 0.5
+            y: Projects.openRow * 26 + 13 - height / 2
+            Behavior on y {
+                enabled: railDot.placed && !Theme.still
+                SpringAnimation { spring: Theme.spring.soft.spring; damping: Theme.spring.soft.damping; epsilon: 0.25 }
+            }
+            Behavior on x {
+                enabled: railDot.placed && !Theme.still
+                SpringAnimation { spring: Theme.spring.soft.spring; damping: Theme.spring.soft.damping; epsilon: 0.25 }
+            }
+            onVisibleChanged: {
+                placed = false
+                if (visible)
+                    Qt.callLater(() => railDot.placed = railDot.visible)
+            }
+            Component.onCompleted: if (visible) Qt.callLater(() => railDot.placed = railDot.visible)
+        }
         delegate: AbstractButton {
             id: node
+            objectName: "treeRow_" + path
             required property int index
             required property string name
             required property string path
@@ -329,15 +431,35 @@ Item {
             required property bool open
             required property string status
             required property bool secret
+            required property int above
             readonly property bool selected: !dir && Projects.openPath === path
-            readonly property int indent: 6 + depth * 14
+            readonly property int indent: 10 + depth * 14
+            // how much of its piece of the rail lies above the open file's dot: drawn darker
+            readonly property real dark: Math.max(0, Math.min(height, tree.dotAt - y))
             width: tree.width
             height: 26
             hoverEnabled: true
             onClicked: dir ? Projects.toggleDir(index) : Projects.openFile(path, false)
-            background: Rectangle {
-                radius: 4
-                color: node.selected ? Theme.p.item_selected : (node.hovered ? Theme.p.item_hover : "transparent")
+            background: Item {
+                Rectangle {
+                    anchors.fill: parent
+                    radius: Theme.radius.sm
+                    color: node.selected ? Theme.p.item_selected : (node.hovered ? Theme.p.item_hover : "transparent")
+                }
+                RailPiece {
+                    objectName: "railPiece"
+                    from: tree.rail(node.above < 0 ? node.depth : node.above)
+                    to: tree.rail(node.depth)
+                    ink: Theme.p.hairline
+                }
+                RailPiece {  // above the open file's dot: darker
+                    objectName: "railDark"
+                    visible: node.dark > 0
+                    from: tree.rail(node.above < 0 ? node.depth : node.above)
+                    to: tree.rail(node.depth)
+                    end: node.dark
+                    ink: Theme.p.text_soft
+                }
             }
             contentItem: Item {
                 Icon {
@@ -364,7 +486,7 @@ Item {
                     color: node.status && node.status !== "•" ? mark.colour
                            : node.selected ? Theme.p.text : Theme.p.text_soft
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                     font.strikeout: node.status === "D"
                 }
                 GitMark {
@@ -391,7 +513,7 @@ Item {
         color: Theme.p.faint
         lineHeight: 1.3
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 
     Connections {

@@ -12,6 +12,8 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
+from common.i18n import tr
+
 from .. import programs
 from ..auth import APP_CLIENT, Client
 from ..db.database import utc_now
@@ -85,7 +87,7 @@ async def add(body: Added, request: Request, response: Response, client: Annotat
 
         found = await asyncio.to_thread(lambda: mac_app(Path(path), languages()))
         if found is None:
-            raise HTTPException(status_code=422, detail="not a program: pick an .app")
+            raise HTTPException(status_code=422, detail=tr("это не программа: выберите программу .app"))
         if programs.system_part(found.exe):  # never the agent's (M5.4): the window says what it is, by its name
             raise HTTPException(status_code=422, detail={
                 "code": "system_part", "name": found.name,
@@ -93,7 +95,7 @@ async def add(body: Added, request: Request, response: Response, client: Annotat
         path, name = found.exe, found.name
     else:
         if not path.lower().endswith(".exe") or not os.path.isfile(path):
-            raise HTTPException(status_code=422, detail="not a program: pick an .exe file")
+            raise HTTPException(status_code=422, detail=tr("это не программа: выберите файл .exe"))
         name = (await asyncio.to_thread(programs.file_info, path)).get("FileDescription") or os.path.splitext(
             os.path.basename(path)
         )[0]

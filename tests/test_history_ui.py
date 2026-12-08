@@ -62,6 +62,14 @@ def test_who_made_each_version_and_which_is_the_file_now():
     assert project_rows.write_rows([change])[0]["note"] == "возвращена версия · вы"
 
 
+def open_history(quick) -> None:
+    """«История файла» from the open file's «⋯» (Design.md, Д4.3б: its mark left the head for the menu's row)."""
+    menu = quick.window.findChild(QObject, "fileMoreMenu")
+    QMetaObject.invokeMethod(menu, "open")
+    wait_until(lambda: menu.property("opened") and shown(quick, "menuItem_history") is not None)
+    QMetaObject.invokeMethod(shown(quick, "menuItem_history"), "clicked")
+
+
 def test_the_sheet_reads_compares_and_takes_back(qapp):  # noqa: F811
     from app.ui.main import QuickApp
 
@@ -77,9 +85,7 @@ def test_the_sheet_reads_compares_and_takes_back(qapp):  # noqa: F811
         assert app.projects.deletedFiles[0]["path"] == "docs/old.md"
         app.projects.openFile("src/app.py", False)
         wait_until(lambda: app.projects.file.get("path") == "src/app.py")
-        button = shown(quick, "fileHistory")
-        assert button is not None
-        QMetaObject.invokeMethod(button, "clicked")
+        open_history(quick)
         view = app.history_view
         wait_until(lambda: view.state == "ready" and view.view.get("key") == "history:7:previous")
         assert quick.window.findChild(QObject, "historySheet").property("opened")
@@ -210,7 +216,7 @@ def test_a_viewers_next_text_is_drawn_in_its_colours(qapp):  # noqa: F811
         pause(0.8)
         assert coloured(quick, shown(quick, "codeView")) > 0
 
-        QMetaObject.invokeMethod(shown(quick, "fileHistory"), "clicked")
+        open_history(quick)
         view = app.history_view
         wait_until(lambda: view.state == "ready" and view.view.get("key"))
         pause(0.8)

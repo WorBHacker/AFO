@@ -2,9 +2,11 @@
 models' changes and the versions of the files' history (data/snapshots, by hash; stage 26), the agent's screen
 snapshots (data/computer) and the terminals' logs
 (data/terminals, hub/terminals.py) - each kind kept `days` and within `max_gb`, the oldest going first. Conversations,
-runs, events and spending are kept always (D30) - and so are the files and pictures their messages name
+runs, events and spending are kept always (D30; a chat the person deletes takes its own events with it,
+store.delete_conversation) - and so are the files and pictures their messages name
 (data/blobs); working copies of sent files (data/attachments, data/pasted) go like the snapshots, and so do the
-pictures «Нарисовать» keeps (data/media/<year-month>, 29.4б) - one sent into a chat is the chat's, in data/blobs.
+pictures «Нарисовать» keeps (data/media/<year-month>, 29.4б) - one sent into a chat is the chat's, in data/blobs -
+and the project's files a sandbox's copy went over (data/replaced, ВО117).
 
 The limits are the user's (`settings` row "retention", the window's «Настройки → Хаб → Хранение»); the hub prunes at
 its start and every PRUNE_EVERY_S. A snapshot still needed by a change younger than `days` stays; when it goes, the
@@ -30,8 +32,9 @@ from typing import Any
 
 from common.i18n import tr
 
-from . import checkpoints, director
+from . import checkpoints, director, visual
 from .db import Database, utc_now
+from .events import EventBus
 from .terminals import prune_logs
 
 log = logging.getLogger("hub.retention")
@@ -83,9 +86,11 @@ def _files(folder: Path, pattern: str) -> list[tuple[Path, int, float]]:
     return out
 
 
-def _thin(found: list[tuple[Path, int, float]], cutoff: float, max_bytes: int, still=None) -> int:
+def _thin(found: list[tuple[Path, int, float]], cutoff: float, max_bytes: int, still=None,
+          gone: list[Path] | None = None) -> int:  # fmt: skip
     """Those older than `cutoff` (seconds), then the oldest until the rest fit `max_bytes`: `found` is (path, size,
-    last used), any order. `still(path)`: asked just before each goes - False keeps it (used again meanwhile)."""
+    last used), any order. `still(path)`: asked just before each goes - False keeps it (used again meanwhile).
+    `gone` - a list to put the removed ones in."""
     removed = 0
     total = sum(size for _path, size, _at in found)
     for path, size, at in sorted(found, key=lambda f: f[2]):
@@ -97,6 +102,8 @@ def _thin(found: list[tuple[Path, int, float]], cutoff: float, max_bytes: int, s
             path.unlink()
             removed += 1
             total -= size
+            if gone is not None:
+                gone.append(path)
     return removed
 
 
@@ -135,15 +142,26 @@ def prune_snapshots(db: Database, folder: Path, *, days: int, max_bytes: int, no
     return _thin(found, cutoff, max_bytes, still)
 
 
+def _emptied(folder: Path, gone: list[Path]) -> None:
+    """(the Studio's audit, А5) only the folders this pruning emptied, up to `folder`. It removed every empty folder it
+    met - and a work going on makes its folders before it fills them: «Улучшить» its `.<video>.work` with the
+    frames' folders, a picture its month's folder, a message its own before the file, the agent's screen its run's
+    (computer._journal, «мелочи» С1). The folder went from under the work, and the work failed."""
+    for parent in sorted({path.parent for path in gone}, key=lambda p: len(p.parts), reverse=True):
+        while parent != folder and folder in parent.parents:
+            try:
+                parent.rmdir()  # refuses a folder that is not empty
+            except OSError:
+                break
+            parent = parent.parent
+
+
 def prune_screens(folder: Path, *, days: int, max_bytes: int, now: float | None = None) -> int:
-    """The agent's screen snapshots (data/computer/<run>/*.png); a run's folder left empty goes too."""
+    """The agent's screen snapshots (data/computer/<run>/*.png); a run's folder this pass left empty goes too."""
     now = time.time() if now is None else now
-    removed = _thin(_files(folder, "*/*.png"), now - days * 86400, max_bytes)
-    if folder.is_dir():
-        for run in folder.iterdir():
-            with contextlib.suppress(OSError):
-                if run.is_dir() and not any(run.iterdir()):
-                    run.rmdir()
+    gone: list[Path] = []
+    removed = _thin(_files(folder, "*/*.png"), now - days * 86400, max_bytes, gone=gone)
+    _emptied(folder, gone)
     return removed
 
 
@@ -167,7 +185,7 @@ def prune_blobs(db: Database, folder: Path, *, days: int, now: float | None = No
 
 
 def owner(name: str) -> str:
-    """Whose a file of data/media is, by its name: a film's own (film-<id>-photo.png, film-<id>.mp4) - «film-<id>»;
+    """Whose a file of data/media is, by its name: a film's own (film-<id>-photo-<x>.png, film-<id>.mp4) - «film-<id>»;
     a job's (<job>.webp, <job>.mp4, <job>.end.png, <job>-source.png) - the job's id."""
     found = OWNER.match(name)
     return found.group(0) if found else ""
@@ -176,16 +194,13 @@ def owner(name: str) -> str:
 def prune_copies(folder: Path, pattern: str, *, days: int, max_bytes: int, now: float | None = None,
                  keep: set[str] | None = None) -> int:  # fmt: skip
     """Working copies of sent files - Claude Code's (data/attachments/<chat>/<message>/...), the window's pasted
-    pictures (data/pasted): kept `days` and within `max_bytes`; empty folders go too. `keep` - the owners (`owner`)
-    whose files stay whatever their age, and take none of the room: a film's (50.5)."""
+    pictures (data/pasted): kept `days` and within `max_bytes`; the folders it emptied go too. `keep` - the owners
+    (`owner`) whose files stay whatever their age, and take none of the room: a film's (50.5)."""
     now = time.time() if now is None else now
     found = [f for f in _files(folder, pattern) if not keep or owner(f[0].name) not in keep]
-    removed = _thin(found, now - days * 86400, max_bytes)
-    if folder.is_dir():
-        for path in sorted(folder.rglob("*"), key=lambda p: len(p.parts), reverse=True):
-            with contextlib.suppress(OSError):
-                if path.is_dir() and not any(path.iterdir()):
-                    path.rmdir()
+    gone: list[Path] = []
+    removed = _thin(found, now - days * 86400, max_bytes, gone=gone)
+    _emptied(folder, gone)
     return removed
 
 
@@ -200,7 +215,7 @@ def usage(root: Path) -> dict[str, dict[str, int]]:
     """How much each kind takes now: {kind: {bytes, files}}."""
     kinds = {"snapshots": _files(root / "snapshots", "*"), "screens": _files(root / "computer", "*/*.png"),
              "terminals": _files(root / "terminals", "*.log"), "files": _files(root / "blobs", "*"),
-             "pictures": _files(root / "media", "*/*")}  # fmt: skip
+             "pictures": _files(root / "media", "*/*"), "replaced": _files(root / "replaced", "**/*")}  # fmt: skip
     return {kind: {"bytes": sum(f[1] for f in found), "files": len(found)} for kind, found in kinds.items()}
 
 
@@ -220,25 +235,75 @@ def prune_all(db: Database, root: Path, now: float | None = None) -> dict[str, i
         "pictures": prune_copies(
             root / "media", "*/*", days=days, max_bytes=max_bytes, now=now, keep=db.call(director.kept)
         ),  # a film's files stay while the film is there (50.5)
+        # («мелочи» Х17, ВО117) the project's files a sandbox's copy went over (data/replaced/<chat>/<when>/<path>,
+        # hub/sandbox.py): nothing removed them - they go by the copies' term
+        "replaced": prune_copies(root / "replaced", "**/*", days=days, max_bytes=max_bytes, now=now),
     }
 
 
-def goals_kept(conn: sqlite3.Connection, now: float | None = None) -> tuple[list[Path], set[str]]:
-    """The projects' folders, and the goals whose checkpoints' refs stay (11.6): open ones, and those ended within
-    D30's term; the others' refs go - and those of goals gone with their chat."""
+def lost_records(db: Database, media: Path) -> tuple[int, list[str], list[dict[str, Any]]]:
+    """The Studio's pictures, videos and sounds whose file the pruning took (the Studio's audit, А6): they stayed
+    «готово» in «Последние» with nothing behind them - no preview, «картинки ещё нет» at a click. Such a record goes,
+    with what is left of its files: a video's MP4 and poster are younger than its result, outlive it and take the
+    room, nobody's. Not a film's scene's clip (the film keeps its files and its records), nor the source of an
+    improvement that waits or goes on. How many files went, the jobs' ids and the pieces' rows - for the windows.
+    Blocking; the database's lock only for the rows."""
+    if not media.is_dir():  # nothing to compare the rows with
+        return 0, [], []
+
+    def read(conn: sqlite3.Connection) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        stay = director.kept(conn)
+        for (how,) in conn.execute("SELECT enhance FROM visual_jobs WHERE status IN ('queued', 'running') "
+                                   "AND enhance != ''"):  # fmt: skip
+            with contextlib.suppress(ValueError, AttributeError):
+                stay.add(str(json.loads(how).get("job") or ""))
+        jobs = conn.execute("SELECT * FROM visual_jobs WHERE status = 'done' AND file != ''").fetchall()
+        pieces = conn.execute("SELECT * FROM sound_pieces WHERE status = 'done' AND file != ''").fetchall()
+        return [j for j in map(visual._row, jobs) if j["id"] not in stay], [dict(p) for p in pieces]
+
+    jobs, pieces = db.call(read)
+    files, gone = 0, []
+    for found in jobs:
+        if (media / found["file"]).is_file():
+            continue
+        left = visual.own_files(media, found)
+        try:
+            visual.unlink_all(left)
+        except OSError:  # a player holds one: the next pruning
+            continue
+        files += len(left)
+        gone.append(found["id"])
+    lost = [found for found in pieces if not (media / found["file"]).is_file()]
+
+    def forget(conn: sqlite3.Connection) -> None:
+        conn.executemany("DELETE FROM visual_jobs WHERE id = ? AND status = 'done'", [(job_id,) for job_id in gone])
+        conn.executemany("DELETE FROM sound_pieces WHERE id = ? AND status = 'done'", [(p["id"],) for p in lost])
+
+    if gone or lost:
+        db.call(forget)
+        log.info("the Studio's records without their file removed: %d job(s) with %d file(s) left, %d sound(s)",
+                 len(gone), files, len(lost))  # fmt: skip
+    return files, gone, lost
+
+
+def goals_ended(conn: sqlite3.Connection, now: float | None = None) -> tuple[list[Path], set[str]]:
+    """The projects' folders, and this hub's goals whose checkpoints' refs go (11.6): those ended longer ago than
+    D30's term. Not «all but the open ones» (the settings' audit, Н50): a goal this hub does not know is another AFO's
+    on the same project, its refs are its own; a deleted chat's goals' refs go with the chat."""
     days = int(current(conn)["days"])
     cutoff = datetime.fromtimestamp((now if now is not None else time.time()) - days * 86400, UTC)
     since = cutoff.strftime("%Y-%m-%dT%H:%M:%S")
-    live = {r[0] for r in conn.execute("SELECT id FROM goals WHERE ended_at IS NULL OR ended_at > ?", (since,))}
-    return [Path(r[0]) for r in conn.execute("SELECT DISTINCT path FROM projects")], live
+    ended = {r[0] for r in conn.execute("SELECT id FROM goals WHERE ended_at IS NOT NULL AND ended_at <= ?", (since,))}
+    return [Path(r[0]) for r in conn.execute("SELECT DISTINCT path FROM projects")], ended
 
 
 class Keeper:
     """Prunes at the hub's start and every PRUNE_EVERY_S after."""
 
-    def __init__(self, db: Database, root: Path):
+    def __init__(self, db: Database, root: Path, bus: EventBus | None = None):
         self._db = db
         self._root = root
+        self._bus = bus  # the windows are told of the Studio's records that went (А6)
         self._task: asyncio.Task | None = None
         self._pruning = asyncio.Lock()  # «Очистить сейчас» while the timer's prune runs: one after the other
 
@@ -254,9 +319,16 @@ class Keeper:
     async def prune(self) -> dict[str, int]:
         async with self._pruning:
             removed = await asyncio.to_thread(prune_all, self._db, self._root)
-            roots, live = await self._db.acall(goals_kept)
+            files, jobs, pieces = await asyncio.to_thread(lost_records, self._db, self._root / "media")
+            removed["pictures"] += files
+            if self._bus is not None:
+                for job_id in jobs:
+                    await self._bus.publish("visual.deleted", {"id": job_id}, persist=False)
+                for found in pieces:
+                    await self._bus.publish("sound.piece", {"piece": {**found, "status": "removed"}})
+            roots, ended = await self._db.acall(goals_ended)
             removed["goal_refs"] = await asyncio.to_thread(
-                lambda: sum(len(checkpoints.prune(root, live)) for root in roots))  # fmt: skip
+                lambda: sum(len(checkpoints.prune(root, ended)) for root in roots))  # fmt: skip
             return removed
 
     async def _loop(self) -> None:

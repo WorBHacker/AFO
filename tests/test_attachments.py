@@ -69,6 +69,22 @@ def test_what_a_file_becomes(tmp_path):
     assert "PDF не читается" in refused({"name": "a.pdf", "data": b64(b"%PDF-1.7\n...")})  # a broken one
 
 
+def test_a_text_file_in_utf16_is_taken(tmp_path):
+    """The «Чаты» audit, Ч14: a text file in UTF-16 - what `>` of PowerShell 5.1 writes, a log saved by Notepad as
+    «Юникод» - was refused «не текст и не картинка»: its every second byte is zero, and a zero byte meant «not text».
+    With its mark at the start (either byte order) it is text; a program's bytes are refused as before."""
+    said = "Привет из PowerShell\r\nвторая строка"
+    little, big = b"\xff\xfe" + said.encode("utf-16-le"), b"\xfe\xff" + said.encode("utf-16-be")
+    found = attachments.blocks(tmp_path, [{"name": "вывод.txt", "data": b64(little)},
+                                          {"name": "big.log", "data": b64(big)}])  # fmt: skip
+    assert [f["type"] for f in found] == ["file", "file"]
+    assert [f["text"].replace("\r\n", "\n") for f in found] == [said.replace("\r\n", "\n")] * 2
+    signs = b"".join(bytes([n, 0]) for n in range(1, 9)) * 5  # control signs, as UTF-16 has them
+    for junk in (b"\xff\xfe" + signs, b"MZ\x00\x00\x00binary"):
+        with pytest.raises(attachments.AttachmentError, match="не текст и не картинка"):
+            attachments.blocks(tmp_path, [{"name": "app.bin", "data": b64(junk)}])
+
+
 def pdf(pages: list[str]) -> bytes:
     """A PDF with a line of text on each page, made without libraries."""
     objects = ["<< /Type /Catalog /Pages 2 0 R >>", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
@@ -168,6 +184,35 @@ class BrokenEyes(Scripted):
         self.prompts.append(messages)
         raise ProviderError("broken: 503 the server is overloaded")
         yield  # an async generator, as a provider's
+
+
+def test_a_chats_pictures_are_read_off_the_hubs_loop(hub, monkeypatch):  # noqa: F811
+    """The «Чаты» audit, Ч19: each request of a chat reads every picture of it from the disk and encodes it - in the
+    hub's event loop, where nobody else is served meanwhile: at each of an answer's steps, and before it, for a paid
+    model's cost. Big photographs held the whole hub. The request is put together in a worker thread."""
+    import threading
+
+    read_in: list[int] = []
+    load = attachments.load
+
+    def watched(folder, name):
+        read_in.append(threading.get_ident())
+        return load(folder, name)
+
+    monkeypatch.setattr(attachments, "load", watched)
+    loop = hub.portal.call(threading.get_ident)
+    eyes = use(hub, Scripted("eyes", ["Вижу красную точку."]))
+    eyes.models = [Model("eyes/m", "eyes", "m", "Eyes", "cloud", {"vision": True}, {"input": 1.0, "output": 2.0})]
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    conv = hub.post("/v1/conversations", json={}).json()["id"]
+    files = [{"name": "точка.png", "data": b64(PNG)}]
+    url = f"/v1/conversations/{conv}/messages"
+    assert hub.post(url, json={"content": "что тут?", "model_id": "eyes/m", "files": files}).status_code == 202
+    wait(lambda: conv not in hub.get("/v1/conversations").json()["busy"])
+    assert hub.post(url, json={"content": "а цвет?", "model_id": "eyes/m"}).status_code == 202  # its cost: weighed
+    wait(lambda: conv not in hub.get("/v1/conversations").json()["busy"])
+    assert len(eyes.prompts) == 2 and eyes.prompts[1][0]["images"]  # the picture went with both requests
+    assert len(read_in) >= 3 and loop not in read_in, f"{read_in.count(loop)} of {len(read_in)} reads in the loop"
 
 
 def test_a_model_that_sees_no_pictures_is_not_sent_those_in_the_chat(hub):  # noqa: F811

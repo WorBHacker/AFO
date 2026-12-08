@@ -46,6 +46,10 @@ TOKEN = "telegram_bot_token"
 API = "https://api.telegram.org"
 CHAT_KEY = "telegram.chat_id"
 LINK_KEY = "telegram.link"
+HELD_KEY = "telegram.held"  # what waits for the morning, or for the next try (N3: it outlives a restart)
+# a request's id -> the message that asks about it («доделки» П16: it outlives a restart, so a request the stopped
+# hub let go loses its buttons on the phone)
+MESSAGES_KEY = "telegram.messages"
 LINK_TTL_S = 600
 POLL_S = 25  # getUpdates long poll
 IDLE_S = 30.0  # without a token: look again this often
@@ -98,7 +102,9 @@ def try_link(conn: sqlite3.Connection, chat_id: int, code: str) -> bool:
 
 
 def unlink(conn: sqlite3.Connection) -> None:
-    conn.execute("DELETE FROM settings WHERE key IN (?, ?)", (CHAT_KEY, LINK_KEY))
+    """The chat unlinked - and (problem 156, Ф2) the requests' messages in it forgotten: a chat linked later had them
+    edited in it at the answer. The running bot forgets its own copy when it hears `telegram.unlinked`."""
+    conn.execute("DELETE FROM settings WHERE key IN (?, ?, ?)", (CHAT_KEY, LINK_KEY, MESSAGES_KEY))
 
 
 # --- what goes to the phone ---
@@ -160,6 +166,31 @@ def buttons(approval: dict[str, Any]) -> dict[str, Any] | None:
                                  {"text": tr("Отклонить"), "callback_data": f"no:{approval['id']}"}]]}  # fmt: skip
 
 
+class Refused(httpx.HTTPError):
+    """Telegram's own refusal - its answer «ok: false» -, `code` its error_code: a 429 (too many requests) or a 5xx
+    passes, another (a bad request, the bot blocked) is the same at any try."""
+
+    def __init__(self, message: str, code: Any) -> None:
+        super().__init__(message)
+        self.code = code if isinstance(code, int) else 0
+
+    @property
+    def lasting(self) -> bool:
+        return self.code != 429 and self.code < 500
+
+
+ANSWERED = ("approval.decided", "run.answered")  # a request or a question answered: a held one of it is not sent
+
+
+def _answers(event: Any, held: tuple[str, dict[str, Any]]) -> bool:
+    """Whether `event` answers the held request (approval.decided) or the agent's question (run.answered)."""
+    kind, payload = held
+    if event.type == "approval.decided":
+        gone = (event.payload.get("approval") or {}).get("id")
+        return gone is not None and (payload.get("approval") or {}).get("id") == gone
+    return kind == "run.question" and payload.get("id") is not None and payload.get("id") == event.payload.get("id")
+
+
 def why(exc: BaseException) -> str:
     """What went wrong, for the log: the kind of error and its text - a dropped connection has no text (23.1)."""
     text = str(exc).strip()
@@ -169,6 +200,28 @@ def why(exc: BaseException) -> str:
 def _repeated(trouble: str, times: int) -> None:
     if times:
         log.warning("telegram: %s - %s more times in a row", trouble, times)
+
+
+def _open(conn: sqlite3.Connection, approval_id: Any) -> bool:
+    """Whether the request still waits for an answer: one answered, or let go by a hub that stopped, does not."""
+    found = conn.execute("SELECT status FROM approvals WHERE id = ?", (approval_id,)).fetchone()
+    return found is not None and found["status"] == "pending"
+
+
+def _ended(conn: sqlite3.Connection, approval_id: Any) -> dict[str, Any] | None:
+    """How a request ended, as `approval.decided` tells it: {status, decided_by, comment}; None while it is asked. One
+    gone from the database ended for good: «не дождался»."""
+    found = conn.execute("SELECT status, decided_by, comment FROM approvals WHERE id = ?", (approval_id,)).fetchone()
+    if found is None:
+        return {"status": "expired", "decided_by": "hub", "comment": None}
+    return None if found["status"] == "pending" else dict(found)
+
+
+def _asked(conn: sqlite3.Connection, question_id: Any) -> bool:
+    """(«доделки» П17) Whether the agent's question still waits for an answer: one answered, or let go with its run or
+    the hub's stop ('expired' - nothing is said of that), does not."""
+    found = conn.execute("SELECT status FROM run_questions WHERE id = ?", (question_id,)).fetchone()
+    return found is not None and found["status"] == "pending"
 
 
 def _project(conn: sqlite3.Connection, project_id: str | None) -> dict[str, Any] | None:
@@ -186,10 +239,14 @@ class TelegramBot:
         self._http = http
         self._api = api
         self._tasks: list[asyncio.Task] = []
-        self._messages: dict[str, int] = {}  # approval id -> the message that asks about it
+        self._messages: dict[str, int] = {}  # approval id -> the message that asks about it (MESSAGES_KEY)
+        self._messages_read = False  # the map as the database has it read into `_messages`
+        self._tidied = False  # the messages of requests let go before this start shown so (П16)
         self._offset = 0
         self._quiet = quiet  # the quiet hours now: their end, or None (9.7, Q23)
         self._held: list[tuple[str, dict[str, Any]]] = []  # what waits for the morning
+        self._kept: str | None = None  # the held list as the database has it (HELD_KEY); None - not read yet
+        self._trouble = ""  # why the night's list did not go through last time (said once)
 
     def start(self) -> None:
         self._tasks = [asyncio.create_task(self._poll()), asyncio.create_task(self._follow())]
@@ -215,7 +272,8 @@ class TelegramBot:
                 await http.aclose()
         body = response.json()
         if not body.get("ok"):
-            raise httpx.HTTPError(f"{method}: {body.get('description', response.status_code)}")
+            raise Refused(f"{method}: {body.get('description', response.status_code)}",
+                          body.get("error_code") or response.status_code)  # fmt: skip
         return body["result"]
 
     async def me(self) -> dict[str, Any]:
@@ -289,17 +347,29 @@ class TelegramBot:
 
     async def _follow(self) -> None:
         subscription = self._bus.subscribe(("approval.requested", "approval.decided", "run.finished",
-                                            "run.question", "run.notice", "goal.status"))  # fmt: skip
+                                            "run.question", "run.answered", "run.notice", "goal.status",
+                                            "telegram.unlinked"))  # fmt: skip
+        first = True  # («доделки» П16) the first look at once, not after a minute: what the stopped hub let go is shown
         while True:
             try:
-                event = await asyncio.wait_for(subscription.queue.get(), 60)
+                event = None if first else await asyncio.wait_for(subscription.queue.get(), 60)
             except TimeoutError:
                 event = None
+            first = False
             try:
+                if event is not None and event.type == "telegram.unlinked":  # not held for the morning: no message
+                    await self._forget()
+                    continue
                 if await self._hold(event):
                     continue
                 if event is not None:
-                    await self._send(event.type, event.payload)
+                    try:
+                        await self._send(event.type, event.payload)
+                    except httpx.HTTPError as exc:  # (ВО112) by day too: a passing trouble - the network, a 429 or a
+                        if isinstance(exc, Refused) and exc.lasting:  # 5xx - does not lose it: it joins the held
+                            raise  # list, for the next event or minute; one Telegram refuses for good is dropped
+                        self._wait(event, event.type, exc, held="")
+                        await self._keep()
             except (httpx.HTTPError, ValueError, LookupError) as exc:
                 log.warning("telegram: %s not sent: %s", getattr(event, "type", "the night's"), why(exc))
             except Exception:
@@ -307,23 +377,150 @@ class TelegramBot:
 
     async def _hold(self, event: Any) -> bool:
         """In the quiet hours requests and the agent's words wait for the morning (Q23); then they go, in order -
-        a request answered in the window meanwhile is not sent at all. True when this event waits."""
+        a request or a question answered in the window meanwhile is not sent at all. True when this event waits.
+
+        Each held one leaves the list only once sent (the settings' audit, Н37: the list was taken out before sending,
+        and the first network error lost all of it): on a network error the rest - and this event behind them - wait
+        for the next event or minute; one Telegram itself refuses is dropped, it would be refused at any try.
+
+        The list is kept in the database (N3: in memory only, a restart at night lost it): read at the first look,
+        written at each change. A held request nobody waits for an answer to any more - answered, or let go by a hub
+        that stopped - is dropped when its turn comes."""
+        if self._kept is None:
+            stored = await self._db.acall(lambda conn: _setting(conn, HELD_KEY)) or []
+            self._held = [(kind, payload) for kind, payload in stored] + self._held
+            self._kept = json.dumps(stored)
+        if not self._tidied:
+            await self._tidy()
+        held = await self._holding(event)
+        await self._keep()
+        return held
+
+    async def _keep(self) -> None:
+        """The held list into the database, when it changed since it was written."""
+        now = json.dumps(self._held)
+        if now == self._kept:
+            return
+
+        def write(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET"
+                " value = excluded.value, updated_at = excluded.updated_at",
+                (HELD_KEY, now, utc_now()),
+            )
+
+        await self._db.acall(write)
+        self._kept = now
+
+    async def _asking(self) -> dict[str, int]:
+        """The requests' messages (П16): the database's map read once, beside those sent since."""
+        if not self._messages_read:
+            stored = await self._db.acall(lambda conn: _setting(conn, MESSAGES_KEY)) or {}
+            self._messages = {**stored, **self._messages}
+            self._messages_read = True
+        return self._messages
+
+    async def _keep_messages(self) -> None:
+        await self._asking()
+        kept = dict(self._messages)
+        await self._db.acall(lambda conn: _set(conn, MESSAGES_KEY, kept))
+
+    async def _forget(self) -> None:
+        """(Problem 156, Ф2) The chat was unlinked: the requests' messages were in it - none of them is edited in a
+        chat linked later. The database's map goes again: this bot may have written it after `unlink` took it."""
+        self._messages, self._messages_read = {}, True
+        await self._db.acall(lambda conn: conn.execute("DELETE FROM settings WHERE key = ?", (MESSAGES_KEY,)))
+
+    async def _tidy(self) -> None:
+        """(«доделки» П16) The requests whose messages were sent before this start and that nobody waits for now - let
+        go at the hub's stop, answered while the bot was away: each message loses its buttons and says how it ended,
+        as `approval.decided` does, and is forgotten. A trouble that passes leaves the rest for the next look; it is
+        not raised - the event of this look would be lost with it."""
+        if not await self._asking():
+            self._tidied = True
+            return
+        chat = await self._db.acall(linked_chat)
+        if chat is None or not self._store.get(TOKEN):
+            return
+        for approval_id, message_id in list(self._messages.items()):
+            ended = await self._db.acall(lambda conn, i=approval_id: _ended(conn, i))
+            if ended is None:
+                continue  # still asked: its answer will be shown under it
+            try:
+                await self._decided(chat, message_id, ended)
+            except Refused as exc:
+                if not exc.lasting:
+                    log.warning("telegram: a let go request's message not edited, again later: %s", why(exc))
+                    return
+                log.warning("telegram: a let go request's message not edited, forgotten: %s", why(exc))
+            except (httpx.HTTPError, ValueError, LookupError) as exc:
+                log.warning("telegram: a let go request's message not edited, again later: %s", why(exc))
+                return
+            self._messages.pop(approval_id, None)
+            await self._keep_messages()
+        self._tidied = True
+
+    async def _decided(self, chat: int, message_id: int, approval: dict[str, Any]) -> None:
+        """The message that asked about a request, once it ended: its buttons taken away, how it ended said under it -
+        and where it was answered. (Problem 156, Ф1) One the hub let go itself, unanswered - its run ended, the hub
+        stopped - names no place: it said «(в приложении)», as if somebody answered it there."""
+        by = {"telegram": tr(" (с телефона)"), "hub": ""}.get(approval.get("decided_by") or "", tr(" (в приложении)"))
+        status = approval.get("status", "")
+        said = (tr(DECIDED[status]) if status in DECIDED else status) + by
+        short = said
+        if approval.get("comment") and status == "denied":
+            said += f": {html.escape(fitted(str(approval['comment']), LIMIT - units(said) - SPARE))}"
+        await self._call("editMessageReplyMarkup", chat_id=chat, message_id=message_id,
+                         reply_markup={"inline_keyboard": []})  # fmt: skip
+        await self._say(chat, said, short, reply_parameters={"message_id": message_id})
+
+    async def _holding(self, event: Any) -> bool:
         quiet = await self._quiet() if self._quiet is not None else None
+        if event is not None and event.type in ANSWERED:
+            kept = [h for h in self._held if not _answers(event, h)]
+            answered_held = len(kept) != len(self._held)
+            self._held = kept
+            if answered_held or event.type == "run.answered":
+                return True  # its request never went out: nothing to edit; an answered question: nothing to say
         if quiet is not None:
-            if event is None:
-                return True
-            if event.type == "approval.decided":
-                gone = (event.payload.get("approval") or {}).get("id")
-                kept = [h for h in self._held if (h[1].get("approval") or {}).get("id") != gone]
-                answered_overnight = len(kept) != len(self._held)
-                self._held = kept
-                return answered_overnight  # its request never went out: nothing to edit
+            if event is None or event.type == "approval.decided":
+                return event is None  # a request sent before the night: its message shows the answer
             self._held.append((event.type, event.payload))
             return True
-        held, self._held = self._held, []
-        for kind, payload in held:
-            await self._send(kind, payload)
+        while self._held:
+            kind, payload = self._held[0]
+            asked, question = (payload.get("approval") or {}).get("id"), payload.get("id")
+            if kind == "approval.requested" and not await self._db.acall(lambda conn, i=asked: _open(conn, i)):
+                self._held.pop(0)  # answered, or let go by a hub that stopped: nobody waits for its answer (N3)
+                await self._keep()
+                continue
+            if kind == "run.question" and not await self._db.acall(lambda conn, i=question: _asked(conn, i)):
+                self._held.pop(0)  # (П17) its run ended, or the hub's stop let it go: nobody waits for its answer
+                await self._keep()
+                continue
+            try:
+                await self._send(kind, payload)
+            except Refused as exc:
+                if not exc.lasting:
+                    return self._wait(event, kind, exc)
+                log.warning("telegram: Telegram refused the night's %s, dropped: %s", kind, exc)
+            except (httpx.HTTPError, ValueError, LookupError) as exc:  # the network, an answer that is no JSON
+                return self._wait(event, kind, exc)
+            self._held.pop(0)
+            await self._keep()  # sent: a restart now does not send it again
+        self._trouble = ""
         return False
+
+    def _wait(self, event: Any, kind: str, exc: BaseException, held: str = "the night's ") -> bool:
+        """The held list not sent through - the night's, or a message by day (ВО112): it waits, this event behind it;
+        the same trouble is said once."""
+        if event is not None:
+            self._held.append((event.type, event.payload))
+        if why(exc) != self._trouble:
+            self._trouble = why(exc)
+            log.warning("telegram: %s%s not sent, %s wait for the next try: %s", held, kind, len(self._held),
+                        self._trouble)  # fmt: skip
+        return True
 
     async def _say(self, chat: int, text: str, short: str, **extra: Any) -> Any:
         """sendMessage (HTML). A message Telegram refuses as too long - it counts what is seen, and we may count
@@ -361,7 +558,8 @@ class TelegramBot:
         if kind == "run.finished":
             run = payload.get("run") or {}
             words = {"done": tr("готово"), "error": tr("ошибка"), "cancelled": tr("отменён")}
-            text = tr("Агент «{name}»: {status}", name=html.escape(run.get("profile_name", "")),
+            name = fitted(str(run.get("profile_name") or ""), 200)  # a profile's name has no limit (ВО112, «Мельче»)
+            text = tr("Агент «{name}»: {status}", name=html.escape(name),
                       status=words.get(run.get("status"), run.get("status")))  # fmt: skip
             await self._call("sendMessage", chat_id=chat, text=text, parse_mode="HTML")
             return
@@ -371,15 +569,10 @@ class TelegramBot:
             extra = {"reply_markup": buttons(approval)} if buttons(approval) else {}
             sent = await self._say(chat, request_text(approval, project),
                                    request_text(approval, project, short=True), **extra)  # fmt: skip
+            await self._asking()
             self._messages[approval["id"]] = sent["message_id"]
-        elif kind == "approval.decided" and approval.get("id") in self._messages:
+            await self._keep_messages()  # (П16) a restart before its answer still finds its message
+        elif kind == "approval.decided" and approval.get("id") in await self._asking():
             message_id = self._messages.pop(approval["id"])
-            by = tr(" (с телефона)") if approval.get("decided_by") == "telegram" else tr(" (в приложении)")
-            status = approval.get("status", "")
-            said = (tr(DECIDED[status]) if status in DECIDED else status) + by
-            short = said
-            if approval.get("comment") and approval.get("status") == "denied":
-                said += f": {html.escape(fitted(str(approval['comment']), LIMIT - units(said) - SPARE))}"
-            await self._call("editMessageReplyMarkup", chat_id=chat, message_id=message_id,
-                             reply_markup={"inline_keyboard": []})  # fmt: skip
-            await self._say(chat, said, short, reply_parameters={"message_id": message_id})
+            await self._keep_messages()
+            await self._decided(chat, message_id, approval)

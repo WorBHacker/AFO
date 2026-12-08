@@ -2,9 +2,12 @@
 GPU queue, stopping, and going on after a restart."""
 
 import asyncio
+import json
 import shutil
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -13,7 +16,8 @@ from hub import agents, checks, shellwords, store
 from hub import projects as projects_module
 from hub import sandbox as sandbox_module
 from hub.chat import Limits
-from hub.gateway.base import Model, StreamEvent
+from hub.gateway.base import Model, ProviderError, StreamEvent
+from hub.gateway.openai_compat import OpenAICompatProvider
 from tests.conftest import run_git
 from tests.test_changes import edit, wait
 from tests.test_commands import shell
@@ -52,11 +56,11 @@ def test_profiles_are_checked_and_versioned(hub, repo):  # noqa: F811
     made = profile(hub, project_ids=[pid])
     assert made["version"] == 1 and made["tools"] == ["read_file", "edit_file"] and made["project_ids"] == [pid]
     bad = {"name": "x", "model_id": "fake/echo"}
-    wrong = [({"name": " "}, "needs a name"), ({"model_id": "nope/x"}, "unknown model"),
-             ({"model_id": "claude-code/default"}, "agent of its own"), ({"tools": ["rm"]}, "unknown tools"),
-             ({"mode": "root"}, "unknown mode"), ({"max_steps": 0}, "max_steps"),
-             ({"project_ids": ["ghost"]}, "unknown project 'ghost'"), ({"budget_usd": -1}, "positive"),
-             ({"name": "Правщик"}, "exists already")]  # fmt: skip
+    wrong = [({"name": " "}, "должно быть имя"), ({"model_id": "nope/x"}, "модели nope/x нет"),
+             ({"model_id": "claude-code/default"}, "агент сам по себе"), ({"tools": ["rm"]}, "инструменты: rm"),
+             ({"mode": "root"}, "режим «root»"), ({"max_steps": 0}, "шагов"),
+             ({"project_ids": ["ghost"]}, "проекта «ghost» нет"), ({"budget_usd": -1}, "положительное"),
+             ({"name": "Правщик"}, "уже есть")]  # fmt: skip
     for change, error in wrong:
         response = hub.post("/v1/agents", json={**bad, **change})
         assert response.status_code == 422 and error in response.json()["detail"], (change, response.text)
@@ -67,6 +71,33 @@ def test_profiles_are_checked_and_versioned(hub, repo):  # noqa: F811
     assert hub.get("/v1/agents").json()["tools"][:2] == ["list_files", "read_file"]
     assert hub.delete(f"/v1/agents/{made['id']}").status_code == 204
     assert hub.get(f"/v1/agents/{made['id']}").status_code == 404
+
+
+def test_an_agent_outlives_a_project_that_was_removed(hub, repo):  # noqa: F811
+    """The agents' audit, #7: a profile keeps its projects as a list of ids, and removing a project left its id
+    there. The agent could then neither be run («project not found») nor saved («unknown project») - and the window
+    had no box to untick, the project being gone from its list. Now a profile is read without the projects that are
+    no more: it runs with the rest and is saved as it is shown. A project named in the request itself is still
+    checked."""
+    provider = register(hub, ToolProvider([]))
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    made = profile(hub, project_ids=[pid])
+    assert hub.delete(f"/v1/projects/{pid}").status_code == 204
+
+    read = hub.get(f"/v1/agents/{made['id']}").json()
+    assert read["project_ids"] == []  # the old code: [pid]
+    assert hub.get("/v1/agents").json()["agents"][0]["project_ids"] == []
+    started = hub.post(f"/v1/agents/{made['id']}/runs", json={"task": "Скажи привет"})
+    assert started.status_code == 201, started.text  # the old code: 404, «project not found»
+    assert ended(hub, started.json()["id"])["status"] == "done" and len(provider.calls) == 1
+    saved = hub.put(f"/v1/agents/{made['id']}", json={**read, "instructions": "Коротко."})
+    assert saved.status_code == 200 and saved.json()["version"] == 2, saved.text
+    assert hub.post("/v1/runs/autonomous", json={
+        "goal": "Скажи привет", "profile_id": made["id"], "autonomy": "free"}).status_code == 201  # fmt: skip
+
+    # what the request itself names is checked as before
+    assert hub.post(f"/v1/agents/{made['id']}/runs", json={"task": "x", "project_ids": [pid]}).status_code == 404
+    assert hub.put(f"/v1/agents/{made['id']}", json={**read, "project_ids": [pid]}).status_code == 422
 
 
 def test_a_run_works_within_its_profile(hub, repo):  # noqa: F811
@@ -80,7 +111,8 @@ def test_a_run_works_within_its_profile(hub, repo):  # noqa: F811
     assert asked["conversation_id"] == run_id and run_of(hub, run_id)["shown_status"] == "waiting"
     hub.post(f"/v1/approvals/{asked['id']}", json={"allow": True})
     run = ended(hub, run_id)
-    assert run["status"] == "done" and run["steps"] == 2 and run["profile_version"] == 1
+    # its steps are its turns of tools, as its limit counts them (A10); the old code: 2 - its requests
+    assert run["status"] == "done" and run["steps"] == 1 and run["profile_version"] == 1
     assert (repo / "src" / "app.py").read_text(encoding="utf-8").startswith("print('привет')")
 
     sent_tools = [t["name"] for t in provider.calls[0][1]]
@@ -125,6 +157,176 @@ def test_the_limits_of_a_run(hub, repo):  # noqa: F811
     hub.portal.call(go)
     wait(lambda: ends)
     assert ends[0].status == "error" and "time limit" in ends[0].detail
+
+
+def test_a_runs_money_is_what_its_requests_cost_even_when_its_end_was_not_written(hub, repo):  # noqa: F811
+    """The agents' audit, A10: a run's money was written only at its end - its requests' costs were in the usage table
+    from the first step. The hub killed before that end, the run went on after the restart with its budget whole and
+    spent it again. Now what it spent is read from the usage table (the judge's checks are not the task's)."""
+    looping = [[{"id": f"r{n}", "name": "read_file", "input": {"project": "proj", "path": "README.md"}}]
+               for n in range(20)]  # fmt: skip
+    paid = register(hub, ToolProvider(looping), name="paid", prices={"input": 1000.0, "output": 1000.0})
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    made = profile(hub, name="Дорогой", model_id="paid/echo", project_ids=[pid], budget_usd=0.03)
+    run_id = hub.post(f"/v1/agents/{made['id']}/runs", json={"task": "читай"}).json()["id"]
+    run = ended(hub, run_id)
+    assert run["status"] == "error" and "budget ($0.03) was reached" in run["detail"]
+    spent, asked = run["cost_usd"], len(paid.calls)
+    assert spent == pytest.approx(0.036)  # three steps of $0.012
+
+    def judged(conn):  # the judge's look at it: its own row, not the task's money
+        store.record_usage(conn, client_id=None, conversation_id=run_id, message_id=None, model_id="paid/echo",
+                           usage={"input_tokens": 100, "output_tokens": 10}, cost_usd=0.5,
+                           meta={"purpose": "judge"})  # fmt: skip
+
+    def killed_before_its_end(conn):  # as a hub killed before the run's end was written
+        conn.execute("UPDATE agent_runs SET status = 'running', cost_usd = 0, ended_at = NULL"
+                     " WHERE conversation_id = ?", (run_id,))  # fmt: skip
+
+    hub.app.state.db.call(judged)
+    hub.app.state.db.call(killed_before_its_end)
+    assert hub.portal.call(hub.app.state.agents.start) == [run_id]
+    run = ended(hub, run_id)
+    assert len(paid.calls) == asked  # the old code: it went on and spent its budget again
+    assert run["status"] == "error" and "budget ($0.03) was reached at $0.0360" in run["detail"], run["detail"]
+    assert run["cost_usd"] == pytest.approx(spent)  # the judge's $0.5 is not in it
+
+
+def test_waiting_for_the_person_is_not_the_tasks_time(hub, repo):  # noqa: F811
+    """The agents' audit, #9: a task's deadline was one moment ahead of its start, looked at after each step - the
+    time it waited for the person moved nothing. The agent asked, the person answered an hour later, and the next
+    step ended the task: «the task's time limit was reached». Now a card, a question and a pause are the person's
+    time: here the card waits longer than the task has left, and the task goes on to its end."""
+    register(hub, ToolProvider([[{"id": "w1", "name": "edit_file", "input": edit()}]]))
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    conv = hub.post("/v1/conversations", json={}).json()["id"]
+    hub.put(f"/v1/conversations/{conv}/projects", json={"project_ids": [pid]})
+    ends = []
+
+    async def go():
+        async def record(outcome):
+            ends.append(outcome)
+
+        await hub.app.state.chat.start(conv, "fake/echo", "правь", limits=Limits(deadline=time.monotonic() + 1.5),
+                                       on_end=record)  # fmt: skip
+
+    hub.portal.call(go)
+    asked = wait(lambda: hub.get("/v1/approvals").json()["approvals"])[0]
+    time.sleep(2.0)  # the person thinks for longer than the task has left
+    assert hub.post(f"/v1/approvals/{asked['id']}", json={"allow": False}).status_code == 200
+    wait(lambda: ends)
+    assert ends[0].status == "done", ends[0].detail  # the old code: error, «the task's time limit was reached»
+    assert ends[0].waited >= 2.0 and ends[0].seconds - ends[0].waited < 1.5
+
+    # an agent's run keeps how long it worked, the wait left out - and its minutes are the whole task's: a run that
+    # has worked its minutes through (its rounds, its launches before a restart) does not begin again
+    worker = register(hub, ToolProvider([[{"id": "w2", "name": "edit_file", "input": edit()}]]), name="worker")
+    made = profile(hub, model_id="worker/echo", project_ids=[pid], max_minutes=1)
+    began = time.monotonic()
+    run_id = hub.post(f"/v1/agents/{made['id']}/runs", json={"task": "правь"}).json()["id"]
+    asked = wait(lambda: hub.get("/v1/approvals").json()["approvals"])[0]
+    time.sleep(1.2)
+    hub.post(f"/v1/approvals/{asked['id']}", json={"allow": False})
+    run = ended(hub, run_id)
+    assert run["status"] == "done" and 0 < run["seconds"] <= time.monotonic() - began - 1.2
+
+    def worked_through(conn):  # as the hub's stop left it: under way, its minute spent
+        again = agents.create_run(conn, agents.get_profile(conn, made["id"]), "ещё", [pid])
+        conn.execute("UPDATE agent_runs SET status = 'running', seconds = 60.5 WHERE conversation_id = ?", (again,))
+        return again
+
+    again = hub.app.state.db.call(worked_through)
+    asked_before = len(worker.calls)
+    assert again in hub.portal.call(hub.app.state.agents.start)
+    run = ended(hub, again)
+    assert (run["status"], run["detail"]) == ("error", "the task's time limit was reached; give it more time or a "
+                                              "narrower task")  # fmt: skip
+    assert len(worker.calls) == asked_before  # nothing was asked of its model
+
+
+class Calls:
+    """An OpenAI-compatible server on this computer, its one model «coder»: its first answer calls a tool (`call`),
+    the next ones say «Готово.»; each request's body is kept."""
+
+    def __init__(self, call: dict) -> None:
+        self.bodies: list[dict] = []
+        served = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"  # the end of a stream is the closed connection
+
+            def log_message(self, *_args) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                data = json.dumps({"data": [{"id": "coder"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_POST(self) -> None:
+                served.bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                if len(served.bodies) == 1:
+                    asked = {"index": 0, "id": "call_1", "type": "function",
+                             "function": {"name": call["name"], "arguments": json.dumps(call["input"])}}  # fmt: skip
+                    chunks = [{"choices": [{"index": 0, "delta": {"tool_calls": [asked]}}]},
+                              {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}]  # fmt: skip
+                else:
+                    chunks = [{"choices": [{"index": 0, "delta": {"content": "Готово."}}]},
+                              {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]  # fmt: skip
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(("".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n").encode())
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def test_a_tasks_wait_at_the_cards_gate_is_not_its_time(hub, repo):  # noqa: F811
+    """«Доделки» П2 (problem 155), as a goal's turn after ВО101: an agent's task waited at the graphics card's gate -
+    the Studio filming - while no model worked, and the wait went into its time limit: the task's next step ended it,
+    «the task's time limit was reached», and the wait was written into its minutes. The model is a real
+    OpenAI-compatible server on this computer, behind the card's gate as llama-swap is (hub/server.py); the task has
+    2.5 s of its minute left, the card is held 3.5 s."""
+    state = hub.app.state
+    served = Calls({"name": "read_file", "input": {"project": "proj", "path": "README.md"}})
+    try:
+        worker = OpenAICompatProvider("swap", served.url)
+        worker.gate, worker.gate_words = state.card.gate, state.card.words
+        worker.asking, worker.answering = state.card.asking, state.card.answering
+        state.gateway.register(worker)
+        hub.portal.call(state.gateway.sync_catalog)
+        pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+        made = profile(hub, model_id="swap/coder", project_ids=[pid], tools=["read_file"], max_minutes=1)
+
+        def worked_most_of_its_minute(conn):  # as a restart leaves it: under way, 57.5 s of its minute worked
+            run_id = agents.create_run(conn, agents.get_profile(conn, made["id"]), "читай", [pid])
+            conn.execute("UPDATE agent_runs SET status = 'running', seconds = 57.5 WHERE conversation_id = ?",
+                         (run_id,))  # fmt: skip
+            return run_id
+
+        run_id = state.db.call(worked_most_of_its_minute)
+        hub.portal.call(lambda: state.card.take("film", chats=True))
+        try:
+            assert run_id in hub.portal.call(state.agents.start)
+            wait(lambda: state.card.asked.get("agent"))  # its request waits at the gate
+            time.sleep(3.5)
+            assert served.bodies == [] and run_of(hub, run_id)["status"] == "running"
+        finally:
+            hub.portal.call(state.card.give, "film")
+        run = ended(hub, run_id)
+        assert (run["status"], run["detail"]) == ("done", None), run  # the old code: error, «time limit was reached»
+        assert len(served.bodies) == 2 and run["seconds"] < 57.5 + 2.5, run["seconds"]
+    finally:
+        served.close()
 
 
 def test_local_runs_queue_for_the_gpu_and_can_be_stopped(hub, repo):  # noqa: F811
@@ -224,6 +426,9 @@ def test_all_tools_by_default_means_no_delegation(hub):  # noqa: F811
     assert "delegate_task" not in names and "delegate_tasks" not in names and "web_fetch" in names
     assert "run_command" not in names and "read_file" not in names  # no projects: no project tools (2026-10-28)
     assert len(names) == len(set(names))  # one definition per name
+    listing = hub.get("/v1/agents").json()  # (A7) the window is told the basic set, to show it for []
+    assert listing["default_tools"] == agents.DEFAULT_TOOLS and "delegate_tasks" in listing["tools"]
+    assert "delegate_tasks" not in listing["default_tools"]
 
 
 def test_stopping_the_coordinator_stops_its_sub_run(hub, repo):  # noqa: F811
@@ -506,6 +711,49 @@ def test_the_user_applies_only_the_tasks_files_ticked(hub, repo):  # noqa: F811
     assert [t["task_id"] for t in waiting] == ["c"]  # c's file waits in its copy
     assert [x["task_id"] for x in hub.post(url).json()["applied"]] == ["c"]
     assert (repo / "README.md").read_text(encoding="utf-8") == "# C\n"
+
+
+def test_a_tasks_files_git_does_not_see_are_listed_taken_by_a_tick_and_counted(hub, repo):  # noqa: F811
+    """The audit of internal errors, ВО116: the files git does not see in a coordinator's task copies (what a build
+    left in build/, an .env) were shown nowhere, «Применить всё» never named them, the hub refused one named by its
+    tick (409 «not in the sandbox»), its answer left out how many went with the copies, and a task whose copy held
+    only such files was not listed at all - its copy went and the files with it, nothing said. Now they are listed
+    with the task, a tick takes one, and the answer counts the ones left behind."""
+    from hub import sandbox as sb
+    from hub.projects import Project
+
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-q", "-m", "second")
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    plug(hub, ByTask("fake", "local", {"Сделай": [[batch(("a", "Правщик", "Правь a"))]],
+                                       "Сделай ещё": [[batch(("b", "Правщик", "Правь b"))]]}, pause=0.05,
+                     edits={"Правь a": edit(old="print('hi')", new="print('a')"),
+                            "Правь b": edit(path="README.md", old="# Проект", new="# B")}))  # fmt: skip
+    profile(hub, name="Правщик", tools=["edit_file"], project_ids=[pid])
+    boss = profile(hub, name="Координатор", tools=["delegate_tasks"])
+    project = Project(pid, "proj", str(repo), "", True, "", "")
+
+    def finished_run(task: str, report: str) -> str:
+        run_id = hub.post(f"/v1/agents/{boss['id']}/runs", json={"task": task}).json()["id"]
+        assert ended(hub, run_id)["status"] == "done"
+        (listed,) = hub.get(f"/v1/conversations/{run_id}/sandbox").json()["tasks"]
+        copy = sb.place(hub.app.state.chat.sandboxes, listed["run_id"], project)
+        (copy / "build").mkdir(exist_ok=True)
+        (copy / "build" / "report.txt").write_bytes(report.encode("utf-8"))  # what the task's build left
+        return run_id
+
+    run_id = finished_run("Сделай", "отчёт")
+    (listed,) = hub.get(f"/v1/conversations/{run_id}/sandbox").json()["tasks"]
+    assert [h["path"] for p in listed["projects"] for h in p["hidden"]] == ["build/report.txt"]
+    url = f"/v1/runs/{run_id}/tasks/apply"
+    taken = hub.post(url, json={"files": {"a": {pid: ["src/app.py", "build/report.txt"]}}})
+    assert taken.status_code == 200, taken.text  # the old code: 409 «not in the sandbox: build/report.txt»
+    assert (repo / "build" / "report.txt").read_bytes() == "отчёт".encode()
+
+    run_id = finished_run("Сделай ещё", "отчёт 2")
+    left = hub.post(f"/v1/runs/{run_id}/tasks/apply").json()  # nothing of the hidden ticked: it goes with the copy
+    assert left.get("hidden_lost") == 1, left  # the old code: not said
+    assert (repo / "README.md").read_text(encoding="utf-8") == "# B\n"
 
 
 def test_the_user_applies_a_tasks_hunks_ticked(hub, repo):  # noqa: F811
@@ -825,6 +1073,45 @@ def test_a_task_goes_round_after_round_until_its_check_passes(hub, repo):  # noq
     assert "[a] «Правщик» — done (checked: цель достигнута: все критерии выполнены)." in said["output"]
 
 
+def test_a_tasks_limits_are_the_whole_tasks_not_each_rounds(hub, repo):  # noqa: F811
+    """The agents' audit, #3: each round of a task's check is a new launch of its run, and each launch got its limits
+    from zero - what the rounds before it spent was counted nowhere. An agent with a budget of $0.02 and a check that
+    never passes spent $0.072 over its three rounds, and so with steps. Now the limits are the task's: a launch gets
+    what the earlier ones spent, and a task whose limit is used up is not given another round - a person looks."""
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-q", "-m", "second")
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    read = {"name": "read_file", "input": {"project": "proj", "path": "README.md"}}
+    tasks = batch(("a", "Дорогой", "Сделай done.txt", [], [{"command": DONE}]))
+    provider = plug(hub, ByTask("paid", "local", {"Сделай": [[tasks]]}, pause=0.02, work={
+        "Сделай done.txt": [read, read, read]}, prices={"input": 1000.0, "output": 1000.0}))  # fmt: skip
+    profile(hub, name="Дорогой", model_id="paid/echo", tools=["read_file"], project_ids=[pid], budget_usd=0.02)
+    boss = profile(hub, name="Координатор", model_id="paid/echo", tools=["delegate_tasks"])
+    run_id = hub.post(f"/v1/agents/{boss['id']}/runs", json={"task": "Сделай"}).json()["id"]
+    allow_checks(hub)
+    assert ended(hub, run_id)["status"] == "done"
+    (a,) = hub.get(f"/v1/runs/{run_id}/tasks").json()["tasks"]
+    asked = [m for m in provider.calls if _first_text(m[1]).startswith("Сделай done.txt")]
+    # a round: a file read, then its answer - 12 tokens each at $0.001 a token; the old code: three rounds, $0.072
+    assert len(asked) == 2 and run_of(hub, a["run_id"])["cost_usd"] == pytest.approx(0.024)
+    assert (a["status"], a["rounds"]) == ("escalated", 1)
+    assert a["detail"] == "the check did not pass, and the task's budget ($0.02) was reached at $0.0240"
+
+    # the same with steps: one step a round, a limit of two - the third round is not begun
+    stepping = plug(hub, ByTask("fake", "local", {"Шагай": [[batch(
+        ("s", "Шагающий", "Сделай done.txt", [], [{"command": DONE}]))]]}, pause=0.02, work={
+            "Сделай done.txt": [read, read, read]}))  # fmt: skip
+    profile(hub, name="Шагающий", tools=["read_file"], project_ids=[pid], max_steps=2)
+    walker = profile(hub, name="Второй координатор", tools=["delegate_tasks"])
+    second = hub.post(f"/v1/agents/{walker['id']}/runs", json={"task": "Шагай"}).json()["id"]
+    allow_checks(hub)
+    assert ended(hub, second)["status"] == "done"
+    (s,) = hub.get(f"/v1/runs/{second}/tasks").json()["tasks"]
+    assert (s["status"], s["rounds"]) == ("escalated", 2)
+    assert s["detail"] == "the check did not pass, and the step limit (2) was reached"
+    assert len([m for m in stepping.calls if _first_text(m[1]).startswith("Сделай done.txt")]) == 4
+
+
 def test_a_projects_own_checks_run_in_a_tasks_copy_unasked(hub, repo):  # noqa: F811
     """61.4: {"checks": true} - the commands the hub found by the project's files (here ruff of its own environment);
     one card for the batch, then the check runs in the copy round after round, and the task's agent runs it there
@@ -929,6 +1216,49 @@ def test_the_checks_of_a_batch_are_the_users_to_allow(hub, repo):  # noqa: F811
     assert hub.get(f"/v1/runs/{run_id}/tasks").json()["tasks"] == []  # nothing began
 
 
+class Breaking(ByTask):
+    """A ByTask whose worker of «Сломайся» fails at the provider: its run ends with an error."""
+
+    async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+        if _first_text(messages).startswith("Сломайся"):
+            self.calls.append((model_ref, messages, tools))
+            raise ProviderError("the server is overloaded (503)")
+        async for event in super().stream_chat(model_ref, messages, effort, cancel, tools):
+            yield event
+
+
+def test_a_task_the_person_stopped_stays_stopped_and_a_failed_one_is_checked_once(hub, repo):  # noqa: F811
+    """«План исправлений мелочей» A1: the run of a task with criteria ended - the board wrote it «cancelled» or
+    «failed» - and `_rounds` checked it anyway: the check wrote «checking» over it and the run began again with the
+    hub's round note. A task the person stopped is stopped now; a failed one is checked once, and if the check does not
+    pass a person looks - with no new round."""
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    tasks = batch(("a", "Правщик", "Долго", [], [{"command": DONE}]))
+    provider = plug(hub, Breaking("fake", "local", {"Сделай": [[tasks]], "Ломай": [[batch(
+        ("f", "Правщик", "Сломайся", [], [{"command": DONE}]))]]}, pause=30))  # fmt: skip
+    profile(hub, name="Правщик", tools=["edit_file"], project_ids=[pid])
+    boss = profile(hub, name="Координатор", tools=["delegate_tasks"])
+    run_id = hub.post(f"/v1/agents/{boss['id']}/runs", json={"task": "Сделай"}).json()["id"]
+    allow_checks(hub)
+    wait(lambda: provider.active == 1)
+    (working,) = hub.get(f"/v1/runs/{run_id}/tasks").json()["tasks"]
+    provider.pause = 0.02  # a round the old code began again would not keep the test waiting
+    assert hub.post(f"/v1/runs/{working['run_id']}/cancel").json() == {"cancelled": True}
+    assert ended(hub, run_id, timeout=60)["status"] == "done"
+    (a,) = hub.get(f"/v1/runs/{run_id}/tasks").json()["tasks"]
+    asked = [c for c in provider.calls if _first_text(c[1]).startswith("Долго")]
+    assert len(asked) == 1, [m for c in asked[1:] for m in c[1] if m["role"] == "user"][-1:]  # no round note
+    assert (a["status"], a["run_status"]) == ("cancelled", "cancelled")
+
+    second = hub.post(f"/v1/agents/{boss['id']}/runs", json={"task": "Ломай"}).json()["id"]
+    allow_checks(hub)
+    assert ended(hub, second, timeout=60)["status"] == "done"
+    (f,) = hub.get(f"/v1/runs/{second}/tasks").json()["tasks"]
+    assert len([c for c in provider.calls if _first_text(c[1]).startswith("Сломайся")]) == 1  # checked once
+    assert (f["status"], f["rounds"], f["verdict"]) == ("escalated", 1, "INCOMPLETE")
+    assert f["detail"].startswith("its run failed (the server is overloaded (503)), and its check did not pass:")
+
+
 # --- the board in the window, and the money a batch keeps first (stage 16.4, D50) ---
 
 
@@ -957,7 +1287,7 @@ def test_the_board_says_what_the_window_shows_and_tells_it_live(hub, repo, monke
     hub.post(f"/v1/approvals/{asked['id']}", json={"allow": True})
     assert ended(hub, run_id)["status"] == "done"
     a = hub.get(f"/v1/runs/{run_id}/tasks").json()["tasks"][0]
-    assert (a["model_id"], a["steps"], a["cost_usd"], a["run_status"], a["waiting"]) == ("fake/echo", 2, 0.0, "done",
+    assert (a["model_id"], a["steps"], a["cost_usd"], a["run_status"], a["waiting"]) == ("fake/echo", 1, 0.0, "done",
                                                                                         False)  # fmt: skip
     assert told and {t["run_id"] for t in told} == {run_id}  # the window hears each change of the board
     assert len(told) >= 5  # saved, a running, a done, r running, r done
@@ -1045,6 +1375,48 @@ def _stopped_in_a_batch(hub, boss_profile, writer_profile, *, checked=True):  # 
     return hub.app.state.db.call(interrupted)
 
 
+def test_a_task_whose_answer_the_hub_did_not_store_is_not_given_again(hub, repo):  # noqa: F811
+    """The agents' audit, #5, the other way the same thing happened: the hub was killed (or cut its stop short) after
+    the sub-run had ended and before its answer was stored as the coordinator's call's result. The coordinator went on
+    with «not run: the turn was interrupted» for that call and gave the task again. Now the open call is answered with
+    what its sub-run ended with; and a coordinator stopped while it waits for a sub-run after a restart is stopped
+    with it."""
+    provider = register(hub, ToolProvider([[delegate("Писатель", "Напиши одно слово")]]))
+    profile(hub, name="Писатель", tools=[])
+    boss = profile(hub, name="Координатор", tools=["delegate_task"])
+    run_id = hub.post(f"/v1/agents/{boss['id']}/runs", json={"task": "Сделай дело"}).json()["id"]
+    assert ended(hub, run_id)["status"] == "done"
+    (child,) = [r for r in hub.get("/v1/runs").json()["runs"] if r["parent_run"] == run_id]
+
+    def killed_before_the_answer(conn, child_status="done"):
+        last = conn.execute("SELECT MAX(seq) FROM messages WHERE conversation_id = ? AND role = 'tool'",
+                            (run_id,)).fetchone()[0]  # fmt: skip
+        conn.execute("DELETE FROM messages WHERE conversation_id = ? AND seq >= ?", (run_id, last))
+        conn.execute("UPDATE agent_runs SET status = 'running', ended_at = NULL WHERE conversation_id = ?", (run_id,))
+        conn.execute("UPDATE agent_runs SET status = ? WHERE conversation_id = ?", (child_status, child["id"]))
+
+    hub.app.state.db.call(killed_before_the_answer)
+    asked = len(provider.calls)
+    assert hub.portal.call(hub.app.state.agents.start) == [run_id]
+    assert ended(hub, run_id)["status"] == "done"
+    (said,) = outputs(hub, run_id)
+    assert (said["id"], said["error"]) == ("d1", False)
+    assert said["output"] == "agent «Писатель» finished. Its answer:\nГотово"  # the old code: no stored answer
+    assert len(provider.calls) == asked + 1  # the coordinator alone went on; nothing was given again
+    assert len([r for r in hub.get("/v1/runs").json()["runs"] if r["parent_run"] == run_id]) == 1
+
+    # stopped while it waits for its sub-run after a restart: both end stopped
+    hub.app.state.db.call(lambda conn: killed_before_the_answer(conn, "running"))
+    waiting = register(hub, ByTask("slow", "local", {}, pause=30), name="slow")
+    hub.app.state.db.call(lambda conn: conn.execute(
+        "UPDATE agent_runs SET model_id = 'slow/echo' WHERE conversation_id = ?", (child["id"],)))  # fmt: skip
+    assert set(hub.portal.call(hub.app.state.agents.start)) == {run_id, child["id"]}
+    wait(lambda: waiting.active == 1)
+    assert hub.post(f"/v1/runs/{run_id}/cancel").status_code == 202
+    assert ended(hub, child["id"])["status"] == "cancelled" and ended(hub, run_id)["status"] == "cancelled"
+    assert hub.app.state.agents._resumed == {} and hub.app.state.agents._ended == {}
+
+
 def test_a_batch_goes_on_after_the_hub_restarts(hub):  # noqa: F811
     """61.5: the hub stopped while the coordinator waited for its batch - a task done stays, one running ends as its
     run does, one not begun starts after them with their answers, one being checked is checked again; the board
@@ -1067,6 +1439,38 @@ def test_a_batch_goes_on_after_the_hub_restarts(hub):  # noqa: F811
     last = provider.calls[-1][1]
     assert [m for m in last if m["role"] == "user"][-1]["content"] == agents.BATCH_RESUMED
     assert hub.app.state.agents._resumed == {}
+
+
+def test_a_batch_going_on_after_a_restart_is_not_applied_or_discarded(hub):  # noqa: F811
+    """The agents' audit, #6: «Применить всё» and «Отбросить всё» are refused while the batch works - by whether the
+    coordinator or a task's run is answering now. After a restart the coordinator is not: it waits aside for its
+    batch, and a task whose turn for the video card has not come is not answering either - here another local run,
+    begun before the stop, has the card. The buttons took the tasks' copies from under a batch that goes on. Now a
+    coordinator that waits for its batch, and a run that waits for its turn, are «still working» too."""
+    provider = plug(hub, ByTask("fake", "local", {"Сделай": []}, pause=30))
+    writer = profile(hub, name="Писатель", tools=[])
+    boss_profile = profile(hub, name="Координатор", tools=["delegate_tasks"])
+
+    def another(conn):  # a run of its own, under way when the hub stopped: begun first, it gets the card first
+        run_id = agents.create_run(conn, agents.get_profile(conn, writer["id"]), "Занят", [])
+        store.add_message(conn, run_id, "user", [{"type": "text", "text": "Занят"}])
+        conn.execute("UPDATE agent_runs SET status = 'running' WHERE conversation_id = ?", (run_id,))
+        return run_id
+
+    other = hub.app.state.db.call(another)
+    time.sleep(0.01)  # the runs' order is their time of making
+    boss, b_run = _stopped_in_a_batch(hub, boss_profile, writer, checked=False)
+    hub.portal.call(hub.app.state.agents.start)
+    wait(lambda: provider.active == 1)
+    assert [task for _, task in provider.started] == ["Занят"] and run_of(hub, b_run)["status"] == "queued"
+    for button in ("apply", "discard"):
+        refused = hub.post(f"/v1/runs/{boss}/tasks/{button}")
+        assert refused.status_code == 409, (button, refused.text)  # the old code: 200
+        assert refused.json()["detail"] == "the tasks are still working: wait for them to end"
+    for run_id in (boss, other):
+        hub.post(f"/v1/runs/{run_id}/cancel")
+    assert ended(hub, boss)["status"] == "cancelled" and ended(hub, other)["status"] == "cancelled"
+    assert hub.post(f"/v1/runs/{boss}/tasks/discard").status_code == 200  # ended: its copies can go
 
 
 def test_stopping_a_coordinator_whose_batch_goes_on_after_a_restart(hub):  # noqa: F811

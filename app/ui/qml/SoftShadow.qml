@@ -1,20 +1,20 @@
 import QtQuick
 
-// A soft shadow without shader effects (the software renderer has none): translucent rounded layers under the
-// parent, each a little larger. Put it inside the item that casts it.
-Repeater {
-    property real strength: Theme.dark ? 0.10 : 0.045
-    property real corner: 8
-    model: 9
-    delegate: Rectangle {
-        required property int index
-        z: -1
-        anchors.fill: parent
-        anchors.leftMargin: -(index + 1) * 2
-        anchors.rightMargin: -(index + 1) * 2
-        anchors.topMargin: -(index + 1) * 2 + 6
-        anchors.bottomMargin: -(index + 1) * 2 - 6
-        radius: corner + (index + 1) * 2
-        color: Qt.rgba(0, 0, 0, strength * (1 - index / 9))
-    }
+// A soft shadow without shader effects (the software renderer has none), under the item it is put in: one picture
+// (app/ui/ground.py, Д1.3) stretched round it - the nine translucent rounded layers it was before, drawn once and not
+// each frame. Its corners are its owner's.
+BorderImage {
+    readonly property int corner: Math.round(parent && parent.radius !== undefined ? parent.radius : Theme.radius.lg)
+    z: -1
+    anchors.fill: parent
+    // the picture's reach beyond its owner (ground.SHADOW_SIDE, _TOP, _BOTTOM)
+    anchors.leftMargin: -18
+    anchors.rightMargin: -18
+    anchors.topMargin: -12
+    anchors.bottomMargin: -24
+    border.left: 18 + corner + 2
+    border.right: 18 + corner + 2
+    border.top: 12 + corner + 2
+    border.bottom: 24 + corner + 2
+    source: "image://ground/shadow/" + corner + "/" + (Theme.dark ? "dark" : "light")
 }

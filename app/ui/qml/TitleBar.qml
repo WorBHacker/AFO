@@ -1,14 +1,14 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-// The window's own title bar: the chat's title (or the project's, with its git state), the command search, the
-// feed, the window buttons. Drag it to move the window, double-click to maximize.
+// The window's own title bar: the chat's title (or the project's, with its git state); in the middle the capsule of
+// what AFO is doing (Design.md, Д3.2: the shield, the flask, the robot and the feed's mark went into its list); the
+// command search and the window buttons on the right. Drag it to move the window, double-click to maximize.
 Item {
     id: bar
     signal searchRequested()
-    signal feedRequested()
-    signal approvalsRequested()
-    signal agentsRequested()
+    signal activityRequested()
+    readonly property Item capsule: capsule
     height: 52
 
     // the window through the bar: a handler is not an Item, its own Window.window is null
@@ -22,10 +22,11 @@ Item {
     }
 
     Column {
+        objectName: "titleWords"
         x: 24
-        width: Math.max(0, search.x - 48)
+        width: Math.max(0, capsule.x - 40)
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 1
+        spacing: Theme.gap.hair
         Text {
             width: parent.width
             text: App.showProjectChat ? App.currentTitle
@@ -35,7 +36,7 @@ Item {
             elide: Text.ElideRight
             color: Theme.p.text
             font.family: Theme.uiFont
-            font.pixelSize: 14
+            font.pixelSize: Theme.font.lg
             font.weight: Font.DemiBold
         }
         Text {
@@ -45,26 +46,39 @@ Item {
                   : App.showProjectChat ? [Projects.currentName, App.currentMeta].filter(s => !!s).join(" · ")
                   : App.mode === "studio" ? qsTr("картинки и видео — локальными моделями")
                   : App.mode !== "projects" ? App.currentMeta
-                  : Projects.currentId ? [Projects.git.summary, Projects.processesSummary].filter(s => !!s).join(" · ") : ""
+                  // the overview says git and the processes itself (Д4.3: the line repeated them); a file - its path
+                  : !Projects.currentId ? "" : Projects.file.path ? [Projects.file.path, Projects.git.summary].filter(s => !!s).join(" · ")
+                  : qsTr("обзор проекта")
             elide: Text.ElideRight
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
+    }
+
+    ActivityCapsule {
+        id: capsule
+        // in the middle of the bar, as long as the search on the right leaves room for that; the title gives way first
+        width: Math.round(Math.max(180, Math.min(380, parent.width * 0.36)))
+        x: Math.round(Math.min((parent.width - width) / 2, search.x - width - 12))
+        anchors.verticalCenter: parent.verticalCenter
+        onClicked: bar.activityRequested()
     }
 
     AbstractButton {
         id: search
         objectName: "titleSearch"
-        // centred in the bar, as long as the buttons on the right leave room for that
-        x: Math.min((parent.width - width) / 2, buttons.x - width - 12)
+        // by the window buttons; a narrow bar - its mark alone
+        readonly property bool roomy: parent.width >= 760
+        anchors.right: buttons.left
+        anchors.rightMargin: 8
         anchors.verticalCenter: parent.verticalCenter
-        width: Math.min(360, parent.width - 520)
+        width: roomy ? 220 : 36
         height: 32
         hoverEnabled: true
         onClicked: bar.searchRequested()
         background: Rectangle {
-            radius: 6
+            radius: Theme.radius.md
             color: Theme.p.card
             border.color: search.hovered ? Theme.p.hairline_strong : Theme.p.hairline
         }
@@ -72,20 +86,24 @@ Item {
             Row {
                 x: 10
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 8
+                spacing: Theme.gap.md
                 Icon { name: "search"; size: 15; anchors.verticalCenter: parent.verticalCenter }
                 Text {
+                    visible: search.roomy
                     width: Math.max(0, Math.min(implicitWidth, search.width - 41 - (hint.visible ? hint.width + 6 : 0)))
                     elide: Text.ElideRight
                     text: qsTr("Поиск и команды")
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                     anchors.verticalCenter: parent.verticalCenter
                 }
             }
             Kbd { id: hint; visible: search.width >= 190; text: "Ctrl K"; anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter }
         }
+        ToolTip.visible: hovered && !roomy
+        ToolTip.delay: 600
+        ToolTip.text: qsTr("Поиск и команды (Ctrl+K)")
     }
 
     Row {
@@ -94,40 +112,7 @@ Item {
         anchors.right: parent.right
         anchors.rightMargin: 4
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 2
-        IconButton {
-            id: approvals
-            objectName: "approvalsButton"
-            visible: Approvals.count > 0 || Approvals.blockedCount > 0
-            iconName: "shield"
-            implicitWidth: 38
-            tint: Approvals.count > 0 ? Theme.p.warn : Theme.p.muted
-            tip: Approvals.count > 0 ? qsTr("Ждут подтверждения: %1 — кто ждёт (Ctrl+Shift+A)").arg(Approvals.count)
-                                     : qsTr("Недавно заблокировано: %1 (Ctrl+Shift+A)").arg(Approvals.blockedCount)
-            onClicked: bar.approvalsRequested()
-            Rectangle {
-                visible: Approvals.count > 0
-                x: parent.width - width - 4
-                y: 5
-                width: Math.max(16, count.implicitWidth + 8)
-                height: 16
-                radius: 8
-                color: Theme.p.warn
-                Text {
-                    id: count
-                    anchors.centerIn: parent
-                    text: Approvals.count
-                    color: Theme.p.on_accent
-                    font.family: Theme.uiFont
-                    font.pixelSize: 10
-                    font.weight: Font.DemiBold
-                }
-            }
-        }
-        IconButton { objectName: "provingButton"; iconName: "flask"; implicitWidth: 38; tip: qsTr("Полигон: задания и экзамен моделей"); onClicked: Proving.open() }
-        IconButton { objectName: "agentsButton"; iconName: "agent"; implicitWidth: 38; tip: qsTr("Агенты (Ctrl+Shift+G)"); onClicked: bar.agentsRequested() }
-        IconButton { iconName: "activity"; implicitWidth: 38; tip: qsTr("Лента событий (Ctrl+E)"); onClicked: bar.feedRequested() }
-        Rectangle { width: 1; height: 18; color: Theme.p.hairline; anchors.verticalCenter: parent.verticalCenter }
+        spacing: Theme.gap.xxs
         IconButton { iconName: "min"; implicitWidth: 42; tip: qsTr("Свернуть", "window"); onClicked: Window.window.showMinimized() }
         IconButton {
             iconName: "max"

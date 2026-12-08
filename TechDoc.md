@@ -17,6 +17,8 @@
   каждой отправке рабочей ветки Mac
 - `AFO.cmd` — запуск окна двойным щелчком, без консоли
 - `CLAUDE.md` — инструкции Claude Code: работать по TechDoc.md, протокол взаимодействия
+- `Design.md` — план нового вида окна и работы окна с Qt (слово пользователя 2026-12-07): образ, разбор снимков,
+  этапы Д0–Д9, Mac
 - `LICENSE` — лицензия GNU GPL 3
 - `PRIVACY.md` — политика конфиденциальности, её требует подпись SignPath
 - `README.md` — страница проекта на GitHub, в ней политика подписи кода
@@ -178,6 +180,7 @@
 - `hub/tool_probe.py` — вызывает ли модель инструменты: один короткий запрос с инструментом по кнопке листа модели
 - `hub/tools.py` — инструменты модели в чате
 - `hub/tuning.py` — подбор настроек запуска замерами; угадывание вперёд — замер самим llama-server
+- `hub/utf8.py` — половина смайлика (одинокий суррогат) в тексте и JSON запроса чинится, а не ломает ответ (ВО105)
 - `hub/visual.py` — картинки и видео; улучшенный ролик — работа той же очереди (`improve`); на графике чипа Mac —
   ролик до 2 с, без «Качественнее»; ролик с VAE на процессоре после последнего шага ждёт до своего общего срока (M3.4)
 - `hub/watch.py` — слежение за папками проектов
@@ -304,10 +307,17 @@
 - `hub/db/migrations/063_delegated_files.sql` — свои файлы задачи координатора
 - `hub/db/migrations/064_delegated_model.sql` — своя модель задачи координатора
 - `hub/db/migrations/065_film_speaks.sql` — сцена «говорит в кадре» и её ролик с губами под реплику
+- `hub/db/migrations/066_map_projects.sql` — проекты карты чата, как их отметил пользователь
+- `hub/db/migrations/067_sound_pieces.sql` — «Аудио» в «Студии»: голос, музыка, звук — каждый своим WAV
 - `hub/db/migrations/068_approval_flags.sql` — запрос разрешения хранит, разрушителен ли он и запускает ли неназванное
   (ВО45)
 - `hub/db/migrations/069_goal_tests_accepted.sql` — «Принять изменения тестов»: от чего считаются тесты цели, и принятие
   среди её проверок (ВО14)
+- `hub/db/migrations/070_run_seconds.sql` — сколько проработала задача агента: предел времени — на всю задачу (номер
+  у порции 11 «Стабилизации» был свой 070 — при слиянии в main 2026-12-06 он стал 072)
+- `hub/db/migrations/071_run_paused.sql` — «Пауза» автономной задачи переживает перезапуск хаба
+- `hub/db/migrations/072_forget_remembered_games.sql` — запомненные «игры» 43.6 забываются один раз: среди них были
+  Telegram и движки AFO («Стабилизация», порция 11; в её ветке — 070, при слиянии в main 2026-12-06 — 072)
 
 ### hub/gateway/ — шлюз моделей
 
@@ -376,7 +386,8 @@
 - `app/__main__.py` — вход: `python -m app` открывает окно, находит или запускает хаб
 - `app/events.py` — живые события хаба на фоновом потоке → сигналы Qt
 - `app/hub_client.py` — клиент API хаба
-- `app/palette.py` — цвета и размеры тёмной и светлой темы
+- `app/palette.py` — цвета тёмной темы «Ночь» и светлой «День» (Д1.1), в том числе затемнение под диалогами;
+  размеры окна по именам — скругления, шрифт, отступы, движение (Д0.2)
 - `app/presenter.py` — что показывает окно, простым текстом, без Qt
 - `app/render.py` — Markdown → то, что показывает чат
 - `app/tasks.py` — блокирующие вызовы вне потока окна
@@ -385,9 +396,11 @@
 ### app/ui/ — окно: логика для QML
 
 - `app/ui/__init__.py` — пакет интерфейса Qt Quick
+- `app/ui/activity.py` — «капсула дел»: что AFO делает сейчас, кто ждёт, расходы (Д3.2)
 - `app/ui/agent_keys_view.py` — ключи API для запросов агента
 - `app/ui/agents.py` — агенты хаба в окне
 - `app/ui/approvals.py` — очередь разрешений в окне
+- `app/ui/attach_reader.py` — чтение файлов, прикреплённых к сообщению, в потоке: сколько прочитано (Д10.7)
 - `app/ui/autonomy.py` — режим «Агент»
 - `app/ui/brand.py` — значок AFO: `.ico` Windows, `.icns` Mac
 - `app/ui/chat_folder.py` — папка чата Claude Code без проекта
@@ -407,12 +420,17 @@
 - `app/ui/finder.py` — поиск и замена в редакторе
 - `app/ui/ghost.py` — серый текст модели после курсора
 - `app/ui/goal_view.py` — цель чата
+- `app/ui/graphics.py` — чем рисует окно: процессор, встроенная графика или видеокарта, выбор при запуске
+  (Design.md, Д6)
+- `app/ui/ground.py` — картинки окна: фон с мягкими пятнами (Д1.2), мягкая тень (Д1.3), «застывшее стекло» окон
+  по центру — `Frost` (Д1.4)
 - `app/ui/highlighter.py` — подсветка кода
 - `app/ui/history_view.py` — «История файла»
 - `app/ui/hitches.py` — сторож задержек потока окна
 - `app/ui/icons.py` — поставщик значков для QML
 - `app/ui/install_view.py` — установка моделей
 - `app/ui/links_text.py` — связи проектов текстом
+- `app/ui/live.py` — «живые элементы» (Д10): рисунки кадрами для QML и их общие часы `Live`
 - `app/ui/logo.png` — логотип AFO
 - `app/ui/mail_view.py` — почта агента
 - `app/ui/main.py` — запуск QML-окна
@@ -420,7 +438,7 @@
 - `app/ui/memory_view.py` — память агента
 - `app/ui/mentions.py` — фокус по упоминанию
 - `app/ui/model_setup.py` — настройки моделей
-- `app/ui/models.py` — списочные модели для QML
+- `app/ui/models.py` — списочные модели для QML; `TreeModel` — дерево файлов проекта с глубиной строки выше (рельс, Д10.4)
 - `app/ui/notify.py` — уведомления вне окна
 - `app/ui/programs.py` — программы для агента
 - `app/ui/project_rows.py` — данные проекта → строки QML
@@ -431,13 +449,15 @@
 - `app/ui/rewrite.py` — правка выделенного моделью
 - `app/ui/rows.py` — данные хаба → словари для QML
 - `app/ui/sandbox_view.py` — «Песочница»
+- `app/ui/scenes.py` — «уютные сценки» (Д5): рисунки линией по кадрам, их поставщик для QML и общие часы
 - `app/ui/schedule_view.py` — расписания
 - `app/ui/setup_view.py` — мастер первого запуска
 - `app/ui/snap.py` — поведение окна без рамки в Windows
 - `app/ui/tasks_view.py` — доска координатора
 - `app/ui/term_screen.py` — экран терминала
 - `app/ui/terminals.py` — панель терминалов
-- `app/ui/theme.py` — тема для QML
+- `app/ui/theme.py` — тема для QML: цвета, шрифты, размеры по именам (`Theme.radius.md`, `Theme.font.sm`…),
+  движение — `Theme.move`, при «меньше движения» (Windows или `ui/motion`) все 0 и `Theme.still` (Д1.5)
 - `app/ui/transfer_view.py` — перенос настроек
 - `app/ui/translator.py` — перевод QML
 - `app/ui/units.py` — позиции Qt (UTF-16) и индексы Python: одна пара на всё окно (ВО49)
@@ -445,18 +465,21 @@
 
 ### app/ui/qml/ — экраны и элементы окна
 
-- `app/ui/qml/AgentAccessSheet.qml` — лист: папки и сайты для агента
+- `app/ui/qml/ActivityCapsule.qml` — капсула дел посреди шапки (Д3.2)
+- `app/ui/qml/ActivityPopup.qml` — список под капсулой: ждут вас, идёт, расходы, лента, агенты, полигон (Д3.2)
+- `app/ui/qml/AgentAccessSheet.qml` — страница настроек: папки и сайты для агента («Агент», Д2.4)
 - `app/ui/qml/AgentComposer.qml` — поле ввода режима «Агент»
 - `app/ui/qml/AgentView.qml` — основная область режима «Агент»
-- `app/ui/qml/AgentsSheet.qml` — лист агентов хаба
-- `app/ui/qml/ApprovalBanner.qml` — карточка разрешений над беседой
+- `app/ui/qml/AgentsSheet.qml` — окно агентов хаба (по центру, широкое, Д3.4)
+- `app/ui/qml/ApprovalBanner.qml` — карточка разрешений над беседой; уходя, не принимает щелчков (Д1.5)
 - `app/ui/qml/ApprovalCard.qml` — один запрос разрешения
 - `app/ui/qml/AssistantMessage.qml` — ответ модели
-- `app/ui/qml/BudgetsSheet.qml` — лист бюджетов
-- `app/ui/qml/CardSheet.qml` — редактор карточки проекта
+- `app/ui/qml/BudgetsSheet.qml` — окно бюджетов (по центру, Д3.4)
+- `app/ui/qml/CapsulePopup.qml` — то, что стоит под капсулой: её список, «Кто ждёт», вопрос о программе (Д3.5)
+- `app/ui/qml/CardSheet.qml` — редактор карточки проекта (инспектор справа)
 - `app/ui/qml/ChatFolderBar.qml` — полоса папки чата
 - `app/ui/qml/ChatView.qml` — беседа
-- `app/ui/qml/CheckSheet.qml` — лист проверки системы
+- `app/ui/qml/CheckSheet.qml` — страница настроек: проверка системы («Хаб и хранение», Д2.4)
 - `app/ui/qml/Chip.qml` — компактная кнопка в поле ввода
 - `app/ui/qml/CodeBlock.qml` — блок кода в ответе
 - `app/ui/qml/CodeEditor.qml` — редактируемый текст вкладки
@@ -464,91 +487,119 @@
 - `app/ui/qml/CodeView.qml` — просмотр файла или diff
 - `app/ui/qml/CommandPalette.qml` — палитра команд Ctrl+K
 - `app/ui/qml/Composer.qml` — поле ввода чата; под ним — сколько контекста модели занято (этап 40)
+- `app/ui/qml/ComposerPanel.qml` — реже нужное поля ввода на застывшем стекле над ним: «Ещё» агента (Design.md,
+  Д4.2), строки — `PanelRow.qml` (название и выбор)
 - `app/ui/qml/ComputerFrame.qml` — рамка и «Стоп» вокруг окна, которым управляет агент
 - `app/ui/qml/ConfirmDialog.qml` — диалог подтверждения
-- `app/ui/qml/ConnectionsSheet.qml` — лист подключений
+- `app/ui/qml/ConnectionsSheet.qml` — подключения: раздел окна настроек
 - `app/ui/qml/ContextSheet.qml` — инспектор контекста
 - `app/ui/qml/DirectorView.qml` — «Режиссёр» в Студии: фото, идея, карточки сцен, плеер, склейка, лист «Звук фильма»
+- `app/ui/qml/DotLoader.qml` — точки ожидания: кольцо, волна, лава; 12, 16, 32 (Д10.3)
 - `app/ui/qml/ErrorMessage.qml` — карточка ошибки
-- `app/ui/qml/FeedSheet.qml` — лист ленты событий
+- `app/ui/qml/FeedSheet.qml` — окно ленты событий (по центру, Д3.4)
 - `app/ui/qml/Field.qml` — однострочное поле
+- `app/ui/qml/FileIcon.qml` — значок файла: одна страница, на ярлыке — формат самого файла (Д10.7б)
 - `app/ui/qml/FindBar.qml` — полоса поиска и замены
+- `app/ui/qml/FoldNote.qml` — пояснение под управлением: строка до целого слова и «Подробнее» — остальное тут же
+  (Design.md, Д4.6)
+- `app/ui/qml/Frosted.qml` — «застывшее стекло» под окном по центру: вопрос, имя чата, палитра (Д1.4)
 - `app/ui/qml/GitMark.qml` — отметка git у файла
+- `app/ui/qml/Glass.qml` — стекло над фоном окна: оттенок, светлая кромка, рамка (Д1.3)
+- `app/ui/qml/GlassLight.qml` — блик стекла за мышью над навигатором и инспектором; только на графике (Д7.2)
+- `app/ui/qml/GlowFigure.qml` — светящаяся фигура: сцена переснимается, видео улучшается (Д10.5)
 - `app/ui/qml/GoalBar.qml` — полоса цели над полем ввода
-- `app/ui/qml/GoalSheet.qml` — договор цели
+- `app/ui/qml/GoalSheet.qml` — договор цели (инспектор справа)
 - `app/ui/qml/HistorySheet.qml` — лист истории файла
 - `app/ui/qml/HubNote.qml` — слово хаба модели между ходами
 - `app/ui/qml/ImproveSheet.qml` — лист «Улучшить ролик»: размер, движение, губы, камера, предмет, формат, части
 - `app/ui/qml/Icon.qml` — значок с цветом темы
 - `app/ui/qml/IconButton.qml` — плоская кнопка-значок
-- `app/ui/qml/InstallSheet.qml` — лист установки моделей
+- `app/ui/qml/InstallSheet.qml` — страница настроек: установка моделей («Модели», Д2.4)
 - `app/ui/qml/Kbd.qml` — подсказка клавиш
 - `app/ui/qml/KeysSection.qml` — раздел ключей API агента
+- `app/ui/qml/LiveGlass.qml` — живое стекло: то, что под ним, размыто, затемнено и окрашено как застывшее; только на
+  графике — под окнами по центру, меню, окнами капсулы и полем ввода (Д7.2)
+- `app/ui/qml/LiveImage.qml` — кадр рисунка «живого элемента» по часам `Live` (Д10.0)
 - `app/ui/qml/LoginElsewhere.qml` — при входе в Windows запускается другая копия AFO: её папка и «Запускать эту»
 - `app/ui/qml/MailSection.qml` — раздел почты агента
 - `app/ui/qml/Main.qml` — главное окно
 - `app/ui/qml/McpSection.qml` — раздел MCP-серверов
-- `app/ui/qml/MemorySheet.qml` — лист памяти агента
+- `app/ui/qml/MemorySheet.qml` — окно памяти агента (по центру, широкое, Д3.4)
 - `app/ui/qml/MenuPopup.qml` — маленькое меню
-- `app/ui/qml/Meter.qml` — подпись, полоска и значение
-- `app/ui/qml/ModelsSheet.qml` — лист настроек моделей
-- `app/ui/qml/NewProgramPopup.qml` — вопрос о новой программе
-- `app/ui/qml/OnOff.qml` — выключатель листов и панелей: галочка или крестик с названием
-- `app/ui/qml/PlainButton.qml` — текстовая кнопка
-- `app/ui/qml/ProgramsSheet.qml` — лист программ для агента
-- `app/ui/qml/ProjectSheet.qml` — настройки проекта
+- `app/ui/qml/MoreLink.qml` — «Подробнее» / «Скрыть» под строкой: мышь и клавиши (Tab, пробел, Enter), Д4.6б
+- `app/ui/qml/ModelsSheet.qml` — страница настроек: настройка моделей («Модели», Д2.4)
+- `app/ui/qml/NewProgramPopup.qml` — вопрос о новой программе, под капсулой (Д3.5)
+- `app/ui/qml/OnOff.qml` — единственный выключатель окна (Д0.3а): дорожка с ползунком и название; положение —
+  владельца, щелчок только просит `switched(on)`
+- `app/ui/qml/PanelRow.qml` — строка `ComposerPanel`: название слева, выбор справа
+- `app/ui/qml/PlainButton.qml` — кнопка окна (Д0.3б): главная, обычная, тихая, «опасная»; без слов — квадрат со значком;
+  `waitsFor` — поле, которого ждёт главная
+- `app/ui/qml/ProgramsSheet.qml` — страница настроек: программы для агента («Агент», Д2.4)
+- `app/ui/qml/ProgressButton.qml` — кнопка с работой внутри: слово, свечение до процента, «×» (Д10.2)
+- `app/ui/qml/ProjectSheet.qml` — настройки проекта (инспектор справа)
 - `app/ui/qml/ProjectView.qml` — основная область проектов
 - `app/ui/qml/ProjectsPanel.qml` — боковая панель проектов
 - `app/ui/qml/Prose.qml` — текст ответа
-- `app/ui/qml/ProvingSheet.qml` — лист полигона и экзамена
-- `app/ui/qml/Pulse.qml` — индикатор работы
+- `app/ui/qml/ProvingSheet.qml` — окно полигона и экзамена (по центру, широкое, Д3.4)
 - `app/ui/qml/RenameDialog.qml` — переименование чата
 - `app/ui/qml/SandboxBar.qml` — полоса «Песочницы»
-- `app/ui/qml/SandboxSheet.qml` — лист «Песочницы»
+- `app/ui/qml/SandboxSheet.qml` — окно «Песочницы» (по центру, широкое, Д3.4)
+- `app/ui/qml/Scene.qml` — сценка: что делает AFO, кадр за кадром по общим часам (Д5.2; была `Pulse.qml`)
 - `app/ui/qml/ScheduleList.qml` — список расписаний
 - `app/ui/qml/SchedulePanel.qml` — «Когда» новой задачи
 - `app/ui/qml/SectionTitle.qml` — маленький заголовок
+- `app/ui/qml/SeekLine.qml` — полоса перемотки видео и звука: на паузе у головы изгиб (Д10.6)
 - `app/ui/qml/Segmented.qml` — один выбор из нескольких
-- `app/ui/qml/Separator.qml` — вертикальный разделитель
+- `app/ui/qml/SettingCard.qml` — карточка строк настроек с заголовком (Д2.2)
+- `app/ui/qml/SettingLink.qml` — строка настроек, ведущая на вложенную страницу (Д2.2)
+- `app/ui/qml/SettingRow.qml` — строка настройки: название, пояснение, управление, «Подробнее» (Д2.2)
 - `app/ui/qml/SettingsAboutSheet.qml` — настройки: о программе
-- `app/ui/qml/SettingsAgentSheet.qml` — настройки: автономный агент
-- `app/ui/qml/SettingsHubSheet.qml` — настройки: хаб
-- `app/ui/qml/SettingsLookSheet.qml` — настройки: язык и вид
+- `app/ui/qml/SettingsAgentSheet.qml` — настройки: агент
+- `app/ui/qml/SettingsHubSheet.qml` — настройки: хаб и хранение
+- `app/ui/qml/SettingsLookSheet.qml` — настройки: вид (язык, тема, движение)
 - `app/ui/qml/SettingsModelsSheet.qml` — настройки: модели
-- `app/ui/qml/SettingsSheet.qml` — список настроек
-- `app/ui/qml/SettingsStartupSheet.qml` — настройки: запуск
+- `app/ui/qml/SettingsPage.qml` — страница окна настроек: заголовок, стрелка назад, прокрутка; повадки листа (Д2.1)
+- `app/ui/qml/SettingsStartupSheet.qml` — настройки: запуск и трей (с видеокартой, Д2.3)
 - `app/ui/qml/SettingsTransferSheet.qml` — настройки: перенос
-- `app/ui/qml/Sheet.qml` — выдвижная панель справа, основа листов
-- `app/ui/qml/Sidebar.qml` — боковая панель
-- `app/ui/qml/SoftShadow.qml` — мягкая тень без шейдеров
-- `app/ui/qml/StatusBar.qml` — строка состояния
+- `app/ui/qml/SettingsWindow.qml` — окно настроек по центру: поиск и разделы слева, страница справа (Д2.1, Д2.6)
+- `app/ui/qml/Sheet.qml` — инспектор: панель справа одной ширины — то, что относится к открытому чату или проекту (Д3.4)
+- `app/ui/qml/Sidebar.qml` — боковая панель; внизу — модель в памяти, видеопамять, память Windows, точка хаба (Д3.1)
+- `app/ui/qml/SoftShadow.qml` — мягкая тень без шейдеров: одна картинка вокруг владельца, его углы (Д1.3)
 - `app/ui/qml/SymbolBadge.qml` — вид определения одной буквой
 - `app/ui/qml/TasksBar.qml` — полоса задач координатора
-- `app/ui/qml/TasksSheet.qml` — доска координатора
+- `app/ui/qml/TasksSheet.qml` — доска координатора (окно по центру, широкое, Д3.4)
 - `app/ui/qml/TerminalPanel.qml` — панель терминалов
 - `app/ui/qml/ThinScrollBar.qml` — тонкая полоса прокрутки
 - `app/ui/qml/Thinking.qml` — размышления модели
-- `app/ui/qml/TitleBar.qml` — заголовок окна
+- `app/ui/qml/Tick.qml` — единственный флажок окна (Д0.3в): «какие из этих» — да, нет, часть; положение — владельца,
+  щелчок только просит `switched(on)`; галочка — своя линия посередине клетки
+- `app/ui/qml/TitleBar.qml` — заголовок окна: название, капсула дел, поиск, кнопки окна
 - `app/ui/qml/ToolCalls.qml` — вызовы инструментов в ответе
-- `app/ui/qml/TransferSheet.qml` — загрузка настроек
+- `app/ui/qml/TransferSheet.qml` — страница настроек: загрузка настроек из файла («Перенос», Д2.4)
 - `app/ui/qml/UserMessage.qml` — сообщение пользователя
-- `app/ui/qml/StudioView.qml` — экран «Студия»: картинки и видео (48.7; был лист «Нарисовать»)
-- `app/ui/qml/WaitingPopup.qml` — кто ждёт ответа, «Недавно заблокировано»
-- `app/ui/qml/WizardSheet.qml` — мастер первого запуска
+- `app/ui/qml/StudioView.qml` — экран «Студия»: картинки и видео (48.7; был лист «Нарисовать»); его форма и «Вручную /
+  Режиссёр» — в навигаторе, поверх его пустого места (`Sidebar.roomTop`/`roomBottom`, Design.md Д4.1)
+- `app/ui/qml/WindowSheet.qml` — окно по центру на застывшем стекле, обычное или широкое, с повадками листа (Д3.4)
+- `app/ui/qml/WaitingPopup.qml` — кто ждёт ответа, «Недавно заблокировано»; под капсулой (Д3.5)
+- `app/ui/qml/WizardSheet.qml` — страница настроек: мастер первого запуска («Модели», Д2.4)
+- `app/ui/qml/WorkOrb.qml` — сфера работы над картинкой или видео: процент, значок, состояния (Д10.1)
+- `app/ui/qml/WaitDots.qml` — точки ожидания внутри строки, пока её слова кончаются на «…» (Д10.3)
+- `app/ui/qml/WordMorph.qml` — слово, меняющееся по буквам (Д10.2)
 
 ### app/ui/icons/ и app/ui/fonts/ — значки и шрифты
 
 - `app/ui/icons/*.svg` — значки Lucide, имя говорит, что нарисовано: activity.svg, arrow-left.svg, arrow-up.svg, bot.svg, check.svg, chevron-down.svg, chevron-right.svg, cloud.svg, copy.svg, cpu.svg, diff.svg, ellipsis.svg, external-link.svg, file.svg, folder-plus.svg, folder.svg, git-branch.svg, git-commit-horizontal.svg, history.svg, image.svg, key-round.svg, keyboard.svg, layers.svg, list-tree.svg, lock.svg, message-square.svg, moon.svg, panel-left.svg, paperclip.svg, pencil.svg, pin.svg, plus.svg, power.svg, refresh-cw.svg, search.svg, shield-check.svg, sliders-horizontal.svg, sparkle.svg, square-terminal.svg, sun.svg, trash.svg, wallet.svg, x.svg, zap.svg
 - `app/ui/icons/LICENSE-lucide.txt` — лицензия значков
-- `app/ui/fonts/Inter-*.ttf` — шрифт интерфейса Inter: Inter-Bold.ttf, Inter-BoldItalic.ttf, Inter-Italic.ttf, Inter-Regular.ttf, Inter-SemiBold.ttf
+- `app/ui/fonts/Inter-*.ttf` — шрифт интерфейса Inter 4.1: Inter-Bold.ttf, Inter-BoldItalic.ttf, Inter-Italic.ttf, Inter-Light.ttf
+  (крупные заголовки, Д1.6), Inter-Regular.ttf, Inter-SemiBold.ttf
 - `app/ui/fonts/JetBrainsMono-*.ttf` — моноширинный шрифт JetBrains Mono: JetBrainsMono-Bold.ttf, JetBrainsMono-Italic.ttf, JetBrainsMono-Regular.ttf
 - `app/ui/fonts/LICENSE-Inter.txt` — лицензия Inter
 - `app/ui/fonts/LICENSE-JetBrainsMono.txt` — лицензия JetBrains Mono
 
 ### tests/ — тесты и подставные программы
 
-- `tests/conftest.py` — изоляция тестов: папка данных, секреты, язык, буфер обмена; упавший тест с хабом пишет
-  проверки целей (M1.7)
+- `tests/conftest.py` — изоляция тестов: папка данных, секреты, язык, буфер обмена (её же берут снимки окна);
+  упавший тест с хабом пишет проверки целей (M1.7)
 - `tests/fake_agent_frame.py` — рамка агента и «Стоп» окна AFO (`ComputerFrame.qml`) в своём процессе на настоящем
   экране Mac вокруг данного окна; что о них говорит сам Mac — в файл (M5.3а)
 - `tests/fake_app_window.py` — своё тестовое окно для управления компьютером (на Mac — показано, не отнимая у человека
@@ -562,6 +613,8 @@
 - `tests/fake_mcp_server.py` — подставной MCP-сервер; по файлу-флагу `NOTES_SILENCE` замолкает живым (на Mac
   замороженный процесс остановил бы цикл хаба, M1.7)
 - `tests/folder_link.py` — связь папок, как её делает система: junction на Windows, символическая ссылка на Mac
+- `tests/shots.py` — снимки окна (Д0.1): каждый экран, лист и меню на подставном хабе — `python -m tests.shots
+  <папка>`; сравнение двух папок точка в точку — `python -m tests.shots compare <до> <после>`
 - `tests/stand_in.py` — подставная программа, которую хаб запускает как настоящую: `.cmd` на Windows, сценарий оболочки
   без расширения на Mac (llama-server)
 - `tests/test_advisor.py` — совет по модели и цена задачи
@@ -603,12 +656,15 @@
 - `tests/test_engines.py` — движки моделей
 - `tests/test_entry_points.py` — настоящие процессы хаба и окна
 - `tests/test_export.py` — выгрузка карточки
+- `tests/test_failures_file.py` — упавший тест сразу записан в `.pytest-failures.log`: умерший прогон оставляет, что
+  упало до него (ВО104)
 - `tests/test_ffmpeg.py` — ffmpeg
 - `tests/test_fit.py` — длинная беседа и окно контекста
 - `tests/test_gateway.py` — OpenAI-совместимый адаптер
 - `tests/test_gemini.py` — адаптер Gemini
 - `tests/test_goal_ui.py` — цель в окне
 - `tests/test_goals.py` — цель чата
+- `tests/test_graphics.py` — чем рисует окно: таблица выбора, адаптеры этого компьютера, что просят у Qt
 - `tests/test_guard.py` — страж цели
 - `tests/test_hardware.py` — что решает картинки и видео на этом компьютере
 - `tests/test_history.py` — версии файлов
@@ -618,6 +674,7 @@
 - `tests/test_judge.py` — судья цели
 - `tests/test_license.py` — лицензия
 - `tests/test_links.py` — связи проектов
+- `tests/test_live.py` — «живые элементы»: кадры, часы, движения и пружины по имени (Д10)
 - `tests/test_llama_config.py` — `config.yaml` llama-swap
 - `tests/test_logging.py` — журналы
 - `tests/test_mail.py` — почта агента
@@ -657,6 +714,7 @@
 - `tests/test_secret_filter.py` — фильтр секретов
 - `tests/test_secrets.py` — хранилище секретов
 - `tests/test_setup.py` — мастер первого запуска, сторона хаба
+- `tests/test_shots.py` — снимки окна: экраны нарисованы, без предупреждений; два прогона совпадают
 - `tests/test_singleton.py` — один хаб
 - `tests/test_sound.py` — добавленный звук фильма: части движка, диктор, музыка, звуки сцен
 - `tests/test_snap.py` — прилипание окна
@@ -685,6 +743,8 @@
 
 - `tests/stress/__init__.py` — пакет стенда
 - `tests/stress/conftest.py` — настройка стенда и пределы
+- `tests/stress/render.py` — замер отрисовки окна на экране: процессор, встроенная графика, видеокарта (Design.md,
+  Д6.1) — `python -m tests.stress.render <файл.json> [способы]`, не тест
 - `tests/stress/stand.py` — общие части стенда
 - `tests/stress/test_chat.py` — длинный чат: 1000 сообщений
 - `tests/stress/test_editor_typing.py` — редактор на файле 1 МБ
@@ -2863,6 +2923,154 @@ LTX-2.3/2.5, HunyuanVideo 1.5, MiniMax-H3. Сначала без звука. Р�
     gemma4-12b с выборкой, что советуют для Gemma (часть Б3). Записи — в `DirectorIssues.md` (решения Р117–Р119;
     проблема 56 решена, 57 — отчасти; рекомендации А3 и Б3 сделаны, у Б3 — кроме выборки). В GitHub — 2026-12-04
     (`main` — `59469ef`), в выпуске 0.1.18.5.
+  - Аудит режима «Проекты» (2026-11-30; слова пользователя «изучи проект и сделай аудит режим проекты», затем
+    «Напиши все находки на документации»). Прочитано: хаб — `hub/projects.py`, `hub/api/projects.py`, `hub/watch.py`,
+    `hub/tools.py`, `hub/changes.py`, `hub/api/changes.py`, `hub/history.py`, `hub/api/history.py`, `hub/search.py`,
+    `hub/context.py`, запись и команды модели в `hub/chat.py` (`_store_context`, `_answer_tools`, `_write_file`,
+    `_run_command`), `hub/commands.py`; окно — `app/ui/projects.py` бегло. Кода не менял. Каждая находка
+    воспроизведена: настоящие файлы и git во временной папке, настоящий `ProjectWatcher`, хаб тестов (`TestClient`,
+    изоляция `isolated_data_dir`, подставная модель `ToolProvider`); пробы лежали во временной папке сессии, в
+    репозиторий не вошли. Ни одна не чинилась: порядок и слово — за пользователем. Находки (важные — 1–3,
+    средние — 4–6, остальные — низкие):
+    1. Сломанный git проекта не даёт писать в его чат. `context.live_layer` (`hub/context.py` 258) и
+       `context.project_layer` (171) зовут `projects.git_status` без защиты; он бросает `ProjectError`, когда
+       `git status` кончился ошибкой при живом `rev-parse` (`is_repo` — истина), а при ответе дольше `GIT_TIMEOUT_S`
+       (15 с) — `subprocess.TimeoutExpired`. `ChatService.send` зовёт `_store_context` уже после записи сообщения
+       человека (`hub/chat.py` 292): исключение уходит из `send`, `POST …/messages` — 500, сообщение в чате есть,
+       модель не спрошена; так при каждой отправке, пока git не починят. Проба: `.git/index` затёрт мусором —
+       «git status failed: fatal: .git/index: index file smaller than expected» из `send`, в чате одна роль `user`,
+       модель спрошена 0 раз; `GET …/git` при этом отвечает 400 словами. Таймаут (очень большая папка без
+       `.gitignore`) — по коду, не воспроизводился. Предлагается: слой состояния и слой проекта собираются и без
+       git, со словами «git не прочитан: …» (как `watch.git_state`, который ловит `ProjectError`, `OSError` и
+       `TimeoutExpired`); `projects.tree` в `project_layer` — тоже с `TimeoutExpired`.
+    2. Правка файла, который держит другая программа, обрывает весь ответ. `_write_file` (`hub/chat.py` 1271–1275)
+       ловит у `changes.plan` только `ToolError` и `WriteError`; `changes._current` читает файл целиком, и файл,
+       открытый без общего доступа, даёт `PermissionError` — он доходит до `_run` (581–589): «chat run … crashed» в
+       журнале, `chat.error` «internal error», в чате остаётся ответ с вызовом без результата. Читающий инструмент на
+       том же файле отвечает модели «could not read» (`run_tool` ловит `OSError`). Проба: `CreateFileW` без общего
+       доступа на `src/app.py`, `edit_file` в «Доверенном» — `chat.error internal error`, роли `user, system,
+       assistant`, результата инструмента нет. Предлагается: `OSError` у `changes.plan` — результатом инструмента
+       («could not read …: файл занят другой программой»), ход идёт дальше.
+    3. Папка проекта, удалённая и созданная заново между двумя проверками, больше не наблюдается. `ProjectWatcher.
+       check` (`hub/watch.py` 252–275) сверяет только `is_dir`; `check_s` хаба — 5 с. Папку удалили и сделали снова
+       (`rm` + `git clone` в то же имя) или убрали и поставили на её имя другую — проект остаётся в `_watches`, а его
+       наблюдение смотрит на прежнюю папку (ручка закрыта `OnceEmitter` или ведёт к переименованной): до перезапуска
+       хаба нет `project.files` и `project.git`, версии не идут в историю, дерево в окне не обновляется. Проба:
+       настоящий `ProjectWatcher`, `rmtree` + `mkdir`, два `check`, затем запись двух файлов — событий нет, `watched`
+       содержит проект. Предлагается: в `check` сверять `(st_dev, st_ino)` папки с `_ids`; другой — `unwatch` +
+       `watch` и `project.files` с `more`, чтобы окно перечитало дерево.
+    4. Файл «только для чтения»: ошибка без слов и мусор в папке проекта. В `changes.write_atomic` (`hub/changes.py`
+       198–221) `shutil.copymode` делает временный файл «только для чтения», `os.replace` поверх файла «только для
+       чтения» — `PermissionError` (четыре попытки), и `os.unlink` в `finally` на таком файле падает так же: файл
+       `.имя.XXXX.localchat` остаётся рядом, по одному на каждую попытку (в историю не идёт — `history.looked`, но в
+       дереве и в `git status` виден, если не игнорируется). Модель читает «could not write …» (`_write_file` 1304),
+       а `PUT /v1/projects/{id}/file` редактора ловит только `Conflict` и `WriteError` (`hub/api/projects.py`
+       157–166) — 500; по коду то же у `POST /v1/history/{id}/restore` и `POST /v1/changes/{id}/revert`. Проба:
+       файл с признаком «только чтение», правка модели и сохранение окна — `PermissionError [WinError 5]`, в папке
+       два `.app.py.*.localchat`, файл прежний. Предлагается: отказ словами до записи («файл только для чтения»);
+       временный файл убирать, сняв с него признак; `OSError` записи в этих трёх вызовах — 422 словами.
+    5. Поиск не видит имена с точки. `search._ripgrep` (`hub/search.py` 103–113) запускает ripgrep без `--hidden`:
+       файлы и папки с точкой в начале (`.github`, `.gitlab-ci.yml`, `.eslintrc.json`) он пропускает, а дерево,
+       `find_files` и запасной обход `_walk` их видят. Проба: одно слово в `.github/workflows/ci.yml`,
+       `.eslintrc.json` и `src/a.py` — ripgrep нашёл только `src/a.py`, обход — все три. Модель на вопрос о CI
+       получает «no matches». Тесты этого не видят: `tests/test_search.py::test_search` идёт на обоих движках (без
+       `tools/ripgrep` в рабочей копии — для ripgrep пропускается), но имён с точки в его дереве нет. Предлагается:
+       `--hidden` (`.git/` уже исключён через `CACHES`; секретные файлы от модели по-прежнему прячут `_search` и
+       `_search_for_a_model`) и такие имена в дереве теста.
+    6. «Изменения»: правка файла не в UTF-8 показана «������». `GET /v1/changes/{id}` (`hub/api/changes.py` 61–63)
+       отдаёт `changes.diff`, который читает обе версии как UTF-8 с заменой; `history.diff` сперва переводит их
+       (`history._text` → `projects.decoded`). Проба: сохранение редактора в cp1251 «мир» → «всем» — в «Изменениях»
+       «-���» / «+����», в «Истории файла» та же правка по-русски; UTF-16 — так же, по коду. Записей модели не
+       касается (она пишет только UTF-8). Предлагается: для показа — `history.diff`.
+    7. Папку данных хаба можно добавить проектом. `projects.add_project` / `normalize_root` (`hub/projects.py`
+       77–97) не отказывают ни ей, ни папкам в ней; `private()` (190–194) для такого корня — ложь (так задумано для
+       копий «Песочницы» и полигона, которые там живут). Проба с `keep_private` на временную `data`: через
+       проект-родитель — отказ, как и должно; сама `data` и `data/logs` как проект — `read_file` отдаёт журнал,
+       `list_files` показывает `tokens/app.token` и `hub.db`, `secret_file("tokens/app.token")` — ложь (сам токен
+       в тексте замажет фильтр по `lct_`, журналы и остальное — нет). Добавляет проект только окно, то есть сам
+       человек. Предлагается: `POST /v1/projects` отказывает папке данных и её частям; копии хаба (`scratch`) —
+       как сейчас.
+    8. Изменения git файла, переименованного в секретное имя, идут модели. `_git_diff` (`hub/tools.py` 496–498) и
+       `_diff_for_a_model` (`hub/api/projects.py` 264–270) берут из `diff --git a/X b/Y` только `X`. Проба:
+       `settings.txt` в коммите, `git mv settings.txt .env`, правка, `git add`; `git_diff` со `staged` — раздел
+       «rename to .env» с его строками (явные ключи замазывает `clean`, остальное — нет). Предлагается: раздел
+       секретный по любому из двух имён.
+    9. Запасной поиск и файл не в UTF-8 и не в cp1251. В `search._walk` (`hub/search.py` 235–242) у цикла по
+       кодировкам нет ветки «ни одна не подошла» (байт 0x98): `content` не задан. Проба: такой файл первым —
+       `UnboundLocalError` (его не ловит ни `run_tool`, ни `_off_loop`), после другого файла — ему приписаны строки
+       предыдущего. Работает только без ripgrep: у установленной AFO и в основной рабочей копии он есть.
+       Предлагается: как в `projects.decoded` — `decode("utf-8", "replace")`.
+    10. `list_files` вглубь медленный. `tools._list_files` зовёт `projects.tree` на каждую папку, а `tree`
+        (`hub/projects.py` 270–308) каждый раз спрашивает `is_repo` и `git ls-files` по всему репозиторию. Проба:
+        12 × 8 папок — глубина 1: 0,04 с, 2: 0,46 с, 3: 3,9 с (108 вызовов `tree`; предел 300 строк — до трёхсот).
+        Окно платит то же за каждую раскрытую папку в `reload_tree`. Предлагается: один `git ls-files` на вызов
+        инструмента и на перечитывание дерева.
+    Не подтвердилось: история и «Изменения» проекта «только локально» для стороннего клиента — закрыто списком
+    `OUTSIDE_ROUTES` (`hub/api/deps.py`): 403. Не проверялось: QML режима (`ProjectView.qml`, `ProjectsPanel.qml`),
+    терминалы, карточки, связи, процессы, «Песочница»; настоящие модели не запускались. По коду, без пробы:
+    `search._ripgrep` читает вывод ripgrep, не разбирая поток ошибок, а срок `TIMEOUT_S` смотрит только на новой
+    строке — ripgrep, который молчит или захлебнулся ошибками, держал бы рабочий поток. DirectorIssues —
+    проблемы 139–148 (в ветке аудита они были 58–67; эти номера там же занял аудит «Студии»),
+    рекомендации В3–М3.
+  - 2026-12-04, жалоба пользователя (снимок «Установки»: gemma-3-4b-it F16 «ждёт пробного запуска», под ней «ждёт: на
+    видеокарте игра»): «у меня не было запушено игра но почему-то оно говорить что в системе игра нужно исправить и
+    нужно добавить принудительный запусе». У него 0.1.18.2 — там слова без имени программы. Разведка (база его AFO
+    только на чтение, `nvidia-smi`): в `gpu.games` — запомненные «игры» 43.6 — кроме CS2, Fortnite, Delta Force,
+    Minecraft (`javaw.exe` Modrinth) и его сборки `atmosstresstest.exe` лежат Telegram и движки AFO
+    (`realesrgan-ncnn-vulkan.exe`, `rife-ncnn-vulkan.exe`, `sd-cli.exe`, `audiocpp_cli.exe` — из
+    `%LOCALAPPDATA%\AFO\tools` и стенда). Причина: `GpuWatcher.check` запоминает игрой навсегда программу, которая
+    хоть одну секунду рисовала 3D на `BUSY_3D` (15 %), а `playing` считает запомненную игрой, пока она на карте; Telegram
+    на карте всегда, пока открыт. Папка `tools` AFO — не своя (`machine_facts` знает только Python и `engines`), и тем же
+    43.6 перевёл на встроенную графику свой `tools\enhance\detail\sd-cli.exe` («Улучшить ролик») и
+    `audiocpp_cli.exe` стенда (`gpu.moved`). Порция 11 «Стабилизации» (слово пользователя «Да, начинай» на план из пяти пунктов): подряд,
+    без его слова между шагами, один отчёт; каждый шаг с кодом — свой коммит и тест, падающий на прежнем коде; весь
+    pytest — в конце. Шаги:
+    1. Свои программы AFO: папка `tools` — своя (никогда не игра, не на встроенную графику); движки AFO по имени
+       (`sd-cli.exe`, `audiocpp_cli.exe`, `realesrgan-ncnn-vulkan.exe`, `rife-ncnn-vulkan.exe`) — где бы ни лежали,
+       нужны видеокарте и не игра; уже переведённые на встроенную графику возвращаются при следующем взгляде.
+       ✓ `341337a`: `machine_facts` — `app_home()/tools` среди своих (`own`, `afo`); `TOOL_ENGINES` — в `NEEDS_CARD`
+       («tool») и `OWN_ENGINES` (не игра для тишины); `ours(exe, facts)` — свой по имени или папке: `Watcher.check`
+       возвращает такие из `gpu.moved` (`Prefs.give_back_one`). Тест
+       `tests/test_gpu_prefs.py::test_afo_s_own_programs_are_never_a_game_and_never_moved` (настоящий реестр в ключе
+       теста): на прежнем коде папки `tools` нет среди своих.
+    2. Игра запоминается, только когда рисует на `BUSY_3D` три взгляда подряд (`GAME_LOOKS`; взгляд — раз в 30 с:
+       от минуты до полутора), не одну секунду.
+       ✓ `f0e1f9c`: `Watcher._drawing` — сколько взглядов подряд программа рисует; не рисовала на взгляде — счёт
+       сначала. Тест `tests/test_gpu_prefs.py::test_a_game_is_remembered_only_after_drawing_three_looks_in_a_row`: на
+       прежнем коде Telegram после одного взгляда — игра навсегда.
+    3. Запомненный список очищается один раз (миграция 070; при слиянии в main 2026-12-06 — 072): Telegram и движки уходят; игры Steam, Fortnite, Delta
+       Force и сборка из папки с «game» узнаются по папке, Minecraft — снова после полутора минут игры.
+       ✓ `ddb659b`: `hub/db/migrations/072_forget_remembered_games.sql` — `DELETE FROM settings WHERE key =
+       'gpu.games'`; `gpu.moved`, `gpu.choices`, `gpu.on` остаются. Тест
+       `tests/test_db.py::test_the_games_remembered_before_are_forgotten_once`. С этим коммитом — и план порции.
+    4. Программа, которая не игра, но сейчас рисует на `BUSY_3D`, держит фон AFO, только пока рисует, и называется
+       словами «сейчас нагружает видеокарту», не «игра» (проба, подбор).
+       ✓ `4192b79`: `known_game` — игра по тому, что о ней известно (списки, папки, AppStatus, Unity), не по рисованию;
+       строка наблюдателя — `game`; `on_card` — `{"kind": "drawing"}`, известная игра называется первой;
+       `model_install.DRAWING_WORDS` «ждёт: {name} сейчас нагружает видеокарту», у подбора — «Жду: {name} сейчас
+       нагружает видеокарту — замер начнётся, когда нагрузка спадёт.»; строка состояния без `game` (прежняя) — игра.
+       Тесты `tests/test_gpu_prefs.py::test_a_program_drawing_now_is_named_so_not_a_game` и строка подбора в
+       `tests/test_ui.py::test_tuning_by_measurement_in_the_models_sheet`: на прежнем коде Telegram — `game`.
+    5. «Запустить сейчас» у пробного запуска, который ждёт игру или чужую программу: проба идёт сразу, её ответ
+       засчитывается (без 48.9б4 для неё), до конца пробы — и после остановки чатом; чаты, «Студия» и отданная
+       «Выгрузить» карта по-прежнему первые. При нажатии окно говорит: если это правда игра, модели достанется меньше
+       видеопамяти.
+       ✓ `bb6b01c`: `Installer.forcible` — проба ждёт в `_card` игру, рисующую или чужую программу или тишину (не
+       отданную карту, чат, «Студию»); строка (`GET /v1/install/jobs`, `install.changed`) — `forcible`;
+       `POST /v1/install/jobs/<id>/now` (`Installer.now`) — в `_forced`: `_card` не смотрит `other` и тишину, `Played`
+       для неё нет; `_forced` держится через `_Deferred`, снимается в конце пробы; не ждёт так — 409 словами. Окно:
+       `install_view.NOW` первой кнопкой, при нажатии — слова о видеопамяти. Тесты
+       `tests/test_together.py::test_a_trial_waiting_for_a_game_goes_at_once_by_the_person_s_word` (настоящий хаб,
+       подставной llama-swap, игра на карте всю пробу) и кнопки строки в
+       `tests/test_ui.py::test_an_install_gone_from_the_config_and_one_waiting_for_the_card_say_so`: на прежнем коде
+       `forcible` и `now` нет.
+    ✓ Порция сделана (2026-12-04): все пять шагов — `341337a`, `f0e1f9c`, `ddb659b`, `4192b79`, `bb6b01c`. Весь pytest
+    (`--ignore=tests/test_computer.py`, под сторожем зависания) — одним прогоном за 62 минуты, без зависаний и сбоев:
+    прошли 1736, пропущен 1, упавших нет. Вживую (только чтение, настоящая RTX 5080, код порции): dwm, claude.exe и
+    Telegram на карте — не `playing`, `on_card` — никого. Не проверено: кнопка «Запустить сейчас» в настоящем окне и
+    проба настоящей модели после неё — только тестами (настоящий хаб, подставной llama-swap). У пользователя AFO
+    0.1.18.2: исправление дойдёт до него со следующим выпуском, до тех пор обход — закрыть Telegram. В GitHub — в
+    `main` при слиянии 2026-12-06 («Слияние в main»). Записи — в `DirectorIssues.md` (решения Р214, Р215; в ветке порции были Р120, Р121).
   - найдено при 45.5 (2026-11-25, стенд): очередь видеокарты AFO не видит чужую модель на карте — модель, которую
     держит другой llama-swap (у пользователя — его AFO на 8080 с gemma-4-26B, 15,8 ГБ), не игра, и проба Strata
     пошла рядом с ней: Windows вытеснила gemma из памяти карты, ответ Strata оборвался. Теперь это хотя бы не
@@ -4035,6 +4243,22 @@ LTX-2.3/2.5, HunyuanVideo 1.5, MiniMax-H3. Сначала без звука. Р�
     JPEG или WebP облачной модели переводится в PNG), «Закрыть», Esc или щелчок рядом — назад в чат. Подсказка
     над картинкой — «Щелчок — открыть крупно». Тест `test_a_chats_picture_opens_large_in_the_chat` (окно, мышь;
     сохранение — ответом диалога) на прежнем коде падает.
+  - найдено при Д0.1 (2026-12-07, `Design.md`): в реестре пользователя лежат 11 ключей
+    `HKCU\Software\AFO-tests\<uuid>\UserGpuPreferences` со списками программ (Steam, Telegram, AnyDesk…, у каждой
+    `GpuPreference=1`). Это своя «Графика» тестов: изоляция (`isolation` в `tests/conftest.py`) даёт каждому тесту
+    свой ключ и убирает его в конце теста; прогон, оборванный остановкой, `os._exit` или падением процесса, его
+    оставляет. Настоящую «Графику» Windows они не трогают (она — в другом ключе). Не чинилось.
+  - найдено при Д2.3 (2026-12-07, `Design.md`): «Как в системе» (тема и новая строка «Движение» в «Виде») по-английски
+    — «As in Windows», и так же на Mac, где система — macOS. Верно — «As in the system». Не чинилось.
+  - найдено при Д2.4 (2026-12-07): семь вложенных страниц настроек («Настройка моделей», «Установка моделей», «Первый
+    запуск», «Программы для агента», «Папки и сайты для агента», «Проверка системы», «Загрузка настроек») — внутри
+    нового окна, но старого вида: абзацы и свои кнопки, не строки и карточки (Д2.2). Поиск (Д2.6) находит их только
+    по заголовку. Не чинилось — работа размером с Д2.2.
+  - ✓ найдено при Д6.1 (2026-12-08, `Design.md`), тяжесть «мешает человеку»: ролик в окне (чат, «Студия»,
+    «Режиссёр») держал каждый свой кадр — память окна росла на 120–130 МБ в секунду, пока ролик 960×960 играл, и не
+    возвращалась, когда он убран. Причина — обработчик `videoFrameChanged(QVideoFrame)` в `VideoPlayer.qml`: кадр
+    уходил в JavaScript, и сборщик мусора QML его не брал. Исправлено (Д6.1б): `VideoSurface.frameShown` без кадра;
+    тест `test_a_playing_video_keeps_none_of_its_frames`.
 - Найдено проходом по всем переключателям окна (шаг 2 исправления после 0.1.15, 2026-11-17), не чинилось: пока над
   экраном агента карточка одобрения, низ экрана (панель «когда» под вводом) не прокручивается в вид — высота
   содержимого `column.height + 48` (`app/ui/qml/AgentView.qml` 161) не считает места карточки, а колонка сдвинута на
@@ -6464,6 +6688,11 @@ MuseTalk. Модели, от которых план 2026-11-18 отказалс
 ### Потом
 
 - Подсказка «подключите зарядку» на ноутбуке от батареи.
+- Файлы из облака в интернете (слово пользователя 2026-12-08: «нужна поддержка облачных файлов»): прикрепить к чату,
+  агенту, «Режиссёру» и «Студии» файл прямо из Google Диска, OneDrive и т. п. — вход в аккаунт, выбор файла,
+  скачивание. Сейчас берутся только файлы с диска; облачные папки на диске (OneDrive, Google Диск для компьютера)
+  работают, Windows сам скачивает файл при чтении. В работу над видом (`Design.md`) не входит; вид под это готовит
+  Д10.7 — строка файла с прогрессом скачивания.
 
 ### Открытое из аудита хаба 2026-11-10
 
@@ -6506,6 +6735,309 @@ MuseTalk. Модели, от которых план 2026-11-18 отказалс
 2026-11-18». Живая проверка на настоящих моделях — в конце этапа, по слову
 пользователя и после `nvidia-smi`; весь pytest — один раз в конце этапа (Правило 4). Пункты аудита — между этапами,
 по слову пользователя.
+
+### Открытое из аудита режима «Чаты» 2026-11-30
+
+**Исправлено 2026-12-05** — все Ч1–Ч21 и оба «замечено рядом»: «План исправлений аудита «Чатов»» ниже, что
+осталось — там же, «Найдено при исправлениях». Текст аудита оставлен, каким был записан.
+
+Слово пользователя: «изучи проект и сделай аудит режим чат», затем «Только запиши». Аудит — только чтением кода:
+хаб (`hub/chat.py`, `hub/api/conversations.py`, `hub/store.py`, `hub/attachments.py`, `hub/events.py`,
+`hub/api/events_ws.py`, `hub/retention.py`), шлюз (`hub/gateway/*`, `hub/fit.py`) и окно (`app/ui/controller.py`,
+`app/ui/rows.py`, QML беседы). Ничего не запускалось и не менялось, модели не загружались. Ни один пункт не начат:
+каждый — отдельное исправление по слову пользователя, сначала тест, падающий на нынешнем коде (Правило 3). Номера
+строк — на день аудита, перед правкой место сверить заново.
+
+Не проверено вживую — подтвердить тестом в первую очередь: Ч1 (отказ облачного сервиса — по его правилам), Ч4 (отказ
+llama.cpp — по тексту шаблона модели), Ч8 (llama.cpp пишет знак как есть — по знанию о нём), Ч21 (поведение Qt).
+
+Серьёзные — чат перестаёт работать или молчит:
+
+- Ч1 «Стоп» во время вызова инструмента у облачной модели ломает чат. Claude (так же Gemini и OpenAI Responses)
+  написал текст и начал вызов, человек нажал «Стоп»: вызовы ответа сбрасываются, а блоки сервиса с этим вызовом
+  сохраняются (`hub/chat.py` 828–829, 1771 — `raw` чистится только в ветке 824). Следующий запрос повторяет вызов
+  без результата (`hub/gateway/anthropic_provider.py` 272–273, 304–305; `_answer_open_calls` смотрит только
+  `tool_calls`) — сервис отказывает на каждое сообщение. То же после ответа, обрезанного по длине в вызове, когда
+  `MAX_CUTS` исчерпан. Тестов на «Стоп» с вызовом в `raw` нет.
+- Ч2 Ошибка в неоткрытом чате нигде не видна. `chat.error` рисует карточку только в открытом чате
+  (`app/ui/controller.py` 2016–2024), хаб ошибки сообщением не хранит: в чате остаётся вопрос без ответа и без
+  объяснения, текст — только в «Ленте». Набранное до ошибки тоже пропадает.
+- Ч3 Чат, открытый в момент конца ответа, зависает на «ответ идёт…». Снимок истории, прочитанный до конца ответа,
+  применяется после его событий: `messages.reset` стирает пришедший ответ, устаревшее `busy` возвращает чат в занятые
+  (`app/ui/controller.py` 1438, 1453–1457). «Занят» окно сверяет с хабом только при переподключении
+  (`_show_status` 1167–1172; `_set_conversations` 1237 только добавляет), поэтому лечит лишь «Стоп».
+- Ч4 Два сообщения человека подряд после сбоя. Запрос не удался (сообщение уже сохранено) или «Стоп» до первого
+  слова (пустой ответ в запрос не идёт, `hub/chat.py` 2096) — следующий запрос несёт `user, user`. Адаптеры Anthropic
+  и Gemini такие реплики склеивают, `wire_messages` — нет (`hub/gateway/openai_compat.py` 488–504). Шаблон Gemma 3
+  (она в каталоге AFO) требует чередования и отказывает — и так на каждом сообщении. Из моделей пользователя такой
+  шаблон только у gemma-3-12b (прочитаны заголовки файлов из `config.yaml` llama-swap).
+- Ч5 Длинный обычный чат упирается в окно модели навсегда. `fit` сокращает результаты инструментов и тексты длиннее
+  2000 знаков, ничего не убирает (`hub/fit.py` 174–186, 208); когда резать нечего, три одинаковых запроса и
+  «Разговор не помещается в модель» на каждое сообщение. Сворачивание старых ходов есть только у чата с целью.
+  Окно об этом предупреждает (`app/presenter.py` 262) — ограничение известное, но выхода, кроме нового чата, нет.
+  Рядом: поправка счёта (`scale`) живёт один ход (`hub/chat.py` 708). Вопрос пользователю: сворачивать старые реплики
+  в пересказ, как у «Цели», или оставить «начните новый чат».
+
+Средние:
+
+- Ч6 Пример вызова выполняется как настоящий. Локальная модель печатает описание инструмента (`parameters` — один
+  из принимаемых ключей) или пример в блоке кода — `text_calls` берёт это как вызов (`hub/gateway/text_calls.py`
+  49–55, `hub/gateway/openai_compat.py` 391–392); в «Доверенном» выполнится без вопроса. Инструменты есть у любого
+  чата с первого запроса.
+- Ч7 Удалённый чат остаётся в базе. `chat.message` пишется в таблицу `events` целиком (`hub/chat.py` 288, 1757, 1807;
+  `hub/events.py` 119–126), а события хранятся всегда (`hub/retention.py` 4–5): текст удалённого чата лежит в
+  `hub.db` и её копиях, база растёт примерно вдвое. Вопрос пользователю: стирать ли события чата при его удалении
+  (сейчас правило — «события хранятся всегда»).
+- Ч8 Знак перевода строки U+2028, U+2029 или U+0085 в ответе локальной модели рвёт поток: httpx 0.28.1 делит по нему
+  строку (`_decoders.py` 335), `json.loads` половины падает, а ловятся только ошибки httpx
+  (`hub/gateway/openai_compat.py` 338, 371–374) — «internal error», ответ потерян. Адаптеры Responses и Gemini
+  `ValueError` ловят.
+- Ч9 Ответ может кончиться без `chat.done`. Цикл шагов — `range(max_steps + 2)`; на последнем обороте «не помещается»
+  (`hub/chat.py` 775–781), оборванный в вызове ответ (820–827), запасная модель (787–793) или отказ делают `continue`,
+  цикл кончается молча: окну нет ни `chat.done`, ни `chat.error` — снова «ответ идёт…» (см. Ч3).
+- Ч10 Выбранная модель молча возвращается к прежней. Каждое перечитывание открытого чата — переподключение, щелчок по
+  нему же в списке, отказ «Продолжить» — ставит модель последнего ответа (`app/ui/controller.py` 1458–1459) и
+  сбрасывает ленту в начало (1438); следующее сообщение может уйти платной модели. При переподключении из «Проектов»
+  окно само переходит в «Чаты» (1404–1406).
+- Ч11 Нет состояния «отправляется». В новом чате второе сообщение, отправленное до ответа хаба на первое (с файлами —
+  секунды), создаёт второй чат (`app/ui/controller.py` 1729, 1763, 1818). Текст неудавшейся отправки возвращается
+  только в пустое поле открытого сейчас чата (`Composer.qml` 50).
+- Ч12 «Стоп» на DeepSeek, OpenRouter, OpenAI записывает расход с нулём входных токенов: счёт приходит последним
+  куском, который не читается (`hub/gateway/openai_compat.py` 397, 541–548) — бюджет недосчитывает; строка не
+  помечена `estimated`.
+- Ч13 Обрыв соединения посреди ответа теряет написанное. «Оборван» и «Продолжить» — только при чистом закрытии
+  потока; обрыв — `ProviderError`, набранное в `_consume` пропадает (`hub/gateway/openai_compat.py` 373–379).
+- Ч14 Текстовый файл в UTF-16 не принимается («не текст и не картинка»): нулевой байт в начале — отказ
+  (`hub/attachments.py` 136–137). Так пишет вывод `>` PowerShell 5.1.
+- Ч15 `fit` может вырезать середину задачи, которую модель сейчас выполняет: защищены последние 8 записей, а не
+  последнее сообщение человека (`hub/fit.py` 152, 180).
+
+Мелкие:
+
+- Ч16 Ложная «Ответ прервался: хаб остановился.» после обрыва связи при живом хабе: обычный конец ответа не снимает
+  отметку `_stale_runs` (`app/ui/controller.py` 871, 1168–1169, 2159–2169).
+- Ч17 Claude Code: «Стоп» до первого слова — `chat.done` с `message_id: None`, строка «отвечает» остаётся, следующий
+  ответ рисуется над вопросом (`app/ui/controller.py` 1975–1983).
+- Ч18 «Продолжить»: перечитывание чата во время дописывания показывает оборванную часть дважды; после `chat.error`
+  кнопка пропадает до нового открытия чата (`app/ui/controller.py` 1941–1942, 1438–1457).
+- Ч19 Картинки чата читаются с диска в цикле событий при каждом запросе (`hub/chat.py` 429, 752 → `_to_prompt` 2074,
+  2100 → `hub/attachments.py` 209–218): большие фото держат хаб (Правило 4, пункт 2).
+- Ч20 Enter в пустом поле переименования сохраняет пустое название (`RenameDialog.qml` 28–31); после первого
+  сообщения нового чата `currentChanged` не уходит (`_adopt`, `app/ui/controller.py` 1817–1826): F2 не работает,
+  цель, папка чата и доска задач для него не перечитаны.
+- Ч21 Список чатов прыгает наверх при начале и конце любого ответа: `App.chats` — простой список, каждое изменение
+  ставит модель заново (`Sidebar.qml` 389–397).
+
+Замечено рядом, вне обычного чата: `ChatService.start` (прогон агента) занимает чат не сразу, как `send` и `go_on`, а
+после нескольких `await` (`hub/chat.py` 471–488); `send` при сбое сбора контекста проекта оставляет сохранённое
+сообщение без ответа (292–300).
+
+Проверено и замечаний нет: два сообщения разом в один чат, удаление чата посреди ответа, «Стоп» при молчащей модели,
+повтор событий после переподключения, права других клиентов на чужие чаты и ленту (`/v1/feed` — только окну).
+
+### Открытое из аудита «Студии» 2026-11-30
+
+**Исправлено 2026-12-05** — все А1–А7 и Б1–Б19: «План исправлений аудита «Студии»» ниже, что осталось — там
+же, «Найдено при исправлениях». Текст аудита оставлен, каким был записан.
+
+Найдено аудитом «Студии» 2026-11-30 (просьба пользователя «изучи проект и сделай аудит режим студии»; его
+слово после отчёта: «просто запиши эти проблемы в документацию, потом будем по порядку делать»). Проверено
+чтением `hub/visual.py`, `hub/api/visual.py`, `hub/gpu_card.py`, `hub/director.py`, `hub/enhance.py`,
+`hub/sound.py`, `hub/sound_pieces.py`, `hub/retention.py`, `app/ui/visual_view.py`, `audio_view.py`,
+`film_view.py`, `enhance_view.py` и их QML; настоящие модели не запускались. Ничего не исправлено. Номера
+строк — на 2026-11-30 (`1f984a3`): перед работой сверить. Порядок — от самого вредного; делать по слову
+пользователя. DirectorIssues — проблемы 56–79.
+Подтверждено на стенде (подставной llama-swap `FakeDrawSwap`, окно без экрана с `FakeClient`; пробные тесты
+удалены, для каждого пункта нужен свой падающий тест):
+- А1. Окно, открытое сразу на «Студии», её не грузит. `Visual.load()` зовётся только из `onVisibleChanged`
+  (`StudioView.qml` 20), а при `ui/mode = studio` (`controller.py` 233) экран создаётся видимым — сигнала нет;
+  клиента в этот момент тоже нет (`load` молча выходит, `visual_view.py` 824), а `reload_all` (`controller.py`
+  882) `visual_view.load()` не зовёт. Стенд: `loaded False`, пока не уйти в «Чаты» и не вернуться. Тем же
+  путём: модель, поставленная из пустой «Студии», не появляется (лист — не смена `visible`); одна ошибка
+  `GET /v1/visual/models` — пустой экран без слов (оба обработчика `lambda _e: None`, 846–847).
+- А2. После перезапуска хаба кадр навсегда «рисую…». `_job` меняют только события `visual.changed`
+  (`visual_view.py` 1256); `Visual.start` (`hub/visual.py` 810) проваливает задания прямо в базе, без события;
+  `load()` обновляет `_recent`, но не `_job` (839); ответ «Стоп» с настоящим статусом выбрасывается (1084).
+  `busy` остаётся True: `pick` и `open_job` отказывают, «Повторить» не появляется. Стенд: после `reload_all`
+  и нового открытия «Студии» — `busy True`, «рисую». Лечит только перезапуск окна.
+- А3. «Собрать заново» стирает улучшенные ролики фильма. `_unlink(film_id, "*.mp4", target)` (`director.py`
+  1390, 528): маска `film-<id>-*.mp4` берёт и `film-<фильм>-<работа>.mp4` «Улучшить…» (`visual.py` 1826; 54.5
+  обещает хранить их, пока фильм есть), и прежнюю склейку — исходник (`how["source"]`) «Улучшить», которое ждёт
+  или идёт: оно кончится «исходного ролика уже нет». Строки `visual_jobs` остаются «done» без файла. Стенд:
+  после `_unlink` улучшенного файла нет. Рядом: `Director.remove` стирает файлы `film-<id>-*`, а строки
+  `visual_jobs` с этим `film_id` оставляет (в 062 нет внешнего ключа).
+- А4. Карта, оставленная фильму после картинки, не закрыта от чатов. «Снять» (`Visual.keep`, `visual.py` 1197),
+  пока рисуется картинка (карта взята `chats=False`): картинка кончилась — `_give` карту не отдаёт (`_kept`),
+  цикл работника (1552) `take` пропускает, и все сцены идут при `card.free` set, `card.model` — модель
+  картинки. Сообщение локального чата выгрузит модель видео посреди сцены (29.8). Стенд: у обеих сцен
+  `(holder, free, holding) = ('studio', True, False)`, без картинки — `('studio', False, True)`.
+- А5. Очистка удаляет рабочие папки идущего «Улучшить». `prune_copies` (`retention.py` 184–188) снимает каждую
+  пустую папку под `data/media`, а в `.<работа>.work` (`enhance.py` 807) пустыми до конца лежат `filmed`
+  «Камеры» (`torch_scripts/camera.py` 110, кадры пишутся на 190 — минут через двадцать), `drawn` VACE
+  (`replace.py` 111), `piece-out` и `large` (`_enlarge`). Очистка идёт при старте, каждые 6 ч (`PRUNE_EVERY_S`)
+  и по «Очистить сейчас». Стенд: пустая `filmed` рядом с кадрами после `prune_copies` исчезла. Тем же путём
+  может уйти пустая папка месяца, созданная до ожидания карты (`sound_pieces.py` 224).
+- А6. Очистка стирает файл, а запись остаётся «готово». Файлы `data/media` уходят через 90 дней и сверх 2 ГБ
+  (`retention.py` 220), строки `visual_jobs` и `sound_pieces` никто не трогает. Стенд: задание «done», `GET
+  …/file` — 404. У звука `pick` (`audio_view.py` 237) молча ничего не делает: ни плеера, ни слов.
+- А7. `seed` у `Image` и `Video` без границ (`hub/api/visual.py` 82, 113; у `Own` — `lt=2**31`). Стенд: `2**70`
+  — `OverflowError` в INSERT, ответ 500. Из окна не воспроизводится.
+Найдено чтением кода (стендом не проверено):
+- Б1. Две сцены с одинаковым «что слышно» и одной длины делят один файл: `_piece(film_id, "fx", sound_words,
+  round(length, 2))` (`director.py` 1140) без номера сцены. В конце `_takes` первый `os.replace` (1280) проходит,
+  второй — `FileNotFoundError`, не `SoundError`: «внутренняя ошибка хаба». Вторая сборка проходит.
+- Б2. После «Выгрузить» «Аудио» и сборка со звуком молча ждут. `Sound.working` (`sound.py` 215) берёт карту
+  через `take`, а при `card.given` тот ждёт `_back`; ни `POST /v1/sound/pieces` (`api/sound.py` 58), ни
+  `POST /v1/films/{id}/join` (`api/films.py` 187, без `ask_as`) не зовут `card.take_back()`, как
+  `Visual._persons` (`visual.py` 1247). Ждут до «Продолжить», работы «Студии» или сообщения локального чата.
+- Б3. «Переснять» теряет снятый дубль. `_take` (`director.py` 870–871) пишет сцене новый `job_id`, `filming`
+  и `file=""` фильму при постановке в очередь; «Стоп» — сцена `new`, сбой — `failed`, отказ `_spec` (867–869)
+  — `failed` ещё до съёмки. Прежний ролик остаётся только в списке «Студии». Нужно слово пользователя: вернуть
+  прежний дубль или оставить как есть.
+- Б4. «Говорит в кадре» остаётся после снятия диктора. `_speaking` (`director.py` 1053) отказывает сборке 422;
+  `change(voice="")` флаги `speaks` не сбрасывает; окно шлёт `speaks` только при выбранном голосе
+  (`film_view.py` 973), выключатель без голоса скрыт.
+- Б5. «Выгрузить» во время взгляда локального режиссёра не останавливает фильм. `_look` (`director.py` 911) и
+  `_fits` (1336) на время вопроса делают `unkeep()` — держателя нет, `give_away` останавливать некого; задача
+  `_shoot` несёт `ASKER = STUDIO` от `/shoot`, и следующий `video()` через `_persons()` забирает карту назад.
+- Б6. «Стоп» во время склейки со звуком ждёт ffmpeg. `stop()` (`director.py` 808–822) ставит событие и ждёт
+  задачу, а `ffmpeg.join` и `dub` его не смотрят (до 1800 с каждый); окно через 60 с пишет «хаб не отвечает»,
+  ролик всё равно собирается. Так же ждёт `close()` при остановке хаба.
+- Б7. «Прочитать» тот же текст снова даёт то же чтение: `speak` зовётся без `take` (`sound_pieces.py` 232),
+  зерно `SEED + 0` (`audio_cpp.py` 287), хотя описание модуля обещает другой звук. У музыки и звуков `take` —
+  `COUNT(*)` строк с теми же словами (128): после удаления одного следующий повторяет уже сделанный.
+- Б8. «Стоп» у части звука, которая ждёт движок, висит: `Sound.stop` (`sound.py` 184–187) ждёт задачу, а та
+  стоит в `async with self._engine` (151), пока первая часть качает audio.cpp.
+- Б9. ✕ в конце «Улучшить» даёт «готово»: `_enhance_job` (`visual.py` 1864) пишет `done`, не глядя в
+  `_stopping` (`_run` и `_run_video` смотрят). Этапы ffmpeg (`frames_out`, `cuts`, `scaled_frames`,
+  `from_frames`, `voice_track`) — `subprocess.run` без отмены: ✕ и остановка хаба их не прерывают.
+- Б10. `.<работа>.work` после убитого хаба остаётся навсегда: убирает её только `finally` самого `make`
+  (`enhance.py` 860); `Visual.start` правит лишь строки, `own_files` (`visual.py` 574) и `_files(media, "*/*")`
+  очистки её не видят. Программы RIFE, Real-ESRGAN, sd-cli, audio.cpp и ffmpeg запускаются без `winjob.Job`
+  (он только у движков на PyTorch) и переживают убитый хаб.
+- Б11. «Улучшить» и звук выгружают все модели (`POST /api/models/unload`: `visual.py` 1839, `sound.py` 207).
+  Карта взята `chats=True` — новые ответы ждут, но идущий ответ локального чата не ждётся. Обрывает ли его
+  llama-swap, не проверено: нужна живая проверка.
+- Б12. Образец с диска готовится в потоке окна и без уменьшения: `png_of` (`visual_view.py` 1062). Фото с
+  телефона — окно замирает; PNG больше 20 МБ хаб не берёт (422 pydantic), а `HubError(str(detail))`
+  (`hub_client.py` 86) показывает список с `input` целиком. То же при описании длиннее 4000 знаков и «что
+  слышно» длиннее 600: в окне предела нет (`StudioView.qml` 212, 368). В потоке окна и `choosePhoto`, и
+  `saveAs` фильма (`film_view.py` 846, 1027).
+- Б13. Превью прошлой картинки у новой работы: счётчик `_preview` (`visual_view.py` 179, 1246) не
+  сбрасывается, `pictureSource` (537) показывает его, пока `busy`; у видео — всю съёмку.
+- Б14. «Ещё вариант» делает то, что на переключателе, а не то, что на кадре (`again`, `visual_view.py` 927):
+  под роликом в режиме «Картинка» рисует картинку по его описанию, и наоборот. `failed` (547) это учитывает.
+- Б15. Удалённая картинка остаётся образцом: `_forget` (`visual_view.py` 1123) не чистит `_source` с её
+  `from_job`; «Нарисовать» — 404 «нет такой картинки».
+- Б16. «Нарисовать» из чата открывает не тот экран: `Composer.qml` 536 и `PictureViewer.qml` 53 ставят только
+  `App.mode = "studio"`, а «Аудио» (`Visual._mode`) и «Режиссёр» (`Films._kind`) остаются, как были.
+- Б17. Щелчок по «Последним» во время работы молчит: `pick` (`visual_view.py` 1145) при `busy` ничего не
+  делает и не говорит, миниатюры выглядят нажимаемыми.
+- Б18. `until_done` (`visual.py` 1316–1322) после «Стоп» читает базу без паузы: `wait_for(cancel.wait())`
+  возвращается сразу, пока задание не уйдёт из `queued`/`running`.
+- Б19. Мелочи, по одной строке: гонка ✕ и «Удалить» звука с работником, взявшим его (`sound_pieces.py` 147,
+  207 — нет `_stopping` и повторного чтения строки); `install` частей — проверка и запись через `await`
+  (`enhance.py` 673, `sound.py` 120): два «Скачать» разом; у фильма нет своей очереди (`director.py` 501–507) —
+  PATCH музыки во время сборки; ленты очереди и «Последних» получают список целиком (`StudioView.qml` 736,
+  824) — прокрутка сбрасывается; строка статуса обрезается, а причина сбоя только в ней (581); плеер «Аудио»
+  играет сам при каждом открытии (`AudioPlayer.qml` 23); `provider.pictures` и `blobs` окна не чистятся
+  (`visual_view.py` 856); ответ `GET /v1/films` кладётся без сверки `updated_at` (`film_view.py` 620);
+  черновик фильма остаётся после отказа «своей музыки» (894).
+
+### Открытое из аудита режима агентов 2026-11-30
+
+**Исправлено 2026-12-05** — все #1–#14: «План исправлений аудита «Агентов»» ниже, что осталось — там же,
+«Найдено при исправлениях». Текст аудита оставлен, каким был записан.
+
+Слово пользователя 2026-11-30: «изучи проект и сделай аудит режим агенты», затем «напиши все находки в
+документации». Аудит — только чтение: в коде ничего не менялось, исправлений нет. Прочитаны `hub/agents.py`,
+`hub/delegate.py`, `hub/autonomous.py`, `hub/agent_tools.py`, `hub/api/agents.py`, нужные места `hub/chat.py`,
+`hub/approvals.py`, `hub/web.py` и `app/ui/agents.py`. Не прочитаны: экраны QML режима (`AgentView.qml`,
+`AgentComposer.qml`, `AgentsSheet.qml`, `AgentAccessSheet.qml`, `SettingsAgentSheet.qml`), `app/ui/autonomy.py`,
+`hub/computer.py`, `hub/programs.py`, `hub/mail.py`, `hub/memory.py`, `hub/schedule.py`.
+
+Как проверялось: #1–#7 — временным файлом тестов на настоящем хабе в процессе (фикстура `hub` из
+`tests/test_tools.py`, подставные модели `ByTask`, `ToolProvider`, `Scripted`); файл в репозиторий не вошёл. #8–#14 —
+только чтением кода, не запускались. Номера строк — на коммите `1f984a3`; перед исправлением каждое место смотреть
+заново. Ни один пункт не исправлен; каждый — по слову пользователя, сначала план без кода.
+
+Подтверждено запуском:
+
+- #1 Обычная остановка хаба ломает пакет задач координатора. `ChatService.stop` ставит «Стоп» каждому идущему
+  ответу (`hub/chat.py` 447), а координатор отдал этот же флаг своему пакету (`hub/chat.py` 1166). Задача, которая
+  ещё ждёт, видит флаг и пишет себе `cancelled` (`_batch_task`, `hub/agents.py` 1143–1147) — как при «Стоп»
+  человека; `chat.stopping` там не смотрится. Идущая задача остаётся `running` (`_record_end` при остановке хаба
+  ничего не пишет, 1573). Доска этого мига становится ответом на вызов `delegate_tasks`. После запуска хаба
+  `_resume_batch` доводит только идущие задачи, неотвеченного вызова не находит и говорит координатору
+  `BATCH_RESUMED` — «доска теперь ответ на вызов», а в ответе старая доска. Проверка: пакет a и b (b после a), a
+  идёт, `chat.stop()` — b стала `cancelled`, ответ на вызов «2 tasks: 1 cancelled, 1 running»; после
+  `agents.start()` a доделана, b так и не шла, координатор кончил `done` со старой доской. Этап 61.5 обещал
+  обратное («Хаб снова останавливается — пакет ждёт следующего запуска»); его тесты ставят состояние «хаб
+  остановился» вручную (`_stopped_in_a_batch`, `tests/test_agents.py` 1010), через настоящую остановку не идут.
+- #2 Агент в «Полном» без вопроса обращается к этому компьютеру и домашней сети. `http_request` (`_http`,
+  `hub/agent_tools.py` 396–431) адрес не проверяет: чтение страниц отказывает адресам этого компьютера и местной
+  сети (`addresses`, `_local`, `hub/web.py` 78–105), скрипт в контейнере к ним не ходит, а здесь запрета нет. В
+  «Полном» карточки нет (`_decision`, `hub/chat.py` 1665; `beyond_full`, `hub/approvals.py` 274, такой запрос не
+  отказывает). Проверка: `POST http://127.0.0.1:<порт>/api/models/unload` в «Полном» дошёл до местного сервера,
+  модель прочитала ответ; в «Авто» была карточка, запрос не ушёл. Чем опасно: текст со страницы или из письма
+  может велеть агенту обратиться к llama-swap (без пароля), роутеру, другим программам этого компьютера.
+- #3 Лимит денег агента считается заново на каждый круг проверки задачи. Каждый круг — новый запуск
+  (`_rounds`, `hub/agents.py` 1244), а `_begin` даёт ему пределы с нуля (`Limits`, 1542–1543); потраченное считает
+  `RunTotals` одного запуска (`hub/chat.py` 705, сверка — 875). Проверка: лимит $0,02, условие, которое не
+  проходит, — три круга, потрачено $0,072, прогон `done`. Деньги пакета (`_short_of_money`, 677) держат под
+  задачу один её лимит, а она может потратить до трёх (`ROUNDS`). То же с шагами и минутами.
+- #4 Одна неверная настройка от модели кончает всю задачу словами «internal error». `AgentToolbox.handle` ловит
+  только свои ошибки и `OSError` (`hub/agent_tools.py` 390–393). `int(…)` у `timeout_s` (366) и `urlsplit` в
+  `host_of` (305) дают обычный `ValueError` — он уходит в `_run` (`hub/chat.py` 586), и прогон кончается ошибкой;
+  модель не узнаёт, что не так, вызов остаётся без ответа. Проверка: `url` «http://[::1» и `timeout_s` «1 minute» —
+  оба прогона `error`, «internal error», после трёх запросов к модели. Не проверено: `httpx.InvalidURL` при
+  отправке (424 ловит `httpx.HTTPError`).
+- #5 Одна задача (`delegate_task`) после перезапуска хаба делается дважды. `AgentRunner.start` продолжает оба
+  прогона сразу (`hub/agents.py` 787): для пакета есть `_resume_batch`, для одной задачи — ничего. Вызов
+  координатора без ответа получает «not run: the run stopped before this call» (`_answer_open_calls`,
+  `hub/chat.py` 2166), и модель выдаёт задачу снова; прежний подагент тем временем доделывает свою, его ответ
+  никому не идёт. Проверка: два прогона одной задачи, оба `done`. Оба могут писать в проект: у одной задачи
+  копии («Песочницы») нет.
+- #6 Пока пакет идёт после перезапуска хаба, «Применить всё» и «Отбросить всё» не отказывают. Сторож
+  `busy_tasks` (`hub/agents.py` 1427–1428; `_tasks_settled`, `hub/api/agents.py` 141) смотрит только идущие ответы
+  (`ChatService.busy`). В обычном пакете занят сам координатор; после перезапуска он не запущен, пока пакет не
+  кончится, а задача в очереди к видеокарте (`_waiting`) или на проверке в `busy` не числится. Проверка: очередь
+  видеокарты занята, задача b `queued` — оба запроса ответили 200 вместо 409. Чем опасно: копии готовых задач
+  уйдут из-под задач, которые начнутся с них (`_seed`), и из-под идущей проверки.
+- #7 Проект убран из AFO — агент с ним сломан. `remove_project` (`hub/projects.py` 142) профили не трогает:
+  `agent_profiles.project_ids` хранит id строкой JSON. Запуск агента — 404 «no such project» (`create_run`,
+  `hub/agents.py` 286), автономная задача с ним — то же, сохранение профиля как есть — 422 «unknown project»
+  (`check_profile`, 168). В окне галочку не снять: `projectChoices` (`app/ui/agents.py` 163) показывает только
+  существующие проекты, а в черновике id остаётся и уходит при каждом сохранении. Проверка: все три отказа
+  получены. Остаётся удалить агента и создать заново.
+
+Найдено чтением, не запускалось:
+
+- #8 Пауза автономного агента не переживает перезапуск хаба. Она только в памяти (`Autonomy._resumed`,
+  `hub/autonomous.py` 395, 907); в `agent_runs` её нет. `AgentRunner.start` продолжает каждый `running` прогон —
+  после обновления AFO или перезагрузки агент на паузе пойдёт работать сам.
+- #9 Ожидание человека идёт в лимит минут. Срок — один миг вперёд от начала (`_begin`, `hub/agents.py` 1542), а
+  сверяется после шага (`hub/chat.py` 873): пауза, вопрос агента, карточка разрешения срок не двигают. Агент
+  спросил, человек ответил через час — следующий шаг кончится «the task's time limit was reached».
+- #10 После перезапуска хаба пределы прогона начинаются с нуля, а потраченное до остановки в прогон не
+  записано: `_record_end` при остановке хаба выходит до записи шагов и денег (`hub/agents.py` 1573), `_begin`
+  даёт новые `Limits` (1542). Родственно #3.
+- #11 Имя ключа в `http_request` не читается. Описание инструмента говорит «`key`: имя ключа», а берётся первый
+  ключ, чей сайт подошёл (`hub/agent_tools.py` 412); `check_keys` (161) два ключа одного сайта принимает — второй
+  использовать нельзя. И ключ уходит на свой сайт, даже когда модель его не называла.
+- #12 Окно, мелочи (`app/ui/agents.py`): у `git_log`, `web_search`, `ask_user` нет русских названий в
+  `TOOL_LABELS` (30) — в листе агента они показаны как есть; число шагов или минут вне пределов молча не
+  берётся (`setField`, 234–237): в поле одно, сохраняется прежнее; «Запустить» берёт сохранённого агента, а не
+  черновик на экране (`startRun`).
+- #13 Планировщик на локальной модели при облачной модели прогона идёт мимо очереди видеокарты. `_launch`
+  решает, вставать ли в очередь, по модели прогона (`hub/agents.py` 1515), а первый запрос делает планировщик
+  (1547). Рядом с другим локальным прогоном llama-swap будет менять модели на каждом запросе.
+- #14 Правка плана человеком тратит предел новых планов агента: `edit_plan` (`hub/autonomous.py` 916) пишет
+  новую версию, а предел считается по номеру версии (444). Три правки человека — и агент свой план сменить
+  не может.
+
+Порядок, предложенный пользователю: #1 и #2 первыми (первая теряет работу при каждом обновлении AFO, вторая —
+дыра в защите «Полного»), затем #3, #4, #7, потом остальное.
 
 ### Исправление 0.1.12: модели, которые не запускались
 
@@ -6569,6 +7101,213 @@ block size 32 does not divide n_embd_head_v=72» (голова V — 72), у gem
   `test_a_refusal_after_the_loading_banner_is_an_error_not_an_empty_answer`, `test_openrouter_takes_each_models_efforts`,
   `test_the_catalog` (OpenAI), `test_a_chat_template_that_refuses_in_plain_words`,
   `test_the_depth_menu_offers_what_the_model_takes`.
+
+### Открытое из аудита «Настроек» 2026-11-30
+
+**Исправлено 2026-12-06** — все Н1–Н70: «План исправлений аудита «Настроек»» ниже, что осталось — там же,
+«Найдено при исправлениях». Текст аудита оставлен, каким был записан.
+
+Слово пользователя 2026-11-30: «Изучи проект и начни аудит настройки все пункты», затем «Только запиши». Аудит — только
+чтением кода: все девять разделов «Настроек» (`SettingsSheet.qml` и его листы) и окна, которые из них открываются
+(«Подключения», «Программы для агента», «Папки и сайты для агента», «Перенос», «Проверка системы», общие поля «Настройки
+моделей»). Ничего не исправлено; в окне и на стенде находки не воспроизводились. Пометка «(сверено)» — место перечитано
+вторым проходом; остальные записаны по одному чтению. Перед исправлением каждую находку проверить заново: номера строк
+уползают. Не разбирались: запуск и подбор локальной модели в «Настройке моделей» (`launch*`, `tune*`, `speedUp`), окно
+установки моделей, мастер первого запуска. Исправлять — по слову пользователя, по одной находке: план без кода, падающий
+тест, правка.
+
+Главные:
+
+- Н1 (сверено) Перенос: пути «Запуск llama-swap» и «Конфиг llama-swap» из файла принимаются по одному `is_file()`
+  (`hub/portable.py` 473–488) — без расширения, абсолютности и разбора конфига, которых требует `hub/api/autostart.py`
+  58–96. Строка предпросмотра без ⚠, часть «Хаб» не под паролем. Не-exe запускается как `cmd /c <файл>` при следующем
+  старте хаба (`hub/autostart.py` 364–367), если в том же файле `llama_swap_autostart: true`. После смены конфига
+  каталог моделей не перечитывается.
+- Н2 Перенос: классы инструментов MCP-сервера из файла ставятся молча (`hub/portable.py` 570–571), в предпросмотре
+  только команда; класс `read` выполняется без вопроса (`hub/chat.py` 1514–1531).
+- Н3 (сверено) Перенос: имя поставщика в `connections.chosen` не проверяется, ключ записи — `"models." + provider`
+  (`hub/portable.py` 522–526, `hub/connections.py` 256–261). `{"tool_probe": [...]}` затирает `models.tool_probe`, и
+  `GET /v1/models` отвечает 500 (`hub/api/models.py` 22).
+- Н4 (сверено) «Запас памяти»: поля привязаны к `Installer.reserve`, чей сигнал — общий `changed`
+  (`app/ui/install_view.py` 651). Он идёт каждую секунду загрузки модели (`install.progress`, 1633–1648) и после каждого
+  сохранения (1056–1060) и пишет сохранённое число поверх набранного. При загрузке модели запас не изменить; при быстром
+  вводе второго поля «10» может стать «30» (в пределах 0–32) и сохраниться. `SettingsModelsSheet.qml` 46, 54. Тесты
+  зовут `setReserve` напрямую, в поля не печатают.
+- Н5 (сверено) «Папки и сайты для агента»: окно шлёт список целиком из своей копии; копия начинается пустой
+  (`app/ui/autonomy.py` 200), ошибка чтения молчит (555). Лист открыт, пока хаб не ответил, — «Добавить папку…» заменяет
+  сохранённый список одной папкой, «Сохранить сайты» — пустым. Два быстрых изменения: второе строится из копии до ответа
+  на первое и отменяет его. Повтор папки даёт дубль (`D:/Docs` из QUrl против `D:\Docs`, 567–568). Событие
+  `agent.access` окно не слушает.
+- Н6 (сверено) Ключи API агента: прежняя запись ищется по сырому имени (`hub/api/agents.py` 399), а хранится имя после
+  `re.sub(r"[^a-z0-9_]", "_", …)` (`hub/agent_tools.py` 166); повторы не убираются. «погода» и «задачи» обе становятся
+  `______`, один секрет на две записи: на первый сайт уходит ключ второго. Пересохранение `weather-api` с новым адресом
+  оставляет старую запись `weather_api` — старый адрес получает новый ключ.
+- Н7 (сверено) «Файлы с секретами — никогда»: `folder_read` спрашивает `is_secret_file(path.name)` (`hub/agent_tools.py`
+  216) — только имя; правила по папкам (`.ssh`, `.gnupg`, `.docker/config.json`, `.kube/config`; `hub/secret_filter.py`
+  89–90) не срабатывают. Папка пользователя `C:\Users\<имя>` принимается целиком (143).
+- Н8 (сверено) Видеокарта: `check()` читает «включено» до осмотра (не короче 1 с), а список переведённых — после
+  (`hub/gpu_prefs.py` 674, 683, 688, 701); `set_on` и `give_back` (733–762) пишут мимо её замка. «Вернуть как было»
+  посреди осмотра (он идёт каждые 30 с и при открытии листа): реестр возвращён, записи стёрты, а осмотр с устаревшим
+  «включено» переводит программы снова; окно говорит «возвращена как была».
+- Н9 Переключатели после неудачного запроса остаются в нажатом положении: `OnOff.qml` 6–8 не сверяется, `setAutostart`
+  (`app/ui/controller.py` 975) и `Gpu.setOn` (`app/ui/gpu_view.py` 105–106) при ошибке не шлют сигнал. Касается
+  `autostartLogin`, `trayLogin`, `autostartLlamaSwap`, `gpuOn`.
+- Н10 Смена конфига llama-swap при работающем llama-swap (`hub/api/autostart.py` 85–93): хаб читает и пишет новый файл
+  (`config_path()`), llama-swap следит за старым (`--config` только при запуске, `hub/autostart.py` 372). Установка
+  моделей и настройки запуска уходят в файл, который никто не читает; окно говорит только «Конфиг llama-swap: …».
+- Н11 (сверено) «Программы для агента»: «Не решённая — то же, что запрещённая» (`app/ui/programs.py` 142; так же
+  `ProgramsSheet.qml` 18, `NewProgramPopup.qml` 111–112), а в «Полном» не решённой программой агент управляет
+  (`hub/computer.py` 216–219, D56). Неверен текст, не поведение.
+- Н12 (сверено) Свои цены модели: окно не шлёт `prices_asof` (`settings_of`, `app/ui/model_setup.py` 156–212), хаб
+  ставит сегодняшнюю дату при каждом сохранении (`hub/model_settings.py` 196–197). Смена имени модели «освежает» старые
+  цены, строка «старше N дней, сверьте» пропадает.
+
+«Язык и вид», «Модели», «О программе»:
+
+- Н13 Изменённый запас памяти не доходит до мастера и поиска: после сохранения перечитывается только каталог
+  (`app/ui/install_view.py` 1059–1060); модели мастера берутся один раз за жизнь окна (`app/ui/setup_view.py` 229),
+  результаты поиска и открытый репозиторий остаются прежними.
+- Н14 Отказ хаба по запасу (9 при пределе 0–8) оставляет «9» в поле; правка второго поля шлёт и его — снова отказ, с
+  текстом про первое (`install_view.py` 1063–1065).
+- Н15 Хаб не отвечает: поля запаса пусты без объяснения; уход из поля даёт «Запас памяти — число гигабайт…»
+  (`install_view.py` 1026, 1032–1036).
+- Н16 Обновление: `check()` меняет найденную версию, не трогая скачанную (`hub/release.py` 232–235). При скачанной
+  0.1.19 вопрос «Установить AFO 0.1.20?» (`app/ui/release_view.py` 144), ставится 0.1.19; новую не скачать до установки
+  старой.
+- Н17 «Проверить обновления»: нет отметки «идёт» и защиты от повтора (`release_view.py` 119–132). При медленном GitHub —
+  30 с тишины, затем «хаб не отвечает»; четыре щелчка занимают все четыре потока окна (`app/tasks.py` 75).
+- Н18 Без связи с хабом кнопки «О программе» молчат, автопроверка показана «вкл» (`release_view.py` 103, 119–123).
+- Н19 (предположение) Установка обновления: за установщиком никто не следит. Вышел раньше, чем остановил хаб, — лист до
+  перезапуска хаба пишет «Ставится AFO…» без кнопок; `pending.json` пишется до запуска (`hub/release.py` 291–300).
+- Н20 Смена языка: `set_language` идёт в потоке окна (`controller.py` 2317–2321, по замыслу «сейчас, не в фоне»); хаб
+  молчит — окно стоит до 30 с.
+- Н21 (предположение) Смена языка: новая AFO стартует раньше, чем прежняя записала, что завершилась (`app/ui/main.py`
+  250–251, `common/crashes.py` 63–75), — возможна ложная запись о сбое.
+- Н22 Версия в «О программе» — окна, состояние обновления — хаба: после `git pull` с перезапуском одного окна «AFO
+  0.1.19» и «Есть 0.1.19 — у вас 0.1.18» (`SettingsAboutSheet.qml` 14, `hub/release.py` 217–218).
+- Н23 (предположение) Два быстрых «вкл/выкл» автопроверки идут параллельными запросами без очереди (`release_view.py`
+  155–156).
+
+«Настройка моделей», общие поля:
+
+- Н24 Настройки другой модели не прочитались — черновик остаётся от прежней (`open` и её `failed`, `model_setup.py`
+  1456–1477): правка и «Сохранить» запишут чужие настройки этой модели.
+- Н25 «inf» в целом поле: `int(inf)` — `OverflowError`, а `save` ловит только `ValueError` (`model_setup.py` 81–94,
+  1511–1517) — щелчок без ответа; в цене — английская ошибка библиотеки.
+- Н26 `prices_asof` из файла не проверяется (`hub/model_settings.py` 153), а окно разбирает его через
+  `date.fromisoformat` (`model_setup.py` 112): файл с неверной датой ломает подзаголовок листа.
+- Н27 `PUT /v1/model_settings` и импорт: `roles` не словарь — 500 вместо 422 (`hub/api/model_settings.py` 79, 236–240).
+- Н28 Ответ на «Сохранить» затирает набранное, пока запрос шёл (`_show` в `done`, `model_setup.py` 1520–1522).
+
+«Автономный агент» и «Подключения»:
+
+- Н29 Чтение папок агента идёт под единственным замком базы (`hub/db/database.py` 34–39); `folder_read` читает файл
+  целиком (`path.read_bytes()[:READ_MAX]`, `hub/agent_tools.py` 218). Большой файл или недоступная сетевая папка держат
+  весь хаб.
+- Н30 (предположение по тайм-аутам) Сохранение ключа поставщика ждёт пересмотра каталога всех поставщиков подряд
+  (`hub/api/connections.py` 226); окно сдаётся через 30 с — ключ сохранён, а лист пишет «хаб не отвечает».
+- Н31 Отказы хаба по-английски после русского «Не сохранено:»: `hub/schedule.py` 57, `hub/agent_tools.py` 141–156,
+  `hub/api/agents.py` 404, `hub/api/programs.py` 81, `hub/api/mail.py` 57, `hub/mcp_client.py` 111–137, «llama-swap did
+  not unload» (`hub/api/models.py` 72); при переносе — тексты `AgentError`, `McpError`, `ScheduleError`, `MailError`.
+- Н32 Ошибки проверки FastAPI показываются сырым списком вместе с введённым (`app/hub_client.py` 84–86): порт «abc»,
+  длинное имя MCP; файл ключа от 20 000 символов до 64 КБ — целиком красным в листе; пароль длиннее 200 знаков —
+  открытым текстом.
+- Н33 Набранное остаётся после закрытия листа: `unlockPassword`, `newPassword`, поля смены пароля, `mailPassword`,
+  `keyValue`, `mcpNewEnv` (листы — постоянные объекты, `Main.qml` 280). После «Закрыть» строки ещё показывают «задан ·
+  …abcd» (`app/ui/connections.py` 256–261).
+- Н34 Поля чистятся по щелчку, не по успеху. Через 10 минут простоя «Сохранить» отвечает «Подключения закрылись», а
+  вставленный ключ уже стёрт (`ConnectionsSheet.qml` 190, 359–360; `McpSection.qml` 253–256; `MailSection.qml` 93;
+  `KeysSection.qml` 68).
+- Н35 Тихие часы: отказ хаба оставляет «abc» в поле; пока оно там, не сохраняются ни второе поле, ни «вкл/выкл»
+  (`SettingsAgentSheet.qml` 47, 61, 67). «с 08:00 до 08:00» принимается, но ничего не держит (`hub/schedule.py`
+  107–118), а окно и трей пишут, что часы включены.
+- Н36 Набранное стирается по общему сигналу, как в Н4: поля тихих часов — на каждое событие `schedule.*`
+  (`app/ui/schedule_view.py` 223–228), список сайтов — на каждый старт и конец прогона агента (`autonomy.py` 549).
+- Н37 Ночные сообщения Telegram: список вынимается до отправки (`hub/telegram.py` 286–288) — первая ошибка сети теряет
+  остальные, с запросами разрешений; список живёт только в памяти.
+- Н38 «Проверить» подключение: при ошибке вызова «Проверяю…» остаётся навсегда (`app/ui/connections.py` 311, 209–217).
+- Н39 «Подключения» при неработающем хабе — пустой лист (`connections.py` 104–105, 233).
+- Н40 Сайты: «Список сайтов сохранён» говорится до ответа хаба (`autonomy.py` 595–596); кириллические и `xn--` адреса не
+  принимаются (`agent_tools.py` 155); одна неверная строка отклоняет весь список.
+- Н41 Одна пропавшая папка (флешка, NAS) не даёт изменить остальные: `check_folders` проверяет весь список
+  (`agent_tools.py` 138–141).
+- Н42 Мелочи: два встречных решения о программе идут без очереди (`app/ui/programs.py` 223); файл ключа читается в
+  потоке окна (`connections.py` 285–288); команда MCP с ключом в аргументе лежит в `hub.db` и в событии `mcp.added`
+  открыто; Enter в поле значения обходит защиту кнопки от повтора (`ConnectionsSheet.qml` 182).
+
+«Запуск», «Трей и видеокарта», «Хаб»:
+
+- Н43 «Перевести на встроенную» у программы, которой графику уже выбрали в Windows: `move` возвращает False, `choose` на
+  это не смотрит (`gpu_prefs.py` 151–152, 754–755). Ничего не записано, ошибки нет, строка говорит «переключатель
+  выключен».
+- Н44 «Вернуть как было» сравнивает всю строку реестра и стирает запись в любом случае (`gpu_prefs.py` 187–193). Если
+  Windows дописала своё поле, `GpuPreference=1` остаётся, а программа уходит из списка — вернуть её из AFO уже нельзя
+  (сторона Windows — предположение).
+- Н45 Реестр и база — две записи: хаб убит между ними — остаётся ничей `GpuPreference=1` (`gpu_prefs.py` 154–161) или
+  записи без значения (186–193); показанное с реестром не сверяется (706, 714–719).
+- Н46 «Хаб сам запускает llama-swap, если тот не отвечает» работает только при старте хаба (`hub/server.py` 503,
+  `hub/setup.py` 298): упал посреди работы — не поднимется, подсказки нет.
+- Н47 При переменной окружения `LOCALCHAT_LLAMA_SWAP_CONFIG` или `_START` кнопка «Выбрать…» молча ничего не меняет;
+  выбор при этом сохраняется, а «По умолчанию» скрыта (`hub/llama_config.py` 113–114, `hub/autostart.py` 193–194,
+  391–401).
+- Н48 «Хранение»: отказанное число остаётся в поле, одно поле блокирует другое; пределы (7–3650 дней, 0,1–1000 ГБ) видны
+  только в ошибке; без связи с хабом — «дни — целое число…» (`controller.py` 932–936, `SettingsHubSheet.qml` 63, 71).
+- Н49 «Сейчас: …» в «Хранении» и состояние «Запуска» — на момент подключения окна (`controller.py` 904, 906); при
+  открытии листа не перечитываются.
+- Н50 Очистка удаляет метки контрольных точек целей, которых нет в базе этого хаба (`hub/checkpoints.py` 121–131): у
+  двух копий AFO с общим проектом одна стирает точки другой. `update-ref -d` стоит вне `try` — «Очистить старое сейчас»
+  отвечает 500 после уже сделанной очистки.
+- Н51 (предположение) «Очистить старое сейчас» на большом хранилище: окно сдаётся через 30 с («хаб не отвечает»),
+  очистка идёт дальше.
+- Н52 «Остановить хаб и выйти»: вопрос говорит только «Идущие ответы прервутся» (`controller.py` 1627). llama-swap с
+  моделью остаются в видеопамяти (`shutdown()` без `everything`, 1621), картинки и звук «Студии» падают, загрузки и
+  ролики встают на паузу.
+- Н53 «Выгрузить локальную модель» в листе — без вопроса (в боковой панели вопрос есть): обрывает идущий ответ
+  (`controller.py` 1122–1123).
+- Н54 Строка раздела: при выключенном переключателе «программы — на видеокарте», хотя переведённые остаются на
+  встроенной (`SettingsSheet.qml` 130–131); без второго адаптера список и «Вернуть как было» скрыты, а записи и значения
+  в реестре остаются.
+- Н55 Скрипт запуска с `&` в пути не запускается: `["cmd", "/c", str(script)]` (`hub/autostart.py` 367).
+- Н56 `GET` и `PUT /v1/autostart`: `is_file()`, реестр и `read_text` — в цикле событий (`hub/api/autostart.py` 38–51,
+  82, 89); путь длиннее 400 знаков даёт сырую ошибку.
+- Н57 (сверено) «Проверить систему»: `drives()` (`GetDiskFreeSpaceExW`, `CreateFileW`), `f.exists()` по файлам моделей,
+  `config.read_text` и реестр — прямо в цикле событий (`hub/diagnostics.py` 161–219). Спящий жёсткий диск просыпается
+  несколько секунд — хаб на это время стоит. `port_taken` там же уже вынесен в поток.
+
+«Перенос настроек», остальное:
+
+- Н58 Не переносятся: язык, крестик и пункты трея, автопроверка обновлений, автоподбор (`tune.auto`), свои настройки
+  моделей «Студии» (`visual.own`), заметки и подтверждённые связи проектов, описания ключей агента, дописывание кода.
+  Запас памяти, порты и записи о видеокарте переноситься и не должны.
+- Н59 Правило проекта `command` или `write` (любая команда, любая правка) показано голым словом (`portable.py` 248–249).
+- Н60 «Ключей в файле нет» для команд и адресов MCP держится на образцах: не вырезаются `--api-key 9f8a…` через пробел,
+  `--token=` из одних букв, секрет в пути адреса, `?key=…` (`portable.py` 604–620).
+- Н61 Загрузка заменяет записи целиком: файла без общего системного промпта хватает, чтобы стереть здешний; роль с
+  моделью, которой тут нет, показана «пропущено», а здешняя роль снимается (`portable.py` 143–145, 160). Текст листа
+  обещает, что ничего не удаляется.
+- Н62 Вырезанное возвращается поверх настоящего: системный промпт с примером `password: Qwerty123` после «сохранить →
+  загрузить» на том же компьютере становится `[REDACTED]`.
+- Н63 Предпросмотр проверяет пути из файла под замком базы (`resolve(strict=True)`, `is_dir()`): недоступная сетевая
+  папка держит хаб; чужой файл с UNC-путём заставляет хаб обратиться по тому адресу ещё до согласия (время не мерилось).
+- Н64 Поздний ответ на предпросмотр прежнего файла ложится поверх нового: показаны строки А, загружается Б
+  (`app/ui/transfer_view.py` 196–203, 313–320).
+- Н65 MCP-сервер с неверным классом инструмента: в отчёте «пропущено», а строка сервера уже добавлена (`portable.py`
+  567–574).
+- Н66 «Окно во весь экран» загружается впустую и сохраняется устаревшим (`transfer_view.py` 139, 310; `app/ui/main.py`
+  84–86).
+- Н67 Без ⚠ идут: меньший срок хранения (очистка удалит копии), новые «сайты без вопроса», снятый предел бюджета, новый
+  адрес SearXNG (`portable.py` 183–197, 386–389, 468–472).
+- Н68 Новый компьютер: всё, что названо облачными моделями, «пропущено» до ввода ключей и повторной загрузки файла —
+  подсказки нет (порядок `PARTS`, `portable.py` 590–601).
+- Н69 Файл читается и разбирается в потоке окна без предела размера; файл с BOM отклоняется; запись не атомарна —
+  неудача поверх старой копии оставляет её обрезанной (`transfer_view.py` 151–186).
+- Н70 Команда MCP с кавычками или `\` в конце не переживает перенос: `list2cmdline` на выходе,
+  `shlex.split(posix=False)` на входе (`hub/mcp_client.py` 88, 120–123).
+
+Проверено, замечаний нет: переводы (все строки этих листов есть в `common/locale/en.json`); тема, «Подбор модели»,
+крестик и пункты трея; хранение секретов (диспетчер учётных данных Windows; в `hub.db`, событиях и файле переноса их
+нет); нормализация путей папок агента; перенос — одна транзакция с точкой сохранения на часть, предпросмотр ничего не
+пишет; очистка не трогает журналы работающих терминалов и идёт по одной.
 
 ### Открытое из аудита внутренних ошибок 2026-11-30
 
@@ -7045,6 +7784,10 @@ OpenAI; `hub/api/openai.py` 138–147 — поток, чей провайдер 
 
 Порядок, предложенный пользователю: сначала то, что теряет данные и работу (ВО1, ВО34, ВО6 с ВО35, ВО7, ВО8, ВО15,
 ВО25), затем защита (ВО2, ВО58, ВО46, ВО28, ВО12), затем зависания (ВО43, ВО44, ВО45, ВО5, ВО16), остальное — по частям.
+
+**Исправлено 2026-12-06** — ВО68–ВО117 и «Мельче» после них, кроме оставленных (ВО73, ВО98, ВО100, ВО102, вторая
+часть ВО113, вторая половина ВО88 — неверна, отказ паролю в ВО115 — не делается по слову пользователя): «План
+исправлений ВО68–ВО117» ниже, что осталось — там же, «Найдено при исправлениях». Текст находок оставлен, каким был записан.
 
 После части 1 плана (2026-11-30), найдено при исправлениях; не исправлено, в план не входит:
 
@@ -8445,6 +9188,1695 @@ Code при остановке хаба слышит «the chat was stopped»; �
 
 Чего план не трогает: находки пяти других аудитов того же дня (у каждого свой раздел в своей ветке) — только там, где
 общий заслон шага 9.1 закрывает тот же класс ошибки; порядок слияния веток аудитов.
+
+### План исправлений аудита «Проектов» (2026-12-05)
+
+Слова пользователя 2026-12-05: «изучи проект и мы будем исправить находки из аудита», «да начинаем с проектов», затем
+на план: «начни и не останавливайся на утверждение с планом сделай как можно лучше но всё изучи и я подверждаю все
+рекомендации от тебя по этому начни». Ветка — `claude/project-audit-fixes-7696b8` от `main` `1a69baf`. Сами находки —
+в «Стабилизации» («Аудит режима «Проекты»», 1–10; текст перенесён из ветки `claude/project-mode-audit-d7e9a2`,
+`215a204`); перед планом все десять сверены с кодом `1a69baf`: стоят как записаны, сдвинулись только номера строк
+(`_write_file` — `hub/chat.py` 1354, вызов `_store_context` из `send` — 333). Каждый шаг — падающий тест на настоящем
+(Правило 3), правка, свой коммит; весь pytest — один раз в конце. В GitHub — по слову пользователя.
+
+Что решено за пользователя (он подтвердил рекомендации): файл «только для чтения» хаб не трогает и отказывает
+словами, признак сам не снимает; поиск окна видит и скрытые файлы человека, от модели секретные закрыты, как были.
+
+- Шаг 1 ✓ (находка 1; `d1a8bfe`). `context.project_layer` и `context.live_layer` берут git через `context._git`: на
+  `ProjectError` и `OSError` слой собирается без git, в слое состояния — строка «git: could not be read (причина)», в
+  слое проекта — «Git: could not be read now» (без причины, чтобы слой не менялся от раза к разу). Git, который не
+  ответил в срок, — `projects.GitSilent`: и `ProjectError`, и `TimeoutExpired`, поэтому прежние `except
+  TimeoutExpired` работают, а все, кто показывает `ProjectError` словами (`tools.run_tool`, `api/projects._off_loop`,
+  `cards`, поиск), показывают и его: инструмент модели `git_status` отвечает «git did not answer in 15 s (git status)»,
+  `GET …/git` — 400, а не 500. `projects.git` читает `GIT_TIMEOUT_S` в момент вызова. Тест
+  `test_a_projects_broken_or_silent_git_does_not_stop_its_chat` (`tests/test_together.py`; хаб тестов, настоящий git:
+  затёртый `.git/index`, затем `core.fsmonitor` со `sleep` — `rev-parse` отвечает сразу, `status` ждёт); на прежнем
+  коде — `ProjectError` из самого `POST …/messages`.
+- Шаг 2 ✓ (находка 2; `4f62f4a`). К 2026-12-05 ход уже не обрывался: общий заслон инструментов (аудит внутренних
+  ошибок) отвечал модели «the tool did not work: PermissionError … an error inside AFO» — неверными словами, а окно
+  на чтении и сохранении того же файла получало 500. Теперь `changes._current` делает файл, который нельзя прочитать,
+  отказом `WriteError` «could not read <имя>: <причина> - another program may hold it; try again later»: его читает
+  модель, редактор (422), «Вернуть эту версию», отмена правки. `api/projects._off_loop` на `OSError` отвечает 400
+  «could not read: …» (`GET …/file`, `…/tree`, `…/search`). Тест
+  `test_a_file_another_program_holds_is_said_in_words_and_the_answer_goes_on` (хаб тестов; настоящая программа
+  держит файл через `CreateFileW` без общего доступа).
+- Шаг 3 ✓ (находка 3; `cfcbc5e`). `ProjectWatcher.check` спрашивает у папки `(st_dev, st_ino)` (`watch._looked`) и
+  сверяет с тем, что запомнил `watch`: другая папка под тем же именем — `unwatch` + `watch` и `project.files`
+  {`folders`: [""], `more`: true}, окно перечитывает дерево. Диск без номера (0) не сверяется; диск, давший другой
+  номер на двух проверках подряд, считается диском без постоянных номеров (`_unsteady`) и больше не сверяется —
+  иначе слежение перезапускалось бы каждые 5 с. Тест
+  `test_a_folder_deleted_and_made_again_between_two_checks_is_watched_again` (`tests/test_watch.py`; настоящий
+  наблюдатель, настоящие папки); на прежнем коде после `rmtree` + `mkdir` событий нет.
+- Шаг 4 ✓ (находка 4; `d42eeeb`). `changes._not_read_only` отказывает до записи: модели (`_target`), редактору и
+  «Вернуть эту версию» (`_as_seen`), отмене правки (`revert`). `write_atomic` перед удалением своего временного файла
+  снимает с него признак (он брал его вместе с правами файла) и не подменяет исходную ошибку ошибкой уборки.
+  `changes.Unwritable` несёт слова для модели (английские) и для окна (`for_window`, язык окна): «файл … помечен
+  «только для чтения»: AFO его не меняет…» и, для занятого файла шага 2, «файл … сейчас не читается — возможно, его
+  держит другая программа…». `PUT …/file` и `POST /v1/history/{id}/restore` на `OSError` записи отвечают 422,
+  `POST /v1/changes/{id}/revert` — 409 на отказ и 422 на `OSError`. Три текста в `common/locale/en.json`. Тест
+  `test_a_read_only_file_is_refused_in_words_and_nothing_is_left_beside_it` (хаб тестов, настоящий признак «только
+  чтение»); на прежнем коде — «could not write» модели, 500 окну, `.app.py.….localchat` в папке.
+- Шаг 5 ✓ (находка 5; `06c3638`). `search._ripgrep` запускает ripgrep с `--hidden`; `.git/` исключён через `CACHES`,
+  секретные файлы от модели прячут инструмент (`tools._search`) и `_search_for_a_model`, как раньше; окно
+  показывает человеку его собственные. Тест `test_names_that_begin_with_a_dot_are_searched` на обоих движках; на
+  прежнем коде ripgrep находил один файл из трёх. В рабочей копии без `tools/ripgrep` тест ripgrep пропускается:
+  для прогона `rg.exe` скопирован из основной копии в `tools/ripgrep` ветки (папка не в git).
+- Шаг 6 ✓ (находка 6; `bcdbcc9`). `GET /v1/changes/{id}` строит показ через `history.diff` (тот получил `limit`:
+  у «Изменений» остаются свои 400 строк). Тест
+  `test_a_change_of_a_file_not_in_utf8_reads_in_the_changes_as_in_its_history` (хаб тестов, сохранение редактора в
+  cp1251 и в UTF-16); на прежнем коде — «�» в обоих.
+- Шаг 7 ✓ (находка 7; `f6d42e3`). `projects.add_project` отказывает корню внутри `HUB_DATA` словами (язык окна; текст
+  в `en.json`): `POST /v1/projects` — 422, загрузка настроек из файла (`portable`) — «пропущено» с причиной. Полигон
+  добавляет свою копию с `own=True`. Папка, внутри которой лежит папка данных, — проект, как раньше. Тест
+  `test_the_hubs_data_folder_is_not_added_as_a_project` (`tests/test_projects.py`); на прежнем коде — 201.
+- Шаг 8 ✓ (находка 8; `8447aae`). `projects.diff_without_secrets` — одно место вместо двух копий (`tools._git_diff`,
+  `api/projects._diff_for_a_model`): раздел убирается, если секретно любое имя файла в нём (`diff --git a/X b/Y`,
+  `rename from` / `rename to`, `--- a/` / `+++ b/`). Тест
+  `test_a_file_renamed_into_a_secret_name_stays_out_of_a_models_diff` (`tests/test_tools.py`; настоящий git, инструмент
+  и запрос другого клиента); на прежнем коде раздел приходил со строками.
+- Шаг 9 ✓ (находка 9; `6286823`). `search._walk` читает файл через `projects.decoded`: непонятные байты — «�»,
+  UTF-16 с меткой — текст (раньше пропускался как двоичный). Тест
+  `test_a_file_in_neither_utf8_nor_cp1251_is_searched_as_it_is_shown` на обоих движках; на прежнем коде обход не
+  находил ничего в трёх файлах (файлу доставались строки соседнего).
+- Шаг 10 ✓ (находка 10; хаб `dab3772`, окно `34af6c2`). `projects.shown_files` спрашивается один раз и передаётся в
+  `tree` (`shown`): `tools._list_files` — на весь вызов; новый `GET /v1/projects/{id}/trees` (`projects.trees`,
+  только окно) — на все папки запроса, пропавшая папка в ответ не входит. Окно: `Projects.reload_tree` — один запрос
+  `HubClient.trees` вместо запроса на каждую раскрытую папку; хаб старше окна (живёт, пока обновляют рабочую копию:
+  запроса там нет, 404) читается по-старому, по папке — для этого `HubError` несёт `status`. Тесты
+  `test_a_deep_listing_asks_git_once` (`tests/test_projects.py`; настоящий git, счёт вопросов; настоящий клиент окна
+  против хаба тестов) и `test_projects_follow_the_hubs_events` (`tests/test_ui.py`); на прежнем коде — 18 вопросов на
+  18 папок и запрос на каждую папку.
+- Шаг 11 ✓ (2026-12-05). Весь pytest (`pytest --ignore=tests/test_computer.py`) на `34af6c2`: 1744 прошли, 1 упал,
+  17 не выбраны, 1 ч 7 мин. Упал `tests/test_terminals.py::test_a_flood_of_output_wakes_the_hub_rarely` — 517
+  пробуждений при пороге 400 (20 000 строк / 50); терминалы этим этапом не менялись, рядом в это время шли две
+  сверки кода другим процессом. Один, три раза подряд — проходит. Записан ниже как неустойчивый. `ruff check` и
+  `ruff format --check` чисты.
+
+Найдено при исправлениях, не чинилось (DirectorIssues — проблема 149):
+
+- (запуск) `test_a_flood_of_output_wakes_the_hub_rarely` меряет число пробуждений хаба, а оно зависит от того, как
+  часто ОС отдаёт вывод ConPTY: на занятой машине кусков больше (517 против порога 400). Тест неустойчив под
+  нагрузкой; сам сбор вывода в пачки работает (в покое — проходит).
+
+- (запуск) Срок git не держится, когда у git есть дочерняя программа: `subprocess.run` по сроку убивает git и дальше
+  ждёт, пока закроются его потоки вывода, а их держит дочерняя (хук). Проба: `core.fsmonitor` = `sleep 3` и
+  `sleep 6`, срок 1 с — вызов `projects.git` вернулся через 3,0 и 6,0 с. Хук, который не кончается, держит рабочий
+  поток хаба сколько угодно; слова «git did not answer…» придут только после его конца. Чинить — снимать всё дерево
+  процессов git (как `winjob.Job` у движков) и не ждать потоков дольше срока.
+- (запуск) `git_diff` по прежнему имени переименованного файла (`path` = `settings.txt`) показывает его удаление со
+  старыми строками. Они и так лежат в истории git под несекретным именем; не чинилось.
+- (чтение, из текста аудита) `search._ripgrep` читает вывод ripgrep, не разбирая поток ошибок, а срок `TIMEOUT_S`
+  смотрит только на новой строке: ripgrep, который молчит, держал бы рабочий поток.
+- (чтение) Остальные отказы хаба редактору («has changed on the disk…», «is a folder, not a file») по-прежнему
+  по-английски после русского «Не сохранено:» — это находка Н31 аудита «Настроек».
+- Не проверено в настоящем окне с настоящим хабом и с настоящей моделью: только тесты (хаб тестов, окно без экрана).
+
+### План исправлений аудита «Чатов» (2026-12-05)
+
+Слово пользователя 2026-12-05: «дальше делаем чаты» — после находок «Проектов», тем же порядком («начни и не
+останавливайся на утверждение с планом… я подверждаю все рекомендации от тебя»). Ветка та же —
+`claude/project-audit-fixes-7696b8`. Сами находки — «Открытое из аудита режима «Чаты» 2026-11-30» (Ч1–Ч21; текст
+перенесён из ветки `claude/chat-mode-audit-5b7824`, `34aa7d8`). Перед планом все двадцать одна сверены с кодом
+`34af6c2` чтением (три сверки: шлюз, хаб, окно): стоят все, сдвинулись номера строк; поправки — ниже у шагов. Каждый
+шаг — падающий тест на настоящем (Правило 3), правка, свой коммит; весь pytest — один раз в конце. В GitHub — по
+слову пользователя.
+
+Что решено за пользователя (он подтвердил рекомендации): Ч5 — старые реплики обычного чата сворачиваются в пересказ,
+как у чата с целью; Ч7 — при удалении чата его события стираются из `events` (правило «события хранятся всегда»
+остаётся для всего остального); Ч13 — написанное до обрыва связи остаётся ответом «оборван» с «Продолжить», запасная
+модель в этом случае не отвечает заново; Ч6 — вызов, найденный в тексте модели, не берётся, если это описание
+инструмента или его аргументы не подходят под схему.
+
+Поправки сверки к тексту аудита: Ч4 — Gemma 3 в каталоге AFO не чат-модель (она часть видеомоделей), отказ шаблона
+вживую не проверен, а сам хаб делает `user, user` ещё одним путём (ответ локальной модели, оборванный в вызове без
+текста: пустой ответ в запрос не идёт, за ним заметка `CUT_CALL`); Ч10 — лента уходит в начало только у того, кто
+прокрутил её вверх; Ч17 — шире Claude Code: `chat.done` с `message_id: None` шлёт и остановка прогона на паузе;
+Ч20 — из названного не работает только F2, цель, папка и доска перечитываются по своим событиям; «замечено рядом»
+про `send` — git закрыт шагом 1 «Проектов» (`d1a8bfe`), остались `cards.missing_paths` и занятый README.
+
+- Шаг 1 ✓ (Ч1; `f9c7d4d`). `gateway.base.own_raw(message, provider_name, call_ids)`: сохранённые блоки сервиса
+  повторяются, только когда каждый вызов в них есть среди `tool_calls` записи; им пользуются
+  `anthropic_provider.to_wire`, `gemini_provider.to_wire`, `openai_responses.to_input` — это лечит уже сохранённые
+  чаты. `hub/chat.py` `_drop_calls(completion)` сбрасывает `raw` вместе с вызовами во всех трёх местах, где вызовы не
+  идут в работу. Тест `test_a_stop_during_a_tool_call_does_not_leave_the_call_in_the_next_request`
+  (`tests/test_chat.py`; хаб тестов, три адаптера по очереди); на прежнем коде следующий запрос нёс вызов без
+  результата. В `tests/test_gemini.py::test_history_on_the_wire` запись, сделанная руками, называла один вызов из
+  двух — поправлена.
+- Шаг 2 ✓ (Ч9; `fe3bb48`). В `_steps` — `out_of_turns()`: исход «ошибка» с `limited`, `chat.done` с `limited`; она
+  же зовётся после цикла, кончившегося сам. Тест
+  `test_an_answer_whose_last_turn_goes_round_again_still_ends_with_a_word` (`tests/test_tools.py`); на прежнем коде
+  окну не приходило ни `chat.done`, ни `chat.error`.
+- Шаг 3 ✓ (Ч4; `1a4eba3`). `openai_compat.wire_messages` склеивает реплики человека, идущие подряд (`_joined`). Тест
+  `test_a_message_after_one_that_got_no_answer_goes_as_one_turn` (`tests/test_together.py`; настоящий HTTP-сервер
+  вместо llama-swap, `BrokeOff.fail`); на прежнем коде запрос нёс `user, user`.
+- Шаг 4 ✓ (Ч8; `9cde3c2`). `gateway.base.stream_lines(response)` делит поток только по `\n`; им читают
+  `openai_compat`, `gemini_provider`, `openai_responses` и `completion._infill`. В `openai_compat` строка, которая не
+  JSON, — `ProviderError` «an answer that could not be read; try again», JSON не-объект пропускается.
+  `hub/api/editor.py` пишет строки дополнения кода с экранированием (без `ensure_ascii=False`). Тесты
+  `test_a_line_separator_in_the_answers_text_does_not_break_the_stream` (`tests/test_gateway.py`),
+  `test_a_line_separator_in_the_text_does_not_lose_the_answer` (`tests/test_gemini.py`,
+  `tests/test_openai_responses.py`), `test_a_line_separator_in_the_grey_text_reaches_the_window`
+  (`tests/test_completion.py`); на прежнем коде — «internal error», ответ потерян.
+- Шаг 5 ✓ (Ч13; `00c13e0`). `openai_compat`: `httpx.HTTPError` после первых знаков ответа — `BROKE_OFF`, написанное
+  остаётся ответом «оборван» с «Продолжить». `ReadTimeout` остался `ProviderError`: так закреплено тестом
+  `test_a_stream_that_went_silent_is_given_up_after_its_read_timeout`. Тест
+  `test_a_connection_that_broke_midway_keeps_what_was_written` (`tests/test_together.py`; `BrokeOff.torn` — ответ
+  HTTP/1.1 кусками, оставленный без конца); на прежнем коде — `chat.error`, текста нет.
+- Шаг 6 ✓ (Ч12; `7ac18ac`). `_cut_usage` перенесена из `hub/api/openai.py` в `fit.cut_usage`; `_steps` применяет её
+  к остановленному ответу: вход — оценка, строка расхода помечена `estimated`. Тест
+  `test_a_chats_answer_stopped_midway_counts_what_was_sent` (`tests/test_openai_proxy.py`); на прежнем коде — 0
+  входных токенов.
+- Шаг 7 ✓ (Ч14; `f483899`). `attachments.decode_text` принимает UTF-16 с меткой (`_controls` отсекает то, что
+  текстом не является). Тест `test_a_text_file_in_utf16_is_taken`; на прежнем коде — «не текст и не картинка».
+- Шаг 8 ✓ (Ч6; `d753767`). `text_calls.found(text, names, schemas=None)`: объект с `description`, схема на месте
+  аргументов, нет обязательного аргумента или есть незнакомый — не вызов (`_is_schema`, `_fits`); `openai_compat`
+  передаёт схемы инструментов. `hub/chat.py`: вызов, прочитанный из текста, спрашивается и в «Доверенном» чате
+  (`GUESSED: ContextVar[bool]`, `_mode(settings)` в четырёх местах, где читается доверие; `_calls_as_text` — модель,
+  чья проба инструментов дала «text», доверие сохраняет). Тесты
+  `test_a_tools_description_or_a_call_that_does_not_fit_it_stays_text`,
+  `test_a_call_read_from_text_is_asked_even_in_a_trusted_chat` (`tests/test_text_calls.py`); на прежнем коде
+  описание инструмента выполнялось, в «Доверенном» — без вопроса.
+- Шаг 9 ✓ (Ч15; `baec6c8`). `fit.fit(..., whole=)`: последнее собственное сообщение человека обходится на шаге 2 и
+  режется только последним, когда остальное уже уступило; место сообщения в запросе находит `chat._task_at`. Тест
+  `test_the_task_at_hand_is_not_cut_in_its_middle` (`tests/test_fit.py`).
+- Шаг 10 ✓ (Ч5; `781c585`). `fit._fold`: самые старые обмены целиком уходят из запроса (разрез — перед репликой
+  человека, вызов и его результаты вместе), на их месте заметка хаба `FOLDED` со строкой от каждого из последних
+  (`FOLD_TO` 0,8, `FOLD_STEP` 4, `FOLD_LINES` 8, `FOLD_LINE` 120); сохранённый разговор цел. Последние восемь записей
+  уходят, только когда сервис уже отказал (`hard`). Поправка счёта живёт между ходами (`ChatService.scales`: чат →
+  модель → множитель; забывается с чатом). Тесты
+  `test_a_long_plain_chat_leaves_its_oldest_messages_out_and_goes_on`, `test_what_is_left_out_of_a_long_chat`; на
+  прежнем коде — три одинаковых запроса и «request exceeds the context window». В
+  `test_the_oldest_tool_results_give_way_first` окно последней части — 65536 вместо 20000 (его тексты в 20000 не
+  помещались и раньше).
+- Шаг 11 ✓ (Ч7; `4c3762b`). `store.delete_conversation` в той же транзакции удаляет события, в чьём `payload` есть
+  номер чата; расход и события других чатов остаются. Тест `test_a_deleted_chats_words_leave_the_events_too`
+  (`tests/test_chat.py`); на прежнем коде `chat.titled`, два `chat.message` и `chat.done` удалённого чата оставались.
+- Шаг 12 ✓ (Ч19; `0074a58`). Запрос собирается в рабочем потоке: `chat._request(model, history, cloud, blobs)`
+  через `asyncio.to_thread` в `_steps` и `_upper_cost`. Тест `test_a_chats_pictures_are_read_off_the_hubs_loop`
+  (`tests/test_attachments.py`); на прежнем коде — 3 чтения из 3 в цикле событий.
+- Шаг 13 ✓ («замечено рядом»; `59f4bbb`). `ChatService.start` занимает чат сразу после `_check_free` и отдаёт, если
+  прогон не начался. `send`: сбой `_use_limits` / `_store_context` после сохранения сообщения — `chat.error` под ним
+  (слова `GatewayError` и `ProjectError`, иначе «internal error» и стек в журнале), чат свободен, ответ 202.
+  `context._head` и `context.pinned_file` пропускают и `OSError`; `cards.missing_paths` на сломанном git не называет
+  путей пропавшими. Тесты `test_a_run_and_a_message_at_once_into_one_chat_start_one_answer`,
+  `test_a_message_whose_context_could_not_be_gathered_is_answered_or_told_why` (`tests/test_together.py`; настоящая
+  программа держит README.md без общего доступа).
+- Шаг 14 ✓ (Ч2; `bf2764d`). `GET /v1/conversations/{id}` отдаёт `error` — ошибку, которой кончился последний ответ,
+  пока после неё в чат ничего не записано и ответ не пишется (`store.last_error`: только события `chat.error` от
+  последнего сообщения чата, по индексу типа). Окно ставит её карточку под вопросом при открытии и перечитывании
+  (`_show_conversation`; та же карточка, что нарисовало событие, не вторая; не во время ответа) и говорит строкой
+  «Ошибка в чате «…» — подробности в нём», когда ошибка пришла в неоткрытый чат или сессию проекта (у задачи агента
+  свои слова). Слова карточки — `rows.error_text`. Тесты
+  `test_a_chats_read_says_the_error_its_last_answer_ended_with` (`tests/test_chat.py`),
+  `test_an_error_in_a_chat_that_is_not_open_is_said_and_shown_when_it_is_opened` (`tests/test_ui.py`),
+  `test_an_error_in_a_chat_that_is_not_open_is_said_and_stays_under_its_question` (`tests/test_together.py`; окно на
+  настоящем хабе, сервер модели на порту, который никто не слушает). Не сделано: написанное моделью до ошибки
+  по-прежнему не хранится (кроме обрыва связи, шаг 5).
+- Шаг 15 ✓ (Ч3 `2e76ec9`; Ч16 `6455859`, `45d5e88`; Ч17 `4690203`, `3719736`). `openChat` — переход и `_read_chat`;
+  счётчик `_chat_seen` событий `CHAT_TURNS` открытого чата: снимок, который события обогнали, перечитывается, а
+  снимок «свободен», который никто не обогнал, снимает чат из занятых. `_run_ended` снимает `_stale_runs` и
+  `_interrupted`. `chat.done` без сообщения убирает строку «отвечает» (`_drop_live_row`); ответ, уже показанный
+  чтением, убирает её в `_message_arrived`. Тесты `test_a_chat_read_while_its_answer_ended_is_read_again`,
+  `test_an_answer_that_ended_while_the_link_was_down_is_not_called_cut`,
+  `test_a_run_that_ended_with_no_message_leaves_no_answering_row`,
+  `test_a_chat_read_before_its_answers_events_shows_the_answer_once` (`tests/test_ui.py`).
+- Шаг 16 ✓ (Ч10; `b591270`). `reload_all`, «Стоп» при пустом хабе и отказ «Продолжить» зовут `_read_chat` без
+  перехода; `_show_conversation` отличает чат, на который перешли (строки заново, модель берётся один раз), от
+  перечитанного на месте (`RowModel.sync`, строка ответа и выбранная модель остаются). Тесты
+  `test_the_open_chat_read_anew_keeps_its_model_and_the_windows_mode`,
+  `test_the_open_chat_read_anew_keeps_the_readers_place`.
+- Шаг 17 ✓ (Ч11; `28fbbf4`, тест `15d4b04`). `_sending` по ключу черновика (`NEW_CHAT`, пока чат создаётся),
+  `sendingNow` для поля ввода, очередь `ensure_chat` (`_chat_waiters`, `_new_chat_settled`), `restore_draft(key,
+  text)` — текст возвращается в черновик своего чата. `Composer.qml`, один текст в `common/locale/en.json`. Тесты
+  `test_a_new_chats_first_message_on_its_way_holds_the_next`,
+  `test_a_message_that_did_not_go_out_comes_back_to_its_own_chat`,
+  `test_the_composer_holds_the_next_message_while_one_is_on_its_way`.
+- Шаг 18 ✓ (Ч18; `ca900fa`). Чтение пропускает сохранённую оборванную запись, пока её дописывают; `written_on(row)`
+  делает строку ответа из оборванной; `_run_ended` возвращает её, и `_drop_live_row(went)` ставит на место при
+  ошибке, «Стоп» и конце без сообщения. Тест
+  `test_an_answer_being_written_on_is_shown_once_and_keeps_its_button_after_an_error` (`tests/test_together.py`; окно
+  на настоящем хабе).
+- Шаг 19 ✓ (Ч20; `49c57ec`). `save()` в `RenameDialog.qml` и `renameChat` не берут название из одних пробелов;
+  у `currentId` свой сигнал `currentIdChanged`, его шлёт и `_adopt`. Тесты
+  `test_enter_in_the_rename_dialog_does_not_save_an_empty_title`,
+  `test_f2_renames_a_chat_made_by_its_first_message`.
+- Шаг 20 ✓ (Ч21; `af56118`). `chatModel` и `projectChatModel` — `RowModel` с `CHAT_ROLES`; `RowModel.arrange`
+  меняет строки на месте и двигает, а не ставит список заново; `Sidebar.qml` читает роли. Тест
+  `test_the_chat_list_keeps_its_place_when_an_answer_starts_and_ends` (окно, 80 чатов); на прежнем коде первой в
+  виду становилась «Чат 0» вместо «Чат 15».
+- Шаг 21 ✓ (2026-12-05). Весь pytest (`pytest --ignore=tests/test_computer.py`) на `bf2764d`, 1781 тест выбран, 17
+  не выбраны: 1774 прошли, 6 упали, 1 завис. Прогон шёл двумя частями: первая (1 ч) оборвалась на зависшем тесте по
+  сроку `faulthandler_timeout` 600 с, вторая — всё, до чего первая не дошла (443 теста, 16,5 мин). Все семь — в
+  `tests/test_together.py` и все ждали покоя настоящей видеокарты, а на ней шла игра (`javaw.exe`, загрузка 80–100 %;
+  в отказе хаб сам пишет «жду: на видеокарте игра javaw»):
+  `test_unload_puts_a_trial_off_and_the_persons_unattended_work_waits_for_them`,
+  `test_unload_stops_tuning_and_it_waits_while_the_card_is_the_persons`,
+  `test_continue_gives_the_card_back_and_tuning_goes_on_at_once`,
+  `test_continue_lets_a_trial_put_off_by_unload_go_on_at_once`,
+  `test_a_found_model_clicked_in_the_search_shows_its_variants_to_install`,
+  `test_a_part_closed_on_hugging_face_is_said_before_anything_downloads` и зависший
+  `test_the_time_said_while_the_engine_comes_from_github_is_the_engines` (ждёт события установки без срока).
+  `test_continue_lets_a_trial…` проверен на коде до шага 14 — падает так же; в прогоне «Проектов» днём, при
+  свободной карте, все семь проходили. При свободной карте эти семь не перезапускались. `ruff check` и
+  `ruff format --check` чисты.
+
+Найдено при исправлениях, не чинилось (DirectorIssues — проблема 150):
+
+- (чтение) Написанное моделью до ошибки сервиса (`ProviderError` посреди потока) и до `ReadTimeout` по-прежнему
+  теряется: `BROKE_OFF` даёт только обрыв соединения (шаг 5); `ReadTimeout` закреплён тестом как отказ.
+- (чтение) Ч7: SQLite без `secure_delete` и `VACUUM` — текст удалённого чата лежит в свободных страницах `hub.db`,
+  пока их не перезапишут. Стирание событий — полный просмотр `events` (`instr(payload, id)`), на большой базе
+  удаление чата заметно дольше.
+- (чтение) Ч6: смена режима чата на «Доверенный», пока открыта карточка вопроса о вызове, прочитанном из текста,
+  пропускает этот вызов.
+- (чтение) OpenAI Responses: «Стоп» посреди текста — `raw` повторяется в следующем запросе, а сохранённого текста
+  при нём нет. `hub/chat.py` складывает ключи расхода `cache_read` / `cache_write`, которых шлюз не пишет.
+- (чтение) Дополнение кода в окне читает строки хаба через `iter_lines` httpx; хаб теперь пишет их с экранированием,
+  поэтому разделитель в тексте до окна не доходит (шаг 4), сам разбор в окне прежний.
+- (запуск) Окно, из отчёта по шагам 15–20: `test_folders_and_sites_for_the_agent_in_the_window` неустойчив —
+  `setDomains` и `resetDomains` уходят двумя вызовами подряд (`app/ui/autonomy.py` `_save_access`), тест ждёт, что
+  второй придёт последним; та же гонка в продукте. `FakeClient` не знает `claude_code_limits`, `gpu`,
+  `chat_questions`: каждый тест окна пишет «background call failed».
+- (чтение) Окно: `_sent` ставит чат в занятые по ответу на POST, даже если `chat.error` этого хода уже пришёл; после
+  вопроса о бюджете неудачная повторная отправка не удаляет чат, созданный под сообщение; файлы неудавшейся отправки
+  возвращаются в открытый чат (`_files` не по чатам); перечитывание закрывает раскрытые человеком блоки размышлений
+  и инструментов; точка «занят» в списке следует только за `chatsChanged`; модель, выбранная между открытием чата и
+  его первым чтением, заменяется моделью последнего ответа; ложная «Ответ прервался» может мелькнуть до повтора
+  событий (`app/events.py` не шлёт `connected(True)` на `hub.subscribed`).
+- (запуск) Семь тестов `tests/test_together.py` (названы в шаге 21) падают или виснут, пока настоящая видеокарта
+  занята: хаб тестов читает загрузку и игры настоящей карты (`gpu_card`, `BUSY_PCT` 15) и ждёт её покоя. Один из
+  них ждёт событие установки без срока и роняет весь прогон через 10 минут. Этим этапом не менялось.
+- Не проверено в настоящем окне с настоящим хабом и с настоящими моделями: только тесты (хаб тестов, окно без
+  экрана, серверы-заглушки по HTTP вместо llama-swap и облаков).
+
+### План исправлений аудита «Агентов» (2026-12-05)
+
+Слово пользователя 2026-12-05: «дальше делаем агенты» — после «Проектов» и «Чатов», тем же порядком («начни и не
+останавливайся на утверждение с планом… я подверждаю все рекомендации от тебя»). Ветка та же —
+`claude/project-audit-fixes-7696b8`. Сами находки — «Открытое из аудита режима агентов 2026-11-30» (#1–#14; текст
+перенесён из ветки `claude/audit-agent-mode-cb844e`, `e3569be`). Перед планом все четырнадцать сверены с кодом
+`0a68e07` чтением (три сверки): тринадцать стоят как записаны, #4 закрыта наполовину. `hub/agents.py`,
+`hub/delegate.py`, `hub/api/agents.py` с дня аудита не менялись — номера строк аудита верны; сдвинулся только
+`hub/chat.py`. Каждый шаг — падающий тест на настоящем (Правило 3), правка, свой коммит; весь pytest — один раз в
+конце. В GitHub — по слову пользователя.
+
+Что решено за пользователя (он подтвердил рекомендации):
+
+- #2 — `http_request` отказывает адресам этого компьютера и домашней сети в любом режиме, как чтение страниц;
+  исключений нет (в документах такого применения нет, местные страницы — дело `page_snapshot`).
+- #3, #9, #10 — пределы шагов, денег и минут — пределы всей задачи: считаются через круги проверки и через
+  перезапуск хаба; ожидание человека (пауза, вопрос агента, карточка разрешения) в минуты не идёт.
+- #5 — одна задача (`delegate_task`) после перезапуска доделывается, координатор ждёт её и получает её ответ, как
+  у пакета; заново она не выдаётся.
+- #7 — убранный проект просто пропадает из агента: профиль читается без него, запуск идёт с оставшимися.
+- #8 — пауза хранится в базе и переживает перезапуск.
+- #11 — названный ключ берётся по имени (чужому сайту — отказ); без имени — как раньше, единственный ключ сайта, а
+  когда сайту подходят два — отказ с просьбой назвать.
+- #12 — число вне пределов говорится словами, в поле возвращается прежнее; «Запустить» с несохранённым черновиком
+  отказывает словами «сначала сохраните».
+
+Поправки сверки к тексту аудита: #4 — прогон уже не кончается: общий заслон инструментов (`hub/chat.py`
+`_not_worked`, `772e086`) отвечает модели, но словами «an error inside AFO, not your call's fault» — неверными и
+без названия аргумента; `tests/test_mail.py:122` закрепляет эти слова. #5 — при обычной остановке хаба вызов
+`delegate_task` получает ответ «agent «X» running» с признаком ошибки, а «not run: the run stopped before this call»
+— только после убитого хаба; задача выдаётся заново в обоих случаях. #1 — к двум местам аудита третье: задача,
+чей круг остановил хаб, уходит на проверку условий посреди остановки (`_rounds`).
+
+Миграции: номер 070 есть и у порции 11 «Стабилизации» (`070_forget_remembered_games.sql`, ветка
+`claude/undocumented-errors-audit-b00074`, `ddb659b`, не слита). Номера идут без пропусков
+(`tests/test_db.py::test_fresh_database_gets_every_migration`), поэтому здесь — тоже 070 и 071. При слиянии двух
+веток `migrate` откажет словами «two migration files share a number»: та, что сливается второй, берёт следующие
+свободные номера (её файлы переименовать). База, где одна 070 уже применена, вторую под новым номером применит.
+
+- Шаг 1 ✓ (#1; `3b3e043`). Пока хаб останавливается (`chat.stopping`): задача пакета, что ещё не началась, остаётся
+  `pending` (`_batch_task`, и после `cloud.acquire()`); круг, остановленный хабом, на проверку не идёт, а задача,
+  чья проверка просила ещё круг, ждёт как `checking` (`_rounds`); `_answer_tools` не пишет ответ на `delegate_tasks`
+  — вызов остаётся открытым, его даёт доска после перезапуска. Тест
+  `test_a_batch_the_hub_stopped_under_goes_on_after_the_restart` (`tests/test_together.py`: хаб по-настоящему
+  останавливается, второй поднимается на тех же данных; помощник `the_next_hub_has` — модели-заглушки второго хаба).
+  На прежнем коде: задача b — `cancelled` в момент остановки.
+- Шаг 2 ✓ (#2; `ca6e82f`). `AgentToolbox._http` сначала узнаёт адреса имени (`web.addresses(host, tool)`, в потоке)
+  и отказывает этому компьютеру и домашней сети в любом режиме, до записи «разрешено» и до карточки; запрос идёт на
+  проверенный адрес, имя — в `Host` и SNI (`web.pinned`, им же пользуется `web._get`). Тесты
+  `test_an_agents_request_does_not_reach_this_computer` (`tests/test_autonomous.py`: настоящий сервер на 127.0.0.1,
+  «Полный» и «Авто»), `test_a_request_goes_to_the_address_its_name_was_checked_at` (`tests/test_agent_tools.py`). На
+  прежнем коде сервер получил `POST /api/models/unload` и `GET /running`.
+- Шаг 3 ✓ (#3, #10; `b134db3`). `Limits.spent_steps`, `Limits.spent_usd`; `agents.used_up(conn, run)` — шаги по
+  сообщениям `tool` чата прогона (счёт переживает круги, перезапуск и убитый хаб), деньги — из строки прогона, куда
+  `_record_end` пишет и при остановке хаба. Запуск без остатка кончается словами предела до вопроса модели; задача,
+  чья проверка не прошла, а предел исчерпан, нового круга не получает — `escalated`, «the check did not pass, and
+  …». Тесты `test_a_tasks_limits_are_the_whole_tasks_not_each_rounds` (`tests/test_agents.py`),
+  `test_a_runs_limits_go_on_counting_after_the_hub_restarts` (`tests/test_together.py`, два хаба). На прежнем коде:
+  шесть запросов вместо двух ($0.072 при бюджете $0.02); шаги и деньги 0 после остановки.
+- Шаг 4 ✓ (#9 и минуты #3, #10; `55cd47c`). Ход помнит, сколько простоял в стороне (`gpu_card.Stood`, `STOOD`):
+  `gpu_card.aside` (карточка, вопрос агента, ожидание выданных задач) и `chat.waiting` (пауза, ожидание хода
+  человека) прибавляют к этому времени, срок сравнивается без него (`TIME_LIMIT`). Отработанное время —
+  `agent_runs.seconds` (миграция 070), пишется при каждом конце и при остановке хаба; запуск получает остаток минут.
+  Тест `test_waiting_for_the_person_is_not_the_tasks_time` (`tests/test_agents.py`). На прежнем коде — «the task's
+  time limit was reached» после ответа на карточку.
+- Шаг 5 ✓ (#4; `80fdde2`). `host_of` читает адрес как чтение страниц (`web.check_url`) и отказывает «`url`: … is
+  not an address: …» / «`url`: an http(s) address is needed» до поиска имени и до карточки; `timeout_s` у
+  `run_python` — «`timeout_s` is a number of seconds (at most 600), not 'soon'». Тест
+  `test_a_letter_of_an_unknown_charset_and_a_wrong_address_do_not_end_the_task` (`tests/test_mail.py`) — три
+  неверных адреса, неверные секунды и свой случай общего заслона (настоящий `RuntimeError` внутри инструмента). На
+  прежнем коде прогон вставал у карточки на `http://example.org:port/`.
+- Шаг 6 ✓ (#7; `6baf835`). Профиль читается без проектов, которых больше нет (`_profile(row, there)`, `_projects`;
+  `get_profile`, `list_profiles`): запуск, автономный запуск и задачи координатора идут с оставшимися, файл
+  настроек — без мёртвого id. Названное в самом запросе проверяется как раньше (404 и 422). Окно: `project.removed`
+  доходит до `Agents.on_event` и убирает проект из черновика и из прочитанных профилей. Тесты
+  `test_an_agent_outlives_a_project_that_was_removed` (`tests/test_agents.py`),
+  `test_a_removed_project_leaves_the_agents_draft` (`tests/test_ui.py`).
+- Шаг 7 ✓ (#5; `7753da8`). Остановка хаба оставляет открытым и вызов `delegate_task`; `start` находит координатора
+  с таким вызовом и его прогоном (`_open_task_calls`: прогон, созданный для координатора после реплики хода, не
+  задача пакета, тот же агент и та же задача), держит координатора в стороне (`_resumed` — «Стоп» до него
+  доходит), ждёт конца прогона, пишет его ответ результатом вызова (`_sub_answer`, вынесен из `delegate`) и ведёт
+  координатора дальше со словами `TASK_RESUMED` (`_resume_task`). Прогон, кончившийся до записи ответа (убитый
+  хаб), отвечает на вызов сразу. Тесты `test_a_task_given_to_one_agent_is_waited_for_after_the_restart`
+  (`tests/test_together.py`, два хаба), `test_a_task_whose_answer_the_hub_did_not_store_is_not_given_again`
+  (`tests/test_agents.py`). На прежнем коде вызов получал ответ при остановке.
+- Шаг 8 ✓ (#6; `9a25a33`). `busy_tasks`: «работает» — и координатор, ждущий пакет в стороне (`_resumed`), и прогон,
+  ждущий очереди или запуска (`_waiting`); не по статусам строк. Тест
+  `test_a_batch_going_on_after_a_restart_is_not_applied_or_discarded` (`tests/test_agents.py`). На прежнем коде
+  «Применить всё» отвечало 200.
+- Шаг 9 ✓ (#8; `e82d9e8`). `agent_runs.paused` (миграция 071): пишут `Autonomy.pause` / `resume`, `start` ставит
+  паузу до запуска прогонов (`Autonomy.hold`), конец прогона её снимает. Список прогонов хаба несёт `paused`, окно
+  показывает «пауза» и после перезапуска (`app/ui/autonomy.py` `load`). Тесты
+  `test_a_paused_task_is_paused_still_after_the_restart` (`tests/test_together.py`, два хаба),
+  `test_a_task_paused_before_the_hub_restarted_is_shown_paused` (`tests/test_ui.py`). На прежнем коде задача после
+  перезапуска сама составила план и кончилась.
+- Шаг 10 ✓ (#11; `8be0f95`). `_http` читает `key`: названный ключ ищется по имени, как его хранит `check_keys`, и
+  идёт только на свой сайт; без имени — единственный ключ сайта, как раньше; два подходящих — отказ с просьбой
+  назвать. Всё решается до карточки (и ключ по http). Тест `test_the_key_the_agent_names_is_the_one_sent`
+  (`tests/test_agent_tools.py`). На прежнем коде шёл первый ключ списка.
+- Шаг 11 ✓ (#13; `a24a8b7`). `_launch` смотрит модели, которых спросит этот запуск, — свою и, пока плана нет,
+  планировщика: локальна любая — прогон ждёт очереди; когда план готов и дальше идёт облачная модель, очередь
+  отдаётся сразу (`AgentRunner.handed_over` из `ChatService._steps`). Тест
+  `test_a_local_planner_waits_its_turn_for_the_video_card` (`tests/test_autonomous.py`). На прежнем коде
+  планировщика спросили рядом с прогоном, державшим карту.
+- Шаг 12 ✓ (#14; `5e5239b`). `_set_plan` считает планы, составленные агентом (`run_plans.made_by = 'agent'`), а не
+  версию плана. Тест `test_the_users_own_plans_are_not_the_agents_new_plans` (`tests/test_autonomous.py`). На
+  прежнем коде первый новый план агента получал отказ.
+- Шаг 13 ✓ (#12; `9d99fb6`). `TOOL_LABELS` — названия `git_log`, `web_search`, `ask_user`; `setField` говорит
+  «Шагов: целое число от 1 до 200» и перерисовывает поле прежним числом (`BOUNDS`); `startRun` отказывает словами,
+  когда форма отличается от сохранённого агента, и отвечает, ушла ли задача, — лист не стирает неотданную. Поля
+  листа — `profileSteps`, `profileTask`. Тесты `test_the_agents_panel`, `test_tool_rows` и, в настоящем окне с
+  настоящими клавишами, `test_the_palette_sheets_and_rename_dialog_open_without_warnings` (`tests/test_ui.py`).
+- Шаг 14 ✓ (2026-12-05). Весь pytest (`pytest --ignore=tests/test_computer.py`) на `9d99fb6`, 1797 тестов выбрано,
+  17 не выбраны: прошли все 1797. Прогон шёл двумя частями. Первая (1 ч) оборвалась по сроку `faulthandler_timeout`
+  600 с на зависшем `test_the_time_said_while_the_engine_comes_from_github_is_the_engines`; до него 1345 прошли и
+  шесть упали — те же шесть из `tests/test_together.py`, что и в прогоне «Чатов» (шаг 21 плана «Чатов»): все ждут
+  покоя настоящей видеокарты, а на ней шла игра («Detroit: Become Human», загрузка 16–23 %). Вторая часть (452
+  теста, 18 мин) — эти семь заново и всё, до чего первая не дошла, — шла, когда игру закрыли (карта 3 %): прошли
+  все. `ruff check` и `ruff format --check` чисты.
+
+Найдено при исправлениях, не чинилось (DirectorIssues — проблема 151):
+
+- (чтение) `_rounds` не смотрит, чем кончился прогон круга: кончившийся ошибкой или остановленный идёт на проверку
+  и запускается снова.
+- (чтение) Тот же род, что #4, в других инструментах: `int(args…)` у `mail_list` / `mail_read` (`hub/mail.py`), у
+  инструментов экрана (`hub/computer.py`), `float` в `hub/visual.py` — неверное число отвечается словами общего
+  заслона «an error inside AFO».
+- (чтение) Ключи агента: `PUT /v1/agent/keys/{name}` сравнивает имя до приведения, `check_keys` приводит —
+  «my-key» дважды даёт две строки `my_key`, удаление сравнивает имя как написано. Карточка `http_request` не
+  говорит, что к запросу будет приложен ключ.
+- (чтение) ВО111 открыта: `_http` читает ответ целиком, общего срока нет, `cancel` не используется.
+- (чтение) Расписание хранит свои `project_ids` (`hub/schedule.py`): после удаления проекта каждый запуск кончается
+  ошибкой в `last_error`. Черновик композитора «Агент» (`app/ui/autonomy.py`) тоже может держать id убранного
+  проекта.
+- (чтение) Вторая остановка хаба, пока пакет идёт после перезапуска: `chat.stop` не ставит `_resumed[coordinator]`.
+- (чтение) `card.turn` считается по первой модели хода: после передачи от планировщика или запасной модели другой
+  локальности счёт на карте неверен до конца хода. Запасная модель другой локальности очередь карты не берёт и не
+  отдаёт.
+- (чтение) Пустой `tools` у профиля: окно показывает все галочки, хаб даёт `DEFAULT_TOOLS` (без выдачи задач,
+  картинок и видео).
+- (чтение) `edit_plan` до первого плана: `baselines` не пишется. После перезапуска теряются `_notices` (слова
+  человека, «план изменён»), `_nudges`, `_acts`, `_disputes`.
+- (чтение) Деньги последнего запуска перед убитым (не остановленным) хабом в предел не идут. Столбец
+  `agent_runs.steps` считает вызовы модели, а предел — ходы инструментов. Приостановленная локальная задача держит
+  очередь видеокарты.
+- (чтение) `_open_task_calls` узнаёт прогон вызова по агенту и тексту задачи: два одинаковых вызова в одном ходе
+  сопоставляются по порядку создания.
+- Номера миграций: 070 и 071 здесь, 070 — и у порции 11 «Стабилизации» в другой ветке; ветка, сливаемая второй,
+  переименовывает свои файлы.
+- Не проверено в настоящем окне с настоящим хабом и с настоящими моделями: только тесты (хаб тестов, окно без
+  экрана, модели-заглушки).
+
+### План исправлений аудита «Студии» (2026-12-05)
+
+Слово пользователя 2026-12-05: «дальше делаем студию» — после «Проектов», «Чатов» и «Агентов», тем же порядком
+(«начни и не останавливайся на утверждение с планом… я подверждаю все рекомендации от тебя»). Ветка та же —
+`claude/project-audit-fixes-7696b8`. Сами находки — «Открытое из аудита «Студии» 2026-11-30» (А1–А7, Б1–Б19; текст
+перенесён из ветки `claude/studio-mode-audit-6590a5`, `3f736ce`). Перед планом все двадцать шесть сверены с кодом
+`9d99fb6` чтением (три сверки: хаб, «Режиссёр» и звук, окно). Файлы «Студии» — `hub/visual.py`, `hub/director.py`,
+`hub/enhance.py`, `hub/sound.py`, `hub/sound_pieces.py`, `hub/ffmpeg.py`, `app/ui/visual_view.py`, `audio_view.py`,
+`film_view.py` и их QML — с дня аудита не менялись: номера строк аудита верны (сдвинулись `hub/gpu_card.py` +22,
+`hub/retention.py` +1, `controller.py`, `Composer.qml`). Стоят двадцать пять; Б11 чтением не проверить — нужна
+живая проверка. Каждый шаг — падающий тест на настоящем (Правило 3), правка, свой коммит; весь pytest — один раз в
+конце. Оконные шаги пишет подчинённый агент в своей рабочей копии, его коммиты переносятся сюда. В GitHub — по слову
+пользователя.
+
+Что решено за пользователя (он подтвердил рекомендации; о Б3 ему сказано отдельно до начала работы):
+
+- Б3 — «Переснять», которое не удалось или остановлено, возвращает сцене прежний дубль (без новой кнопки и без
+  миграции).
+- А6 — запись, чей файл убрала очистка, удаляется вместе с остатками её файлов: «готово» без файла не остаётся.
+- Б4 — «говорит в кадре» без диктора не действует и сборке не мешает; пометка оживает, когда диктор выбран снова.
+- Б7 — следующий дубль звука берёт номер «наибольший + 1», чтение текста — тоже по номеру дубля.
+- Б14 — «Ещё вариант» делает то, что на кадре: переключатель «Картинка / Видео» встаёт под кадр.
+- Б17 — щелчок по «Последним» во время работы говорит словами, почему не открывается.
+- Б19 — плеер «Аудио» сам не играет: только по ▶; после отказа «своей музыки» черновик фильма остаётся открытым, с
+  причиной словами.
+
+Поправки сверки к тексту аудита: А2 — ответ «Стоп» у хаба верен (`{"job": …}` с настоящей строкой), его выбрасывает
+окно. А6 — хуже записанного: очистка идёт по файлам, WebP задания старше его MP4 и уходит первым, MP4 остаётся
+сиротой; так же сверх 2 ГБ. Б6 — `close()` при остановке хаба обрезается сервером через 30 + 5 с, но ffmpeg и его
+поток живут дальше. Б12 — ответ 422 уже не повторяет `input` (`85c82d5`), но окно показывает список ошибок как
+есть. Б19 «у фильма нет очереди» — PATCH, пришедший при `joining`, отказывается; дыра — проверка и запись через
+`await`: PATCH, начатый до «Собрать», или две сборки разом. Рядом с А7: `Scene.seed` у фильма — та же дыра.
+
+- Шаг 1 ✓ (А4; `6315f18`). `GpuCard.keep_on(holder, *, chats, model)`: работа, начатая на карте, оставленной фильму,
+  заново говорит свою модель и закрывает карту от чатов; зовёт `Visual._work`. Тест
+  `test_a_film_begun_while_a_picture_is_drawn_has_the_card_closed_to_chats` (`tests/test_director.py`).
+- Шаг 2 ✓ (А3; `8061a1d`). `director.improved(conn, film_id)` — файлы улучшений фильма и исходники тех, что ждут или
+  идут; `_unlink(..., spare=)` их не трогает. `Director.remove` останавливает идущие улучшения, удаляет строки
+  `visual_jobs` фильма и говорит `visual.deleted`. Тест
+  `test_joining_a_film_anew_leaves_its_improved_videos_and_deleting_it_takes_them` (`tests/test_enhance.py`).
+- Шаг 3 ✓ (А5; `6552489`). `retention._thin(..., gone=)` называет удалённые файлы; `prune_copies` снимает только папки,
+  которые сама опустошила, вверх до `folder`. Тест
+  `test_cleaning_old_pictures_leaves_the_folders_of_a_video_being_improved` (`tests/test_enhance.py`).
+- Шаг 4 ✓ (А6, хаб; `6b97474`). `retention.lost_records(db, media)` удаляет записи «готово» без файла вместе с остатками
+  их файлов; `Keeper(db, root, bus)` говорит окнам `visual.deleted` и `sound.piece` «removed» (`hub/server.py` даёт ему
+  `bus`). Тест `test_a_record_whose_file_the_cleaning_took_goes_with_what_is_left_of_it` (`tests/test_visual.py`).
+- Шаг 5 ✓ (А2, хаб; Б10, папки; `67353ef`). `Visual.start` и `Pieces.start` говорят событием о каждом задании,
+  проваленном после остановки хаба; `Visual.start` убирает `media/*/.*.work`. Тест
+  `test_what_a_stopped_hub_left_is_told_to_the_windows_and_its_frames_are_gone` (`tests/test_visual.py`).
+- Шаг 6 ✓ (А7; `fc9bfcf`). `seed: int | None = Field(default=None, lt=2**31)` у `Image`, `Video` (`hub/api/visual.py`) и
+  `Scene` (`hub/api/films.py`); отрицательное — по-прежнему «новое». Тест
+  `test_a_seed_too_large_is_refused_in_words_not_by_a_failure_of_the_hub` (`tests/test_director.py`).
+- Шаг 7 ✓ (Б1; `71a128e`). `_piece(film_id, "fx", scene["n"], sound_words, length)`: номер сцены в имени её звука. Тест
+  `test_two_scenes_with_the_same_sound_each_get_their_own` (`tests/test_sound.py`).
+- Шаг 8 ✓ (Б2, Б5; `46d663a`). `Sound.persons()` — работа по слову человека забирает отданную карту
+  (`card.take_back()`): зовётся в `Pieces.make` и в `Director.join` со звуком; `ask_as(STUDIO)` у `POST
+  /v1/films/{id}/join`. `Visual.lend(stop)`: пока режиссёр на этом компьютере смотрит сцену (`_look`, `_fits`), карту
+  держит он, и «Выгрузить» останавливает фильм. Тесты
+  `test_a_sound_and_a_films_join_asked_for_after_unload_take_the_card_back` (`tests/test_sound.py`),
+  `test_unload_while_the_director_on_this_computer_looks_stops_the_film` (`tests/test_director.py`).
+- Шаг 9 ✓ (Б3; `ad2a200`). `Director._take(..., looked=None)` помнит статус, работу и «слышно» сцены и файл фильма;
+  новый дубль отказан, не вышел или остановлен — всё возвращается (`back()`). Тест
+  `test_a_take_that_does_not_come_out_leaves_the_scene_its_take_before`; закреплённый
+  `test_a_film_stops_at_once_and_a_scene_that_fails_stops_it_with_words` изменён — снятая сцена остаётся «done».
+- Шаг 10 ✓ (Б4; `dedf1b3`, каталог слов — `3eecc02`). `_speaking` без диктора у фильма возвращает пусто: пометка
+  «говорит в кадре» не действует и сборке не мешает. Тест — конец
+  `test_a_scene_that_speaks_has_its_narrators_line_said_by_the_person_in_its_frame` (`tests/test_sound.py`).
+- Шаг 11 ✓ (Б9 — конец «Улучшить», Б18; `e14749e`). `_enhance_job` перед «done» смотрит остановку: пишет «cancelled»,
+  убирает ролик и постер; `until_done` после «Стоп» ждёт `STEP_S` между взглядами в базу. Тест
+  `test_a_stop_at_the_very_end_of_an_improvement_is_a_stop_and_waiting_for_it_does_not_spin` (`tests/test_enhance.py`).
+- Шаг 12 ✓ (Б6, Б9 — этапы ffmpeg, Б10 — программы; `84f5378`). `ffmpeg._did(command, *, timeout, cancel=None)`: Popen в
+  задании Windows (`winjob.Job`, умирает с хабом), взгляд на `cancel` каждые 0,1 с, `ffmpeg.Stopped`; `cancel` принимают
+  `_run`, `_written`, `frames_out`, `cuts`, `scaled_frames`, `from_frames`, `voice_track`, `join`, `dub`.
+  `Enhance._stage` и `Director._made` ведут этап в потоке с «Стоп» работы; `enhance.run` и `audio_cpp._started` берут
+  свою программу в задание. Тесты `test_ffmpeg_at_a_long_piece_is_killed_by_its_works_stop` (`tests/test_ffmpeg.py`),
+  `test_a_films_stop_while_its_scenes_are_joined_stops_the_join` (`tests/test_sound.py`),
+  `test_what_a_program_of_the_studio_started_goes_with_it` (`tests/test_enhance.py`).
+- Шаг 13 ✓ (Б7, Б19 — ✕ и работник; `d92c2f1`). Номер дубля звука — `MAX(take) + 1`; `Sound.speak(..., take=)` читает по
+  зёрнам своего дубля (`take * SAY_TAKES + n`). `Pieces._stopping`: работник перед началом читает строку заново,
+  `remove` — перед удалением файла. Тесты `test_the_same_words_again_are_another_reading_and_never_the_one_made_before`,
+  `test_a_stop_in_the_instant_the_worker_takes_a_piece_is_a_stop` (`tests/test_sound.py`).
+- Шаг 14 ✓ (Б8, Б19 — два «Скачать»; `6ae09f3`). `Sound._engine_here`: часть, ждущая движок, смотрит свой «Стоп» каждые
+  0,1 с. `Sound.install` и `Enhance.install` смотрят «уже качается» ещё раз прямо перед началом, без `await` между.
+  Тесты `test_the_stop_of_a_part_that_waits_for_the_engine_answers_at_once`,
+  `test_download_pressed_twice_at_once_is_one_download` (`tests/test_sound.py`),
+  `test_download_of_an_improving_part_pressed_twice_at_once_is_one_download` (`tests/test_enhance.py`).
+- Шаг 15 ✓ (Б19 — очередь фильма; `b93df70`). `one_at_a_time` — замок на фильм от взгляда на его статус до записи
+  статуса: на `change`, `remove`, `edit_scene`, `shoot`, `join`; тот же замок в `write` до «writing». Работа в фоне
+  замок не держит, `stop` его не берёт. Тест `test_the_same_button_of_a_film_twice_at_once_begins_one_work`
+  (`tests/test_director.py`).
+- Шаги окна ✓ (подчинённый агент, перенесены сюда). `d915228` (А1): `Controller.load_studio()` читает «Студию» из
+  `reload_all` и после установки модели; ошибка загрузки — словами и «Повторить». `3a2bdcc` (А2 — окно, Б13, Б15, Б17):
+  `VisualView._took(job)` берёт работу отовсюду, где хаб её говорит, не поверх более новой; превью и образец
+  сбрасываются; щелчок по «Последним» во время работы говорит, почему не открывается. `5672c0f` (Б14, Б16): «Ещё
+  вариант» сначала ставит переключатель под кадр; «Нарисовать» из чата открывает «Картинку». `eb63b38` (Б19 — ленты,
+  кэш, причина сбоя): ленты очереди и «Последних» — строки `RowModel`; окно держит только показанные картинки; причина
+  сбоя читается целиком. `19be646` (А6 — окно, плеер): звук без файла помечен «файла нет на диске» и не предлагает ▶;
+  плеер «Аудио» играет только по ▶. `09fafd8` (Б12): образец готовится вне потока окна и уменьшается до 2048 по длинной
+  стороне; слишком длинный текст говорится до отправки; отказ 422 — по полям; «Сохранить как…» вне потока окна.
+  `34993a5` (Б19 — фильм): ответ `GET /v1/films` не кладётся поверх более нового; после отказа «своей музыки» черновик
+  остаётся открытым, с причиной. Тесты — `tests/test_ui.py` (двадцать) и `tests/test_app_client.py` (два).
+- Шаг 16 ✓ (Б11; `f99fa9d`). Живая проверка 2026-12-05 на стенде: llama-swap v267 на своём порту (127.0.0.1:8799),
+  настоящая Qwen2.5 7B Q4_K_M, llama-server b11899; ответ шёл потоком, на сороковом куске послан `POST
+  /api/models/unload`. Итог: ещё 36 кусков — и поток кончился без `[DONE]` и без `finish_reason`; выгрузка ответила 200
+  за 0,6 с, `/running` пуст. То есть выгрузка обрывает идущий ответ (хаб кладёт такому ответу `broken_off`). Правка:
+  `GpuCard.answering()` считает ответы локальных чатов, ушедшие за ворота карты к llama-swap (хук `answering` у
+  `OpenAICompatProvider`, ставит `hub/server.py`; `asked` не годится — он считает и ждущих у ворот, держатель карты ждал
+  бы их вечно); `GpuCard.after_answers(cancel)` ждёт их конца или «Стоп» работы; его зовут `Sound.working` и
+  `Visual._enhance_job` перед выгрузкой. `_either` снимает свои два ожидания и при отмене ждущего. Тесты
+  `test_a_piece_of_sound_waits_for_a_local_answer_going_on_and_its_stop_ends_the_wait` (`tests/test_sound.py`),
+  `test_an_improvement_waits_for_a_local_answer_going_on_and_its_stop_ends_the_wait` (`tests/test_enhance.py`):
+  подставной llama-swap отдаёт ответ потоком по настоящему HTTP и обрывает его при выгрузке, как настоящий; на прежнем
+  коде оба ответа кончались `broken_off`. Слов в окне о том, чего работа ждёт, нет: звук стоит «в очереди», «Улучшить» —
+  «идёт», 0 %.
+- Шаг 17 ✓ (2026-12-06). Весь pytest (`pytest --ignore=tests/test_computer.py`) на `f99fa9d`, 1844 теста выбраны, 17 не
+  выбраны (стресс-тесты): все 1844 прошли, ни одного падения и зависания; 66 минут одним прогоном. Видеокарта была
+  свободна: тесты на ней (`tests/test_together.py`) прошли.
+
+Найдено при исправлениях, не чинилось (DirectorIssues — проблема 152):
+
+- (чтение) `prune_screens` снимает пустые папки своим проходом — та же гонка, что А5, для снимков экрана.
+- (чтение) `Sound.working`: ожидание своей очереди (`_one`) «Стоп» работы не кончает — только ожидание карты и ответа.
+- (чтение) «Выгрузить», пока сборка между кругами спрашивает режиссёра: держателя карты нет, сборка идёт дальше.
+- (чтение) `Director.change` копирует «свою музыку» (до 200 МБ) до проверки замысла; `chooseMusic` в окне заранее ничего
+  не проверяет.
+- (чтение) Куски звука фильма, у которого звук потом выключили, остаются на диске; `.part.wav` и `.take<n>.wav` убитого
+  хаба — тоже. Нечитаемый WAV в `Pieces._run` — «внутренняя ошибка хаба». `Sound.remove(part)` не смотрит, занята ли
+  часть.
+- (чтение) `edit_scene` молча режет слова и реплику до 400 знаков. Две сцены с одной репликой читаются дважды.
+- (чтение) `Visual.keep()` пишет `card.note`, кто бы ни держал карту; `cancel()` улучшения шлёт llama-swap выгрузку
+  модели «enhance», которой у него нет.
+- (чтение) Короткие вопросы к ffmpeg (`heard`, `seconds_long`, `loudness`, `bands`) идут вне задания Windows и без
+  «Стоп». У фильма без добавленного звука нет «Стоп» во время сборки (409, как раньше).
+- (чтение) Хаб, убитый посреди «Переснять», теряет прежний дубль сцены: он возвращается только живым хабом.
+- (чтение) `winjob.Job.add` берёт `process._handle` — только Windows; `torch_engines._once` зовёт его без проверки
+  платформы (важно ветке macOS).
+- (чтение) `lost_records` удаляет запись без файла, только пока папка `data/media` есть.
+- (чтение) Между «ворота пройдены» и «ответ посчитан» у локального ответа есть один шаг цикла: карта, взятая ровно в
+  нём, ответа не увидит. Сменяет ли llama-swap модель под идущим ответом, когда «Студия» просит картинку или видео, не
+  проверялось.
+- (чтение, окно) У `FakeClient` тестов нет `claude_code_limits` и `gpu`; `again` берёт описание из поля, а не из кадра;
+  `Audio.pieces` и `Films.improved` отдают список целиком (прокрутка сбрасывается); `saveChatPicture.keep` и
+  `_save_mp4.keep` — в потоке окна; `filmStatus` обрезается; ошибки некоторых `load()` молчат; цвет статуса выбирается
+  по слову «не вышло»; `saveAs` молчит о сбое; сцена «done» без ролика не помечена; в палитре остался пункт «Нарисовать
+  картинку…».
+- Номера миграций: 070 и 071 здесь, 070 — и у порции 11 «Стабилизации» в другой ветке; ветка, сливаемая второй,
+  переименовывает свои файлы.
+- Не проверено в настоящем окне с настоящим хабом и с настоящими моделями картинок, видео и звука: только тесты (хаб
+  тестов, окно без экрана, программы-заглушки как настоящие процессы, настоящий ffmpeg). Вживую проверено одно — Б11, до
+  правки.
+
+### План исправлений аудита «Настроек» (2026-12-06)
+
+Слово пользователя 2026-12-06 (ночью): «я иду спать можешь сам продолжить все этапы без меня я разрешаю на загрузку и
+запуск тестов и продолжи следующие шаги и этапы» — после «Студии» следующий этап, «Настройки», тем же порядком, что
+«Проекты», «Чаты», «Агенты», «Студия» (он подтвердил рекомендации). Ветка та же — `claude/project-audit-fixes-7696b8`.
+Сами находки — «Открытое из аудита «Настроек» 2026-11-30» (Н1–Н70; текст перенесён из ветки
+`claude/project-setup-audit-1bbff4`, `7af4a41`). Перед планом все семьдесят сверены с кодом `3eecc02` чтением (три
+сверки: перенос; агент, подключения и видеокарта; модели, обновления и хаб): стоят шестьдесят восемь, у двух часть уже
+исправлена (Н32 — хаб не возвращает введённое, ВО56, и окно показывает 422 одной строкой, `09fafd8`; Н56 — то же для
+пути длиннее 400 знаков), ни одна не исправлена целиком; Н1 и Н62 шире записанного. Каждый шаг — падающий тест на
+настоящем (Правило 3), правка, свой коммит; весь pytest — один раз в конце. Шаги 1–19 (хаб) писал сам в отдельной
+рабочей копии, пока на ветке шёл весь pytest «Студии»; шаги 20–32 (хаб) и 33–62 (окно) — три помощника, каждый в своей;
+коммиты перенесены сюда. Поправки сверки: Н40 — метки `xn--` ниже домена верхнего уровня проходили, отказывались
+кириллические имена (`пример.рф`) и любой домен `xn--…` верхнего уровня, а сравнение адреса шло по кириллице; Н10 —
+шире: выбор списка моделей сразу брал модели нового файла, которых у работающего llama-swap нет; Н55 — шире: ломали и
+скобки с пробелами (`Program Files (x86)`); шире записанного и Н12 (каждое сохранение — новая версия), Н26, Н27, Н57. В
+GitHub — по слову пользователя.
+
+Что решено за пользователя (рекомендации сверки):
+
+- Н1 — путь запуска и конфига llama-swap из файла проверяется так же строго, как при выборе в окне (полный путь,
+  .exe/.cmd/.bat и .yaml, конфиг разбирается), сетевой путь отказывается; принятый — с ⚠ «AFO будет сам запускать этот
+  файл». Под пароль не прячется: в окне та же смена идёт без пароля.
+- Н2 — классы инструментов MCP из файла показаны словами; класс «только читает» — с ⚠ «выполняется без вопроса».
+- Н6 — имя ключа агента — латинские буквы, цифры и `_`; иное отказывается словами (не переводится в латиницу: агент
+  должен написать имя точно). Повторное сохранение того же имени заменяет запись.
+- Н7 — папка пользователя целиком и `AppData` отказываются, как весь диск; секретные файлы узнаются по полному пути.
+- Н10 — смена конфига при работающем llama-swap: окно говорит, что новый вступит в силу после перезапуска llama-swap, и
+  даёт «Перезапустить llama-swap», если его запускает AFO и он не общий; сам хаб его не перезапускает.
+- Н40 — список сайтов: кириллические адреса принимаются (хранятся в виде xn--); неверные строки названы все, список не
+  сохраняется.
+- Н42 (команда MCP с ключом) — команда не отказывается, но ключ в ней вырезается из события и из файла переноса; в базе
+  хаба команда остаётся как есть.
+- Н43 — «Перевести на встроенную» записывается и поверх выбора, сделанного в Windows; «Вернуть как было» вернёт тот
+  выбор.
+- Н46 — llama-swap поднимается и посреди работы: при включении переключателя и когда локальная модель не достучалась до
+  него (не чаще раза в минуту, общий llama-swap не трогается).
+- Н50 — очистка убирает точки только тех целей, которые этот хаб знает законченными.
+- Н52 — «Остановить хаб и выйти» останавливает всё, как «Выход» в трее, и вопрос говорит, что прервётся.
+- Н58 — переносятся ещё: крестик и пункты трея, дописывание кода, автопроверка обновлений, автоподбор, заметки проектов,
+  описания ключей агента (без самих ключей); язык не переносится, а называется в итоге.
+- Н61 — загрузка добавляет и меняет, но не удаляет: пустое поле в файле оставляет здешнее.
+- Н63 — сетевые пути (`\\…`) из чужого файла отказываются без обращения к сети; подключённые диски (`Z:`) — как прежде.
+- Н66 — «окно во весь экран» берётся у настоящего окна и применяется к нему.
+- Н70 — команда MCP идёт в файле ещё и списком аргументов; разбор введённой в «Подключениях» не меняется.
+- Рядом с Н67 (почта): смена сервера почты из файла стирает сохранённый пароль ящика — его вписывают заново.
+
+Шаги хаба (писал сам, в рабочей копии `claude/settings-hub-7696b8`, перенесены сюда):
+
+- Шаг 1 ✓ (Н1, Н63 — пути llama-swap; `ea60039`). `autostart.checked_choice(path, kinds, what, here_only=)` — одна
+  проверка для окна и для файла переноса (полный путь, .exe/.cmd/.bat или .yaml/.yml, конфиг разбирается);
+  `network_path` отказывает `\\host\share`, `//host/share`, `\\?\UNC\` до обращения к диску; принятый запуск — с ⚠ «AFO
+  будет сам запускать этот файл…»; принятый конфиг ставит `loading.catalog`. Тест
+  `test_llama_swaps_program_and_config_from_the_file_are_checked_as_in_the_window` (`tests/test_portable.py`).
+- Шаг 2 ✓ (Н3, рядом Р2; `87ccbfa`). Выбранные модели берутся только у подключения с выбором (`CONNECTIONS` с `choose`)
+  и только списком; `tool_probe.results` читает не-словарь как пусто; неверные тихие часы и бюджет пропускают свою
+  строку, а не всю часть. Тест `test_a_wrong_value_in_the_file_skips_its_own_line_and_breaks_nothing`.
+- Шаг 3 ✓ (Н59, Н2, Н65; `2c8a929`). `_rule_said` и `RULE_WORDS` — правила проекта словами окна («все команды»…); классы
+  инструментов MCP словами (`approvals.CLASS_WORDS`), читающие — с ⚠ «выполняются без вопроса»; неизвестный класс
+  отказывается до записи сервера. Тест `test_what_a_file_lets_go_unasked_is_said_in_words`.
+- Шаг 4 ✓ (Н61, Н62; `c57298a`). Загрузка накладывает файл поверх здешнего: чего в файле нет или пусто — остаётся; роли
+  добавляются. `_kept(text, here)`: текст с вырезанным ключом, который совпадает со здешним без ключа, остаётся здешним;
+  иначе — с ⚠ «[REDACTED] — проверьте». Тест
+  `test_loading_takes_nothing_away_and_writes_no_cut_out_key_over_the_real_one`.
+- Шаг 5 ✓ (Н67, рядом Р1; `5f7fc52`). ⚠ у строк, которые ослабляют или шлют на сторону (короче хранение, предел снят или
+  поднят, новые сайты агента, новый адрес SearXNG); ящик почты с другими серверами забывает сохранённый пароль
+  (`_Loading.forget`, удаляется после фиксации), «plain» предупреждён. Тест
+  `test_what_a_file_loosens_or_sends_elsewhere_is_warned_of`.
+- Шаг 6 ✓ (Н60, Н70, Н42 — команда MCP; `c8525e4`). `mcp_client.masked(server)` вырезает ключ по форме команды (аргумент
+  после флага-ключа, пароль и запрос адреса, длинная смесь букв и цифр в пути) и по образцам; команда идёт в файл ещё и
+  списком `argv`, загрузка берёт его; `mcp.added` — с маскированной командой (в базе — целиком, как решено). Тест
+  `test_an_mcp_servers_command_goes_whole_and_without_the_key_written_in_it`.
+- Шаг 7 ✓ (Н63 — папки, проекты, программы; `2d32f65`). `_far` смотрит сетевой путь до любого обращения к диску: такая
+  строка «пропущено» словами. Подключённая буква (`Z:`) и спящий местный диск — как раньше. Тест
+  `test_a_network_path_in_the_file_is_refused_before_it_is_asked_for`.
+- Шаг 8 ✓ (Н68; `6d3ff15`). `_absent(model_id, said)`: модель известного облачного поставщика без ключа говорит «впишите
+  ключ … и загрузите файл ещё раз»; модель агента смотрится до проверки профиля. Тест
+  `test_a_cloud_model_not_here_yet_says_what_brings_it`.
+- Шаг 9 ✓ (Н58 — хаб; `a92432f`). В файл и обратно — заметки проектов, описания ключей агента (без самих ключей; ключ с
+  тем же именем для другого сайта остаётся здешним), «проверять обновления сама», «подбирать параметры сама». Тест
+  `test_the_projects_notes_the_agents_keys_and_the_hubs_switches_go_too` (два настоящих хаба).
+- Шаг 10 ✓ (Н6, Н7; `b8cb79a`). `agent_tools.key_name` — одно имя везде (сохранение, удаление, `http_request`); не
+  латиница — отказ словами; одно имя — одна запись. `is_secret_file` по полному пути; папка пользователя целиком, её
+  предки, `AppData` и её Roaming/Local/LocalLow отказываются, как весь диск. Тесты
+  `test_a_key_saved_again_replaces_its_record_and_a_name_not_in_latin_is_refused`,
+  `test_a_secret_file_is_known_by_its_folder_and_the_profile_whole_is_refused` (`tests/test_agent_tools.py`).
+- Шаг 11 ✓ (Н29; `d6998e7`). Замок базы — только на список папок; диск — в потоке; `folder_read` читает не больше, чем
+  отдаёт, размер — из открытого файла; `folder_list` — `os.scandir`. Тест
+  `test_a_big_file_read_by_the_agent_holds_nothing_else` (настоящий файл 2 ГБ через `fsutil file createnew`).
+- Шаг 12 ✓ (Н41, Н5, Н40 — хаб; `7d50733`). Папка, сохранённая раньше, не ищется заново (`check_folders(value, kept)`),
+  новая — в потоке; одна папка, написанная по-разному, — одна запись; сайт — в виде xn--, без схемы, пути и порта, все
+  неверные строки названы. Тесты `test_a_folder_gone_does_not_block_the_others_and_one_folder_is_one_entry`,
+  `test_a_site_in_other_letters_is_taken_and_every_wrong_line_is_named`.
+- Шаг 13 ✓ (Н31, Н35 — хаб; `de8e13a`). Отказы хаба на то, что задаёт человек (папки, ключи, программы, почта, MCP,
+  расписание, агенты, бюджеты), — по-русски через каталог; свои инструменты агента говорят по-английски (их читает
+  модель). Тихие часы с одинаковыми началом и концом не включаются. Тест
+  `test_the_hubs_refusals_of_settings_are_said_in_russian` (четырнадцать отказов через API).
+- Шаг 14 ✓ (Н32 — остаток; `ee7ca82`). `MISFITS` и `_misfit` в `hub/server.py`: 422 словами по виду ошибки pydantic
+  (длиннее, короче, нет, не число, не больше…), границы из его `ctx`; окно называет поля по-русски (`FIELDS` в
+  `app/hub_client.py`). Тест `test_a_value_that_does_not_fit_is_refused_in_the_persons_words`
+  (`tests/test_connections.py`).
+- Шаг 15 ✓ (Н55; `52ffa94`). Сценарий запуска llama-swap зовётся `cmd.exe /d /s /c "call "<путь>""`: `&`, скобки и
+  пробелы в папке — буквы. Тест `test_a_start_script_in_a_folder_with_signs_in_its_name_starts` (настоящие папки и
+  сценарии).
+- Шаг 16 ✓ (Н47 — хаб; `d29bd28`). Выбор конфига или запуска, который задан переменной окружения, — 409 словами, ничего
+  не сохраняется. Тест `test_a_choice_a_variable_overrides_is_refused`.
+- Шаг 17 ✓ (Н10, Н46, Н56; `6593e82`). Состояние говорит `llama_swap_config_running` (с каким конфигом llama-swap идёт,
+  если не с выбранным) и `llama_swap_restart` (может ли AFO его перезапустить); `POST /v1/autostart/llama-swap/restart`.
+  `SwapKeeper` (`hub/autostart.py`) поднимает llama-swap, когда локальный запрос до него не дошёл (`unreachable` у
+  поставщика, на `ConnectError`) и когда переключатель включили, — не чаще раза в минуту, одним запуском за раз (замок
+  берут и запуск хаба, и мастер). Чтение диска и реестра для `GET /v1/autostart` — в потоке. Тесты
+  `test_a_config_chosen_while_llama_swap_runs_is_said_and_llama_swap_is_started_again_with_it`,
+  `test_llama_swap_gone_midway_is_brought_up_again` (`tests/test_autostart.py`, подставной llama-swap — настоящая
+  программа `llama-swap.exe` из запускателя distlib).
+- Шаг 18 ✓ (Н30; `4ae5286`). Ключ спрашивает только своего поставщика (`sync_catalog(only=)`), не дольше `SYNC_WAIT_S`
+  (20 с); дольше — ответ сразу, ключ сохранён, в ошибках каталога «… не ответил за 20 с». Тест
+  `test_a_key_saved_waits_for_its_own_provider_only_and_not_for_ever`.
+- Шаг 19 ✓ (Н69 — хаб; `23f6d7f`). `BodyLimit` (`hub/security.py`): тело запроса больше предела пути (64 МБ для
+  `/v1/settings/import*`) — 413 по Content-Length, до чтения. Тест
+  `test_a_file_of_settings_far_too_big_is_refused_unread`.
+
+Шаги хаба помощника (модели, видеокарта, Telegram, очистка, обновления, «Проверить систему»; в своей рабочей копии,
+перенесены сюда):
+
+- Шаг 20 ✓ (Н27; `9ec5d2a`) — роли не словарём и файл моделей не той формы — отказ словами, ничего не записано. Шаг 21 ✓
+  (Н26; `63a6edd`) — дата цен только ГГГГ-ММ-ДД не позже сегодня; сохранённая неверная не ломает лист и «Проверить
+  систему». Шаг 22 ✓ (Н12; `139177f`) — цены, какими были, держат свою дату; дата ставится в `save`. Тесты —
+  `tests/test_model_settings.py`.
+- Шаг 23 ✓ (Н45; `a938b9f`) — запись о переводе — раньше значения реестра; «Вернуть» снимает запись после каждого
+  значения; значение, которое уже не GpuPreference=1, забывается. Шаг 24 ✓ (Н44; `76cb06e`) — «Вернуть» смотрит поле
+  GpuPreference, поля Windows сохраняет. Шаг 25 ✓ (Н43; `328f5aa`) — щелчок человека переводит и поверх выбора Windows,
+  «Вернуть» его возвращает. Шаг 26 ✓ (Н8; `19f5ed5`) — взгляд, переключатель и кнопки — под одним замком; `GET /v1/gpu`
+  берёт взгляд последних секунд. Тесты — `tests/test_gpu_prefs.py`, настоящий реестр в своём ключе теста, настоящий
+  процесс, убитый между записями.
+- Шаг 27 ✓ (Н37; `774e425`) — ночное сообщение Telegram уходит из списка только отправленным; отказ самого Telegram
+  (`Refused`) — строка в журнале; отвеченный вопрос агента утром не шлётся. Тест
+  `test_what_waited_the_night_outlives_a_dropped_connection` (`tests/test_telegram.py`).
+- Шаг 28 ✓ (Н50; `4a9d428`) — `checkpoints.prune(root, goals)` снимает точки только названных целей этого хаба; удаление
+  чата снимает точки его целей; отказ git — в журнал. Тесты `test_only_this_hubs_goals_lose_their_checkpoints`
+  (`tests/test_retention.py`), `test_the_refs_of_goals_no_longer_kept_go` (`tests/test_checkpoints.py`).
+- Шаг 29 ✓ (Н16 — хаб; `fa7be34`) — скачанная старая версия уступает новой найденной. Шаг 30 ✓ (Н17 — хаб; `235036f`) —
+  одна проверка обновлений за раз, все её запросы — не дольше 20 с («GitHub не ответил за 20 с»). Шаг 31 ✓ (Н19;
+  `3f2651f`) — установщик запускается в потоке, записка — только когда он пошёл, его конец при живом хабе — «не поставив
+  AFO …: причина». Тесты — `tests/test_release.py` (подставной GitHub по настоящему HTTP, настоящий процесс вместо
+  установщика).
+- Шаг 32 ✓ (Н57; `de15ef7`) — местная часть «Проверить систему» (`_local_lines`: диски, реестр, DXGI, NVML, файлы
+  моделей) — в потоке. Тест `test_the_hub_answers_while_the_check_reads_the_computer` (`tests/test_diagnostics.py`).
+
+Шаги окна первого помощника («Модели», «Хаб», «Запуск», «О программе»; в своей рабочей копии, перенесены сюда; тесты —
+`tests/test_ui.py`, настоящие щелчки и клавиши в листах без экрана):
+
+- Шаг 33 ✓ (Н53, Н52; `2391947`) — «Выгрузить» в листе «Хаб» спрашивает; «Остановить хаб и выйти» —
+  `shutdown(everything=True)` и вопрос говорит, что остановится. Шаг 34 ✓ (Н18, Н22; `8d9bb70`) — «О программе» без хаба
+  говорит «Хаб ещё не подключён», не показывает «вкл», говорит о разных версиях окна и хаба. Шаг 35 ✓ (Н9; `d007798`) —
+  переключатель, который хаб не принял, возвращается, с причиной. Шаг 36 ✓ (Н20; `54f3d27`) — смена языка ждёт хаб не
+  больше 3 с (`LANGUAGE_WAIT_S`). Шаг 37 ✓ (Н25; `f83120e`) — «inf», «nan», 1e999 — «не число».
+- Шаг 38 ✓ (Н4, Н14, Н15; `9a3b404`) — запас памяти: свой сигнал `reserveChanged`, поле в фокусе не перезаписывается,
+  отказ возвращает прежнее, границы под полями, без хаба поля выключены со словами (`RESERVE_BOUNDS` — в
+  `common/llama_memory.py`). Шаг 39 ✓ (Н13; `2b8e0cc`) — новый запас доходит до мастера, поиска и открытого репозитория.
+  Шаг 40 ✓ (Н24; `0f0515c`) — модель, чьи настройки не прочитаны, не показывает чужих и не сохраняет. Шаг 41 ✓ (Н28, Н4;
+  `6e40437`) — набранное в «Настройке моделей» остаётся, пока хаб отвечает (`fieldsChanged`, `DraftText`).
+- Шаг 42 ✓ (Н16, Н17 — окно, Н23; `941d48d`) — вопрос называет скачанную версию, «Скачать» новой рядом, «Проверяю…»,
+  одна проверка и один выбор автопроверки за раз. Шаг 43 ✓ (Н48, Н49, Н51; `8070b26`) — «Хранение»: отказ возвращает
+  прежнее, границы, без хаба выключено, «Сейчас: …» при открытии, «Чищу…» и ожидание до 10 минут (`PRUNE_WAIT_S`,
+  `tests/test_app_client.py`). Шаг 44 ✓ (Н10, Н47 — окно, Н49; `159045a`) — «Запуск»: строка о старом конфиге и
+  «Перезапустить llama-swap» с вопросом; без «Выбрать…» для места из переменной окружения; «Запуск» и «Трей» читают
+  состояние при открытии; `HubClient.restart_llama_swap`. Шаг 45 ✓ (Н21; `1b9aa60`) — `hand_over` пишет конец старого
+  окна до запуска нового: смена языка не даёт «crashed» в «Проверить систему» (`tests/test_entry_points.py`, настоящие
+  процессы окна с настоящим замком).
+
+Шаги окна второго помощника («Подключения», агент, тихие часы, видеокарта, «Перенос»; в своей рабочей копии,
+перенесены сюда; тесты — `tests/test_ui.py` и `tests/test_tray.py`):
+
+- Шаг 46 ✓ (Н11; `f4df4b1`) — «Программы для агента» говорят, что нерешённая открывается после вопроса, а в «Полном» —
+  без. Шаг 47 ✓ (Н38; `9b3db3c`) — «Проверить» с ошибкой вызова пишет её на строке. Шаг 48 ✓ (Н39; `d201697`) —
+  «Подключения» без хаба говорят «Хаб не отвечает». Шаг 49 ✓ (Н54; `60e5ad9`) — строка настроек говорит, где
+  переведённые программы, и с одним адаптером их можно вернуть (`GpuView.movedCount`, `line`).
+- Шаг 50 ✓ (Н42 г; `c9eefc0`) — второй Enter, пока сохранение в пути, ничего не шлёт. Шаг 51 ✓ (Н33; `22b21c3`) —
+  набранные ключи и пароли уходят с закрытием листа, запертый список не показывает хвосты ключей. Шаг 52 ✓ (Н34;
+  `8fa7a94`) — отказанное сохранение оставляет вставленный ключ в поле (`saved`, `added`, `envSaved`). Шаг 53 ✓ (рядом с
+  Н6; `d56954a`) — «Ключ … сохранён» называет ключ так, как его хранит хаб. Шаг 54 ✓ (Н32 — окно; `15cf632`) — файл
+  ключа длиннее 20 000 знаков отказан в окне.
+- Шаг 55 ✓ (Н5, Н36, Н40 — окно; `2ab62db`) — «Папки и сайты»: до прочтения списка ничего не меняется, изменения — по
+  одному на последнем ответе хаба, папка сравнивается по нормальному пути, сайты не перерисовываются поверх набранного
+  (`accessChanged`). Шаг 56 ✓ (Н42 а; `b9d4f85`) — решения о программе доходят до хаба по порядку. Шаг 57 ✓ (Н35, Н36 —
+  тихие часы; `ad50117`) — отказанный час не держит остальное, событие расписания не перерисовывает набираемое
+  (`quietChanged`).
+- Шаг 58 ✓ (Н64; `cf721fb`) — поздний ответ об одном файле настроек не ложится на следующий; поздний билет пароля сразу
+  запирается. Шаг 59 ✓ (Н69 — окно; `e9193f6`) — файл с BOM читается, больше 20 МБ — отказ непрочитанным, выгрузка пишет
+  в «.part» и заменяет старую копию только целой. Шаг 60 ✓ (Н66; `7227b6e`) — «во весь экран» берётся у настоящего окна
+  и применяется к нему. Шаг 61 ✓ (Н58 — окно; `c067ab1`) — крестик, пункты трея и дописывание кода переносятся. Шаг 62 ✓
+  (Н42 б; `ca1e8e8`) — файл ключа читается вне потока окна.
+
+Каталог слов сверен (`python -m common.i18n_catalog --sync`: 3834 строки, ни одной лишней или без перевода), `ruff`
+чист.
+
+- Шаг 63 ✓ (2026-12-06). Весь pytest (`pytest --ignore=tests/test_computer.py`) на `ca1e8e8`, 1919 тестов выбраны, 17 не
+  выбраны (стресс-тесты): 1915 прошли, 4 упали, 68 минут; зависаний не было. Упали три теста — не ошибки программы, а
+  тесты, не знавшие о правках этапа: `test_a_config_that_begins_with_the_utf8_mark_is_read_and_keeps_it` (оба параметра)
+  выбирал конфиг при заданной переменной окружения — Н47 это теперь отказывает;
+  `test_the_login_switch_says_when_another_afo_copy_starts_at_login` менял состояние только в окне, а лист с Н49 читает
+  его у хаба при открытии; `test_every_switch_in_the_window_follows_a_click` упал один раз и проходит отдельно (прогон
+  шёл рядом с четырьмя прогонами помощников следующего этапа). Правка `08d738c`: тесты следуют правкам, а снятый выбор
+  ('') при заданной переменной больше не отказывается — он только чистит скрытый выбор; после неё эти тесты прошли.
+
+Найдено при исправлениях, не чинилось (DirectorIssues — проблема 153):
+
+- (хаб) Тело запроса без длины (chunked) `BodyLimit` не смотрит — клиенты хаба шлют длину. `%` в пути сценария запуска
+  llama-swap cmd читает как свой знак (редко в имени папки). llama-swap, умерший сразу после запуска, держит запуск до
+  60 с опроса. У Н56 нет теста на время (только перенос в поток).
+- (хаб) Ключи агента, записанные до правки как `______`, читаются по последней записи — первая теряется (её сайт). Ответ
+  `PUT /v1/agent/keys/{name}` не несёт поля `name`: окно берёт имя из последнего ключа списка.
+- (хаб, помощник) Файл переноса, где у модели цены без даты (только написанный руками), даёт в отчёте «изменится», хотя
+  ничего не меняется. Точки целей чатов, удалённых до правки Н50, не снимаются никогда; точки проекта, убранного из
+  списка AFO, — тоже (как раньше). Ночной список Telegram не переживает перезапуск хаба; дневное сообщение, не
+  отправленное из-за сети, теряется (как раньше). В журнале теперь «Refused: sendMessage: …» вместо «HTTPError: …».
+- (окно, первый помощник) Поля запуска локальной модели (`launchDraft`) — всё ещё на общем `changed`, набранное там
+  может перезаписаться (вне аудита). Чтение запаса памяти, исчерпав попытки, оставляет поля выключенными до нового
+  открытия листа. «Остановить хаб и выйти» не спрашивает о несохранённых файлах редактора. При `llama_swap_restart` =
+  false строка о старом конфиге не говорит, кто его перезапустит. У `FakeClient` тестов нет части вызовов — в журнале
+  тестов «background call failed».
+- (окно, второй помощник) `MemorySheet.qml` 59 — тот же Enter мимо выключенной кнопки, что Н42 г. В
+  `ConnectionsSheet.qml` Repeater пересоздаёт строки на каждое изменение любой: набранное в одной строке теряется, когда
+  другую проверили или сохранили (вид Н36). Текст листа «Перенос» не называет трей, крестик и дописывание кода, которые
+  теперь переносятся.
+- Не проверено вживую: файл ключа на медленной сетевой папке (Н42 б), окно, скрытое в трей во весь экран (Н66, без
+  экрана Qt рисует его обычным), перезапуск настоящего llama-swap с настоящими моделями (Н10, Н46 — только подставной
+  llama-swap). Всё остальное — тестами на настоящих процессах, реестре, файлах и HTTP.
+- Номера миграций: 070 и 071 здесь, 070 — и у порции 11 «Стабилизации» в другой ветке; ветка, сливаемая второй,
+  переименовывает свои файлы.
+
+### План исправлений ВО68–ВО117 (2026-12-06)
+
+Слово пользователя 2026-12-06 (ночью): «я иду спать можешь сам продолжить все этапы без меня я разрешаю на загрузку и
+запуск тестов и продолжи следующие шаги и этапы» — после «Настроек» следующий этап — находки ВО68–ВО117, записанные при
+исправлении ВО1–ВО67 («Открытое из аудита внутренних ошибок 2026-11-30», после «После части 1 плана»), тем же порядком
+(он подтвердил рекомендации). Ветка та же — `claude/project-audit-fixes-7696b8`. Перед планом все пятьдесят сверены с
+кодом `ca1e8e8` чтением (три сверки: ВО68–ВО83, ВО84–ВО104, ВО105–ВО117): стоят сорок три, у шести часть ушла (ВО68 —
+лишний ход убран шагом 3.5, `8bd5eff`; ВО79 — «Стоп» исправлен Ч12, `7ac18ac`; ВО85 — вторая половина не была верна;
+ВО88 — половина про имена Ollama неверна; ВО89 — зависание прогона закрыто `2990cc4`; ВО112 — ночной список исправлен
+Н37, `774e425`), одна неверна в главном (ВО83: на Python 3.14 `wait_for` возвращается только после конца старой задачи).
+Шире записанного: ВО69, ВО87 (две записи в одну секунду есть в коде), ВО96, ВО105 (неверный ответ 400 «the body is not
+JSON» на любую `ValueError`), ВО108, ВО109, ВО110 (миграции сверяются только по номеру), ВО115 (ключи агента — четвёртый
+писатель), ВО116 (хаб отказывает скрытый файл задачи 409). ВО90 называет не тот файл: потоки `drafts_0` — редактора окна
+(`app/ui/editor.py`), не установщика. Каждый шаг — падающий тест на настоящем (Правило 3), правка, свой коммит; весь
+pytest — один раз в конце. Шаги пишут четыре помощника (модели; остальной хаб; Claude Code; окно и тесты), каждый в
+своей рабочей копии, и я — на ветке; коммиты помощников переносятся сюда. В GitHub — по слову пользователя.
+
+Что решено за пользователя (рекомендации сверки):
+
+- ВО69 — «Отменить» во время записи в llama-swap или пробного запуска исполняется в ближайшей безопасной точке: блок
+  убирается, файлы — тоже.
+- ВО70 — «Применить», которое перенесло файлы, но не обновило копию (git занят), отвечает успехом со словами «копию
+  обновить не вышло — git занят, нажмите «Применить» ещё раз позже», а не ошибкой.
+- ВО71 — защита реестра в тестах судит только поле GpuPreference и не трогает поля, которые дописывает Windows.
+- ВО72 — «Для чата» на запись файла покрывает только записи внутри проектов чата; запись вне — каждый раз вопрос.
+  «Доверенный» с Claude Code: запись вне проектов — вопрос, в папку данных хаба — отказ всегда. Правило «все команды в
+  проекте» (слово 2026-11-17) и правило по имени для чужих инструментов MCP — как есть.
+- ВО73 — не делается: проверить можно только `tests/test_computer.py`, а его на этом компьютере не запускают.
+- ВО74 — снимок страницы: адрес с одноразовой меткой (чужая программа без неё получает 404), похожее на ключ в
+  отдаваемых текстах — `[REDACTED]`, порты моделей закрыты.
+- ВО80 — своё сообщение человека в чате, где идёт цель, отказывается словами (окно уже так делает); у цели на паузе —
+  как сейчас.
+- ВО83 — сервер MCP по адресу проверяется одним вопросом только после неудачного вызова, без опроса.
+- ВО84 — слова команды llama-swap читаются по правилам своей платформы; одинарные кавычки на Windows —
+  строка-предупреждение в листе.
+- ВО98, ВО100, ВО102 — оставлены: программа, отделившаяся в первый миг, — известный предел; один вызов модели может
+  перейти предел токенов; ход, остановленный пределом, не проверяется («Продолжить с запасом» проверяет сразу).
+- ВО99 — предел токенов цели останавливает ход Claude Code посреди (по слову «Останавливать» к ВО13).
+- ВО103 — цель без судьи, у которой тесты переименованы или переписаны, останавливается с «Принять изменения тестов».
+- ВО105 — половина смайлика в запросе заменяется, ответ идёт; отказ «the body is not JSON» — только за настоящий
+  не-JSON.
+- ВО106 — возобновлённый ход Claude Code, кончившийся ошибкой до начала сеанса, считается потерянным сеансом.
+- ВО107 — Claude Code узнаёт о ходах других моделей и имена их инструментов с путями (без результатов); обрезанное
+  начало помечено.
+- ВО110 — база новее программы: хаб и команды отказываются словами и называют путь назад (копия `before-vNNN` и `python
+  -m hub db restore`); миграции сверяются и по имени; команды (`token`, `telegram`, `connections`) обновляют только
+  новую базу.
+- ВО113 — вторая часть (тот же ящик под другим именем сервера) оставлена: угадывание вернуло бы ВО62.
+- ВО115 — пароль «Подключений» при неоткрытом хранилище Windows не задаётся (отказ словами); почта, ключи агента и
+  серверы MCP в этом случае говорят «работает до перезапуска хаба», а не «сохранено». (Отказ паролю не сделан: без
+  пароля замок не пускает ни одной смены — см. «Найдено при исправлениях»; по слову пользователя 2026-12-06 — (б),
+  оставлено как есть.)
+- ВО117 — файл проекта, заменённый скрытым файлом из копии, сохраняется в папке данных хаба, путь называется в ответе.
+
+Шаги ведущего (писал сам, на ветке):
+
+- Шаг 1 ✓ (ВО110; `c9eac30`). `migrate.check` сверяет базу до работы: версия новее программы или миграция с тем же
+  номером, но другим именем — отказ словами с путём назад (копия `before-vNNN` и `python -m hub db restore`); `token`,
+  `telegram`, `connections reset` больше не поднимают базу — только читают и пишут уже новую. Тест
+  `test_a_database_not_this_programs_is_refused_in_words` (`tests/test_db.py`).
+- Шаг 2 ✓ (ВО70; `8830fcf`). «Применить», перенёсшее файлы, но не сдвинувшее копию (git занят), отвечает успехом с
+  `unfinished` — «копию песочницы обновить не вышло — git занят другой программой. Нажмите «Применить» ещё раз чуть
+  позже…». Тест `test_files_written_with_the_copy_not_moved_on_are_said_done_not_refused` (`tests/test_sandbox.py`).
+- Шаг 3 ✓ (ВО117; `0c2716d`). Файл проекта, который заменяет взятый галочкой скрытый файл копии, сначала сохраняется в
+  папке данных хаба (`data/replaced/<чат>/<время>/<путь>`, не в проекте), ответ несёт `replaced`, окно называет папку.
+  Тест `test_a_hidden_file_that_replaces_the_projects_leaves_the_old_one_kept`.
+- Шаг 4 ✓ (ВО116; `97c5c7b`). Скрытые от git файлы задач координатора показаны в списке задачи, берутся галочкой
+  (`_check_ticked` их пропускает), задача только со скрытыми файлами не пропадает, «Применить всё» говорит, что
+  оставлено, потеряно, сохранено (`aside_text`). Тесты
+  `test_a_tasks_files_git_does_not_see_are_listed_taken_by_a_tick_and_counted`
+  (`tests/test_agents.py`), `test_a_tasks_files_git_does_not_see_are_shown_and_go_by_their_tick` (`tests/test_ui.py`).
+- Шаг 5 ✓ (ВО72; `2fadb44`). Ответ «для чата» на запись покрывает только записи внутри проектов чата (`root` и
+  `--add-dir` хода, `Turn.others`), запись вне — вопрос каждый раз (`outside` в событии, карточка без «для чата»);
+  «Доверенный» с Claude Code: запись в папку данных хаба — отказ всегда (`trusted_write`, TRUSTED_NEVER), вне проектов —
+  вопрос. Запись агента в разрешённые человеком папки — `confined`, как прежде. Тесты
+  `test_an_answer_for_the_chat_covers_no_write_outside_its_projects`,
+  `test_a_trusted_chat_asks_for_claude_codes_write_outside_its_projects` (`tests/test_approvals.py`).
+- Шаг 6 ✓ (ВО77; `23d6e6b`). Запись с NUL в пути спрашивается, а не ломает вопрос (`_planned`, `_read` ловят
+  `ValueError`). Тест `test_a_write_whose_path_holds_a_nul_is_asked_not_broken`.
+- Шаг 7 ✓ (ВО81; `309a11b`). Узоры опасных, сетевых и непрозрачных команд читаются по частям (`Reading`: простые ветки,
+  «голова и хвост» один раз на команду, команды git разбираются `git_commands` слева направо) — время растёт с длиной
+  строки, а не с её квадратом; найдено заодно: `git -C ` 3000 раз держал хаб больше 20 с. Тесты
+  `test_the_patterns_read_in_parts_answer_as_one_regex_did` (старые узоры хранятся в тесте и сверяются на всех
+  командах), `test_a_command_repeated_in_one_line_holds_the_hub_no_more`.
+- Шаг 8 ✓ (ВО68; `53e4b2b`). Хаб читает активные цели до первого запроса (`Goals.left`), запуск возобновляет только их
+  и не трогает цель, для которой этот хаб уже просил ход (`_asked`). Тест
+  `test_a_goal_set_while_the_hub_starts_is_not_resumed_as_left_by_the_last_hub` (`tests/test_goals.py`).
+- Шаг 9 ✓ (ВО89, третье место; `0901be7`). Вопрос человеку из автономного хода (`autonomous._ask_approval`) кончается
+  через `cancelling.ended`, как вопрос чата (шаг хаба 13). Тест
+  `test_a_stop_while_an_agent_asks_the_person_ends_even_when_the_asks_cancel_was_lost` (`tests/test_chat.py`).
+- Шаг 10 ✓ (ВО80; `063dfaa`). Своё сообщение человека в чате, где цель активна, отказывается словами
+  (`GOAL_AT_WORK`: «отправьте это цели — она прочтёт в начале следующего хода — или сначала поставьте её на паузу»);
+  на паузе — как прежде. Тест `test_the_persons_own_message_waits_while_the_goal_works` (`tests/test_goals.py`).
+- Шаг 11 ✓ (ВО101; `ec55e40`). Ожидание карточки перед проверкой (`after_person` в `contour`) не считается минутами
+  цели. Тест `test_a_checks_wait_for_the_card_is_not_the_goals_minutes`.
+- Шаг 12 ✓ (ВО103; `58d4597`). Цель без проверяющей модели, у которой тесты переименованы или переписаны,
+  останавливается (`blocked`, REGRESSED) с «Принять изменения тестов»: «тесты переименованы или переписаны, а
+  проверяющей модели нет: … — посмотрите их сами». Тест
+  `test_a_test_renamed_at_a_goal_with_no_judge_stops_it_for_the_person`.
+
+Шаги окна и тестов (помощник, перенесены сюда):
+
+- Шаг О1 ✓ (ВО104; `b9d3324`) — каждый упавший тест сразу пишется в `.pytest-failures.log` (или
+  `LOCALCHAT_TEST_FAILURES`): умерший прогон оставляет, что упало до него. Тест
+  `test_a_failure_is_on_the_disk_before_the_run_dies`
+  (`tests/test_failures_file.py`). Шаг О2 ✓ (ВО90; `78137ef`) — закрытое окно кончает поток черновиков редактора
+  (`Editor.close_disk`). Шаг О3 ✓ (ВО71; `4fdfb67`) — сторож реестра в тестах судит только поле GpuPreference.
+- Шаг О4 ✓ (ВО82; `49360db`) — хабы `tests/test_entry_points.py` больше не ходят к llama-swap человека. Шаг О5 ✓ (ВО94;
+  `2603256`) — тест кнопки сохранения ждёт «Править» и говорит, какое ожидание не дождалось. Шаг О6 ✓ (ВО95;
+  `878ad97`) — «Завершить» не предлагается у процесса, под которым работает хаб («AFO работает под этим процессом»).
+- Шаг О7 ✓ (мельче: `goal_view.start`; `82e0520`) — цель, чей первый ход не начался, не называется начатой. Шаг О8 ✓
+  (мельче; `c641dff`) — подставной хаб тестов окна отвечает на всё, что спрашивает новое окно.
+
+Шаги Claude Code (помощник):
+
+- Шаг К1 ✓ (ВО109; `d19b3b2`) — хаб держит прочитанный токен, файл, опустевший или удалённый, пишется заново; идущие
+  ходы не теряют связь. Шаг К2 ✓ (ВО106; `d6d9e05`) — сеанс, отказанный другими словами (ход до `init` с ошибкой),
+  начинается заново. Шаг К3 ✓ (ВО108; `ca85d8d`) — уже слышанное остановленным сеансом не говорится снова (`heard`).
+- Шаг К4 ✓ (ВО107; `1f3892a`) — Claude Code узнаёт имена инструментов других моделей с путями и командами (без
+  результатов), обрезанное начало помечено. Шаг К5 ✓ (ВО99; `2c45587`) — предел токенов цели останавливает ход Claude
+  Code посреди.
+
+Шаги моделей (помощник):
+
+- Шаг М1 ✓ (ВО78; `8454f47`) — поздний отчёт о ходе не снижает 100 % законченной установки. Шаг М2 ✓ (ВО69 и мельче
+  `Installer.cancel`; `4ed8349`) — «Отменить» во время записи в llama-swap или пробного запуска исполняется в ближайшей
+  безопасной точке, блок и файлы убираются. Шаг М3 ✓ (ВО91; `fe489be`) — «Пауза» в миг, когда работник берёт установку,
+  держит.
+- Шаг М4 ✓ (ВО88, первая половина; `25dca29`) — меньшие настройки пробного запуска пробуются, когда llama-swap их
+  прочёл. Шаг М5 ✓ (ВО87; `82bf45e`) — у каждой записи конфига своя копия (`-2`, `-3`…), старая копия, открытая
+  другой программой, не отменяет запись. Шаг М6 ✓ (ВО85; `536a108`) — конфиг с CRLF остаётся с CRLF.
+- Шаг М7 ✓ (ВО84; `c53c8a7`) — слова команды llama-swap читаются по правилам своей платформы, одинарные кавычки на
+  Windows — строка-предупреждение. Шаг М8 ✓ (ВО86; `d2603f4`) — проверенные до выхода настройки подбора сохраняются и
+  меряются снова, переименование сохраняет результат, «конфиг возвращён» — только когда вернулся. Шаг М9 ✓ (ВО92;
+  `e59bbb5`) — черновик модели под именем Ollama идёт за ней.
+- Шаг М10 ✓ (ВО93; `c69d480`) — ответ Hugging Face или GitHub с полем другого вида читается или называется словами, не
+  500. Шаг М11 ✓ (ВО76; `293e0e6`) — имя репозитория, файла или папки, которое llama-swap прочёл бы иначе (`${`, `..`),
+  отказывается словами. Шаги М12а–г ✓ (мельче; `a1d955f`, `7230e93`, `0b43ab9`, `4789d2d`) — контекст словами не
+  становится числом; «Удалить» убирает только свой блок и говорит о незаписанном конфиге; копия не в UTF-8 не
+  возвращается, это сказано; конфиг llama-swap читается вне цикла хаба.
+
+Шаги остального хаба (помощник):
+
+- Шаг Х1 ✓ (ВО111; `7fc2456`) — `http_request` агента слышит «Стоп», у него срок на весь ответ (60 с) и предел 800 КБ.
+  Шаг Х2 ✓ (ВО105; `a5aff78`) — половина смайлика в запросе к `/v1/openai` чинится и получает ответ; 400 «the body is
+  not JSON» — только за настоящий не-JSON. Шаг Х3 ✓ (ВО79, остаток; `166d136`) — ответ, оборванный поставщиком,
+  считает свой запрос.
+- Шаг Х4 ✓ (ВО112, остаток; `d4207a2`) — дневное сообщение Telegram, не отправленное из-за сети, ждёт следующей
+  попытки. Шаг Х5 ✓ (ВО114; `d73bb01`) — папка расписания, удалённая и созданная заново, наблюдается снова. Шаг Х6 ✓
+  (мельче; `81e1c17`) — расписание, изменённое после наступления утра, но до такта, запускается. Шаг Х7 ✓ (ВО113, часть
+  1; `101139e`) — письмо между включением почтового расписания и первым взглядом — новое.
+- Шаг Х8 ✓ (ВО115 без отказа паролю; `e9490c8`) — почта, ключи агента и серверы MCP при неоткрытом хранилище Windows
+  говорят «работает до перезапуска хаба» (`kept: false`). Шаг Х9 ✓ (ВО74; `9d9560f`) — снимок страницы: адрес с
+  одноразовой меткой, тексты через фильтр секретов, порты моделей закрыты. Шаг Х10 ✓ (ВО75; `d332306`) — файл через
+  ссылку на `.kube`, `.docker`, `.ssh` проекта — секретный.
+- Шаг Х11 ✓ (ВО96, ВО97; `01b5c15`) — закомментированная строка не даёт пути или пакета, том compose режется по
+  двоеточию. Шаг Х12 ✓ (ВО83, побочное; `63c6544`) — сервер MCP по адресу спрашивается один раз после неудачного
+  вызова, молчащий — «не отвечает». Шаг Х13 ✓ (ВО89; `9f1e5d3`) — «Стоп» кончает ответ и вопрос человеку, даже если
+  первая отмена потерялась (`cancelling.ended`, через 5 с задача оставляется с записью в журнале).
+
+Каталог слов сверен (`python -m common.i18n_catalog --sync`), `ruff` чист.
+
+Весь pytest (`pytest --ignore=tests/test_computer.py`, 2026-12-06) на `58d4597`: 1992 теста выбраны, 17 не выбраны
+(стресс-тесты) — все 1992 прошли, падений и зависаний нет; 72 минуты одним прогоном под присмотром за зависанием.
+
+Найдено при исправлениях, не чинилось (DirectorIssues — проблема 154):
+
+- ВО115 — отказ паролю «Подключений» при неоткрытом хранилище Windows не сделан: без пароля замок не пускает ни одной
+  смены (`ConnectionLock.is_open` требует `has_password`), отказ закрыл бы почту, ключи агента и MCP на весь запуск.
+  Выбор был за пользователем: (а) отказывать паролю и открывать замок без него, пока хранилища нет, или (б) оставить
+  как есть (пароль задаётся, а «работает до перезапуска хаба» теперь сказано везде). Слово пользователя 2026-12-06:
+  «Да оставляем Б» (после рекомендации (б): пароль и без хранилища не даёт другой программе тихо поменять подключения,
+  лист «Подключения» говорит, что ключи и пароли живут до перезапуска AFO) — оставлено как есть, кода не меняет.
+- Оставлены по плану: ВО73 (проверить можно только `tests/test_computer.py`), ВО98, ВО100, ВО102, ВО113 часть 2, ВО88
+  вторая половина (неверна).
+- ВО101 — ожидание карточки внутри самого хода (модель, чью карточку держит «Студия», ждёт в `openai_compat`) всё ещё
+  идёт в минуты цели; убрано только ожидание перед проверкой.
+- ВО89 — ещё два места отменяют один раз и ждут без срока: проба сервера MCP (`mcp_client`, `asking.cancel()` и
+  `gather`), `model_install` (~2413). `cancelling.ended` повторяет отмену раз в секунду: вопрос, чья запись в базу
+  дольше секунды, может остаться «pending» до своего срока. Поставщик, оставленный через 5 с, держит соединение до
+  своего срока чтения.
+- ВО117 — сохранённые заменённые файлы (`data/replaced`) никто не чистит.
+- «Мельче» после части 3 (задача `Goals._back.ask` при остановке хаба тестов писала `sqlite3.ProgrammingError`) не
+  воспроизводится: после ВО43 `release_waiting` закрывает карточку до закрытия базы. Проба 2026-12-06 на настоящем хабе
+  (цель в тупике ждёт карточку отката; ход цели, ждущий видеокарту) — на старом и новом коде цель остаётся как была,
+  ошибок в журнале нет; правки нет.
+- Мельче, не тронуто: `Unsaved.holds` и `guard.claude_call` на цикле (проверить можно только с сетевой папкой);
+  `llama_config.backups()` (список папки) и `is_file`/`stat` в `add_local` — на цикле; копии конфига сортируются по
+  имени (`-10` раньше `-2`, на деле недостижимо).
+- Читатели выпусков GitHub (`audio_cpp`, `ffmpeg`, `ripgrep`, `strata`, `enhance`, `release`) берут `asset["name"]` без
+  сверки вида — странный файл выпуска там всё ещё 500. Фильтр секретов медленный на большом тексте (1,9 с на 7,7 МБ):
+  текст страницы до 8 МБ отдаётся с задержкой.
+- ВО84 — слово в кавычках, перенесённое на другую строку внутри `cmd: |`, редактор строк окна читает построчно. ВО86 —
+  шаг подбора, шедший в миг переименования, кончается своей ошибкой; «прежние настройки не возвращены», когда их вернул
+  кто-то другой.
+- ВО99 — выход в токенах у события `assistant` может быть на начало сообщения (точный — в `message_delta`), с настоящим
+  CLI не сверено; использование оборванного хода Claude Code не пишется в `record_usage`; сообщения подагентов
+  считаются в токены цели. ВО106 — любая ошибка возобновлённого хода до `init` (не вошёл, сломанный CLI) один раз
+  забывает сеанс.
+- ВО90 — закрытые окна в тестах живут: лямбды в `Controller.__init__` держат `self` через сигналы Qt; лечение —
+  `Shiboken.delete` дерева контроллера в `QuickApp.close()`, не пробовано.
+- `tests/test_tuning.py::test_tuning_by_hand_waits_for_the_card_and_gives_way_to_a_chat` мигает, когда на компьютере
+  идут два прогона сразу (`stand_ins()` видит подставные сервера чужого прогона).
+- Номера миграций: 070 и 071 здесь, 070 — и у порции 11 «Стабилизации» в другой ветке; шаг 1 теперь сверяет имена
+  миграций, так что база, поднятая одной сборкой, другой отказывается словами, — переименование при слиянии обязательно.
+  Сделано при слиянии в `main` 2026-12-06: миграция порции 11 стала 072 (раздел ниже).
+- Не проверено вживую: всё — только тестами на настоящих процессах, файлах, HTTP и реестре; настоящие модели, Claude
+  Code с настоящим CLI и окно на экране этим этапом не запускались.
+
+### Слияние в main (2026-12-06)
+
+Слово пользователя 2026-12-06: «да все изменение обедени в main после проверь другие ветки кроме mac». Ветка
+`claude/project-audit-fixes-7696b8` (исправления аудитов «Проектов», «Чатов», «Агентов», «Студии», «Настроек» и
+ВО68–ВО117, перед этим отправленная своей веткой по слову «да отправь») была на 200 коммитов впереди `origin/main`
+(`1b322bc`) и на 32 позади: там план для macOS, шаги M1.0–M1.7.
+
+- `7019a84` — `origin/main` влит в ветку. Спорные места в 18 файлах сведены с обеих сторон: опасные команды Mac
+  (`diskutil`, `dd of=/dev/`, `launchctl`, `find -delete` и др.) — в списки `hub/approvals.py` с «головами» ВО81
+  вместо заглядываний; `common.samepath.inside` — в `in_project`, `trusted_write`, `_new_folder`, `allowed_path`;
+  `hub/autostart.py` — `is_program`, `/bin/sh` для скрипта на Mac рядом с кавычками `cmd.exe` Н55;
+  `llama_config.free_copy` (ВО87) — именем копии по исключительному созданию; строка Keychain в диагностике; тесты —
+  обе стороны, Windows-тесты помечены `@PROGRAMS`/`@GRAPHICS`. Тесты затронутых файлов — 191 прошли, 6 пропущены.
+- `a591361` — порция 11 «Стабилизации» (`claude/undocumented-errors-audit-b00074`, `bd68d88`, в GitHub не была):
+  её миграция `070_forget_remembered_games.sql` стала 072 (070 и 071 заняты здесь; база стенда, применившая прежнее
+  имя, будет отказана ВО110 — у пользователя AFO 0.1.18.2, у него её нет); решения Р120, Р121 — Р214, Р215 в
+  `DirectorIssues.md`; сторож игр `hub/gpu_prefs.py` — её отдача своих программ, `GAME_LOOKS` и `game` в строке
+  внутри `_check` аудита «Настроек» (Н8, Н45); в окне — «Показать в Finder» (M1.6) и «Запустить сейчас». Тесты
+  затронутых файлов — 148 прошли.
+- Другие ветки (кроме `claude/mac-version-286b50`, она не тронута): ветки помощников (`agent-*`, `settings-hub`,
+  `agent-studio-window`) уже здесь по содержанию; записи аудитов (`project-`, `chat-`, `agent-`, `settings-`,
+  `studio-mode-audit`) — здесь, переписанными; порция 10 (`afo-new-features`) — в `main` с 0.1.18.5; `higgsfield`,
+  `mcp-integration`, `project-review` — слиты раньше. Не слитой была только порция 11.
+- Весь pytest (`--ignore=tests/test_computer.py`, под сторожем зависания) на `a591361`: 2033 выбраны, 17 не выбраны —
+  2009 прошли, 23 пропущены (тесты только для Mac), 1 упал, 72 минуты. Упал тест M1.7
+  `test_mail.py::test_the_smtp_server_is_greeted_without_a_lookup_of_the_computers_name`: на Windows он ждал
+  `socket.getfqdn()`, а smtplib, когда в имени компьютера нет точки, здоровается адресом в скобках — `a7e9f28`, тест
+  ждёт выбор самого smtplib (код хаба верен); `tests/test_mail.py` — 10 из 10.
+- `main` в GitHub — перемоткой с `1b322bc`. Местная `main` в основной папке (`94ce038`, 0.1.18) не тронута.
+- Открыто: проверка Mac в GitHub Actions может встретить наши Windows-тесты, ещё не помеченные; вживую слияние не
+  проверялось — только тестами.
+
+### План исправлений мелочей (2026-12-06)
+
+Слово пользователя 2026-12-06: «Сначала мелочи» — на вопрос, что брать после слияния: мелочи или проверку вживую.
+Мелочи — записанное «Найдено при исправлениях, не чинилось» планов «Проектов», «Чатов», «Агентов», «Студии»,
+«Настроек» и ВО68–ВО117 (DirectorIssues — проблемы 149–154). Перед планом каждая сверена с кодом `a7b339c` (`main`)
+чтением, четырьмя сверками (хаб: проекты, чаты, настройки и тесты; окно; агенты, цели и Claude Code; «Студия» и
+остальной хаб).
+
+Что сверка нашла:
+
+- Уже исправлено позже: ВО111 (запрос агента в интернет — общий срок и «Стоп», `7fc2456`); имена ключей агента (Н6,
+  `b8cb79a`); гонка `setDomains`/`resetDomains` окна (Н5, `2ab62db`); `claude_code_limits` и `gpu` у `FakeClient`
+  (`c641dff`); сортировка копий конфига (`free_copy`, слияние `7019a84`); дневное сообщение Telegram (Р211); разбор
+  дополнения кода в окне (C5) — делать нечего.
+- Хуже записанного: старая запись ключа агента `______` (до Н6) теперь не даёт сохранить никакой другой ключ —
+  `set_agent_key` перепроверяет весь список, `check_keys` отказывает её имени (422); `search._ripgrep`, у которого
+  поток ошибок переполнен, не вернётся никогда; смена чата на «Доверенный» отпускает карточку вызова, прочитанного из
+  текста, — файл пишется без ответа человека; отказы редактору по-английски идут и от `encoded`, `plan_save`,
+  `revert` и восстановления истории.
+- Неверно записано: числа в почте отвечаются не «an error inside AFO», а ложным «the mailbox did not answer», в
+  экране — «окно изменилось»; у `MemorySheet.qml` кнопка не выключается — настоящая мелочь в том, что поле стирается
+  до ответа хаба; «пропущенные» задачи пачки получаются не от `_resumed`, а от проверки, которая пишет «к человеку»
+  при остановке хаба.
+
+Что решено за пользователя (рекомендации сверки):
+
+- Написанное моделью до ошибки сервиса или долгого молчания остаётся с «Продолжить» (как обрыв связи, Ч13);
+  запасная модель отвечает только тогда, когда текста ещё нет.
+- Удалённый чат стирается и в файле базы (`secure_delete=FAST`, `wal_checkpoint(TRUNCATE)` после удаления); без
+  `VACUUM`; поиск его событий не ускоряется.
+- Подзадача, остановленная человеком, остаётся остановленной; кончившаяся ошибкой проверяется один раз и, если не
+  прошла, идёт к человеку — без нового круга.
+- Расписание, у которого убран проект, выключается и говорит почему; черновик «Агента» забывает убранный проект.
+- В работе без человека запасная модель другого места (своя вместо облачной и наоборот) не берётся — запись в
+  журнале прогона; счёт видеокарты пересчитывается при смене модели посреди хода.
+- Пустой список инструментов агента — основной набор (так хаб и делает); снять последнюю галочку нельзя — словами.
+- Слова человека задаче на ходу живут через перезапуск (миграция 073); счётчики подталкиваний и споров — нет.
+- Деньги прогона считаются по таблице расхода (без строк судьи); «шаги» — ходы инструментов, как у предела; задача
+  на паузе отпускает очередь видеокарты.
+- Остановленный ход Claude Code пишется в расход; сеанс не забывается, если и повтор упал до начала. Токены
+  `message_delta` и счёт подагентов — к проверке вживую с настоящим CLI (рекомендация Б4).
+- Слова и реплика сцены длиннее предела — отказ словами, предел хаба равен пределу запроса; одна реплика двух сцен
+  читается один раз.
+- Прежний дубль сцены хранится в её строке (миграция 074) и возвращается и после аварии хаба.
+- Файлы, сохранённые перед заменой из песочницы (`data/replaced`), живут столько же, сколько остальные копии (срок
+  «Хранить копии»).
+- «Ещё вариант» берёт описание того, что на кадре; «Нарисовать картинку…» в палитре открывает рисование с чистого
+  листа.
+- Ночной список Telegram хранится в базе и переживает перезапуск.
+- Путь сценария запуска llama-swap отдаётся `cmd.exe` через переменную окружения, без `call`.
+
+Не делается: P3 — изменения по прежнему имени файла, переименованного в секретное (строки и так в истории git);
+`_open_task_calls` (одинаковые вызовы идут по порядку — ошибиться нечему); `torch_engines._once` на Mac — этап M3.3
+ветки Mac; `lost_records` без папки `media` (защита от стирания всех записей); скорость фильтра секретов; ВО86 а
+(переименование шагов — только при запуске хаба); точки возврата целей удалённых чатов и убранных проектов (выбор
+Н50); ВО90 — освобождение закрытого окна в тестах (риск падения при выходе настоящей AFO ради памяти тестов);
+поставщик, оставленный через 5 с, держит соединение до срока чтения; индекс событий по чату. Прежние оставленные —
+ВО73, ВО98, ВО100, ВО102, ВО113 часть 2 и пароль «Подключений» (ВО115, слово пользователя).
+
+Порядок: каждый шаг — падающий тест на настоящем (Правило 3), правка, свой коммит, `ruff`, тесты своих файлов;
+весь pytest — один раз в конце. Шаги «А» пишет помощник «агенты», «С» — помощник «Студия», «О» — помощник «окно»,
+каждый в своей рабочей копии от `a7b339c`; «Д», «Х» и «Т» — я на ветке; коммиты помощников переносятся сюда.
+Миграции: 073 — у А8, 074 — у С9 (других новых нет; у ветки Mac миграций нет). Ветка Mac меняет те же файлы
+(`director.py`, `ffmpeg.py`, `audio_cpp.py`, `enhance.py`, `visual.py`, `gpu_card.py`, `llama_config.py`,
+`tuning.py`, `autostart.py`, `agent_tools.py`, `controller.py`, `StudioView.qml` и др.): правки — узкие, её слияние с
+`main` после этапа ждёт спорных мест. В GitHub — по слову пользователя.
+
+- Шаг Д1 — DirectorIssues: проблемы 125–138 (ВО68–ВО117) помечены решёнными (Р204–Р213), остаток — в 154.
+- Шаг Х1 (N2) — старая запись ключа `______` не мешает сохранить другой: `set_agent_key` проверяет только новую
+  запись; ответ PUT несёт `name`. `tests/test_agent_tools.py`.
+- Шаг Х2 (P2) — срок git держится при дочерней программе: `projects.git` — `Popen`, `communicate(timeout)`, по сроку
+  `processes.stop_tree`; без задания Windows с `KILL_ON_JOB_CLOSE` (демоны git живут намеренно).
+  `tests/test_projects.py`, `core.fsmonitor` = `sleep 6 #`.
+- Шаг Х3 (P4) — ripgrep: поток ошибок во временный файл, `threading.Timer(TIMEOUT_S, kill)`. `tests/test_search.py`.
+- Шаг Х4 (P5) — отказы редактору по-русски (`for_user` через `tr`); окно узнаёт «изменён с тех пор» по коду
+  `reason`, а не по английским словам. `tests/test_save.py`, `tests/test_ui.py`.
+- Шаг Х5 (C3) — карточка вызова, прочитанного из текста, помечена; `mode_changed` её не отпускает.
+  `tests/test_text_calls.py`.
+- Шаг Х6 (C4) — Responses: у остановленного ответа нет `raw`; расход — `input_tokens` без ключей, которых шлюз не
+  пишет. `tests/test_chat.py`.
+- Шаг Х7 (C1) — `ProviderError` и `ReadTimeout` после текста — `BROKE_OFF` в `_consume`; тест
+  `tests/test_gateway.py` про `ReadTimeout` меняется. `tests/test_together.py`.
+- Шаг Х8 (C2) — `secure_delete=FAST`, `wal_checkpoint(TRUNCATE)` после удаления чата. `tests/test_chat.py`.
+- Шаг Х9 (N1 а) — `BodyLimit` считает и тело без длины. `tests/test_portable.py` (настоящий хаб).
+- Шаг Х10 (N1 б) — `%` в пути сценария запуска llama-swap. `tests/test_autostart.py`.
+- Шаг Х11 (N1 в) — llama-swap, умерший сразу после запуска: `spawn` отдаёт процесс, ожидание кончается при коде ≠ 0.
+  `tests/test_autostart.py`.
+- Шаг Х12 (N1 г, ВО-мельче) — запись реестра автозапуска, `llama_config.backups`, `add_local`, `Unsaved.holds`,
+  `guard.claude_call` — не на цикле; тесты по потоку, как в `tests/test_attachments.py`.
+- Шаг Х13 (N3) — ночной список Telegram в базе. `tests/test_telegram.py`.
+- Шаг Х14 (N3) — цены без даты в файле переноса: сначала повторить; если повторится — цены, равные каталогу, не
+  «изменяются». `tests/test_portable.py`.
+- Шаг Х15 (ВО-мельче) — читатели выпусков GitHub (`ffmpeg`, `ripgrep`, `strata`, `audio_cpp`, `enhance`, `release`) —
+  через `engines._assets`. `tests/test_release.py`, `tests/test_ripgrep.py`.
+- Шаг Х16 (ВО84, ВО86 б) — кавычка, перенесённая на другую строку `cmd`, — отказ словами; «прежние настройки уже на
+  месте», когда их вернул другой. `tests/test_llama_config.py`, `tests/test_tuning.py`.
+- Шаг Х17 (ВО117) — `data/replaced` чистится по сроку копий. `tests/test_retention.py`.
+- Шаг А1 (A1) — `_rounds` смотрит, чем кончился прогон круга. `tests/test_agents.py`.
+- Шаг А2 (A2) — числа в инструментах почты и экрана — словами (общий разбор числа; `_item` не берёт номер меньше 1;
+  `amount` до карточки). `tests/test_mail.py`; экран проверяется только `tests/test_computer.py`, здесь не
+  запускаемым.
+- Шаг А3 (A3) — карточка `http_request` называет приложенный ключ. `tests/test_agent_tools.py`.
+- Шаг А4 (A5, окно A8w б) — расписание с убранным проектом выключается словами; черновик «Агента» его забывает.
+  `tests/test_schedule.py`, `tests/test_ui.py`.
+- Шаг А5 (A6) — остановка хаба во время проверки задачи не пишет итог; `AgentRunner.stopping()`.
+  `tests/test_together.py`.
+- Шаг А6 (A7) — счёт видеокарты при смене модели посреди хода; запасная другого места в работе без человека не
+  берётся. `tests/test_autonomous.py`.
+- Шаг А7 (A8) — пустой список инструментов — основной набор (`default_tools` в ответе хаба, окно). `tests/test_ui.py`.
+- Шаг А8 (A9) — `baselines` и при плане человека до первого плана агента; слова человека — в базе (073).
+  `tests/test_autonomous.py`, `tests/test_together.py`, `tests/test_db.py`.
+- Шаг А9 (A10) — деньги прогона по расходу, «шаги» — ходы инструментов, пауза отпускает очередь видеокарты.
+  `tests/test_agents.py`, `tests/test_autonomous.py`.
+- Шаг А10 (ВО101) — ожидание у ворот видеокарты внутри хода цели не идёт в её минуты. `tests/test_goals.py`.
+- Шаг А11 (ВО89) — проба, остановка и вызов сервера MCP и наблюдатель установки — через `cancelling.ended`; закрытие
+  карточки — под `shield`; вопрос цели гасится при отмене. `tests/test_chat.py`, `tests/test_mcp_client.py`.
+- Шаг А12 (ВО99, ВО106) — остановленный ход Claude Code в расходе; сеанс не забывается, если повтор упал до начала.
+  `tests/test_claude_code.py`.
+- Шаг С1 — `prune_screens` снимает только папки, опустевшие в этот проход. `tests/test_retention.py`.
+- Шаг С2 — «Стоп» звука, ждущего своей очереди. `tests/test_sound.py`.
+- Шаг С3 — «Выгрузить», пока сборка спрашивает режиссёра, останавливает её. `tests/test_sound.py`.
+- Шаг С4 — «своя музыка» копируется последней и убирается при отказе. `tests/test_sound.py`.
+- Шаг С5 — куски звука фильма без звука, `.part.wav`/`.take<n>.wav` после аварии, нечитаемый WAV словами, удаление
+  занятой части — 409. `tests/test_sound.py`.
+- Шаг С6 — длинные слова и реплика сцены — отказ словами; одна реплика двух сцен — одно чтение.
+  `tests/test_director.py`, `tests/test_sound.py`.
+- Шаг С7 — записка видеокарты — только когда она у «Студии»; «Стоп» улучшения не просит llama-swap выгрузить
+  «enhance». `tests/test_sound.py`, `tests/test_enhance.py`.
+- Шаг С8 — короткие вопросы ffmpeg — в задании Windows и со «Стоп»; у сборки без добавленного звука есть «Стоп».
+  `tests/test_ffmpeg.py`, `tests/test_director.py`.
+- Шаг С9 — прежний дубль сцены в строке (074), возвращается и после аварии хаба. `tests/test_director.py`.
+- Шаг С10 — локальный ответ считается в том же шаге, где прошёл ворота видеокарты. `tests/test_sound.py`.
+- Шаг О1 — `FakeClient`: `chat_questions`, `continue_answer`, `probe_tools`, `sync_models`, `telegram_unlink`.
+- Шаг О2 (C7 а–в) — отправка: чат не «занят» после пришедшей ошибки; чат после вопроса о бюджете убирается и при
+  второй неудаче; файлы неудачной отправки — своему чату.
+- Шаг О3 (C7 г–е) — раскрытые блоки переживают перечитывание; точка «занят» — по `busyChanged`; выбранная модель
+  не заменяется первым чтением.
+- Шаг О4 (C7 ж) — «на связи» — после повтора событий (`hub.subscribed`), с запасным сроком.
+- Шаг О5 (S13) — «Ещё вариант» по описанию кадра; списки звуков и улучшенных роликов не сбрасывают прокрутку;
+  сохранение картинки и ролика — не в потоке окна.
+- Шаг О6 (S13) — статус фильма целиком; ошибки `load()` и «Сохранить как…» словами; цвет статуса — по состоянию, не
+  по словам; сцена «снята» без ролика помечена; пункт палитры.
+- Шаг О7 (N4 а–б) — поля запуска модели не стирают набранное; запас памяти после неудачных попыток — словами и
+  «Повторить».
+- Шаг О8 (N4 в–г) — «Остановить хаб и выйти» спрашивает о несохранённых файлах; строка о старом конфиге говорит, кто
+  перезапустит llama-swap.
+- Шаг О9 (N5) — «Память»: поле стирается после ответа хаба, пустое не отправляется; строки «Подключений» не
+  пересоздаются; текст «Переноса».
+- Шаг Т1 (P1) — тест пробуждений хаба судит по правилу сбора, а не по числу.
+- Шаг Т2 (C8, рекомендация О3) — хаб тестов не смотрит на настоящую видеокарту (`HubSettings`, по умолчанию —
+  подставная, `from_env` — настоящая); ожидание события установки в тесте — со сроком.
+- Шаг Т3 (V9) — `stand_ins` смотрит только на свою папку.
+
+Сделано 2026-12-06 (ветка `claude/project-audit-fixes-7696b8`; у каждого шага — падающий на прежнем коде тест, кроме
+Т1 и О1, где менялся сам тест, и Х10, О4, А5, А11, где тест — сторож, см. ниже):
+
+- Д1 `1f95a16`. Х1 `53570c3`. Х2 `10972d5` — дерево процессов снимает `psutil` (`_end_tree`: дети, потом сам,
+  `wait_procs` 2 с), не `processes.stop_tree`; тест — `core.fsmonitor` = `sleep 8 #`, срок 1 с, ответ быстрее 4 с.
+  Х3 `a2aac7a` — тест держит 300 файлов открытыми без доступа в отдельном процессе (только Windows). Х4 `d6284f6`.
+  Х5 `86ff6da`. Х8 `1622d07` — `secure_delete=ON`, а не `FAST`: `FAST` не обнуляет страницы, ушедшие в свободный
+  список, и текст в них оставался. Х12б `3bf700a` — `Unsaved.aholds`, `guard.claude_call` в потоке.
+  Т1 `5dc2943`. Т2 `c57f128` — `HubSettings.real_gpu` (тестам — `StillCard` и пустой взгляд `GpuWatcher`),
+  `received(ws, seconds)` в `tests/test_together.py`. Т3 `215847a`.
+- Помощник «хаб»: Х9 `8526ab0`, Х10 `c314aa1` (`100%` в пути запускался и на прежнем коде — тест оставлен как
+  сторож), Х11 `159d09f`, Х12 `48e1b90`, Х13 `2bcf3ec`, Х14 `a4f6ce4`, Х15 `d37ee51`, Х16 `35a7d5f`, `51a6952`.
+- Помощник «Студия»: С1 `5a6e02a`, С2 `5d57ddb`, С3 `9a21087` (`Visual.asking` останавливает фильм сразу, если
+  карта уже отдана), С4 `56c40ed`, С5 `9f8a962`, `18e79c6` (новое `sound_pieces.needs`; `FAKE_AUDIO_BAD`), С6
+  `ac768dc` (пределы `prompt` и `sound_words` в API тоже равны хабу), С7 `f998556`, Х17 `5253b0a`, С8 `70f375a`
+  (закрытие хаба останавливает склейку её «Стоп»), С9 `79919e8` (074).
+- Помощник «ход»: Х6 `a6c1972` (тест — настоящий адаптер через 127.0.0.1), Х7 `cac5f52`
+  (`Completion.provider_error`), А6 `60ff0f5` (отказ запасной — только в журнале хаба), А9 `f7e833b` (одним
+  коммитом; `AgentRunner.standing()`), А12 `0ab31e3` (`message_delta` подагентов не считается), С10 `b3a2f5e`
+  (исправлено в поставщике llama-swap), А11 `ceda6f3` (наблюдатель установки `_seeing` — без падающего теста),
+  А10 `1e33a23` (ожидание мерит `GpuCard.gate`: `Stood.gate_s`, `Outcome.gated`, `ChatService.gated`).
+- Помощник «окно»: О1 `218dea6`, О2 `402c98b`, О3 `29dccf0`, О4 `1d29d5b` (запасной срок — сторож, не падающий
+  тест), О5 `3ccd9f9`, `1a83a2d` (`models.ITEM_ROLES`), `9a19ec5`, О6 `7459c8c`, `177930d`, `823220c`, `8e2653e`,
+  `96a0d75`, `f6f5d02` («Стоп» сборки без звука в окне), О7 `465a069`, `d7c8fcf`, О8 `deb650a`, `0db6db6`, О9
+  `d81089c`, `3cab5e1`, `6b601e2`.
+- Помощник «агенты»: А1 `cf2eaf9`, А2 `7fa19e5` (`tools.number`; экранная часть — тестом самого разбора, не
+  `tests/test_computer.py`), А3 `ac1746e`, А4 `ae9bcad` (крючок в `DELETE /v1/projects`), А5 `7b716db`
+  (`AgentRunner.stopping()` — страховка: тест проходит и без неё, пачку снимает уборка цикла), А7 `dc7c5c1`,
+  А8 `b6cba64` (073; слова модели — по-английски, как у остальных инструментов).
+- Мои по находкам помощников: `8845192` — «Хранение» в «Настройки → Хаб» называет `data/replaced` (Х17, часть окна);
+  `a39a272` — отказ сохранить при закрытии окна шлёт `closeCancelled`: после «Выход» и «Остановить хаб» `quitting`
+  не остаётся, крестик снова прячет в трей (О8 в сделал хуже — второй путь).
+
+Найдено при исправлениях, не чинилось (DirectorIssues, проблема 155):
+
+- `hub/completion.py:131-135` — дополнение кода проходит `card.gate`, но не входит в `card.answering()`: звук и
+  «Улучшить», выгружающие все модели, его не ждут (та же гонка в один шаг, что С10).
+- `hub/chat.py:1053` — предел времени прогона агента считает ожидание у ворот видеокарты (цели — уже нет, А10).
+- `hub/visual.py:549` — `film_of` не знает `film_scenes.before`: пока снимается новый дубль, «Удалить» в «Последних»
+  стирает прежний; `back()` не находит клипа, сцена — «не снята».
+- `hub/api/films.py:74,91` — `music_words` до 2000 знаков, `hub/director.py:630` (`_added`) молча режет до 600.
+- `hub/director.py:575` — `_keep_photo` пишет одно имя на месяц до строки фильма: при отказе дальше фото того же
+  месяца уже перезаписано.
+- `hub/sound.py:326` — `listen` вне `_one`: `DELETE /v1/sound/parts/listener` не отказывает, пока сборка слушает.
+- `hub/director.py:1131` — `finally` у `_shoot` после ошибки ставит сцене «new», а `before` оставляет до запуска хаба.
+- `app/ui/install_view.py:695-698` — `systemText` после всех неудачных попыток навсегда «Смотрю, что умеет этот
+  компьютер…»; у списка улучшенных роликов фильма нет прокрутки.
+- `hub/setup.py:313` — мастер показывает английское слово состояния («off/missing/remote»).
+- `hub/api/schedules.py:117` — «Запустить сейчас» у выключившегося расписания отвечает прежним 409 «no such schedule,
+  or its last run still goes»; причину окно читает только из `last_error`.
+- `hub/telegram.py:215` — `_messages` в памяти: запрос, отправленный до перезапуска, после ответа не правится;
+  отложенный `run.question` уходит утром, даже если прогон его уже не ждёт.
+- `hub/autostart.py:672` — каждый `answers()` к отказывающему 127.0.0.1 стоит ≈ 2,1 с: шаг ожидания ≈ 2,6 с, а не 0,5.
+- `hub/goals.py` — `run_checks` и `contour` не смотрят на остановку хаба (на деле их снимает остановка пачки).
+- `hub/mcp_client.py:476-477` — `suppress(asyncio.CancelledError)` вокруг 10-секундного ожидания в `_disconnect`
+  глотает отмену, сказанную самому вызывающему (как и прежний `except BaseException`).
+
+Весь набор тестов на `b6cba64` (без `tests/test_computer.py`), одним прогоном под сторожем зависания: 2082 прошли,
+23 пропущены, 17 отобраны прочь, упавших и зависших нет, 1 ч 15 мин; 11 предупреждений — прежние (`timeout` у
+`TestClient`). `tests/test_together.py`, у помощников падавший при занятой видеокарте, после Т2 прошёл весь. Вживую
+(окно, стенд, настоящие модели) не проверялось.
+
+### План доделок (2026-12-06)
+
+Слова пользователя 2026-12-06 после «что дальше» и списка (проверить вживую, доделать найденное, новая версия): «до
+делать все и потом новая версия после когда буду рядом с пк я скажу что делать». Значит: доделать находки проблемы 155
+и рекомендацию Ц3, проверить вживую всё, что проверено только тестами; новая версия и отправка в GitHub — по его слову.
+План показан, не ждётся (правило «Аудит» 2026-12-05); у каждого шага — падающий на прежнем коде тест на настоящих
+процессах, свой коммит. Номера строк — на `ee3fdfe`.
+
+Ход и видеокарта (Е4):
+
+- П1 (155) — дополнение кода входит в `card.answering()`, как ответ чата: звук и «Улучшить», выгружающие модели, ждут
+  его конца (`hub/completion.py:131`).
+- П2 (155) — предел времени прогона агента не считает ожидание у ворот видеокарты, как у целей после А10
+  (`hub/chat.py:1053`, `Stood.gate_s`).
+- П3 (155) — `autostart.answers` к адресу этого компьютера: короткий срок соединения (0,5 с). Отказ 127.0.0.1 на Windows
+  длится ≈ 2 с, шаг ожидания запуска — 2,6 с вместо 0,5 (`hub/autostart.py:639`).
+- П4 (155) — `_disconnect` не глотает отмену, сказанную вызывающему: уборка сделана, отмена поднята дальше
+  (`hub/mcp_client.py:476`).
+- П5 (155) — проверка цели видит остановку хаба: следующие команды не запускаются, проверка, кончившаяся при остановке,
+  вердикта не даёт — цель проверяется после запуска, как задача после А5 (`hub/goals.py` `run_checks`, `contour`).
+
+«Студия» (Ж4, Ц3):
+
+- П6 (155) — `film_of` знает `film_scenes.before`: «Удалить» не стирает прежний дубль, пока снимается новый
+  (`hub/visual.py:549`).
+- П7 (155) — описание музыки длиннее предела — отказ словами; предел API равен пределу хаба (`hub/api/films.py:74,91`,
+  `hub/director.py:630`).
+- П8 (155) — фото фильма каждый раз под новым именем; прежнее удаляется после записи фильма, новое — при отказе
+  (`hub/director.py:575`).
+- П9 (155) — часть «слушатель» не удаляется, пока сборка слушает (`hub/sound.py:326`).
+- П10 (155) — после сбоя съёмки `_shoot` отдаёт сцене прежний дубль, как `start`, и чистит `before`
+  (`hub/director.py:1131`).
+- П11 (152, Ц3) — окно говорит, чего ждут «Улучшить» и звук: «ждёт конца ответа чата», а не «в очереди» и «0 %».
+
+Окно и слова (З4):
+
+- П12 (155) — лист установки после всех неудачных попыток говорит почему и даёт «Повторить»
+  (`app/ui/install_view.py:695`).
+- П13 (155) — список улучшенных роликов фильма прокручивается.
+- П14 (155) — мастер первого запуска называет состояние llama-swap по-русски (`hub/setup.py:312`).
+- П15 (155) — «Запустить сейчас» у расписания, которое выключилось само: сказано, что оно выключено и почему
+  (`hub/api/schedules.py:117`, `hub/schedule.py:455`).
+- П16 (155) — Telegram: сообщения запросов хранятся в базе; запрос, снятый перезапуском, после запуска правится (кнопки
+  убраны, «⌛ Не дождался ответа»).
+- П17 (155) — Telegram: отложенный вопрос прогона уходит, только пока его ждут (`run_questions.status = 'pending'`).
+
+Проверка вживую и конец:
+
+- П18 — на стенде с кодом ветки (окно — со стендовым хабом; настоящие модели — после `nvidia-smi`): Д4 (ответ,
+  оборванный ошибкой сервиса, и «Продолжить»; «Стоп» звука и сборки; «Переснять» и закрытие посреди него; расписание
+  после удаления проекта; выход с несохранённым файлом), Б4 («для чата» с Claude Code вне проекта — один короткий ход;
+  цель с моделью на видеокарте; «Отменить» пробного запуска), 152 (обрывает ли ответ чата начало картинки или видео),
+  П1–П17. Разрешение — его слова 2026-11-30 «можешь проводить проверки сам» и 2026-12-06 «до делать все».
+- П19 — весь набор тестов одним прогоном под сторожем зависания; DirectorIssues и TechDoc.
+
+Не делается, как решено прежде: старые строки файла, переименованного в секретное (149: они и так в истории git); точки
+отката целей из чатов, удалённых до исправления (153, Н50); пароль «Подключений» (154, А4 — его слово); скорость фильтра
+секретов на большом файле (154, оставлено по плану); закрытые окна в памяти тестов (154, ВО90 — риск падения настоящей
+AFO при выходе).
+
+Сделано 2026-12-06 (три помощника в своих копиях от `a21cd09`, их коммиты перенесены сюда; у каждого шага — падающий
+на прежнем коде тест):
+
+- Ход: П1 `4ace280` (дополнение — в `card.answering()` после ворот; запасной путь через чат — вне его, у поставщика свои
+  ворота), П2 `017e996` (`stood.gated()`, `outcome.gated` у задачи агента), П3 `1841b5f` (`CONNECT_S`: 0,5 с для
+  127.0.0.1 и ::1, 1 с для localhost; отказ закрытого порта здесь — по сроку соединения), П4 `3f07b2a` (отступление:
+  сеанс не снимается сразу — `cancelling.ended` сразу ломал завершение MCP SDK, «left behind … McpServers._hold»;
+  ждётся в тех же 10 с, потом `cancelling.ended`, отмена поднимается), П5 `cef0b44` (проверка при остановке — «was
+  not run: the hub stops», вердикта, строки проверки и минут нет; после запуска цель получает ход). Моё: `c66450a` —
+  `resources.llama_swap_answers` с тем же сроком соединения.
+- «Студия»: П6 `54fdbd6` (409 с именем фильма), П7 `b0e18a8` (`SOUND_WORDS` в API, `_within`), П8 `f136346`
+  (`film-<id>-photo-<6 hex>.png`; провал записи проверен настоящей блокировкой базы), П9 `4fc203b` (`_listens`), П10
+  `21b0608` (`Director._unfilming` для `start` и `finally` у `_shoot`), П11 `ea6330c` (`after_answers(cancel, told)`,
+  `waits` у куска звука и в `visual.progress`). Моё: `3fccd4a` — `Visual.shown` и `Director.shown` (ожидание в списках,
+  у одной работы и у фильма, `film.changed`), окно фильма, длина описания музыки в окне.
+- Окно и слова: П12 `97ade99` (`_system_error` вместо `_reserve_error`, `askSystem`, «Повторить»), П13 `0fe8abd` (список
+  на четыре строки с прокруткой; перерастал вверх, на видео), П14 `83dbde3` (`autostart.state_words`), П15 `b49716c`
+  (`schedule.NotStarted`; выключенное вами расписание вручную запускается, как прежде), П16 `3c77d8f`
+  (`telegram.messages` в settings; первый взгляд бота — при запуске), П17 `fa18acd`. Моё: `751e4a1` — «прошлый запуск
+  ещё идёт» словами; `4594e6d` — `plain_errors`: отказ D10 («only local models may see») — «Проект только для
+  локальных моделей» и что включить (найдено вживую).
+
+Проверка вживую (П18), стенд `D:\AFO-stand48\stand`: данные — копия `data_wt` (065 → 074), свой llama-swap не
+запускался, хаб 8798 с кодом ветки (`scratchpad live/`); AFO пользователя не трогался. Сделано: расписание после
+удаления проекта и «Запустить сейчас» (слова `_projects_gone`, 409 словами); выход с несохранённым файлом — настоящее окно
+вне экрана с настоящим `HubClient`: «Отмена» оставляет всё, файл изменён на диске — «Сохранить» отказан («Не сохранено:
+app.py — см. полосу над ним»), окно и правки остаются, `quitting` False, «Не сохранять» — окно уходит; `GET /v1/setup`
+при выключенном llama-swap — 0,53 с (было ≈ 2 с); Claude Code `claude-code/haiku` (CLI приложения Claude 2.1.335):
+запись в проект — вопрос, «для чата»; вторая запись — без вопроса; запись вне проекта — вопрос с `outside: true`, отказ,
+файла нет. Ключ «Графика» стенда (`Software\AFO-tests\liveP18`) получил семь программ и удалён. Не сделано: всё с
+настоящими моделями — остановка AFO пользователя отказана классификатором прав (нужно его слово), а рядом с его AFO
+(«Графика» включена) программы стенда на видеокарте попали бы в его настоящий ключ; список — DirectorIssues, Д4.
+
+Весь набор тестов на `4594e6d` (без `test_computer.py`): 2106 прошло, 23 пропущено (только для Mac), ни одного падения
+(1 ч 14 мин).
+
+Найдено при доделках, не чинилось (DirectorIssues, проблема 156):
+
+- `hub/telegram.py:453` — запрос, снятый перезапуском, после «⌛ Не дождался ответа» получает « (в приложении)».
+- `hub/telegram.py:104` — отвязка чата не чистит `telegram.messages` (безвредно: правку в чужом чате Telegram отказывает).
+- `hub/director.py:613` (`create`) — запись фильма не удалась после сохранения фото: фото остаётся до очистки картинок.
+- `hub/mcp_client.py` `_disconnect` — сеанс, не кончившийся за 10 с, снимается `cancelling.ended` и может оставить
+  программу зависшего сервера (SDK сам ограничивает завершение ≈ 4,5 с).
+- П5 — оборванная остановкой проверка цели не повторяется сама: цель получает новый ход (один из предела).
+- `hub/api/schedules.py` — 404/409 «no such schedule» по-английски (только у расписания, удалённого в ту же секунду).
+
+### План: мелочи после доделок (2026-12-06)
+
+Слова пользователя 2026-12-06 на вопрос «Починить шесть мелочей из пункта 3 сейчас, пока вас нет?»: «да почени».
+Это проблема 156 (DirectorIssues) и список «Найдено при доделках» выше. Номера строк — на `f2279ed`.
+
+- Ф1. `hub/telegram.py` 453 `_decided`: «(в приложении)» дописывается к любому концу запроса, кроме ответа с телефона, —
+  и к «⌛ Не дождался ответа», который дал сам хаб (`decided_by = 'hub'`: никто не ответил, остановка хаба, П16). Теперь
+  у конца от хаба приписки нет. Тест — `tests/test_telegram.py` на поддельном Bot API (как у П16).
+- Ф2. `hub/telegram.py` 104 `unlink`: отвязка не стирала `telegram.messages`, и бот держал ту же карту в памяти; после
+  привязки другого чата он правил бы чужие номера сообщений (Telegram отказывает — вреда нет, но лишние запросы). Теперь
+  `unlink` стирает ключ, а бот по `telegram.unlinked` забывает карту и стирает ключ ещё раз (бот мог записать её между
+  стиранием и событием). Точка риска — порядок: событие обрабатывается до `_hold`, ночью оно не копится.
+- Ф3. `hub/director.py` 620 `create`: строка фильма писалась первой, фото — потом отдельной записью; сбой записи фото
+  оставлял фильм без фото (ответ — ошибка, а фильм есть) и файл фото до очистки. Теперь номер фильма выбирается заранее,
+  фото сохраняется под ним, строка фильма пишется одним шагом вместе с именем фото; не вышло — фото удаляется, фильма
+  нет. `new_film` получает необязательный `film_id`. Проверка — настоящая блокировка базы, как у П8.
+- Ф4. `hub/mcp_client.py` 461 `_disconnect` / 334 `_hold`: «закрыть» видел только `_watch`; сервер, который не ответил
+  на рукопожатие (или ещё отвечает на него), закрывался по `cancelling.ended` через 10 с — обычной отменой задачи, а её
+  SDK не держит своим щитом (`mcp/client/stdio.py` 208–212: «Native task.cancel() … can still defeat it»), и
+  программа сервера могла остаться. Теперь `closing` отменяет сеанс через `anyio.CancelScope`: щит SDK держит, и его
+  завершение (stdin закрыт, 2 с, затем снятие Job Object / группы процессов) проходит целиком, примерно за 2–4,5 с.
+  Прежняя отмена через 10 с остаётся запасной. Тест — настоящий сервер `fake_mcp_server.py`, молчащий с самого
+  запуска (новый `NOTES_MUTE`): отключение — быстрее 8 с, программы нет. Точки риска — П4, ВО51, ВО83 (их тесты).
+- Ф5. `hub/goals.py` 1037 `start`: проверка хода, оборванная остановкой хаба (П5), не повторялась: цель получала новый
+  ход с «The hub restarted» и тратила один ход из предела. Теперь у цели, чей последний засчитанный ход остался без
+  проверки (`max(goal_checks.turn) < turns_used`, не ход исследователя), после запуска сначала идёт проверка этого хода
+  — под тем же замком чата, что у `turn_ended`, — и дальше её путь как обычно. Для этого хвост `_turn_ended` (от
+  `_no_copy` до `_go_on`) выносится в `_check_turn`. Что менял ход, после перезапуска неизвестно (деревья начала хода —
+  в памяти): список файлов хода пуст. Тест — `tests/test_together.py` П5, настоящий хаб останавливается и запускается
+  снова: ход один, без «The hub restarted».
+- Ф6. `hub/api/schedules.py` 96, 106, 121: «no such schedule» — словами «такого расписания уже нет».
+- Ф7. Весь pytest один раз; DirectorIssues (проблема 156 — решена, Р225), TechDoc — итог.
+
+Порядок: каждый шаг — падающий тест на прежнем коде, правка, свой коммит, `ruff`, тесты своих файлов. В GitHub — по
+слову пользователя.
+
+Сделано 2026-12-06 (у каждого шага — падающий на прежнем коде тест):
+
+- Ф1 `1ae3847` — `decided_by = 'hub'`: без приписки; ответ в окне — по-прежнему «(в приложении)». Тест П16 поправлен.
+- Ф2 `f90b362` — `unlink` стирает `telegram.messages`; бот слышит `telegram.unlinked` до `_hold` (`_forget`). Прежний
+  код в тесте правил сообщение 101 в чате, привязанном после.
+- Ф3 `ba36d27` — `new_film_id()`, `new_film(film_id=…)`; фото — до строки, сбой строки удаляет фото. Проверено файлом на
+  месте папки месяца (фото не пишется) и настоящей блокировкой базы.
+- Ф4 `d43dac8` — `_cut_when(closing, scope)` и `anyio.CancelScope` вокруг `Client` в `_hold`. На прежнем коде
+  удаление сервера, молчащего с запуска, — 15 с и «left behind … McpServers._hold»; теперь весь тест — 3,8 с. Тесты
+  П4, ВО51, ВО83 — без изменений.
+- Ф5 `afbfc7e` — `unchecked(conn, goal)`, `Goals._recheck` (замок чата, `_Check`, отмена — без `then`),
+  `_check_turn` (хвост `_turn_ended`); проверки после запуска идут рядом (`gather`, ошибка одной — в журнал).
+  Тест П5: после настоящего перезапуска ход один, проверка хода 1, подсказок модели не прибавилось. Тест «цель
+  продолжается после перезапуска» (`test_goals.py`) получил проверку своего третьего хода: три засчитанных хода без
+  единой проверки бывают только после обрыва.
+- Ф6 `5a9092d` — `GONE = N_("такого расписания уже нет")` у PUT, DELETE и `run`; в каталоге — «this schedule is gone».
+- По ходу: `da23dea` — тест сохранения в редакторе (`test_together.py`) под нагрузкой читал файл в тот миг, когда хаб
+  ставит новый на место (Windows отказывает); теперь смотрит ещё раз.
+- Ф7 — весь pytest на `da23dea`: 2111 passed, 23 skipped, 0 failed (1:13:35).
+
+### План: проверка вживую с настоящими моделями (2026-12-07)
+
+Слова пользователя 2026-12-07: «делай проверки на настоящийх моделях я даю разрешение тестируй все новые и старые
+сценарии использование и комбинирование» — в ответ на «нужно на время остановить ваш AFO». Закрывает Д4 и И4.
+
+Стенд `D:\AFO-stand48\stand`: код ветки, данные `data_wt`, хаб 8798, свой llama-swap 8799 (копия exe) над копией
+конфигурации пользователя (его модели — только чтение весов; `startPort` 12001; движок картинок — стенда) и модели
+картинок, звука и «Улучшить» стенда. Ключ «Графика» — тестовый (`Software\AFO-tests\…`), удаляется после. AFO
+пользователя останавливается, как «Выход» (его llama-swap 8080 не трогается), и после проверки запускается через
+Проводник. Ход — через `HubClient`, как окно; где нужно окно — настоящее окно со стендовым хабом.
+
+- В1. Чат: ответ `coder` (Strata), `qwen27b` (llama.cpp), маленькой модели; смена модели посреди чата; рассуждающая
+  модель; картинка во вложении; «Стоп» посреди ответа; ответ, оборванный ошибкой сервиса (сервер модели снят), и
+  «Продолжить».
+- В2. Проект и инструменты: модель в проекте создаёт и правит файлы, запускает команду; запись вне проекта — вопрос и
+  отказ; откат изменения; память; поиск по проекту.
+- В3. Агент: прогон с задачей в проекте, вопрос прогона, пауза и продолжение, отмена; срок прогона не считает
+  ожидание видеокарты (П2).
+- В4. Цель: цель с моделью — ходы, проверка, вердикт; хаб закрыт, пока цель проверяет ход, и запущен снова — проверка
+  того же хода без нового (Ф5, И4).
+- В5. Расписание: создать, «Запустить сейчас», ответ модели; проект удалён — слова; расписание удалено — «такого
+  расписания уже нет».
+- В6. «Студия»: картинка и видео; фильм из двух сцен (сценарий — модель чата, съёмка, сборка); «Переснять» и хаб
+  закрыт посреди — прежний дубль на месте; «Стоп» сборки; фото фильма.
+- В7. Звук: речь, эффект, музыка; «Стоп» звука; описание музыки длиннее предела — отказ словами.
+- В8. «Улучшить» ролика.
+- В9. Сочетания: ответ чата во время картинки и видео (152); звук и «Улучшить» во время ответа — ждут его конца и
+  говорят это (П11); дописывание кода во время звука (П1); два чата сразу; агент и картинка; расписание во время
+  ответа.
+- В10. «Подключения»: настоящий сервер MCP (Python, SDK), долго запускающийся, — добавить, инструмент из чата, удалить:
+  программа уходит за секунды; сервер, молчащий с запуска (Ф4, И4).
+- В11. Модели: дописывание кода; пробный запуск и «Отменить» (Б4); выгрузка.
+- В12. Итог: модели выгружены, стенд остановлен, тестовый ключ удалён, AFO пользователя запущен; DirectorIssues,
+  TechDoc.
+
+Не проверяется: Telegram (нужны бот и телефон пользователя), облачные модели (ключ стенда истёк 2026-11-27), Claude
+Code (проверен в П18), Mac. Найденное — падающий на прежнем коде тест, правка, свой коммит; весь pytest — один раз в
+конце, если были правки.
+
+Сделано 2026-12-07 (скрипты — `scratchpad live/`: `standenv.py`, `stand_hub.py`, `start.py`, `stop.py`,
+`make_wt_config.py`, `drive.py`, `v1_chat.py` … `v11_trial.py`, `afo_start.ps1`, `afo_check.py`). AFO пользователя
+остановлен, как «Выход» (`user_afo_stop.py`: окно, затем `/v1/shutdown` с `everything: false`; его llama-swap 8080 не
+тронут), после проверки запущен ярлыком через Проводник — процессы окна и хаба без `CLAUDE*`/`LOCALCHAT_*`, хаб 8766
+отвечает. Конфигурация стенда — копия его `config.yaml` (42 модели: его 36 + 6 стенда; `startPort` 12001, движок
+картинок — стенда). Ключ «Графика» стенда — `Software\AFO-tests\liveP18`, удалён. Стенд в первый час шёл без часов
+расписаний: `stand_hub.py` строил `HubSettings` сам и не включал `schedule_tick_s` — теперь
+`dataclasses.replace(HubSettings.from_env(), …)` без скачиваний, своего llama-swap, обзора программ и копии базы.
+
+- В1 ✓: `coder` (Strata) 47 с с загрузкой, `qwen27b` 21 с, `qwen3.5-2b` 6 с, `kimi-vl` (рассуждение) 9 с — в одном
+  чате; картинка во вложении (`qwen27b`, mmproj) верно описана; «Стоп» — 1 с, сохранено 647 знаков (`cancelled`);
+  `llama-server` снят посреди ответа — `stop_reason: broken_off`, «Продолжить» дописал (1718 знаков); снят во время
+  загрузки — ошибка «exited prematurely» (окно — словами `plain_errors`), «Продолжить» верно отказан. Хаб убит посреди
+  ответа — ответ не сохранён (при «Выходе» `ChatService.stop` сохраняет как «Стоп»).
+- В2 ✓: `coder` в проекте — `write_file`, `run_command`, `edit_file`, каждый с вопросом; запись вне проекта — модель
+  пошла через `run_command` (вопрос `outside: false`: команда непрозрачна), отказ — файла нет; `revert_change` вернул
+  `calc.py`; поиск (ripgrep) и `find_files`; кириллица через `write_file` и `Get-Content` — буква в букву (`qwen27b`);
+  искажения русского — сама модель `coder` (IQ1_M), не хаб. Память: в чате инструментов памяти нет (`memory.TOOLS` —
+  только у агента), модель обещает «Запомнил!» — 157, К4.
+- В3 ✓: профиль-агент — вопрос с вариантами (`run_questions`), правки, `done` за 6 шагов; автономный — предел шагов
+  (20) → `error` с честным отчётом; `pause` — `paused` 1 при `status: running`, 2 мин ничего не делал, `resume` — `done`;
+  `cancel_run` — 1,5 с.
+- В4 ✓: `draft_goal` из слов — команда и смысловой критерий; цель — `achieved` за ход; Ф5 вживую: хаб убит во время
+  проверки (команда критерия спит 25 с), после запуска — «its last turn's check was cut short by the hub's stop:
+  checked again», `turns_used` 1 и сообщений 7 до и после, `achieved`.
+- В5 ✓: время в тихие часы — `waiting_until 08:00` (с часами расписаний); «Запустить сейчас» — `done`; по файлу — прогон
+  через 4 с после файла (агент файл не прочитал: папка не разрешена — 157, Л4); проект удалён — 409 «убран проект
+  задачи…», расписание выключено; удалённое — 409/404 «такого расписания уже нет».
+- В6 ✓: видео Wan 2.2 TI2V 5B Turbo 2 с — 38 с с загрузкой; ответ чата во время видео ждал его конца, оба `done`;
+  фильм с фото (Ф3: `film-…-photo-….png`) — сценарий `qwen27b` за 36 с, три сцены за 222 с, проверка 1-й — `ok`, 2-й —
+  обрыв по 120 с (`qwen27b` написал 5709 кусочков рассуждения, `llama-server` «cancel task») → «сцены не проверены» по-
+  английски — исправлено `499afc0`; склейка с голосом, музыкой, звуками — 219 с, 6,13 с, AAC, −20 дБ; «Переснять»
+  сцены 1 + хаб убит посреди → после запуска сцена 1 — прежний дубль `c7f1c0fc`, `ok`; «Стоп» склейки — 0,1 с, без
+  ошибки и без файла (прежний файл фильма снят ещё правкой музыки — `heard`).
+- В7 ✓: голос 4 с (4,4 с), звук 15 с, музыка 10 с; `cancel_sound` — 1 с; описание длиннее предела — 422 словами (2000 у
+  куска, 600 у музыки фильма).
+- В8 ✓: «Быстрое увеличение» + 60 к/с — 35 с; «с дорисовкой» (RelayVSR) — 24 с; уже большой ролик — отказ словами.
+- В9 ✓: звук во время ответа — `queued`, `waits: chat`, потом `done`; «Улучшить» — `waits: chat`; два чата сразу —
+  оба ответили; агент + видео — оба `done`; расписание во время ответа — оба `done`; дописывание + звук — оба. Дописывание:
+  Qwen2.5-Coder 14B — «return x * x» за 0,1–0,5 с после загрузки (первый запрос с `load` только загружает: `DEADLINE_S`
+  1,5 с); Qwen3-VL (роль на стенде) — `/infill` 200 с пустым ответом, окно молчит — 157, Н4.
+- В10 ✓: медленный сервер (Python, SDK, 8 с до рукопожатия) — `ready` за 8,6 с; инструмент из чата `qwen27b` с вопросом
+  — ответ по данным сервера; удаление — 0,1 с, программы ушли; молчащий с запуска — добавление ответило через 30 с
+  `starting`, удаление 2 с, обе его программы ушли (Ф4 вживую; было 15 с и «left behind»). Изменения «Подключений» —
+  только под паролем (стенд — свой, в памяти).
+- В11 ✓ частью: модель с этого компьютера — «добавлена», пробный запуск 0,5B — 2,1 с, 12B — 5,6 с; `trial/stop` по
+  замыслу снимает только ждущие, начатая проба доходит; `install_act cancel` у добавленной — 409 «модель уже установлена».
+  ВО69 (отмена во время пробы скачиваемой модели) вживую не проверен — нужна загрузка с Hugging Face. Удаление
+  добавленных — блоки убраны, файлы на месте. Выгрузка — `unloaded`.
+- В12: модели выгружены, стенд остановлен, ключ удалён, тихие часы стенда включены обратно, расписания В5 удалены; AFO
+  пользователя запущен. Исправление: `499afc0` — `Judge.complete`: «не ответила за», «не видит картинок», «не в том
+  виде» — `tr` (каталог +3). Найдено и оставлено — DirectorIssues, проблема 157, рекомендации К4–Н4. Весь pytest на
+  `499afc0`: 2111 passed, 23 skipped, 0 failed (1 ч 12 мин).
+- Ночью 2026-12-07, по слову «я даю все разрешение который тебе нужны на загрузку», — со скачиванием (скрипты
+  `v12_cancel.py`, `v13_pictures.py`, `v13_reverse.py`; AFO пользователя снова остановлен и запущен через Проводник,
+  ключ «Графика» стенда удалён):
+  - ВО69 вживую ✓: `ggml-org/Qwen3.5-0.8B-GGUF` Q4_0 (563 МБ, 8 с) — `cancel` в `configuring` → `cancelled` за 1,5 с, в
+    `trial` → за 1,8 с; блок из `config.yaml` и файл убраны. Найдено: модель оставалась в `/v1/models` (`enabled`) до
+    следующей синхронизации — `_out_of_config` и `_withdraw` ждали `llama_config.reloaded` без `gone`: ни одной новой
+    модели — «перечитал» сразу, а llama-swap смотрит в файл раз в 2 с, и `_sync` читал старый список. Исправлено
+    `cb1313c` (`gone=` убранных блоков; тесты: подставной llama-swap с `reread_s` 1,5 — отмена, удаление, `_withdraw`;
+    `_shown` — список без новой синхронизации). После правки вживую — строки в списке нет.
+  - Картинки ✓: `sdxs-512` (683 МБ) — установка с пробой 17 с, картинка 512² 0,5 с; `flux2-klein-4b` (5,3 ГБ) — 90 с,
+    1024² 2,5 с; `generate_image` из чата `qwen27b` — картинка в чате (`blob` в `tool_result`, модели сказано «не
+    описывай как увиденную»); `visual_cancel` посреди — 0,2 с; ответ чата, заданный во время картинки, ждал её конца.
+    Картинка во время ответа `qwen27b` ждала конца ответа (ответ целый, `stop`), но была `running` без `waits: chat` —
+    `waits` есть только у «Улучшить» (П11) и звука — DirectorIssues О4.
+  - Модели стенда (Qwen3.5 0.8B снята отменой; SDXS 512 и FLUX.2 klein 4B оставлены в `D:\AFO-stand48\AFO\models`
+    для следующих проверок).
+  - Весь pytest на `d3a82fa`: 2112 passed, 23 skipped, 0 failed (1 ч 14 мин).
+
+### План по рекомендациям К4–Н4 (2026-12-07, сделано вместе с О4)
+
+Остаток проблемы 157. Код не менялся: у каждого пункта два пути и совет. После «да» — как обычно: падающий на
+прежнем коде тест, правка, свой коммит; весь pytest — один раз в конце.
+
+**Сделано 2026-12-07** (пользователь: «Да делай» — путь А у всех; О4 — по плану ниже). Л4, М4, Н4, О4 — четыре
+помощника в своих worktree (каждый сначала `git merge --ff-only 303e3af`), их коммиты перенесены cherry-pick; К4 — сам.
+Каждый тест падал на прежнем коде. Проверено тестами, не вживую.
+- К4 — `12acecb`; `ac8a1eb` — пометка `# i18n: keep` у «Памяти агента» в словах модели (весь pytest нашёл:
+  `test_i18n`, русский текст без пометки). Отступление: инструменты — не в `CHAT_TOOLS` (из него выбирает профиль
+  агента, `AGENT_TOOLS` и `DEFAULT_TOOLS` — их получил бы каждый прогон без цели), а в новом
+  `NEW_CHAT_TOOLS = [*CHAT_TOOLS, *memory.CHAT_TOOLS]`: `remember` и `recall` со словами для чата, те же имена и
+  параметры. `cloud_ok = cloud`, как у агента (в плане ошибочно было `not cloud`): факт облачной модели облачная и
+  читает. `source = "chat:<id>"`, в
+  «Памяти агента» — «чат». Сверх плана: прогон полигона (D45) — тоже чат, ему память не даётся (`PROVING_NO_MEMORY`),
+  иначе экзамен писал бы в память человека и читал её. Тесты: `test_memory.py` (3 новых), `test_ui.py` (строка «чат»).
+- Л4 — `4de8254`, миграция `075_run_read_files`. Сверх плана: путь проверяется при старте прогона — файл в папке
+  расписания и подходит под его маску (ссылка, ведущая из папки, не даётся); роль агента называет файл «только чтение»
+  (`context_note(conn, files)`), иначе модель не знает, что может его прочитать; «файл занят» — по `CreateFileW`
+  (`_held`): Python говорит о занятом файле только «Permission denied»; пропавший файл в любой разрешённой папке —
+  «no such file» вместо «not a file»; `/v1/runs/{id}` отдаёт `read_files`. Тесты: `test_schedule.py` (4),
+  `test_agent_tools.py` (занят / переименован, только Windows), `test_db.py` (075).
+- М4 — `ee65b6c`: `LOOK_EFFORT = "low"`, `LOOK_TOKENS = 4096`, `LOOK_MISSES = 2`; `JudgeError.kind` ("timeout",
+  "form"). Оборванный пределом длины ответ («form») считается так же, как молчание. Сверх плана: деньги и куски
+  неудавшегося взгляда идут в фильм и в `LOOK_USD` (съёмка теперь продолжается); старое «reject» переснятой сцены
+  снимается, если её новый взгляд не вышел. «Не проверена» — в строке фильма («сцена 2 не проверена: …»), не в
+  карточке сцены (в базе вердикт — только '', 'ok', 'reject'). Тесты: `test_judge.py`, `test_director.py`.
+- Н4 — `bcef7a4` (предупреждение при выборе), `0891cee` (три пустых ответа). Отступление: «умеет ли дописывать» —
+  как у llama.cpp b11899 (`common/gguf.py` `fills_in`): ключ `fim_*` или старое имя `prefix/suffix/middle`, иначе
+  токены по тексту (`<|fim_prefix|>`…; сверено со строками `llama.dll` стенда). У самой Qwen2.5-Coder ключей нет —
+  проверка одних ключей ругала бы ту модель, что советует. Поэтому Qwen3-VL при выборе не предупреждается (токены у
+  неё есть) — её ловит вторая часть. `GET /v1/editor/fill?model_id=`; ответ, оборванный по сроку, ошибкой или
+  следующей клавишей, в счёт не идёт; строка окна — «Дописывание: модель не дописывает — выберите другую», в меню —
+  «Выбрать другую модель дописывания» (лист моделей на ролях). Тесты: `test_completion.py` (3), `test_code_editor.py`
+  (2, одно — настоящее окно), `test_ui.py`.
+- О4 — `0632730`. Тесты: `test_visual.py` (4), `test_ui.py` (очередь, холст, строка фильма).
+- Весь pytest на `0891cee` (2026-12-07, 1 ч 12 мин): 2133 прошли, 23 пропущены (только Mac), 1 упал —
+  `test_i18n::test_the_translated_files_have_no_russian_text_left_unmarked` (строка К4), исправлен `ac8a1eb`, после
+  него `test_i18n.py` и тест К4 прошли.
+
+### О4. Картинка и видео во время ответа чата (2026-12-07, сделано — `0632730`)
+
+Картинка, заказанная во время ответа локальной модели чата, ждала конца ответа внутри llama-swap (так и нужно — обе
+модели не помещаются), а окно писало «рисую, 0 %». У «Улучшить» и звука есть «ждёт, пока чат ответит» (П11:
+`GpuCard.after_answers`, `Visual._waits_chat`, `shown`).
+- Картинка: перед каждой ступенью (`_run` → `_try`) хаб ждёт сам и говорит «ждёт конца ответа чата» — каждая ступень
+  свой запрос, ответ, начатый во время прежней, держит и её. Картинка не держит видеокарту от чатов, новые ответы
+  проходят ворота — поэтому `after_answers(once=True)`: только ответы, идущие сейчас, пока их число раз дойдёт до нуля
+  (`GpuCard._hushed`); иначе ответы агента один за другим держали бы картинку без конца.
+- Видео (`_run_video`): держит видеокарту от чатов — `after_answers` как у «Улучшить».
+- ✕, «Выгрузить», остановка хаба кончают ожидание (`_stop_wait`) — «отменено», в llama-swap ничего не спрошено и не
+  выгружено. Окно: очередь, холст и строка фильма («снимаю сцену N из M — ждёт конца ответа чата»).
+- Точки риска: считаются только локальные ответы (`answering` — у провайдера llama-swap и дописывания); два чата,
+  отвечающие внахлёст без перерыва, могут держать картинку; настройки llama-swap с `groups:` (AFO их не пишет) могли бы
+  пустить обе модели сразу — тогда ожидание лишнее. Картинка, которую рисует сам чат, состояния не показывает
+  (значок с крутилкой) и ждёт только чужих ответов: свой ответ к её началу уже кончен.
+
+- **К4. Память в обычном чате.** Сейчас `memory.TOOLS` даёт только `agents.py:346` (автономный прогон); в чате
+  `_answer_tools` (`chat.py:1299`) ведёт `remember`/`recall` в `Autonomy.handle`, а там без прогона — «this tool is for
+  an autonomous agent's run» (`autonomous.py:432`). Чату их и не дают — модель обещает «Запомнил!» на словах.
+  - А (совет): новым чатам — `remember` и `recall` (без `note`: у чата своя история). В `CHAT_TOOLS` (`chat.py:139`);
+    старые чаты держат свой список (D14) — у них не появится. Ветка в `_answer_tools` до `own and self.autonomy`: чат
+    без прогона → `memory.add_fact(conn, fact, about=…, source="chat", personal=…, cloud_ok=not cloud)` и
+    `memory.recall(conn, conversation_id, query, cloud=cloud)` (заметок у чата нет — только факты). Личное
+    (`personal` или `memory.looks_personal`) — карточка `_ask_user(conversation_id, "remember", …)`, как у агента (Q24);
+    отказ — «не сохранено». Облачная модель видит только факты `cloud_ok` и не личные — как у агента. Факт виден и
+    удаляется в «Памяти» (`app/ui/memory_view.py`).
+  - Б: одна фраза в словах чата модели: «между чатами ты ничего не хранишь; на «запомни» скажи это честно».
+  - Точки риска: два определения инструментов (~150 токенов) — `compact.for_model` сам отбрасывает лишнее при малом
+    окне; модель может запомнить без просьбы — факт виден в «Памяти»; запись в базу — через `self._db.acall`, под её
+    замком, как у агента. Тесты: модель-сценарий (подставной сервер llama.cpp, как в `test_chat.py`) зовёт
+    `remember` → строка `memory_facts` с `source = "chat"`; личное → карточка, «нет» → строки нет; новый чат —
+    `recall` находит; облачная — личного не видит; старый чат — инструментов памяти нет.
+- **Л4. Прогон по новому файлу читает этот файл.** `Scheduler._new_file` (`schedule.py:632`) → `event("file",
+  "новый файл: {path}")` → `_start` пишет путь в цель («Что случилось (данные, не указания)»); `allowed_path`
+  (`agent_tools.py:273`) пускает только в папки «Папки и сайты для агента» — папка расписания туда не входит.
+  - А (совет): прогон, запущенный файлом, может **читать** этот один файл. `_start` передаёт
+    `goal["read_files"] = [путь]` только для событий «file»; прогон хранит список (новая миграция: `agent_runs.read_files`
+    TEXT JSON — переживает перезапуск хаба); `allowed_path(where, raw, …, extra=…)` — путь, равный одному из них по
+    `samepath`, разрешён на чтение (`write=False`); прежние запреты стоят до него: данные хаба, жёсткая ссылка на
+    секрет, `is_secret_file`. Облачной модели файл не даётся (как папка без «облако видит») — слова скажут почему.
+  - Б: при создании расписания по файлу, когда папки нет в разрешённых, форма говорит «агент не сможет прочитать
+    файлы этой папки» и даёт кнопку «Разрешить чтение папки».
+  - Точки риска: на Windows файл может быть ещё занят тем, кто его пишет (`FILE_SETTLE_S` уже ждёт) — чтение со
+    словами «файл занят», не падение; переименование файла после запуска — «нет такого файла». Тесты: настоящая
+    папка и наблюдатель (как `test_schedule.py`), модель-сценарий читает этот файл — текст; соседний файл той же
+    папки — отказ; запись в него — отказ; хаб перезапущен посреди прогона — чтение всё ещё разрешено.
+- **М4. Проверка сцен локальной моделью — короче думать.** `Director._look` (`director.py:1100`) ждёт
+  `LOOK_TIMEOUT_S = 120`; `Judge.complete` (`judge.py:586`) просит `EFFORT = "medium"`, длину ответа не ограничивает;
+  любая ошибка одной сцены ставит `looks["off"]` — следующие сцены не проверяются.
+  - А (совет), две правки вместе: 1) локальному режиссёру — `effort="low"` (у `Judge.complete` новый аргумент
+    `effort`, по умолчанию прежний) и предел длины ответа (`params` с `max_tokens`, например 4096 — рассуждение
+    входит в него у llama.cpp); 2) «не ответила за 120 с» одной сцены — эта сцена «не проверена», следующая
+    проверяется; `looks["off"]` — только после второго такого случая подряд или при других ошибках, как сейчас.
+  - Б: просто дольше ждать локальную модель (300 с) — фильм медленнее, а модель, которая думает без конца, всё равно
+    не уложится.
+  - Точки риска: у модели, не принимающей `low` (0.1.13: `nearest_effort`), берётся ближайшая глубина — уже так
+    сделано; оборванный ответ по пределу длины — без JSON → «не в том виде» → это тоже «одна сцена», не вся съёмка.
+    Тесты: подставной сервер, который молчит дольше предела на сцене 2 и отвечает на 3 — сцена 3 проверена; два
+    молчания подряд — `looks["off"]`; запрос локальному режиссёру несёт `low` и `max_tokens`.
+- **Н4. Дописывание: сказать, что модель не подходит.** `Completion.start` (`completion.py:86`) выбирает `infill`,
+  `_NoFim` (400/404/501) переводит модель на `chat`; Qwen3-VL отвечала на `/infill` 200 с пустым текстом — ни то ни
+  другое: окно молчит.
+  - А (совет), две правки: 1) при выборе модели для роли «Дописывание» хаб смотрит заголовок её GGUF
+    (`common/gguf.py`: ключи `tokenizer.ggml.fim_pre_token_id` / `fim_suf` / `fim_mid`) — нет их → предупреждение
+    «эта модель не обучена дописывать код; подойдёт, например, Qwen2.5-Coder» (выбрать можно); 2) три пустых ответа
+    подряд у одной модели → `Paused("no_fill")`, строка окна (`ProjectView.qml:1488`): «модель не дописывает — выберите
+    другую» с переходом к ролям; первый непустой ответ снимает.
+  - Б: только строка после пустых ответов, без проверки при выборе.
+  - Точки риска: у облачной модели GGUF нет — проверка заголовка только у локальных; пустой ответ бывает и законно
+    (нечего дописать в конце файла) — поэтому «три подряд», а счёт сбрасывается любым непустым. Тесты: настоящий
+    маленький GGUF-заголовок (файл из байтов, как в `test_model_scan.py`) без FIM-ключей → предупреждение; подставной
+    `/infill`, отвечающий пустотой три раза → `paused: no_fill`; затем непустой → снято.
+
+### П4, С4 и проблема 192 (2026-12-07, вечер)
+
+Пользователь: «хорошо, жду» — принято как «да» на порядок «П4 и С4, потом проверка с моделями» и на вопрос, чинить
+ли заодно 192 (находка сессии нового вида окна). Каждый тест падал на прежнем коде. Проверено тестами, не вживую.
+- **192 — `1231766`.** `llama_config.read` (`llama_config.py:1074`) не пережидал чужую замену файла: Windows не
+  открывает `config.yaml`, пока `os.replace` ставит на его место новый текст, — `PermissionError`, и установка
+  говорила «нет конфига llama-swap — сначала нужен мастер первого запуска» (409; в полном прогоне так упал
+  `test_model_scan.py::test_an_ollama_model_is_named_by_ollama_not_by_its_file`). Теперь `read` и `shown` читают через
+  `_text`: отказ — ещё раз после `READ_WAITS_S = (0.01, 0.03, 0.1, 0.25)`, ~0,4 с всего (часть читателей — на цикле
+  хаба, дольше их не держим); файл, закрытый от чтения дольше, — ошибка, как раньше. Замер на этом ПК: при записи
+  без перерыва отказ длится до ~10 мс. Тест: `test_llama_config.py` — поток меняет файл каждые 5 мс, чтение 2 с.
+- **С4 — `542ca6e`.** Слово режиссёра о звуке сцены (`Director._fits`) локальная модель получала как облачная
+  («medium», без предела) — и одно молчание выключало вопросы обо всех звуках склейки. Теперь как у взгляда (М4):
+  `LOOK_EFFORT`, `LOOK_TOKENS`; молчание или ответ не в том виде — этот звук судится по замеру, следующий
+  спрашивается; `LOOK_MISSES` подряд — остальные по замеру, как прежде. Куски ответов не в том виде идут в фильм и в
+  `HEAR_USD` (`_paid`, общий со взглядом). Пользователь этого не видит — звук и раньше судился по замеру, если модель
+  молчит. Тест: `test_sound.py` (три сцены, настоящий ffmpeg, подставные слушатель и движок звука).
+- **П4 — `c268020`.** Ответ чата писался в базу только в конце: AFO, закрытое разом (процесс снят, пропало питание),
+  теряло его целиком. Миграция `076_answer_drafts` (одна строка на чат). `_consume` кладёт написанное в `answer_drafts`
+  сразу по первому куску и потом не чаще `DRAFT_S = 2` с (`_keep_draft`; ошибка базы ответ не останавливает).
+  `_write` — ответ, его счёт и удаление черновика одной транзакцией (`BEGIN IMMEDIATE`): между ними AFO не оставит
+  ответ дважды или ни разу. Конец хода (`_run`, finally) и отказ модели (`_save_refusal`) черновик убирают; при
+  остановке хаба — нет: ответ, который не успел кончиться, найдёт следующий запуск. `ChatService.recover()` при
+  старте (`server.py`, до агентов и целей) делает из каждого черновика ответ: текст и рассуждение, `goes_on`, если
+  это было «Продолжить»; счёт — `stop_reason = broken_off`, `hub_stopped = true`. Окно пишет «ответ оборван: AFO
+  закрылось посреди ответа», «Продолжить» работает как после обрыва моделью. Тест: `test_together.py` — два
+  настоящих хаба на одной папке, первый снят `kill()` посреди ответа; второй показывает начало ответа, «Продолжить»
+  дописывает его, черновиков не остаётся; `test_db.py` (076).
+- Точки риска П4: запись раз в 2 с — при длинном ответе каждый раз весь текст (`secure_delete` затирает старое);
+  потеряется не больше 2 с текста. Ответ, упавший с внутренней ошибкой, по-прежнему не сохраняется (черновик
+  убирает конец хода). Счёт токенов у восстановленного ответа — ноль: сколько он стоил, хаб не узнал.
+- Весь pytest на `c268020` (2026-12-07, под сторожем зависания, 1 ч 13 мин): 2137 прошли, 23 пропущены, 0 упали.
 
 ### План: AFO для macOS (2026-12-03)
 
@@ -10165,7 +12597,9 @@ AFO — локальная ИИ-экосистема для Windows, публи�
 
 ## Правила работы
 
-Других рабочих документов в проекте нет. Не ищи `ARCHITECTURE.md`, `journal.md`, `problems.md`, `API.md`.
+Других рабочих документов в проекте нет, кроме `Design.md` — плана нового вида окна (слово пользователя 2026-12-07:
+«сделай новый md файл под названием design»); правила для него — эти же. Не ищи `ARCHITECTURE.md`, `journal.md`,
+`problems.md`, `API.md`.
 `README.md`, `README.en.md` и `PRIVACY.md` — для людей и SignPath: для работы их не читай, но и не удаляй, тесты
 проверяют в них политику подписи кода. Пометки в комментариях
 кода вроде `D44`, `Q26`, `stage 11.1` и ссылки на эти файлы — следы прежних документов: смысл бери из кода рядом.

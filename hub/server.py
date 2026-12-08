@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 from starlette.routing import Route
 
 from common import __version__
+from common.i18n import N_, tr
 from common.paths import models_home
 
 from . import autostart, cancelling, language, mcp_server
@@ -84,7 +85,7 @@ from .completion import Completions
 from .computer import Computer, vision_eyes
 from .connections import ConnectionLock
 from .connections import kept as kept_secrets
-from .db import Database
+from .db import Database, SchemaMismatch
 from .director import Director
 from .editor import Editor
 from .enhance import Enhance
@@ -114,15 +115,16 @@ from .ripgrep import Fetcher
 from .sandbox import orphans as sandbox_orphans
 from .schedule import Scheduler
 from .secrets import Masking, SecretStore, default_secret_store
-from .security import LocalOnlyMiddleware
+from .security import BodyLimit, LocalOnlyMiddleware
 from .settings import HubSettings
 from .setup import Setup
 from .sound import Sound
 from .sound_pieces import Pieces
-from .system_status import StatusMonitor
+from .system_status import StatusMonitor, StillCard
 from .telegram import TelegramBot
 from .terminals import TerminalManager
 from .tuning import Tuner
+from .utf8 import whole as _whole
 from .visual import Visual
 from .watch import ProjectWatcher
 
@@ -136,9 +138,42 @@ STOP_S = 30.0  # how long one part may take to stop
 LEFT_S = 5.0  # and how long it is told to stop again after that, before it is left behind
 
 
-def _whole(text: str) -> str:
-    """A text that can be written as UTF-8: half a smiley (a lone surrogate, from JSON's \\ud83d) becomes «?»."""
-    return text.encode("utf-8", "replace").decode("utf-8")
+MISFITS = {  # (the settings' audit, Н32) what pydantic says of a value that does not fit, in the person's words
+    "missing": N_("не задано"),
+    "string_too_long": N_("не длиннее {max_length} знаков"),
+    "string_too_short": N_("не короче {min_length} знаков"),
+    "string_type": N_("нужен текст"),
+    "int_parsing": N_("нужно целое число"),
+    "int_type": N_("нужно целое число"),
+    "int_from_float": N_("нужно целое число"),
+    "float_parsing": N_("нужно число"),
+    "float_type": N_("нужно число"),
+    "bool_parsing": N_("нужно «да» или «нет»"),
+    "bool_type": N_("нужно «да» или «нет»"),
+    "greater_than_equal": N_("не меньше {ge}"),
+    "less_than_equal": N_("не больше {le}"),
+    "greater_than": N_("больше {gt}"),
+    "less_than": N_("меньше {lt}"),
+    "too_long": N_("не больше {max_length} элементов"),
+    "list_type": N_("нужен список"),
+    "dict_type": N_("нужен набор полей"),
+    "json_invalid": N_("это не JSON"),
+}
+
+
+def _misfit(error: dict[str, Any]) -> str:
+    """What is wrong with a value, in the person's language where pydantic's kind of error is known (Н32): its
+    English («String should have at most 20000 characters») came to the window as it was."""
+    kind, ctx = str(error.get("type", "")), error.get("ctx") or {}
+    if kind == "string_too_short" and ctx.get("min_length") == 1:
+        kind = "missing"  # an empty line is not given
+    said = MISFITS.get(kind)
+    if said is not None:
+        try:
+            return tr(said, **{k: v for k, v in ctx.items() if isinstance(v, int | float | str)})
+        except KeyError, IndexError, ValueError:
+            pass
+    return _whole(str(error.get("msg", "")))
 
 
 async def invalid_request(_request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -148,7 +183,7 @@ async def invalid_request(_request: Request, exc: RequestValidationError) -> JSO
     of 422, the request's sender told nothing."""
     said = [{"type": str(error.get("type", "")),
              "loc": [part if isinstance(part, int) else _whole(str(part)) for part in error.get("loc", ())],
-             "msg": _whole(str(error.get("msg", "")))} for error in exc.errors()]  # fmt: skip
+             "msg": _misfit(error)} for error in exc.errors()]  # fmt: skip
     return JSONResponse({"detail": said}, status_code=422)
 
 
@@ -180,7 +215,15 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         paths = settings.paths.ensure()
         keep_private(paths.root)  # the data folder is never served through a project, even LocalChat's own (D46)
         db = Database(paths.db)
-        applied = migrate_keeping_a_copy(db, paths.backups)  # a copy of the database first (D46)
+        try:
+            applied = migrate_keeping_a_copy(db, paths.backups)  # a copy of the database first (D46)
+        except SchemaMismatch as exc:  # a newer AFO's database, or another build's (ВО110): not used, said why
+            log.error("the database %s is not this program's: %s", paths.db, exc)
+            db.close()
+            with contextlib.suppress(OSError):
+                paths.refused.write_bytes(str(exc).encode("utf-8"))  # the window waiting for the hub says it at once
+            raise
+        paths.refused.unlink(missing_ok=True)
         if applied:
             log.info("database %s: applied migrations %s", paths.db, applied)
         token_file = db.call(lambda conn: ensure_app_token(conn, paths.tokens))
@@ -200,6 +243,12 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         db.call(lambda conn: secrets_store.load(kept_secrets(conn)))
         gateway = build_default_gateway(db, settings.llama_swap_url, secrets_store)
         app.state.settings = settings
+        # llama-swap while the hub runs - brought up when gone, started again with a new config (the settings'
+        # audit, Н46, Н10); its lock is the hub's start's and the wizard's
+        swap_log = paths.logs / "llama-swap.out.log"
+        app.state.swap_keeper = autostart.SwapKeeper(settings.llama_swap_url, db, bus, swap_log,
+                                                     catalog=gateway.sync_catalog,
+                                                     manage=settings.manage_llama_swap)  # fmt: skip
         app.state.secrets = secrets_store
         app.state.lock = ConnectionLock(secrets_store)  # the connections' password (D13)
         app.state.run_store = autostart.default_run_store()  # the hub at Windows login (Q8)
@@ -247,7 +296,9 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.telegram = TelegramBot(db, bus, app.state.approvals, secrets_store,
                                          quiet=app.state.scheduler.quiet_now)  # fmt: skip
         # another program let llama-swap's port go: llama-swap starts, as the hub's start does it (23.4)
+        # the tests' hub sees a card at rest with nothing of others on it (Т2): the person's game holds no test
         app.state.status = StatusMonitor(bus, settings.llama_swap_url, settings.status_interval_s,
+                                         gpu=None if settings.real_gpu else StillCard(),
                                          freed=lambda: _initial_sync(app))  # fmt: skip
         app.state.card = GpuCard()  # who holds the graphics card: the Studio, an install's trial (48's review)
         # who asks its local models (48.9а): a local model's turn and the editor's completion count as a whole
@@ -278,7 +329,12 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.installer.on_renamed = app.state.tuner.rename  # what was measured stays the model's (36.1)
         # programs on the graphics card go to the integrated graphics, its memory stays the models' (43.6)
         app.state.gpu = GpuWatcher(
-            db, bus, GpuPrefs(db), interval_s=settings.gpu_interval_s, own=lambda: own_pids(settings.llama_swap_url)
+            db,
+            bus,
+            GpuPrefs(db),
+            interval_s=settings.gpu_interval_s,
+            own=lambda: own_pids(settings.llama_swap_url),
+            look=None if settings.real_gpu else (lambda luids: []),  # the tests' hub: no programs of others (Т2)
         )  # AFO's own on the card (after 45.5)
         # the card is still (48.9б2): its load low - the status monitor's look - and no game on it, even at low load,
         # nor another program's model (after 45.5): what the card holds, by the same look, says it is real
@@ -296,7 +352,13 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.installer.card = app.state.card
         app.state.releases = Releases(db, bus, paths.root / "updates")  # AFO's own updates (10.4d)
         app.state.setup = Setup(
-            db, bus, gateway, app.state.installer, llama_swap_url=settings.llama_swap_url, logs=paths.logs
+            db,
+            bus,
+            gateway,
+            app.state.installer,
+            llama_swap_url=settings.llama_swap_url,
+            logs=paths.logs,
+            starting=app.state.swap_keeper.lock,
         )  # the first-run wizard (10.2)
         app.state.setup.on_updated = lambda: app.state.tuner.request_all(auto=True)  # a newer llama.cpp: measured anew
         app.state.installer.engine_coming = lambda: app.state.setup.job.get("status") in FETCHING  # 39.3
@@ -328,6 +390,8 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             swap.gate = app.state.card.gate
             swap.gate_words = app.state.card.words
             swap.asking = app.state.card.asking  # each request counted on the card, with who asks (48.9а)
+            swap.answering = app.state.card.answering  # and its answer going on, past the gate (the Studio's audit)
+            swap.unreachable = lambda: app.state.swap_keeper.soon("a local request did not reach it")  # (Н46)
         app.state.started_monotonic = time.monotonic()
         app.state.card_drafts = set()  # projects whose card a model is drafting now
         # the hub's own data may sit inside a project (this repository): its writes are not project changes
@@ -342,7 +406,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
         app.state.ripgrep = Fetcher(bus, enabled=settings.fetch_ripgrep)
         app.state.programs = ProgramCatalog(bus, db, settings.programs_interval_s)
         app.state.backup = DailyBackup(paths.db, paths.backups, settings.backup_interval_s)
-        app.state.keeper = Keeper(db, paths.root)  # what the hub keeps on disk within D30's limits
+        app.state.keeper = Keeper(db, paths.root, bus)  # what the hub keeps on disk within D30's limits
         app.state.terminals = TerminalManager(bus, db, paths.terminals)
         app.state.chat.terminals, app.state.chat.processes = app.state.terminals, app.state.processes
         app.state.symbols = app.state.chat.symbols  # one index for the window's queries and the models' tools
@@ -376,6 +440,8 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             log.info("films left going by the last hub wait for «Продолжить»")
         app.state.scheduler.start(clock=settings.schedule_tick_s > 0)
         servers = asyncio.create_task(app.state.mcp.start())  # in the background: a slow server holds nothing up
+        if kept := await app.state.chat.recover():  # (П4) before a goal or an agent goes on: it sees them
+            log.info("answers the last hub was writing when it stopped all at once, kept as broken off: %d", kept)
         if await app.state.autonomy.expire_all():  # questions the last hub left open: the agents ask again
             log.info("open questions of autonomous runs expired")
         resumed = await app.state.agents.start()
@@ -383,7 +449,9 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
             log.info("agent runs going on after a restart: %s", resumed)
         if await app.state.proving.start():  # before the goals go on: the proving ground's do not
             log.info("runs of the proving ground left going by the last hub are stopped")
-        goals_on = asyncio.create_task(_resume_goals(app))  # once the catalog is read: their models must be known
+        # the goals the last hub left at work, read before anybody is served (ВО68); they go on once the catalog is
+        # read: their models must be known
+        goals_on = asyncio.create_task(_resume_goals(app, await app.state.goals.left()))
         sweep = asyncio.create_task(_sweep_sandboxes(app))  # sandboxes of chats gone while the hub was off (D46)
         log.info("hub ready, app token in %s", token_file)
         try:
@@ -440,6 +508,7 @@ def create_app(settings: HubSettings, secret_store: SecretStore | None = None) -
     app = FastAPI(
         title="AFO hub", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
     )
+    app.add_middleware(BodyLimit)  # a file of settings of a gigabyte, refused by its length (the settings' audit, Н69)
     app.add_middleware(
         LocalOnlyMiddleware, allowed_hostnames=settings.allowed_hostnames, allowed_origins=settings.allowed_origins
     )
@@ -505,6 +574,7 @@ async def release_waiting(app: FastAPI) -> None:
     expires, and whoever asked hears a «no» that says the hub is stopping. Called again, it finds nothing to do."""
     app.state.approvals.stop_waiting()  # a card closed by its run's end says the hub is stopping too
     await app.state.chat.stop()
+    await app.state.agents.stopping()  # (A5) what of the agents waits aside of the answers: before the database closes
     cards = await app.state.approvals.release()
     questions = await app.state.autonomy.expire_all()
     if cards or questions:
@@ -528,12 +598,12 @@ async def _sweep_sandboxes(app: FastAPI) -> None:
         log.info("sandboxes of chats that are gone, removed: %s", ", ".join(gone))
 
 
-async def _resume_goals(app: FastAPI) -> None:
-    """Chats' goals the last hub left at work go on (D44, D16) - after the first catalog sync."""
+async def _resume_goals(app: FastAPI, left: list[tuple[str, str]]) -> None:
+    """Chats' goals the last hub left at work (`left`) go on (D44, D16) - after the first catalog sync."""
     with contextlib.suppress(Exception):
         await app.state.initial_sync
     try:
-        resumed = await app.state.goals.start()
+        resumed = await app.state.goals.start(left)
     except Exception:
         log.exception("chats' goals did not go on after the restart")
         return
@@ -557,9 +627,11 @@ async def _initial_sync(app: FastAPI) -> None:
         log.exception("looking at the local models' programs failed")
     if settings.manage_llama_swap:  # llama-swap down: the hub starts it first (Q8), then reads its models
         try:
-            wanted = await app.state.db.acall(autostart.llama_swap_wanted)
-            started = await autostart.ensure_llama_swap(settings.llama_swap_url, autostart.llama_swap_script(), wanted,
-                                                        settings.paths.logs / "llama-swap.out.log")  # fmt: skip
+            async with app.state.swap_keeper.lock:  # one start at a time (the settings' audit, Н46)
+                wanted = await app.state.db.acall(autostart.llama_swap_wanted)
+                swap_log = settings.paths.logs / "llama-swap.out.log"
+                started = await autostart.ensure_llama_swap(settings.llama_swap_url, autostart.llama_swap_script(),
+                                                            wanted, swap_log)  # fmt: skip
             log.info("llama-swap: %s", started)
             if started in ("started", "slow"):
                 await app.state.bus.publish("llama_swap.started", {"ready": started == "started"})

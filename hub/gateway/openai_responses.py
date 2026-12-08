@@ -35,7 +35,7 @@ import httpx
 
 from common.efforts import own_efforts
 
-from .base import INVALID_JSON, Model, ProviderError, StreamEvent, long_tier, scheduled
+from .base import INVALID_JSON, Model, ProviderError, StreamEvent, long_tier, own_raw, scheduled, stream_lines
 
 log = logging.getLogger("hub.gateway.openai")
 
@@ -167,6 +167,7 @@ class OpenAIProvider:
         output: list[dict[str, Any]] = []  # the answer's items as OpenAI finished them: replayed later
         refusal: list[str] = []
         final: dict[str, Any] = {}
+        whole = False  # OpenAI ended the answer itself: a stopped one has only its finished items (C4)
         timeout = httpx.Timeout(connect=10.0, read=600.0, write=30.0, pool=10.0)
         headers = {"Authorization": f"Bearer {key}"}
         try:
@@ -177,7 +178,7 @@ class OpenAIProvider:
                 if response.status_code != 200:
                     detail = (await response.aread()).decode("utf-8", "replace")
                     raise ProviderError(f"{self.name}: {_describe(response.status_code, detail)}")
-                async for line in response.aiter_lines():
+                async for line in stream_lines(response):
                     if cancel.is_set():
                         break
                     if not line.startswith("data:"):
@@ -197,7 +198,7 @@ class OpenAIProvider:
                     elif kind == "response.output_item.done" and isinstance(event.get("item"), dict):
                         output.append(event["item"])
                     elif kind in ("response.completed", "response.incomplete"):
-                        final = event.get("response") or {}
+                        final, whole = event.get("response") or {}, True
                     elif kind == "response.failed":
                         error = ((event.get("response") or {}).get("error") or {}).get("message", "the answer failed")
                         raise ProviderError(f"{self.name}: {error}")
@@ -231,7 +232,8 @@ class OpenAIProvider:
             usage=counted,
             stats=_stats(counted["output_tokens"], started, first_at),
             stop_reason="max_tokens" if reason == "max_output_tokens" else (reason or final.get("status")),
-            raw={"output": output},
+            # a stopped answer goes back as its text: its items would hold the reasoning and not what it wrote (C4)
+            raw={"output": output} if whole else None,
             refusal=refused,
             tool_calls=calls,
         )
@@ -260,8 +262,8 @@ def to_input(messages: list[dict[str, Any]], provider_name: str) -> tuple[str, l
             items.append({"type": "function_call_output", "call_id": message["tool_call_id"],
                           "output": message["content"] or "(empty)"})  # fmt: skip
         elif role == "assistant":
-            raw = message.get("provider_raw")
-            if raw and message.get("provider") == provider_name and raw.get("output"):
+            raw = own_raw(message, provider_name, _raw_calls)
+            if raw and raw.get("output"):
                 items += [dict(item) for item in raw["output"]]
                 continue
             if message["content"]:
@@ -277,6 +279,11 @@ def to_input(messages: list[dict[str, Any]], provider_name: str) -> tuple[str, l
         elif message["content"]:
             items.append({"role": "user", "content": message["content"]})
     return "\n\n".join(instructions), items
+
+
+def _raw_calls(raw: dict[str, Any]) -> list[str]:
+    return [item.get("call_id") or item.get("id", "") for item in raw.get("output") or []
+            if item.get("type") == "function_call"]  # fmt: skip
 
 
 def _usage(usage: dict[str, Any]) -> dict[str, int]:

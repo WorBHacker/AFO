@@ -9,7 +9,7 @@ Rectangle {
                                     : badge === "K" || badge === "#" ? Theme.p.warn : Theme.p.muted
     width: 18
     height: 18
-    radius: 4
+    radius: Theme.radius.sm
     color: "transparent"
     border.color: Qt.rgba(colour.r, colour.g, colour.b, 0.45)
     Text {
@@ -17,7 +17,7 @@ Rectangle {
         text: parent.badge
         color: parent.colour
         font.family: Theme.monoFont
-        font.pixelSize: 11
+        font.pixelSize: Theme.font.xs
         font.weight: Font.DemiBold
     }
 }

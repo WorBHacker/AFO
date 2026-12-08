@@ -29,6 +29,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -37,6 +38,7 @@ import httpx
 import psutil
 
 from common import samepath
+from common.i18n import N_, tr
 from common.paths import PROJECT_ROOT, engines_home
 
 from . import processes
@@ -60,6 +62,8 @@ configured_start: Path | None = None  # the chosen one, as the hub read it from 
 FOUND_START_SETTING = "llama_swap.found_start"  # the running llama-swap's program, kept
 found_start: Path | None = None
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+START_KINDS = (".exe" if os.name == "nt" else "", *SCRIPTS)  # what may start llama-swap ("" - a Mac's program)
+CONFIG_KINDS = (".yaml", ".yml")
 READY_TIMEOUT_S = 60.0  # llama-swap itself starts in a second; models load only when asked
 PORT_SETTING = "llama_swap.port"  # where AFO's own llama-swap moved when another program held its port (39.2)
 PORTS_TRIED = 20  # the ports after the default one it may move to (llama-swap, the hub)
@@ -375,6 +379,45 @@ def _end_tree(process: psutil.Process) -> None:
                 member.kill()
 
 
+class ChoiceError(ValueError):
+    """The message is fit to show."""
+
+
+def network_path(path: str) -> bool:
+    """A path on another computer - \\\\host\\share, //host/share, \\\\?\\UNC\\…: to ask whether the file is there is to
+    go to that host (a local disk's long form, \\\\?\\C:\\…, is not one)."""
+    p = path.replace("/", "\\")
+    if p.lower().startswith("\\\\?\\") and p[5:6] == ":":
+        return False
+    return p.startswith("\\\\")
+
+
+def checked_choice(path: str, kinds: tuple[str, ...], what: str, *, here_only: bool = False) -> str:
+    """A file chosen to start llama-swap or as its config - in the window, or in a file of settings (the settings'
+    audit, Н1: the file's was taken by its existence alone, a .vbs or a note too): a whole path to a file of its kind
+    that is here, a config that parses. '' passes: the default comes back. `here_only` (a file from someone else,
+    Н63): a network path is refused before any disk is asked - Windows would go to the host it names, with the
+    person's login. Blocking: call it in a thread."""
+    from . import llama_config
+
+    if not path:
+        return ""
+    if here_only and network_path(path):
+        raise ChoiceError(tr("{what}: сетевой путь {path} — выберите файл на этом компьютере", what=what, path=path))
+    found = Path(path).expanduser()
+    if not found.is_absolute() or not found.is_file():
+        raise ChoiceError(tr("{what}: нет такого файла — {path}", what=what, path=path))
+    if found.suffix.lower() not in kinds:
+        shown = [kind or SWAP_PROGRAM for kind in kinds]  # "" - a Mac's program, without an extension
+        raise ChoiceError(tr("{what}: нужен файл {kinds}", what=what, kinds=tr(" или ").join(shown)))
+    if kinds == CONFIG_KINDS:
+        try:
+            llama_config.model_blocks(llama_config.read(found))
+        except (OSError, UnicodeDecodeError, llama_config.ConfigError) as exc:
+            raise ChoiceError(tr("Это не файл настроек движка: {error}", error=exc)) from exc  # (193) the window's
+    return str(found)
+
+
 def needs_finding() -> bool:
     """Neither the environment nor the window chose llama-swap's config or start, and the files the hub would use
     are not there: AFO's own engine is not installed (and none was found before)."""
@@ -415,16 +458,30 @@ def is_program(path: Path) -> bool:
     return path.suffix.lower() == ".exe" if os.name == "nt" else not path.suffix
 
 
-def start_command(script: Path, url: str) -> list[str]:
-    """The command for a script - Windows' `cmd /c`, a Mac's `/bin/sh` (it needs no x bit and no #! line) - or for
-    llama-swap itself with the config and the address it should listen on."""
+START_VARIABLE = "AFO_START"  # a start script's path, given to Windows' cmd in its environment (start_env)
+
+
+def start_command(script: Path, url: str) -> list[str] | str:
+    """The command for a script - Windows' cmd, a Mac's `/bin/sh` (it needs no x bit and no #! line) - or for
+    llama-swap itself with the config and the address it should listen on.
+
+    On Windows a script is run inside quotes that cmd keeps (the settings' audit, Н55): `cmd /c <path>` read `&`,
+    `(`, `)` of a folder's name as cmd's own signs and split the path - `/s` takes off only the outer pair, and inside
+    the inner one they are letters. The path itself comes in the environment (start_env, N1 б): cmd expands the
+    variable once and does not read its value again, so a `%` in a folder's name (`a%PATH%b`) is a letter too - in
+    the command, or after `call`, cmd took it for a variable of its own."""
     if not is_program(script):
-        return ["cmd", "/c", str(script)] if os.name == "nt" else ["/bin/sh", str(script)]
+        return f'cmd.exe /d /s /c ""%{START_VARIABLE}%""' if os.name == "nt" else ["/bin/sh", str(script)]
     from .llama_config import config_path
 
     parts = urlsplit(url)
     listen = f"{parts.hostname or '127.0.0.1'}:{parts.port or 8080}"
     return [str(script), "--config", str(config_path()), "--listen", listen, "--watch-config"]
+
+
+def start_env(script: Path) -> dict[str, str] | None:
+    """What start_command's command needs in its environment besides the hub's own: a script's path on Windows."""
+    return {START_VARIABLE: str(script)} if os.name == "nt" and not is_program(script) else None
 
 
 def load_choices(conn: sqlite3.Connection) -> None:
@@ -581,36 +638,51 @@ async def llama_swap_url(db, url: str) -> str:
     return _with_port(url, port)
 
 
+ANSWER_S = 2.0  # how long llama-swap may take to answer whether it is there
+# («доделки» П3) the connection to this computer itself: Windows refuses a closed port only after ≈2 s (it sends its
+# first packet again), so each look at a llama-swap that is down cost the whole ANSWER_S, and a step of the wait for
+# its start 2.6 s instead of 0.5; a port that listens accepts in milliseconds - «localhost» after its try of ::1
+# (0.25 s). One slow to answer is still given ANSWER_S
+CONNECT_S = {"127.0.0.1": 0.5, "::1": 0.5, "localhost": 1.0}
+
+
 async def answers(url: str, transport: httpx.AsyncBaseTransport | None = None) -> bool:
+    connect = CONNECT_S.get(urlsplit(url).hostname or "", ANSWER_S)
     try:
-        async with httpx.AsyncClient(timeout=2.0, transport=transport) as http:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(ANSWER_S, connect=connect), transport=transport) as http:
             response = await http.get(f"{url.rstrip('/')}/v1/models")
     except httpx.HTTPError:
         return False
     return response.status_code < 500
 
 
-def spawn(command: list[str], cwd: Path, log_file: Path) -> None:
+def spawn(command: list[str] | str, cwd: Path, log_file: Path,
+          env: dict[str, str] | None = None) -> subprocess.Popen | None:  # fmt: skip
     """The command on its own, hidden: it outlives the hub (D2). Inside a job that forbids leaving, it ends with it. A
-    process group of its own on Windows, a session of its own on a Mac (M1.3а): Ctrl+C to the hub is not its end."""
+    process group of its own on Windows, a session of its own on a Mac (M1.3а): Ctrl+C to the hub is not its end.
+    `env`: variables it gets besides the hub's own (start_env). The process started - its end is looked at while
+    the hub waits for llama-swap to answer (ensure_llama_swap)."""
     log_file.parent.mkdir(parents=True, exist_ok=True)
     flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
     with open(log_file, "ab") as out:
         for extra in (BREAKAWAY, 0) if os.name == "nt" else (0,):
             try:
-                subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                 creationflags=flags | extra, close_fds=True,
-                                 start_new_session=os.name != "nt")  # fmt: skip
-                return
+                return subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out,
+                                        stderr=subprocess.STDOUT, creationflags=flags | extra, close_fds=True,
+                                        start_new_session=os.name != "nt",
+                                        env={**os.environ, **env} if env else None)  # fmt: skip
             except PermissionError:
                 continue
+    return None
 
 
 async def ensure_llama_swap(url: str, script: Path, wanted: bool, log_file: Path, *, starter=spawn,
                             transport: httpx.AsyncBaseTransport | None = None,
                             ready_timeout: float = READY_TIMEOUT_S) -> str:  # fmt: skip
     """running (it answered), started (and now answers), slow (started, not answering yet), off, missing, remote,
-    taken (another program holds its port: it answers there, if it does, and llama-swap could not listen)."""
+    taken (another program holds its port: it answers there, if it does, and llama-swap could not listen), exited
+    (what was started ended with a code other than 0 before it answered: the wait - and the start's lock - is not
+    held for nothing, N1 в; a script ending with 0 may have left llama-swap started on its own: waited for)."""
     if (urlsplit(url).hostname or "") not in LOCAL_HOSTS:
         return "remote"
     taken = await asyncio.to_thread(port_taken, url)
@@ -625,10 +697,118 @@ async def ensure_llama_swap(url: str, script: Path, wanted: bool, log_file: Path
     if not script.is_file():
         return "missing"
     log.info("llama-swap does not answer on %s: starting %s", url, script)
-    await asyncio.to_thread(starter, start_command(script, url), script.parent, log_file)
+    process = await asyncio.to_thread(starter, start_command(script, url), script.parent, log_file,
+                                      env=start_env(script))  # fmt: skip
     deadline = asyncio.get_running_loop().time() + ready_timeout
     while asyncio.get_running_loop().time() < deadline:
         await asyncio.sleep(0.5)
         if await answers(url, transport):
             return "started"
+        if isinstance(process, subprocess.Popen) and (code := process.poll()) not in (None, 0):
+            log.warning("llama-swap's start ended with code %s before it answered: see %s", code, log_file)
+            return "exited"
     return "slow"
+
+
+def exited_words(log_file: Path) -> str:
+    """What the person is told of a llama-swap that ended at once after its start ("exited")."""
+    return tr("llama-swap закрылся сразу после запуска — подробности в журнале {log}", log=log_file)
+
+
+# («доделки» П14) ensure_llama_swap's states that are no start, in the person's words: the wizard said «llama-swap не
+# запустился (remote)»
+STATE_WORDS = {
+    "slow": N_("он запущен, но ещё не отвечает"),
+    "off": N_("его запуск выключен в настройках"),
+    "missing": N_("нет файла, которым он запускается"),
+    "remote": N_("его адрес — не этого компьютера"),
+    "taken": N_("его порт занят другой программой"),
+    "exited": N_("он закрылся сразу после запуска"),
+}
+
+
+def state_words(state: str) -> str:
+    """What a state of ensure_llama_swap means, in words; one not known - as it is."""
+    return tr(STATE_WORDS[state]) if state in STATE_WORDS else state
+
+
+KEEP_AGAIN_S = 60.0  # llama-swap brought up again at most once in this time (the settings' audit, Н46)
+
+
+class SwapKeeper:
+    """llama-swap while the hub runs (the settings' audit, Н46, Н10): brought up when it is gone - the switch turned
+    on, a local request that did not reach it - not only at the hub's start; and started again with the config
+    chosen since. One start at a time (the hub's start and the wizard's take the same lock); a llama-swap another
+    AFO hub goes through is never stopped."""
+
+    def __init__(self, url: str, db, bus, log_file: Path, *, manage: bool, catalog=None) -> None:
+        self.url = url
+        self.lock = asyncio.Lock()
+        self.again_s = KEEP_AGAIN_S
+        self._db, self._bus, self._log_file, self._manage, self._catalog = db, bus, log_file, manage, catalog
+        self._tried = -1e18
+        self._tasks: set[asyncio.Task] = set()
+
+    def soon(self, why: str) -> None:
+        """`bring_up` in the background: a request that failed is not kept waiting for it."""
+        task = asyncio.get_running_loop().create_task(self.bring_up(why))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def bring_up(self, why: str) -> str:
+        """llama-swap started when it does not answer and AFO starts it (the switch) - not more than once in
+        `again_s`: one that falls at once is not started over and over."""
+        if not self._manage:
+            return "off"
+        async with self.lock:  # a start going on is waited for: then it answers, or it is started here
+            if time.monotonic() - self._tried < self.again_s:
+                return "soon"
+            self._tried = time.monotonic()
+            wanted = await self._db.acall(llama_swap_wanted)
+            started = await ensure_llama_swap(self.url, llama_swap_script(), wanted, self._log_file)
+        log.info("llama-swap (%s): %s", why, started)
+        await self._started(started)
+        return started
+
+    async def _started(self, started: str) -> None:
+        if started in ("started", "slow"):
+            await self._bus.publish("llama_swap.started", {"ready": started == "started"})
+            if self._catalog is not None:
+                with contextlib.suppress(Exception):
+                    await self._catalog()
+
+    async def not_restartable(self) -> str:
+        """'' when AFO may start llama-swap again with the config chosen (Н10); else why not, in words - the window's,
+        «движок» (DirectorIssues 193): the line in «Запуск» shows it."""
+        if not self._manage:
+            return tr("этот хаб не запускает движок сам")
+        if local_port(self.url) is None:
+            return tr("движок работает на другом компьютере")
+        if not await self._db.acall(llama_swap_wanted):
+            return tr("выключено «Хаб сам запускает движок»")
+        if not is_program(llama_swap_script()):
+            return tr("движок запускается вашим скриптом — перезапустите его сами")
+        if await hubs_sharing(self.url):  # its port: the hub's log's
+            return tr("через этот движок работает другой хаб AFO — его не трогаю")
+        return ""
+
+    async def restart(self) -> str:
+        """llama-swap stopped with what it runs and started again - with the config chosen now (Н10). ChoiceError
+        when it may not, or did not start."""
+        async with self.lock:
+            if why := await self.not_restartable():
+                raise ChoiceError(why)
+            process = await asyncio.to_thread(llama_swap_process, self.url)
+            if process is not None:
+                await asyncio.to_thread(_end_tree, process)
+                log.info("llama-swap (pid %s) stopped, to start again with the config chosen", process.pid)
+            started = await ensure_llama_swap(self.url, llama_swap_script(), True, self._log_file)
+            self._tried = time.monotonic()
+        if started == "missing":
+            raise ChoiceError(tr("нет программы движка: {path}", path=llama_swap_script()))
+        if started == "taken":
+            raise ChoiceError(tr("место движка занято другой программой"))
+        if started == "exited":
+            raise ChoiceError(exited_words(self._log_file))
+        await self._started("started" if started == "running" else started)
+        return started

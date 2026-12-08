@@ -13,7 +13,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from .. import approvals, changes, projects
+from .. import approvals, changes, history, projects
 from ..auth import APP_CLIENT, Client
 from ..changes import WriteError
 from ..projects import ProjectError
@@ -54,13 +54,15 @@ async def list_changes(
 
 @router.get("/changes/{change_id}")
 async def get_change(change_id: int, request: Request, client: Annotated[Client, Depends(require_client)]) -> dict:
-    """The change with its diff, from the versions the hub kept."""
+    """The change with its diff, from the versions the hub kept - each read as the viewer reads the file, as «История
+    файла» shows it: a cp1251 or UTF-16 file's change was «-���» here (the «Проекты» audit, finding 6)."""
     change, _project = await _change(request, change_id)
     folder = request.app.state.settings.paths.snapshots
 
     def build() -> str:
         before = changes.load(folder, change["before_hash"]) if change["before_hash"] else None
-        return changes.diff(change["path"], before, changes.load(folder, change["after_hash"]))
+        after = changes.load(folder, change["after_hash"])
+        return history.diff(change["path"], before, after, limit=changes.DIFF_LINES)
 
     try:
         return {**change, "diff": await asyncio.to_thread(build)}
@@ -77,8 +79,11 @@ async def revert(
     try:
         await asyncio.to_thread(changes.revert, change, project, request.app.state.settings.paths.snapshots,
                                 force=body.force)  # fmt: skip
-    except WriteError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except WriteError as exc:  # «changed»: the window asks whether to lose what changed since (Х4: by the code)
+        said = changes.for_window(exc)
+        raise HTTPException(status_code=409, detail={"message": said, "code": exc.code} if exc.code else said) from exc
+    except (ProjectError, OSError) as exc:  # the path leads out of the project now; the disk refused the write
+        raise HTTPException(status_code=422, detail=changes.for_window(exc)) from exc
     done = await request.app.state.db.acall(lambda conn: changes.mark_reverted(conn, change_id))
     await request.app.state.bus.publish("file.reverted", {"change": done, "project_id": project.id},
                                         project_id=project.id)  # fmt: skip

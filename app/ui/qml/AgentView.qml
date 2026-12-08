@@ -18,7 +18,7 @@ Item {
     component Label: Text {
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
         font.weight: Font.DemiBold
     }
     component Area: Rectangle {
@@ -27,7 +27,7 @@ Item {
         property string hint
         property string name
         height: 96
-        radius: 6
+        radius: Theme.radius.md
         color: Theme.p.card
         border.color: input.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
         ScrollView {
@@ -42,7 +42,7 @@ Item {
                 color: Theme.p.text
                 selectionColor: Theme.p.selection
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
                 padding: 10
                 background: null
             }
@@ -60,7 +60,7 @@ Item {
             anchors.right: parent.right
             width: Math.min(said.width * 0.8, Math.max(saidText.implicitWidth, saidNote.implicitWidth) + 32)
             height: saidBody.height + 24
-            radius: 8
+            radius: Theme.radius.lg
             color: Theme.p.card
             border.color: Theme.p.hairline
             Column {
@@ -68,7 +68,7 @@ Item {
                 x: 16
                 y: 12
                 width: parent.width - 32
-                spacing: 4
+                spacing: Theme.gap.xs
                 TextEdit {
                     id: saidText
                     width: Math.min(said.width * 0.8 - 32, implicitWidth)
@@ -81,7 +81,7 @@ Item {
                     selectionColor: Theme.p.selection
                     selectedTextColor: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 14
+                    font.pixelSize: Theme.font.lg
                 }
                 Text {
                     id: saidNote
@@ -91,7 +91,7 @@ Item {
                     text: said.note
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
             }
         }
@@ -102,13 +102,14 @@ Item {
         property string text
         property string title
         property bool framed: false
+        property bool waiting: false  // its title says a wait («Составляю план…»): the dots in its mark's place (Д10.3)
         property color line: Theme.p.hairline_strong
         default property alias extra: toldExtra.data
         width: parent ? parent.width : 400
         height: Math.max(26, toldBody.height + (framed ? 24 : 0))
         Rectangle {
             anchors.fill: parent
-            radius: 8
+            radius: Theme.radius.lg
             visible: told.framed
             color: Theme.p.card
             border.color: told.line
@@ -116,16 +117,25 @@ Item {
         Icon {
             x: told.framed ? 12 : 0
             y: told.framed ? 13 : 1
+            visible: !told.waiting
             name: "agent"
             size: 17
             tint: Theme.p.accent
+        }
+        DotLoader {
+            objectName: "toldDots"
+            x: told.framed ? 12 : 0
+            y: told.framed ? 14 : 2
+            visible: told.waiting
+            kind: "lava"
+            size: "md"
         }
         Column {
             id: toldBody
             x: told.framed ? 40 : 28
             y: told.framed ? 12 : 0
             width: parent.width - x - (told.framed ? 14 : 0)
-            spacing: 6
+            spacing: Theme.gap.sm
             Text {
                 visible: told.title !== ""
                 width: parent.width
@@ -133,7 +143,7 @@ Item {
                 text: told.title
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 14
+                font.pixelSize: Theme.font.lg
                 font.weight: Font.DemiBold
             }
             TextEdit {
@@ -148,9 +158,9 @@ Item {
                 selectionColor: Theme.p.selection
                 selectedTextColor: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 14
+                font.pixelSize: Theme.font.lg
             }
-            Column { id: toldExtra; width: parent.width; spacing: 6 }
+            Column { id: toldExtra; width: parent.width; spacing: Theme.gap.sm }
         }
     }
 
@@ -173,14 +183,14 @@ Item {
             y: 24 + view.reserveTop
             x: (view.width - width) / 2
             width: Math.min(780, view.width - 48)
-            spacing: 16
+            spacing: Theme.gap.xl3
 
             // ================= no task open: what should the agent do? =================
             Column {
                 objectName: "agentForm"
                 visible: !view.open
                 width: parent.width
-                spacing: 14
+                spacing: Theme.gap.xl2
 
                 Item { width: 1; height: Math.max(0, (flick.height - 360) / 3) }
                 Icon { name: "agent"; size: 30; tint: Theme.p.accent; anchors.horizontalCenter: parent.horizontalCenter }
@@ -189,23 +199,23 @@ Item {
                     text: qsTr("Что сделать агенту?")
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 24
-                    font.weight: Font.DemiBold
+                    font.pixelSize: Theme.font.xl5
+                    font.weight: Font.Light  // a large heading: Inter's light face (Д1.6)
                 }
                 Text {
                     width: Math.min(parent.width, 600)
                     anchors.horizontalCenter: parent.horizontalCenter
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    text: qsTr("Напишите задачу в поле внизу — как человеку. Агент составит план, выполнит шаги, проверит себя и напишет отчёт. Под полем — режим, модель, проекты, время запуска и ограничения: нажмите любое, чтобы увидеть, что оно значит.")
+                    text: qsTr("Напишите задачу в поле внизу — как человеку. Агент составит план, выполнит шаги, проверит себя и напишет отчёт. Под полем — режим, модель и «Ещё»: проекты, время запуска, ограничения. Нажмите любое, чтобы увидеть, что оно значит.")
                     color: Theme.p.muted
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                     lineHeight: 1.3
                 }
                 Flow {
                     width: parent.width
-                    spacing: 6
+                    spacing: Theme.gap.sm
                     Repeater {
                         model: Autonomy.templates
                         delegate: Chip {
@@ -217,22 +227,6 @@ Item {
                         }
                     }
                 }
-                Row {
-                    spacing: 8
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    PlainButton {
-                        objectName: "agentMemory"
-                        iconName: "layers"
-                        text: qsTr("Память агента")
-                        onClicked: App.openUi("memory")
-                    }
-                    PlainButton {
-                        objectName: "agentAccess"
-                        iconName: "folder"
-                        text: qsTr("Папки и сайты")
-                        onClicked: App.openUi("agent-access")
-                    }
-                }
             }
 
             // ================= the open task, as a chat =================
@@ -240,7 +234,7 @@ Item {
                 objectName: "agentTask"
                 visible: view.open
                 width: parent.width
-                spacing: 14
+                spacing: Theme.gap.xl2
 
                 Said {
                     objectName: "agentTaskGoal"
@@ -255,7 +249,7 @@ Item {
                           .filter(s => !!s).join(" · ")
                     color: view.task.status === "waiting" ? Theme.p.warn : view.task.status === "error" ? Theme.p.error : Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
 
                 // ---------- the plan ----------
@@ -263,11 +257,12 @@ Item {
                     title: view.task.planVersion ? (view.task.progress ? qsTr("План · версия %1 · сделано %2").arg(view.task.planVersion).arg(view.task.progress)
                                                                        : qsTr("План · версия %1").arg(view.task.planVersion))
                                                  : (view.task.live ? qsTr("Составляю план…") : qsTr("Плана нет"))
+                    waiting: !view.task.planVersion && !!view.task.live
                     text: view.task.planReason ? qsTr("Почему новый план: %1").arg(view.task.planReason) : ""
                     Column {
                         objectName: "agentSteps"
                         width: parent.width
-                        spacing: 4
+                        spacing: Theme.gap.xs
                         Repeater {
                             model: view.task.steps || []
                             delegate: Item {
@@ -276,7 +271,7 @@ Item {
                                 height: stepBody.height + 10
                                 Rectangle {
                                     anchors.fill: parent
-                                    radius: 6
+                                    radius: Theme.radius.md
                                     color: modelData.status === "running" ? Theme.p.item_selected : "transparent"
                                 }
                                 Icon {
@@ -292,14 +287,14 @@ Item {
                                     x: 30
                                     y: 5
                                     width: parent.width - 38
-                                    spacing: 2
+                                    spacing: Theme.gap.xxs
                                     Text {
                                         width: parent.width
                                         wrapMode: Text.Wrap
                                         text: modelData.n + ". " + modelData.title + "  ·  " + modelData.label
                                         color: modelData.status === "pending" ? Theme.p.text_soft : Theme.p.text
                                         font.family: Theme.uiFont
-                                        font.pixelSize: 13
+                                        font.pixelSize: Theme.font.md
                                     }
                                     Text {
                                         visible: modelData.check !== "" && modelData.note === ""
@@ -308,7 +303,7 @@ Item {
                                         text: qsTr("проверка: %1").arg(modelData.check)
                                         color: Theme.p.faint
                                         font.family: Theme.uiFont
-                                        font.pixelSize: 12
+                                        font.pixelSize: Theme.font.sm
                                     }
                                     Text {
                                         visible: modelData.note !== ""
@@ -317,7 +312,7 @@ Item {
                                         text: modelData.note
                                         color: modelData.status === "failed" ? Theme.p.error : Theme.p.muted
                                         font.family: Theme.uiFont
-                                        font.pixelSize: 12
+                                        font.pixelSize: Theme.font.sm
                                     }
                                     Text {  // what the step changed, by the hub's diff (25.1)
                                         visible: modelData.files !== ""
@@ -326,7 +321,7 @@ Item {
                                         text: modelData.files
                                         color: Theme.p.faint
                                         font.family: Theme.uiFont
-                                        font.pixelSize: 12
+                                        font.pixelSize: Theme.font.sm
                                     }
                                     Text {
                                         objectName: "agentStepMismatch"
@@ -336,7 +331,7 @@ Item {
                                         text: qsTr("Не сходится: %1").arg(modelData.mismatch)
                                         color: Theme.p.warn
                                         font.family: Theme.uiFont
-                                        font.pixelSize: 12
+                                        font.pixelSize: Theme.font.sm
                                     }
                                 }
                             }
@@ -369,7 +364,7 @@ Item {
                     text: (view.task.question || {}).question || ""
                     Flow {
                         width: parent.width
-                        spacing: 6
+                        spacing: Theme.gap.sm
                         visible: ((view.task.question || {}).options || []).length > 0
                         Repeater {
                             model: (view.task.question || {}).options || []
@@ -393,7 +388,7 @@ Item {
                               : qsTr("Ответьте в поле внизу — агент ждёт и продолжит после ответа.")
                         color: Theme.p.faint
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                     }
                 }
                 Text {  // the usual errors in plain words, what to do; the technical text below, for whoever helps
@@ -404,7 +399,7 @@ Item {
                     text: view.task.detailPlain || ""
                     color: Theme.p.error
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                 }
                 Text {
                     visible: !!view.task.detail
@@ -413,19 +408,19 @@ Item {
                     text: view.task.detail || ""
                     color: view.task.detailPlain ? Theme.p.faint : Theme.p.error
                     font.family: Theme.uiFont
-                    font.pixelSize: view.task.detailPlain ? 12 : 13
+                    font.pixelSize: view.task.detailPlain ? Theme.font.sm : Theme.font.md
                 }
 
                 // ---------- the user's own plan ----------
                 Column {
                     visible: view.editing
                     width: parent.width
-                    spacing: 8
+                    spacing: Theme.gap.md
                     Label { text: qsTr("Свой план: шаг на строку, «что сделать — как проверить»") }
                     Area { id: planEditor; width: parent.width; height: 140; name: "agentPlanEditor" }
                     Field { id: planReason; width: parent.width; placeholderText: qsTr("Почему (агент прочтёт)") }
                     Row {
-                        spacing: 8
+                        spacing: Theme.gap.md
                         PlainButton {
                             objectName: "agentPlanSave"
                             kind: "primary"
@@ -458,7 +453,7 @@ Item {
                             text: modelData.name + ": " + modelData.items.join("; ")
                             color: Theme.p.text_soft
                             font.family: Theme.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                     }
                     Repeater {  // the report's words against the run's diff (25.1)
@@ -474,7 +469,7 @@ Item {
                             text: modelData.name + ": " + modelData.items.join("; ")
                             color: Theme.p.warn
                             font.family: Theme.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                     }
                     PlainButton {
@@ -493,7 +488,7 @@ Item {
                     text: qsTr("Задача закончена. Новую можно написать в поле внизу.")
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
             }
 
@@ -502,7 +497,7 @@ Item {
                 visible: !Autonomy.running && Schedules.draft.when !== "now"
                 width: parent.width
                 height: schedule.height + 28
-                radius: 8
+                radius: Theme.radius.lg
                 color: Theme.p.card
                 border.color: Theme.p.hairline
                 SchedulePanel {
@@ -521,7 +516,7 @@ Item {
                 text: Autonomy.error
                 color: Theme.p.error
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
             }
         }
     }

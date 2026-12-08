@@ -2,6 +2,7 @@
 hub over HTTP - with a stand-in CLI (tests/fake_claude.py), never the user's Claude Code."""
 
 import json
+import logging
 import os
 import socket
 import sys
@@ -16,13 +17,14 @@ import uvicorn
 
 from common.paths import data_paths
 from hub import approvals, guard, projects, store
-from hub.auth import find_client
+from hub.auth import find_client, rotate_token
 from hub.chat import _to_prompt
 from hub.claude_code import (
     CONVERSATION_HEADER,
     HUB_CLIENT,
     PERMISSION_TOOL,
     ClaudeCodeProvider,
+    ClaudeCodeRunner,
     Translator,
     child_env,
     current_limits,
@@ -270,6 +272,8 @@ def test_other_models_get_claude_codes_turns_as_text_only():
     assert since_own(history) == []  # the person alone wrote after its answer: its session will hear them itself
     assert since_own([*history, other, asked]) == [history[4], other, asked]  # another model answered there
     assert since_own([history[0], other]) == [history[0], other]  # it has not answered in this chat yet
+    assert since_own([history[0], other], heard=1) == [other]  # ... but its session was given the first (ВО108)
+    assert since_own([*history, other, asked], heard=1) == [history[4], other, asked]  # its answer came later
 
 
 # --- whole turns, through a real hub ---
@@ -492,6 +496,53 @@ def session_of(hub, cid):
     return json.loads(row["agent_session"] or "{}")
 
 
+def test_other_models_tool_calls_reach_claude_code_and_a_cut_start_is_marked(hub):
+    """ВО107 (the user's word, the plan of 2026-12-06): what Claude Code learnt of other models' turns was their
+    visible text only - which files they edited, which commands they ran was dropped -, and a long chat was cut from
+    its start in the middle of a line with no mark, so the first half sentence read as the chat's start. Now each of
+    another model's tool calls is a line - its name and its target (`path`, `command`, `url`, cut at 200 characters),
+    never its result -, and a cut chat starts with a mark. (The tools' names here are not the hub's edit_file,
+    run_command, web_fetch: the stand-in would take their words for what to do.)"""
+    cid = chat_with_project(hub)
+    write_it = {"project": "proj", "path": "src/app.py", "content": "x = 2"}
+    long_command = "python -m pytest " + "tests/test_a.py " * 40
+
+    def write(conn):
+        store.add_message(conn, cid, "user", [{"type": "text", "text": "поправь app.py"}])
+        store.add_message(conn, cid, "assistant", [{"type": "text", "text": "Правлю."},
+                                                   {"type": "tool_call", "id": "t1", "name": "write_file",
+                                                    "input": write_it},
+                                                   {"type": "tool_call", "id": "t2", "name": "shell",
+                                                    "input": {"project": "proj", "command": long_command}}],
+                          model_id="llama-swap/coder")  # fmt: skip
+        store.add_message(conn, cid, "tool", [{"type": "tool_result", "id": "t1", "name": "write_file",
+                                               "output": "the secret result", "error": False}])  # fmt: skip
+        store.add_message(conn, cid, "assistant", [{"type": "tool_call", "id": "t3", "name": "open_page",
+                                                    "input": {"url": "https://example.com/doc"}}],
+                          model_id="llama-swap/coder")  # fmt: skip
+
+    hub.app.state.db.call(write)
+    send(hub, cid, "hello")
+    hub.wait_idle(cid)
+    (run,) = runs(hub)
+    said = run["text"]
+    assert "Assistant: Правлю.\nAssistant called write_file: src/app.py\nAssistant called shell: python -m" in said
+    called = next(line for line in said.splitlines() if line.startswith("Assistant called shell: "))
+    assert len(called.removeprefix("Assistant called shell: ")) <= 200 and called.endswith("…")
+    assert "Assistant called open_page: https://example.com/doc" in said
+    assert "the secret result" not in said and "x = 2" not in said  # no results, no other arguments
+    assert said.startswith("<earlier_in_this_chat>\nUser: поправь app.py\n\n")  # whole: no mark
+
+    long = chat_with_project(hub)
+    hub.app.state.db.call(lambda c: [store.add_message(c, long, "user", [{"type": "text", "text": f"строка {n} " * 50}])
+                                     for n in range(30)])  # fmt: skip
+    send(hub, long, "hello")
+    hub.wait_idle(long)
+    cut = runs(hub)[1]["text"]
+    assert cut.startswith("<earlier_in_this_chat>\n[the start of the chat is left out]\n")
+    assert "строка 29" in cut and "строка 0 " not in cut
+
+
 def test_a_session_claude_code_no_longer_has_is_begun_anew(hub, monkeypatch):
     """ВО54: Claude Code clears its old sessions away; `--resume` of one it no longer has is refused («No
     conversation found with session ID»), and the chat kept that id - every message after it ended in the same
@@ -531,6 +582,31 @@ def test_a_session_claude_code_no_longer_has_is_begun_anew(hub, monkeypatch):
     assert "You (Claude Code): Ответ на: three\n</earlier_in_this_chat>\n\nfour" in moved["text"]
 
 
+def test_a_session_refused_in_other_words_is_begun_anew_too(hub, monkeypatch, caplog):
+    """ВО106: the refusal to go on with a session was known by the CLI's English words alone; a version that words it
+    otherwise (or in another language) made it an error, and the chat kept the dead id - every message after it
+    failed the same way (as before ВО54). Now a resumed turn that ended before its session began - no `system/init`,
+    no message, a non-zero exit code, not stopped - is a session gone too; what the CLI said then is logged, so its
+    new words are noticed."""
+    cid = chat_with_project(hub)
+    send(hub, cid, "one")
+    hub.wait_idle(cid)
+    old = session_of(hub, cid)["id"]
+    monkeypatch.setenv("FAKE_CLAUDE_GONE", "1")
+    monkeypatch.setenv("FAKE_CLAUDE_GONE_SAYS", "Keine Unterhaltung mit dieser Sitzungs-ID gefunden")
+    with caplog.at_level(logging.WARNING, logger="hub.claude_code"):
+        send(hub, cid, "two")
+        chat = hub.wait_idle(cid)
+    assert chat["messages"][-1]["role"] == "assistant", chat["messages"][-1]
+    assert chat["messages"][-1]["content"][0]["text"].endswith("two")
+    assert "chat.error" not in hub.feed("chat.*")
+    _first, refused, again = runs(hub)
+    assert refused["argv"][refused["argv"].index("--resume") + 1] == old and "--resume" not in again["argv"]
+    new = session_of(hub, cid)["id"]
+    assert new and new != old
+    assert "Keine Unterhaltung mit dieser Sitzungs-ID gefunden" in caplog.text
+
+
 def test_what_other_models_said_meanwhile_reaches_claude_code(hub):
     """ВО55, by the user's word of 2026-12-02 (question 7): a chat may be answered by Claude Code and by another
     model in turn. Claude Code's session holds its own turns only, so it did not know what the other model was asked
@@ -566,11 +642,45 @@ def test_what_other_models_said_meanwhile_reaches_claude_code(hub):
     assert "the host is local" in fourth and "4242" not in fourth and fourth.endswith("\n\nfour")
 
 
+def test_what_a_stopped_turns_session_heard_is_not_said_again(hub):
+    """ВО108: `since_own` went on from Claude Code's last answer in the chat; a turn stopped after its session began
+    and before it answered left the session with its message and no answer - the next turn, another model having
+    answered meanwhile, said the whole chat again, that message too. Now the session keeps the last message it was
+    given (written with it at the turn's `init`), and what is said goes on from the later of that and its last
+    answer."""
+    cid = chat_with_project(hub)
+    send(hub, cid, "hang on a moment")
+    deadline = time.monotonic() + 30
+    while not session_of(hub, cid).get("id"):  # its session began: the stand-in waits after `init`
+        assert time.monotonic() < deadline, "the session did not begin"
+        time.sleep(0.05)
+    assert hub.http.post(f"/v1/conversations/{cid}/cancel").status_code in (200, 202)
+    hub.wait_idle(cid, timeout=30)
+
+    def other(conn):
+        store.add_message(conn, cid, "user", [{"type": "text", "text": "какой порт?"}])
+        store.add_message(conn, cid, "assistant", [{"type": "text", "text": "the port is 4242"}],
+                          model_id="llama-swap/coder")  # fmt: skip
+
+    hub.app.state.db.call(other)
+    send(hub, cid, "two")
+    deadline = time.monotonic() + 30
+    while len(runs(hub)) < 2:  # read as it starts: the old code's text would hang it again
+        assert time.monotonic() < deadline, "the second turn did not start"
+        time.sleep(0.05)
+    second = runs(hub)[1]
+    assert "--resume" in second["argv"]
+    tag = "said_in_this_chat_since_your_last_answer"
+    assert second["text"] == f"<{tag}>\nUser: какой порт?\n\nAssistant: the port is 4242\n</{tag}>\n\ntwo"
+    assert hub.wait_idle(cid)["messages"][-1]["content"][0]["text"].endswith("two")
+
+
 def test_turns_at_once_get_one_token_and_an_empty_read_changes_none(hub):
     """ВО57: each turn asked for the hub's own client token and wrote its file anew, not whole; a turn that read
     the file while another wrote it saw it empty and made a new token - the one in the MCP config of the turns
     already running stopped working (401). Now one asks at a time, the file is written only when its token is not
-    the client's, whole; a file read empty is read again before a new token is made."""
+    the client's, whole; a file read empty is read again before a new token is made - by a runner that holds no
+    token yet: one that holds a token the hub knows reads no file (ВО109)."""
     runner = hub.app.state.claude_code
     token_file = data_paths().tokens / f"{HUB_CLIENT}.token"
     token_file.unlink(missing_ok=True)
@@ -590,18 +700,53 @@ def test_turns_at_once_get_one_token_and_an_empty_read_changes_none(hub):
     time.sleep(0.05)
     assert runner.token() == token and token_file.stat().st_mtime_ns == written  # it holds the token: not written
 
+    # as after the hub's restart: nothing held, the file is read (ВО109)
+    fresh = ClaudeCodeRunner(hub.app.state.db, hub.app.state.bus, data_paths(), lambda: "")
     token_file.write_text("", encoding="utf-8")  # read empty - another program has it for a moment
     back = threading.Timer(0.15, lambda: token_file.write_text(token, encoding="utf-8"))
     back.start()
     try:
-        assert runner.token() == token  # read again: the running turns' token stays
+        assert fresh.token() == token  # read again: the running turns' token stays
     finally:
         back.join()
-    token_file.write_text("", encoding="utf-8")  # empty for good: a new one, written
+    token_file.write_text("", encoding="utf-8")  # empty for good: the token held stays, written back (ВО109)
+    assert runner.token() == token and token_file.read_text(encoding="utf-8") == token
+    hub.app.state.db.call(lambda c: rotate_token(c, HUB_CLIENT))  # the hub no longer knows it: a new one, written
     new = runner.token()
     assert new != token and token_file.read_text(encoding="utf-8") == new
     assert hub.app.state.db.call(lambda c: find_client(c, new)).name == HUB_CLIENT
     assert not [f for f in token_file.parent.iterdir() if f.name.endswith(".localchat")]  # nothing left beside it
+
+
+def test_a_token_file_held_emptied_or_deleted_keeps_the_running_token(hub):
+    """ВО109: the file was the token's only keeper - held by another program (an antivirus, an indexer) or empty
+    for longer than a third of a second, or deleted, and the hub made a new token: the one in every running turn's
+    MCP config (and a hub terminal's) stopped working (401). Now the runner keeps the token it read or made; while
+    the hub still knows it, that is the token - a file found missing or empty is written back -, and the file is read
+    only when nothing is held."""
+    runner = hub.app.state.claude_code
+    token_file = data_paths().tokens / f"{HUB_CLIENT}.token"
+    token = runner.token()
+
+    def known(asked: str):
+        return hub.app.state.db.call(lambda c: find_client(c, asked))
+
+    token_file.write_bytes(b"")  # empty for good
+    assert runner.token() == token and known(token).name == HUB_CLIENT
+    assert token_file.read_text(encoding="utf-8") == token  # written back
+    token_file.unlink()  # deleted
+    assert runner.token() == token and token_file.read_text(encoding="utf-8") == token
+    if sys.platform == "win32":  # held: another program has its bytes locked, a read fails
+        import msvcrt
+
+        with open(token_file, "r+b") as held:
+            msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, len(token))
+            try:
+                assert runner.token() == token
+            finally:
+                held.seek(0)
+                msvcrt.locking(held.fileno(), msvcrt.LK_UNLCK, len(token))
+    assert known(token).name == HUB_CLIENT and token_file.read_text(encoding="utf-8") == token
 
 
 def test_a_limit_and_an_error_end_the_turn(hub):
@@ -673,6 +818,51 @@ def test_a_turn_can_be_stopped(hub):
     hub.wait_idle(cid, timeout=30)
     done = hub.http.get("/v1/feed", params={"types": "chat.done"}).json()["events"]
     assert done[0]["payload"]["cancelled"] is True
+
+
+def test_a_stopped_turns_tokens_are_in_the_usage(hub):
+    """ВО99: a turn stopped before its result - «Стоп», a goal's minutes - wrote no usage row: what its messages had
+    used, added up as they came, went to the goal and nowhere else; «Расход» never had it. Now it is written too,
+    an estimate, said to be a stopped turn's."""
+    cid = chat_with_project(hub)
+    send(hub, cid, "spend")
+    spent = hub.repo / "spent.txt"
+    deadline = time.monotonic() + 30
+    while not (spent.exists() and spent.read_text(encoding="utf-8") >= "2"):  # two messages of its model came
+        assert time.monotonic() < deadline, "the turn did not go on"
+        time.sleep(0.05)
+    assert hub.http.post(f"/v1/conversations/{cid}/cancel").status_code in (200, 202)
+    hub.wait_idle(cid, timeout=30)
+    rows = hub.app.state.db.call(lambda c: c.execute(
+        "SELECT input_tokens, cached_input_tokens, output_tokens, cost_usd, estimated, meta FROM usage"
+        " WHERE conversation_id = ?", (cid,)).fetchall())  # fmt: skip
+    assert len(rows) == 1, "a stopped turn wrote no usage"  # the old code: none
+    (row,) = rows
+    assert row["output_tokens"] >= 600 and row["cached_input_tokens"] >= 2000 and row["input_tokens"] >= 2200
+    assert row["cost_usd"] == 0 and row["estimated"] == 1  # the subscription pays (D12)
+    meta = json.loads(row["meta"])
+    assert meta["cancelled"] is True and meta["subscription"] is True
+
+
+def test_a_session_is_kept_when_its_new_start_failed_too(hub, monkeypatch):
+    """ВО106, the other side: a resumed turn that fails before its session begins is taken for a session Claude Code
+    no longer has, and the session was forgotten before the turn was tried in a new one. When that failed too, before
+    its own start - Claude Code not logged in, its network down - the chat had lost a session that was fine: the next
+    message began anew, the chat so far told in words. Now the session is kept until a new one begins."""
+    cid = chat_with_project(hub)
+    send(hub, cid, "one")
+    hub.wait_idle(cid)
+    old = session_of(hub, cid)["id"]
+    monkeypatch.setenv("FAKE_CLAUDE_LOGGED_OUT", "1")
+    send(hub, cid, "two")
+    hub.wait_idle(cid)
+    assert "chat.error" in hub.feed("chat.*")  # said: both tries failed
+    assert session_of(hub, cid).get("id") == old  # the old code: forgotten
+    monkeypatch.delenv("FAKE_CLAUDE_LOGGED_OUT")
+    send(hub, cid, "three")
+    hub.wait_idle(cid)
+    last = runs(hub)[-1]
+    assert last["argv"][last["argv"].index("--resume") + 1] == old and last["text"].endswith("three")
 
 
 def runs_started(hub):
@@ -863,6 +1053,29 @@ def test_claude_code_works_on_a_goal(hub):
     assert "GOAL: edit every x in conf.py" in run["text"]
     assert run["argv"][run["argv"].index("--max-turns") + 1] == "30"
     assert (hub.repo / "conf.py").read_text(encoding="utf-8") == "x = 2\n"
+
+
+def test_a_goals_tokens_stop_claude_codes_turn_in_the_middle(hub):
+    """ВО99 (the user's word to ВО13: «Останавливать»): a goal's tokens stop its turn where it is, but Claude Code's
+    turn was given its steps alone (--max-turns) - what it used was known at its end, so one long turn went far past
+    the tokens the goal had left. Now the hub adds up what each message of its model used as the messages come (once
+    a message: the CLI repeats it on each of the message's blocks; the cache read left out, as the goal counts), and
+    when the goal's tokens run out the turn is stopped as the goal's minutes stop it; the goal stands at its limit
+    with what the cut turn used."""
+    (hub.repo / "conf.py").write_text("x = 1\n", encoding="utf-8", newline="\n")
+    cid = chat_with_project(hub)
+    set_goal(hub, cid, objective="spend the tokens", limits={"max_tokens": 1000})
+    parked = goal_settled(hub, cid, "budget")
+    assert (hub.repo / "spent.txt").read_text(encoding="utf-8") == "3"  # 400 a message: the third reached 1000
+    assert parked["goal"]["tokens_used"] == 1200 and parked["goal"]["turns_used"] == 1
+    assert parked["goal"]["detail"] == "предел: токенов 1200 из 1000 — ход остановлен"
+    assert [c["route"] for c in parked["checks"]] == ["budget"]  # a turn cut in the middle is not checked
+    (done,) = hub.http.get("/v1/feed", params={"types": "chat.done"}).json()["events"]
+    assert done["payload"]["cancelled"] is True
+    texts = ["".join(b["text"] for b in m["content"]) for m in
+             hub.http.get(f"/v1/conversations/{cid}").json()["messages"] if m["role"] == "assistant"]  # fmt: skip
+    assert texts[:2] == ["Считаю шаг 1.", "Считаю шаг 2."]  # what it said before the stop is kept
+    assert texts[2:] in (["Считаю"], ["Считаю шаг 3."])  # stopped at the third's first block, or right after it
 
 
 def test_a_goals_constraints_and_its_investigation_hold_for_claude_code(hub):

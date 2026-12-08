@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterable
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from common.i18n import tr
@@ -57,6 +58,16 @@ SYSTEM_PROMPT_MAX = 20_000
 
 class SettingsError(ValueError):
     """A value the hub does not take; the message says which and why, in words for the window."""
+
+
+def asof_date(value: Any) -> str:
+    """The prices' date as it is kept and shown: ГГГГ-ММ-ДД, not ahead of today; "" - not such a date (the settings'
+    audit, Н26: «вчера» from a file broke the sheet's subtitle and «Проверить систему», which read it as a date)."""
+    try:
+        day = date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return ""
+    return day.isoformat() if day <= datetime.now(UTC).date() + timedelta(days=1) else ""
 
 
 def _number(name: str, value: Any, kind: type, low: float, high: float) -> float | int:
@@ -150,7 +161,9 @@ def check(settings: Any) -> dict[str, Any]:
                 if prices:
                     out[key] = prices
             case "prices_asof":
-                out[key] = str(value)[:10]
+                out[key] = asof_date(value)
+                if not out[key]:
+                    raise SettingsError(tr("дата цен: нужна дата вида ГГГГ-ММ-ДД, не позже сегодняшней"))
             case "params":
                 params = check_params(value)
                 if params:
@@ -193,9 +206,7 @@ def check(settings: Any) -> dict[str, Any]:
                     out[key] = text
             case _:
                 raise SettingsError(tr("неизвестная настройка «{name}»", name=key))
-    if "prices" in out and "prices_asof" not in out:
-        out["prices_asof"] = utc_now()[:10]
-    return out
+    return out  # prices with no date are dated when saved (`save`; the settings' audit, Н12)
 
 
 def preset_params(preset: str, accepted: Iterable[str]) -> dict[str, Any]:
@@ -238,9 +249,15 @@ def exported(conn: sqlite3.Connection) -> dict[str, Any]:
 
 
 def save(conn: sqlite3.Connection, model_id: str, settings: dict[str, Any], *, by: str) -> int:
-    """A new version (checked first); the same settings again make none."""
+    """A new version (checked first); the same settings again make none. Prices with no date of their own (the
+    window sends none) keep the one they had when they are as they were, and are dated today when they changed (the
+    settings' audit, Н12: every save dated them today - a new name made old prices «сверены», and each day's save of
+    the same settings was a new version)."""
     checked = check(settings)
     version, now = current(conn, model_id)
+    if "prices" in checked and "prices_asof" not in checked:
+        kept = asof_date(now.get("prices_asof")) if now.get("prices") == checked["prices"] else ""
+        checked["prices_asof"] = kept or utc_now()[:10]
     if version and checked == now:
         return version
     conn.execute(
@@ -282,5 +299,5 @@ def overlay(model: dict[str, Any], settings: dict[str, Any], number: int = 0) ->
     if settings.get("prices"):  # the user's own price stands: the provider's dated changes are not theirs (20.1)
         out["prices"] = {**(model.get("prices") or {}), **settings["prices"]}
         caps = {k: v for k, v in out.get("capabilities", {}).items() if k not in DATED}
-        out["capabilities"] = {**caps, "prices_asof": settings.get("prices_asof", "")}
+        out["capabilities"] = {**caps, "prices_asof": asof_date(settings.get("prices_asof", ""))}  # kept before Н26
     return out

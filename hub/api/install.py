@@ -5,11 +5,12 @@ GET /system - this computer as an install sees it (video memory and RAM for a ne
 parameters fit, the memory reserves); PUT /reserve - the user's memory reserves (38.3); GET /catalog - the curated
 list with the variant recommended here; GET /search - Hugging Face at large, by words, what for, size and order
 (32.5); GET /repo/<a>/<b> - one repository's variants judged. POST /
-starts an install; GET /jobs lists them (`lost` - its block is gone from llama-swap's config, 34.4); POST
-/jobs/<id>/<pause|resume|cancel|trial> (resume a lost one - its block written again; trial - one model added and not
-tried); DELETE /jobs/<id> takes an unfinished one off the list (its files too); DELETE /models/<id> removes an
-installed model. POST /trial tries the models added from the drives, one after another in the order added (34.5);
-POST /trial/stop takes back those not begun.
+starts an install; GET /jobs lists them (`lost` - its block is gone from llama-swap's config, 34.4; `forcible` - a
+trial waiting for a game, a program or the quiet, «Стабилизация» portion 11); POST
+/jobs/<id>/<pause|resume|cancel|trial|sound|now> (resume a lost one - its block written again; trial - one model added
+and not tried; now - «Запустить сейчас», a `forcible` trial goes at once); DELETE /jobs/<id> takes an unfinished one
+off the list (its files too); DELETE /models/<id> removes an installed model. POST /trial tries the models added
+from the drives, one after another in the order added (34.5); POST /trial/stop takes back those not begun.
 GET /pictures - the curated picture models (D55, 29.3) with how each runs here; POST /pictures starts one's install
 (the picture engine comes with the first); GET /pictures/repo/<a>/<b> - a found model that draws, of a family AFO
 knows (47.5): its variants judged with the family's encoders and VAE.
@@ -277,6 +278,7 @@ async def jobs(request: Request, client: Annotated[Client, Depends(require_app)]
     installer.mark_sound(found)  # a video model whose sound can be added (52.4)
     for job in found:
         job["speed"] = round(installer.speed.get(job["id"], 0.0))
+        job["forcible"] = job["id"] in installer.forcible  # «Запустить сейчас» (portion 11)
     return {"jobs": found}
 
 
@@ -294,9 +296,11 @@ async def act(request: Request, job_id: str, action: str, client: Annotated[Clie
             return {"job": (await installer.try_added(client, job_id))[0]}
         if action == "sound":  # «Добавить звук» (52.4): a video model's audio VAE, fetched and written into its block
             return {"job": await installer.add_sound(job_id, client)}
+        if action == "now":  # «Запустить сейчас» («Стабилизация», portion 11): a trial waiting for a game goes at once
+            return {"job": await installer.now(job_id)}
     except (hf.HubError, mi.InstallError, llama_config.ConfigError) as exc:  # ВО33: «sound» asks Hugging Face
         raise _refusal(exc) from exc
-    raise HTTPException(status_code=404, detail="pause, resume, cancel, trial or sound")
+    raise HTTPException(status_code=404, detail="pause, resume, cancel, trial, sound or now")
 
 
 @router.post("/trial")

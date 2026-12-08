@@ -2,7 +2,9 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Dialogs
 
-// The input card: text that grows with what you type, the model and effort chips, send / stop.
+// The input card: text that grows with what you type, the model's chip and «Параметры» - depth, the chat's rights,
+// the goal, its projects, the refusal key, «Нарисовать», what the hub says of the projects, on glass over the input
+// (Design.md, Д4.4: eight chips stood in two rows) - a clip and send / stop.
 Item {
     id: composer
     objectName: "composer"
@@ -15,7 +17,15 @@ Item {
     property alias text: area.text
     property alias modelChip: modelChip
     property int mentionIndex: 0
+    // how many of «Параметры» are not as a new chat has them: projects attached, a goal at work
+    readonly property int paramsSet: (App.chatProjects.length > 0 ? 1 : 0) + (Goal.shown ? 1 : 0)
     implicitHeight: card.y + card.height + 20
+    // drawn by graphics (Design.md, Д7.2): the card is live glass over `conversation` - the chat, which runs on under
+    // it down to `underCard` (Main.qml): what the card covers of the composer. None while a line stands over the card
+    // (a question, a project to attach, a warning): the chat would show between them
+    property Item conversation: null
+    readonly property real underCard: Theme.effects && visible && !asked.visible && !suggestion.visible
+                                      && !projectNote.visible ? card.y + card.height : 0
 
     function focusInput() { area.forceActiveFocus() }
     // an item of the @-menu replaces what was typed after the @ (deeper: a project with "/" to go on to its files)
@@ -40,6 +50,7 @@ Item {
         }
         if (!App.busyNow) {
             if (message.trim() === "" && App.attachments.length === 0) return
+            if (App.sendingNow) return  // the message before this one is still on its way: these words wait here
             area.text = ""
         }
         App.send(message)
@@ -47,7 +58,8 @@ Item {
 
     Connections {
         target: App
-        function onDraftRestored(text) { if (area.text === "") area.text = text }
+        // a message that did not go out: its words, and after them what was typed here since - the window joined them
+        function onDraftRestored(text) { area.text = text }
         // each chat has its own draft: another chat opened, its text in the input
         function onCurrentChanged() {
             const kept = App.draftFor(App.currentId)
@@ -65,7 +77,7 @@ Item {
         y: 4
         width: composer.column
         height: visible ? askedBody.height + 24 : 0
-        radius: 8
+        radius: Theme.radius.lg
         color: Theme.p.card
         border.color: Theme.p.warn
         Column {
@@ -73,15 +85,15 @@ Item {
             x: 14
             y: 12
             width: parent.width - 28
-            spacing: 8
+            spacing: Theme.gap.md
             Row {
-                spacing: 8
+                spacing: Theme.gap.md
                 Icon { name: "chat"; size: 15; tint: Theme.p.warn; anchors.verticalCenter: parent.verticalCenter }
                 Text {
                     text: qsTr("Модель спрашивает")
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                     font.weight: Font.DemiBold
                     anchors.verticalCenter: parent.verticalCenter
                 }
@@ -92,11 +104,11 @@ Item {
                 text: App.chatQuestion.question || ""
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 14
+                font.pixelSize: Theme.font.lg
             }
             Flow {
                 width: parent.width
-                spacing: 6
+                spacing: Theme.gap.sm
                 visible: (App.chatQuestion.options || []).length > 0
                 Repeater {
                     model: App.chatQuestion.options || []
@@ -119,7 +131,7 @@ Item {
                                                               : qsTr("Ответьте в поле ниже — Enter отправит ответ")
                 color: Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
         }
     }
@@ -133,7 +145,7 @@ Item {
         y: asked.visible ? asked.height + 10 : 4
         width: composer.column
         height: visible ? 34 : 0
-        radius: 8
+        radius: Theme.radius.lg
         color: Theme.p.item_hover
         Icon {
             id: suggestionIcon
@@ -154,14 +166,14 @@ Item {
             elide: Text.ElideRight
             color: Theme.p.text_soft
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
         }
         Row {
             id: suggestionButtons
             anchors.right: parent.right
             anchors.rightMargin: 4
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 2
+            spacing: Theme.gap.xxs
             PlainButton {
                 objectName: "attachSuggested"
                 implicitHeight: 26
@@ -190,7 +202,7 @@ Item {
         padding: 6
         closePolicy: Popup.NoAutoClose
         background: Rectangle {
-            radius: 8
+            radius: Theme.radius.lg
             color: Theme.p.popup
             border.color: Theme.p.hairline_strong
             SoftShadow {}
@@ -208,7 +220,7 @@ Item {
                     hoverEnabled: true
                     onClicked: composer.chooseMention(index, false)
                     background: Rectangle {
-                        radius: 6
+                        radius: Theme.radius.md
                         color: choice.index === composer.mentionIndex ? Theme.p.item_selected
                                : (choice.hovered ? Theme.p.item_hover : "transparent")
                     }
@@ -230,7 +242,7 @@ Item {
                             elide: Text.ElideMiddle
                             color: Theme.p.text
                             font.family: choice.modelData.kind === "file" ? Theme.monoFont : Theme.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.font.md
                         }
                         Text {
                             x: choiceName.x + choiceName.width + 10
@@ -240,7 +252,7 @@ Item {
                             elide: Text.ElideRight
                             color: Theme.p.faint
                             font.family: Theme.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                     }
                 }
@@ -253,7 +265,7 @@ Item {
                                                                                  : qsTr("Enter — выбрать, Esc — закрыть")
                 color: Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 11
+                font.pixelSize: Theme.font.xs
             }
         }
     }
@@ -271,7 +283,7 @@ Item {
         color: App.contextFill.tone === "error" ? Theme.p.error
                : App.contextFill.tone === "warn" ? Theme.p.warn : (fillMouse.hovered ? Theme.p.muted : Theme.p.faint)
         font.family: Theme.uiFont
-        font.pixelSize: 11
+        font.pixelSize: Theme.font.xs
         HoverHandler { id: fillMouse; cursorShape: Qt.PointingHandCursor }
         TapHandler { onTapped: composer.fillRequested() }
         ToolTip.visible: fillMouse.hovered
@@ -314,9 +326,137 @@ Item {
         text: App.projectWarning
         color: Theme.p.warn
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
 
+    ComposerPanel {
+        id: params
+        objectName: "chatParamsPanel"
+        card: card
+        PanelRow {
+            label: qsTr("Глубина")
+            Chip {
+                id: effortChip
+                iconName: "sparkle"
+                text: qsTr("Глубина: %1").arg(App.effortLabel)
+                onClicked: composer.effortMenuRequested(effortChip)
+            }
+        }
+        PanelRow {
+            label: qsTr("Права модели")
+            Chip {
+                id: modeChip
+                objectName: "chatModeChip"
+                iconName: "shield"
+                text: App.chatModeName
+                onClicked: { modeMenu.anchor = modeChip; modeMenu.open() }
+                ToolTip.visible: hovered && !modeMenu.visible
+                ToolTip.delay: 600
+                ToolTip.text: qsTr("Права модели в этом чате: что она делает без вопроса")
+            }
+        }
+        PanelRow {
+            label: qsTr("Цель")
+            Chip {
+                id: goalChip
+                objectName: "goalChip"
+                iconName: "target"
+                menu: false
+                active: Goal.shown
+                text: Goal.shown ? qsTr("Цель: %1").arg(Goal.statusText) : qsTr("Цель")
+                onClicked: {
+                    params.close()
+                    if (Goal.shown) {
+                        Goal.toggle()
+                        return
+                    }
+                    const wish = area.text
+                    area.text = ""
+                    Goal.openEditor(wish)
+                }
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
+                ToolTip.text: Goal.shown ? qsTr("Подробнее о цели: критерии, чего не хватает")
+                                         : qsTr("Режим «Цель»: модель работает ход за ходом, пока хаб не убедится, что цель достигнута. То же — «/цель …» в поле")
+            }
+        }
+        PanelRow {
+            label: qsTr("Проект")
+            visible: App.chatProjectChoices.length > 0
+            Chip {
+                id: projectChip
+                objectName: "chatProjects"
+                readonly property var hidden: App.chatProjects.filter(p => p.hidden).map(p => p.name)
+                iconName: App.chatProjects.length ? "folder" : "folder-plus"
+                active: App.chatProjects.length > 0
+                text: App.chatProjects.length ? App.chatProjects.map(p => p.name).join(", ") : qsTr("Проект")
+                onClicked: composer.projectMenuRequested(projectChip)
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
+                ToolTip.text: hidden.length
+                              ? qsTr("Облачная модель увидит только название: %1 (в настройках проекта облако не разрешено)").arg(hidden.join(", "))
+                              : App.chatProjects.length ? qsTr("Модель читает эти проекты инструментами хаба")
+                                                        : qsTr("Прикрепить проект: модель сможет читать его файлы, git, терминалы")
+            }
+        }
+        PanelRow {
+            label: qsTr("О проектах")
+            visible: App.chatProjects.length > 0 && App.currentId !== ""
+            Chip {
+                objectName: "contextChip"
+                iconName: "layers"
+                menu: false
+                text: App.contextTokens > 0 ? qsTr("О проектах ≈ %1").arg(App.contextTokensText) : qsTr("О проектах")
+                onClicked: { params.close(); composer.contextRequested() }
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
+                ToolTip.text: qsTr("Что хаб сообщает модели о проектах: слои, размер, закреплённые файлы")
+            }
+        }
+        PanelRow {
+            label: qsTr("Снятие отказов")
+            visible: App.chatRefusalShown
+            Chip {
+                id: refusalChip
+                objectName: "chatRefusal"
+                iconName: "key"
+                text: App.chatRefusalName
+                onClicked: { refusalMenu.anchor = refusalChip; refusalMenu.open() }
+                ToolTip.visible: hovered && !refusalMenu.visible
+                ToolTip.delay: 600
+                ToolTip.text: qsTr("Вектор Strata, который убирает у модели отказы отвечать, — для этого чата")
+            }
+        }
+        PanelRow {
+            label: qsTr("Картинка")
+            Chip {
+                objectName: "drawChip"
+                iconName: "image"
+                menu: false
+                text: qsTr("Нарисовать")
+                onClicked: {  // what was typed becomes the picture's description (29.5)
+                    params.close()
+                    const wish = area.text
+                    area.text = ""
+                    Visual.open(wish)
+                    App.openUi("draw")
+                }
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
+                ToolTip.text: qsTr("Нарисовать картинку по описанию — локальной моделью картинок")
+            }
+        }
+    }
+
+    // the card's ground drawn by graphics: the conversation under it, blurred as it scrolls (Д7.2)
+    Loader {
+        active: Theme.effects && composer.visible && !!composer.conversation
+        x: card.x
+        y: card.y
+        width: card.width
+        height: card.height
+        sourceComponent: LiveGlass { radius: Theme.radius.lg; source: composer.conversation }
+    }
     Rectangle {
         id: card
         x: (parent.width - composer.column) / 2
@@ -324,18 +464,29 @@ Item {
            : (suggestion.visible ? suggestion.y + suggestion.height + 6 : (asked.visible ? asked.height + 10 : 4))
         width: composer.column
         height: input.y + input.height + controls.height + 18
-        radius: 8
-        color: Theme.p.card
+        radius: Theme.radius.lg
+        color: Theme.effects ? "transparent" : Theme.p.card
         border.color: dropHere.containsDrag ? Theme.p.accent : area.activeFocus ? Theme.p.hairline_strong : Theme.p.hairline
 
-        // files dropped on the composer go with the next message (2026-10-29)
+        // files dropped on the composer go with the next message (2026-10-29); while they are over it, the place
+        // to let them go shows (dropZone, Д10.7)
         DropArea {
             id: dropHere
+            property int coming: 0
+            property var kinds: []  // the first two files' names: their kinds on the icons that fan out
             anchors.fill: parent
+            onEntered: (drag) => {
+                const urls = drag.hasUrls ? Array.from(drag.urls) : []
+                dropHere.coming = urls.length
+                dropHere.kinds = urls.slice(0, 2).map(u => String(u))
+            }
             onDropped: (drop) => { if (drop.hasUrls) App.attachFiles(drop.urls) }
         }
 
-        // the files and pictures going with the next message
+        // the files and pictures going with the next message: a row each, as in the user's example (Design.md, Д10.7) -
+        // a file's icon with its kind, its name (✓ once read), how far it is read and the seconds left, a line the
+        // width of the row; not read - why, in red, and «прочитать снова»; too large - says so; under the rows how
+        // many are still read and how much, then how many are ready and «Очистить»
         Column {
             id: attached
             objectName: "attachments"
@@ -343,58 +494,192 @@ Item {
             x: 10
             y: 8
             width: parent.width - 20
-            spacing: 6
-            Flow {
+            ListView {
+                id: fileRows
+                objectName: "attachmentRows"
                 width: parent.width
-                spacing: 6
-                Repeater {
-                    model: App.attachments
-                    delegate: Rectangle {
-                        required property var modelData
-                        required property int index
-                        width: fileRow.implicitWidth + 12
-                        height: 28
-                        radius: 6
-                        color: Theme.p.item_hover
-                        border.color: Theme.p.hairline
-                        Row {
-                            id: fileRow
-                            x: 8
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 6
-                            Icon {
-                                name: modelData.picture ? "image" : "file"
-                                size: 14
-                                tint: Theme.p.text_soft
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Text {
-                                text: modelData.name
-                                width: Math.min(implicitWidth, 220)
-                                elide: Text.ElideMiddle
-                                color: Theme.p.text
-                                font.family: Theme.uiFont
-                                font.pixelSize: 12
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Text {
-                                text: modelData.size
-                                color: Theme.p.faint
-                                font.family: Theme.uiFont
-                                font.pixelSize: 11
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            IconButton {
-                                objectName: "removeAttachment_" + index
-                                implicitWidth: 20
-                                implicitHeight: 20
-                                iconName: "close"
-                                tip: qsTr("Не отправлять этот файл")
-                                anchors.verticalCenter: parent.verticalCenter
-                                onClicked: App.removeAttachment(index)
+                height: Math.min(contentHeight, 232)  // four rows and a half: more scroll
+                interactive: contentHeight > height
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: App.attachedModel
+                add: Transition {  // rows come in one after another
+                    id: coming
+                    SequentialAnimation {
+                        PropertyAction { property: "opacity"; value: 0 }
+                        PauseAnimation {
+                            duration: Math.min(coming.ViewTransition.index - coming.ViewTransition.targetIndexes[0], 10)
+                                      * Theme.move.stagger * 2
+                        }
+                        ParallelAnimation {
+                            NumberAnimation { property: "opacity"; to: 1; duration: Theme.move.normal }
+                            NumberAnimation {
+                                property: "y"; from: coming.ViewTransition.destination.y + 8
+                                duration: Theme.move.normal; easing.type: Easing.OutCubic
                             }
                         }
                     }
+                }
+                displaced: Transition {
+                    NumberAnimation { property: "y"; duration: Theme.move.normal; easing.type: Easing.OutCubic }
+                }
+                delegate: Item {
+                    id: row
+                    required property int index
+                    required property string name
+                    required property string size
+                    required property bool picture
+                    required property string phase
+                    required property string note
+                    required property int percent
+                    readonly property bool reading: phase === "reading"
+                    readonly property bool failed: phase === "failed"
+                    readonly property bool big: phase === "big"
+                    readonly property bool ready: phase === "ready"
+                    objectName: "attachment_" + index
+                    width: ListView.view ? ListView.view.width : 0
+                    height: reading || failed ? 58 : 46
+                    Behavior on height { enabled: !Theme.still; NumberAnimation { duration: Theme.move.normal } }
+
+                    FileIcon {
+                        objectName: "attachmentIcon_" + row.index
+                        x: Theme.gap.xs
+                        anchors.verticalCenter: parent.verticalCenter
+                        size: 30
+                        name: row.name
+                    }
+                    Column {
+                        x: 44
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: buttons.x - x - Theme.gap.lg
+                        spacing: Theme.gap.xxs
+                        Row {
+                            width: parent.width
+                            spacing: Theme.gap.xs
+                            Text {
+                                text: row.name
+                                width: Math.min(implicitWidth, parent.width - 20)
+                                elide: Text.ElideMiddle
+                                color: Theme.p.text
+                                font.family: Theme.uiFont
+                                font.pixelSize: Theme.font.md
+                            }
+                            Icon {
+                                objectName: "attachmentDone_" + row.index
+                                name: "check"
+                                size: 13
+                                tint: Theme.p.text_soft
+                                anchors.verticalCenter: parent.verticalCenter
+                                opacity: row.ready ? 1 : 0
+                                visible: opacity > 0
+                                Behavior on opacity { NumberAnimation { duration: Theme.move.normal } }
+                            }
+                        }
+                        Text {
+                            objectName: "attachmentNote_" + row.index
+                            width: parent.width
+                            elide: Text.ElideRight
+                            text: row.note || row.size
+                            color: row.failed || row.big ? Theme.p.error : Theme.p.faint
+                            font.family: Theme.uiFont
+                            font.pixelSize: Theme.font.sm
+                        }
+                        Item {  // how far it is read: a line the width of the row; read - it fades
+                            objectName: "attachmentLine_" + row.index
+                            width: parent.width
+                            height: Theme.gap.xs
+                            opacity: row.reading || row.failed ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity { NumberAnimation { duration: Theme.move.slow } }
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: height / 2
+                                color: Theme.p.hairline_strong
+                            }
+                            Rectangle {
+                                objectName: "attachmentFill_" + row.index
+                                width: parent.width * (row.ready ? 1 : row.percent / 100)
+                                height: parent.height
+                                radius: height / 2
+                                color: row.failed ? Theme.p.error : Theme.p.text
+                                Behavior on width { NumberAnimation { duration: Theme.move.fast } }
+                                Behavior on color { ColorAnimation { duration: Theme.move.normal } }
+                            }
+                        }
+                    }
+                    Row {
+                        id: buttons
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Theme.gap.xxs
+                        IconButton {
+                            objectName: "retryAttachment_" + row.index
+                            visible: row.failed
+                            implicitWidth: 24
+                            implicitHeight: 24
+                            iconName: "refresh"
+                            tip: qsTr("Прочитать снова")
+                            onClicked: App.retryAttachment(row.index)
+                        }
+                        IconButton {
+                            objectName: "removeAttachment_" + row.index
+                            implicitWidth: 24
+                            implicitHeight: 24
+                            iconName: "close"
+                            tip: qsTr("Не отправлять этот файл")
+                            onClicked: App.removeAttachment(row.index)
+                        }
+                    }
+                    Rectangle {  // between two rows
+                        visible: row.index < fileRows.count - 1
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 1
+                        color: Theme.p.hairline
+                    }
+                }
+            }
+            // how many are still read and how much of them; then how many are ready, «Очистить» the others
+            Item {
+                visible: App.attachSummary !== ""
+                width: parent.width
+                height: 30
+                Rectangle {  // the line above it
+                    width: parent.width
+                    height: 1
+                    color: Theme.p.hairline
+                }
+                Row {
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Theme.gap.sm
+                    Icon {
+                        objectName: "attachTrouble"
+                        name: "alert"
+                        size: 14
+                        tint: Theme.p.warn
+                        visible: !App.attachments.some(a => a.phase === "reading")
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        objectName: "attachSummary"
+                        text: App.attachSummary
+                        color: Theme.p.text_soft
+                        font.family: Theme.uiFont
+                        font.pixelSize: Theme.font.sm
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+                PlainButton {
+                    objectName: "clearUnsent"
+                    kind: "quiet"
+                    text: qsTr("Очистить")
+                    visible: App.attachments.some(a => a.phase === "failed" || a.phase === "big")
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    onClicked: App.clearUnsent()
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 600
+                    ToolTip.text: qsTr("Убрать файлы, которые не отправятся")
                 }
             }
             Text {
@@ -404,7 +689,92 @@ Item {
                 text: App.attachWarning
                 color: Theme.p.warn
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
+            }
+        }
+
+        // files dragged over the composer (the user's example): the place to let them go over it - the dragged files'
+        // icons, with their kinds, fan out from behind a card with an arrow up, «Отпустите — файлов: 4»; gone when
+        // they leave or are let go. At rest the composer is as it was (the user's choice)
+        Rectangle {
+            id: dropZone
+            objectName: "dropZone"
+            anchors.fill: parent
+            z: 2
+            radius: card.radius
+            color: Theme.p.card
+            opacity: dropHere.containsDrag ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: Theme.move.fast } }
+            Rectangle {
+                anchors.fill: parent
+                radius: parent.radius
+                color: Qt.alpha(Theme.p.accent, 0.08)
+                border.color: Theme.p.accent
+                border.width: 1.5
+            }
+            Column {
+                anchors.centerIn: parent
+                spacing: Theme.gap.xs
+                Item {  // the files fanned out behind the arrow
+                    width: 120
+                    height: 42
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    readonly property bool fanned: dropHere.containsDrag && !Theme.still
+                    Repeater {
+                        model: 2
+                        delegate: FileIcon {
+                            required property int index
+                            objectName: "dropCard_" + index
+                            size: 34
+                            name: dropHere.kinds.length > index ? dropHere.kinds[index] : ""
+                            x: (parent.width - width) / 2 + (parent.fanned ? (index ? 26 : -26) : 0)
+                            y: 4
+                            transformOrigin: Item.Bottom
+                            rotation: parent.fanned ? (index ? 14 : -14) : 0
+                            Behavior on rotation {
+                                enabled: !Theme.still
+                                SpringAnimation { spring: Theme.spring.soft.spring; damping: Theme.spring.soft.damping; epsilon: 0.05 }
+                            }
+                            Behavior on x {
+                                enabled: !Theme.still
+                                SpringAnimation { spring: Theme.spring.soft.spring; damping: Theme.spring.soft.damping; epsilon: 0.05 }
+                            }
+                        }
+                    }
+                    Rectangle {  // the arrow's card, before them: it lifts a little as they fan out
+                        width: 32
+                        height: 32
+                        x: (parent.width - width) / 2
+                        y: parent.fanned ? 0 : 4
+                        Behavior on y { enabled: !Theme.still; NumberAnimation { duration: Theme.move.normal; easing.type: Easing.OutCubic } }
+                        radius: Theme.radius.sm
+                        color: Theme.p.card
+                        border.color: Theme.p.hairline_strong
+                        Icon {
+                            name: "upload"
+                            size: 16
+                            tint: Theme.p.accent
+                            anchors.centerIn: parent
+                        }
+                    }
+                }
+                Text {
+                    objectName: "dropWords"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: dropHere.coming > 0 ? qsTr("Отпустите — файлов: %1").arg(dropHere.coming) : qsTr("Отпустите здесь")
+                    color: Theme.p.text
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.md
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: qsTr("Любые файлы · до %1 МБ каждый").arg(App.attachLimitMb)
+                    color: Theme.p.faint
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.xs
+                }
             }
         }
 
@@ -421,13 +791,14 @@ Item {
                 wrapMode: TextArea.Wrap
                 placeholderText: Goal.steering ? qsTr("Цель в работе: напишите уточнение — модель прочтёт его в начале следующего хода, не прерывая этот")
                                  : App.busyNow ? qsTr("Пока модель отвечает, можно набирать следующий вопрос…")
+                                 : App.sendingNow ? qsTr("Сообщение отправляется…")
                                  : qsTr("Спросите что-нибудь…  @ — проект или файл, /цель — работать до результата, Enter — отправить")
                 placeholderTextColor: Theme.p.faint
                 color: Theme.p.text
                 selectionColor: Theme.p.selection
                 selectedTextColor: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 14
+                font.pixelSize: Theme.font.lg
                 leftPadding: 10
                 rightPadding: 10
                 topPadding: 8
@@ -483,7 +854,7 @@ Item {
             Flow {  // the chips wrap onto a second line when they do not fit beside the send button
                 id: chips
                 width: parent.width - sendRow.width - 12
-                spacing: 6
+                spacing: Theme.gap.sm
                 anchors.verticalCenter: parent.verticalCenter
                 Chip {
                     id: modelChip
@@ -491,95 +862,16 @@ Item {
                     text: App.modelName
                     onClicked: composer.modelMenuRequested(modelChip)
                 }
-                Chip {
-                    id: effortChip
-                    iconName: "sparkle"
-                    text: qsTr("Глубина: %1").arg(App.effortLabel)
-                    onClicked: composer.effortMenuRequested(effortChip)
-                }
-                Chip {
-                    id: modeChip
-                    objectName: "chatModeChip"
-                    iconName: "shield"
-                    text: App.chatModeName
-                    onClicked: { modeMenu.anchor = modeChip; modeMenu.open() }
-                    ToolTip.visible: hovered && !modeMenu.visible
+                Chip {  // the rest of the chat's choices, on glass over the input
+                    id: paramsChip
+                    objectName: "chatParams"
+                    iconName: "sliders"
+                    active: composer.paramsSet > 0
+                    text: composer.paramsSet > 0 ? qsTr("Параметры · %1").arg(composer.paramsSet) : qsTr("Параметры")
+                    onClicked: params.visible ? params.close() : params.open()
+                    ToolTip.visible: hovered && !params.visible
                     ToolTip.delay: 600
-                    ToolTip.text: qsTr("Права модели в этом чате: что она делает без вопроса")
-                }
-                Chip {
-                    id: goalChip
-                    objectName: "goalChip"
-                    iconName: "target"
-                    menu: false
-                    active: Goal.shown
-                    text: Goal.shown ? qsTr("Цель: %1").arg(Goal.statusText) : qsTr("Цель")
-                    onClicked: {
-                        if (Goal.shown) {
-                            Goal.toggle()
-                            return
-                        }
-                        const wish = area.text
-                        area.text = ""
-                        Goal.openEditor(wish)
-                    }
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 600
-                    ToolTip.text: Goal.shown ? qsTr("Подробнее о цели: критерии, чего не хватает")
-                                             : qsTr("Режим «Цель»: модель работает ход за ходом, пока хаб не убедится, что цель достигнута. То же — «/цель …» в поле")
-                }
-                Chip {
-                    objectName: "drawChip"
-                    iconName: "image"
-                    menu: false
-                    text: qsTr("Нарисовать")
-                    onClicked: {  // what was typed becomes the picture's description (29.5)
-                        const wish = area.text
-                        area.text = ""
-                        Visual.open(wish)
-                        App.openUi("draw")
-                    }
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 600
-                    ToolTip.text: qsTr("Нарисовать картинку по описанию — локальной моделью картинок")
-                }
-                Chip {
-                    id: refusalChip
-                    objectName: "chatRefusal"
-                    visible: App.chatRefusalShown
-                    iconName: "key"
-                    text: App.chatRefusalName
-                    onClicked: { refusalMenu.anchor = refusalChip; refusalMenu.open() }
-                    ToolTip.visible: hovered && !refusalMenu.visible
-                    ToolTip.delay: 600
-                    ToolTip.text: qsTr("Вектор Strata, который убирает у модели отказы отвечать, — для этого чата")
-                }
-                Chip {
-                    id: projectChip
-                    objectName: "chatProjects"
-                    readonly property var hidden: App.chatProjects.filter(p => p.hidden).map(p => p.name)
-                    visible: App.chatProjectChoices.length > 0
-                    iconName: App.chatProjects.length ? "folder" : "folder-plus"
-                    active: App.chatProjects.length > 0
-                    text: App.chatProjects.length ? App.chatProjects.map(p => p.name).join(", ") : qsTr("Проект")
-                    onClicked: composer.projectMenuRequested(projectChip)
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 600
-                    ToolTip.text: hidden.length
-                                  ? qsTr("Облачная модель увидит только название: %1 (в настройках проекта облако не разрешено)").arg(hidden.join(", "))
-                                  : App.chatProjects.length ? qsTr("Модель читает эти проекты инструментами хаба")
-                                                            : qsTr("Прикрепить проект: модель сможет читать его файлы, git, терминалы")
-                }
-                Chip {
-                    objectName: "contextChip"
-                    visible: App.chatProjects.length > 0 && App.currentId !== ""
-                    iconName: "layers"
-                    menu: false
-                    text: App.contextTokens > 0 ? qsTr("О проектах ≈ %1").arg(App.contextTokensText) : qsTr("О проектах")
-                    onClicked: composer.contextRequested()
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 600
-                    ToolTip.text: qsTr("Что хаб сообщает модели о проектах: слои, размер, закреплённые файлы")
+                    ToolTip.text: qsTr("Глубина, права модели, цель, проект, «Нарисовать»")
                 }
             }
             Row {
@@ -587,7 +879,7 @@ Item {
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 1
-                spacing: 6
+                spacing: Theme.gap.sm
                 IconButton {
                     objectName: "attachButton"
                     implicitWidth: 32
@@ -596,7 +888,7 @@ Item {
                     tip: qsTr("Приложить файлы или картинки — их можно и перетащить в поле, и вставить Ctrl+V")
                     onClicked: fileDialog.open()
                 }
-                AbstractButton {
+                PlainButton {
                     id: send
                     // stops the answer - unless the model asked and the input holds the user's answer to it, or the
                     // goal works and the input holds a word for it
@@ -604,22 +896,11 @@ Item {
                                                   && !App.chatQuestion.id && !Goal.steering
                     width: 32
                     height: 32
-                    hoverEnabled: true
-                    enabled: send.stops || area.text.trim() !== "" || App.attachments.length > 0
+                    kind: send.stops ? "danger" : "primary"
+                    iconName: send.stops ? "stop" : "send"
+                    // not while the message before is on its way to the hub: the next one waits in the input
+                    enabled: send.stops || !App.sendingNow && (area.text.trim() !== "" || App.attachments.length > 0)
                     onClicked: composer.submit()
-                    background: Rectangle {
-                        radius: 6
-                        color: send.stops ? "transparent"
-                               : (send.enabled ? (send.hovered ? Theme.p.accent_hover : Theme.p.accent_fill) : Theme.p.item_hover)
-                        border.color: send.stops ? Theme.p.error : "transparent"
-                    }
-                    contentItem: Item {
-                        Icon {
-                            anchors.centerIn: parent
-                            name: send.stops ? "stop" : "send"
-                            tint: send.stops ? Theme.p.error : (send.enabled ? Theme.p.on_accent : Theme.p.faint)
-                        }
-                    }
                     ToolTip.visible: hovered
                     ToolTip.delay: 600
                     ToolTip.text: send.stops ? qsTr("Остановить ответ") : Goal.steering ? qsTr("Передать уточнение цели (Enter)")

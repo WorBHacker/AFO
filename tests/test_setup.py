@@ -339,6 +339,26 @@ def test_a_macs_engine_from_its_own_archives(hub, mac_engines, monkeypatch, tmp_
     assert failed["status"] == "failed" and failed["error"] == "в последних выпусках llama.cpp нет сборки cpu для macOS"
 
 
+@ENGINES
+def test_the_wizard_says_in_words_why_llama_swap_did_not_start(hub, github, monkeypatch):  # noqa: F811
+    """«План доделок», П14: the engine in place, llama-swap not started - the wizard said «llama-swap не запустился
+    (remote)», ensure_llama_swap's own English word. Now in the person's words. A real run: the engine fetched from the
+    stand-in GitHub, unpacked, its config written, the real ensure_llama_swap asked - with llama-swap's address not
+    this computer's (127.0.0.2 is no address AFO starts llama-swap at), so nothing is started."""
+    monkeypatch.setattr(hardware, "adapters", lambda: [{"name": "Radeon RX 9070", "vendor": "amd", "vram_gib": 16.0,
+                                                        "driver": "32.0"}])  # fmt: skip
+    monkeypatch.setattr(hardware, "nvidia_driver", lambda: None)
+    setup_ = hub.app.state.setup
+    monkeypatch.setattr(setup_, "_url", "http://127.0.0.2:9")
+    assert hub.post("/v1/setup/engine", json={}).json()["job"]["status"] == "downloading"
+    failed = until_ended(setup_)
+    assert failed["status"] == "failed", failed
+    assert failed["error"] == "llama-swap не запустился: его адрес — не этого компьютера"  # the old code: «(remote)»
+    for state in ("slow", "off", "missing", "remote", "taken", "exited"):  # each of its words, none in English
+        words = autostart.state_words(state)
+        assert words != state and not any("a" <= c <= "z" for c in words), (state, words)
+
+
 class Tomcat(BaseHTTPRequestHandler):
     """Another program on llama-swap's port (Tomcat in IntelliJ on 8080): it answers - 404 to all."""
 
@@ -438,7 +458,10 @@ def test_a_computer_with_nothing_gets_the_engine_by_itself(github, monkeypatch, 
         mine = tmp_path / "mine" / "llama-swap.exe"
         client.app.state.db.call(lambda conn: autostart.set_choice(conn, autostart.START_SETTING, str(mine)))
         checked = client.post("/v1/setup/check").json()
-        assert checked["resources"]["status"] == "own" and str(mine) in checked["resources"]["words"]
+        assert checked["resources"]["status"] == "own" and str(mine) in checked["resources"]["detail"]
+        # (DirectorIssues 193б) the words a person reads say the engine; its program and the path - in the detail
+        assert checked["resources"]["words"].startswith("Движок — ваш собственный")
+        assert "llama-swap" not in checked["resources"]["words"] and str(mine) not in checked["resources"]["words"]
         assert checked["job"]["status"] == "done"  # nothing fetched again
 
 

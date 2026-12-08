@@ -36,7 +36,6 @@ import sys
 import threading
 import time
 from collections.abc import Awaitable, Callable
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -532,12 +531,27 @@ class Tuner:
         self._drafts_measured = False  # this tuning measured each draft waiting for the model to its end (0.1.15 3б)
         self._played = Played(card)  # a game on the card while it measures: nothing kept (48.9б4), anew each tuning
         self._automatic = False  # the tuning going on was not asked for by the person: its write's record says so
+        self._now: str | None = None  # the id of the model being tuned - a rename meanwhile changes it (ВО86)
 
     async def start(self) -> None:
         """What was measured before; and what the last hub wrote and did not check (ВО21: it was killed, or fell,
-        while the model loaded) is taken back, the model queued to be measured again."""
+        while the model loaded) is taken back, the model queued to be measured again. A tuning the last hub ended after
+        llama-bench's settings were checked (ВО86: its result kept then, `unfinished`) is measured again too, as
+        background work - while the config has the model."""
         self.results = await self._db.acall(load_results)
         await self._leftover()
+        unfinished = {m: r["unfinished"] for m, r in self.results.items()
+                      if isinstance(r, dict) and r.get("unfinished")}  # fmt: skip
+        if not unfinished:
+            return
+        try:
+            text = await asyncio.to_thread(llama_config.read, llama_config.config_path())
+        except (OSError, llama_config.ConfigError) as exc:
+            log.info("the tunings left unfinished wait for the next start: %s", exc)
+            return
+        for model_id, how in unfinished.items():
+            if _names(text, model_id):
+                self.request(model_id, bool(isinstance(how, dict) and how.get("automatic")), background=True)
 
     async def stop(self) -> None:
         """The hub ends: nothing measures on. Settings written and still being checked (ВО21) go back before it is
@@ -584,7 +598,7 @@ class Tuner:
             if record is None:
                 return
             try:
-                after = await self._whole(self._take_back, record)
+                after, _why = await self._whole(self._take_back, record)
             except (OSError, llama_config.ConfigError) as exc:
                 log.warning("the unchecked settings of %s are not taken back now (%s): the record waits",
                             record["model_id"], exc)  # fmt: skip
@@ -618,45 +632,48 @@ class Tuner:
         """The config written, its record made first (ВО21; blocking: in a thread, under the writers' lock): from the
         write to the check's verdict the database says what was written and which copy has the file as it was - a hub
         that ends, falls or is killed meanwhile leaves the way back (`_settle`). The copy. A write that failed leaves
-        no record - unless the file has the new text all the same."""
-        now = datetime.now()
-        record = {"model_id": model_id, "copy_id": model_id, "config": str(path),
-                  "backup": f"{path.name}.bak-{now:%Y-%m-%d-%H%M%S}",  # as llama_config.write names the copy of `now`
+        no record - unless the file has the new text all the same. The copy's name is taken before the record names it
+        (ВО87: another write in the same second - its copy under a name the record could have meant)."""
+        backup = llama_config.free_copy(path)
+        record = {"model_id": model_id, "copy_id": model_id, "config": str(path), "backup": backup.name,
                   "left": llama_config.fingerprint(new), "automatic": automatic, "at": utc_now()}  # fmt: skip
-        self._db.call(lambda conn: _put(conn, CHECKING_KEY, record))
         try:
-            backup = llama_config.write(path, new, now=now)
+            self._db.call(lambda conn: _put(conn, CHECKING_KEY, record))
+            llama_config.write(path, new, backup=backup)
         except BaseException:
+            with contextlib.suppress(OSError):  # a name taken and never filled is no copy
+                if backup.stat().st_size == 0:
+                    backup.unlink()
             with contextlib.suppress(Exception):  # not to be read either: the record stays, the way back looks again
                 if llama_config.fingerprint(llama_config.read(path)) != record["left"]:
                     self._db.call(_forget)
             raise
-        if backup.name != record["backup"]:
-            self._db.call(lambda conn: _put(conn, CHECKING_KEY, {**record, "backup": backup.name}))
         return backup
 
     @staticmethod
-    def _take_back(record: dict[str, Any]) -> str:
+    def _take_back(record: dict[str, Any]) -> tuple[str, str]:
         """Settings written and not checked taken out of the config, by their record (ВО21; blocking: in a thread,
         under the writers' lock): the whole copy back while the file is as the tuning left it; the model's own lines
         from the copy when another wrote the file since (34.4: what others wrote stays) - under its new id when it
         was renamed since (36.1). Nothing to take back - said in the log, the file as it is: the settings are back
         already (the hub's stop), the copy is gone (ten later writes pushed it out), the model is gone from the file.
-        The file's text after it. A file that is not to be read or replaced now - OSError, ConfigError: nothing is
-        done, the record is the caller's to keep."""
+        The file's text after it, and why (ВО86 б): restored, same (the model's lines are the copy's already - another
+        put them back), gone (the model is gone from the file), no copy, unreadable (the copy is not to be read or
+        merged). A file that is not to be read or replaced now - OSError, ConfigError: nothing is done, the record is
+        the caller's to keep."""
         path, model_id = Path(record["config"]), record["model_id"]
         now = llama_config.read(path)
         if not record["backup"]:
-            return now
+            return now, "no copy"
         backup = path.with_name(record["backup"])
         if not backup.is_file():
             log.warning("the settings tuning wrote for %s were not checked, and the copy %s is gone: they stay",
                         model_id, backup.name)  # fmt: skip
-            return now
+            return now, "no copy"
         if llama_config.fingerprint(now) == record.get("left"):
             llama_config.restore(path, backup)
             log.info("the unchecked settings of %s taken back: the copy %s", model_id, backup.name)
-            return llama_config.read(path)
+            return llama_config.read(path), "restored"
         try:
             source = llama_config.read(backup)
             was = record.get("copy_id") or model_id
@@ -666,14 +683,14 @@ class Tuner:
             back = llama_config.with_block(now, model_id, source)
         except llama_config.ConfigError as exc:
             log.warning("the unchecked settings of %s are not taken back: %s", model_id, exc)
-            return now
+            return now, "unreadable"
         if back == now:
             log.info("nothing of %s to take back: it is gone from the config, or its lines are as the copy %s has them",
                      model_id, backup.name)  # fmt: skip
-            return now
+            return now, "same" if _names(now, model_id) else "gone"
         llama_config.write(path, back)
         log.info("the unchecked settings of %s taken back: its own lines from the copy %s", model_id, backup.name)
-        return back
+        return back, "restored"
 
     def _kill(self) -> None:
         """The measuring program let go - with what it started (a launcher's child would keep the port and the
@@ -709,7 +726,12 @@ class Tuner:
 
     async def rename(self, model_id: str, new_id: str) -> None:
         """A model under a new id (36.1): what was measured stays its own - and so do settings written for it that
-        wait for their check (ВО21): they are taken back, and it is measured again, under the new id."""
+        wait for their check (ВО21): they are taken back, and it is measured again, under the new id. A tuning of it
+        going on keeps its result under the new id, and its next steps measure the model under it (ВО86)."""
+        if self._now == model_id:
+            self._now = new_id
+            if self.job.get("model_id") == model_id:
+                self.job["model_id"] = new_id
         if model_id in self.results:
             self.results[new_id] = self.results.pop(model_id)
             await self._db.acall(lambda conn: _put(conn, RESULTS_KEY, self.results))
@@ -816,6 +838,7 @@ class Tuner:
         # each measuring with its step and its own start (0.1.15 step 4: the window says how long this one has gone)
         self.job = {"status": "measuring", "model_id": model_id, "step": "bench", "done": 0, "total": 0,
                     "since": time.time()}  # fmt: skip
+        self._now = model_id
         self._halt.clear()
         self._stopped = False
         self._automatic = automatic
@@ -828,8 +851,11 @@ class Tuner:
             if self._played.look():  # a game came meanwhile (48.9б4): stopped work, not a result
                 raise _Halted
         except Exception as exc:  # any failure is this model's own (ВО16): said in words, the queue goes on
-            if self._stopped:  # «Остановить»: what was kept before stays (0.1.15 3а)
+            if self._stopped:  # «Остановить»: what was kept before stays (0.1.15 3а) - not measured again (ВО86)
                 log.info("tuning %s stopped by the person", model_id)
+                kept = self.results.get(self._now or model_id)
+                if isinstance(kept, dict) and kept.pop("unfinished", None) is not None:
+                    await self._db.acall(lambda conn: _put(conn, RESULTS_KEY, self.results))
                 self.job = {"status": "idle"}
                 await self._publish()
                 return {"status": "stopped"}
@@ -844,6 +870,7 @@ class Tuner:
         finally:
             watch.cancel()
         result["at"] = utc_now()
+        model_id = self._now or model_id  # renamed meanwhile (ВО86): kept under the new id
         self.results[model_id] = result
         await self._db.acall(lambda conn: _put(conn, RESULTS_KEY, self.results))
         self.job = {"status": "idle"}
@@ -864,11 +891,16 @@ class Tuner:
         written is kept - the window says what the config has -, no step after it; after llama-bench failed - nothing
         is kept: nothing was written."""
         result = await self._tune_bench(model_id)
+        if result["status"] == "better":  # ВО86: written and checked - kept now; the hub ending before the rest is
+            # measured leaves it marked, and the next start measures the model again (`start`)
+            kept = {**result, "at": utc_now(), "unfinished": {"automatic": self._automatic}}
+            self.results[self._now or model_id] = kept
+            await self._db.acall(lambda conn: _put(conn, RESULTS_KEY, self.results))
         for key, step in (("moe", self._tune_moe), ("spec", self._tune_spec)):
             try:
                 if self._halt.is_set():  # stopped during the check before: no step unloads a senior's model (48.9б1)
                     raise _Halted
-                found = await step(model_id)
+                found = await step(self._now or model_id)  # under its new id, renamed meanwhile (ВО86)
             except Exception as exc:  # one nobody foresaw too (ВО16): the step's own, what was written stays said
                 if self._stopped:
                     if result["status"] == "failed":  # llama-bench's failure is not what a stop keeps (3б)
@@ -1037,12 +1069,23 @@ class Tuner:
         if not checked.get("ok"):
             async with llama_config.writing():  # its own model's lines back; what others wrote meanwhile stays
                 record = await self._db.acall(checking)  # as a rename since left it (36.1)
-                back = await self._whole(self._take_back, record) if record else await asyncio.to_thread(
-                    llama_config.read, path)  # fmt: skip
+                now = await asyncio.to_thread(llama_config.read, path)
+                back, why = await self._whole(self._take_back, record) if record else (now, "no copy")
                 await self._db.acall(_forget)  # the verdict: not started, taken back
                 await llama_config.reloaded(self._url, list(llama_config.model_blocks(back)))
-            raise _NotStarted(tr("с новыми настройками модель не запустилась ({error}) — конфиг возвращён",
-                                 error=checked.get("error") or tr("нет ответа")))  # fmt: skip
+            error = checked.get("error") or tr("нет ответа")
+            if back != now:
+                raise _NotStarted(tr("с новыми настройками модель не запустилась ({error}) — конфиг возвращён",
+                                     error=error))  # fmt: skip
+            # (ВО86) the file as it was: nothing of the model's to put back, or the copy gone or not to be read
+            if not _names(back, (record or {}).get("model_id") or model_id):
+                raise _NotStarted(tr("с новыми настройками модель не запустилась ({error}); возвращать нечего — "
+                                     "модели уже нет в config.yaml", error=error))  # fmt: skip
+            if why == "same":  # (ВО86 б) another put its lines back meanwhile - by hand, «Вернуть»
+                raise _NotStarted(tr("с новыми настройками модель не запустилась ({error}); прежние настройки уже на "
+                                     "месте", error=error))  # fmt: skip
+            raise _NotStarted(tr("с новыми настройками модель не запустилась ({error}); прежние настройки не "
+                                 "возвращены — подробности в журнале хаба", error=error))  # fmt: skip
         await self._db.acall(_forget)  # the verdict: started, the settings stay
         return backup.name
 

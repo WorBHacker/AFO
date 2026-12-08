@@ -7,6 +7,7 @@ writes files and runs commands, within its rights - D17). A run is a conversatio
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Annotated, Any
 
@@ -19,7 +20,7 @@ from .. import agent_tools, agents, autonomous
 from ..agents import AgentError
 from ..auth import APP_CLIENT, Client
 from ..sandbox import SandboxError
-from .connections import Ticket, _open
+from .connections import Ticket, _open, unkept_said
 from .deps import require_client
 
 router = APIRouter(prefix="/v1")
@@ -61,7 +62,9 @@ async def _db(request: Request, fn) -> Any:
 
 @router.get("/agents")
 async def list_profiles(request: Request, client: Annotated[Client, Depends(require_client)]) -> dict:
-    return {"agents": await _db(request, agents.list_profiles), "tools": agents.TOOL_NAMES}
+    # (A7) `default_tools`: what an agent with no tools chosen has - the window shows that, not every tool
+    return {"agents": await _db(request, agents.list_profiles), "tools": agents.TOOL_NAMES,
+            "default_tools": agents.DEFAULT_TOOLS}  # fmt: skip
 
 
 @router.post("/agents", status_code=201)
@@ -304,7 +307,8 @@ async def message_run(run_id: str, body: Message, request: Request,
         except autonomous.AutonomyError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"answered": waiting["id"]}
-    state.autonomy.notify(run_id, f"The user writes to you now - take it into account from your next step: {text}")
+    said = f"The user writes to you now - take it into account from your next step: {text}"
+    await state.autonomy.notify(run_id, said)  # kept in the database till read (A8): a restart loses no word
     await state.bus.publish("agent.run", {"run_id": run_id, "message": text})
     return {"noted": True}
 
@@ -396,13 +400,13 @@ async def set_agent_key(name: str, body: Key, request: Request, client: Annotate
     store = request.app.state.secrets
 
     def write(conn):
-        found = [k for k in agent_tools.keys(conn) if k["name"] != name.strip().lower()]
-        checked = agent_tools.check_keys([*found, {"name": name, "host": body.host, "header": body.header,
-                                                   "prefix": body.prefix}])  # fmt: skip
-        mine = checked[-1]
+        found = [k for k in agent_tools.keys(conn) if k["name"] != agent_tools.key_name(name)]  # (Н6) as it is kept
+        # only the new record is checked (the small leftovers, Х1): one kept before Н6 as `______` refused every save
+        mine = agent_tools.check_keys([{"name": name, "host": body.host, "header": body.header,
+                                        "prefix": body.prefix}])[0]  # fmt: skip
         if not body.value and not store.get(agent_tools.KEY_SECRET + mine["name"]):
-            raise agent_tools.AgentToolError("the key itself")
-        agent_tools.set_setting(conn, agent_tools.KEYS, checked)
+            raise agent_tools.AgentToolError(tr("впишите сам ключ"))
+        agent_tools.set_setting(conn, agent_tools.KEYS, [*found, mine])
         return mine
 
     try:
@@ -412,13 +416,15 @@ async def set_agent_key(name: str, body: Key, request: Request, client: Annotate
     if body.value:
         store.set(agent_tools.KEY_SECRET + mine["name"], body.value)
     await request.app.state.bus.publish("agent.keys", {"name": mine["name"], "host": mine["host"]})
-    return await agent_keys(request, client)
+    answer = {**await agent_keys(request, client), "name": mine["name"]}  # the name it is kept by (Х1)
+    return unkept_said(request.app.state, answer)  # until the restart only? (ВО115)
 
 
 @router.delete("/agent/keys/{name}")
 async def delete_agent_key(name: str, request: Request, client: Annotated[Client, Depends(require_client)],
                            ticket: Ticket = None) -> dict:  # fmt: skip
     await _open(request, client, ticket)
+    name = agent_tools.key_name(name)  # (the settings' audit, Н6) by the name it is kept by
 
     def write(conn):
         agent_tools.set_setting(conn, agent_tools.KEYS, [k for k in agent_tools.keys(conn) if k["name"] != name])
@@ -438,19 +444,26 @@ class Access(BaseModel):
 @router.put("/agent/access")
 async def set_agent_access(body: Access, request: Request, client: Annotated[Client, Depends(require_client)]) -> dict:
     _app_only(client)
+    db = request.app.state.db
+    # (the settings' audit, Н41) the folders saved before are not looked for again, and a new one is looked for in
+    # a thread - not under the database's lock: a network folder that does not answer held the whole hub
+    kept = await db.acall(agent_tools.folders)
+    try:
+        folders = None if body.folders is None else await asyncio.to_thread(agent_tools.check_folders, body.folders,
+                                                                            kept)  # fmt: skip
+        domains = None if body.domains is None else agent_tools.check_domains(body.domains)
+    except agent_tools.AgentToolError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     def write(conn):
-        if body.folders is not None:
-            agent_tools.set_setting(conn, agent_tools.FOLDERS, agent_tools.check_folders(body.folders))
-        if body.domains is not None:
-            agent_tools.set_setting(conn, agent_tools.DOMAINS, agent_tools.check_domains(body.domains))
+        if folders is not None:
+            agent_tools.set_setting(conn, agent_tools.FOLDERS, folders)
+        if domains is not None:
+            agent_tools.set_setting(conn, agent_tools.DOMAINS, domains)
         if body.screen_cloud is not None:
             agent_tools.set_setting(conn, agent_tools.SCREEN_CLOUD, body.screen_cloud)
         return _access(conn)
 
-    try:
-        found = await request.app.state.db.acall(write)
-    except agent_tools.AgentToolError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    found = await db.acall(write)
     await request.app.state.bus.publish("agent.access", {"folders": len(found["folders"])})
     return found

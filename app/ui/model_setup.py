@@ -8,6 +8,7 @@ one short question with these settings: its words, how soon, how fast, what it c
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from datetime import date
@@ -18,6 +19,7 @@ from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
 from common.i18n import N_, decimal, tr
 from common.llama_memory import RESERVE_GIB, draft_load, estimate, moe_load, quantized_cache
+from common.plain_errors import plain
 from hub.gateway.base import PRICES_FRESH_DAYS
 
 from .. import presenter
@@ -28,13 +30,15 @@ if TYPE_CHECKING:
     from .controller import Controller
 
 GENERAL = "*"  # the general row in the window ('' at the hub)
+UNREAD = N_("Настройки не прочитаны: {error} — сохранять нечего, откройте модель снова")
 # («Стабилизация» portion 9, step 5) what the tools probe found (hub/tool_probe.py), in the model's sheet
 TOOLS_TRIED = {
     "native": N_("Проба: модель вызывает инструменты сама."),
     "text": N_("Проба: модель пишет вызовы текстом — хаб их читает, но с проектом надёжнее модель, что вызывает сама."),
     "none": N_("Проба: модель не вызвала инструмент — для работы с проектом возьмите другую."),
 }
-PROVIDERS = {"llama-swap": N_("Локальные · llama-swap"), "anthropic": "Claude", "claude-code": "Claude Code",
+# the local models' provider is the engine: said «Локальные», not by the program's name (DirectorIssues 193)
+PROVIDERS = {"llama-swap": N_("Локальные"), "anthropic": "Claude", "claude-code": "Claude Code",
              "openai": "OpenAI", "gemini": "Gemini", "vertex": "Vertex AI", "deepseek": "DeepSeek",
              "openrouter": "OpenRouter"}  # fmt: skip
 NUMBERS = ("temperature", "top_p", "top_k", "min_p", "repeat_penalty", "max_tokens")
@@ -48,18 +52,18 @@ PRICES = [("input", N_("Вход")), ("output", N_("Выход")), ("cache_read"
           ("cache_write", N_("Запись кэша"))]  # fmt: skip
 TRISTATE = ("", "yes", "no")  # as the provider says / yes / no
 # «для опытных»: the context's budgets and the tools' portions (D22, hub/limits.py)
-BUDGETS = [("map", N_("Карта проектов (L0), токенов")), ("project", N_("Карточка проекта (L1), токенов")),
-           ("linked", N_("Связанный проект (L1), токенов")), ("live", N_("Что происходит (L2), токенов")),
-           ("notes", N_("Заметки (L4), токенов")), ("file_lines", N_("read_file, строк")),
+BUDGETS = [("map", N_("Карта проектов, токенов")), ("project", N_("Карточка проекта, токенов")),
+           ("linked", N_("Связанный проект, токенов")), ("live", N_("Что происходит, токенов")),
+           ("notes", N_("Заметки, токенов")), ("file_lines", N_("read_file, строк")),
            ("search_matches", N_("Поиск, совпадений")), ("terminal_lines", N_("Терминал, строк"))]  # fmt: skip
 # which model does what (the general row): the role, its name, what it is for
 ROLES = [("chat", N_("Модель нового чата"), N_("выбирается сама в каждом новом чате")),
          ("cards", N_("Карточки проектов"), N_("лучше локальная: карточка видит код проекта")),
          ("agents", N_("Новые агенты"), N_("модель нового профиля агента")),
          ("coordinator", N_("Координатор"), N_("раздаёт подзадачи другим агентам")),
-         ("planner", N_("Автономный агент: планировщик"), N_("этап 9")),
-         ("executor", N_("Автономный агент: исполнитель"), N_("этап 9")),
-         ("vision", N_("Зрение"), N_("модель с картинками — смотрит на экран; этап 9")),
+         ("planner", N_("Автономный агент: планировщик"), N_("делит задачу агента на шаги")),
+         ("executor", N_("Автономный агент: исполнитель"), N_("выполняет шаги задачи")),
+         ("vision", N_("Зрение"), N_("модель с картинками — смотрит на экран")),
          ("judge", N_("Проверка цели"), N_("судья режима «Цель»: только читает и сверяет сделанное с договором; "
                                            "лучше не та же модель, что работает")),
          ("director", N_("Режиссёр"), N_("пишет сценарий ролика в «Студии» по идее и фото товара; нужна модель, "
@@ -69,6 +73,7 @@ ROLES = [("chat", N_("Модель нового чата"), N_("выбирает
                                                  "рядом с моделью чата — иначе дописывание на паузе")),
          ("edit", N_("Правка в редакторе"), N_("Ctrl+I над выделенным: модель предлагает замену, вы её принимаете "
                                                "или нет"))]  # fmt: skip
+FILL_ROLE = "complete"  # its model is asked of the hub: is it trained to fill code in (Н4)
 BLANK: dict[str, Any] = {"name": "", "hidden": False, "weak_russian": False, "context": "", "tools": "", "vision": "",
                          "price_input": "",
                          "price_output": "", "price_cache_read": "", "price_cache_write": "", "temperature": "",
@@ -79,14 +84,17 @@ BLANK: dict[str, Any] = {"name": "", "hidden": False, "weak_russian": False, "co
 
 
 def number(text: str, label: str, *, whole: bool = False) -> float | int | None:
-    """A field's number: '' is "not set", a comma is a decimal point; anything else is said back."""
+    """A field's number: '' is "not set", a comma is a decimal point; anything else is said back - «inf», «nan» and
+    1e999 too (the settings' audit, Н25: `int(inf)` escaped `save`, and JSON refused them as a library's English)."""
     text = text.strip().replace(",", ".").replace(" ", "")
     if not text:
         return None
     try:
         value = float(text)
     except ValueError:
-        raise ValueError(tr("{label}: «{text}» — не число", label=label, text=text)) from None
+        value = math.nan
+    if not math.isfinite(value):
+        raise ValueError(tr("{label}: «{text}» — не число", label=label, text=text))
     if whole:
         if value != int(value):
             raise ValueError(tr("{label}: нужно целое число", label=label))
@@ -308,12 +316,27 @@ STRATA_CHOICES = {
 def launch_problem(view: dict[str, Any], whole: str = "") -> str:
     """What the sheet says is wrong beside a model's launch settings: its block's own problem (a one-line
     command, a block the hub cannot read), the numbers of its command the hub did not read (ВО16: `unread`, as
-    the command says them), and what is wrong with the whole file (`whole`: saved not in UTF-8)."""
-    said = [view.get("problem") or ""]
+    the command says them), and what is wrong with the whole file (`whole`: saved not in UTF-8) - the hub's words
+    in plain ones (DirectorIssues 193б: «…правьте config.yaml вручную»)."""
+    said = [plain(view.get("problem") or "")]
     if view.get("unread"):
         said.append(tr("AFO не разобрала в команде модели: {words}. В поле показано обычное значение, а в файле "
                        "написанное остаётся, пока вы не поменяете это поле.", words=view["unread"]))  # fmt: skip
-    return " ".join(s for s in (*said, whole) if s)
+    return " ".join(s for s in (*said, plain(whole)) if s)
+
+
+def launch_problem_more(view: dict[str, Any], whole: str = "", path: str = "") -> str:
+    """«Подробнее» under that problem (193б): the engine's settings file by its name and place, the hub's own words
+    where the line says them otherwise."""
+    if not (view.get("problem") or view.get("unread") or whole):
+        return ""
+    own = [s for s in (view.get("problem") or "", whole) if s and plain(s) != s]
+    return "\n".join([*own, tr("Файл настроек движка: {path}", path=path) if path else ""]).strip()
+
+
+def hub_words(text: str) -> str:
+    """A hub's refusal as it said it, for «Подробнее» (193б) - when the line says it in other words; else ''."""
+    return text if text and plain(text) != text else ""
 
 
 def strata_draft(view: dict[str, Any]) -> dict[str, str]:
@@ -375,7 +398,7 @@ def experts_words(view: dict[str, Any]) -> str:
         n = int(view["n_cpu_moe"])
         return tr("{n} {layers} в ОЗУ", n=n, layers=presenter.plural(n, "первый слой", "первых слоя", "первых слоёв"))
     if view.get("gpu_layers") == "auto":
-        return tr("как раскладывает llama.cpp (--fit)")
+        return tr("как раскладывает движок")
     return tr("все на видеокарте")
 
 
@@ -388,7 +411,7 @@ def moe_text(state: dict[str, Any], model_id: str, launch: dict[str, Any]) -> tu
     result = ((state.get("results") or {}).get(model_id) or {}).get("moe") or {}
     where = experts_words(launch)
     if result.get("status") == "failed":
-        return tr("Эксперты MoE не подобраны: {error}", error=result.get("error") or ""), "error"
+        return tr("Эксперты MoE не подобраны: {error}", error=plain(result.get("error") or "")), "error"
     if result.get("status") in ("better", "same") and result.get("placed") == placement(launch):
         before, after = result.get("before") or {}, result.get("after") or {}
         if result.get("kind") == "now":
@@ -516,7 +539,7 @@ def launch_judged(draft: dict[str, str], view: dict[str, Any], vram_total_mib: i
     if _cache_refused(draft, info):  # 0.1.12
         head = next(n for n in (info.get("value_length"), info.get("key_length")) if n and n % 32)
         return tr("Сжатие KV-кэша {type} этой модели не подходит: её голова внимания — {head} значений, а {type} "
-                  "хранит их блоками по 32. llama.cpp её так не запустит — выберите f16.", type=draft["cache_type"],
+                  "хранит их блоками по 32. Движок её так не запустит — выберите f16.", type=draft["cache_type"],
                   head=head), "error"  # fmt: skip
     return found["text"], ESTIMATE_TONES.get(found["verdict"], "")
 
@@ -545,7 +568,7 @@ def launch_estimate(draft: dict[str, str], view: dict[str, Any], vram_total_mib:
 
 def check_text(result: dict[str, Any]) -> str:
     if not result.get("ok"):
-        return tr("Не ответила: {error}", error=result.get("error") or result.get("text") or tr("нет ответа"))
+        return tr("Не ответила: {error}", error=plain(result.get("error") or result.get("text") or tr("нет ответа")))
     parts = [tr("«{text}»", text=result.get("text") or "…")]
     if result.get("ttft_s") is not None:
         parts.append(tr("первое слово через {seconds} с", seconds=result["ttft_s"]))
@@ -605,7 +628,7 @@ def spec_text(state: dict[str, Any], model_id: str, launch: dict[str, Any], draf
         if drafting.get("looking"):  # 0.1.15 step 6: from the first second of «Ускорить»
             return tr("Ищу черновую модель для ускорения на Hugging Face…"), ""
         if drafting.get("error"):
-            return tr("Черновая модель не скачалась: {error}", error=drafting["error"]), "error"
+            return tr("Черновая модель не скачалась: {error}", error=plain(drafting["error"])), "error"
         if drafting.get("total"):
             return tr("Качаю черновую модель {name}: {done} из {total}…", name=drafting.get("name") or "",
                       done=rows.mb(drafting.get("done") or 0), total=rows.mb(drafting["total"])), ""  # fmt: skip
@@ -614,10 +637,10 @@ def spec_text(state: dict[str, Any], model_id: str, launch: dict[str, Any], draf
     kinds = current.get("type") or ""
     if spec.get("status") == "unsupported":  # 12д: the hub says where a build that can is got, by the one running
         if spec.get("advice"):
-            return tr("Эта сборка llama.cpp не умеет угадывать вперёд — {advice}.", advice=spec["advice"]), ""
-        return tr("Эта сборка llama.cpp не умеет угадывать вперёд — обновите её в мастере первого запуска."), ""
+            return tr("Эта версия движка не умеет угадывать вперёд — {advice}.", advice=spec["advice"]), ""
+        return tr("Эта версия движка не умеет угадывать вперёд — обновите движок в «Первом запуске»."), ""
     if spec.get("status") == "failed":
-        return tr("Ускорение не подобрано: {error}", error=spec.get("error") or ""), "error"
+        return tr("Ускорение не подобрано: {error}", error=plain(spec.get("error") or "")), "error"
     if spec.get("status") in ("better", "same") and (spec.get("kind") == "none") == (not kinds):
         if spec["kind"] == "none":
             text = tr("Угадывание вперёд не дало выигрыша — выключено (ответ {speed} ток/с).",
@@ -697,11 +720,14 @@ def tune_text(state: dict[str, Any], model_id: str, *, unified: bool = False) ->
         return tr("Проверяю, встаёт ли модель с новыми настройками и всем контекстом…")
     if mine and job.get("status") == "waiting" and job.get("why") == "given":  # 48.9д
         if unified:
-            return tr("Жду: графика отдана вам после «Выгрузить» — „Продолжить“ в строке состояния.")
-        return tr("Жду: видеокарта отдана вам после «Выгрузить» — „Продолжить“ в строке состояния.")
+            return tr("Жду: графика отдана вам после «Выгрузить» — „Продолжить“ в капсуле наверху.")
+        return tr("Жду: видеокарта отдана вам после «Выгрузить» — „Продолжить“ в капсуле наверху.")
     held = job.get("card") or {}  # what holds the card, by name: a game, another program's model (after 45.5)
     if mine and job.get("status") == "waiting" and held.get("kind") == "game":
         return tr("Жду: на видеокарте игра {name} — замер начнётся, когда её закроют.", name=held.get("name") or "")
+    if mine and job.get("status") == "waiting" and held.get("kind") == "drawing":  # no game (portion 11)
+        return tr("Жду: {name} сейчас нагружает видеокарту — замер начнётся, когда нагрузка спадёт.",
+                  name=held.get("name") or "")  # fmt: skip
     if mine and job.get("status") == "waiting" and held:
         return tr("Жду: видеокарту занимает {name} ({gib} ГБ) — замер начнётся, когда она её отпустит.",
                   name=held.get("name") or "", gib=decimal(f"{held.get('gib') or 0:g}"))  # fmt: skip
@@ -717,8 +743,8 @@ def tune_text(state: dict[str, Any], model_id: str, *, unified: bool = False) ->
         return tr("В очереди на замер.")
     result = (state.get("results") or {}).get(model_id)
     if not result:
-        return tr("AFO замерит на этом компьютере несколько настроек (llama-bench той же сборки llama.cpp) и запишет "
-                  "самые быстрые. Модель на это время выгружается — несколько минут.")  # fmt: skip
+        return tr("AFO замерит скорость модели на этом компьютере с разными настройками и запишет самые быстрые. "
+                  "Модель на это время выгружается — несколько минут.")  # fmt: skip
     when = local_time(result.get("at", ""))
     if result.get("status") == "better":
         return tr("Подобрано {when}: ответ {before} → {after} ток/с, чтение подсказки {pp_before} → {pp_after} ток/с "
@@ -729,7 +755,7 @@ def tune_text(state: dict[str, Any], model_id: str, *, unified: bool = False) ->
     if result.get("status") == "same":
         return tr("Замерено {when}: эти настройки и так самые быстрые — ответ {speed} ток/с.", when=when,
                   speed=speed(result.get("after"), "tg"))  # fmt: skip
-    return tr("Не подобрано ({when}): {error}", when=when, error=result.get("error") or "")
+    return tr("Не подобрано ({when}): {error}", when=when, error=plain(result.get("error") or ""))
 
 
 class ModelSetup(QObject):
@@ -740,6 +766,13 @@ class ModelSetup(QObject):
     tuneChanged = Signal()
     pendingChanged = Signal()  # an action asked of the hub (0.1.15 step 8б): its button and its word alone, as above
     draftingChanged = Signal()  # the draft on its way (portion 2, step 5): its line and «Ускорить» alone, as above
+    # the fields' draft alone (the settings' audit, beside Н28): bound to `changed` - a check, a probe, the tuning, the
+    # launch read - each took back a name or a number being typed. `whole`: the draft replaced (another model,
+    # «Отменить», a preset, a version brought back) - the field being typed in takes it too
+    fieldsChanged = Signal(bool)
+    # (step О7 а) the launch draft's fields alone, as `fieldsChanged`: bound to `changed`, a launch field took back a
+    # number being typed at a check, a probe, the tuning; `whole` - the launch draft replaced (read, a preset)
+    launchFieldsChanged = Signal(bool)
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -751,6 +784,7 @@ class ModelSetup(QObject):
         self._draft: dict[str, Any] = dict(BLANK)
         self._saved: dict[str, Any] = dict(BLANK)
         self._error = ""
+        self._unread = ""  # why the open model's settings were not read (Н24): nothing is saved then
         self._check = ""
         self._check_failed = False  # the check said no: the sheet shows it red
         self._checking = False
@@ -767,14 +801,19 @@ class ModelSetup(QObject):
         self._vram_mib: int | None = None
         self._reserve_gib: float | None = None  # the video memory a model may not count on, the hub's (38.3)
         self._launch_status = ""
+        # (193б) a line said in plain words -> the hub's own, for its «Подробнее»: shown while that line is
+        self._launch_more: tuple[str, str] = ("", "")
+        self._check_more: tuple[str, str] = ("", "")
+        self._config_path = ""  # the engine's settings file, as the hub's listing names it: «Подробнее» of a problem
         self._launch_failed = False  # the launch's status says it went wrong: red
         self._launch_asked = False  # llama-swap's config is being read for this model (stage 40: where its context is)
         self._launch_busy = False
-        self._unanswered: tuple[str, str] | None = None  # «не проверено: llama-swap не отвечает» shown, its backup
+        self._unanswered: str | None = None  # «Записано, но не проверено…» shown (the engine did not answer)
         self._seen_down = False  # llama-swap seen not answering since that line
         # (portion 9, step 5) the tools probe: of which model, its words now, whether they say it failed, going on
         self._probe: tuple[str, str, bool] = ("", "", False)
         self._probing = False
+        self._unfit: dict[str, str] = {}  # (Н4) model id -> the hub's words of it in the role «Дописывание кода»
         app.modelChanged.connect(self.choicesChanged)
 
     # ================= for QML =================
@@ -804,12 +843,18 @@ class ModelSetup(QObject):
             return tr("Общий системный промпт — перед промптом модели и чата")
         model = self._info.get("model") or self.app.models.get(self._model) or {}
         caps = model.get("capabilities") or {}
-        parts = [provider_name(model.get("provider", "")), self._model]
+        # the model's id («llama-swap/big») under «Подробнее» (DirectorIssues 193), not in the line
+        parts = [provider_name(model.get("provider", "") or self._model.partition("/")[0])]
         if caps.get("context"):
             parts.append(tr("контекст {size}K", size=caps["context"] // 1000))
         if model.get("locality") == "cloud":
             parts += price_words(caps, date.today())
         return " · ".join(p for p in parts if p)
+
+    @Property(str, notify=changed)
+    def subtitleMore(self) -> str:
+        """«Подробнее» of the model's row: the name the hub and the programs through its proxy know it by."""
+        return "" if self._model == GENERAL else tr("Полное имя модели: {id}", id=self._model)
 
     @Property(bool, notify=changed)
     def local(self) -> bool:
@@ -841,7 +886,9 @@ class ModelSetup(QObject):
         view = self._launch
         return {"engine": view.get("engine", ""), "editable": bool(view.get("editable")),
                 "profile": view.get("profile", ""), "file": view.get("file", ""), "mmproj": view.get("mmproj", ""),
-                "problem": launch_problem(view, self._config_problem), "strata": bool(view.get("strata")),
+                "problem": launch_problem(view, self._config_problem),
+                "problemMore": launch_problem_more(view, self._config_problem, self._config_path),
+                "strata": bool(view.get("strata")),
                 "unified": bool(view.get("unified"))} if view else {}  # a Mac's chip (M2.2)  # fmt: skip
 
     @Property("QVariantMap", notify=changed)
@@ -887,7 +934,8 @@ class ModelSetup(QObject):
 
         def failed(error: Exception) -> None:
             self._launch_busy = False
-            self._launch_status, self._launch_failed = tr("Не изменено: {error}", error=error), True
+            self._launch_status, self._launch_failed = tr("Не изменено: {error}", error=plain(str(error))), True
+            self._launch_more = (self._launch_status, hub_words(str(error)))
             self.changed.emit()
 
         self.app.call_or_fail(lambda: self.app.client.strata_settings(ref, changes), done, failed)
@@ -901,20 +949,19 @@ class ModelSetup(QObject):
         return preset_of(self._launch_draft, self._launch, self._vram_mib, self._reserve_gib)
 
     def llama_seen(self, reachable: bool | None) -> None:
-        """The status bar's look at llama-swap (system.status): the line «Записано, но не проверено: llama-swap не
-        отвечает» stood till the next click even once it answered again (portion 8, step 7; DirectorIssues 47). Now,
-        while the line is still that, llama-swap down and then up says so."""
+        """The window's look at llama-swap (system.status): the line «Записано, но не проверено: …» stood till the
+        next click even once it answered again (portion 8, step 7; DirectorIssues 47). Now, while the line is still
+        that, llama-swap down and then up says so - as the engine (193), the copy's path left to the hub's log."""
         if self._unanswered is None:
             return
-        line, backup = self._unanswered
-        if self._launch_status != line:  # something else was said meanwhile
+        if self._launch_status != self._unanswered:  # something else was said meanwhile
             self._unanswered = None
         elif reachable is False:
             self._seen_down = True
         elif reachable and self._seen_down:
             self._unanswered = None
-            self._launch_status = tr("Записано, llama-swap снова отвечает. Копия прежнего — {backup}. «Проверить "
-                                     "запуск» загрузит модель с новыми настройками.", backup=backup)  # fmt: skip
+            self._launch_status = tr("Записано, движок снова отвечает. «Проверить запуск» загрузит модель с новыми "
+                                     "настройками.")  # fmt: skip
             self.changed.emit()
 
     @Property(bool, notify=changed)
@@ -936,6 +983,7 @@ class ModelSetup(QObject):
                                               self._reserve_gib)  # fmt: skip
             self._launch_status, self._launch_failed = "", False
             self.changed.emit()
+            self.launchFieldsChanged.emit(True)
 
     @Property(str, notify=changed)
     def launchVerdict(self) -> str:
@@ -976,6 +1024,12 @@ class ModelSetup(QObject):
     def launchStatus(self) -> str:
         return self._launch_status
 
+    @Property(str, notify=changed)
+    def launchMore(self) -> str:
+        """«Подробнее» of the launch's line (193б): the hub's refusal as it said it - while that line stands."""
+        line, more = self._launch_more
+        return more if line == self._launch_status else ""
+
     @Property(bool, notify=changed)
     def launchFailed(self) -> bool:
         return self._launch_failed
@@ -992,6 +1046,7 @@ class ModelSetup(QObject):
         model = self.app.models.get(model_id) or {}
         self._launch, self._launch_draft, self._launch_status, self._launch_failed = {}, {}, "", False
         self._strata_draft, self._config_problem = {}, ""
+        self.launchFieldsChanged.emit(True)  # another model: the fields empty till its launch is read
         self._launch_asked = model.get("provider", model_id.partition("/")[0]) == "llama-swap"
         if not self._launch_asked:
             return
@@ -1006,8 +1061,10 @@ class ModelSetup(QObject):
             self._vram_mib = listing.get("vram_total_mib")
             self._reserve_gib = listing.get("vram_reserve_gib")
             self._config_problem = listing.get("problem") or ""
+            self._config_path = listing.get("path") or ""
             self._launch_asked = False
             self.changed.emit()
+            self.launchFieldsChanged.emit(True)
 
         def failed(_error: Exception) -> None:
             if self._model == model_id:
@@ -1052,7 +1109,7 @@ class ModelSetup(QObject):
                 self.changed.emit()
 
         self.app._ask(tr("Модель сейчас отвечает"),
-                      tr("Она отвечает в чате «{chats}». Если записать сейчас, llama-swap перезапустит модель, и ответ "
+                      tr("Она отвечает в чате «{chats}». Если записать сейчас, движок перезапустит модель, и ответ "
                          "оборвётся на полуслове. Можно дождаться конца ответа и записать потом.",
                          chats="», «".join(chats)),
                       tr("Записать сейчас"), decide)  # fmt: skip
@@ -1083,7 +1140,7 @@ class ModelSetup(QObject):
 
     def _write_launch(self, model_id: str, ref: str, changes: dict[str, Any]) -> None:
         self._launch_busy, self._launch_failed = True, False
-        self._launch_status = tr("Записываю в config.yaml и жду, что llama-swap его перечитает…")
+        self._launch_status = tr("Записываю настройки запуска и жду, что движок их перечитает…")
         self.changed.emit()
 
         def done(result: dict[str, Any]) -> None:
@@ -1091,27 +1148,27 @@ class ModelSetup(QObject):
             if self._model == model_id:
                 self._launch = next((m for m in result.get("models") or [] if m["id"] == ref), self._launch)
                 self._launch_draft = launch_draft(self._launch)
+            # (193) the engine in AFO's words; the copy of the file before - its path - is the hub's log's: the row
+            # «Записать настройки запуска» says the earlier ones stay as a copy
             if result.get("verified"):
-                self._launch_status = tr(
-                    "Записано, llama-swap перечитал конфиг. Копия прежнего — {backup}. «Проверить "
-                    "запуск» загрузит модель с новыми настройками.",
-                    backup=result.get("backup"),
-                )
-            else:
-                self._launch_status = tr("Записано, но не проверено: {problem}. Копия прежнего — {backup}. «Проверить "
-                                         "запуск» загрузит модель с новыми настройками.", problem=result.get("problem"),
-                                         backup=result.get("backup"))  # fmt: skip
+                self._launch_status = tr("Записано, движок перечитал настройки. «Проверить запуск» загрузит модель с "
+                                         "новыми настройками.")  # fmt: skip
+            else:  # the hub says «not verified» only when llama-swap does not answer (hub/api/llama.py); else 502
+                self._launch_status = tr("Записано, но не проверено: движок не отвечает. «Проверить запуск» загрузит "
+                                         "модель с новыми настройками.")  # fmt: skip
                 # the line goes once llama-swap answers again (portion 8, step 7) - from a «не отвечает» seen
                 # after it, not from a look older than the write
-                self._unanswered = (self._launch_status, str(result.get("backup") or ""))
+                self._unanswered = self._launch_status
                 self._seen_down = self.app.llama_reachable is False
             self._launch_failed = False
             self.changed.emit()
+            self.launchFieldsChanged.emit(False)  # as written; the field typed in meanwhile keeps what it has
             self.app.load_models()
 
-        def failed(error: Exception) -> None:
+        def failed(error: Exception) -> None:  # the hub's refusal in plain words, as it said it under «Подробнее»
             self._launch_busy = False
-            self._launch_status, self._launch_failed = tr("Не записано: {error}", error=error), True
+            self._launch_status, self._launch_failed = tr("Не записано: {error}", error=plain(str(error))), True
+            self._launch_more = (self._launch_status, hub_words(str(error)))
             self.changed.emit()
 
         self.app.call_or_fail(lambda: self.app.client.change_llama_model(ref, changes), done, failed)
@@ -1131,19 +1188,23 @@ class ModelSetup(QObject):
             if result.get("over"):  # it answered from the shared memory the video card's driver lent it (stage 28)
                 said += tr(". Не поместилась в видеопамять и ответила из общей памяти — в разы медленнее. Оценка: "
                            "{estimate}", estimate=result["over"])  # fmt: skip
-            if result.get("restored"):
-                said += tr(". Модель не запустилась — конфиг возвращён из {backup}", backup=result["restored"])
+            if result.get("restored"):  # (193) the copy it came back from - its path - is the hub's log's; that it
+                # did not start the line has said already, in plain words (193б)
+                said += tr(". Прежние настройки запуска возвращены")
                 if self._model == model_id:
                     self._load_launch(model_id)
             if result.get("not_restored"):  # ВО15: nothing was put back, and the hub says why - shown, not dropped
-                said += ". " + tr("Прежние настройки не вернулись: {why}", why=result["not_restored"])
+                said += ". " + tr("Прежние настройки не вернулись: {why}", why=plain(result["not_restored"]))
             self._launch_status = said
+            own = (hub_words(result.get(key) or "") for key in ("error", "not_restored"))
+            self._launch_more = (said, "\n".join(filter(None, own)))
             self._launch_failed = not result.get("ok") or bool(result.get("restored") or result.get("over"))
             self.changed.emit()
 
         def failed(error: Exception) -> None:
             self._launch_busy = False
-            self._launch_status, self._launch_failed = tr("Не проверено: {error}", error=error), True
+            self._launch_status, self._launch_failed = tr("Не проверено: {error}", error=plain(str(error))), True
+            self._launch_more = (self._launch_status, hub_words(str(error)))
             self.changed.emit()
 
         self.app.call_or_fail(lambda: self.app.client.trial_llama_model(ref), done, failed)
@@ -1157,8 +1218,23 @@ class ModelSetup(QObject):
             model = self.app.models.get(model_id)
             shown = model["name"] if model else (tr("{model} — сейчас нет", model=model_id) if model_id
                                                  else tr("не задана"))  # fmt: skip
-            out.append({"id": role, "name": tr(name), "hint": tr(hint), "model": model_id, "modelName": shown})
+            warning = self._unfit.get(model_id, "") if role == FILL_ROLE and model_id else ""
+            out.append({"id": role, "name": tr(name), "hint": tr(hint), "model": model_id, "modelName": shown,
+                        "warning": warning})  # fmt: skip
         return out
+
+    def _ask_fit(self) -> None:
+        """(Н4) The model of «Дописывание кода» as the roles have it now - asked of the hub (its file's header): one
+        not trained to fill code in is said under the role, the choice stays. Silent when the hub does not answer."""
+        model_id = (self._draft.get("roles") or {}).get(FILL_ROLE, "")
+        if not model_id or self.app.client is None:
+            return
+
+        def done(result: dict[str, Any]) -> None:
+            self._unfit[model_id] = str(result.get("warning") or "")
+            self.changed.emit()
+
+        self.app.bg.run(lambda: self.app.client.fill_check(model_id), done, lambda _e: None)
 
     @Property(list, notify=choicesChanged)
     def roleChoices(self) -> list:
@@ -1175,7 +1251,9 @@ class ModelSetup(QObject):
             self._draft = {**self._draft, "roles": {**(self._draft.get("roles") or {}), role: model_id}}
             if not model_id:
                 self._draft["roles"].pop(role, None)
-            self.changed.emit()
+            self._drafted()
+            if role == FILL_ROLE:
+                self._ask_fit()
 
     @Property(list, notify=changed)
     def budgetFields(self) -> list:
@@ -1262,6 +1340,15 @@ class ModelSetup(QObject):
     def tuneText(self) -> str:
         return tune_text(self._tune, self._tune_id(), unified=bool(self.app.status.get("unified")))
 
+    def _result(self) -> dict[str, Any]:
+        return (self._tune.get("results") or {}).get(self._tune_id()) or {}
+
+    @Property(str, notify=tuneChanged)
+    def tuneMore(self) -> str:
+        """«Подробнее» of the tuning's line (193б): a failure as the hub said it («llama-bench не смог: …»)."""
+        result = self._result()
+        return hub_words(result.get("error") or "") if result.get("status") == "failed" else ""
+
     @Property(str, notify=changed)
     def tuneTone(self) -> str:
         result = (self._tune.get("results") or {}).get(self._tune_id()) or {}
@@ -1286,6 +1373,15 @@ class ModelSetup(QObject):
     def specTone(self) -> str:
         return spec_text(self._tune, self._tune_id(), self._launch, self._drafting)[1]
 
+    @Property(str, notify=draftingChanged)
+    def specMore(self) -> str:
+        """«Подробнее» of the guessing ahead's line (193б): its draft's or its measure's failure as the hub said it."""
+        drafting = self._drafting
+        if drafting.get("model_id") == self._tune_id() and drafting.get("error"):
+            return hub_words(drafting["error"])
+        spec = self._result().get("spec") or {}
+        return hub_words(spec.get("error") or "") if spec.get("status") == "failed" else ""
+
     @Property(str, notify=changed)
     def moeText(self) -> str:
         return moe_text(self._tune, self._tune_id(), self._launch)[0]
@@ -1293,6 +1389,12 @@ class ModelSetup(QObject):
     @Property(str, notify=changed)
     def moeTone(self) -> str:
         return moe_text(self._tune, self._tune_id(), self._launch)[1]
+
+    @Property(str, notify=changed)
+    def moeMore(self) -> str:
+        """«Подробнее» of the experts' line (193б): their measure's failure as the hub said it."""
+        moe = self._result().get("moe") or {}
+        return hub_words(moe.get("error") or "") if moe.get("status") == "failed" else ""
 
     @Property(bool, notify=changed)
     def specOn(self) -> bool:
@@ -1410,9 +1512,14 @@ class ModelSetup(QObject):
         own = [{"id": v, "name": label} for v, label in presenter.efforts(presenter.model_efforts(model))]
         return [{"id": "", "name": tr("как в чате")}, *own]
 
-    @Property("QVariantMap", notify=changed)
+    @Property("QVariantMap", notify=fieldsChanged)
     def draft(self) -> dict:
         return self._draft
+
+    def _drafted(self, *, whole: bool = False) -> None:
+        """The draft changed: the sheet redrawn, its fields set (`fieldsChanged`)."""
+        self.changed.emit()
+        self.fieldsChanged.emit(whole)
 
     @Property(bool, notify=changed)
     def dirty(self) -> bool:
@@ -1433,6 +1540,12 @@ class ModelSetup(QObject):
     @Property(str, notify=changed)
     def checkText(self) -> str:
         return self._check
+
+    @Property(str, notify=changed)
+    def checkMore(self) -> str:
+        """«Подробнее» of the check's line (193б): the hub's refusal as it said it, while that line stands."""
+        line, more = self._check_more
+        return more if line == self._check else ""
 
     @Property(bool, notify=changed)
     def checkFailed(self) -> bool:
@@ -1479,7 +1592,7 @@ class ModelSetup(QObject):
 
         def failed(error: Exception) -> None:
             self._probing = False
-            self._probe = (model_id, tr("Не проверено: {error}", error=error), True)
+            self._probe = (model_id, tr("Не проверено: {error}", error=plain(str(error))), True)
             self.changed.emit()
 
         self.app.call_or_fail(lambda: self.app.client.probe_tools(model_id), done, failed)
@@ -1501,35 +1614,53 @@ class ModelSetup(QObject):
     def _hub_id(self) -> str:
         return "" if self._model == GENERAL else self._model
 
-    def _show(self, info: dict[str, Any]) -> None:
+    def _show(self, info: dict[str, Any], *, whole: bool = True, keep: dict[str, Any] | None = None) -> None:
+        """The hub's settings of the open model as its draft; `keep` - fields changed since they were sent, over them
+        (the settings' audit, Н28); `whole` - see `fieldsChanged`."""
         self._info = info
         self._saved = draft_of(info.get("settings") or {})
-        self._draft = dict(self._saved)
-        self._error = ""
+        self._draft = {**self._saved, **(keep or {})}
+        self._error, self._unread = "", ""
         self._loading = False
-        self.changed.emit()
+        self._drafted(whole=whole)
         self.choicesChanged.emit()
+        if self._model == GENERAL:  # the roles shown: their completion model's words (Н4)
+            self._ask_fit()
+
+    @Property(bool, notify=changed)
+    def unread(self) -> bool:
+        """The open model's settings were not read: nothing to save (the settings' audit, Н24)."""
+        return bool(self._unread)
 
     @Slot(str)
     def open(self, model_id: str) -> None:
-        """A model's settings (GENERAL: the general row; '': the chat's model)."""
+        """A model's settings (GENERAL: the general row; '': the chat's model). Another model than the one shown: its
+        fields are emptied at once - the other's draft stayed when the hub did not answer, and «Сохранить» wrote it
+        into this model (the settings' audit, Н24)."""
         wanted = model_id or self.app.modelId or GENERAL
         if wanted != GENERAL and wanted not in self.app.models:
             wanted = GENERAL
+        another = wanted != self._model  # the same model read again (changed elsewhere): what is typed stays
+        if another:
+            self._info, self._saved = {}, draft_of({})
+            self._draft = dict(self._saved)
         self._model, self._check, self._check_failed, self._loading = wanted, "", False, True
+        self._unread = ""
         hub_id = self._hub_id()
         self._load_launch(wanted)
         self._load_tune()
         self._load_drafting()
-        self.changed.emit()
+        self._drafted(whole=another)
 
         def show(info: dict[str, Any]) -> None:
             if self._hub_id() == hub_id:
-                self._show(info)
+                self._show(info, whole=another)
 
         def failed(error: Exception) -> None:
-            self._loading = False
-            self._error = tr("Настройки не прочитаны: {error}", error=error)
+            if self._hub_id() != hub_id:  # another model opened since: its own answer says
+                return
+            self._loading, self._unread = False, str(error)
+            self._error = tr(UNREAD, error=error)
             self.changed.emit()
 
         self.app.call_or_fail(lambda: self.app.client.model_settings(hub_id), show, failed)
@@ -1542,13 +1673,13 @@ class ModelSetup(QObject):
         if name in NUMBERS:
             self._draft["preset"] = ""  # a number of one's own: no longer the preset
         self._error = ""
-        self.changed.emit()
+        self._drafted()
 
     @Slot(str, bool)
     def setFlag(self, name: str, value: bool) -> None:
         if isinstance(BLANK.get(name), bool):
             self._draft = {**self._draft, name: value}
-            self.changed.emit()
+            self._drafted()
 
     @Slot(str)
     def applyPreset(self, preset: str) -> None:
@@ -1557,27 +1688,34 @@ class ModelSetup(QObject):
             return
         taken = set(self._info.get("accepts") or [])
         self._draft = {**self._draft, **{k: shown(v) for k, v in values.items() if k in taken}, "preset": preset}
-        self.changed.emit()
+        self._drafted(whole=True)
 
     @Slot()
     def discard(self) -> None:
         self._draft = dict(self._saved)
         self._error = ""
-        self.changed.emit()
+        self._drafted(whole=True)
 
     @Slot()
     def save(self) -> None:
+        if self._unread:  # what the fields hold is not this model's settings: nothing is written over them (Н24)
+            self._error = tr(UNREAD, error=self._unread)
+            self.changed.emit()
+            return
         try:
             settings = settings_of(self._draft, self.accepts, general=self._model == GENERAL)
-        except ValueError as exc:
+        except (ValueError, OverflowError) as exc:  # a number too big for an integer is a refusal too, not silence
             self._error = str(exc)
             self.changed.emit()
             return
-        hub_id = self._hub_id()
+        hub_id, sent = self._hub_id(), dict(self._draft)
 
         def done(info: dict[str, Any]) -> None:
             if self._hub_id() == hub_id:
-                self._show(info)
+                # what was changed while the save went stays, unsaved: the answer put the draft back to what had been
+                # sent (the settings' audit, Н28); a field being typed in keeps its words (`whole` False)
+                later = {key: value for key, value in self._draft.items() if value != sent.get(key)}
+                self._show(info, whole=False, keep=later)
             self.app.flash(tr("Сохранено: «{name}», версия {version}", name=self.title, version=info.get("version")))
             self.app.load_models()  # the picker shows the new name, hides a hidden one; the roles come again
 
@@ -1616,11 +1754,13 @@ class ModelSetup(QObject):
             self._checking = False
             if self._model == model_id:
                 self._check, self._check_failed = check_text(result), not result.get("ok")
+                self._check_more = (self._check, hub_words(result.get("error") or ""))
             self.changed.emit()
 
         def failed(error: Exception) -> None:
             self._checking = False
-            self._check, self._check_failed = tr("Не проверено: {error}", error=error), True
+            self._check, self._check_failed = tr("Не проверено: {error}", error=plain(str(error))), True
+            self._check_more = (self._check, hub_words(str(error)))
             self.changed.emit()
 
         self.app.call_or_fail(lambda: self.app.client.check_model(model_id), done, failed)

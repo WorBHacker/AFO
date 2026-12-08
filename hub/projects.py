@@ -7,16 +7,22 @@ status, log and diff never take the index lock (GIT_OPTIONAL_LOCKS=0), so they d
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
+import re
 import sqlite3
 import subprocess
 import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from types import EllipsisType
 from typing import Any
 
+import psutil
+
 from common import hardlinks, samepath
+from common.i18n import tr
 
 from .db import utc_now
 from .secret_filter import is_secret_file
@@ -39,6 +45,18 @@ _NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 class ProjectError(Exception):
     """Something about a project or a path in it is wrong; the message is fit to show."""
+
+
+class GitSilent(ProjectError, subprocess.TimeoutExpired):
+    """git did not answer in its time - a hook that hangs, a huge folder with no .gitignore (the «Проекты» audit,
+    finding 1). A ProjectError, so whoever shows a project's errors in words (a model's tool, the window's requests,
+    the chat's context) shows this one too - and still the TimeoutExpired the older callers of `git` catch."""
+
+    def __init__(self, what: str, timeout: float):
+        subprocess.TimeoutExpired.__init__(self, f"git {what}".strip(), timeout)
+
+    def __str__(self) -> str:
+        return f"git did not answer in {self.timeout:g} s ({self.cmd})"
 
 
 @dataclass(frozen=True)
@@ -86,8 +104,14 @@ def normalize_root(path: str) -> Path:
     return root
 
 
-def add_project(conn: sqlite3.Connection, path: str, name: str = "") -> Project:
+def add_project(conn: sqlite3.Connection, path: str, name: str = "", *, own: bool = False) -> Project:
+    """A folder becomes a project. Never the hub's data folder or a folder in it (the «Проекты» audit, finding 7): a
+    project rooted there has nothing closed in it (`private`) - a model would read the log and list the tokens.
+    `own`: the hub's own copy that lives there (the proving ground's), a project of its own by design."""
     root = normalize_root(path)
+    if not own and HUB_DATA is not None and root.is_relative_to(HUB_DATA):
+        raise ProjectError(tr("папка данных AFO и папки внутри неё не добавляются проектом: в них база, ключи и "
+                              "журналы самой AFO"))  # fmt: skip
     if conn.execute("SELECT 1 FROM projects WHERE path = ? COLLATE NOCASE", (str(root),)).fetchone():
         raise ProjectError(f"already a project: {root}")
     project_id = uuid.uuid4().hex[:12]
@@ -176,15 +200,44 @@ def keep_private(folder: Path) -> None:
 
 def secret_file(root: Path, rel: str) -> bool:
     """A secret file (D10) by the name asked for, or by the file it really is: a link named notes.txt that leads to
-    .env is .env, and so is a hard link of it (`linked_secret`). A path that leads nowhere is not one here - reading
-    it says why."""
+    .env is .env, and so is a hard link of it (`linked_secret`) - and a file in the folder it really is in (ВО75): a
+    folder link `k` to the project's `.kube` made `k/config` an ordinary name. A path that leads nowhere is not one
+    here - reading it says why."""
     if is_secret_file(rel):
         return True
     try:
         target = resolve_inside(root, rel)
-        return is_secret_file(target.name) or linked_secret(target)
-    except ProjectError, OSError:
+        inside = target.relative_to(root.resolve()).as_posix()
+        return is_secret_file(target.name) or is_secret_file(inside) or linked_secret(target)
+    except ProjectError, OSError, ValueError:
         return False
+
+
+_DIFF_NAME = re.compile(r"^(?:rename|copy) (?:from|to) (.+)$|^(?:---|\+\+\+) [ab]/(.+?)\t?$", re.M)
+
+
+def _diff_names(section: str) -> set[str]:
+    """Every name a file has in its section of a git diff: the one before and the one after a rename (`diff --git
+    a/X b/Y`, `rename from` / `rename to`, `--- a/X` / `+++ b/Y`)."""
+    head = section.split("\n@@", 1)[0]
+    names = {a or b for a, b in _DIFF_NAME.findall(head)}
+    first = head.split("\n", 1)[0].removeprefix("diff --git ")
+    if match := re.match(r"a/(.+?) b/", first):  # a name may hold spaces: up to " b/"
+        names.add(match.group(1))
+    if first.startswith("a/") and " b/" in first:
+        half = (len(first) - 5) // 2  # not renamed: "a/<name> b/<name>", whatever the name holds
+        if first == f"a/{first[2 : 2 + half]} b/{first[2 : 2 + half]}":
+            names.add(first[2 : 2 + half])
+        names.add(first.rsplit(" b/", 1)[1])
+    return names
+
+
+def diff_without_secrets(root: Path, diff: str) -> str:
+    """A git diff as a model may read it: the section of a secret file is left out whole (D10) - secret by any name
+    it has there, so a file renamed into `.env` and changed does not come with its lines (the «Проекты» audit,
+    finding 8: only the first name was asked). The rest is the caller's to filter (`clean`)."""
+    sections = re.split(r"(?=^diff --git )", diff, flags=re.M)
+    return "".join(s for s in sections if not any(secret_file(root, name) for name in _diff_names(s)))
 
 
 def linked_secret(path: Path, nlink: int | None = None) -> bool:
@@ -222,22 +275,52 @@ def _rel(root: Path, path: Path) -> str:
 def git(
     root: Path,
     *args: str,
-    timeout: float = GIT_TIMEOUT_S,
+    timeout: float | None = None,
     input: bytes | None = None,
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """The one way the hub runs git (D46): reads never take the index lock, git never asks for a password, its
-    messages are in English, and a path with Cyrillic in it comes back as it is, not as "\\320\\276..."."""
+    messages are in English, and a path with Cyrillic in it comes back as it is, not as "\\320\\276...". A git that
+    does not answer in `timeout` (GIT_TIMEOUT_S when none is given) is GitSilent."""
     env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C.UTF-8", **(env or {})}
-    return subprocess.run(
-        ["git", "-C", str(root), "-c", "core.quotepath=false", *args],
-        input=input,
-        capture_output=True,
-        timeout=timeout,
+    limit = GIT_TIMEOUT_S if timeout is None else timeout
+    command = ["git", "-C", str(root), "-c", "core.quotepath=false", *args]
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE if input is not None else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         env=env,
         creationflags=_NO_WINDOW,
-        check=False,
     )
+    try:
+        out, err = process.communicate(input, timeout=limit)
+    except subprocess.TimeoutExpired as exc:
+        # (the small leftovers, Х2) not subprocess.run: it kills git and then waits for its pipes with no limit, and a
+        # hook git started (core.fsmonitor, a hook that hangs) holds them - git and what it started end here, and
+        # what still holds a pipe is not waited for past a second (its reading threads end with the pipe)
+        _end_tree(process.pid)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.communicate(timeout=1.0)
+        raise GitSilent(args[0] if args else "", limit) from exc
+    except BaseException:
+        _end_tree(process.pid)
+        raise
+    return subprocess.CompletedProcess(command, process.returncode, out, err)
+
+
+def _end_tree(pid: int) -> None:
+    """git and the programs it started, children first (git's own daemons are left alone while git answers: this is
+    only for a git past its time)."""
+    try:
+        top = psutil.Process(pid)
+        tree = [top, *top.children(recursive=True)]
+    except psutil.Error:
+        return
+    for process in reversed(tree):
+        with contextlib.suppress(psutil.Error):
+            process.kill()
+    psutil.wait_procs(tree, timeout=2.0)
 
 
 def is_repo(root: Path) -> bool:
@@ -280,17 +363,26 @@ def _in_cache(path: str) -> bool:
     return any(part in CACHES for part in path.split("/")[:-1])
 
 
-def tree(root: Path, rel: str = "") -> list[dict[str, Any]]:
-    """One folder's entries, folders first: name, path (relative, posix), dir, size. What .gitignore hides is left
-    out, and so is a cache folder git keeps nothing of (31.4: a project with no .gitignore showed `__pycache__`);
-    outside git, well-known noise (node_modules, .venv, caches) is."""
-    folder = resolve_inside(root, rel)
-    if not folder.is_dir():
-        raise ProjectError(f"not a folder: {rel or '.'}")
+def shown_files(root: Path) -> set[str] | None:
+    """The files of a project its tree shows, as git has them: not what .gitignore hides, nor a cache folder git
+    keeps nothing of (31.4: a project with no .gitignore showed `__pycache__`). None outside git. Asked once for a
+    listing of several folders (`tree`'s `shown`): each folder asked git anew - whether it is a repository, then all
+    its files (the «Проекты» audit, finding 10)."""
     visible = _git_visible(root)
     if visible is not None and any(_in_cache(p) for p in visible):
         tracked = _git_tracked(root)
         visible = {p for p in visible if p in tracked or not _in_cache(p)}
+    return visible
+
+
+def tree(root: Path, rel: str = "", *, shown: set[str] | EllipsisType | None = ...) -> list[dict[str, Any]]:
+    """One folder's entries, folders first: name, path (relative, posix), dir, size. What .gitignore hides is left
+    out, and so is a cache folder git keeps nothing of; outside git, well-known noise (node_modules, .venv, caches)
+    is. `shown`: `shown_files(root)`, when the caller lists several folders - else git is asked here."""
+    folder = resolve_inside(root, rel)
+    if not folder.is_dir():
+        raise ProjectError(f"not a folder: {rel or '.'}")
+    visible = shown_files(root) if shown is ... else shown
     prefix = _rel(root, folder)
     prefix = f"{prefix}/" if prefix else ""
     shown_dirs: set[str] = set()  # sub-folders that hold at least one file git shows
@@ -319,6 +411,17 @@ def tree(root: Path, rel: str = "") -> list[dict[str, Any]]:
             entries.append({"name": entry.name, "path": path, "dir": is_dir, "size": size, "secret": secret})
     entries.sort(key=lambda e: (not e["dir"], e["name"].casefold()))
     return entries
+
+
+def trees(root: Path, rels: list[str]) -> dict[str, list[dict[str, Any]]]:
+    """Several folders' entries with git asked once: the window's tree with its open folders. One that is not there
+    (closed on the disk meanwhile), or leads out of the project, is left out."""
+    shown = shown_files(root)
+    found = {}
+    for rel in rels:
+        with contextlib.suppress(ProjectError, OSError):
+            found[rel] = tree(root, rel, shown=shown)
+    return found
 
 
 def read_file(root: Path, rel: str, max_bytes: int = MAX_READ_BYTES) -> dict[str, Any]:

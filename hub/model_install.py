@@ -53,6 +53,7 @@ from common.llama_memory import (
     MAC_RAM_RESERVE_GIB,
     MAC_RESERVE_GIB,
     RAM_RESERVE_GIB,
+    RESERVE_BOUNDS,
     RESERVE_GIB,
     card_reserve,
     draft_load,
@@ -64,7 +65,7 @@ from common.llama_memory import (
 )
 from common.paths import NAME, engines_home, models_home
 
-from . import engines, hf, llama_config, runtimes, store, strata, visual
+from . import cancelling, engines, hf, llama_config, runtimes, store, strata, visual
 from .db import utc_now
 from .gpu_card import GIVEN_WORDS, TRIAL, GpuCard, Played, Quiet, named
 from .model_scan import SPLIT, ollama_names
@@ -108,7 +109,7 @@ BUSY_SLACK_GIB = 0.5  # the desktop holding a little more video memory than its 
 RESERVE_SETTING = "install.reserve"
 DEFAULT_RESERVE = {"vram_gib": RESERVE_GIB, "ram_gib": RAM_RESERVE_GIB}  # a card of its own memory, or none
 MAC_RESERVE = {"vram_gib": MAC_RESERVE_GIB, "ram_gib": MAC_RAM_RESERVE_GIB}  # M2.2: macOS and the programs, in the RAM
-RESERVE_BOUNDS = {"vram_gib": (0.0, 8.0), "ram_gib": (0.0, 32.0)}
+# their bounds: RESERVE_BOUNDS (common)
 SPLIT_TTL_S = 900  # a model partly in RAM unloads after 15 minutes without requests
 # (45.5) llama-swap rereads a Strata model's block only once the Strata running it has ended - its chain takes seconds
 STRATA_RELOAD_S = 60.0
@@ -124,7 +125,10 @@ CARD_WAIT_S = 1.0  # how often a trial waiting for the graphics card looks again
 GAME_WORDS = N_("ждёт: на видеокарте игра {name}")  # a trial waiting for the quiet while a game is on the card (48.9б5)
 # ... or another program's model (after 45.5, the user's word «Ждать, как игру»): its name and what it holds
 OTHER_WORDS = N_("ждёт: видеокарту занимает {name} — {gib} ГБ")
+# ... or a program that is no game drawing hard now («Стабилизация», portion 11: Telegram was «игра»)
+DRAWING_WORDS = N_("ждёт: {name} сейчас нагружает видеокарту")
 LEAVING_WAIT_S = 0.05  # how soon the worker looks again past an install a cancel is taking off the queue (ВО25)
+LEFT_S = 5.0  # a task of the installer still going this long after its cancel (told again meanwhile, ВО89): left
 ENGINE_WAIT_S = 2.0  # how often a model downloaded before the engine looks for it again (39.3)
 ENGINE_WAIT = N_("ждёт программу для локальных моделей: она скачивается")
 # a draft model guesses ahead for a model at least this many times its size (42.3): a larger one guesses too slowly to
@@ -189,9 +193,10 @@ MAC_VIDEO_SLOW = N_("только попробовать: десятки мин�
 # words, «Установить» refused
 FOREIGN_WORDS = {
     "amd": N_("не для этой видеокарты: формат для видеокарт AMD (ROCm), движок AFO его не читает"),
-    "other": N_("формат другой сборки llama.cpp — движок AFO его не читает"),
+    # (DirectorIssues 193б) said as the engine: «другой движок», not the program's name
+    "other": N_("формат для другого движка — движок AFO его не читает"),
     # (portion 9, step 4) what the first file's table of tensors says, read before the download
-    "removed": N_("формат весов, который llama.cpp больше не читает — движок AFO эту модель не прочтёт"),
+    "removed": N_("формат весов, который движок больше не читает — AFO эту модель не прочтёт"),
     "unknown": N_("формат весов, которого движок AFO не знает — эту модель он не прочтёт"),
 }
 
@@ -406,12 +411,14 @@ def reserve_save(conn, vram_gib: Any, ram_gib: Any) -> dict[str, float]:
 
 
 def card_words(other: dict[str, Any] | None) -> str:
-    """Why a trial waits for the card, by name (48.9б5; after 45.5): a game on it, or another program's model and what
-    it holds; '' - neither."""
+    """Why a trial waits for the card, by name (48.9б5; after 45.5): a game on it, a program drawing hard now (portion
+    11), or another program's model and what it holds; '' - none."""
     if not other:
         return ""
     if other.get("kind") == "game":
         return tr(GAME_WORDS, name=other.get("name") or "")
+    if other.get("kind") == "drawing":
+        return tr(DRAWING_WORDS, name=other.get("name") or "")
     return tr(OTHER_WORDS, name=other.get("name") or "", gib=decimal(f"{other.get('gib') or 0:g}"))
 
 
@@ -652,6 +659,16 @@ def _update(conn, job_id: str, **fields: Any) -> None:
     conn.execute(f"UPDATE model_installs SET {names} WHERE id = ?", (*fields.values(), job_id))
 
 
+def _cancelled(conn, job_id: str) -> bool:
+    """An install «cancelled» - only while it is not in the config or gone already: whether it was."""
+    changed = conn.execute(
+        "UPDATE model_installs SET status = 'cancelled', error = '', updated_at = ? WHERE id = ? AND status NOT IN "
+        "('done', 'added', 'cancelled', 'removed')",
+        (utc_now(), job_id),
+    )
+    return changed.rowcount == 1
+
+
 def sound_of(row: dict[str, Any], sets: list[dict[str, Any]]) -> str:
     """What an install's row says of sound (52.4): "on" - a video model with its audio VAE among its files; "add" -
     one installed without, whose family in the catalog has the file now: «Добавить звук»; "" - nothing to say."""
@@ -755,6 +772,11 @@ class Installer:
         # beside it by `_seeing`); put off as by a senior
         self._played: Played | None = None
         self._seeing: asyncio.Task | None = None
+        # «Запустить сейчас» («Стабилизация», portion 11): the trials it may start - waiting for a game, a program
+        # drawing, another's model or the quiet (`forcible`, in their rows) -, and those it started: they wait for none
+        # of these and their answers are taken, to the trial's end (`_forced`)
+        self.forcible: set[str] = set()
+        self._forced: set[str] = set()
         # a picture install choosing its files and a deletion counting who else names a file (47.3): one at a time
         self._files = asyncio.Lock()
         # the engine on its way (39.3: the scanner, the wizard): an install waits for it, not a 409; set by the server
@@ -764,6 +786,7 @@ class Installer:
         self._cancel: dict[str, threading.Event] = {}
         self._wanted: dict[str, str] = {}  # job -> "paused" | "cancelled", what a stopped download becomes
         self._leaving: set[str] = set()  # installs a cancel is taking away (ВО25): the worker begins none of them
+        self._pausing: set[str] = set()  # installs a pause is looking at (ВО91): nor these
         self._clients: dict[str, Any] = {}  # job -> who started it (the trial is recorded as theirs)
         self._repos: dict[str, tuple[float, dict[str, Any]]] = {}
         self._headers: dict[tuple[str, str], dict[str, Any] | None] = {}
@@ -871,6 +894,7 @@ class Installer:
                 store.rename_model_references(conn, f"llama-swap/{row['model_id']}", f"llama-swap/{model_id}")
 
         await self._db.acall(apply)
+        await self._drafts_follow({row["model_id"]: model_id for row, model_id, _name in new_ids})
         for row, model_id, _name in new_ids:
             if self.on_renamed is not None:
                 await self.on_renamed(row["model_id"], model_id)
@@ -919,15 +943,9 @@ class Installer:
         # a «stop» of its own nobody had set - its download began as the hub was leaving, in a thread that is not
         # cancelled; one left in the queue is the next start's (`start`: «Продолжить»)
         self._stopping = True
-        if self._naming is not None:
-            self._naming.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await self._naming
+        await cancelling.ended(self._naming, limit_s=LEFT_S)  # told again until it ends: a lost cancel held the stop
         self._draft_cancel.set()  # a draft's download: its part stays, the next «Ускорить» goes on with it
-        for task in list(self._speeding):
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+        await cancelling.ended(*self._speeding, limit_s=LEFT_S)  # (ВО89)
         for event in self._cancel.values():
             event.set()
         for job_id in self._cancel:
@@ -1209,6 +1227,19 @@ class Installer:
     async def _save_drafts(self) -> None:
         drafts = json.loads(json.dumps(self._drafts))
         await self._db.acall(lambda conn: _put_setting(conn, DRAFTS_SETTING, drafts))
+
+    async def _drafts_follow(self, renames: dict[str, str]) -> None:
+        """(ВО92) The drafts a renamed model waits for, and those it was helped by, under its new id: else its tuning
+        found no draft to measure, and the next look at the drafts saw no model of the config wait for one or be
+        helped by it - and deleted it from the disk."""
+        changed = False
+        for record in self._drafts.values():
+            for key in ("waiting", "helped"):
+                if any(m in renames for m in record.get(key, [])):
+                    record[key] = sorted({renames.get(m, m) for m in record[key]})
+                    changed = True
+        if changed:
+            await self._save_drafts()
 
     async def draft_paths(self, model_id: str, model_file: Path) -> list[Path]:
         """The drafts downloaded for this model whose tuning has not measured them yet (42.5; 44.8: each one) - the
@@ -1766,7 +1797,8 @@ class Installer:
     async def _publish(self, job_id: str) -> None:
         found = await self._db.acall(lambda conn: job(conn, job_id))
         if found is not None:
-            await self._bus.publish("install.changed", {"job": (await self.mark_lost([found]))[0]})
+            row = (await self.mark_lost([found]))[0]
+            await self._bus.publish("install.changed", {"job": {**row, "forcible": job_id in self.forcible}})
 
     async def _set(self, job_id: str, **fields: Any) -> None:
         if "done_bytes" in fields:  # a report sent before this write lands before it - a late one put the bar back
@@ -1822,13 +1854,13 @@ class Installer:
         root = self._root(spec, found["drives"])  # AFO's own `model` folder by default; too little room - said below
         folder = root / repo.replace("/", os.sep)
         _check_names(folder, files)  # ВО28: before anything is queued or written
-        try:
-            _check_room(folder, total)
+        try:  # (models step 12d) the disk and the config looked at off the loop: a slow disk holds no other request
+            await asyncio.to_thread(_check_room, folder, total)
         except OSError as exc:
             raise InstallError(tr("папка {folder} недоступна: {error}", folder=folder, error=exc.strerror or exc),
                                422) from exc  # fmt: skip
         try:
-            text = config_text()
+            text = await asyncio.to_thread(config_text)
             llama_config.server_command(text)  # no llama.cpp in the config: nothing to install into
         except InstallError, llama_config.ConfigError:
             if not self.engine_coming():
@@ -2066,6 +2098,7 @@ class Installer:
             root = Path(spec["folder"]).expanduser()
             if not root.is_absolute():
                 raise InstallError(tr("папка для моделей — полный путь"), 422)
+            _no_macro(root)
             return root
         if spec.get("drive"):
             drive = next((d for d in drives if d["letter"] == spec["drive"].upper()[:1]), None)
@@ -2080,8 +2113,13 @@ class Installer:
         lies, without a copy: «добавлена, не проверена» - its trial is the person's «Пробный запуск» (34.5, D57). Its
         files stay the person's: removing it never deletes them."""
         path = Path(spec["path"]).expanduser()
-        if not path.is_absolute() or not path.is_file() or path.suffix.lower() not in (".gguf", ""):
+        # the disk is looked at off the hub's loop - a sleeping disk or a network holds no other request (N1 г)
+        if (not path.is_absolute() or path.suffix.lower() not in (".gguf", "")
+                or not await asyncio.to_thread(path.is_file)):  # fmt: skip
             raise InstallError(tr("нет такого файла модели: {path}", path=spec["path"]), 422)
+        _no_macro(path)  # ВО76: its path goes into the block's `cmd` as it is - and its projector's
+        if spec.get("projector"):
+            _no_macro(spec["projector"])
         try:
             info = await asyncio.to_thread(model_info, path)
         except (GGUFError, OSError) as exc:
@@ -2097,21 +2135,28 @@ class Installer:
             await self._db.acall(lambda conn: _update(conn, same["id"], status="removed", own_files=0))
             await self._publish(same["id"])
         split = SPLIT.match(path.name)
-        parts = sorted(path.parent.glob(f"{split['stem']}-*-of-{split['parts']}.gguf")) if split else [path]
-        files = [{"path": p.name, "size": p.stat().st_size, "sha256": None, "role": "model", "done": True}
-                 for p in parts]  # fmt: skip
         lens = Path(spec["projector"]) if spec.get("projector") else None
-        if lens is not None:
-            if lens.parent != path.parent or not lens.is_file():
-                raise InstallError(tr("проектор картинок должен лежать рядом с моделью: {path}", path=lens), 422)
-            files.append({"path": lens.name, "size": lens.stat().st_size, "sha256": None, "role": "mmproj",
-                          "done": True})  # fmt: skip
+
+        def on_disk() -> list[dict[str, Any]]:  # the parts and the projector, their sizes - in a thread (N1 г)
+            parts = sorted(path.parent.glob(f"{split['stem']}-*-of-{split['parts']}.gguf")) if split else [path]
+            files = [{"path": p.name, "size": p.stat().st_size, "sha256": None, "role": "model", "done": True}
+                     for p in parts]  # fmt: skip
+            if lens is not None:
+                if lens.parent != path.parent or not lens.is_file():
+                    raise InstallError(tr("проектор картинок должен лежать рядом с моделью: {path}", path=lens), 422)
+                files.append({"path": lens.name, "size": lens.stat().st_size, "sha256": None, "role": "mmproj",
+                              "done": True})  # fmt: skip
+            return files
+
+        files = await asyncio.to_thread(on_disk)
         stem = split["stem"] if split else path.stem
         quant = hf.quant_of(path.name) or ""
-        text = config_text()
+        text = await asyncio.to_thread(config_text)  # (models step 12d) off the loop
         llama_config.server_command(text)  # no llama.cpp in the config: nothing to add into
-        # a blob added as a file, no name from the list: Ollama's own (36.1), else its header's
-        ollama = ollama_names().get(os.path.normcase(os.path.normpath(path)), "") if BLOB.fullmatch(stem) else ""
+        # a blob added as a file, no name from the list: Ollama's own (36.1), else its header's - its manifests read
+        # off the loop too
+        names = await asyncio.to_thread(ollama_names) if BLOB.fullmatch(stem) else {}
+        ollama = names.get(os.path.normcase(os.path.normpath(path)), "")
         named = spec.get("name") or ollama or (info.get("name") if BLOB.fullmatch(stem) else "") or stem
         model_id = llama_config.free_id(text, local_id(named))
         name = spec.get("name") or ollama or info.get("name") or stem
@@ -2154,18 +2199,38 @@ class Installer:
         return found
 
     async def pause(self, job_id: str) -> dict[str, Any]:
-        found = await self._get(job_id)
-        # in the worker's hands (`_cancel` has it) it is told, and the worker writes «paused» when it hears: one
-        # «в очереди» there waits for the engine (39.3), and that wait wrote «queued» over a «paused» written past it
-        # (ВО31) - the engine in, a paused model was installed
-        if found["status"] in ("queued", "downloading") and job_id in self._cancel:
-            self._wanted[job_id] = "paused"
-            self._cancel[job_id].set()
-        elif found["status"] == "queued":
-            await self._set(job_id, status="paused", error="")
-        else:
-            raise InstallError(tr("приостановить можно только загрузку"))
+        # the worker begins none it reads while a pause looks at it (ВО91, as `_leaving` for a cancel): it read the
+        # row «в очереди», the pause - not the worker's yet - wrote «paused» past it, and the worker wrote «загружается»
+        # over it with the row it had read; the model was installed
+        self._pausing.add(job_id)
+        try:
+            found = await self._get(job_id)
+            # in the worker's hands (`_cancel` has it) it is told, and the worker writes «paused» when it hears: one
+            # «в очереди» there waits for the engine (39.3), and that wait wrote «queued» over a «paused» written past
+            # it (ВО31) - the engine in, a paused model was installed
+            if found["status"] in ("queued", "downloading") and job_id in self._cancel:
+                self._wanted[job_id] = "paused"
+                self._cancel[job_id].set()
+            elif found["status"] == "queued":
+                await self._set(job_id, status="paused", error="")
+            else:
+                raise InstallError(tr("приостановить можно только загрузку"))
+        finally:
+            self._pausing.discard(job_id)
         return await self._get(job_id)
+
+    async def now(self, job_id: str) -> dict[str, Any]:
+        """«Запустить сейчас» (portion 11; the user's word «нужно добавить принудительный запуск»): a trial waiting for
+        a game, a program drawing, another's model or the quiet goes at once, and its answer is taken - 48.9б4 is not
+        for it - to its end, after a senior's stop too. The person's card, a chat and the Studio still go first."""
+        await self._get(job_id)
+        if job_id not in self.forcible:
+            raise InstallError(tr("запустить сейчас можно только пробный запуск, который ждёт игру, другую программу "
+                                  "или тишину на видеокарте"))  # fmt: skip
+        self._forced.add(job_id)
+        self.forcible.discard(job_id)
+        await self._publish(job_id)
+        return {**await self._get(job_id), "forcible": False}
 
     async def resume(self, job_id: str, client: Any) -> dict[str, Any]:
         """«Продолжить», «Повторить» - and «Вернуть в llama-swap» (34.4): a model whose block is gone from the config
@@ -2275,12 +2340,22 @@ class Installer:
         if job_id in self._cancel:
             self._wanted[job_id] = "cancelled"
             self._cancel[job_id].set()
+            # ВО69: heard at the worker's next point where nothing is half-written (`_going`), and its trial's question
+            # let go now - a picture model's takes minutes (the worker runs one install at a time: the question is its)
+            if self._asking is not None:
+                self._asking.cancel()
             return found
         # not the worker's now, and never from here on (ВО25): it passes over an install that is leaving (`_work`),
         # and takes no row that is not queued - off the queue first, the config and the files take their time
         self._leaving.add(job_id)
         try:
-            await self._db.acall(lambda conn: _update(conn, job_id, status="cancelled", error=""))
+            # only while it is not done (ВО69's neighbour): one the worker finished after the row was read above
+            # was cancelled, its model's block and files taken away
+            if not await self._db.acall(lambda conn: _cancelled(conn, job_id)):
+                now = await self._get(job_id)
+                if now["status"] in IN_CONFIG:
+                    raise InstallError(tr("модель уже установлена — её можно удалить"))
+                return now
             await self._leave(found)
         finally:
             self._leaving.discard(job_id)
@@ -2299,7 +2374,7 @@ class Installer:
         await self._throw_away(found)
         await self._set(found["id"], status="cancelled", error="")
 
-    async def _out_of_config(self, found: dict[str, Any]) -> list[str]:
+    async def _out_of_config(self, found: dict[str, Any], *, read: bool = False) -> list[str]:
         """This install's own blocks out of llama-swap's config (ВО25: «Отменить» and «Убрать» deleted the files of
         an install whose block was written, and the model stayed in the list, never to start) - those that carry its
         mark (`localchat_install`), a picture model's block on the processor too; a block under its name that is
@@ -2307,13 +2382,16 @@ class Installer:
         tuning and the window's launch settings write it too -, read there anew, a copy kept, llama-swap asked whether
         it read it (the copy back when it did not take it), then the hub's list of models read again. The model let go
         first, as when one is removed: Windows deletes no file a server holds. The blocks taken out; [] - none there.
-        What stops it (a group names the model, the file is not written, llama-swap refuses) - InstallError."""
+        What stops it (a group names the model, the file is not written, llama-swap refuses) - InstallError; `read` -
+        a config not to be read too (an installed model's removal: its block may be there - its files stay)."""
         job_id, path = found["id"], llama_config.config_path()
         async with llama_config.writing():
             try:
                 text = new = await asyncio.to_thread(config_text)
                 mine = _blocks_of(text, job_id)
             except InstallError, llama_config.ConfigError:  # no config, none with models: nothing of this install's
+                if read:
+                    raise
                 return []
             if not mine:
                 return []
@@ -2329,7 +2407,9 @@ class Installer:
                 backup = await asyncio.to_thread(llama_config.write, path, new)
             except OSError as exc:
                 raise InstallError(tr("config.yaml не записан: {error}", error=exc.strerror or exc), 502) from exc
-            ok, problem = await llama_config.reloaded(self._url, list(llama_config.model_blocks(new)))
+            # (the live check of 2026-12-07) until llama-swap names them no more: no model is new here, and the list
+            # read before its reread (it looks every 2 s) kept the model gone from the config and the disk
+            ok, problem = await llama_config.reloaded(self._url, list(llama_config.model_blocks(new)), gone=mine)
             if not ok and problem != tr(llama_config.NOT_ANSWERING):
                 await asyncio.to_thread(llama_config.restore, path, backup)
                 raise InstallError(tr("llama-swap не принял правку ({problem}) — конфиг возвращён",
@@ -2357,7 +2437,10 @@ class Installer:
         await self._bus.publish("install.forgotten", {"id": job_id})
 
     async def remove(self, model_id: str) -> dict[str, Any]:
-        """An installed model away: unloaded, its block out of the config, its files deleted."""
+        """An installed model away: unloaded, its block out of the config, its files deleted. Its own blocks - those
+        with the install's mark, under whatever name (`_out_of_config`): a block the person wrote under the model's
+        name in place of AFO's is theirs and stays (it was taken out by its name); a file not written is said in
+        words (its OSError was a 500), and then nothing is deleted."""
         mine = await self._db.acall(installed)
         found = next((r for r in mine if r["model_id"] == model_id), None)
         if found is None:
@@ -2369,19 +2452,7 @@ class Installer:
         for each in ids:
             self.card.let_go(each)  # 48.9г: the Studio's job, tuning working with it - stopped as by ✕
             await self._unload(each)
-        path = llama_config.config_path()
-        async with llama_config.writing():
-            text = new = await asyncio.to_thread(config_text)
-            for each in ids:
-                if each in llama_config.model_blocks(new):
-                    new = llama_config.remove_model(new, each)
-            if new != text:
-                backup = await asyncio.to_thread(llama_config.write, path, new)
-                ok, problem = await llama_config.reloaded(self._url, list(llama_config.model_blocks(new)))
-                if not ok and problem != tr(llama_config.NOT_ANSWERING):
-                    await asyncio.to_thread(llama_config.restore, path, backup)
-                    raise InstallError(tr("llama-swap не принял правку ({problem}) — конфиг возвращён",
-                                          problem=problem), 502)  # fmt: skip
+        await self._out_of_config(found, read=True)  # (models step 12b) by its mark, as a cancel takes it out (ВО25)
         await self._throw_away(found)
         await self._set(found["id"], status="removed", error="")
         await self._sync()
@@ -2423,8 +2494,10 @@ class Installer:
             found = await self._db.acall(oldest)
             if found is None or self._stopping:  # ВО27: looked at after the read - `stop` may have come during it
                 return
-            if found["id"] in self._leaving:  # ВО25: read as queued while its cancel takes it off the queue - not
-                await asyncio.sleep(LEAVING_WAIT_S)  # begun; looked at again, it is off
+            # ВО25: read as queued while its cancel takes it off the queue - not begun; looked at again, it is off; the
+            # same while a pause looks at it (ВО91)
+            if found["id"] in self._leaving or found["id"] in self._pausing:
+                await asyncio.sleep(LEAVING_WAIT_S)
                 continue
             try:
                 await self._run(found)
@@ -2438,6 +2511,7 @@ class Installer:
         job_id = found["id"]
         cancel = self._cancel[job_id] = threading.Event()
         self._wanted.pop(job_id, None)
+        deferred = False  # put off by a senior: «Запустить сейчас» holds for the trial when it goes on (portion 11)
         try:
             engine = found["plan"].get("engine")
             if found["status"] == "trialwait":  # «Пробный запуск» of a model added (34.5), a trial a senior stopped
@@ -2445,6 +2519,7 @@ class Installer:
                 await self._card(job_id, cancel, chats=pictures, background=job_id in self._quiet)
                 found = await self._get(job_id)
                 trial = self._try_picture if pictures else self._try_strata if engine == runtimes.STRATA else self._try
+                self._going(job_id)
                 await trial(found, True)
                 return
             if engine == runtimes.STRATA:  # (45.2в) Strata downloads and prepares it, then the card for its trial -
@@ -2457,6 +2532,7 @@ class Installer:
                         raise
                     await self._strata_back(await self._get(job_id), str(exc))  # 45.1в: other settings - not these
                     return
+                self._going(job_id)
                 await self._try_strata(await self._get(job_id), reachable)
                 return
             await self._download(found, cancel)
@@ -2464,15 +2540,18 @@ class Installer:
             if not found.get("own_files", 1):  # from the drives (34.5, D57): into the config only, nothing loaded -
                 await self._configure(await self._get(job_id))  # the trial is the person's button
                 await self._sync()
+                self._going(job_id)
                 await self._set(job_id, status="added", error="")
                 return
             await self._card(job_id, cancel, chats=found["plan"].get("engine") == "sd")
             found = await self._get(job_id)
             if found["plan"].get("engine") == "sd":
                 reachable = await self._configure_pictures(found)
+                self._going(job_id)
                 await self._try_picture(await self._get(job_id), reachable)
             else:
                 reachable = await self._configure(found)
+                self._going(job_id)
                 await self._try(await self._get(job_id), reachable)
         except hf.Cancelled:
             wanted = self._wanted.pop(job_id, "paused")
@@ -2483,6 +2562,7 @@ class Installer:
                 await self._set(job_id, status=wanted, error="")
         except _Deferred as exc:  # 48.9в: the card is a senior's; 48.9б4: a game was on it - the trial waits for it
             # still, nothing failed
+            deferred = True
             log.info("install %s: its trial put off (%s); tried again once the card is still", job_id,
                      str(exc) or "a senior on the card")  # fmt: skip
             self._quiet.add(job_id)
@@ -2491,9 +2571,13 @@ class Installer:
             log.info("install %s failed: %s", job_id, exc)
             await self._set(job_id, status="failed", error=str(exc))
         finally:
-            if self._seeing is not None:  # started in `_card`
-                self._seeing.cancel()
+            # started in `_card`: told again until it ends (ВО89: cancelled once and never waited for, a lost cancel
+            # left it looking at the card for good)
+            await cancelling.ended(self._seeing, limit_s=LEFT_S)
             self._played = self._seeing = None
+            self.forcible.discard(job_id)
+            if not deferred:
+                self._forced.discard(job_id)
             self.card.give(TRIAL)  # taken in `_card`: the trial has ended, or never began
             self._cancel.pop(job_id, None)
             self.speed.pop(job_id, None)
@@ -2523,11 +2607,15 @@ class Installer:
         goes through that gate. Meanwhile «ждёт пробного запуска». A senior stops the trial (48.9в, `_stop_trial`);
         stopped, it is background work (`background`): it waits for the card still for QUIET_S (48.9б2) - not as soon
         as the chat ends, or the models go to and fro on each message. A game on the card (48.9б5): nothing is loaded
-        beside it - the trial, by the person's button too, waits for the card still, and says why."""
+        beside it - the trial, by the person's button too, waits for the card still, and says why. «Запустить сейчас»
+        (portion 11, `now`) - none of these is waited for, and the answer is taken beside them."""
         quiet = Quiet(self.card) if background else None
         while True:
-            other = self.card.other()  # a game, another program's model (after 45.5)
-            if quiet is None and other:  # 48.9б5: its answer would not be taken (48.9б4) - not loaded
+            forced = job_id in self._forced  # the person's «Запустить сейчас» (portion 11)
+            other = None if forced else self.card.other()  # a game, another program's model (after 45.5)
+            if forced:
+                quiet = None
+            elif quiet is None and other:  # 48.9б5: its answer would not be taken (48.9б4) - not loaded
                 quiet = Quiet(self.card)
             if (quiet.look() if quiet is not None else not self.card.asked) and self.card.try_take(
                     TRIAL, chats=chats, stop=self._stop_trial):  # fmt: skip
@@ -2536,18 +2624,41 @@ class Installer:
                 raise hf.Cancelled()
             # waiting for the person's card (48.9д), a game to end (48.9б5), another's model to go - and why, by name
             why = tr(GIVEN_WORDS) if self.card.given else card_words(other)
+            # «Запустить сейчас» is offered while it waits for those or for the quiet - not for the person's card, a
+            # chat or the Studio: they go first still
+            can = not forced and not self.card.given and (bool(other) or quiet is not None)
+            offered = job_id in self.forcible
+            if can:
+                self.forcible.add(job_id)
+            else:
+                self.forcible.discard(job_id)
             found = await self._get(job_id)
             if found["status"] != "trialwait" or found["error"] != why:
                 await self._set(job_id, status="trialwait", error=why)
+            elif can != offered:
+                await self._publish(job_id)
             if why:
                 self._card_said[job_id] = why
             await asyncio.sleep(CARD_WAIT_S)
         self._deferring = False  # before any `await`: a stop said from now on is this trial's
         self._quiet.discard(job_id)
-        self._played = Played(self.card)  # 48.9б4: a game on the card from now on - no verdict; looked at beside it
-        self._seeing = asyncio.create_task(self._played.watch(CARD_WAIT_S))
+        self.forcible.discard(job_id)
+        # 48.9б4: a game on the card from now on - no verdict; looked at beside it. Not for one the person started
+        # by «Запустить сейчас»: its answer is taken
+        self._played = None if job_id in self._forced else Played(self.card)
+        if self._played is not None:
+            self._seeing = asyncio.create_task(self._played.watch(CARD_WAIT_S))
         if (await self._get(job_id))["error"] in (tr(GIVEN_WORDS), self._card_said.pop(job_id, None)):  # the card is
             await self._set(job_id, error="")  # the trial's: no longer waiting
+
+    def _going(self, job_id: str) -> None:
+        """«Отменить» said while the worker wrote the install into llama-swap's config or tried it (the audit of
+        internal errors, ВО69: nobody there looked at it - the install ended «done», the cancel was lost): heard here,
+        where nothing is half-written - the block written, a trial's question answered or let go (`cancel`). `_run`
+        then takes the block out and the files away (`_leave`). A pause is not said there; the hub's stop lets the
+        trial end as before."""
+        if self._wanted.get(job_id) == "cancelled":
+            raise hf.Cancelled()
 
     def _stop_trial(self) -> None:
         """A senior needs the card (48.9в: a chat, the Studio, any local request): the trial going on stops - its
@@ -2570,8 +2681,10 @@ class Installer:
             answer = await task
         except asyncio.CancelledError:
             current = asyncio.current_task()
-            if self._deferring and task.cancelled() and not (current is not None and current.cancelling()):
-                raise _Deferred from None
+            if task.cancelled() and not (current is not None and current.cancelling()):
+                if self._deferring:
+                    raise _Deferred from None
+                raise hf.Cancelled() from None  # the question's other one to let it go: «Отменить» (ВО69, `cancel`)
             raise
         except Exception:
             self._unless_played()
@@ -2609,7 +2722,18 @@ class Installer:
         task.add_done_callback(mine.discard)
 
     async def _report(self, job_id: str, done: int, total: int, words: str = "") -> None:
-        await self._db.acall(lambda conn: _update(conn, job_id, done_bytes=done))
+        """A download's progress into the base and the window. It never takes the count back (the audit of internal
+        errors, ВО78): it comes from a task of its own, and one that reached the base after the install's own word -
+        `_set(done_bytes=…)`, exact - wrote its smaller count over it: «done» at 80 %. The window gets the kept one.
+        The install's end waits for the job's ones still on their way besides (`_reported`, M2.2's CI)."""
+
+        def lift(conn) -> int:
+            conn.execute("UPDATE model_installs SET done_bytes = MAX(done_bytes, ?), updated_at = ? WHERE id = ?",
+                         (done, utc_now(), job_id))  # fmt: skip
+            row = conn.execute("SELECT done_bytes FROM model_installs WHERE id = ?", (job_id,)).fetchone()
+            return row["done_bytes"] if row else done
+
+        done = await self._db.acall(lift)
         end = self._engine_end.get(job_id)  # the engine from GitHub on its way: how much of it is left (after 0.1.16)
         shown = {"id": job_id, "done_bytes": done, "total_bytes": total, "speed": round(self.speed.get(job_id, 0.0)),
                  "engine_left": max(end - done, 0) if end is not None else 0,
@@ -2732,10 +2856,11 @@ class Installer:
                 try:
                     with named(TRIAL):  # its request at the gate is the trial's (48.9а)
                         result = await self._attempt(self.trial(model, client))
-                except _Deferred:
+                except _Deferred, hf.Cancelled:
                     raise
                 except Exception as exc:  # the check's own refusal (HTTPException) or a provider's trouble
                     result = {"ok": False, "error": str(getattr(exc, "detail", "") or exc)}
+            self._going(job_id)  # ВО69: a cancel said meanwhile - not judged, not tried smaller
             if model is not None and not result.get("ok") and RELOADING in (result.get("error") or ""):
                 # (portion 7) llama-swap stopping its models, not these settings failing: 14.11 three models of ten
                 # added from the disk got half their context so. The same settings again; all the while - no verdict
@@ -2762,6 +2887,7 @@ class Installer:
             if self._deferring:  # 48.9в: stopped - not smaller settings for it
                 raise _Deferred
             await self._relaunch(model_id, plan)
+            self._going(job_id)  # ВО69: one said while the smaller settings were written - no question with them
         if result.get("ok"):
             await self._set(job_id, status="done", plan={**found["plan"], **plan}, trial={
                 "seconds": result.get("seconds"), "tok_s": result.get("tok_s"), "ttft_s": result.get("ttft_s"),
@@ -2869,6 +2995,7 @@ class Installer:
             only_picture = "text" not in (found["plan"].get("modes") or ["text"])  # (48.5) its trial: AFO's own frame
             result = await self._attempt(visual.trial_video(self._url, model_id, clip=found["plan"].get("clip"),
                                                             picture=only_picture))  # fmt: skip
+            self._going(job_id)  # ВО69: a cancel said meanwhile
             if result["ok"]:
                 await self._set(job_id, status="done", trial={"seconds": result["seconds"], "frames": result["frames"]})
                 return
@@ -2878,7 +3005,9 @@ class Installer:
                 "удалите", error=result["error"]))  # fmt: skip
             return
         result = await self._attempt(visual.trial(self._url, model_id))
+        self._going(job_id)  # ВО69: a cancel said meanwhile
         on_cpu = await self._attempt(visual.trial(self._url, cpu_id)) if not result["ok"] and cpu_id else None
+        self._going(job_id)
         if result["ok"] or (on_cpu and on_cpu["ok"]):
             # a picture on the card starts the ladder afresh; one only on the processor - pictures begin there
             rules = {model_id: {}} if result["ok"] else {model_id: {"instead": cpu_id}}
@@ -2991,10 +3120,11 @@ class Installer:
                 try:
                     with named(TRIAL):  # its request at the gate is the trial's (48.9а)
                         result = await self._attempt(self.trial(model, client))
-                except _Deferred:
+                except _Deferred, hf.Cancelled:
                     raise
                 except Exception as exc:  # the check's own refusal (HTTPException) or a provider's trouble
                     result = {"ok": False, "error": str(getattr(exc, "detail", "") or exc)}
+            self._going(job_id)  # ВО69: a cancel said meanwhile
         was = found["plan"].get("was")
         if result.get("ok") or "skipped" in result:
             if was:  # 45.1в: the new run config stays; the earlier one, under another name, goes
@@ -3073,13 +3203,25 @@ class Installer:
         return None
 
     async def _relaunch(self, model_id: str, plan: dict[str, Any]) -> None:
+        """The trial's smaller settings written, and waited for until llama-swap has read them - as the window's own
+        write is (api/llama.py `_verify`; the audit of internal errors, ВО88): by the context its list tells, when the
+        write changed it; else not sooner than llama-swap could have looked at the file (WATCH_S). The layers taken
+        off with the same context (`smaller`'s second step) were waited for by that context - the old file told it
+        already, «read» came at once, and the next try met the model with its old `-ngl 99`: «не запустилась», and
+        `--fit on` never tried. Nothing changed - nothing written."""
         path = llama_config.config_path()
         async with llama_config.writing():
             text = await asyncio.to_thread(config_text)
             changes = {"context": plan["context"], "gpu_layers": plan["gpu_layers"], "ttl": plan["ttl"]}
             new = llama_config.edit(text, model_id, changes)
+            if new == text:
+                return
             await asyncio.to_thread(llama_config.write, path, new)
-            await llama_config.reloaded(self._url, list(llama_config.model_blocks(new)), (model_id, plan["context"]))
+            told = llama_config.told_context(new, model_id)
+            new_told = told is not None and told != llama_config.told_context(text, model_id)
+            context = (model_id, told) if new_told else None
+            await llama_config.reloaded(self._url, list(llama_config.model_blocks(new)), context,
+                                        watch_s=0.0 if context else llama_config.WATCH_S)  # fmt: skip
         await self._sync()
 
     async def _withdraw(self, *model_ids: str) -> None:
@@ -3088,13 +3230,14 @@ class Installer:
         path = llama_config.config_path()
         async with llama_config.writing():
             text = new = await asyncio.to_thread(config_text)
-            for model_id in model_ids:
-                if model_id and model_id in llama_config.model_blocks(new):
-                    new = llama_config.remove_model(new, model_id)
+            gone = [m for m in model_ids if m and m in llama_config.model_blocks(new)]
+            for model_id in gone:
+                new = llama_config.remove_model(new, model_id)
             if new == text:
                 return
             await asyncio.to_thread(llama_config.write, path, new)
-            await llama_config.reloaded(self._url, list(llama_config.model_blocks(new)))
+            # (the live check of 2026-12-07) until llama-swap names them no more - else the list keeps them
+            await llama_config.reloaded(self._url, list(llama_config.model_blocks(new)), gone=gone)
         await self._sync()
 
 
@@ -3350,6 +3493,15 @@ def _refuse_without_room(place: Path, free: int, size: int) -> None:
         raise InstallError(tr("на диске {disk} не хватает места: нужно {need:.1f} ГБ, свободно {free:.1f} ГБ",
                               disk=Path(place.anchor or place), need=size / GIB + DISK_MARGIN_GIB, free=free / GIB),
                            507)  # fmt: skip
+
+
+def _no_macro(path: Path | str) -> None:
+    """(ВО76) A path that goes into llama-swap's `cmd` has no «${»: llama-swap reads it as its own macro - one it does
+    not know makes it refuse the whole config, one it knows puts its value in the path. Refused before anything is
+    queued or written."""
+    if "${" in str(path):
+        raise InstallError(tr("в пути не может быть «{mark}» — llama-swap прочтёт это как свой макрос: {path}",
+                              mark="${", path=path), 422)  # fmt: skip
 
 
 def _check_room(folder: Path, size: int) -> None:

@@ -4,7 +4,8 @@ when its time comes or something happens.
 A schedule's trigger: by time - every day at HH:MM, on chosen days of the week at HH:MM, or every N hours; by event -
 a new file in a chosen folder (a pattern like *.pdf), or a message to the user's Telegram bot (optionally containing
 some words). Mail joins with the mail step (9.4b). The started run is an ordinary autonomous run (its plan asked as
-its autonomy says, its tools under the hub's rules), told what started it: the file's path, the message's text.
+its autonomy says, its tools under the hub's rules), told what started it: the file's path, the message's text. A
+new file's run may read that file, outside the agent's folders too (Л4): for reading only, by a local model.
 
 Quiet hours (by default 23:00-08:00, the user may change or turn them off): nothing starts - a time that falls into
 them and events that come in them wait for their end, then start once together; and the agent's messages wait for
@@ -22,12 +23,17 @@ import contextlib
 import fnmatch
 import json
 import logging
+import math
 import re
 import sqlite3
+import time
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+from common import samepath
+from common.i18n import N_, tr
 
 from .db import Database, utc_now
 from .events import EventBus
@@ -44,17 +50,24 @@ GOAL_FIELDS = ("goal", "done_when", "model_id", "profile_id", "autonomy", "proje
 TICK_S = 20.0
 MAIL_EVERY_S = 120.0  # how often INBOX is looked into while a mail schedule is on
 MAIL_SEEN = "mail.seen_uid"  # settings: the newest letter already looked at - its uid, of which mailbox and numbering
+MAIL_SINCE = "mail.watch_since"  # settings: when a mail schedule began to watch with no mark (ВО113), epoch seconds
 FILE_SETTLE_S = 3.0  # a file still being written: wait until it stays the same
+NEW_FILE = "новый файл: "  # a file trigger's event, the file's path after it  # i18n: keep
 
 
 class ScheduleError(ValueError):
     pass
 
 
+class NotStarted(Exception):
+    """(«доделки» П15) A start refused, in the schedule's own words (its `last_error`): turned off, its project removed
+    (A4), or its start failed - «Запустить сейчас» says them; a tick leaves them in the schedule's row."""
+
+
 def _clock(text: Any, what: str) -> str:
     found = CLOCK.fullmatch(str(text or "").strip())
     if not found:
-        raise ScheduleError(f"{what}: a time like 09:30")
+        raise ScheduleError(tr("{what}: нужно время вида 09:30", what=tr(what)))
     return f"{int(found[1]):02d}:{found[2]}"
 
 
@@ -63,30 +76,30 @@ def check_trigger(data: dict[str, Any]) -> dict[str, Any]:
     if kind == "time":
         every = str(data.get("every") or "day")
         if every not in EVERY:
-            raise ScheduleError(f"every: {', '.join(EVERY)}")
+            raise ScheduleError(tr("как часто — одно из {kinds}", kinds=", ".join(EVERY)))
         if every == "hours":
             hours = data.get("hours")
             if not isinstance(hours, int) or not 1 <= hours <= 168:
-                raise ScheduleError("every N hours: 1 to 168")
+                raise ScheduleError(tr("каждые сколько часов — от 1 до 168"))
             return {"kind": kind, "every": every, "hours": hours}
-        out = {"kind": kind, "every": every, "at": _clock(data.get("at"), "at")}
+        out = {"kind": kind, "every": every, "at": _clock(data.get("at"), N_("время запуска"))}
         if every == "weekdays":
             days = sorted({int(d) for d in data.get("days") or [] if str(d).isdigit() and 1 <= int(d) <= 7})
             if not days:
-                raise ScheduleError("days of the week: 1 (Monday) to 7 (Sunday)")
+                raise ScheduleError(tr("дни недели: выберите хотя бы один"))
             out["days"] = days
         return out
     if kind == "file":
         folder = Path(str(data.get("folder") or "")).expanduser()
         if not folder.is_absolute() or not folder.is_dir():
-            raise ScheduleError("a folder that exists, by its full path")
+            raise ScheduleError(tr("нужна папка, которая есть на этом компьютере, — полный путь к ней"))
         pattern = str(data.get("pattern") or "*").strip() or "*"
         return {"kind": kind, "folder": str(folder.resolve()), "pattern": pattern}
     if kind == "telegram":
         return {"kind": kind, "contains": " ".join(str(data.get("contains") or "").split())}
     if kind == "mail":  # a new letter in INBOX (9.4b): optionally with words in its sender or subject
         return {"kind": kind, "words": " ".join(str(data.get("words") or "").split())}
-    raise ScheduleError(f"a trigger: {', '.join(TRIGGERS)}")
+    raise ScheduleError(tr("повод для запуска — одно из {kinds}", kinds=", ".join(TRIGGERS)))
 
 
 def next_time(trigger: dict[str, Any], after: datetime) -> datetime | None:
@@ -105,8 +118,12 @@ def next_time(trigger: dict[str, Any], after: datetime) -> datetime | None:
 
 
 def check_quiet(data: dict[str, Any]) -> dict[str, Any]:
-    return {"enabled": bool(data.get("enabled", True)), "from": _clock(data.get("from"), "quiet from"),
-            "to": _clock(data.get("to"), "quiet to")}  # fmt: skip
+    quiet = {"enabled": bool(data.get("enabled", True)), "from": _clock(data.get("from"), N_("начало тихих часов")),
+             "to": _clock(data.get("to"), N_("конец тихих часов"))}  # fmt: skip
+    if quiet["enabled"] and quiet["from"] == quiet["to"]:  # (the settings' audit, Н35) they held nothing
+        raise ScheduleError(tr("тихие часы: начало и конец совпадают — такие часы ничего не держат; чтобы их не было, "
+                               "выключите их"))  # fmt: skip
+    return quiet
 
 
 def quiet_until(quiet: dict[str, Any], now: datetime) -> datetime | None:
@@ -163,7 +180,7 @@ def get_schedule(conn: sqlite3.Connection, sid: str) -> dict[str, Any] | None:
 def check_schedule(data: dict[str, Any]) -> dict[str, Any]:
     goal = {k: data["goal"][k] for k in GOAL_FIELDS if k in (data.get("goal") or {})}
     if not " ".join(str(goal.get("goal") or "").split()):
-        raise ScheduleError("a schedule needs the goal it starts")
+        raise ScheduleError(tr("у задачи по расписанию должна быть цель"))
     title = " ".join(str(data.get("title") or goal["goal"]).split())[:80]
     return {"title": title, "goal": goal, "trigger": check_trigger(data.get("trigger") or {}),
             "computer": bool(data.get("computer")), "enabled": bool(data.get("enabled", True))}  # fmt: skip
@@ -178,6 +195,7 @@ def add_schedule(conn: sqlite3.Connection, data: dict[str, Any], now: datetime) 
         (sid, checked["title"], json.dumps(checked["goal"], ensure_ascii=False), json.dumps(checked["trigger"]),
          int(checked["computer"]), int(checked["enabled"]), after.isoformat(timespec="minutes") if after else None),
     )  # fmt: skip
+    forget_mail_unwatched(conn)  # a mail schedule that begins to watch: when (ВО113)
     return get_schedule(conn, sid)
 
 
@@ -190,9 +208,10 @@ def change_schedule(conn: sqlite3.Connection, sid: str, data: dict[str, Any], no
     next_at, until = after.isoformat(timespec="minutes") if after else None, None
     # a start that waits for the quiet hours' end stays as it is when the trigger does: counted anew, its time was a
     # day on, the window still saying «ждёт утра», and that start was lost. Another time set, or a morning already
-    # there (the schedule was off through it), ends the wait
+    # there that the schedule was off through, ends the wait - a schedule that was on keeps it, its morning come or
+    # not: a change between the morning and the next tick lost that start too (the internal errors' audit, «Мельче»)
     waits = found["waiting_until"] and checked["trigger"] == found["trigger"]
-    if waits and datetime.fromisoformat(found["waiting_until"]) > now:
+    if waits and (found["enabled"] or datetime.fromisoformat(found["waiting_until"]) > now):
         next_at, until = found["next_at"], found["waiting_until"]
     conn.execute(
         "UPDATE schedules SET title = ?, goal = ?, starts_on = ?, computer = ?, enabled = ?, next_at = ?,"
@@ -207,6 +226,56 @@ def change_schedule(conn: sqlite3.Connection, sid: str, data: dict[str, Any], no
 def delete_schedule(conn: sqlite3.Connection, sid: str) -> bool:
     found = conn.execute("DELETE FROM schedules WHERE id = ?", (sid,)).rowcount > 0
     forget_mail_unwatched(conn)
+    return found
+
+
+def _projects_gone(names: list[str]) -> str:
+    return tr("убран проект задачи: {names} — расписание выключено; выберите проекты заново и включите его",
+              names=", ".join(f"«{n}»" for n in names))  # fmt: skip
+
+
+def _turn_off(conn: sqlite3.Connection, sid: str, names: list[str]) -> dict[str, Any] | None:
+    conn.execute("UPDATE schedules SET enabled = 0, last_error = ? WHERE id = ?", (_projects_gone(names), sid))
+    forget_mail_unwatched(conn)  # the last mail schedule turned off
+    return get_schedule(conn, sid)
+
+
+def project_removed(conn: sqlite3.Connection, project_id: str, name: str) -> list[dict[str, Any]]:
+    """(A4) The schedules whose task names a project the user removed are turned off, saying which and why: they
+    stayed on, and every start failed with the hub's «no such project: <id>». The schedules turned off."""
+    return [_turn_off(conn, s["id"], [name]) for s in schedules(conn)
+            if project_id in (s["goal"].get("project_ids") or [])]  # fmt: skip
+
+
+def removed_projects(conn: sqlite3.Connection, goal: dict[str, Any]) -> list[str]:
+    """The projects the goal names that are gone, by name (the feed keeps the name of a removed one; else its id) -
+    a schedule turned on again without its projects chosen anew (A4)."""
+    names = []
+    for pid in goal.get("project_ids") or []:
+        if conn.execute("SELECT 1 FROM projects WHERE id = ?", (pid,)).fetchone() is not None:
+            continue
+        row = conn.execute("SELECT payload FROM events WHERE type = 'project.removed' AND project_id = ? ORDER BY id"
+                           " DESC LIMIT 1", (pid,)).fetchone()  # fmt: skip
+        names.append(str(json.loads(row["payload"]).get("name") or pid) if row else str(pid))
+    return names
+
+
+def event_files(trigger: dict[str, Any], events: list[str]) -> list[str]:
+    """(Л4, the live check of 2026-12-07) The files a run started by a file trigger may read: those its events name
+    that lie in the trigger's folder now and fit its pattern, resolved - an event kept for a folder the schedule was
+    changed from is not one, nor a link there that leads out of it. The agent's folders did not hold the schedule's
+    one, and the run could not read the file it was started for. The disk is looked at: in a thread."""
+    found = []
+    for text in events:
+        if not text.startswith(NEW_FILE):
+            continue
+        file = Path(text.removeprefix(NEW_FILE))
+        if not file.is_absolute():
+            continue
+        resolved = file.resolve()
+        if samepath.key(resolved.parent) == samepath.key(trigger["folder"]) and fnmatch.fnmatch(
+                file.name.casefold(), trigger["pattern"].casefold()) and str(resolved) not in found:  # fmt: skip
+            found.append(str(resolved))
     return found
 
 
@@ -232,9 +301,24 @@ def mail_seen(conn: sqlite3.Connection) -> dict[str, Any] | None:
 def forget_mail_unwatched(conn: sqlite3.Connection) -> None:
     """With no mail schedule on, nobody waits for letters and the mark of the last one seen goes (ВО62): it stayed
     where the last schedule had left it, and one made or turned on later started at once on all that had come
-    meanwhile. With no mark its first look only notes where the mail is now."""
+    meanwhile. With no mark its first look only notes where the mail is now - and what came since the schedule
+    began to watch (ВО113): that time is kept here, at the schedule's own write, for the first look; a letter
+    between the two was taken for old (a tick's time, or hours while the server was away)."""
     if not mail_watched(conn):
-        conn.execute("DELETE FROM settings WHERE key = ?", (MAIL_SEEN,))
+        conn.execute("DELETE FROM settings WHERE key IN (?, ?)", (MAIL_SEEN, MAIL_SINCE))
+    elif mail_seen(conn) is None:  # whole seconds, as INTERNALDATE: a letter of the same second came before
+        conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING",
+                     (MAIL_SINCE, json.dumps(math.ceil(time.time()))))  # fmt: skip
+
+
+def mail_since(conn: sqlite3.Connection) -> float | None:
+    """When a mail schedule began to watch with no mark (ВО113); None when it is not known."""
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (MAIL_SINCE,)).fetchone()
+    try:
+        value = json.loads(row["value"]) if row else None
+    except ValueError:
+        return None
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
 
 
 # ---------------------------------------------------------------- the hub's part
@@ -254,7 +338,9 @@ class Scheduler:
         self._follow: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._observer: Any = None
-        self._watches: dict[str, Any] = {}  # a folder -> its one watch and the watch's handler (ВО61)
+        self._watches: dict[str, Any] = {}  # a folder -> its one watch, the watch's handler (ВО61) and its folder's id
+        self._anew: set[str] = set()  # folders watched anew at the last look: another folder under the same name
+        self._unsteady: set[str] = set()  # their disk gives a folder another id each time: ids are not compared
         self._seen: dict[str, float] = {}  # a file's path -> when it was last taken (a save fires several events)
         self._mail = mail  # the mailbox's tools (9.4b): new letters for the mail triggers
         self._mail_at = -1e9
@@ -340,9 +426,9 @@ class Scheduler:
                     "UPDATE schedules SET next_at = ?, waiting_until = NULL WHERE id = ?",
                     (after.isoformat(timespec="minutes") if after else None, s["id"])))  # fmt: skip
             why += s["pending"]
-            run = await self._start(s, why)
-            if run:
-                started.append(run)
+            with contextlib.suppress(NotStarted):  # why stays in its row (`last_error`)
+                if run := await self._start(s, why):
+                    started.append(run)
         return started
 
     async def _wait(self, s: dict[str, Any], until: datetime) -> None:
@@ -352,15 +438,20 @@ class Scheduler:
         await self._bus.publish("schedule.waiting", {"schedule": {"id": s["id"], "title": s["title"]}, "until": stamp})
 
     async def _start(self, s: dict[str, Any], why: list[str]) -> str | None:
-        """The schedule's run - unless its last one still goes (that start is skipped). The events it tells are
+        """The schedule's run - unless its last one still goes (that start is skipped: None). The events it tells are
         taken out of the schedule's kept ones; one that came while the run was being started, or beyond the twenty
-        a run is told, stays for the next (ВО60: the kept events were cleared whole)."""
+        a run is told, stays for the next (ВО60: the kept events were cleared whole). NotStarted: turned off, its
+        project removed, or the start failed - in the words kept as its `last_error`."""
         if s["last_run_id"]:
             last = await self._db.acall(lambda conn: conn.execute(
                 "SELECT status FROM agent_runs WHERE conversation_id = ?", (s["last_run_id"],)).fetchone())  # fmt: skip
             if last is not None and last["status"] in ("queued", "running"):  # a time: skipped; events: kept
                 log.info("schedule %s: its last run still goes, not started over it", s["id"])
                 return None
+        if gone := await self._db.acall(lambda conn: removed_projects(conn, s["goal"])):  # (A4) off, in words
+            found = await self._db.acall(lambda conn: _turn_off(conn, s["id"], gone))
+            await self._bus.publish("schedule.changed", {"schedule": found})
+            raise NotStarted(_projects_gone(gone))
         goal = dict(s["goal"])
         events = [w for w in why if w != "по расписанию"][:20]  # i18n: keep
         if events:
@@ -375,13 +466,15 @@ class Scheduler:
 
         goal["computer"] = s["computer"]
         goal["schedule_id"] = s["id"]
+        if s["trigger"]["kind"] == "file" and events:  # (Л4) the run may read the files it is told of
+            goal["read_files"] = await asyncio.to_thread(event_files, s["trigger"], events)
         try:
             run = await self._agents.run_autonomous(goal)
         except Exception as exc:  # a model gone, a goal no longer valid: said in the window, not a crash
             log.warning("schedule %s did not start: %s", s["id"], exc)
             error = str(exc)[:300]
             await self._db.acall(lambda conn: told(conn, "last_error = ?", error))
-            return None
+            raise NotStarted(error) from exc
         run_id = run["conversation_id"]
         await self._db.acall(lambda conn: told(conn, "last_run_id = ?, last_run_at = ?, last_error = NULL", run_id,
                                                utc_now()))  # fmt: skip
@@ -390,10 +483,17 @@ class Scheduler:
         return run_id
 
     async def run_now(self, sid: str) -> str | None:
-        """«Запустить сейчас» from the window: not waiting for its time, nor for the morning."""
+        """«Запустить сейчас» from the window: not waiting for its time, nor for the morning; one the person turned
+        off starts too. None: no such schedule; NotStarted («доделки» П15): why, in words - the window said «no such
+        schedule, or its last run still goes» of one that turned itself off, and of one whose last run still goes."""
         async with self._looking:  # not beside a look that is starting the same schedule
             found = await self._db.acall(lambda conn: get_schedule(conn, sid))
-            return await self._start(found, ["запущено вручную"]) if found else None  # i18n: keep
+            if not found:
+                return None
+            run_id = await self._start(found, ["запущено вручную"])  # i18n: keep
+            if run_id is None:  # its last run still goes: not started over it
+                raise NotStarted(tr("прошлый запуск этого расписания ещё идёт — дождитесь его конца"))
+            return run_id
 
     # --- events ---
 
@@ -418,11 +518,14 @@ class Scheduler:
             return 0
         try:
             box = await self._mail.mailbox()
-            seen = await self._db.acall(mail_seen)
-            if seen is not None and seen["box"] not in ("", box.name):
-                seen = None
-            validity, newest, letters = await asyncio.to_thread(box.news, seen["uid"] if seen else None,
-                                                                seen["validity"] if seen else 0)  # fmt: skip
+            seen, since = await self._db.acall(lambda conn: (mail_seen(conn), mail_since(conn)))
+            if seen is not None:  # a mark: what came after it; the time the watch began is of a first look only
+                since = None
+                if seen["box"] not in ("", box.name):
+                    seen = None
+            validity, newest, letters = await asyncio.to_thread(
+                box.news, seen["uid"] if seen else None, seen["validity"] if seen else 0, since=since
+            )
         except Exception as exc:  # no mailbox, the server away: the next look tries again
             log.info("mail not looked into: %s", exc)
             return 0
@@ -432,6 +535,7 @@ class Scheduler:
             if mail_watched(conn):  # the last mail schedule removed while the server answered: no mark is put back
                 conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET "
                              "value = excluded.value", (MAIL_SEEN, mark))  # fmt: skip
+                conn.execute("DELETE FROM settings WHERE key = ?", (MAIL_SINCE,))  # the first look is done
 
         await self._db.acall(note)
         for f in letters:
@@ -473,9 +577,17 @@ class Scheduler:
         several names - taking it off for a schedule turned off, changed or removed took it off for the folder's
         other schedules, which waited for files till the hub's restart. The folder's handler knows the patterns of
         all its schedules and lets a file through that fits any; which schedules it is for, `_new_file` tells. The
-        watch goes with the folder's last schedule (or with the folder itself: put again when it is back)."""
+        watch goes with the folder's last schedule (or with the folder itself: put again when it is back).
+
+        A folder deleted and made again between two looks (ВО114) - a build cleaning its output, a clone made anew -
+        is another folder under the same name, and the old watch's handle sees nothing of it: each watch keeps its
+        folder's (device, file id), and another id is watched anew, as a project's folder is (hub/watch.py). A disk
+        that gives another id at two looks running is not compared any more. The observer is the project watcher's,
+        whose Windows emitter closes a deleted folder's handle once: watchdog's own closed it again at the unschedule,
+        and that CloseHandle hit whatever reused the number - the process fell."""
         from watchdog.events import FileSystemEventHandler
-        from watchdog.observers import Observer
+
+        from .watch import looked, observer
 
         scheduler = self
 
@@ -503,18 +615,34 @@ class Scheduler:
             folder = s["trigger"]["folder"]
             if Path(folder).is_dir():
                 folders.setdefault(folder.casefold(), (folder, set()))[1].add(s["trigger"]["pattern"].casefold())
+        anew, self._anew = self._anew, set()
+
+        def unwatch(key: str) -> None:
+            handle, _handler, _id = self._watches.pop(key)
+            if self._observer is not None:
+                with contextlib.suppress(KeyError, OSError):
+                    self._observer.unschedule(handle)
+
         for key in list(self._watches):
             if key not in folders:
-                handle, _handler = self._watches.pop(key)
-                if self._observer is not None:
-                    with contextlib.suppress(KeyError, OSError):
-                        self._observer.unschedule(handle)
+                unwatch(key)
         for key, (folder, patterns) in folders.items():
+            file_id = looked(Path(folder))[1]
             if key in self._watches:
-                self._watches[key][1].patterns = tuple(sorted(patterns))
-                continue
+                known = self._watches[key][2]
+                if not (file_id and known and file_id != known and key not in self._unsteady):
+                    self._watches[key][1].patterns = tuple(sorted(patterns))
+                    continue
+                if key in anew:  # another id at two looks running: this disk gives no lasting ids
+                    self._unsteady.add(key)
+                    log.info("schedules: the id of %s is not a lasting one here, not compared", folder)
+                    self._watches[key][1].patterns = tuple(sorted(patterns))
+                    continue
+                unwatch(key)  # the watch is the folder that was: its handle sees nothing of this one
+                self._anew.add(key)
+                log.info("schedules: %s is another folder now, watched anew", folder)
             if self._observer is None:
-                self._observer = Observer()
+                self._observer = observer()
                 self._observer.daemon = True
                 self._observer.start()
             handler = Handler(tuple(sorted(patterns)))
@@ -523,7 +651,7 @@ class Scheduler:
             except OSError as exc:
                 log.warning("schedules: cannot watch %s (%s)", folder, exc)
                 continue
-            self._watches[key] = (handle, handler)
+            self._watches[key] = (handle, handler, file_id)
 
     async def _new_file(self, path: str) -> None:
         loop_time = asyncio.get_running_loop().time()
@@ -539,4 +667,4 @@ class Scheduler:
             return str(file.parent.resolve()).casefold() == trigger["folder"].casefold() and fnmatch.fnmatch(
                 file.name.casefold(), trigger["pattern"].casefold())  # fmt: skip
 
-        await self.event("file", f"новый файл: {path}", match)  # i18n: keep
+        await self.event("file", f"{NEW_FILE}{path}", match)

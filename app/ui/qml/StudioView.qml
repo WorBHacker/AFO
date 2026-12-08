@@ -7,11 +7,15 @@ import QtQuick.Dialogs
 // picture to start from, «Нарисовать»/«Снять видео»; the centre: the picture or the video as it comes, and what to do
 // with it; below: the latest. The chip «Нарисовать» in the chat's input and a chat's picture open it (29.5, 29.6б).
 // With a video model here (50.9): «Вручную | Режиссёр» at the top - by hand, as above, or a film of scenes
-// (DirectorView).
+// (DirectorView). The form, and «Вручную | Режиссёр» over it, stand in the navigator (Design.md, Д4.1: it was empty,
+// the form a second column beside it): the Studio draws them there, over the room the navigator leaves (`side`) - the
+// form's menus, file dialogs and names stay the Studio's. The centre is the work's, all of it.
 Item {
     id: studio
     objectName: "studioView"
-    readonly property bool narrow: width < 860
+    // the navigator's empty room, in the Studio's own points (Main.qml); the form under «Вручную | Режиссёр»
+    property rect side: Qt.rect(0, 0, 0, 0)
+    readonly property rect form: Qt.rect(side.x, side.y + kindBar.height, side.width, side.height - kindBar.height)
     readonly property bool byHand: Films.kind !== "director"
     // a picture to start from, in use: «По картинке», or a video's first frame unless the video is by words (48.7б)
     readonly property bool fromPicture: Visual.hasSource && (Visual.mode !== "video" || Visual.videoMode !== "text")
@@ -42,14 +46,19 @@ Item {
         wrapMode: Text.Wrap
         color: Theme.p.text_soft
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
         lineHeight: 1.25
     }
     component Label: Text {
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
         font.weight: Font.DemiBold
+    }
+    // a name and its row: the name close to it, farther from what stands above (Design.md, Д1.8)
+    component Named: Column {
+        width: parent ? parent.width : 0
+        spacing: Theme.gap.sm
     }
 
     FileDialog {
@@ -114,26 +123,27 @@ Item {
         prefix: "improve"
     }
 
-    Item {  // 50.9: by hand, or the director's film
+    Item {  // 50.9: by hand, or the director's film - at the top of the navigator's room (Д4.1)
         id: kindBar
         visible: Films.available
-        width: parent.width
-        height: visible ? 46 : 0
+        x: studio.side.x
+        y: studio.side.y
+        width: studio.side.width
+        height: visible ? 40 : 0
         Segmented {
             objectName: "studioKind"
-            x: 16
-            anchors.verticalCenter: parent.verticalCenter
+            x: 12
+            width: parent.width - 24
             options: Films.kinds
             value: Films.kind
             onPicked: (id) => Films.setKind(id)
         }
-        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.p.hairline }
     }
     DirectorView {
         visible: studio.visible && !studio.byHand
-        y: kindBar.height
         width: parent.width
-        height: parent.height - kindBar.height
+        height: parent.height
+        side: studio.form
     }
 
     // no model yet: where to get one - for pictures, for video (the fix after 0.1.15: the Studio films too); each
@@ -142,11 +152,11 @@ Item {
         visible: Visual.loaded && !Visual.hasModels && !studio.audio
         anchors.centerIn: parent
         width: Math.min(460, parent.width - 48)
-        spacing: 12
+        spacing: Theme.gap.xl
         Note { text: qsTr("Моделей для картинок и видео ещё нет. AFO подберёт модель под этот компьютер и поставит вместе с движком — одной кнопкой.") }
         Flow {
             width: parent.width
-            spacing: 8
+            spacing: Theme.gap.md
             PlainButton {
                 objectName: "visualInstall"
                 kind: "primary"
@@ -174,37 +184,58 @@ Item {
             textFormat: Text.StyledText
             linkColor: Theme.p.link
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             onLinkActivated: Installer.offer("moreVideo")  // «Поиск», «Видео», «Поместится в видеопамять»
             HoverHandler { cursorShape: Qt.PointingHandCursor }
         }
     }
 
-    // left: what to make
-    Rectangle {
+    // the hub did not give the Studio's models (the Studio's audit, А1: an empty screen with no word): why, and
+    // «Повторить» - before the first answer neither the columns nor «Моделей ещё нет» are shown
+    Column {
+        visible: !Visual.loaded && Visual.loadError !== ""
+        anchors.centerIn: parent
+        width: Math.min(460, parent.width - 48)
+        spacing: Theme.gap.xl
+        Note { objectName: "visualLoadError"; text: Visual.loadError; color: Theme.p.error }
+        PlainButton {
+            objectName: "visualReload"
+            iconName: "refresh"
+            text: qsTr("Повторить")
+            onClicked: { Visual.load(); Audio.load() }
+        }
+    }
+
+    // what to make - in the navigator (Д4.1); with no model for pictures and videos yet, the kinds and a word on where
+    // the models are got
+    Item {
         id: settings
-        visible: (Visual.hasModels || studio.audio) && studio.byHand
-        y: kindBar.height
-        width: studio.narrow ? 280 : 320
-        height: parent.height - kindBar.height
-        color: Theme.p.window
-        Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.p.hairline }
+        objectName: "studioForm"
+        visible: studio.byHand && (Visual.loaded || Visual.hasModels || studio.audio)
+        x: studio.form.x
+        y: studio.form.y
+        width: studio.form.width
+        height: studio.form.height
         Flickable {
-            anchors.fill: parent
-            anchors.margins: 16
-            contentHeight: column.height
+            id: formFlick
+            x: 12
+            y: 4
+            width: parent.width - 24
+            height: formActions.y - y - 10
+            contentHeight: column.height + 8
             clip: true
             boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ThinScrollBar {}  // it scrolls, and says so (З25)
             Column {
                 id: column
                 width: parent.width
-                spacing: 12
+                spacing: Theme.gap.xl
                 Label { text: qsTr("Что сделать") }
                 Rectangle {
-                    visible: !studio.audio
+                    visible: !studio.audio && Visual.hasModels
                     width: parent.width
                     height: 120
-                    radius: 6
+                    radius: Theme.radius.md
                     color: Theme.p.card
                     border.color: promptArea.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
                     ScrollView {
@@ -219,7 +250,7 @@ Item {
                             placeholderTextColor: Theme.p.faint
                             color: Theme.p.text
                             font.family: Theme.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.font.md
                             background: null
                             onTextChanged: if (text !== Visual.prompt) Visual.setPrompt(text)
                             Keys.onReturnPressed: (event) => {
@@ -231,16 +262,22 @@ Item {
                 }
                 Segmented {  // 29.8б; always (2026-11-27): a kind without a model offers one
                     objectName: "visualMode"
+                    width: parent.width
                     options: Visual.modes
                     value: Visual.mode
                     onPicked: (id) => Visual.pickMode(id)
+                }
+                Note {  // no model for pictures and videos: the buttons that get one are in the middle
+                    objectName: "visualNoModel"
+                    visible: Visual.loaded && !studio.audio && !Visual.hasModels
+                    text: qsTr("Модели для картинок и видео ещё нет — её ставят кнопкой посередине. Для звука модель не нужна: «Аудио».")
                 }
                 // «Аудио» («Стабилизация», portion 5): a voice by a text, music, a sound - each a file of its own
                 Column {
                     objectName: "audioSide"
                     visible: studio.audio
                     width: parent.width
-                    spacing: 12
+                    spacing: Theme.gap.xl
                     Segmented {
                         objectName: "audioKind"
                         options: Audio.kinds
@@ -250,7 +287,7 @@ Item {
                     Rectangle {
                         width: parent.width
                         height: 120
-                        radius: 6
+                        radius: Theme.radius.md
                         color: Theme.p.card
                         border.color: audioWords.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
                         ScrollView {
@@ -265,7 +302,7 @@ Item {
                                 placeholderTextColor: Theme.p.faint
                                 color: Theme.p.text
                                 font.family: Theme.uiFont
-                                font.pixelSize: 13
+                                font.pixelSize: Theme.font.md
                                 background: null
                                 onTextChanged: if (text !== Audio.words) Audio.setWords(text)
                             }
@@ -286,43 +323,43 @@ Item {
                         value: Audio.length
                         onPicked: (id) => Audio.setLength(id)
                     }
-                    // the part this kind needs - fetched here as in «Звук фильма…»
+                    // the part this kind needs - fetched here as in «Звук фильма…»; why it did not come - a line of its
+                    // own in the colour of an error, and the button says «Повторить» (Д4.1, З27: it was said in grey
+                    // at the end of the note, beside «Скачать»)
                     Note {
                         objectName: "audioPartNote"
                         visible: Audio.part.state !== undefined && Audio.part.state !== "ready"
                         text: Audio.part.state === "loading"
                               ? qsTr("Скачивается «%1»: %2 %").arg(Audio.part.name).arg(Audio.part.percent)
                               : qsTr("Для этого нужна часть «%1» — %2 ГБ, один раз.").arg(Audio.part.name)
-                                    .arg(Audio.part.size) + (Audio.part.error ? " " + Audio.part.error : "")
+                                    .arg(Audio.part.size)
                     }
-                    PlainButton {
+                    Note {
+                        objectName: "audioPartError"
+                        visible: Audio.part.state === "missing" && !!Audio.part.error
+                        text: Audio.part.error || ""
+                        color: Theme.p.error
+                    }
+                    ProgressButton {  // the part's download in the button itself (Д10.2); its «×» stops it
                         objectName: "audioGetPart"
-                        visible: Audio.part.state === "missing"
+                        visible: Audio.part.state === "missing" || Audio.part.state === "loading" || lingering
+                        kind: "plain"
+                        phase: Audio.part.state === "loading" ? "going" : Audio.part.error ? "failed" : "idle"
+                        finished: Audio.part.state === "ready"
+                        percent: Audio.part.state === "loading" ? Audio.part.percent : -1
                         iconName: "download"
-                        text: qsTr("Скачать")
-                        onClicked: Audio.getPart()
-                    }
-                    PlainButton {
-                        objectName: "audioStopPart"
-                        visible: Audio.part.state === "loading"
-                        iconName: "stop"
-                        text: qsTr("Стоп")
-                        onClicked: Audio.stopPart()
-                    }
-                    PlainButton {
-                        objectName: "audioMake"
-                        width: parent.width
-                        kind: "primary"
-                        iconName: "play"
-                        enabled: Audio.canMake
-                        text: Audio.makeText
-                        onClicked: Audio.make()
+                        word: qsTr("Скачать")
+                        goingWord: qsTr("Скачивается")
+                        cancelName: "audioStopPart"
+                        onStarted: Audio.getPart()
+                        onRetried: Audio.getPart()
+                        onCancelled: Audio.stopPart()
                     }
                 }
                 Column {  // pictures and videos, by hand
-                    visible: !studio.audio
+                    visible: !studio.audio && Visual.hasModels
                     width: parent.width
-                    spacing: 12
+                    spacing: Theme.gap.xl
                     Chip {  // 48.7б: «Авто» or one of those installed
                         id: modelChip
                         objectName: "visualModel"
@@ -330,39 +367,50 @@ Item {
                         text: qsTr("Модель: %1").arg(Visual.modelName)
                         onClicked: { modelMenu.anchor = modelChip; modelMenu.open() }
                     }
-                    Segmented {  // 48.7б: by words, by a picture, by two frames - as the model films
-                        objectName: "visualVideoMode"
+                    // each choice named over it, as «Режиссёр» names its own (Design.md, Д4.1б: the rows stood unnamed);
+                    // the name close to its row, farther from the one above (Д1.8)
+                    Named {
                         visible: Visual.mode === "video" && Visual.videoModes.length > 1
-                        options: Visual.videoModes
-                        value: Visual.videoMode
-                        onPicked: (id) => Visual.setVideoMode(id)
+                        Label { text: qsTr("Основа") }
+                        Segmented {  // 48.7б: by words, by a picture, by two frames - as the model films
+                            objectName: "visualVideoMode"
+                            options: Visual.videoModes
+                            value: Visual.videoMode
+                            onPicked: (id) => Visual.setVideoMode(id)
+                        }
                     }
-                    Segmented {
-                        objectName: "visualShape"
+                    Named {
                         visible: !studio.fromPicture  // from a picture: its shape
-                        options: Visual.shapes
-                        value: Visual.shape
-                        onPicked: (id) => Visual.setShape(id)
+                        Label { text: qsTr("Форма кадра") }
+                        Segmented {
+                            objectName: "visualShape"
+                            options: Visual.shapes
+                            value: Visual.shape
+                            onPicked: (id) => Visual.setShape(id)
+                        }
                     }
-                    Segmented {
-                        objectName: "visualLength"
+                    Named {
                         visible: Visual.mode === "video"
-                        options: Visual.lengths
-                        value: Visual.length
-                        onPicked: (id) => Visual.setLength(id)
+                        Label { text: qsTr("Длина") }
+                        Segmented {
+                            objectName: "visualLength"
+                            options: Visual.lengths
+                            value: Visual.length
+                            onPicked: (id) => Visual.setLength(id)
+                        }
                     }
                     OnOff {  // 52.5: a model that films with sound
                         id: soundSwitch
                         objectName: "visualSound"
                         visible: Visual.canSound
                         text: qsTr("Со звуком")
-                        onToggled: Visual.setSound(checked)
-                        Binding { target: soundSwitch; property: "checked"; value: Visual.sound }  // a click does not cut it
+                        checked: Visual.sound
+                        onSwitched: (on) => Visual.setSound(on)
                     }
                     Rectangle {
                         width: parent.width
                         height: 34
-                        radius: 6
+                        radius: Theme.radius.md
                         visible: Visual.canSound && Visual.sound
                         color: Theme.p.card
                         border.color: soundWords.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
@@ -376,17 +424,20 @@ Item {
                             placeholderTextColor: Theme.p.faint
                             color: Theme.p.text
                             font.family: Theme.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.font.md
                             background: null
                             onTextChanged: if (text !== Visual.soundWords) Visual.setSoundWords(text)
                         }
                     }
-                    Segmented {
-                        objectName: "visualQuality"
+                    Named {
                         visible: Visual.choice
-                        options: Visual.qualities
-                        value: Visual.quality
-                        onPicked: (id) => Visual.setQuality(id)
+                        Label { text: qsTr("Качество") }
+                        Segmented {
+                            objectName: "visualQuality"
+                            options: Visual.qualities
+                            value: Visual.quality
+                            onPicked: (id) => Visual.setQuality(id)
+                        }
                     }
                     // «Настройки модели» («Стабилизация», portion 5; the user's complaint 13): the model's own steps,
                     // «сила подсказки», negative and seed - an empty field: as it was installed; «Как было» - all of them
@@ -401,15 +452,15 @@ Item {
                         id: tune
                         objectName: "visualTune"
                         width: parent.width
-                        spacing: 6
+                        spacing: Theme.gap.sm
                         visible: studio.tuneOpen && Visual.tuning.model !== undefined
                         Note { text: qsTr("Для модели %1. Пустое поле — как при установке.").arg(Visual.tuning.name || "") }
                         Row {
                             width: parent.width
-                            spacing: 8
+                            spacing: Theme.gap.md
                             Column {
                                 width: (parent.width - 8) / 2
-                                spacing: 4
+                                spacing: Theme.gap.xs
                                 Label { text: qsTr("Шаги") }
                                 TuneField {
                                     objectName: "visualSteps"
@@ -420,7 +471,7 @@ Item {
                             }
                             Column {
                                 width: (parent.width - 8) / 2
-                                spacing: 4
+                                spacing: Theme.gap.xs
                                 Label { text: qsTr("Сила подсказки") }
                                 TuneField {
                                     objectName: "visualCfg"
@@ -462,11 +513,11 @@ Item {
                     Row {
                         objectName: "visualSource"
                         visible: studio.fromPicture
-                        spacing: 10
+                        spacing: Theme.gap.lg
                         Rectangle {
                             width: 64
                             height: 64
-                            radius: 6
+                            radius: Theme.radius.md
                             color: Theme.p.card
                             border.color: Theme.p.hairline
                             Image {
@@ -480,13 +531,13 @@ Item {
                             }
                         }
                         Column {
-                            spacing: 6
+                            spacing: Theme.gap.sm
                             anchors.verticalCenter: parent.verticalCenter
                             Text {
                                 text: Visual.mode === "video" ? qsTr("Первый кадр") : qsTr("По картинке — насколько менять:")
                                 color: Theme.p.text_soft
                                 font.family: Theme.uiFont
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.font.sm
                             }
                             Segmented {
                                 objectName: "visualStrength"
@@ -513,11 +564,11 @@ Item {
                     Row {
                         objectName: "visualLast"
                         visible: Visual.mode === "video" && Visual.videoMode === "frames" && Visual.hasLast
-                        spacing: 10
+                        spacing: Theme.gap.lg
                         Rectangle {
                             width: 64
                             height: 64
-                            radius: 6
+                            radius: Theme.radius.md
                             color: Theme.p.card
                             border.color: Theme.p.hairline
                             Image {
@@ -531,13 +582,13 @@ Item {
                             }
                         }
                         Column {
-                            spacing: 6
+                            spacing: Theme.gap.sm
                             anchors.verticalCenter: parent.verticalCenter
                             Text {
                                 text: qsTr("Последний кадр")
                                 color: Theme.p.text_soft
                                 font.family: Theme.uiFont
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.font.sm
                             }
                             PlainButton {
                                 iconName: "close"
@@ -546,26 +597,47 @@ Item {
                             }
                         }
                     }
-                    PlainButton {
-                        objectName: "visualDraw"
-                        width: parent.width
-                        kind: Visual.busy ? "danger" : "primary"
-                        iconName: Visual.busy ? "stop" : "image"
-                        enabled: Visual.busy || promptArea.text.trim() !== ""
-                        text: Visual.busy ? qsTr("Стоп") : (Visual.mode === "video" ? qsTr("Снять видео") : qsTr("Нарисовать"))
-                        onClicked: Visual.busy ? Visual.stop() : Visual.draw()
-                    }
-                    PlainButton {  // 48.7в: one drawn - the next into the hub's queue, the canvas kept
-                        objectName: "visualEnqueue"
-                        visible: Visual.busy
-                        width: parent.width
-                        iconName: "plus"
-                        enabled: promptArea.text.trim() !== ""
-                        text: qsTr("В очередь")
-                        onClicked: Visual.draw()
-                    }
                     Note { text: Visual.modelText; color: Theme.p.faint; visible: text !== "" }
                 }
+            }
+        }
+        // the main button under the form, always in sight - the form scrolls above it (Д4.1: in the navigator of a
+        // window 560 high, «Нарисовать» went below the fold)
+        Column {
+            id: formActions
+            x: 12
+            y: parent.height - height - 4
+            width: parent.width - 24
+            spacing: Theme.gap.md
+            PlainButton {
+                objectName: "audioMake"
+                visible: studio.audio
+                width: parent.width
+                kind: "primary"
+                iconName: "play"
+                enabled: Audio.part.state === "ready"
+                waitsFor: audioWords
+                text: Audio.makeText
+                onClicked: Audio.make()
+            }
+            PlainButton {
+                objectName: "visualDraw"
+                visible: !studio.audio && Visual.hasModels
+                width: parent.width
+                kind: Visual.busy ? "danger" : "primary"
+                iconName: Visual.busy ? "stop" : "image"
+                waitsFor: Visual.busy ? null : promptArea
+                text: Visual.busy ? qsTr("Стоп") : (Visual.mode === "video" ? qsTr("Снять видео") : qsTr("Нарисовать"))
+                onClicked: Visual.busy ? Visual.stop() : Visual.draw()
+            }
+            PlainButton {  // 48.7в: one drawn - the next into the hub's queue, the canvas kept
+                objectName: "visualEnqueue"
+                visible: !studio.audio && Visual.busy
+                width: parent.width
+                iconName: "plus"
+                enabled: promptArea.text.trim() !== ""
+                text: qsTr("В очередь")
+                onClicked: Visual.draw()
             }
         }
     }
@@ -574,56 +646,68 @@ Item {
     Item {
         id: stage
         visible: Visual.hasModels && studio.byHand && !studio.audio
-        x: settings.width
-        y: kindBar.height
-        width: parent.width - settings.width
-        height: parent.height - kindBar.height
+        width: parent.width
+        height: parent.height
 
         Text {
             objectName: "visualStatus"
             x: 20
             y: 14
             width: parent.width - 40
-            visible: text !== ""
+            visible: text !== "" && !visualOrb.visible  // the orb says it (Design.md, Д10.9): its words under it
             text: Visual.statusText
             elide: Text.ElideRight
-            color: Visual.statusText.indexOf(qsTr("не вышло")) === 0 ? Theme.p.error : Theme.p.text_soft
+            color: Visual.statusTone === "error" ? Theme.p.error : Theme.p.text_soft  // by the job's state (step О6)
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
-        Rectangle {
-            visible: Visual.busy
+        Rectangle {  // the work's line: in the orb while the orb is shown (Д10.1), here over a picture being drawn
+            visible: Visual.busy && !visualOrb.active
             x: 20
             y: 34
             width: parent.width - 40
             height: 3
-            radius: 1.5
+            radius: height / 2
             color: Theme.p.hairline
             Rectangle {
                 width: parent.width * Visual.percent / 100
                 height: parent.height
-                radius: 1.5
+                radius: height / 2
                 color: Theme.p.accent
             }
         }
+        // the tile is the frame of a picture or a video; with neither, no tile (Д4.1, З24: an empty one the size of
+        // the screen, bright white in the light theme) - a mark and a line in the middle
         Rectangle {
             id: canvas
+            objectName: "visualCanvas"
+            readonly property bool empty: Visual.pictureSource === "" && Visual.videoFile === ""
             x: 20
             y: 46
             width: parent.width - 40
             height: parent.height - y - actions.height - latest.height - queueStrip.height
                     - (player.visible ? player.height + 8 : 0) - 36
-            radius: 8
-            color: Theme.p.card
-            border.color: Theme.p.hairline
+            radius: Theme.radius.lg
+            color: empty ? "transparent" : Theme.p.card
+            border.color: empty ? "transparent" : Theme.p.hairline
             VideoPlayer {  // a video (29.8б, 48.12): its MP4, the hub's WebP until that is made
                 id: video
                 objectName: "visualVideo"
                 anchors.fill: parent
                 anchors.margins: 8
                 visible: Visual.videoFile !== ""
+                opacity: Visual.improvingShown ? 0.35 : 1  // being improved: dim, the figure over it (Д10.5)
+                Behavior on opacity { NumberAnimation { duration: Theme.move.slow } }
                 source: visible ? Visual.videoMp4 : ""  // the Studio hidden, or «Режиссёр» shown: the clip let go
                 fallback: Visual.videoFile
+            }
+            GlowFigure {  // the video shown being improved (Design.md, Д10.5): over the dimmed player
+                objectName: "visualFigure"
+                z: 1
+                anchors.centerIn: parent
+                width: Math.round(Math.min(parent.width, parent.height) * 0.5)
+                height: width
+                visible: Visual.improvingShown && Visual.videoFile !== ""
             }
             Image {
                 objectName: "visualPicture"
@@ -636,15 +720,53 @@ Item {
                 smooth: true
                 mipmap: true
             }
-            Text {
+            // the empty canvas says what it waits for - or why the job on it did not come out, whole and wrapped (the
+            // Studio's audit, Б19: the status line above is one line and cuts the reason)
+            Column {
                 anchors.centerIn: parent
-                visible: Visual.pictureSource === "" && Visual.videoFile === ""
-                text: Visual.busy ? (Visual.shownVideo ? qsTr("Снимаю видео — это минута или больше…")
-                                                               : qsTr("Загружаю модель…"))
-                                  : (Visual.mode === "video" ? qsTr("Здесь появится видео") : qsTr("Здесь появится картинка"))
-                color: Theme.p.faint
-                font.family: Theme.uiFont
-                font.pixelSize: 13
+                width: parent.width - 48
+                visible: canvas.empty || visualOrb.visible  // done: the orb fades over the picture come
+                spacing: Theme.gap.lg
+                // the work on the canvas (Design.md, Д10.1): its orb - the percent in it, the camera or the picture;
+                // gone once a picture to show has come (its first preview, or the whole)
+                WorkOrb {
+                    id: visualOrb
+                    objectName: "visualOrb"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    size: Math.round(Math.max(160, Math.min(420, canvas.width * 0.6, canvas.height * 0.62)))
+                    active: Visual.busy && Visual.failure === "" && canvas.empty
+                    failed: Visual.failure !== "" && canvas.empty
+                    percent: Visual.percent > 0 ? Visual.percent : -1
+                    video: Visual.shownVideo
+                }
+                Scene {  // what will be (Design.md, Д5.2): one large scene on the screen; the work's is the orb
+                    objectName: "visualScene"
+                    visible: canvas.empty && !visualOrb.visible
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    size: 64
+                    drawing: Visual.failure !== "" ? "candle-out"
+                          : Visual.busy ? (Visual.shownVideo ? "projector" : "kettle")
+                          : Visual.mode === "video" ? "projector" : "brush"
+                    running: Visual.busy && Visual.failure === ""
+                    icon: Visual.mode === "video" ? "play" : "image"
+                    tint: Theme.p.faint
+                    live: Visual.failure !== "" ? Theme.p.error : Theme.p.accent
+                }
+                Text {  // its waits («Загружаю модель…») have no dots: the orb over them, visualOrb, is their picture
+                    objectName: "visualCanvasText"
+                    visible: canvas.empty
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    horizontalAlignment: Text.AlignHCenter
+                    textFormat: Text.PlainText
+                    text: Visual.failure !== "" ? Visual.failure
+                          : Visual.busy ? Visual.workWords  // its step once known (Д10.9), else what it does
+                                      : (Visual.mode === "video" ? qsTr("Здесь появится видео") : qsTr("Здесь появится картинка"))
+                    color: Visual.failure !== "" ? Theme.p.error : Theme.p.faint
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.md
+                    lineHeight: 1.25
+                }
             }
         }
         // 48.7г, 48.12: the video's own controls - pause, the time to go to, its time; (52.5) its sound
@@ -666,7 +788,7 @@ Item {
             width: parent.width - 40
             anchors.top: player.visible ? player.bottom : canvas.bottom
             anchors.topMargin: 10
-            spacing: 8
+            spacing: Theme.gap.md
             visible: Visual.done || Visual.failed
             PlainButton {  // (2026-11-27) the one that did not come out - «хаб перезапускался», the engine refused
                 objectName: "visualRetry"
@@ -720,7 +842,9 @@ Item {
                 onClicked: Visual.remove("")
             }
         }
-        // 48.7в: the jobs going on - each how far it is, ✕ to cancel
+        // 48.7в: the jobs going on - each how far it is, ✕ to cancel. Rows of a model (the Studio's audit, Б19): a
+        // list given anew at each step of a job took the strip back to its start. Not the one on the canvas (Д10.9):
+        // the canvas says it
         ListView {
             id: queueStrip
             objectName: "visualQueue"
@@ -728,46 +852,50 @@ Item {
             anchors.bottom: latest.top
             anchors.bottomMargin: latest.visible ? 10 : 0
             width: parent.width - 40
-            height: Visual.queue.length > 0 ? 56 : 0
-            visible: Visual.queue.length > 0
+            height: count > 0 ? 56 : 0
+            visible: count > 0
             orientation: ListView.Horizontal
-            spacing: 8
+            spacing: Theme.gap.md
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            model: Visual.queue
+            model: Visual.queueRows
             delegate: Rectangle {
                 id: queued
-                required property var modelData
+                required property string key  // the job's id
+                required property string kind
+                required property string prompt
+                required property string words
+                required property real percent
                 width: 240
                 height: 56
-                radius: 6
+                radius: Theme.radius.md
                 color: Theme.p.card
-                border.color: queued.modelData.shown ? Theme.p.accent : Theme.p.hairline
+                border.color: Theme.p.hairline
                 Icon {
                     x: 10
                     y: 10
-                    name: queued.modelData.kind === "video" ? "play" : "image"
+                    name: queued.kind === "video" ? "play" : "image"
                     size: 14
                 }
                 Text {
                     x: 32
                     y: 8
                     width: parent.width - 32 - 34
-                    text: queued.modelData.prompt
+                    text: queued.prompt
                     elide: Text.ElideRight
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 Text {
                     x: 32
                     y: 26
                     width: parent.width - 32 - 34
-                    text: queued.modelData.words
+                    text: queued.words
                     elide: Text.ElideRight
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                 }
                 Rectangle {
                     x: 10
@@ -775,37 +903,64 @@ Item {
                     anchors.bottomMargin: 6
                     width: parent.width - 20
                     height: 2
-                    radius: 1
+                    radius: height / 2
                     color: Theme.p.hairline
                     Rectangle {
-                        width: parent.width * queued.modelData.percent / 100
+                        width: parent.width * queued.percent / 100
                         height: parent.height
-                        radius: 1
+                        radius: height / 2
                         color: Theme.p.accent
                     }
                 }
                 IconButton {
-                    objectName: "visualCancel_" + queued.modelData.id
+                    objectName: "visualCancel_" + queued.key
                     anchors.right: parent.right
                     anchors.rightMargin: 6
                     y: 6
                     iconName: "close"
                     tip: qsTr("Отменить")
-                    onClicked: Visual.cancelJob(queued.modelData.id)
+                    onClicked: Visual.cancelJob(queued.key)
                 }
             }
         }
         Column {
             id: latest
+            // (step О6) the latest jobs that did not come say why, with «Повторить», above the strip's place
+            readonly property bool shown: recentStrip.count > 0 || Visual.gallery !== "all"
             x: 20
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 12
             width: parent.width - 40
-            height: Visual.recent.length > 0 || Visual.gallery !== "all" ? 124 : 0
-            spacing: 6
+            height: (shown ? 124 : 0) + (Visual.listError !== "" ? listProblem.height + (shown ? 6 : 0) : 0)
+            spacing: Theme.gap.sm
             visible: height > 0
             Row {
-                spacing: 12
+                id: listProblem
+                visible: Visual.listError !== ""
+                width: parent.width
+                height: 32
+                spacing: Theme.gap.md
+                Text {
+                    objectName: "visualListError"
+                    width: parent.width - listRetry.width - 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: Visual.listError
+                    elide: Text.ElideRight
+                    color: Theme.p.error
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.sm
+                }
+                PlainButton {
+                    id: listRetry
+                    objectName: "visualListRetry"
+                    iconName: "refresh"
+                    text: qsTr("Повторить")
+                    onClicked: Visual.load()
+                }
+            }
+            Row {
+                visible: latest.shown
+                spacing: Theme.gap.xl
                 Label { text: qsTr("Последние"); anchors.verticalCenter: parent.verticalCenter }
                 Segmented {  // 48.7в: all, pictures or videos
                     objectName: "visualGallery"
@@ -814,39 +969,45 @@ Item {
                     onPicked: (id) => Visual.setGallery(id)
                 }
             }
-            ListView {
+            ListView {  // rows of a model, as the queue's strip (the Studio's audit, Б19)
+                id: recentStrip
                 objectName: "visualRecent"
+                visible: latest.shown
                 width: parent.width
                 height: 84
                 orientation: ListView.Horizontal
-                spacing: 8
+                spacing: Theme.gap.md
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                model: Visual.recent
+                model: Visual.recentRows
                 delegate: Rectangle {
                     id: thumb
-                    required property var modelData
+                    required property string key  // the job's id
+                    required property string prompt
+                    required property string source
+                    required property bool chosen
+                    required property bool video
                     width: 84
                     height: 84
-                    radius: 6
+                    radius: Theme.radius.md
                     color: Theme.p.card
-                    border.color: thumb.modelData.chosen ? Theme.p.accent : Theme.p.hairline
+                    border.color: thumb.chosen ? Theme.p.accent : Theme.p.hairline
                     Image {
                         anchors.fill: parent
                         anchors.margins: 3
-                        source: thumb.modelData.source
+                        source: thumb.source
                         sourceSize.width: 160
                         sourceSize.height: 160
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
                     }
                     Rectangle {  // a video: its first frame, marked
-                        visible: thumb.modelData.video
+                        visible: thumb.video
                         x: 6
                         y: 6
                         width: 20
                         height: 20
-                        radius: 10
+                        radius: height / 2
                         color: Theme.p.window
                         opacity: 0.85
                         Icon { anchors.centerIn: parent; name: "play"; size: 12; tint: Theme.p.text }
@@ -856,22 +1017,22 @@ Item {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: Visual.pick(thumb.modelData.id)
+                        onClicked: Visual.pick(thumb.key)
                     }
                     HoverHandler { id: thumbHover }  // the mouse over the thumbnail or its ✕
                     IconButton {  // (2026-11-25) deleted for good, asked first
-                        objectName: "visualDelete_" + thumb.modelData.id
+                        objectName: "visualDelete_" + thumb.key
                         anchors.right: parent.right
                         anchors.top: parent.top
                         anchors.margins: 3
                         visible: thumbHover.hovered
                         iconName: "close"
                         tip: qsTr("Удалить")
-                        onClicked: Visual.remove(thumb.modelData.id)
+                        onClicked: Visual.remove(thumb.key)
                     }
                     ToolTip.visible: thumbMouse.containsMouse
                     ToolTip.delay: 600
-                    ToolTip.text: thumb.modelData.prompt
+                    ToolTip.text: thumb.prompt
                 }
             }
         }
@@ -882,34 +1043,53 @@ Item {
         id: audioStage
         objectName: "audioStage"
         visible: studio.audio && studio.byHand
-        x: settings.width
-        y: kindBar.height
-        width: parent.width - settings.width
-        height: parent.height - kindBar.height
+        width: parent.width
+        height: parent.height
+        // nothing made yet: a mark and the line in the middle (Д4.1, З24: one line in the top left corner)
+        readonly property bool empty: audioList.count === 0 && Audio.playing === "" && Audio.loadError === ""
+
+        // ▶ of a piece in the list: into the player, and played - the player itself is silent until asked (the
+        // Studio's audit, Б19). Here, not in the row: choosing a piece makes the list anew, and the row that was
+        // clicked is gone before its own handler could go on to the player
+        function listen(id) {
+            if (Audio.pick(id)) audioPlayer.play()
+        }
+
         Column {
             id: audioTop
             x: 20
-            y: 14
+            y: audioStage.empty ? Math.round((parent.height - height) / 2) : 14
             width: parent.width - 40
-            spacing: 12
+            spacing: Theme.gap.xl
+            Scene {  // nothing made yet: the record, standing (Design.md, Д5.2)
+                objectName: "audioScene"
+                visible: audioStage.empty
+                anchors.horizontalCenter: parent.horizontalCenter
+                drawing: "record"
+                size: 64
+                icon: "play"
+                tint: Theme.p.faint
+            }
             Text {
                 objectName: "audioPlaying"
                 width: parent.width
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
+                horizontalAlignment: audioStage.empty ? Text.AlignHCenter : Text.AlignLeft
                 text: Audio.playingWords !== "" ? Audio.playingWords
-                      : Audio.pieces.length > 0 ? qsTr("Нажмите ▶ у звука в списке, чтобы послушать.")
+                      : audioList.count > 0 ? qsTr("Нажмите ▶ у звука в списке, чтобы послушать.")
                       : qsTr("Здесь будут голос, музыка и звуки, которые вы сделаете, — каждый отдельным файлом.")
-                color: Audio.playingWords !== "" ? Theme.p.text : Theme.p.text_soft
+                color: Audio.playingWords !== "" ? Theme.p.text : audioStage.empty ? Theme.p.faint : Theme.p.text_soft
                 font.family: Theme.uiFont
-                font.pixelSize: 14
+                font.pixelSize: audioStage.empty ? Theme.font.md : Theme.font.lg
             }
             Row {
                 width: parent.width
-                spacing: 10
+                spacing: Theme.gap.lg
                 visible: Audio.playing !== ""
                 AudioPlayer {
+                    id: audioPlayer
                     objectName: "audioPlayer"
                     width: parent.width - audioSave.width - 10
                     source: Audio.playing
@@ -922,48 +1102,72 @@ Item {
                     onClicked: audioSaveDialog.open()
                 }
             }
-            Label { text: qsTr("Сделанные звуки"); visible: Audio.pieces.length > 0 }
+            Row {  // (step О6) the pieces or the parts that did not come: why, and «Повторить»
+                visible: Audio.loadError !== ""
+                width: parent.width
+                spacing: Theme.gap.md
+                Text {
+                    objectName: "audioLoadError"
+                    width: parent.width - audioRetry.width - 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    wrapMode: Text.Wrap
+                    text: Audio.loadError
+                    color: Theme.p.error
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.sm
+                }
+                PlainButton {
+                    id: audioRetry
+                    objectName: "audioRetry"
+                    iconName: "refresh"
+                    text: qsTr("Повторить")
+                    onClicked: Audio.load()
+                }
+            }
+            Label { text: qsTr("Сделанные звуки"); visible: audioList.count > 0 }
         }
         ListView {
+            id: audioList
             objectName: "audioList"
             x: 20
             y: audioTop.y + audioTop.height + 8
             width: parent.width - 40
             height: parent.height - y - 12
             clip: true
-            spacing: 4
+            spacing: Theme.gap.xs
             boundsBehavior: Flickable.StopAtBounds
-            model: Audio.pieces
+            model: Audio.pieceModel
             delegate: Rectangle {
                 id: piece
-                required property var modelData
-                objectName: "audioPiece_" + piece.modelData.id
+                required property var row
+                objectName: "audioPiece_" + piece.row.id
                 width: ListView.view.width
                 height: 50
-                radius: 6
-                color: piece.modelData.chosen ? Theme.p.selection : pieceHover.hovered ? Theme.p.item_hover : "transparent"
+                radius: Theme.radius.md
+                color: piece.row.chosen ? Theme.p.selection : pieceHover.hovered ? Theme.p.item_hover : "transparent"
                 HoverHandler { id: pieceHover }
                 Column {
                     x: 12
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width - 24 - pieceButtons.width
-                    spacing: 2
+                    spacing: Theme.gap.xxs
                     Text {
                         width: parent.width
                         elide: Text.ElideRight
-                        text: piece.modelData.words
+                        text: piece.row.words
                         color: Theme.p.text
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                     }
                     Text {
                         width: parent.width
                         elide: Text.ElideRight
-                        text: [piece.modelData.kind, piece.modelData.voice, piece.modelData.note]
+                        text: [piece.row.kind, piece.row.voice, piece.row.note]
                               .filter((part) => part !== "").join(" · ")
-                        color: piece.modelData.status === "failed" ? Theme.p.error : Theme.p.muted
+                        color: piece.row.status === "failed" || piece.row.gone ? Theme.p.error
+                                                                                           : Theme.p.muted
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                     }
                 }
                 Row {
@@ -971,27 +1175,27 @@ Item {
                     anchors.right: parent.right
                     anchors.rightMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 4
+                    spacing: Theme.gap.xs
                     IconButton {
-                        objectName: "audioPlay_" + piece.modelData.id
-                        visible: piece.modelData.done
+                        objectName: "audioPlay_" + piece.row.id
+                        visible: piece.row.done
                         iconName: "play"
                         tip: qsTr("Слушать")
-                        onClicked: Audio.pick(piece.modelData.id)
+                        onClicked: audioStage.listen(piece.row.id)
                     }
                     IconButton {
-                        objectName: "audioCancel_" + piece.modelData.id
-                        visible: piece.modelData.going
+                        objectName: "audioCancel_" + piece.row.id
+                        visible: piece.row.going
                         iconName: "close"
                         tip: qsTr("Остановить")
-                        onClicked: Audio.cancel(piece.modelData.id)
+                        onClicked: Audio.cancel(piece.row.id)
                     }
                     IconButton {
-                        objectName: "audioDelete_" + piece.modelData.id
-                        visible: !piece.modelData.going
+                        objectName: "audioDelete_" + piece.row.id
+                        visible: !piece.row.going
                         iconName: "trash"
                         tip: qsTr("Удалить")
-                        onClicked: Audio.remove(piece.modelData.id)
+                        onClicked: Audio.remove(piece.row.id)
                     }
                 }
             }

@@ -21,7 +21,7 @@ from common.i18n import tr
 from .. import palette, vscode
 from ..hub_client import HubError
 from . import editor, links_text, project_rows, rows
-from .models import TREE_ROLES, RowModel
+from .models import RowModel, TreeModel
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -34,6 +34,7 @@ class Projects(QObject):
     projectChanged = Signal()
     gitChanged = Signal()
     fileChanged = Signal()
+    railChanged = Signal()
     fileShownChanged = Signal()
     processesChanged = Signal()
     cardChanged = Signal()
@@ -49,7 +50,10 @@ class Projects(QObject):
         self.app = app
         self.items: list[dict[str, Any]] = []
         self.current: dict[str, Any] | None = None
-        self.tree = RowModel(self, roles=TREE_ROLES)
+        self.tree = TreeModel(self)
+        for moved in (self.tree.rowsInserted, self.tree.rowsRemoved, self.tree.modelReset):  # the dot's row (Д10.4)
+            moved.connect(self.railChanged)
+        self.fileChanged.connect(self.railChanged)
         self._git: dict[str, Any] = {}
         self._marks: dict[str, str] = {}
         self._file: dict[str, Any] = {}
@@ -133,6 +137,20 @@ class Projects(QObject):
     def openPath(self) -> str:
         """For the tree's rows: `file` carries the whole text and its HTML, too much to hand to every row."""
         return self._file.get("path", "")
+
+    def _open_row(self) -> int:
+        path = self._file.get("path", "")
+        return next((i for i, row in enumerate(self.tree.rows) if not row["dir"] and row["path"] == path), -1)
+
+    @Property(int, notify=railChanged)
+    def openRow(self) -> int:
+        """The open file's row in the tree, -1 - not in it (its folder closed): the rail's dot (Design.md, Д10.4)."""
+        return self._open_row() if self._file.get("path") else -1
+
+    @Property(int, notify=railChanged)
+    def openDepth(self) -> int:
+        row = self._open_row() if self._file.get("path") else -1
+        return self.tree.rows[row]["depth"] if row >= 0 else 0
 
     @Property(list, notify=searchChanged)
     def searchRows(self) -> list:
@@ -223,7 +241,9 @@ class Projects(QObject):
 
     @Property(list, notify=processesChanged)
     def processes(self) -> list:
-        return project_rows.process_rows(self._processes.get(self.currentId, []))
+        found = self._processes.get(self.currentId, [])
+        rows = project_rows.process_rows(found)  # the hub runs under one (ВО95): no «Завершить» there, as on its own
+        return [{**row, "holds_hub": bool(p.get("holds_hub"))} for row, p in zip(rows, found, strict=True)]
 
     @Property(str, notify=processesChanged)
     def processesSummary(self) -> str:
@@ -386,12 +406,19 @@ class Projects(QObject):
         generation = self._tree_gen
 
         def fetch() -> dict[str, list[dict[str, Any]]]:
-            folders = {"": self.app.client.tree(pid, "")}
-            for path in opened:
-                try:
-                    folders[path] = self.app.client.tree(pid, path)
-                except HubError:  # the folder went away meanwhile
-                    continue
+            try:  # one request for the tree and its open folders: the hub asks git once (the audit's finding 10)
+                folders = self.app.client.trees(pid, ["", *opened])  # a folder gone meanwhile is left out
+            except HubError as exc:
+                if exc.status != 404:
+                    raise
+                folders = {}  # a hub older than this window (it lives on while a checkout is updated)
+                for path in opened:
+                    try:
+                        folders[path] = self.app.client.tree(pid, path)
+                    except HubError:
+                        continue
+            if "" not in folders:  # the project's own folder: the hub says in its words why it is not read
+                folders[""] = self.app.client.tree(pid, "")
             return folders
 
         def show(folders: dict[str, list[dict[str, Any]]]) -> None:
@@ -919,7 +946,7 @@ class Projects(QObject):
 
         def undo(force: bool) -> None:
             def failed(error: Exception) -> None:
-                if not force and "changed since" in str(error):
+                if not force and getattr(error, "code", None) == "changed":  # by the hub's code (Х4), not its words
                     self.app._ask(
                         tr("{path} изменился после этой правки", path=path),
                         tr(
@@ -990,7 +1017,7 @@ class Projects(QObject):
     @Slot(int)
     def askStopProcess(self, pid: int) -> None:
         process = next((p for p in self._processes.get(self.currentId, []) if p["pid"] == pid), None)
-        if process is None or process.get("hub"):
+        if process is None or process.get("hub") or process.get("holds_hub"):  # the hub refuses both (ВО41, ВО95)
             return
 
         def decide(yes: bool) -> None:

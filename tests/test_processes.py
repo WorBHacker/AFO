@@ -194,6 +194,17 @@ def test_the_process_the_hub_runs_under_is_not_stopped(repo, server):
         assert stopped["stopped"] and child in stopped["pids"]
 
 
+def test_the_processes_the_hub_runs_under_are_marked(repo, server):
+    """ВО95: «Завершить» was offered on a process the hub runs under (AFO's own folder a project: the window that
+    started the hub is in its list), and the hub refused it only after the person had said yes. The scan marks the
+    hub's ancestors, so the window offers no button there. Real processes: the hub here is the server's child."""
+    project = SimpleNamespace(id="p1", path=str(repo.resolve()))
+    child = next(p["pid"] for p in ProcessScanner().scan([project])["p1"] if p["ppid"] == server.pid)
+    found = {p["pid"]: p for p in ProcessScanner(own_pid=child).scan([project])["p1"]}
+    assert found[server.pid]["holds_hub"] and not found[server.pid]["hub"]
+    assert [pid for pid, p in found.items() if p["holds_hub"]] == [server.pid]  # its child is not, nor the hub
+
+
 def test_ports_that_open_and_close_go_into_the_log():
     def proc(pid, ports, hub=False):
         return {"pid": pid, "name": f"p{pid}", "args": "-x", "ports": ports, "hub": hub}

@@ -398,6 +398,19 @@ def test_the_hub_says_when_keys_will_not_be_kept(isolated_data_dir, monkeypatch)
         assert saved["set"] is True and saved["kept"] is False
         address = client.set_connection(conns.SEARXNG_URL, "http://127.0.0.1:8888", ticket)
         assert "kept" not in address  # an address is a setting: the database keeps it
+        # ВО115: the other writers to the store say it too - the mail's password, the agent's keys, an MCP server's
+        # environment (on the old code their answers had no `kept`, and the window said «сохранено», «подключена»)
+        mail = client.set_mail({"address": "anna@example.com", "password": "app-password-1", "imap_host": "127.0.0.1",
+                                "imap_port": 9, "imap_security": "plain", "smtp_host": "127.0.0.1", "smtp_port": 9,
+                                "smtp_security": "plain"}, ticket)  # fmt: skip
+        assert mail["password"] is True and mail["kept"] is False, mail
+        key = client.set_agent_key("weather", {"host": "api.weather.example", "header": "X-Api-Key", "prefix": "",
+                                               "value": "w-secret-1"}, ticket)  # fmt: skip
+        assert key["kept"] is False, key
+        server = client.add_mcp_server("notes", "http://127.0.0.1:9/mcp", "TOKEN=t-1", ticket)
+        assert server["env"] == ["TOKEN"] and server["kept"] is False, server
+        assert client.set_mcp_server("notes", ticket, env="TOKEN=t-2")["kept"] is False
+        assert "kept" not in client.set_mcp_server("notes", ticket, enabled=False)  # no secret given: nothing to say
         line = next(one for one in client.support_check()["lines"] if one["id"] == "secrets")
         assert line["ok"] is False and "до перезапуска" in line["advice"] and "keyring" in line["text"]
     finally:
@@ -415,3 +428,61 @@ def test_a_store_that_keeps_says_nothing(hub):
     from hub.secrets import Masking, unkept
 
     assert unkept(Masking(MemorySecretStore())) == "" and unkept(MemorySecretStore(lost="нет")) == "нет"
+
+
+def test_a_value_that_does_not_fit_is_refused_in_the_persons_words(hub):
+    """The settings' audit, Н32: a value that does not fit its field - a key file of more than 20 000 characters, a
+    port «abc» - was refused in pydantic's English, «value: String should have at most 20000 characters», «port:
+    Input should be a valid integer, unable to parse string as an integer». Now what is wrong is said in the
+    person's language, the field too, and where it is (`loc`) and its kind (`type`) stay as they were."""
+    from app.hub_client import _misfit
+
+    headers = unlocked(hub)
+    long = hub.put("/v1/connections/anthropic_api_key", json={"value": "x" * 20_001}, headers=headers)
+    said = long.json()["detail"]
+    assert long.status_code == 422 and said[0]["loc"] == ["body", "value"] and said[0]["type"] == "string_too_long"
+    assert said[0]["msg"] == "не длиннее 20000 знаков", said  # the old code: «String should have at most …»
+    port = hub.put("/v1/mail", json={"address": "me@example.com", "imap_port": "abc"}, headers=headers)
+    assert port.status_code == 422 and port.json()["detail"][0]["msg"] == "нужно целое число"
+    assert hub.put("/v1/connections/anthropic_api_key", json={}, headers=headers).json()["detail"][0]["msg"] == (
+        "не задано")  # fmt: skip
+    assert _misfit(said) == "значение: не длиннее 20000 знаков"  # the window's line
+
+
+def test_a_key_saved_waits_for_its_own_provider_only_and_not_for_ever(hub, monkeypatch):
+    """The settings' audit, Н30: saving a provider's key asked every provider for its models, one after another -
+    llama-swap that does not answer, a slow cloud - and the window gives up after 30 s: «хаб не отвечает» though the
+    key was saved. Now only the provider of the key is asked, and not longer than SYNC_WAIT_S: past it the answer
+    comes, the key saved, and says the provider did not answer in time."""
+    import asyncio
+    import time
+
+    from hub.api import connections as api
+
+    entered = []
+
+    class Slow:
+        def __init__(self, name):
+            self.name = name
+
+        async def list_models(self):
+            entered.append(self.name)
+            await asyncio.sleep(60)
+            return []
+
+        def accepts(self, model_ref):
+            return frozenset()
+
+    hub.app.state.gateway.register(Slow("slowpoke"))
+    headers = unlocked(hub)
+    begun = time.monotonic()
+    saved = hub.put("/v1/connections/anthropic_api_key", json={"value": "sk-ant-x"}, headers=headers)
+    took = time.monotonic() - begun
+    assert saved.status_code == 200 and took < 10 and entered == [], (took, entered)  # the old code: 60 s, asked
+    assert saved.json()["catalog"]["synced"] == 1  # Claude's own model, listed
+    monkeypatch.setattr(api, "SYNC_WAIT_S", 0.5)
+    hub.app.state.gateway.register(Slow("anthropic"))  # its own provider silent
+    begun = time.monotonic()
+    again = hub.put("/v1/connections/anthropic_api_key", json={"value": "sk-ant-y"}, headers=headers)
+    assert again.status_code == 200 and time.monotonic() - begun < 10
+    assert "не ответил" in again.json()["catalog"]["errors"] and hub.store.get(ANTHROPIC_API_KEY) == "sk-ant-y"

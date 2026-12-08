@@ -391,7 +391,8 @@ class ProvingGround:
 
             def make(conn):
                 # the project's name is the model's to read (its criteria name it): as written, like the objective
-                project = add_project(conn, str(folder), f"полигон · {spec['title']}")  # i18n: keep
+                # `own`: the copy lives in the hub's data folder, where nothing else is added as a project
+                project = add_project(conn, str(folder), f"полигон · {spec['title']}", own=True)  # i18n: keep
                 conn.execute("UPDATE projects SET scratch = 1, cloud_ok = 1 WHERE id = ?", (project.id,))
                 title = tr("Полигон: {title} · {model}", title=shown(spec, "title"), model=run["model_name"])
                 cid = store.create_conversation(conn, title=title, home_project=project.id)

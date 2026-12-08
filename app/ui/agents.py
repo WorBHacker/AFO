@@ -46,7 +46,11 @@ TOOL_LABELS = {
     "generate_image": N_("рисовать картинки"),  # 29.6
     "generate_video": N_("снимать видео"),  # 29.8б
     "page_check": N_("проверять свои страницы в браузере"),  # «Стабилизация», portion 5
+    "git_log": N_("git: история"),  # the agents' audit, #12: these three were shown by their code names
+    "web_search": N_("искать в сети"),
+    "ask_user": N_("задавать вопросы пользователю"),
 }
+BOUNDS = {"max_steps": (N_("Шагов"), 1, 200), "max_minutes": (N_("Минут"), 1, 1440)}
 BLANK = {"id": "", "name": "", "instructions": "", "model_id": "", "tools": [], "mode": "ask", "project_ids": [],
          "max_steps": 30, "max_minutes": 30, "budget_usd": None}  # fmt: skip
 
@@ -110,6 +114,7 @@ class Agents(QObject):
         self.app = app
         self._profiles: list[dict[str, Any]] = []
         self._tools: list[str] = []
+        self._default_tools: list[str] = []  # an agent with no tools chosen has these (the hub's DEFAULT_TOOLS)
         self._runs: list[dict[str, Any]] = []
         self._draft: dict[str, Any] = dict(BLANK)
         self._estimate = ""  # what a task of the chosen agent may cost (D12)
@@ -154,10 +159,12 @@ class Agents(QObject):
 
     @Property(list, notify=draftChanged)
     def toolChoices(self) -> list:
-        chosen = set(self._draft["tools"])
-        return [
-            {"id": t, "name": tr(TOOL_LABELS.get(t, t)), "selected": not chosen or t in chosen} for t in self._tools
-        ]
+        chosen = set(self._chosen_tools())
+        return [{"id": t, "name": tr(TOOL_LABELS.get(t, t)), "selected": t in chosen} for t in self._tools]
+
+    def _chosen_tools(self) -> list[str]:
+        """(A7) The agent's tools; none chosen - the hub's basic set (no delegation, no drawing), not every tool."""
+        return list(self._draft["tools"]) or list(self._default_tools)
 
     @Property(list, notify=draftChanged)
     def projectChoices(self) -> list:
@@ -176,6 +183,7 @@ class Agents(QObject):
         def show(answer: tuple[dict[str, Any], list[dict[str, Any]]]) -> None:
             listing, runs = answer
             self._profiles, self._tools, self._runs = listing["agents"], listing["tools"], runs
+            self._default_tools = listing.get("default_tools") or listing["tools"]  # a hub before A7: all, as it said
             if self._draft["id"] and all(p["id"] != self._draft["id"] for p in self._profiles):
                 self._draft = dict(BLANK)
             if not self._draft["id"] and not self._draft["name"] and self._profiles:
@@ -197,6 +205,13 @@ class Agents(QObject):
     def on_event(self, kind: str, payload: dict[str, Any]) -> None:
         if kind == "agents.changed":
             self.load()
+        elif kind == "project.removed":
+            # (the agents' audit, #7) the draft is a copy made when the profile was opened: the project stayed in it
+            # with no box to untick, and «Сохранить» was refused. The hub reads the profiles without it already
+            gone = payload.get("id", "")
+            for held in (self._draft, *self._profiles):
+                held["project_ids"] = [p for p in held.get("project_ids") or [] if p != gone]
+            self.draftChanged.emit()
         elif kind.startswith("run.") or (kind.startswith("approval.") and self._runs):
             self.load_runs()
             if kind == "run.finished":
@@ -231,23 +246,32 @@ class Agents(QObject):
             self._draft["mode"] = value
         elif name == "model_id":
             self._draft["model_id"] = value
-        elif name == "max_steps" and (n := number(value, 1, 200)) is not None:
-            self._draft["max_steps"] = n
-        elif name == "max_minutes" and (n := number(value, 1, 1440)) is not None:
-            self._draft["max_minutes"] = n
+        elif name in BOUNDS:
+            label, low, high = BOUNDS[name]
+            if (n := number(value, low, high)) is None:
+                # (the agents' audit, #12) said, and the field drawn again with the number that is kept: it went on
+                # showing «500» in silence, and «Сохранить» saved the old 30
+                self.app.flash(tr("{label}: целое число от {low} до {high}", label=tr(label), low=low, high=high),
+                               error=True)  # fmt: skip
+            else:
+                self._draft[name] = n
         elif name == "budget":
             try:
                 self._draft["budget_usd"] = float(value.replace(",", ".")) if value.strip() else None
             except ValueError:
-                return
+                self.app.flash(tr("Бюджет: нужно число, например 0,5"), error=True)
         else:
             return
         self.draftChanged.emit()
 
     @Slot(str)
     def toggleTool(self, tool: str) -> None:
-        chosen = list(self._draft["tools"]) or list(self._tools)  # [] means all: start from all of them
+        chosen = self._chosen_tools()  # [] means the basic set: start from it
         chosen = [t for t in chosen if t != tool] if tool in chosen else [*chosen, tool]
+        if not chosen:  # (A7) an empty list would be the basic set again, not «none»
+            self.app.flash(tr("У агента должен остаться хоть один инструмент"), error=True)
+            self.draftChanged.emit()
+            return
         self._draft["tools"] = [t for t in self._tools if t in chosen]
         self.draftChanged.emit()
 
@@ -289,11 +313,20 @@ class Agents(QObject):
 
     # ================= runs =================
 
-    @Slot(str)
-    def startRun(self, task: str) -> None:
+    @Slot(str, result=bool)
+    def startRun(self, task: str) -> bool:
+        """The task goes to the agent of the form. False: not given - the form keeps it."""
         profile_id = self._draft["id"]
         if not profile_id or not task.strip():
-            return
+            return False
+        saved = next((p for p in self._profiles if p["id"] == profile_id), None)
+        if saved is not None and any(self._draft[k] != saved.get(k) for k in BLANK if k != "id"):
+            # (the agents' audit, #12) the hub runs the agent as it is saved; the form showed the unsaved one - a
+            # task «для «…»» went with another name, model or rights than the user saw
+            said = tr("Сначала сохраните агента «{name}»: в нём есть несохранённые правки, задача пошла бы по "
+                      "сохранённой версии", name=self._draft["name"] or saved["name"])  # fmt: skip
+            self.app.flash(said, error=True)
+            return False
 
         def done(run: dict[str, Any]) -> None:
             self.app.flash(tr("Задача отдана агенту «{name}»", name=run["profile_name"]))
@@ -304,6 +337,7 @@ class Agents(QObject):
             self.app.show_error(tr("Прогон не начался: {error}", error=error))
 
         self.app._call(lambda: self.app.client.start_run(profile_id, task), done, failed)
+        return True
 
     @Slot(str)
     def cancelRun(self, run_id: str) -> None:

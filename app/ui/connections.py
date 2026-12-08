@@ -19,13 +19,14 @@ from common.i18n import tr
 from hub.connections import MIN_PASSWORD
 
 from .install_view import with_hint
+from .models import ITEM_ROLES, RowModel
 
 if TYPE_CHECKING:
     from .controller import Controller
 
 TELEGRAM = "telegram_bot_token"
 SHOWN_CHOICES = 80  # models listed at once in the chooser; the search narrows the rest
-KEY_FILE_MAX = 64 * 1024  # a service account's key file is ~2.4K
+KEY_FILE_MAX = 20_000  # characters, as the hub takes a value (Н32); a service account's key file is ~2.4K
 MAC = sys.platform == "darwin"  # the system's store is the Keychain (the macOS plan, M1.6)
 
 
@@ -78,6 +79,7 @@ def choice_rows(models: list[dict[str, Any]], picked: set[str], query: str) -> t
 
 class Connections(QObject):
     changed = Signal()
+    saved = Signal(str)  # a connection's value is in the hub: its field empties now, not at the click (Н34)
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -85,6 +87,7 @@ class Connections(QObject):
         self._data: dict[str, Any] = {}
         self._ticket = ""
         self._error = ""
+        self._unread_text = ""  # the words of a list not read (Н39), taken away when it is read
         self._notes: dict[str, dict[str, Any]] = {}
         self._link = ""  # the one-time code for "/link" to the bot
         self._busy = False
@@ -92,6 +95,10 @@ class Connections(QObject):
         self._choices: list[dict[str, Any]] = []
         self._picked: set[str] = set()
         self._query = ""
+        # (step О9) the rows change in place, by name: the list handed to its Repeater whole made every row anew at
+        # a row's change (a check's «Проверяю…») - what was typed in another row's field went
+        self.item_model = RowModel(self, ITEM_ROLES)
+        self.changed.connect(lambda: self.item_model.arrange([{"key": r["name"], "row": r} for r in self.items]))
 
     @property
     def ticket(self) -> str:
@@ -112,6 +119,11 @@ class Connections(QObject):
     @Property(list, notify=changed)
     def items(self) -> list:
         return connection_rows(self._data, self._notes)
+
+    @Property(QObject, constant=True)
+    def itemModel(self) -> RowModel:
+        """`items` for the sheet's Repeater: each row stays itself while it changes (step О9)."""
+        return self.item_model
 
     @Property(str, notify=changed)
     def error(self) -> str:
@@ -208,7 +220,8 @@ class Connections(QObject):
 
     # --- talking to the hub ---
 
-    def _run(self, fn, done=None) -> None:
+    def _run(self, fn, done=None, failed=None) -> None:
+        """`failed`, if given, sees the error first (and then calls `_failed` itself)."""
         self._busy = True
         self._error = ""
         self.changed.emit()
@@ -219,7 +232,7 @@ class Connections(QObject):
                 done(result)
             self.changed.emit()
 
-        self.app.call_or_fail(fn, ok, self._failed)
+        self.app.call_or_fail(fn, ok, failed or self._failed)
 
     def _failed(self, error: Exception) -> None:
         self._busy = False
@@ -234,10 +247,13 @@ class Connections(QObject):
     @Slot()
     def load(self) -> None:
         if self.app.client is None:
+            self._unread(tr("нет связи с хабом"))
             return
         ticket = self._ticket
 
         def show(data: dict[str, Any]) -> None:
+            if self._error and self._error == self._unread_text:  # read now: the words why not go
+                self._error = ""
             if ticket and ticket == self._ticket and not data.get("unlocked"):
                 self._ticket, self._link = "", ""
                 self._error = tr("Подключения закрылись (10 минут без изменений): введите пароль снова")
@@ -245,10 +261,20 @@ class Connections(QObject):
             self.app.show_connections(data.get("connections", []))
             self.changed.emit()
 
-        self.app._call(lambda: self.app.client.connections(ticket), show, lambda _e: None)
+        self.app._call(lambda: self.app.client.connections(ticket), show, self._unread)
+
+    def _unread(self, error: Any) -> None:
+        """The list was not read (Н39): with nothing shown yet the sheet says why - else it was an empty page with no
+        buttons; an error a change has just shown stays."""
+        if self._data and self._error:
+            return
+        self._unread_text = tr("Хаб не отвечает — подключения не прочитаны: {error}", error=error)
+        self._say(self._unread_text)
 
     @Slot(str, str)
     def createPassword(self, password: str, repeat: str) -> None:
+        if self._busy:  # a second Enter while the first is on its way (Н42 d)
+            return
         if len(password) < MIN_PASSWORD:
             self._say(tr("Пароль — не короче {count} символов", count=MIN_PASSWORD))
         elif password != repeat:
@@ -258,7 +284,7 @@ class Connections(QObject):
 
     @Slot(str)
     def unlock(self, password: str) -> None:
-        if not password:
+        if not password or self._busy:
             return
 
         def opened(ticket: str) -> None:
@@ -271,13 +297,16 @@ class Connections(QObject):
     def lock(self) -> None:
         ticket, self._ticket, self._link, self._notes = self._ticket, "", "", {}
         self._error = ""
+        if self._data:  # a key's last characters are shown only while open (Н33): the locked list drops them now
+            listed = [{k: v for k, v in c.items() if k != "tail"} for c in self._data.get("connections", [])]
+            self._data = {**self._data, "unlocked": False, "connections": listed}
         if ticket and self.app.client is not None:
             self.app._call(lambda: self.app.client.lock_connections(ticket), None, lambda _e: None)
         self.changed.emit()
 
     @Slot(str, str)
     def save(self, name: str, value: str) -> None:
-        if not value.strip():
+        if not value.strip() or self._busy:
             return
         ticket = self._ticket
 
@@ -289,6 +318,7 @@ class Connections(QObject):
                 else tr("Работает только до перезапуска AFO: Связка ключей недоступна") if MAC \
                 else tr("Работает только до перезапуска AFO: хранилище паролей Windows недоступно")  # fmt: skip
             self._notes[name] = {"ok": kept and not errors, "text": text}
+            self.saved.emit(name)
             if kept:
                 self.app.flash(tr("«{title}» сохранено в хабе", title=self._title(name)))
             elif MAC:
@@ -304,17 +334,35 @@ class Connections(QObject):
 
     @Slot(str, str)
     def saveFile(self, name: str, url: str) -> None:
-        """A key file chosen on disk goes to the hub as it is: the hub keeps only what signs in."""
-        path = Path(QUrl(url).toLocalFile() or url)
-        try:
-            if path.stat().st_size > KEY_FILE_MAX:
-                self._say(tr("Это не файл ключа: он больше 64 КБ"))
-                return
-            text = path.read_text(encoding="utf-8-sig")
-        except (OSError, ValueError) as exc:
-            self._say(tr("Файл не прочитан: {error}", error=exc))
+        """A key file chosen on disk goes to the hub as it is: the hub keeps only what signs in. It is read on a pool
+        thread (the settings' audit, Н42 b): one on a dead network share held the window for the share's time-out."""
+        if self._busy:
             return
-        self.save(name, text)
+        path = Path(QUrl(url).toLocalFile() or url)
+        too_long = tr("Это не файл ключа: он длиннее 20 000 знаков")
+
+        def read() -> tuple[str, str]:
+            """("text", the file's text), ("long", "") - too long to be a key file, ("error", why not read)."""
+            try:
+                if path.stat().st_size > 4 * KEY_FILE_MAX + 64:  # longer however it is written: not read at all
+                    return "long", ""
+                text = path.read_text(encoding="utf-8-sig")
+            except (OSError, ValueError) as exc:  # not there, no right, not UTF-8: said, not a bug of the window's
+                return "error", str(exc)
+            # the hub's own limit: past it, its refusal was in English (Н32)
+            return ("long", "") if len(text.strip()) > KEY_FILE_MAX else ("text", text)
+
+        def done(found: tuple[str, str]) -> None:
+            self._busy = False
+            kind, text = found
+            if kind == "text":
+                self.save(name, text)
+            else:
+                self._say(too_long if kind == "long" else tr("Файл не прочитан: {error}", error=text))
+
+        self._busy, self._error = True, ""
+        self.changed.emit()
+        self.app.bg.run(read, done, lambda error: done(("error", str(error))))
 
     @Slot(str)
     def remove(self, name: str) -> None:
@@ -340,7 +388,11 @@ class Connections(QObject):
             ok, detail = bool(result.get("ok")), str(result.get("detail", ""))
             self._notes[name] = {"ok": ok, "text": detail if ok else with_hint(detail)}
 
-        self._run(lambda: self.app.client.check_connection(name, ticket), checked)
+        def failed(error: Exception) -> None:  # the call itself failed: the row says why, not «Проверяю…» (Н38)
+            self._notes[name] = {"ok": False, "text": with_hint(str(error))}
+            self._failed(error)
+
+        self._run(lambda: self.app.client.check_connection(name, ticket), checked, failed)
 
     @Slot(str, str, str)
     def changePassword(self, old: str, new: str, repeat: str) -> None:

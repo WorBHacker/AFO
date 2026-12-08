@@ -28,6 +28,7 @@ import hashlib
 import os
 import shutil
 import sqlite3
+import stat
 import tempfile
 import time
 from dataclasses import dataclass
@@ -90,7 +91,15 @@ CLAUDE_WRITES = {"Write": "write_file", "Edit": "edit_file"}  # Claude Code's ow
 
 
 class WriteError(Exception):
-    """The message goes back to the model (or to the user, for an undo)."""
+    """The message goes back to the model (or to the user, for an undo). `for_user` - the same in the window's
+    language, for the editor, «Вернуть эту версию» and the undo of a change (`for_window`; the small leftovers, Х4:
+    a folder, git's own folder, 2 MB, cp1251 came in English after «Не сохранено:»); `code` - what the window acts on
+    («changed»: the undo asks whether to lose what changed since)."""
+
+    def __init__(self, message: str, for_user: str = "", code: str = ""):
+        super().__init__(message)
+        self.for_user = for_user
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -158,16 +167,58 @@ def _target(root: Path, args: dict[str, Any]) -> tuple[str, Path]:
         raise WriteError(f"{shown} holds secrets (keys, passwords): models may not write it")
     if shown == ".git" or shown.startswith(".git/"):
         raise WriteError("git's own folder is not for writing; use files of the project")
+    _not_read_only(shown, target)
     return shown, target
 
 
+class Unwritable(WriteError):
+    """The file itself stands in the way: another program holds it, or it is marked read-only. The message is what a
+    model reads; `for_user` - the same in the window's language, for the editor, «Вернуть эту версию» and the undo of
+    a change (`for_window`)."""
+
+    def __init__(self, message: str, for_user: str):
+        super().__init__(message, for_user)
+
+
+def for_window(exc: Exception) -> str:
+    """A write that was not done, as the window shows it: in the user's language where the hub has the words (a file
+    held or read-only), the system's own words for a disk that refused, else as a model reads it."""
+    if isinstance(exc, OSError):
+        return tr("файл не записан: {why}", why=exc.strerror or str(exc))
+    return getattr(exc, "for_user", "") or str(exc)
+
+
 def _current(target: Path) -> bytes | None:
+    """The file's bytes now; None - no file. One that cannot be read (another program holds it with no sharing: an
+    antivirus, a build writing it) is a WriteError with words, as every other reason not to write is - a model reads
+    it and goes on, the editor shows it (the «Проекты» audit, finding 2: it was an error inside the hub)."""
     try:
         if target.stat().st_size > MAX_BYTES:
-            raise WriteError(f"{target.name} is larger than 2 MB: the hub does not change it")
+            raise WriteError(f"{target.name} is larger than 2 MB: the hub does not change it",
+                             tr("{name} больше 2 МБ: AFO такой файл не меняет", name=target.name))  # fmt: skip
         return target.read_bytes()
     except FileNotFoundError:
         return None
+    except OSError as exc:
+        why = exc.strerror or str(exc)
+        raise Unwritable(
+            f"could not read {target.name}: {why} - another program may hold it; try again later",
+            tr("файл {name} сейчас не читается — возможно, его держит другая программа ({why}). Попробуйте чуть позже",
+               name=target.name, why=why),
+        ) from exc  # fmt: skip
+
+
+def _not_read_only(shown: str, target: Path) -> None:
+    """A file marked read-only is not changed, and that is said before anything is written (the «Проекты» audit,
+    finding 4: the swap failed with no words - a 500 for the editor - and left a temporary file beside it at each
+    try). The mark is the user's: the hub does not clear it."""
+    if target.is_file() and not os.access(target, os.W_OK):
+        raise Unwritable(
+            f"{shown} is read-only (the file's own mark): the hub does not change it - tell the user, who may clear "
+            "the mark",
+            tr("файл {name} помечен «только для чтения»: AFO его не меняет. Снимите отметку в свойствах файла и "
+               "повторите", name=target.name),
+        )  # fmt: skip
 
 
 def _text_of(name: str, data: bytes) -> str:
@@ -217,8 +268,11 @@ def write_atomic(target: Path, data: bytes) -> None:
                     raise
                 time.sleep(wait)
     finally:
-        if os.path.exists(temp):
-            os.unlink(temp)
+        if os.path.exists(temp):  # not put in place: nothing of it stays beside the file
+            with contextlib.suppress(OSError):  # it took a read-only file's mark with its mode, and so could not go
+                os.chmod(temp, stat.S_IREAD | stat.S_IWRITE)
+            with contextlib.suppress(OSError):  # the error that brought us here is the one to tell
+                os.unlink(temp)
 
 
 # --- the user's own save, from the window's editor (D47, step 14.1) ---
@@ -244,7 +298,7 @@ def encoded(text: str, encoding: str, before: bytes | None) -> bytes:
     byte order mark, its encoding - cp1251 stays cp1251, UTF-16 keeps its byte order. A character the encoding has no
     place for is said, not lost."""
     if encoding not in SAVE_ENCODINGS:
-        raise WriteError(f"unknown encoding {encoding!r}: {', '.join(SAVE_ENCODINGS)}")
+        raise _unknown(encoding)
     text = text.replace("\r\n", "\n").removeprefix("﻿")
     if before is not None and line_end(_decoded(before, encoding)) == "\r\n":
         text = _crlf(text)
@@ -257,7 +311,9 @@ def encoded(text: str, encoding: str, before: bytes | None) -> bytes:
         except UnicodeEncodeError as exc:
             line = text.count("\n", 0, exc.start) + 1
             raise WriteError(f"«{text[exc.start]}» (line {line}) has no place in cp1251: save the file as UTF-8, "
-                             "or leave the character out") from exc  # fmt: skip
+                             "or leave the character out",
+                             tr("«{char}» (строка {line}) нет в кодировке cp1251: сохраните файл в UTF-8 или уберите "
+                                "этот знак", char=text[exc.start], line=line)) from exc  # fmt: skip
     return (b"\xef\xbb\xbf" if encoding == "utf-8 BOM" else b"") + text.encode("utf-8")
 
 
@@ -266,12 +322,19 @@ def plan_save(project: Project, rel: str, text: str, encoding: str, base: str) -
     file) - another program, a model or a command changed it meanwhile, and the user decides (Conflict). The user may
     save any file of the project, a secret one too; never the hub's own data or git's own folder."""
     if encoding not in SAVE_ENCODINGS:  # the request itself, before the disk is looked at
-        raise WriteError(f"unknown encoding {encoding!r}: {', '.join(SAVE_ENCODINGS)}")
+        raise _unknown(encoding)
     shown, target, before = _as_seen(project, rel, base)
     after = encoded(text, encoding, before)
     if len(after) > MAX_BYTES:
-        raise WriteError(f"{shown} would be larger than 2 MB: the hub does not write it")
+        raise WriteError(f"{shown} would be larger than 2 MB: the hub does not write it",
+                         tr("{path} стал бы больше 2 МБ: AFO такой файл не пишет", path=shown))  # fmt: skip
     return Planned(shown, target, before, after)
+
+
+def _unknown(encoding: str) -> WriteError:
+    known = ", ".join(SAVE_ENCODINGS)
+    said = tr("неизвестная кодировка «{encoding}»; известные: {known}", encoding=encoding, known=known)
+    return WriteError(f"unknown encoding {encoding!r}: {known}", said)
 
 
 def plan_restore(project: Project, rel: str, data: bytes, base: str) -> Planned:
@@ -287,12 +350,13 @@ def _as_seen(project: Project, rel: str, base: str) -> tuple[str, Path, bytes | 
     try:
         target = resolve_inside(project.root, rel)
     except ProjectError as exc:
-        raise WriteError(str(exc)) from exc
+        raise WriteError(str(exc), tr("путь {path} ведёт за пределы проекта или в данные AFO", path=rel)) from exc
     shown = target.relative_to(project.root).as_posix()
     if not shown or target.is_dir():
-        raise WriteError(f"{rel} is a folder, not a file")
+        raise WriteError(f"{rel} is a folder, not a file", tr("{path} — это папка, а не файл", path=rel or "."))
     if shown == ".git" or shown.startswith(".git/"):
-        raise WriteError("git's own folder is not edited here")
+        raise WriteError("git's own folder is not edited here", tr("собственная папка git здесь не правится"))
+    _not_read_only(shown, target)
     before = _current(target)
     if before is None and base:
         raise Conflict(f"{shown} is gone from the disk since it was opened", "gone")
@@ -312,6 +376,8 @@ def save(planned: Planned, folder: Path) -> tuple[str | None, str] | None:
         return None
     try:
         return apply(planned, folder)
+    except Unwritable:  # held by another program this very moment: not a change of the file
+        raise
     except WriteError as exc:
         raise Conflict(str(exc), "changed") from exc
 
@@ -592,11 +658,14 @@ def revert(change: dict[str, Any], project: Project, folder: Path, *, force: boo
     """Puts the file back as it was before the change (removes a file the change created). Refused when the file has
     changed since - another change, or the user's own edit - unless forced."""
     if change["reverted_at"]:
-        raise WriteError("this change is undone already")
+        raise WriteError("this change is undone already", tr("эта правка уже откачена"))
     target = resolve_inside(project.root, change["path"])
+    _not_read_only(change["path"], target)
     current = _current(target)
     if not force and (current is None or digest(current) != change["after_hash"]):
-        raise WriteError(f"{change['path']} has changed since: undoing would lose those changes")
+        raise WriteError(f"{change['path']} has changed since: undoing would lose those changes",
+                         tr("{path} изменился после этой правки: откат потерял бы эти изменения",
+                            path=change["path"]), code="changed")  # fmt: skip
     if change["before_hash"] is None:
         target.unlink(missing_ok=True)
     else:

@@ -948,6 +948,95 @@ def test_the_models_grey_text(app, monkeypatch):  # noqa: F811
     grey.setEverywhere(True)
 
 
+NO_FILL = "Дописывание: модель не дописывает — выберите другую"
+UNFIT = "эта модель не обучена дописывать код; подойдёт, например, Qwen2.5-Coder"
+
+
+def test_a_model_that_does_not_fill_code_in_is_said_with_the_way_to_the_roles(app):  # noqa: F811
+    """Н4 (the live check of 2026-12-07): Qwen3-VL answered every /infill with nothing and the editor stayed silent.
+    Its answers empty again and again, the hub's lines end with {paused: no_fill} after their head: the bottom line
+    says it, and «Выбрать другую модель» opens the models' roles. A request the next key cut after its head says
+    nothing of the model - the words stay; an answer that came takes them away."""
+    client, view = app.client, app.editor
+    tabs = Tabs(view)
+    grey = view.ghost
+    view.open("p1", "src/app.py")
+    wait_until(lambda: view.editing and not view.busy)
+
+    def typing(text: str) -> None:
+        typed(tabs[APP], text)
+        position = tabs[APP].characterCount() - 1
+        view.locate(APP, position)
+        grey.typed(APP, position, text if len(text) == 1 else "")
+
+    client.complete_pieces, client.complete_tail = (), {"paused": "no_fill", "message": NO_FILL}
+    typing("x = ")
+    wait_until(lambda: grey.paused == "no_fill" and grey.state == NO_FILL and not app.bg.busy)
+    asked: list[str] = []
+    app.uiRequested.connect(asked.append)
+    grey.chooseModel()
+    assert asked == ["model-roles"]
+
+    count = len(client.completions)
+    client.complete_tail, client.complete_pieces, client.complete_delay = None, ("1", "0"), 0.3
+    typing("1")
+    wait_until(lambda: len(client.completions) == count + 1)
+    grey.dismiss()  # the next key: the stream closed after its head, nothing asked again
+    wait_until(lambda: client.completions[count]["stopped"] and not app.bg.busy)
+    assert grey.paused == "no_fill" and grey.state == NO_FILL
+    client.complete_delay = 0.0
+    typing(" ")
+    wait_until(lambda: grey.text == "10" and not app.bg.busy)
+    assert grey.paused == "" and grey.state == ""
+
+
+def test_a_model_that_does_not_fill_code_in_in_the_window(qapp):  # noqa: F811
+    """Н4 in the real window: «не дописывает» in the editor's bottom line, in the warning's colour; its menu has the
+    way to the roles, which opens the models' sheet at them - the model's words under «Дописывание кода»."""
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+
+    def key(code, text="") -> None:
+        for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            QApplication.sendEvent(quick.window, QKeyEvent(kind, code, Qt.KeyboardModifier.NoModifier, text))
+
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.fill_words = {"llama-swap/coder": UNFIT}
+        client.model_saved[""] = [{"roles": {"complete": "llama-swap/coder"}}]
+        client.complete_pieces, client.complete_tail = (), {"paused": "no_fill", "message": NO_FILL}
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.setMode("projects")
+        app.projects.openProject("p1")
+        app.projects.openFile("src/app.py", False)
+        wait_until(lambda: app.projects.file.get("path") == "src/app.py")
+        app.editor.open("p1", "src/app.py")
+        wait_until(lambda: shown(quick, "editorText") is not None)
+        body = shown(quick, "editorText")
+        quick.window.requestActivate()
+        body.forceActiveFocus()
+        body.setProperty("cursorPosition", len(FILES["src/app.py"]))
+        key(Qt.Key.Key_X, "x")
+        wait_until(lambda: app.editor.ghost.paused == "no_fill" and not app.bg.busy)
+        status = quick.window.findChild(QObject, "ghostStatus")
+        assert status.property("text") == NO_FILL
+        assert status.property("color").name() == palette.current().warn.lower()
+        items = quick.window.findChild(QObject, "ghostMenu").property("items")
+        items = items.toVariant() if hasattr(items, "toVariant") else items  # a QJSValue or already a list
+        assert "roles" in [item["id"] for item in items]
+        app.editor.ghost.chooseModel()
+        sheet = quick.window.findChild(QObject, "modelsSheet")
+        wait_until(lambda: sheet.property("opened") and app.model_setup.general and not app.bg.busy)
+        wait_until(lambda: shown(quick, "roleWarning_complete") is not None)
+        assert shown(quick, "roleWarning_complete").property("text") == UNFIT
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 # --- the model edits the selection, or explains it (14.7) ---
 
 

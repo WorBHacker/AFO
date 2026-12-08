@@ -2,6 +2,7 @@
 and read without being marked read, as data; a letter sent only through a card, every time; a cloud model reads no
 mail (D10); a new letter starts a schedule's task (9.7)."""
 
+import smtplib
 import socket
 import sys
 import time
@@ -31,8 +32,8 @@ def test_accounts_and_letters():
     assert ml.preset("anna@ya.ru")["imap_host"] == "imap.yandex.ru"
     assert ml.preset("x@hotmail.com")["smtp_security"] == "starttls" and ml.preset("x@example.org") == {}
     assert ml.check_account({"address": "anna@gmail.com"})["smtp_port"] == 465
-    for bad, said in (({"address": "anna"}, "address"), ({"address": "a@example.org"}, "IMAP server"),
-                      ({"address": "a@gmail.com", "imap_security": "tls9"}, "IMAP security")):  # fmt: skip
+    for bad, said in (({"address": "anna"}, "адрес почты"), ({"address": "a@example.org"}, "сервер IMAP"),
+                      ({"address": "a@gmail.com", "imap_security": "tls9"}, "защита IMAP")):  # fmt: skip
         with pytest.raises(ml.MailError, match=said):
             ml.check_account(bad)
     assert ml.html_text("<style>p{}</style><p>Привет,&nbsp;<b>Анна</b></p><script>x()</script>") == "Привет,\xa0Анна"
@@ -60,13 +61,16 @@ def test_the_mailbox_itself(servers):
 def test_the_smtp_server_is_greeted_without_a_lookup_of_the_computers_name(servers):
     """Found at M1.7: smtplib greets the server by the computer's full name, `socket.getfqdn()` - on a Mac a lookup
     in the network of 5 s here, more on GitHub's Mac: each check and each letter waited for it, and a run's letter
-    outlasted its wait. The name is the computer's own; on Windows as before."""
+    outlasted its wait. The name is the computer's own; on Windows as before - smtplib's own choice: the full name if it
+    has a dot, else the address in brackets (a computer's name with no domain, as on the author's Windows)."""
     box = ml.Mailbox(ml.check_account(servers.account()), PASSWORD)
     started = time.monotonic()
     box.check()
     box.send(["ivan@example.org"], "Встреча", "Буду.")
     assert time.monotonic() - started < 2.0
-    assert servers.box.greeted[-1] == (socket.gethostname() if sys.platform == "darwin" else socket.getfqdn())
+    own = smtplib.SMTP()  # no server: only its choice of the name
+    own.close()
+    assert servers.box.greeted[-1] == (socket.gethostname() if sys.platform == "darwin" else own.local_hostname)
 
 
 def test_mail_through_an_autonomous_run(hub, servers):  # noqa: F811
@@ -109,13 +113,23 @@ ODD = (b"From: Shop <shop@example.org>\r\nTo: anna@example.com\r\nSubject: Order
        b"Your order \xff\xfe is on its way\r\n")  # fmt: skip
 
 
-def test_a_letter_of_an_unknown_charset_and_a_wrong_address_do_not_end_the_task(hub, servers):  # noqa: F811
+def test_a_letter_of_an_unknown_charset_and_a_wrong_address_do_not_end_the_task(hub, servers, monkeypatch):  # noqa: F811
     """ВО59, ВО63 and the common guard (the audit of internal errors, step 9.1): a letter whose charset Python does
     not know was a LookupError, an address like `http://[::1` a ValueError - neither is an error the tools expected,
     so the whole task ended «internal error», and every run of a schedule «новое письмо» with it. Now the letter is
     read with the unknown characters replaced, a wrong address is said to be wrong, and an error no tool foresaw
-    (here: http_request's own reading of the address) is the tool's result - the model goes on, the stack is in
-    the log."""
+    (here: a tool's own part that breaks) is the tool's result - the model goes on, the stack is in the log.
+
+    The agents' audit, #4: the guard answered a wrong argument of the agent's own tools with «the tool did not work:
+    ValueError … an error inside AFO, not your call's fault» - which is false, the call was at fault, and names no
+    argument, so the model went another way instead of correcting it. Now http_request's address and run_python's
+    seconds are refused in words that name the argument, before anyone is asked."""
+    from hub import agent_tools
+
+    def broken(*_args, **_more):
+        raise RuntimeError("the folders' list is gone")
+
+    monkeypatch.setattr(agent_tools, "allowed_path", broken)
     found = ml.letter_text(ODD)
     assert found["text"].startswith("Your order ") and found["text"].endswith(" is on its way")
     headers = unlocked(hub)
@@ -128,6 +142,10 @@ def test_a_letter_of_an_unknown_charset_and_a_wrong_address_do_not_end_the_task(
         [("web_fetch", {"url": "http://example.org:port/"})],
         [("web_fetch", {"url": "http://" + "я" * 64 + ".example/"})],
         [("http_request", {"url": "http://[::1"})],
+        [("http_request", {"url": "http://example.org:port/"})],
+        [("http_request", {"url": "ftp://example.org/a"})],
+        [("run_python", {"code": "print(1)", "timeout_s": "soon"})],
+        [("folder_read", {"path": "D:/Reports/a.md"})],
         [("finish", {"summary": "Письмо прочитано.", "goal_met": True})],
     ]))  # fmt: skip
     run = ended(hub, start(hub))
@@ -135,8 +153,54 @@ def test_a_letter_of_an_unknown_charset_and_a_wrong_address_do_not_end_the_task(
     said = results(agent)
     assert "Subject: Order" in said[1] and "Your order " in said[1] and " is on its way" in said[1]
     assert all("is not an address" in line for line in said[2:5]), said[2:5]
-    assert said[5].startswith("the tool did not work: ValueError") and "not your call's fault" in said[5]
+    # the old code: «the tool did not work: ValueError: Invalid IPv6 URL - an error inside AFO, not your call's fault»
+    assert all(line.startswith("`url`: ") and "is not an address" in line for line in said[5:7]), said[5:7]
+    assert said[7] == "`url`: an http(s) address is needed"
+    assert said[8] == "`timeout_s` is a number of seconds (at most 600), not 'soon'"
+    # ... and what no tool foresaw is still the tool's result, not the task's end
+    assert said[9].startswith("the tool did not work: RuntimeError") and "not your call's fault" in said[9]
     assert hub.get("/v1/approvals").json()["approvals"] == []  # a wrong address is asked about nowhere
+
+
+def test_a_wrong_number_in_a_mail_tool_is_said_in_words(hub, servers):  # noqa: F811
+    """«План исправлений мелочей» A2: `limit` and `uid` went through `int(...)`: a word was answered with the false
+    «the mailbox did not answer: ValueError…», a list reached the guard's «an error inside AFO». Now a wrong number is
+    refused in words that name the argument; «1» is taken as 1."""
+    headers = unlocked(hub)
+    hub.put("/v1/mail", json={**servers.account(), "password": PASSWORD}, headers=headers)
+    agent = use(hub, Scripted("agent", [
+        [("mail_list", {"limit": "many"})],
+        [("mail_list", {"limit": [5]})],
+        [("mail_list", {"limit": "1"})],
+        [("mail_read", {"uid": "first"})],
+        [("finish", {"summary": "—", "goal_met": False})],
+    ]))  # fmt: skip
+    ended(hub, start(hub))
+    said = results(agent)
+    assert said[0] == f"`limit`: a whole number from 1 to {ml.LIST_MAX}, not 'many'", said[0]
+    assert said[1] == f"`limit`: a whole number from 1 to {ml.LIST_MAX}, not '[5]'", said[1]
+    assert said[2].startswith("From the mailbox") and said[2].count("\n") == 1, said[2]  # one letter
+    assert said[3] == "`uid`: a whole number from 1 to 4294967295, not 'first'", said[3]
+
+
+def test_the_number_of_a_tools_call_is_read_leniently_and_refused_in_words():
+    """A2, the screen's part: its tools run only in tests/test_computer.py (the real desktop), so the reading they
+    share with the mail is checked here: «5» is 5, a word, a list, infinity and a fraction for a whole number are
+    refused naming the argument; a number out of range is brought into it, or - an element's, from 1 - refused (the
+    old `items[int("0") - 1]` took the last element)."""
+    from hub.computer import ScreenError
+    from hub.tools import number
+
+    assert number({"amount": "5"}, "amount", None, 1, 20, ScreenError) == 5
+    assert number({}, "amount", None, 1, 20, ScreenError) is None
+    assert number({"amount": 300}, "amount", None, 1, 20, ScreenError) == 20
+    assert number({"seconds": "2.5"}, "seconds", 1.0, 0.0, 10.0, ScreenError, whole=False) == 2.5
+    for wrong in ("abc", [5], {"n": 1}, True, float("inf"), "1e999", "nan", 2.5):
+        with pytest.raises(ScreenError, match=r"^`amount`: a whole number from 1 to 20, not "):
+            number({"amount": wrong}, "amount", None, 1, 20, ScreenError)
+    for wrong in ("0", -1, 13):
+        with pytest.raises(ScreenError, match=r"^`element`: a whole number from 1 to 12, not "):
+            number({"element": wrong}, "element", None, 1, 12, ScreenError, clamp=False)
 
 
 def test_a_cloud_model_reads_no_mail(hub, servers):  # noqa: F811
@@ -227,6 +291,32 @@ def test_letters_that_came_while_nobody_waited_start_nothing(hub, servers):  # n
     assert "«После новой нумерации»" in told["goal"] and "«Новое в другом ящике»" in told["goal"]
     assert "Пока выключено" not in told["goal"] and "В другом ящике 3" not in told["goal"]
     ended(hub, told["conversation_id"])
+
+
+def test_a_letter_that_came_before_the_first_look_is_news(hub, servers):  # noqa: F811
+    """The internal errors' audit, ВО113, part 1: a mail schedule's first look only noted where the mail was - so a
+    letter that came between turning the schedule on and that look (up to a tick, or hours while the server was
+    away) was taken for old and started nothing. Now the time the schedule began to watch is kept, and the first look
+    counts as news the letters the server took at or after it (their INTERNALDATE); those before stay old (ВО62)."""
+    import time
+
+    headers = unlocked(hub)
+    hub.put("/v1/mail", json={**servers.account(), "password": PASSWORD}, headers=headers)
+    use(hub, Scripted("agent", [[("finish", {"summary": "Разобрано.", "goal_met": True})]]))
+    hub.put("/v1/agent/quiet", json={"enabled": False})
+    body = {"title": "Почта", "goal": {"goal": "Разобрать письмо", "model_id": "agent/m", "autonomy": "free"},
+            "trigger": {"kind": "mail", "words": ""}}  # fmt: skip
+    sid = hub.post("/v1/schedules", json=body).json()["id"]
+    time.sleep(1.1)  # INTERNALDATE counts whole seconds
+    servers.box.add(letter("Бухгалтерия <buh@example.org>", "Пришло до первого взгляда", "…"))
+    scheduler = hub.app.state.scheduler
+    assert hub.portal.call(scheduler.check_mail) == 1  # on the old code: 0, the first look took it for old
+    assert hub.portal.call(scheduler.check_mail) == 0  # the mark is set: nothing more
+    hub.portal.call(scheduler.tick)
+    query = "SELECT conversation_id, goal FROM agent_runs WHERE schedule_id = ?"
+    run = wait(lambda: hub.app.state.db.call(lambda c: c.execute(query, (sid,)).fetchone()))
+    assert "«Пришло до первого взгляда»" in run["goal"] and "Счёт за октябрь" not in run["goal"]
+    ended(hub, run["conversation_id"])
 
 
 def test_a_folder_named_not_in_latin_letters_is_read(servers):

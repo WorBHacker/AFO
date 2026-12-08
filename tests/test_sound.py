@@ -51,6 +51,7 @@ class FakeSources(BaseHTTPRequestHandler):
 
     port = 0
     slow = 0.0  # seconds a chunk of a model's file
+    late = 0.0  # seconds before an archive of the engine begins to come
     corrupt: ClassVar[set] = set()  # the parts whose file comes with a wrong byte
     asked: ClassVar[list] = []
 
@@ -66,6 +67,8 @@ class FakeSources(BaseHTTPRequestHandler):
             self.send_header("content-range", f"bytes {first}-{first + len(data) - 1}/{whole}")
         self.end_headers()
         try:
+            if self.late and kind == "application/zip":
+                time.sleep(self.late)
             for at in range(0, len(data), 1 << 18):
                 self.wfile.write(data[at : at + (1 << 18)])
                 if self.slow and kind == "application/octet-stream":
@@ -102,6 +105,7 @@ def stand(hub, monkeypatch, tmp_path):  # noqa: F811
     files'; what the program was asked - `stand.asked()`."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeSources)
     FakeSources.port, FakeSources.slow, FakeSources.corrupt, FakeSources.asked = server.server_port, 0.0, set(), []
+    FakeSources.late = 0.0
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{server.server_port}")
     monkeypatch.setenv(hf.BASE_ENV, f"http://127.0.0.1:{server.server_port}")
@@ -361,6 +365,18 @@ def test_a_piece_stopped_or_failed_leaves_nothing_and_gives_the_card(stand, tmp_
         hub.portal.call(behind_a_video)
     assert card.holder == "" and len(hub.asked()) == 2
 
+    # («мелочи» С5) the program says it did well, and its file is no WAV: said in words, as a failure of the engine,
+    # nothing of it left - it went on as a piece made, and whoever read its length failed «внутренняя ошибка хаба»
+    monkeypatch.delenv("FAKE_AUDIO_FAIL")
+    monkeypatch.setenv("FAKE_AUDIO_BAD", "qwen3_tts")
+    with pytest.raises(sound.SoundError, match="нечитаемый") as bad:
+        hub.portal.call(lambda: piece("speak", text="Речь", voice="ryan"))
+    assert bad.value.status == 502 and not list(tmp_path.glob("speak*")) and card.holder == ""
+    made = hub.post("/v1/sound/pieces", json={"kind": "voice", "words": "Речь", "voice": "ryan"}).json()["piece"]
+    failed = _piece(hub, made["id"], "failed", "done", "cancelled")
+    assert failed["status"] == "failed" and "нечитаемый" in failed["error"]  # old: «внутренняя ошибка хаба»
+    assert not list(hub.app.state.pieces.media.glob(f"*/{made['id']}*"))
+
 
 def tone(path, pitch, seconds=1.0, rate=48000):
     """A WAV of one tone, as the engine writes a sound."""
@@ -425,6 +441,35 @@ def test_the_listener_says_what_is_heard_in_a_sound_without_the_card(stand, tmp_
     assert failed.value.status == 502 and card.holder == ""
 
 
+def test_the_listener_is_not_removed_while_it_listens(stand, tmp_path, monkeypatch):
+    """«Доделки» П9: the listener works without the engine's holder (`working`) - it needs no card -, and «Удалить»
+    of a part was refused only while the engine was held or a piece waited for the part: while a film's join listened
+    to its sounds, the listener's model went from under it. Now it is refused in the same words while one listens,
+    and removed once the listening is over."""
+    hub = stand  # noqa: F811
+    service = hub.app.state.sound
+    rain = tone(tmp_path / "rain.wav", 1760)
+    install(hub, "listener")
+    monkeypatch.setenv("FAKE_AUDIO_SLEEP", "30")  # the program listens until it is stopped
+    stop = asyncio.Event()
+    listening = hub.portal.start_task_soon(lambda: service.listen(rain, stop))
+    deadline = time.monotonic() + 20
+    while not any(a.get("task") == "cls" for a in hub.asked()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert any(a.get("task") == "cls" for a in hub.asked()), "the listener did not begin"
+    try:
+        refused = hub.delete("/v1/sound/parts/listener")
+        assert refused.status_code == 409, refused.text  # the old code: 200, the model gone from under the program
+        assert "звук сейчас делается" in refused.json()["detail"]
+        assert audio_cpp.model_file(service.models, "listener").is_file()
+    finally:
+        hub.portal.call(stop.set)
+        with pytest.raises(sound.SoundError):
+            listening.result(20)
+    removed = hub.delete("/v1/sound/parts/listener")
+    assert removed.status_code == 200 and part(removed.json(), "listener")["state"] == "missing"
+
+
 def test_a_part_broken_on_the_way_stopped_and_removed(stand):
     """53.2: a model that comes with another sha256 is not kept and says so; a download stopped keeps what came and
     goes on from there; «Удалить» takes the model's file away, the engine stays."""
@@ -451,6 +496,48 @@ def test_a_part_broken_on_the_way_stopped_and_removed(stand):
     assert left.read_bytes() == MODELS["effects"]
     removed = hub.delete("/v1/sound/parts/effects").json()
     assert part(removed, "effects")["state"] == "missing" and removed["engine"]["ready"] and not left.exists()
+
+
+def test_the_stop_of_a_part_that_waits_for_the_engine_answers_at_once(stand):
+    """The Studio's audit, Б8: the engine of sound is one for all its parts and is fetched by one of them at a time.
+    A second part asked for meanwhile waited for the first's archive - and so did its «Стоп»: the button stood, the
+    answer came when the engine had come (and «Удалить» and the hub's end waited with it). Now a part that waits
+    for the engine looks at its own stop."""
+    hub = stand  # noqa: F811
+    FakeSources.late = 3.0  # the engine comes slowly
+    assert hub.post("/v1/sound/parts/voice").status_code == 200
+    deadline = time.monotonic() + 10
+    while not [p for p in FakeSources.asked if p.startswith("/download/")]:
+        assert time.monotonic() < deadline, "the engine was not asked for"
+        time.sleep(0.02)
+    assert hub.post("/v1/sound/parts/music").status_code == 200  # behind «voice»: waits for the engine
+    time.sleep(0.2)
+    began = time.monotonic()
+    stopped = part(hub.post("/v1/sound/parts/music/stop").json(), "music")
+    assert time.monotonic() - began < 1.5  # the old code: when the engine's archives had come
+    assert (stopped["state"], stopped["error"]) == ("missing", "")
+    assert part(hub.get("/v1/sound").json(), "voice")["state"] == "loading"  # the other goes on
+    FakeSources.late = 0.0
+    assert wait_part(hub, "voice", "ready", "missing")["state"] == "ready"
+    assert not [p for p in FakeSources.asked if p.endswith(audio_cpp.PARTS["music"]["path"])]
+
+
+def test_download_pressed_twice_at_once_is_one_download(stand):
+    """The Studio's audit, Б19 (two «Скачать»): whether a part is being fetched was looked at before the disk was
+    asked for its room - two requests in the same instant both saw «not fetched» and both began: two downloads
+    wrote one file, and «Стоп» reached only the second. Now it is looked at again right before the download is
+    begun."""
+    hub = stand  # noqa: F811
+    service = hub.app.state.sound
+
+    async def twice():
+        return await asyncio.gather(service.install("effects"), service.install("effects"))
+
+    hub.portal.call(twice)
+    assert wait_part(hub, "effects", "ready", "missing")["state"] == "ready"
+    asked = [p for p in FakeSources.asked if p.endswith(audio_cpp.PARTS["effects"]["path"])]
+    assert len(asked) == 1, asked  # the old code: 2
+    assert audio_cpp.model_file(service.models, "effects").read_bytes() == MODELS["effects"]
 
 
 BOARD = {"scenes": [
@@ -574,6 +661,22 @@ def test_a_film_gets_its_narrator_music_and_silent_scenes_sounds_when_it_is_join
             client.update_film(film_id, {"music_path": str(tmp_path / "missing.mp3")})
         with pytest.raises(HubError):
             client.update_film(film_id, {"music_path": str(model)})  # not a sound file
+        # («мелочи» С4) the copy was made first, the checks after: refused, it stayed - nobody's, kept with the film
+        with pytest.raises(HubError, match="идея"):
+            client.update_film(film_id, {"music_path": str(own), "idea": ""})
+        assert not list(media.glob(f"*/film-{film_id}-own-*"))
+        if sys.platform == "win32":  # a file the copy cannot read (a player holds it): words, and no half of it
+            import msvcrt
+
+            with open(own, "rb+") as held:
+                msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1000)
+                try:
+                    with pytest.raises(HubError, match="не скопирован"):  # the old code: the hub's 500
+                        client.update_film(film_id, {"music_path": str(own)})
+                finally:
+                    held.seek(0)
+                    msvcrt.locking(held.fileno(), msvcrt.LK_UNLCK, 1000)
+            assert not list(media.glob(f"*/film-{film_id}-own-*"))
         mine = client.update_film(film_id, {"music_path": str(own)})["film"]
         assert mine["music"] == "file" and (media / mine["music_file"]).read_bytes() == own.read_bytes()
         assert mine["file"] == ""
@@ -604,6 +707,8 @@ def test_a_film_gets_its_narrator_music_and_silent_scenes_sounds_when_it_is_join
         client.join_film(film_id)  # nothing added: the film as its scenes are - silent, as before the stage
         bare = _until(hub, film_id, lambda f: f["status"] == "ready" and f["file"])
         assert len(hub.asked()) == before and "Audio:" not in _said(program, "-i", str(media / bare["file"]))
+        # («мелочи» С5) the pieces of its sound are nobody's now: only a join with added sound took them away
+        assert not [p.name for kind in ("say", "fx", "music") for p in media.glob(f"*/film-{film_id}-{kind}-*.wav")]
 
         # (53.6) the music's description the user wrote stays: the director is asked for it only while there is none
         client.update_film(film_id, {"music": "made", "music_words": "slow jazz"})
@@ -611,6 +716,65 @@ def test_a_film_gets_its_narrator_music_and_silent_scenes_sounds_when_it_is_join
         again = _until(hub, film_id, lambda f: f["status"] == "ready" and not f["file"])
         assert again["music_words"] == "slow jazz" and len(cloud.asked) == 2
         assert "one sentence: the genre" in asked and "one sentence: the genre" not in json.dumps(cloud.asked[1])
+    finally:
+        cloud.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_two_scenes_with_the_same_sound_each_get_their_own(stand, monkeypatch, tmp_path):
+    """The Studio's audit, Б1: a scene's made sound was named by its words and its length alone. Two scenes of one
+    length with the same «что слышно» («rain» and «rain») had one file between them: it was made twice into one
+    place, the first scene took it, the second found nothing - and the joining ended «внутренняя ошибка хаба», the
+    film not joined. Now the scene's number is in the name: each has its own."""
+    from app.hub_client import HubClient
+    from hub import ffmpeg
+    from hub.gateway.openai_compat import OpenAICompatProvider
+    from tests.test_autonomous import use
+    from tests.test_director import _until
+    from tests.test_ffmpeg import _band, _solid, animated_webp
+    from tests.test_judge import SeeingCloud, roles
+    from tests.test_visual import _install
+
+    hub = stand  # noqa: F811
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    model = tmp_path / "film.gguf"
+    model.write_bytes(b"x")
+    _install(hub, "film", SILENT, [{"role": "diffusion-model", "repo": "test/Film-GGUF", "path": model.name,
+                                    "size": 1, "at": str(model)}])  # fmt: skip
+    FakeDrawSwap.filmed = animated_webp([_solid((20, 40, 30 + 3 * k)) for k in range(73)], 64, 64)
+    board = {
+        "scenes": [
+            {"mode": "text", "seconds": 3, "words": "Дождь", "prompt": "rain falls", "sound": "rain", "say": "Дождь."},
+            {"mode": "text", "seconds": 3, "words": "Крыша", "prompt": "a roof", "sound": "rain", "say": "Дождь."},
+        ]
+    }
+    cloud = SeeingCloud([json.dumps(board, ensure_ascii=False)])
+    try:
+        use(hub, OpenAICompatProvider("studio-cloud", cloud.url, locality="cloud", api_key="k"))
+        roles(hub, director="studio-cloud/eye")
+        client = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+        media = hub.app.state.visual.media
+        film_id = client.new_film({"idea": "Дождь", "seconds": 6, "checks": False, "voice": "serena"})["film"]["id"]
+        install(hub, "effects", "voice")
+        client.write_film(film_id)
+        _until(hub, film_id, lambda f: f["status"] == "ready")
+        client.shoot_film(film_id)
+        _until(hub, film_id, lambda f: f["status"] == "ready" and all(s["status"] == "done" for s in f["scenes"]))
+        client.join_film(film_id)
+        joined = _until(hub, film_id, lambda f: f["status"] == "ready" and (f["file"] or f["error"]))
+        assert joined["error"] == "" and joined["file"]  # the old code: «внутренняя ошибка хаба», no film
+        assert len(list(media.glob(f"*/film-{film_id}-fx-*.wav"))) == 2 and not list(media.glob("*/*.take*"))
+        assert [a["text"] for a in hub.asked() if a["family"] == "moss_soundeffect"] == ["rain", "rain"]
+        # («мелочи» С6) one line of two scenes is one file of the narrator's: read once, not twice into one place
+        assert [a["text"] for a in hub.asked() if a["family"] == "qwen3_tts"] == ["Дождь."]
+        film = media / joined["file"]
+        assert _band(program, film, 1760, 0.5, 2.0) > -45 and _band(program, film, 1760, 3.5, 2.0) > -45
+        assert _band(program, film, 220, 0.2, 0.4) > -40 and _band(program, film, 220, 3.2, 0.4) > -40  # said twice
+        before = len(hub.asked())
+        client.join_film(film_id)  # joined again: neither is made twice
+        _until(hub, film_id, lambda f: f["status"] == "ready" and f["file"] and f["file"] != joined["file"])
+        assert len(hub.asked()) == before
     finally:
         cloud.close()
 
@@ -1002,11 +1166,524 @@ def test_a_scene_that_speaks_has_its_narrators_line_said_by_the_person_in_its_fr
         with pytest.raises(HubError, match="сцена 2 «говорит в кадре», а реплики у неё нет"):
             client.join_film(film_id)
         client.update_scene(film_id, 2, {"speaks": False})
-        client.update_film(film_id, {"voice": ""})  # no narrator
-        with pytest.raises(HubError, match="диктора у фильма нет"):
-            client.join_film(film_id)
+        # (the Studio's audit, Б4) no narrator: «говорит в кадре» has nothing to say. It refused the join - «диктора у
+        # фильма нет» - with the marks' boxes hidden in the window (they are shown only with a narrator): a film that
+        # could not be joined, and nothing to click. Now the mark does nothing without a voice, and stays for the day
+        # one is chosen again
+        silent = client.update_film(film_id, {"voice": ""})["film"]
+        marks = [s["speaks"] for s in silent["scenes"]]
+        assert any(marks)
+        made = len(lipped())
+        client.join_film(film_id)
+        bare = _until(hub, film_id, lambda f: f["status"] == "ready" and (f["file"] or f["error"]), timeout=60)
+        assert bare["error"] == "" and bare["file"] and len(lipped()) == made  # no lips made: nobody speaks
+        assert [s["speaks"] for s in bare["scenes"]] == marks
     finally:
         server.shutdown()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_sound_and_a_films_join_asked_for_after_unload_take_the_card_back(stand, monkeypatch, tmp_path):
+    """The Studio's audit, Б2: after «Выгрузить» the card is the person's until their next action - a picture or a
+    video asked for in the Studio takes it back. A sound asked for in «Аудио» and «Собрать» of a film with added
+    sound did not: the piece stayed «в очереди», the film «собирается», for ever - until «Продолжить», of which
+    nothing said a word. Now they are the person's own actions too."""
+    from app.hub_client import HubClient
+    from hub import ffmpeg
+    from tests.test_director import _film_of, _until
+    from tests.test_ffmpeg import _solid, animated_webp
+    from tests.test_visual import _install
+
+    hub = stand  # noqa: F811
+    card = hub.app.state.card
+    install(hub, "effects")
+    assert hub.post("/v1/models/unload").status_code == 200 and card.given
+    made = hub.post("/v1/sound/pieces", json={"kind": "effect", "words": "rain", "seconds": 2}).json()["piece"]
+    assert _piece(hub, made["id"], "done", "failed", "cancelled", timeout=8)["status"] == "done"  # old: «queued»
+    assert not card.given
+
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    model = tmp_path / "film.gguf"
+    model.write_bytes(b"x")
+    _install(hub, "film", SILENT, [{"role": "diffusion-model", "repo": "test/Film-GGUF", "path": model.name,
+                                    "size": 1, "at": str(model)}])  # fmt: skip
+    FakeDrawSwap.filmed = animated_webp([_solid((20, 40, 30 + 3 * k)) for k in range(73)], 64, 64)
+    film_id = _film_of(hub, [{"mode": "text", "words": "Дождь", "prompt": "rain falls", "frames": 73,
+                              "sound_words": "thunder"}])  # fmt: skip
+    client = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+    client.shoot_film(film_id)
+    _until(hub, film_id, lambda f: f["status"] == "ready" and all(s["status"] == "done" for s in f["scenes"]))
+    assert hub.post("/v1/models/unload").status_code == 200 and card.given
+    client.join_film(film_id)
+    joined = _until(hub, film_id, lambda f: f["status"] == "ready" and (f["file"] or f["error"]), timeout=10)
+    assert joined["error"] == "" and joined["file"] and not card.given  # the old code: «joining» for ever
+    assert [a["text"] for a in hub.asked() if a["family"] == "moss_soundeffect"] == ["rain", "thunder"]
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_films_stop_while_its_scenes_are_joined_stops_the_join(stand, monkeypatch, tmp_path):
+    """The Studio's audit, Б6: «Стоп» of a film being joined with added sound stopped the making of the sound's
+    pieces - and nothing after: once the scenes were being joined and the sound mixed (ffmpeg, minutes for a long
+    film) the button waited for the end, and the film came out joined all the same. Now ffmpeg has the film's stop:
+    it is killed, the film is «готов» to be joined again, nothing half-made is left."""
+    from app.hub_client import HubClient
+    from hub import ffmpeg
+    from tests.test_director import _film_of, _until
+    from tests.test_ffmpeg import _solid, animated_webp
+    from tests.test_visual import _install
+
+    hub = stand  # noqa: F811
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    model = tmp_path / "film.gguf"
+    model.write_bytes(b"x")
+    _install(hub, "film", SILENT, [{"role": "diffusion-model", "repo": "test/Film-GGUF", "path": model.name,
+                                    "size": 1, "at": str(model)}])  # fmt: skip
+    FakeDrawSwap.filmed = animated_webp([_solid((20, 40, 30 + 3 * k)) for k in range(73)], 64, 64)
+    install(hub, "effects")
+    film_id = _film_of(hub, [{"mode": "text", "words": "Дождь", "prompt": "rain falls", "frames": 73,
+                              "sound_words": "thunder"}])  # fmt: skip
+    client = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+    media, card = hub.app.state.visual.media, hub.app.state.card
+    client.shoot_film(film_id)
+    _until(hub, film_id, lambda f: f["status"] == "ready" and all(s["status"] == "done" for s in f["scenes"]))
+    at, go, join, stops = threading.Event(), threading.Event(), ffmpeg.join, []
+
+    def held(program, clips, target, **how):  # the hub's own join, a real ffmpeg - begun when the test lets it
+        stops.append(how.get("cancel"))
+        at.set()
+        go.wait(30)
+        return join(program, clips, target, **how)
+
+    monkeypatch.setattr(ffmpeg, "join", held)
+    client.join_film(film_id)
+    assert at.wait(30), "the join did not begin"
+    stopped: list = []
+    asking = threading.Thread(target=lambda: stopped.append(client.stop_film(film_id)["film"]))
+    asking.start()
+    time.sleep(0.3)  # «Стоп» is said
+    go.set()
+    asking.join(30)
+    assert stopped, "«Стоп» did not answer"
+    assert (stopped[0]["status"], stopped[0]["error"], stopped[0]["file"]) == ("ready", "", "")  # old: joined
+    assert stops[0] is not None and stops[0].is_set()
+    assert not list(media.glob("*/*.cut.mp4")) and not list(media.glob("*/*.part")) and card.holder == ""
+
+    monkeypatch.setattr(ffmpeg, "join", join)
+    before = len(hub.asked())
+    client.join_film(film_id)  # and joined again it comes out, the sound made before as it is
+    joined = _until(hub, film_id, lambda f: f["status"] == "ready" and (f["file"] or f["error"]))
+    assert joined["error"] == "" and (media / joined["file"]).is_file() and len(hub.asked()) == before
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_films_stop_while_its_sound_waits_behind_a_studio_piece_answers_at_once(stand, monkeypatch, tmp_path):
+    """«Мелочи» С2: the engine of sound has one holder at a time - a film joined while a piece of «Аудио» is being
+    made waits for its turn. The film's «Стоп» ended the wait for the card, not the wait for the turn: it answered
+    when the piece was made, tens of seconds later. Now it answers at once, and nothing of the film's is made."""
+    from app.hub_client import HubClient
+    from hub import ffmpeg
+    from tests.test_director import _film_of, _until
+    from tests.test_ffmpeg import _solid, animated_webp
+    from tests.test_visual import _install
+
+    hub = stand  # noqa: F811
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    model = tmp_path / "film.gguf"
+    model.write_bytes(b"x")
+    _install(hub, "film", SILENT, [{"role": "diffusion-model", "repo": "test/Film-GGUF", "path": model.name,
+                                    "size": 1, "at": str(model)}])  # fmt: skip
+    FakeDrawSwap.filmed = animated_webp([_solid((20, 40, 30 + 3 * k)) for k in range(73)], 64, 64)
+    install(hub, "voice")
+    film_id = _film_of(hub, [{"mode": "text", "words": "Дождь", "prompt": "rain falls", "frames": 73,
+                              "say": "Дождь не страшен."}], voice="serena")  # fmt: skip
+    client = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+    card = hub.app.state.card
+    client.shoot_film(film_id)
+    _until(hub, film_id, lambda f: f["status"] == "ready" and all(s["status"] == "done" for s in f["scenes"]))
+
+    monkeypatch.setenv("FAKE_AUDIO_SLEEP", "30")
+    long = hub.post("/v1/sound/pieces", json={"kind": "voice", "words": "Долгая речь.", "voice": "ryan"}).json()
+    _piece(hub, long["piece"]["id"], "running")
+    assert client.join_film(film_id)["film"]["status"] == "joining"
+    time.sleep(0.5)  # the film's sound waits for its turn behind the piece
+    began = time.monotonic()
+    stopped = client.stop_film(film_id)["film"]
+    took = time.monotonic() - began
+    hub.post(f"/v1/sound/pieces/{long['piece']['id']}/cancel")
+    assert took < 3, f"«Стоп» answered in {took:.1f} s"  # the old code: when the piece was made, ≈ 30 s
+    assert _piece(hub, long["piece"]["id"], "cancelled", "failed", "done")["status"] == "cancelled"
+    assert (stopped["status"], stopped["error"], stopped["file"]) == ("ready", "", "")
+    assert not [a for a in hub.asked() if a["text"] == "Дождь не страшен."] and card.holder == ""
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_unload_while_the_join_asks_the_director_on_this_computer_stops_the_film(stand, monkeypatch, tmp_path):
+    """«Мелочи» С3: a film joined with its scenes' sounds heard asks its director's model whether a sound is right -
+    the card given between the rounds. A director on this computer answers from the card, and «Выгрузить» in that
+    time stopped nobody: the question ended, the film made the sound again - or waited for the person for ever - and
+    a question passing the card's gate as the person's took the card back. Now the join lends its «Стоп» for the
+    question as the shooting does: «Выгрузить» stops the film, nothing more is made, the card stays the person's."""
+    from app.hub_client import HubClient
+    from hub import director, ffmpeg
+    from hub.gateway.openai_compat import OpenAICompatProvider
+    from tests.test_autonomous import use
+    from tests.test_director import _film_of, _until
+    from tests.test_ffmpeg import _solid, animated_webp
+    from tests.test_judge import SeeingCloud, roles
+    from tests.test_visual import _install
+
+    hub = stand  # noqa: F811
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    monkeypatch.setattr(director, "HEAR_TIMEOUT_S", 3.0)
+    model = tmp_path / "film.gguf"
+    model.write_bytes(b"x")
+    _install(hub, "film", SILENT, [{"role": "diffusion-model", "repo": "test/Film-GGUF", "path": model.name,
+                                    "size": 1, "at": str(model)}])  # fmt: skip
+    FakeDrawSwap.filmed = animated_webp([_solid((20, 40, 30 + 3 * k)) for k in range(73)], 64, 64)
+    install(hub, "effects", "listener")
+    near = SeeingCloud([])  # the director's model on this computer: asked, it has said nothing yet
+    try:
+        use(hub, OpenAICompatProvider("studio-near", near.url, locality="local", api_key="k"))
+        roles(hub, director="studio-near/eye")
+        film_id = _film_of(hub, [{"mode": "text", "words": "Дождь", "prompt": "rain falls", "frames": 73,
+                                  "sound_words": "rain"}])  # fmt: skip
+        client = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+        card = hub.app.state.card
+        client.shoot_film(film_id)
+        _until(hub, film_id, lambda f: f["status"] == "ready" and all(s["status"] == "done" for s in f["scenes"]))
+        monkeypatch.setenv("FAKE_AUDIO_WRONG", "1")  # the scene's sound comes as music: not right, made again
+        client.join_film(film_id)
+        deadline = time.monotonic() + 20
+        while not near.asked:
+            assert time.monotonic() < deadline, "the director was not asked"
+            time.sleep(0.02)
+        made = [a for a in hub.asked() if a["family"] == "moss_soundeffect"]
+        assert len(made) == 1 and card.holder == ""  # the card given for the question
+        assert hub.post("/v1/models/unload").status_code == 200
+        stopped = _until(hub, film_id, lambda f: f["status"] == "ready", timeout=10)  # old: «joining», or joined
+        assert (stopped["error"], stopped["file"]) == ("", "")
+        time.sleep(0.5)
+        assert [a for a in hub.asked() if a["family"] == "moss_soundeffect"] == made  # nothing more is made
+        assert card.given and card.holder == "" and not list(hub.app.state.visual.media.glob("*/*.take*"))
+        assert hub.post("/v1/gpu/continue").status_code == 200
+    finally:
+        near.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_director_on_this_computer_hears_shorter_and_one_silence_asks_the_next_sound(stand, monkeypatch, tmp_path):
+    """С4 (found at М4, 2026-12-07): a director's model on this computer was asked whether a scene's sound is right
+    as a cloud one is - thinking «medium», its answer not cut -, and one silence of it left every other sound of the
+    joining to its measure alone. Now it is asked as the look asks it (Р232): «low», within LOOK_TOKENS; a sound it
+    says nothing of in time, or not in the form asked, is judged by its measure alone and the next one is asked; two
+    such in a row - the rest by their measure alone, as before. What the answers not in the form asked used is the
+    film's too. A real hub, a real ffmpeg, the engine's and the listener's stand-ins."""
+    from app.hub_client import HubClient
+    from hub import director, ffmpeg
+    from hub.gateway.openai_compat import OpenAICompatProvider
+    from tests.test_autonomous import use
+    from tests.test_director import _film_of, _until
+    from tests.test_ffmpeg import _solid, animated_webp
+    from tests.test_judge import SeeingCloud, roles
+    from tests.test_visual import _install
+
+    hub = stand  # noqa: F811
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    monkeypatch.setattr(director, "HEAR_TIMEOUT_S", 2.0)
+    model = tmp_path / "film.gguf"
+    model.write_bytes(b"x")
+    _install(hub, "film", SILENT, [{"role": "diffusion-model", "repo": "test/Film-GGUF", "path": model.name,
+                                    "size": 1, "at": str(model)}])  # fmt: skip
+    FakeDrawSwap.filmed = animated_webp([_solid((20, 40, 30 + 3 * k)) for k in range(73)], 64, 64)
+    install(hub, "effects", "listener")
+    yes = json.dumps({"fits": True, "heard": "шум дождя", "why": ""}, ensure_ascii=False)
+    near = SeeingCloud([None, yes, None])  # silent over the first sound and the third
+    try:
+        use(hub, OpenAICompatProvider("studio-near", near.url, locality="local", api_key="k"))
+        roles(hub, director="studio-near/eye")
+        sounds = (("Дождь", "rain"), ("Крыша", "rain on a roof"), ("Окно", "rain on glass"))
+        film_id = _film_of(hub, [{"mode": "text", "words": words, "prompt": "rain falls", "frames": 73,
+                                  "sound_words": sound} for words, sound in sounds])  # fmt: skip
+        client = HubClient("http://127.0.0.1:8765", hub.headers["Authorization"].removeprefix("Bearer "), http=hub)
+
+        def joined(before=""):
+            client.shoot_film(film_id)
+            _until(hub, film_id, lambda f: f["status"] == "ready" and all(s["status"] == "done" for s in f["scenes"]))
+            client.join_film(film_id)
+            return _until(hub, film_id, lambda f: f["status"] == "ready" and (f["error"] or f["file"] != before),
+                          timeout=60)  # fmt: skip
+
+        first = joined()
+        assert first["error"] == "" and first["file"]
+        made = [s["heard"]["made"] for s in first["scenes"]]
+        assert [m["bad"] for m in made] == ["", "", ""] and made[1]["heard"] == "шум дождя"  # the old code: its measure
+        assert "шум дождя" not in (made[0]["heard"], made[2]["heard"])  # the listener's own words: its measure alone
+        assert len(near.asked) == 3  # the old code: 1 - after the first silence no sound was asked of
+        assert [(a["reasoning_effort"], a["max_tokens"]) for a in near.asked] == [("low", director.LOOK_TOKENS)] * 3
+        assert first["tokens"] == 920
+
+        # an answer not in the form asked (asked once more - not again), then a silence: two in a row, the third sound
+        # is not asked of
+        near.answers[:] = ["Сначала послушаю…", "Звук первый: дождь…", None, yes]
+        for n, sound in ((1, "heavy rain"), (2, "rain on a tin roof"), (3, "rain on a window")):
+            client.update_scene(film_id, n, {"sound_words": sound})
+        second = joined(first["file"])
+        assert second["error"] == "" and second["file"]
+        assert len(near.asked) == 3 + 3 and near.answers == [yes]
+        assert "шум дождя" not in [s["heard"]["made"]["heard"] for s in second["scenes"]]
+        assert second["tokens"] == 920 + 2 * 920  # the two answers not in the form asked were used too
+    finally:
+        near.close()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_waiting_chat_is_told_who_holds_the_card_and_not_a_film_that_waits_for_it(stand, monkeypatch, tmp_path):
+    """«Мелочи» С7: a film begun keeps the card for its scenes and says so to a chat that waits for it - «видеокарта
+    снимает фильм». It said it at once, whoever held the card: a piece of «Аудио» was being made, and the chat was
+    told a film was being shot. Now the film's words are the card's while the Studio holds it, and its end takes
+    away its own words alone."""
+    from hub.gpu_card import SOUND, WORDS
+    from tests.test_director import _film_of, _until
+    from tests.test_visual import _install
+
+    hub = stand  # noqa: F811
+    model = tmp_path / "film.gguf"
+    model.write_bytes(b"x")
+    _install(hub, "film", SILENT, [{"role": "diffusion-model", "repo": "test/Film-GGUF", "path": model.name,
+                                    "size": 1, "at": str(model)}])  # fmt: skip
+    install(hub, "effects")
+    state = hub.app.state
+    card, filming = state.card, "видеокарта снимает фильм — ответ начнётся после него; «Стоп» в Студии её освободит"
+    film_id = _film_of(hub, [{"mode": "text", "words": "Дождь", "prompt": "rain falls", "frames": 73}])
+    monkeypatch.setenv("FAKE_AUDIO_SLEEP", "30")
+    piece = hub.post("/v1/sound/pieces", json={"kind": "effect", "words": "rain", "seconds": 2}).json()["piece"]
+    _piece(hub, piece["id"], "running")
+    FakeDrawSwap.video_polls = 10_000  # the scene films until it is stopped
+    hub.portal.call(lambda: state.director.shoot(film_id))
+    time.sleep(0.3)
+    assert (card.holder, card.words()) == (SOUND, WORDS[SOUND])  # the old code: the film's words
+    hub.post(f"/v1/sound/pieces/{piece['id']}/cancel")
+    _until(hub, film_id, lambda f: f["scenes"][0]["status"] == "filming" and card.holder == "studio")
+    assert card.words() == filming  # the film's own, now that the Studio holds the card for it
+    hub.portal.call(state.director.stop, film_id)
+    assert (card.holder, card.note) == ("", "")
+
+
+def test_the_same_words_again_are_another_reading_and_never_the_one_made_before(stand):
+    """The Studio's audit, Б7. «Прочитать» the same text by the same voice once more gave the same reading to the
+    last sample: the piece's number of its making was kept and never given to the voice's engine. And that number
+    was how many such pieces there are - with one of three deleted, the fourth got the third's number: the very
+    sound that lies beside it. Now a voice is read by its number too, and the number is the largest so far plus
+    one."""
+    hub = stand  # noqa: F811
+    install(hub, "voice", "music")
+
+    def made(spec):
+        piece = hub.post("/v1/sound/pieces", json=spec).json()["piece"]
+        assert _piece(hub, piece["id"], "done", "failed")["status"] == "done"
+        return piece["id"], hub.asked()[-1]["seed"]
+
+    line = {"kind": "voice", "words": "Привет, это проверка.", "voice": "serena"}
+    (_first, one), (_second, two) = made(line), made(line)
+    assert one == "7" and two != one  # the old code: «7» both times
+    assert made({**line, "voice": "ryan"})[1] == "7"  # another voice: its own count
+    tune = {"kind": "music", "words": "calm piano", "seconds": 6}
+    (first, a), (_id, b), (_id, c) = made(tune), made(tune), made(tune)
+    assert [a, b, c] == ["7", "8", "9"]
+    assert hub.delete(f"/v1/sound/pieces/{first}").status_code == 200
+    assert made(tune)[1] == "10"  # the old code: «9» - the third one's sound, which is still here
+
+
+def test_a_stop_in_the_instant_the_worker_takes_a_piece_is_a_stop(stand, monkeypatch):
+    """The Studio's audit, Б19 (✕ and «Удалить» against the worker): the worker reads the oldest waiting piece, and
+    only then says it is its own. ✕ pressed in between saw a piece nobody had taken, wrote «отменено» - and the
+    worker wrote «идёт» over it and made the sound; «Удалить» removed the record, and the sound was made into a
+    file no record names. Now a stop is remembered (as the Studio's pictures do it), and the worker looks before
+    it begins."""
+    hub = stand  # noqa: F811
+    install(hub, "effects")
+    state = hub.app.state
+    taken, go, acall = threading.Event(), threading.Event(), state.db.acall
+
+    async def held(fn, *args, **kwargs):  # the worker has read the piece it will take - and has not said so yet
+        got = await acall(fn, *args, **kwargs)
+        if getattr(fn, "__name__", "") == "oldest" and got is not None:
+            taken.set()
+            while not go.is_set():
+                await asyncio.sleep(0.01)
+        return got
+
+    monkeypatch.setattr(state.db, "acall", held)
+    for how in ("cancel", "delete"):
+        taken.clear()
+        go.clear()
+        words = f"wind, {how}"
+        made = hub.post("/v1/sound/pieces", json={"kind": "effect", "words": words, "seconds": 1}).json()["piece"]
+        assert taken.wait(10), "the worker did not take it"
+        if how == "cancel":
+            said = hub.post(f"/v1/sound/pieces/{made['id']}/cancel")
+            assert said.json()["piece"]["status"] == "cancelled"
+        else:
+            assert hub.delete(f"/v1/sound/pieces/{made['id']}").status_code == 200
+        go.set()
+        deadline = time.monotonic() + 15
+        while not state.pieces._task.done():  # the worker goes on, finds nothing more and ends
+            assert time.monotonic() < deadline, "the worker did not end"
+            time.sleep(0.05)
+        assert not [a for a in hub.asked() if a.get("text") == words], how  # the old code: made all the same
+        assert not list(state.pieces.media.rglob(f"{made['id']}*")), how
+        listed = {p["id"]: p["status"] for p in hub.get("/v1/sound/pieces").json()["pieces"]}
+        assert listed.get(made["id"]) == ("cancelled" if how == "cancel" else None), how
+    assert state.card.holder == ""
+
+
+def test_a_piece_of_sound_waits_for_a_local_answer_going_on_and_its_stop_ends_the_wait(stand):
+    """The Studio's audit, Б11: before the engine of sound works on the card, every model llama-swap holds is
+    unloaded - new local answers wait at the card's gate, but one going on was not waited for, and the unload cut it
+    (the live check with a real model: the stream ended in the middle of a word, with no [DONE]). Now the unload
+    waits for the answers going on; the piece's own ✕ ends the wait at once - nothing unloaded, the answer goes on."""
+    from tests.test_visual import answering
+
+    hub = stand  # noqa: F811
+    card = hub.app.state.card
+    install(hub, "effects")
+    FakeDrawSwap.steps_s = 0.1
+    answer, _got = answering(hub, ["слово "] * 20)  # two seconds of an answer
+    piece = hub.post("/v1/sound/pieces", json={"kind": "effect", "words": "rain on a roof", "seconds": 2}).json()
+    made = _piece(hub, piece["piece"]["id"], "done", "failed", "cancelled")
+    assert answer.result(20) == ("stop", "слово " * 20)  # the old code: «broken_off» and a part of it
+    assert made["status"] == "done" and FakeDrawSwap.unloaded == ["unload"]  # unloaded all the same - after it
+
+    answer, got = answering(hub, ["слово "] * 200)  # twenty seconds
+    waiting = hub.post("/v1/sound/pieces", json={"kind": "effect", "words": "wind", "seconds": 2}).json()["piece"]
+    time.sleep(0.5)
+    assert _piece(hub, waiting["id"], "queued", "running", "done")["status"] == "queued" and card.holder == "sound"
+    began, came = time.monotonic(), len(got)
+    hub.post(f"/v1/sound/pieces/{waiting['id']}/cancel")
+    stopped = _piece(hub, waiting["id"], "cancelled", "failed", "done")
+    assert stopped["status"] == "cancelled" and time.monotonic() - began < 3
+    assert FakeDrawSwap.unloaded == ["unload"] and card.holder == "" and card.free.is_set()
+    time.sleep(0.5)
+    assert len(got) > came and not answer.done()  # the answer goes on
+    FakeDrawSwap.cut = True  # the test's end: the stand-in stops talking
+    assert answer.result(20)[0] == "broken_off"
+
+
+def test_a_piece_of_sound_that_waits_for_a_local_answer_says_so(stand):
+    """«Доделки» П11 (problem 152, Ц3): a piece waiting for a local answer going on to end before it unloads the
+    models was «в очереди», as if others were before it. Now the hub says what it waits for - the piece, as it is
+    told and as it is listed, «waits» for the chat - and nothing once the wait is over. The answer is a real one, over
+    HTTP, from the stand-in of llama-swap."""
+    from tests.test_visual import answering
+
+    hub = stand  # noqa: F811
+    install(hub, "effects")
+    FakeDrawSwap.steps_s = 0.1
+    answer, _got = answering(hub, ["слово "] * 30)  # three seconds of an answer
+    piece = hub.post("/v1/sound/pieces", json={"kind": "effect", "words": "rain on a roof", "seconds": 2}).json()
+    piece_id = piece["piece"]["id"]
+    waiting = _piece(hub, piece_id, "queued", "running", "done", "failed")
+    deadline = time.monotonic() + 10
+    while waiting.get("waits") != "chat" and waiting["status"] == "queued" and time.monotonic() < deadline:
+        time.sleep(0.05)
+        waiting = _piece(hub, piece_id, "queued", "running", "done", "failed")
+    assert (waiting["status"], waiting.get("waits")) == ("queued", "chat")  # the old code: «в очереди», no word
+    told = [p["piece"].get("waits") for kind, p in list(hub.seen) if kind == "sound.piece"
+            and p["piece"]["id"] == piece_id]  # fmt: skip
+    assert "chat" in told
+    made = _piece(hub, piece_id, "done", "failed", "cancelled")
+    assert answer.result(20) == ("stop", "слово " * 30) and made["status"] == "done" and not made.get("waits")
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_a_films_join_whose_sound_waits_for_a_local_answer_says_so(stand, monkeypatch, tmp_path):
+    """«Доделки», after П11: a film's join whose sound waits for a local answer going on to end before it unloads the
+    models said «делаю звук и склеиваю ролик…» all the while - the film's sound work took the card without telling
+    the wait. Now the film, as it is told and as it is read, «waits» for the chat - and nothing once the wait is over.
+    The answer is a real one, over HTTP, from the stand-in of llama-swap; ffmpeg is the real one."""
+    from hub import ffmpeg
+    from tests.test_director import _film_of, _until
+    from tests.test_ffmpeg import _solid, animated_webp
+    from tests.test_visual import _install, answering
+
+    hub = stand  # noqa: F811
+    program = Path(shutil.which("ffmpeg"))
+    monkeypatch.setattr(ffmpeg, "find", lambda _tools: program)
+    model = tmp_path / "film.gguf"
+    model.write_bytes(b"x")
+    _install(hub, "film", SILENT, [{"role": "diffusion-model", "repo": "test/Film-GGUF", "path": model.name,
+                                    "size": 1, "at": str(model)}])  # fmt: skip
+    FakeDrawSwap.filmed = animated_webp([_solid((20, 40, 30 + 3 * k)) for k in range(73)], 64, 64)
+    install(hub, "effects")
+    film_id = _film_of(hub, [{"mode": "text", "words": "Дождь", "prompt": "rain falls", "frames": 73,
+                              "sound_words": "thunder"}])  # fmt: skip
+    assert hub.post(f"/v1/films/{film_id}/shoot").status_code == 200
+    _until(hub, film_id, lambda f: f["status"] == "ready" and all(s["status"] == "done" for s in f["scenes"]))
+    FakeDrawSwap.steps_s = 0.1
+    answer, _got = answering(hub, ["слово "] * 30)  # three seconds of an answer
+    assert hub.post(f"/v1/films/{film_id}/join").status_code == 200
+
+    def told() -> list:
+        return [p["film"].get("waits") for kind, p in list(hub.seen) if kind == "film.changed"
+                and p["film"]["id"] == film_id]  # fmt: skip
+
+    deadline = time.monotonic() + 10
+    while "chat" not in told() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert "chat" in told()  # the old code: no word of the wait
+    assert hub.get(f"/v1/films/{film_id}").json()["film"].get("waits") == "chat"  # and as it is read meanwhile
+    joined = _until(hub, film_id, lambda f: f["status"] == "ready", 60)
+    assert answer.result(20) == ("stop", "слово " * 30) and joined["file"] and not joined["error"]
+    assert hub.get(f"/v1/films/{film_id}").json()["film"].get("waits") == "" and told()[-1] == ""
+
+
+def test_a_local_answer_let_through_as_the_sound_takes_the_card_waits_for_the_sound(hub):  # noqa: F811
+    """The Studio's audit, С10: a local answer waiting at the card's gate was let through when the Studio gave the card,
+    and counted as going on only a loop step or more later. A piece of sound taking the card in that step looked for
+    the answers going on (`after_answers`), saw none and unloaded every model - and the answer went to llama-swap
+    under it. Now an answer passes the gate only in the step it is counted in: the card taken again before that, it
+    waits again. The answer is the hub's own llama-swap provider's, over real HTTP."""
+    from hub import gpu_card
+
+    card = hub.app.state.card
+    FakeDrawSwap.says = ["слово "] * 5
+    provider, got = hub.app.state.gateway.provider("llama-swap"), []
+    hub.portal.call(lambda: card.take(gpu_card.STUDIO, chats=True))
+
+    async def answer():
+        with gpu_card.named(gpu_card.CHAT):
+            asked = provider.stream_chat("chat", [{"role": "user", "content": "привет"}], "low", asyncio.Event())
+            async for event in asked:
+                if event.kind == "content":
+                    got.append(event.text)
+                if event.kind == "end":
+                    return event.stop_reason, "".join(got)
+
+    going = hub.portal.start_task_soon(answer)
+    deadline = time.monotonic() + 10
+    while not card.asked.get(gpu_card.CHAT):  # it asks, and waits at the gate
+        assert time.monotonic() < deadline, "the answer did not ask"
+        time.sleep(0.02)
+    time.sleep(0.3)
+
+    async def the_sound_takes_the_card():  # in one step: the Studio's job gives it, a piece of sound takes it
+        card.give(gpu_card.STUDIO)
+        assert card.try_take(gpu_card.SOUND, chats=True)
+        await card.after_answers(asyncio.Event())  # the piece waits for the answers going on - then unloads
+        return card._answers
+
+    try:
+        assert hub.portal.call(the_sound_takes_the_card) == 0
+        time.sleep(1.0)
+        assert got == [] and not going.done()  # the old code: the answer went on under the sound
+    finally:
+        hub.portal.call(card.give, gpu_card.SOUND)
+    assert going.result(20) == ("stop", "слово " * 5)
 
 
 def _piece(hub, piece_id, *statuses, timeout=20.0):  # noqa: F811
@@ -1066,6 +1743,11 @@ def test_the_studios_pieces_of_sound_are_made_listed_stopped_and_removed(stand, 
     long = hub.post("/v1/sound/pieces", json={"kind": "voice", "words": "Долгая речь.", "voice": "ryan"}).json()
     behind = hub.post("/v1/sound/pieces", json={"kind": "effect", "words": "wind", "seconds": 1}).json()["piece"]
     _piece(hub, long["piece"]["id"], "running")
+    # («мелочи» С5) the part a piece is made with, or waits for, is not removed under it: refused in words
+    for name in ("voice", "effects"):
+        refused = hub.delete(f"/v1/sound/parts/{name}")
+        assert refused.status_code == 409 and "Стоп" in refused.json()["detail"], name  # old: 200, the file gone
+        assert part(hub.get("/v1/sound").json(), name)["state"] == "ready", name
     assert hub.post(f"/v1/sound/pieces/{behind['id']}/cancel").json()["piece"]["status"] == "cancelled"
     began = time.monotonic()
     hub.post(f"/v1/sound/pieces/{long['piece']['id']}/cancel")
@@ -1073,6 +1755,14 @@ def test_the_studios_pieces_of_sound_are_made_listed_stopped_and_removed(stand, 
     assert stopped["status"] == "cancelled" and stopped["file"] == "" and time.monotonic() - began < 10
     assert not [a for a in hub.asked() if a["text"] == "wind"] and card.holder == ""  # never made
     monkeypatch.setenv("FAKE_AUDIO_SLEEP", "0")
+    deadline = time.monotonic() + 15
+    while not hub.app.state.pieces._task.done():  # the worker finds nothing more and ends
+        assert time.monotonic() < deadline, "the worker did not end"
+        time.sleep(0.05)
+    hub.app.state.db.call(lambda conn: conn.execute(
+        "INSERT INTO sound_pieces (id, kind, words, status) VALUES ('waits', 'music', 'x', 'queued')"))  # fmt: skip
+    assert hub.delete("/v1/sound/parts/music").status_code == 409  # a piece waits for it in the queue
+    hub.app.state.db.call(lambda conn: conn.execute("DELETE FROM sound_pieces WHERE id = 'waits'"))
 
     path = hub.app.state.pieces.media / by_id[voice["id"]]["file"]
     assert path.is_file()
@@ -1083,5 +1773,13 @@ def test_the_studios_pieces_of_sound_are_made_listed_stopped_and_removed(stand, 
 
     hub.app.state.db.call(lambda conn: conn.execute(
         "INSERT INTO sound_pieces (id, kind, words, status) VALUES ('left', 'music', 'x', 'running')"))  # fmt: skip
+    # («мелочи» С5) what the engine was writing when the hub was killed: a piece's half, a line's or a sound's takes
+    month = hub.app.state.pieces.media / "2026-11"
+    month.mkdir(parents=True, exist_ok=True)
+    halves = [month / name for name in ("left.part.wav", "film-f1-fx-0a1b.take0.wav", "line.take2.wav")]
+    whole = [month / name for name in ("film-f1-fx-0a1b.wav", "left.wav", "taken.wav")]
+    for path in (*halves, *whole):
+        path.write_bytes(b"RIFF")
     assert hub.portal.call(hub.app.state.pieces.start) == 1
     assert _piece(hub, "left", "failed")["error"] == "хаб перезапускался — звук не сделан"
+    assert [p.exists() for p in halves] == [False] * 3 and all(p.exists() for p in whole)  # old: they stayed

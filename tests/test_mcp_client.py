@@ -40,10 +40,10 @@ def test_servers_names_and_classes(db):
                      "args": ["-y", "@x/server", "D:/my dir"]}  # fmt: skip
     assert mc.check_server({"name": "web", "target": "https://example.com/mcp"})["transport"] == "http"
     for bad in ("my server", "a__b", "", "x" * 40):
-        with pytest.raises(mc.McpError, match="the name"):
+        with pytest.raises(mc.McpError, match="латинские буквы"):
             mc.check_server({"name": bad, "target": "python"})
     assert mc.check_env("TOKEN=abc=1\n# note\n\n OWNER = Анна ") == {"TOKEN": "abc=1", "OWNER": "Анна"}
-    with pytest.raises(mc.McpError, match="KEY=value"):
+    with pytest.raises(mc.McpError, match="ИМЯ=значение"):
         mc.check_env("just text")
     assert mc.default_class(ToolAnnotations(readOnlyHint=True)) == "read"
     assert mc.default_class(ToolAnnotations(destructiveHint=True)) == "destructive"
@@ -56,9 +56,9 @@ def test_servers_names_and_classes(db):
     assert len(mc.tool_name("notes", "x" * 100)) == 64 and mc.split_name("mcp__notes__add") == ("notes", "add")
     assert mc.split_name("read_file") is None
     db.call(lambda c: mc.add_server(c, {"name": "notes", "target": f'"{sys.executable}" x.py'}))
-    with pytest.raises(mc.McpError, match="exists already"):
+    with pytest.raises(mc.McpError, match="уже есть"):
         db.call(lambda c: mc.add_server(c, {"name": "notes", "target": "python"}))
-    with pytest.raises(mc.McpError, match="a class"):
+    with pytest.raises(mc.McpError, match="класс"):
         db.call(lambda c: mc.set_tool_class(c, "notes", "add_note", "maybe"))
     db.call(lambda c: mc.set_tool_class(c, "notes", "add_note", "send"))
     assert db.call(lambda c: mc.tool_classes(c, "notes")) == {"add_note": "send"}
@@ -368,6 +368,75 @@ def test_a_server_that_stopped_answering_is_seen_too(hub, monkeypatch, tmp_path)
         end([*hung, *server_processes()])
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="a stopped child stops the hub's loop on a Mac (M1.7)")
+def test_a_disconnect_whose_caller_is_cancelled_ends_the_session_and_is_cancelled(hub):  # noqa: F811
+    """«Доделки» П4 (problem 155): the wait for a session's end swallowed a cancel said to the one that waited - a
+    start again of the server, a request of the window, the hub's own stop: it went on as if nothing was said, and a
+    start again went on to start the server it was told to leave. Now the session is ended all the same - its program
+    with it, the server's state out, the window told - and the cancel goes on to the caller. The real
+    fake_mcp_server.py, its program stopped (hung): the SDK waits for it a while before it ends it - the old code
+    cancelled that wait, and the hung program and its session were left behind."""
+    headers = unlocked(hub)
+    mcp = hub.app.state.mcp
+    heard = hub.app.state.bus.subscribe(("mcp.status",))
+    hung = []
+    try:
+        new = {"name": "notes", "target": f'"{sys.executable}" "{SERVER}"'}
+        assert hub.post("/v1/mcp/servers", json=new, headers=headers).json()["state"] == "ready"
+        first = server_processes()
+        assert len(first) == 1
+        hung = [*first[0].children(recursive=True), first[0]]
+        for process in hung:
+            process.suspend()
+        told(hub, heard)
+
+        async def cancelled_meanwhile():
+            going = asyncio.create_task(mcp.disconnect("notes"))
+            await asyncio.sleep(0.3)
+            waiting = not going.done()  # for the session's end: its program does not end
+            going.cancel()
+            try:
+                await going
+            except asyncio.CancelledError:
+                return waiting, "cancelled"
+            return waiting, "finished"
+
+        assert hub.portal.call(cancelled_meanwhile) == (True, "cancelled")  # the old code: «finished»
+        assert "notes" not in mcp._held and "notes" not in mcp.status and watchers_left(hub) == []
+        assert told(hub, heard)[-1:] == ["stopped"] and not any(p.is_running() for p in hung)
+    finally:
+        hub.app.state.bus.unsubscribe(heard)
+        end([*hung, *server_processes()])
+
+
+def test_a_server_hung_from_its_start_is_ended_by_the_sdks_own_shutdown(hub, monkeypatch):  # noqa: F811
+    """Problem 156, step Ф4: «close it» was seen only by the watch over a ready session. A server that never answered
+    its handshake was waited for 10 s at its removal, and then its session was cancelled as a task - a cancel the SDK's
+    shield does not hold (mcp/client/stdio.py: «Native task.cancel() … can still defeat it»), so its shutdown - stdin
+    closed, a grace, the process tree ended - could be cut short and the hung program left running. Now «close it»
+    cancels the session in the SDK's own way: its shutdown goes through whole, in seconds. The real
+    fake_mcp_server.py, mute from its start."""
+    headers = unlocked(hub)
+    mcp = hub.app.state.mcp
+    monkeypatch.setattr(mcp, "_wait", 1.0)  # the request does not wait the start's 30 s for a server that never answers
+    started = []
+    try:
+        new = {"name": "notes", "target": f'"{sys.executable}" "{SERVER}"', "env": "NOTES_MUTE=1"}
+        assert hub.post("/v1/mcp/servers", json=new, headers=headers).json()["state"] == "starting"
+        first = wait(server_processes)
+        assert len(first) == 1
+        time.sleep(0.5)  # a venv's python has started the real one under it
+        started = [*first[0].children(recursive=True), first[0]]
+        began = time.monotonic()
+        assert hub.delete("/v1/mcp/servers/notes", headers=headers).json() == {"removed": "notes"}
+        took = time.monotonic() - began
+        assert took < 8.0, f"the removal took {took:.1f} s"  # the old code: 10 s, then the session cancelled as a task
+        wait(lambda: not any(process.is_running() for process in started), 5.0)
+        assert "notes" not in mcp._held and "notes" not in mcp.status and watchers_left(hub) == []
+    finally:
+        end([*started, *server_processes()])
+
+
 def test_a_server_busy_with_a_long_call_is_not_taken_for_a_dead_one(hub, monkeypatch):  # noqa: F811
     """Step 3.7 (ВО51), what the watching must not do: a server that answers nobody while it works on a call (one
     thread, a long tool) is not asked meanwhile - the call's own end says what became of it. Else the check would
@@ -393,3 +462,114 @@ def test_a_server_busy_with_a_long_call_is_not_taken_for_a_dead_one(hub, monkeyp
         hub.app.state.bus.unsubscribe(heard)
         hub.delete("/v1/mcp/servers/notes", headers=headers)
         end(server_processes())
+
+
+def deaf(real):
+    """The SDK client's question - a call, or the watcher's look past its cache - deaf to its first cancel, as one
+    taken by anyio for its own (ВО89), and silent until the next. Its plain listing of tools goes as it is."""
+
+    async def asked(self, *args, **kwargs):
+        if real.__name__ == "list_tools" and kwargs.get("cache_mode") != "bypass":
+            return await real(self, *args, **kwargs)
+        with contextlib.suppress(asyncio.CancelledError):  # lost
+            await asyncio.sleep(3600)
+        await asyncio.sleep(3600)  # the next cancel ends it
+
+    return asked
+
+
+@pytest.mark.parametrize("asked", ["call", "look"])
+def test_a_call_or_a_look_deaf_to_its_first_cancel_ends_all_the_same(hub, monkeypatch, asked):  # noqa: F811
+    """ВО89 in the hub's MCP client: a call stopped by the person, and the watcher's look at a server that does not
+    answer, were cancelled once and then waited for without end. A cancel taken by anyio for its own held the chat's
+    call past its «Стоп», and the watcher for good - the silent server «ready», its tools in new chats. They are told
+    again now until they end. The real fake_mcp_server.py; the SDK client's questions deaf to their first cancel."""
+    from mcp.client import Client
+
+    monkeypatch.setattr("hub.cancelling.AGAIN_S", 0.05, raising=False)
+    headers = unlocked(hub)
+    mcp = hub.app.state.mcp
+    heard = hub.app.state.bus.subscribe(("mcp.status",))
+    try:
+        new = {"name": "notes", "target": f'"{sys.executable}" "{SERVER}"'}
+        assert hub.post("/v1/mcp/servers", json=new, headers=headers).json()["state"] == "ready"
+        told(hub, heard)
+        if asked == "look":
+            monkeypatch.setattr(Client, "list_tools", deaf(Client.list_tools))
+            monkeypatch.setattr(mc, "PROBE_WAIT_S", 0.5, raising=False)
+            monkeypatch.setattr(mc, "WATCH_S", FAST, raising=False)
+            hub.portal.call(lambda: mcp._held["notes"][2].set())  # look now, as after a failed call
+            states: list[str] = []
+            wait(lambda: states.extend(told(hub, heard)) or "unresponsive" in states, 5.0)  # the old code: «ready»
+            return
+        monkeypatch.setattr(Client, "call_tool", deaf(Client.call_tool))
+
+        async def stopped():
+            cancel = asyncio.Event()
+            going = asyncio.create_task(mcp.call("mcp__notes__list_notes", {}, cancel))
+            await asyncio.sleep(0.3)
+            cancel.set()
+            done, _ = await asyncio.wait({going}, timeout=3)
+            if not done:  # the test's end: told once more, it ends
+                going.cancel()
+                await asyncio.wait({going}, timeout=3)
+            return going.result() if done else None
+
+        assert hub.portal.call(stopped) == ("not run: the user stopped the run", True)  # the old code: still waiting
+    finally:
+        hub.app.state.bus.unsubscribe(heard)
+        hub.delete("/v1/mcp/servers/notes", headers=headers)
+        end(server_processes())
+
+
+def test_a_server_reached_by_its_address_is_asked_once_after_a_failed_call(hub, monkeypatch):  # noqa: F811
+    """The internal errors' audit, ВО83 (its side note; the main claim was wrong): a server reached by its address
+    was not looked at at all - one that hung (its connection taken, no answer) stayed «ready», its tools went into
+    every new chat and each call waited out its whole time. (One whose program is gone ends its session itself: the
+    SDK's transport fails.) Not polled now either - a moment without the network would end a session that works
+    again once it is back: after a call that failed or got no answer, the server is asked for its tools once, and
+    a silent one is «unresponsive», its tools out of new chats. The real fake_mcp_server.py over Streamable HTTP,
+    its program suspended."""
+    import subprocess
+    import urllib.error
+    import urllib.request
+
+    from tests.test_entry_points import free_port
+
+    monkeypatch.setattr(mc, "WATCH_S", FAST, raising=False)
+    monkeypatch.setattr(mc, "PROBE_WAIT_S", 1.0, raising=False)
+    monkeypatch.setattr(mc, "CALL_TIMEOUT_S", 1.0, raising=False)
+    port = free_port()
+    program = subprocess.Popen([sys.executable, str(SERVER), "--http", str(port)], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)  # fmt: skip
+    headers = unlocked(hub)
+    mcp = hub.app.state.mcp
+    heard = hub.app.state.bus.subscribe(("mcp.status",))
+    try:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/mcp", timeout=1)
+            except urllib.error.HTTPError:
+                break  # it answers (a GET without a session is refused): it is up
+            except OSError:
+                time.sleep(0.1)
+        new = {"name": "remote", "target": f"http://127.0.0.1:{port}/mcp"}
+        added = hub.post("/v1/mcp/servers", json=new, headers=headers).json()
+        assert added["state"] == "ready" and len(added["tools"]) == 3, added
+        told(hub, heard)
+        hung = [*psutil.Process(program.pid).children(recursive=True), psutil.Process(program.pid)]
+        for process in hung:
+            process.suspend()
+        time.sleep(1.0)  # five watch times of a program's server: one reached by its address is not polled
+        assert mcp.status["remote"]["state"] == "ready" and told(hub, heard) == []
+        output, failed = hub.portal.call(mcp.call, "mcp__remote__list_notes", {})
+        assert failed and "no answer" in output, output
+        states: list[str] = []
+        wait(lambda: states.extend(told(hub, heard)) or "unresponsive" in states, 10.0)  # on the old code: «ready»
+        assert not [d for d in mcp.definitions() if d["name"].startswith("mcp__remote__")], states
+    finally:
+        hub.app.state.bus.unsubscribe(heard)
+        end([psutil.Process(program.pid)] if program.poll() is None else [])
+        program.wait(10)
+        hub.delete("/v1/mcp/servers/remote", headers=headers)

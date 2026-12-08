@@ -11,6 +11,6 @@ Text {
     text: mark
     color: colour
     font.family: Theme.monoFont
-    font.pixelSize: 11
+    font.pixelSize: Theme.font.xs
     font.weight: Font.DemiBold
 }

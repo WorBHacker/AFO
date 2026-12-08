@@ -320,7 +320,7 @@ class OnAMac(Quitting):
 def test_a_mac_has_no_card_to_give_models(qapp, tmp_path):  # noqa: F811
     """M2.3: Apple Silicon has one graphics, in the chip, and no Windows' «Графика» to move programs off it: the hub
     says the switch is not possible here and looks at nothing; the window shows neither its section nor its tray
-    item - and the sheet is «Трей»; the tray menu has no item for it."""
+    item - on «Запуск и трей», the tray's page since the new look (Д2.3); the tray menu has no item for it."""
     if sys.platform != "win32":  # the hub's own answer on this Mac: Windows' looks are never made
         from hub import gpu_prefs
 
@@ -347,12 +347,12 @@ def test_a_mac_has_no_card_to_give_models(qapp, tmp_path):  # noqa: F811
         app.setTrayItem("gpu", True)
         menu.refresh()
         assert "trayGpu" not in menu.shown()
-        sheet = quick.window.findChild(QObject, "settingsTray")
+        sheet = quick.window.findChild(QObject, "settingsStartup")  # «Запуск и трей» (Д2.3)
         app.openUi("settings-tray")
         wait_until(lambda: sheet.property("opened"))
-        assert sheet.property("title") == "Трей"
+        assert sheet.property("title") == "Запуск и трей"  # no card in its name, on any system
         assert shown(quick, "closeToTray") is not None and shown(quick, "trayItem_projects") is not None
-        for name in ("trayItem_gpu", "gpuSummary", "gpuOn", "gpuTitle"):
+        for name in ("trayItem_gpu", "gpuSummary", "gpuOn"):
             assert shown(quick, name) is None, name
         QMetaObject.invokeMethod(sheet, "close")
     finally:
@@ -394,10 +394,10 @@ def test_the_graphics_card_for_models_in_the_window_and_the_tray(qapp):  # noqa:
         assert "trayModel" not in menu.shown() and "trayGpu" not in menu.shown()
         assert quick.settings.value("tray/model") in (False, "false")
 
-        sheet = quick.window.findChild(QObject, "settingsTray")
+        sheet = quick.window.findChild(QObject, "settingsStartup")  # «Запуск и трей» (Д2.3)
         app.openUi("settings-tray")
         wait_until(lambda: sheet.property("opened"))
-        for name in ("closeToTray", "trayLogin", "trayItem_projects", "trayItem_gpu", "gpuOn", "gpuSummary",
+        for name in ("closeToTray", "autostartLogin", "trayItem_projects", "trayItem_gpu", "gpuOn", "gpuSummary",
                      "gpuChoose", "gpuGiveBack"):  # fmt: skip
             assert shown(quick, name) is not None, name
         gpu.choose(r"E:\Games\x.exe", "integrated")
@@ -416,11 +416,52 @@ def test_the_graphics_card_for_models_in_the_window_and_the_tray(qapp):  # noqa:
             "Видеокарта — моделям",
             "Перезапустите их, чтобы освободить видеопамять для моделей: Code.exe",
         )
-        # one adapter (after 45.5): the hub looks at the card and lists its programs, but nothing moves - no list
+        # one adapter (after 45.5): the hub looks at the card and lists its programs, but nothing moves - no list to
+        # choose in; only the ones moved before stay listed, to be given back (the settings' audit, Н54)
         wait_until(lambda: not app.bg.busy)  # the state asked again after «gpu.moved» has come
         app.on_event({"type": "gpu.prefs", "payload": {"state": {**gpu.state, "available": False}}})
         wait_until(lambda: not gpu.available)
-        assert gpu.programs == [] and gpu.summary.startswith("Встроенной графики рядом с видеокартой нет")
+        assert [p["where"] for p in gpu.programs] == ["waits", "moved"]
+        assert gpu.summary.startswith("Встроенной графики рядом с видеокартой нет")
+    finally:
+        quick.close()
+
+
+def test_the_settings_line_says_where_the_moved_programs_are_and_they_come_back(qapp):  # noqa: F811
+    """The settings' audit (Н54): with the switch off the moved programs stay on the integrated graphics - the
+    settings say so, not «программы — на видеокарте» (the settings' list said it in a line of its own; the window of
+    Д2.1 has no such list, its page says it); with no second adapter (the integrated graphics off in the BIOS) the
+    moved ones are still listed and «Вернуть как было» is there - before, both were hidden while Windows' values and
+    AFO's records stayed."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = OnTheCard()
+        client.gpu_state["on"] = False
+        app.attach(client, start_events=False)
+        gpu = app.gpu_view
+        wait_until(lambda: not app.bg.busy and gpu.available, timeout=10)
+        sheet = quick.window.findChild(QObject, "settingsStartup")
+        app.openUi("settings-tray")
+        wait_until(lambda: sheet.property("opened"))
+        assert gpu.movedCount == 2 and not shown(quick, "gpuOn").property("checked")
+        assert "переведено программ: 2" in shown(quick, "gpuSummary").property("text")
+        assert shown(quick, "gpuGiveBack") is not None
+
+        client.gpu_state = {**client.gpu_state, "available": False}  # one adapter: nothing moves any more
+        gpu.load()
+        wait_until(lambda: not gpu.available)
+        assert [p["name"] for p in gpu.programs] == ["Code.exe", "Telegram.exe"]  # the moved ones, no choice
+        wait_until(lambda: shown(quick, "gpuGiveBack") is not None)
+        assert shown(quick, "gpuChoose") is None and shown(quick, "gpuOn") is None
+        assert "Переведённых раньше: 2" in shown(quick, "gpuSummary").property("text")
+        gpu.giveBack()
+        app.answer(True)
+        wait_until(lambda: ("give_back",) in client.gpu_calls)
     finally:
         quick.close()
 
@@ -430,8 +471,9 @@ LOGIN, TRAY = ("macOS", "строке меню") if sys.platform == "darwin" els
 
 def test_the_login_switch_says_when_another_afo_copy_starts_at_login(qapp):  # noqa: F811
     """The user's word 2026-11-27, «создаёт в трей ещё одну afo»: Windows' login started another AFO copy (the
-    development folder's), and the switch here said «on». Now it is off, a line under it in both places - «Трей и
-    видеокарта» and «Запуск» - names that copy's folder, and «Запускать эту» makes this one start at login."""
+    development folder's), and the switch here said «on». Now it is off, a line under it - in «Запуск и трей», where
+    «Трей и видеокарта» and «Запуск» became one page (Д2.3) - names that copy's folder, and «Запускать эту» makes
+    this one start at login."""
     from PySide6.QtCore import QMetaObject, QObject
 
     from app.ui.main import QuickApp
@@ -445,7 +487,7 @@ def test_the_login_switch_says_when_another_afo_copy_starts_at_login(qapp):  # n
         app.attach(client, start_events=False)
         app.set_tray(True)
         wait_until(lambda: not app.bg.busy and app.autostart.get("login_other"))
-        for ui, name, switch in (("settings-tray", "settingsTray", "trayLogin"),
+        for ui, name, switch in (("settings-tray", "settingsStartup", "autostartLogin"),
                                  ("settings-startup", "settingsStartup", "autostartLogin")):  # fmt: skip
             sheet = quick.window.findChild(QObject, name)
             app.openUi(ui)
@@ -459,9 +501,11 @@ def test_the_login_switch_says_when_another_afo_copy_starts_at_login(qapp):  # n
             QMetaObject.invokeMethod(sheet, "close")
             wait_until(lambda s=sheet: not s.property("opened"))
 
+        # the hub's word, as the sheet reads it when it opens (the settings' audit, Н49)
+        client.started["login_other_gone"] = True
         app._set_autostart({**app.autostart, "login_other_gone": True})
         app.openUi("settings-tray")
-        wait_until(lambda: quick.window.findChild(QObject, "settingsTray").property("opened"))
+        wait_until(lambda: quick.window.findChild(QObject, "settingsStartup").property("opened"))
         assert shown(quick, "loginElsewhere").property("text") == (
             f"При входе в {LOGIN} записан запуск другой копии AFO — из папки D:\\AI model\\LocalChat, "
             "но её там уже нет.")  # fmt: skip

@@ -457,7 +457,10 @@ def missing_paths(project: Project, text: str) -> list[str]:
     candidates = [c for c in candidates if "/" in c and ".." not in c]
     if not candidates or not project.root.is_dir():
         return []
-    files, folders = _known_paths(project)
+    try:
+        files, folders = _known_paths(project)
+    except ProjectError, OSError:  # git broken or silent: the card is not called outdated on that (and a chat's
+        return []  # message is not left unanswered for it - the «Чаты» audit, noticed beside)
     known = files | folders
     return [c for c in candidates if c not in known and not any(k.endswith("/" + c) for k in known)]
 

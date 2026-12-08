@@ -13,7 +13,7 @@ Rectangle {
     visible: Finder.active
     width: Math.min(parent ? parent.width - 32 : 480, 480)
     height: rows.implicitHeight + 12
-    radius: 8
+    radius: Theme.radius.lg
     color: Theme.p.popup
     border.color: Theme.p.hairline_strong
 
@@ -70,7 +70,7 @@ Rectangle {
         focusPolicy: Qt.NoFocus  // the field keeps the focus: Enter, F3 and Esc go on working
         anchors.verticalCenter: parent.verticalCenter
         background: Rectangle {
-            radius: 5
+            radius: Theme.radius.md
             color: toggle.checked ? Theme.p.selection : toggle.hovered ? Theme.p.item_hover : "transparent"
             border.color: toggle.checked ? Theme.p.accent : "transparent"
         }
@@ -78,7 +78,7 @@ Rectangle {
             text: toggle.text
             color: toggle.checked ? Theme.p.text : Theme.p.muted
             font.family: Theme.monoFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
         }
@@ -99,10 +99,10 @@ Rectangle {
         x: 6
         y: 6
         width: parent.width - 12
-        spacing: 6
+        spacing: Theme.gap.sm
 
         Row {
-            spacing: 4
+            spacing: Theme.gap.xs
             Small {
                 iconName: Finder.replacing ? "chevron-down" : "chevron-right"
                 tip: qsTr("Замена (Ctrl+H)")
@@ -139,7 +139,7 @@ Rectangle {
                 elide: Text.ElideRight
                 horizontalAlignment: Text.AlignHCenter
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
             Small {
                 iconName: "chevron-down"
@@ -161,7 +161,7 @@ Rectangle {
 
         Row {
             visible: Finder.replacing
-            spacing: 4
+            spacing: Theme.gap.xs
             leftPadding: 30
             Field {
                 id: replacement
@@ -199,7 +199,7 @@ Rectangle {
             wrapMode: Text.Wrap
             color: Theme.p.error
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
     }
 }

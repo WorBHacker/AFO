@@ -15,7 +15,9 @@ import AFO.Video
 // on the window's thread - the window's log had `video_surface.py paint` among its stalls).
 // VideoControls drives it. The frames are drawn by VideoSurface (app/ui/video_surface.py, 48.12.7): VideoOutput draws
 // with the card's shaders, and the window's software scene graph drew nothing of it - the live check saw the
-// background. A clip with sound (52.5) is heard: the volume and «без звука» are the window's own, one for every
+// background. A window drawn by graphics (Theme.effects, Design.md, Д6.8) has VideoOutput draw them: VideoSurface paints
+// in Python on Qt's render thread, which waited for Python while the window's thread held it - grabbing the window for a
+// dialog's frozen glass, or showing it from the tray - and the window stood. A clip with sound (52.5) is heard: the volume and «без звука» are the window's own, one for every
 // player (Visual); `loud` - whether the MP4 has sound at all.
 Item {
     id: root
@@ -32,8 +34,10 @@ Item {
     readonly property int duration: root.mp4 ? player.duration : 0
     readonly property bool loud: root.mp4 && player.hasAudio
     readonly property bool playing: player.playbackState === MediaPlayer.PlayingState || (still.playing && !root.stopped)
+    readonly property bool byGraphics: Theme.effects  // the frames by Qt's VideoOutput (Д6.8)
+    readonly property var told: byGraphics ? tick : output  // who says a frame is shown, and its size
     // the frame's size, for a view that takes its shape (a chat's card): the MP4's, or the WebP's while it stands
-    readonly property size frame: root.mp4 ? Qt.size(output.frameSize.width, output.frameSize.height)
+    readonly property size frame: root.mp4 ? Qt.size(root.told.frameSize.width, root.told.frameSize.height)
                                            : Qt.size(still.implicitWidth, still.implicitHeight)
     // (48.12.8) the slider asks for a time at each move of the mouse - each 4 ms at a 240 Hz screen - and each asked of
     // the player dropped the one it was going to: a drag across a 960×960 clip showed 2 frames in 1.9 s. One at a time
@@ -73,7 +77,7 @@ Item {
         id: player
         objectName: "videoMedia"
         source: root.visible && root.mp4 ? root.source : ""
-        videoOutput: output.videoSink
+        videoOutput: root.byGraphics ? shown : output.videoSink
         audioOutput: AudioOutput {
             objectName: "videoSpeaker"
             volume: Visual.volume
@@ -100,20 +104,34 @@ Item {
         onSeekableChanged: takeOn()
         onMediaStatusChanged: takeOn()
     }
+    // the surface's word, without the frame: the sink's videoFrameChanged(frame) put each frame into JavaScript, whose
+    // garbage collector never took them - a 960×960 clip held 120-130 MiB a second, none given back (Design.md, Д6.1б)
     Connections {
-        target: output.videoSink
-        function onVideoFrameChanged() { if (root.going) root.next() }
+        target: root.told
+        function onFrameShown() { if (root.going) root.next() }
     }
     Timer {  // a time that brings no frame does not hold the rest
         id: settle
         interval: 250
         onTriggered: root.next()
     }
-    VideoSurface {  // the frame, its shape kept
+    VideoSurface {  // the frame, its shape kept: drawn by the processor
         id: output
         objectName: "videoOutput"
         anchors.fill: parent
-        visible: root.mp4
+        visible: root.mp4 && !root.byGraphics
+    }
+    VideoOutput {  // the frame, its shape kept: drawn by graphics
+        id: shown
+        objectName: "videoShown"
+        anchors.fill: parent
+        visible: root.mp4 && root.byGraphics
+        fillMode: VideoOutput.PreserveAspectFit
+    }
+    VideoTick {
+        id: tick
+        objectName: "videoTick"
+        sink: root.byGraphics ? shown.videoSink : null
     }
     AnimatedImage {  // the WebP until the MP4 is there, or with none to be made: read forward, not kept
         id: still

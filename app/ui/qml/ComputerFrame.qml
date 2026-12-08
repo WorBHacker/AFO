@@ -24,7 +24,7 @@ Item {
         Rectangle {
             anchors.fill: parent
             color: "transparent"
-            radius: 8
+            radius: Theme.radius.lg
             border.width: 3
             border.color: Theme.p.error
         }
@@ -48,19 +48,22 @@ Item {
             Row {
                 id: content
                 anchors.centerIn: parent
-                spacing: 12
-                Rectangle {
-                    id: workingDot
-                    width: 8; height: 8; radius: 4
-                    color: "white"
+                spacing: Theme.gap.xl
+                Scene {  // the agent at work: the lamp and the quill (Д5.2; a dot that breathed)
+                    objectName: "computerScene"
+                    drawing: "lamp"
+                    running: bar.visible
+                    size: 18
+                    icon: "agent"
+                    tint: "white"
+                    live: "white"
                     anchors.verticalCenter: parent.verticalCenter
-                    Pulse { target: workingDot; running: bar.visible; low: 0.3 }
                 }
                 Text {
                     text: AgentScreen.text
                     color: "white"
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                     font.weight: Font.DemiBold
                     anchors.verticalCenter: parent.verticalCenter
                 }
@@ -73,7 +76,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     onClicked: AgentScreen.stop()
                     background: Rectangle {
-                        radius: 13
+                        radius: height / 2
                         color: stop.hovered ? "#ffffff" : "#f2ffffff"
                     }
                     contentItem: Text {
@@ -81,7 +84,7 @@ Item {
                         text: qsTr("Стоп · %1").arg(AgentScreen.stopKeys)
                         color: Theme.p.error
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                         font.weight: Font.DemiBold
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter

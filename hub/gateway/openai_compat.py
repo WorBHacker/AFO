@@ -31,7 +31,7 @@ from common.i18n import tr
 
 from .. import llama_config
 from . import text_calls
-from .base import BROKE_OFF, INVALID_JSON, Model, ProviderError, StreamEvent
+from .base import BROKE_OFF, INVALID_JSON, Model, ProviderError, StreamEvent, stream_lines
 
 log = logging.getLogger("hub.gateway.openai")
 
@@ -193,6 +193,11 @@ class OpenAICompatProvider:
         self.gate_words: Callable[[], str] | None = None
         # llama-swap's: each request counted on the card while it goes on, waiting at the gate too (48.9а)
         self.asking: Callable[[], contextlib.AbstractContextManager[None]] | None = None
+        # llama-swap's: an answer going on at it, past the gate (the Studio's audit, Б11) - one who unloads every
+        # model waits for it (`GpuCard.after_answers`)
+        self.answering: Callable[[], contextlib.AbstractContextManager[None]] | None = None
+        # llama-swap's: told when a request did not reach it - the hub brings it up (the settings' audit, Н46)
+        self.unreachable: Callable[[], None] | None = None
         # llama-swap's on this computer (0.1.13): each model's reasoning depths, as its chat template names them
         # (hub/llama_config.model_efforts) - in the catalog for the window, and a request asks one the model takes
         self.efforts: Callable[[], Awaitable[dict[str, list[str]]]] | None = None
@@ -239,7 +244,7 @@ class OpenAICompatProvider:
                     locality=self.locality,
                     capabilities={
                         "vision": bool(meta.get("vision")),
-                        "context": meta.get("context"),
+                        "context": _window(meta.get("context")),
                         "description": item.get("description", ""),
                         **({"refusal_vector": True} if refusal_vector(meta) else {}),
                         **({"efforts": known[ref]} if known.get(ref) else {}),  # 0.1.13: the depths it takes
@@ -301,6 +306,10 @@ class OpenAICompatProvider:
                 said = self.gate_words() if self.gate_words is not None else ""
                 yield StreamEvent("loading", said or tr("видеокарта снимает видео — ответ начнётся после него"))
             await waiting
+            # it went through a loop step or more ago: the card may be taken again since (a piece of sound unloading
+            # every model sees no answer going on). It passes in the step it is counted in, `answering` below (С10)
+            while not cancel.is_set() and await self.gate(cancel):
+                pass
             if cancel.is_set():
                 yield StreamEvent("end", usage=self.priced(model_ref, _usage({}, 0), {}),
                                   stats=_stats({}, {}, started, None), stop_reason=None, tool_calls=[],
@@ -308,6 +317,9 @@ class OpenAICompatProvider:
                 return
         # read: a local model can be slow between tokens, and silent over a long prompt (READ_TIMEOUT_S)
         timeout = httpx.Timeout(connect=10.0, read=self.READ_TIMEOUT_S, write=30.0, pool=10.0)
+        going = contextlib.ExitStack()  # the answer going on at the server, to its end - or to this one's close
+        if self.answering is not None:
+            going.enter_context(self.answering())
         try:
             async with (
                 httpx.AsyncClient(timeout=timeout, transport=self._transport) as client,
@@ -322,7 +334,7 @@ class OpenAICompatProvider:
                         words = await llama_config.said(self.base_url, model_ref)
                         said += f" - llama.cpp: {words}" if words else ""
                     raise ProviderError(f"{self.name}: {said}")
-                async for line in response.aiter_lines():
+                async for line in stream_lines(response):
                     if cancel.is_set():
                         break
                     if not line.startswith("data:"):
@@ -335,7 +347,12 @@ class OpenAICompatProvider:
                     if data == "[DONE]":
                         ended = True
                         break
-                    obj = json.loads(data)
+                    try:
+                        obj = json.loads(data)
+                    except ValueError as exc:  # not an error inside the hub: the server's line is not JSON (Ч8)
+                        raise ProviderError(f"{self.name}: an answer that could not be read; try again") from exc
+                    if not isinstance(obj, dict):
+                        continue
                     if isinstance(obj.get("error"), dict):  # a failure after the stream began (OpenRouter)
                         raise ProviderError(f"{self.name}: {obj['error'].get('message') or 'the answer broke off'}")
                     usage = obj.get("usage") or usage
@@ -371,7 +388,18 @@ class OpenAICompatProvider:
         except httpx.ReadTimeout as exc:  # the socket went silent: a hung server, a half-open connection
             raise ProviderError(f"{self.name}: nothing came for {self.READ_TIMEOUT_S:g} s") from exc
         except httpx.HTTPError as exc:
-            raise ProviderError(f"{self.name}: {exc}") from exc
+            torn = str(exc) or type(exc).__name__
+            if isinstance(exc, httpx.ConnectError) and self.unreachable is not None:
+                self.unreachable()  # nobody listens there: llama-swap gone midway (Н46)
+            if not written:
+                raise ProviderError(f"{self.name}: {torn}") from exc
+        else:
+            torn = ""
+        finally:
+            going.close()
+        if torn:  # the connection broke after the answer had begun (the «Чаты» audit, Ч13): what came is kept, as
+            # of a stream closed midway - it used to be lost with the provider's error
+            log.info("%s: the connection broke midway (%s): what came is kept", model_ref, torn)
         if not ended and finish_reason is None and not cancel.is_set():
             # closed cleanly midway, no [DONE], no reason (llama-swap stopping the model for a new config, seen on the
             # stand 2026-11-30): not an answer that ended - said so, not saved as if it were whole
@@ -389,7 +417,8 @@ class OpenAICompatProvider:
             yield StreamEvent("content", text)
         made = [_call(index, call) for index, call in sorted(calls.items()) if call["name"]]
         if not made and tools and self.locality == "local" and not cancel.is_set():  # its call written as text (61.6)
-            made = text_calls.found("".join(written), {t["name"] for t in tools})
+            made = text_calls.found("".join(written), {t["name"] for t in tools},
+                                    {t["name"]: t.get("parameters") for t in tools})  # fmt: skip
             if made:
                 log.info("%s: %d tool call(s) read from the answer's text", model_ref, len(made))
         yield StreamEvent(
@@ -485,23 +514,52 @@ def refusal_vector(meta: dict[str, Any]) -> bool:
     return str(meta.get("engine", "")).lower() == "strata" and "runtime" in str(meta.get("abliteration", "")).lower()
 
 
+def _window(value: Any) -> int | None:
+    """A model's context as a whole number of tokens, or None. llama-swap tells a block's `metadata:` as written, and a
+    person's block may say it in words («context: много», «context: 32k») or quoted («"32768"»): a word went on to
+    the chat, which counts a quarter of the window for one answer, and stopped it with a TypeError."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, str) and value.strip().isascii() and value.strip().isdigit():
+        value = int(value.strip())
+    return value if isinstance(value, int) and value > 0 else None
+
+
 def wire_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The conversation for the chat API. A system message inside the conversation (the hub's context) joins the
     user turn before it: many local chat templates take a system message only at the very start. The joining is
-    deterministic, so the same history gives the same prompt and the server's prompt cache keeps working."""
+    deterministic, so the same history gives the same prompt and the server's prompt cache keeps working.
+
+    User turns in a row go as one, as the Anthropic and Gemini adapters send them (the «Чаты» audit, Ч4): a message
+    whose request failed or was stopped before its first word has no answer after it, and a chat template that wants
+    the turns to alternate (Gemma's raises an exception) refused every later message of such a chat."""
     out: list[dict[str, Any]] = []
     for message in messages:
         if message["role"] == "system" and out:
             text = f"<context>\n{message['content']}\n</context>"
-            if out[-1]["role"] == "user" and isinstance(out[-1]["content"], str):
-                out[-1] = {**out[-1], "content": out[-1]["content"] + "\n\n" + text}
-            elif out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):  # a turn with pictures
-                out[-1] = {**out[-1], "content": [*out[-1]["content"], {"type": "text", "text": text}]}
+            if out[-1]["role"] == "user":
+                out[-1] = {**out[-1], "content": _joined(out[-1]["content"], text)}
             else:
                 out.append({"role": "user", "content": text})
             continue
-        out.append(to_wire(message))
+        wire = to_wire(message)
+        if wire["role"] == "user" and out and out[-1]["role"] == "user":
+            out[-1] = {**out[-1], "content": _joined(out[-1]["content"], wire["content"])}
+            continue
+        out.append(wire)
     return out
+
+
+def _joined(before: str | list[dict[str, Any]], more: str | list[dict[str, Any]]) -> str | list[dict[str, Any]]:
+    """Two contents of one user turn as one: texts with an empty line between them; with pictures in either (a list
+    of parts) - the parts of both in their order, an empty text left out."""
+    if isinstance(before, str) and isinstance(more, str):
+        return "\n\n".join(filter(None, [before, more]))
+    parts = [*(before if isinstance(before, list) else [{"type": "text", "text": before}]),
+             *(more if isinstance(more, list) else [{"type": "text", "text": more}])]  # fmt: skip
+    return [part for part in parts if part.get("type") != "text" or part.get("text")]
 
 
 def data_url(image: dict[str, str]) -> str:

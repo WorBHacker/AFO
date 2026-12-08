@@ -15,7 +15,7 @@ from urllib.parse import quote, urlencode
 
 import httpx
 
-from common.i18n import tr
+from common.i18n import N_, tr
 from common.paths import DataPaths, data_paths
 from hub.locate import START_TIMEOUT_S, HubUnavailable, hub_address, probe, running_hub, wanted_port
 
@@ -24,16 +24,50 @@ __all__ = ["HubClient", "HubError", "connect", "hub_address", "probe", "wanted_p
 log = logging.getLogger("app.hub")
 
 LONG_S = 30.0  # a request given more than the usual 30 s is a long wait (0.1.16 step 9б)
+PRUNE_WAIT_S = 600.0  # «Очистить старое сейчас» on a big store (Н51)
+RESTART_WAIT_S = 90.0  # llama-swap stopped and started again, its answer waited for (Н10)
 
 
 class HubError(Exception):
     """A hub call failed; the message is fit to show to the user. `code` and `data` come with errors the app
-    acts on (e.g. code "budget_exceeded" with the budgets and whether the user may still send)."""
+    acts on (e.g. code "budget_exceeded" with the budgets and whether the user may still send); `status` - the HTTP
+    status, when the hub answered at all."""
 
-    def __init__(self, message: str, *, code: str | None = None, data: dict | None = None):
+    def __init__(self, message: str, *, code: str | None = None, data: dict | None = None,
+                 status: int | None = None):  # fmt: skip
         super().__init__(message)
         self.code = code
         self.data = data or {}
+        self.status = status
+
+
+FIELDS = {  # (the settings' audit, Н32) the fields a person fills, by the names the hub's answer gives them
+    "value": N_("значение"), "password": N_("пароль"), "port": N_("порт"), "imap_port": N_("порт IMAP"),
+    "smtp_port": N_("порт SMTP"), "name": N_("имя"), "host": N_("адрес"), "address": N_("адрес"), "path": N_("путь"),
+    "title": N_("название"), "prompt": N_("запрос"), "target": N_("команда"), "env": N_("переменные"),
+    "instructions": N_("инструкции"), "width": N_("ширина"), "height": N_("высота"), "login": N_("логин"),
+    "text": N_("текст"), "goal": N_("цель"),
+}  # fmt: skip
+
+
+def _misfit(detail: list) -> str:
+    """The hub's answer to a request that does not fit its route (422) in a line for a person: «prompt: String should
+    have at most 4000 characters; width: …» - each field and what is wrong with it. The answer is a list of {loc,
+    msg}; shown as Python writes a list it was no words at all (the Studio's audit, Б12)."""
+    said = []
+    for error in detail:
+        if not isinstance(error, dict):
+            said.append(str(error))
+            continue
+        where = [str(part) for part in error.get("loc") or ()]
+        if where and where[0] in ("body", "query", "path", "header"):  # where in the request: not the person's word
+            del where[0]
+        field, what = (
+            ".".join(tr(FIELDS[part]) if part in FIELDS else part for part in where),
+            str(error.get("msg") or ""),
+        )
+        said.append(f"{field}: {what}" if field and what else field or what)
+    return "; ".join(part for part in said if part)
 
 
 def _unlock(ticket: str) -> dict[str, str]:
@@ -81,13 +115,18 @@ class HubClient:
                 detail = response.json().get("detail")
             except ValueError:
                 detail = response.text[:300]
+            status = response.status_code
             if isinstance(detail, dict):
-                raise HubError(str(detail.get("message") or detail), code=detail.get("code"), data=detail)
-            raise HubError(str(detail or f"HTTP {response.status_code}"))
+                raise HubError(str(detail.get("message") or detail), code=detail.get("code"), data=detail,
+                               status=status)  # fmt: skip
+            if isinstance(detail, list):
+                detail = _misfit(detail)
+            raise HubError(str(detail or f"HTTP {status}"), status=status)
         return response.json() if response.content else None
 
     def _raw(self, method: str, path: str, timeout: float | None = None) -> bytes:
-        """A response's bytes as they are (a picture); refused - the hub's words (56), when it gives them."""
+        """A response's bytes as they are (a picture); refused - the hub's words (56), when it gives them, and the
+        HTTP status (the Studio's audit, А6: «no such file», 404, was not told from a lost link)."""
         extra = {"timeout": httpx.Timeout(timeout, connect=3.0)} if timeout else {}
         try:
             with self._waiting(timeout):
@@ -99,7 +138,8 @@ class HubClient:
                 detail = response.json().get("detail")
             except ValueError, AttributeError:
                 detail = None
-            raise HubError(str(detail) if isinstance(detail, str) and detail else f"HTTP {response.status_code}")
+            status = response.status_code
+            raise HubError(str(detail) if isinstance(detail, str) and detail else f"HTTP {status}", status=status)
         return response.content
 
     def _waiting(self, timeout: float | None) -> contextlib.AbstractContextManager:
@@ -647,7 +687,9 @@ class HubClient:
         return self._call("PUT", "/v1/support/retention", {"days": days, "max_gb": max_gb})
 
     def prune_kept(self) -> dict:
-        return self._call("POST", "/v1/support/retention/prune")
+        """«Очистить старое сейчас»: every project's folders and git walked, a cleaning the hub's timer began waited
+        for - minutes on a big store; the usual 30 s gave up while the hub went on (the settings' audit, Н51)."""
+        return self._call("POST", "/v1/support/retention/prune", timeout=PRUNE_WAIT_S)
 
     def chat_questions(self, conversation_id: str) -> dict:
         return self._call("GET", f"/v1/conversations/{conversation_id}/questions")
@@ -787,6 +829,11 @@ class HubClient:
     def tree(self, project_id: str, path: str = "") -> list[dict]:
         return self._call("GET", f"/v1/projects/{project_id}/tree", params={"path": path})["entries"]
 
+    def trees(self, project_id: str, paths: list[str]) -> dict[str, list[dict]]:
+        """Several folders of the tree in one request ("" - the project's own): the hub asks git once for them all.
+        A folder that is not there any more is left out."""
+        return self._call("GET", f"/v1/projects/{project_id}/trees", params={"path": paths})["folders"]
+
     def file(self, project_id: str, path: str) -> dict:
         return self._call("GET", f"/v1/projects/{project_id}/file", params={"path": path})
 
@@ -813,6 +860,10 @@ class HubClient:
                         yield json.loads(line)
         except httpx.HTTPError as exc:
             raise HubError(tr("хаб не отвечает ({error})", error=exc)) from exc
+
+    def fill_check(self, model_id: str) -> dict:
+        """(Н4) Whether a model fits the role «Дописывание кода»: {model_id, warning} - '' when nothing to say."""
+        return self._call("GET", "/v1/editor/fill", params={"model_id": model_id})
 
     def editor_edit(self, project_id: str, path: str, selected: str, before: str, after: str,
                     instruction: str) -> dict:  # fmt: skip
@@ -950,14 +1001,20 @@ class HubClient:
     def set_release_auto(self, on: bool) -> dict:
         return self._call("PUT", "/v1/release", {"auto": on})
 
-    def set_language(self, code: str) -> dict:
-        """The language of what the hub writes for people: the window's (10.5)."""
-        return self._call("PUT", "/v1/language", {"language": code})
+    def set_language(self, code: str, timeout: float | None = None) -> dict:
+        """The language of what the hub writes for people: the window's (10.5). `timeout`: seconds to wait for it
+        (the language switch waits a moment only; the settings' audit, Н20)."""
+        return self._call("PUT", "/v1/language", {"language": code}, timeout=timeout)
 
     def set_autostart(self, **change: bool | str) -> dict:
         """login (the hub at Windows login), llama_swap (the hub starts it); llama_swap_config, llama_swap_start - the
         files chosen in the window ('' - the default; 10.3)."""
         return self._call("PUT", "/v1/autostart", change)
+
+    def restart_llama_swap(self) -> dict:
+        """llama-swap AFO starts, stopped and started again with the config chosen now (the settings' audit, Н10): the
+        state of /v1/autostart back, or the hub's refusal (409: not AFO's to restart) in its words."""
+        return self._call("POST", "/v1/autostart/llama-swap/restart", timeout=RESTART_WAIT_S)
 
     # --- connections (D13): keys, tokens and addresses behind the user's password ---
 

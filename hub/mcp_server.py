@@ -296,7 +296,7 @@ def build(app: Any) -> tuple[MCPServer, ASGIApp]:
             return json.dumps({"behavior": "deny", "message": "This chat is read-only: say the change in words, the "
                                                               "user makes it."})  # fmt: skip
         # a goal's turn (11.7): its investigation and the constraints the hub checks - in «Доверенном» too
-        if turn is not None and (said := app.state.chat.claude_guarded(turn.conversation_id, tool_name, input,
+        if turn is not None and (said := await app.state.chat.claude_guarded(turn.conversation_id, tool_name, input,
                                                                          turn.root)):  # fmt: skip
             return json.dumps({"behavior": "deny", "message": said}, ensure_ascii=False)
         reads = tool_name in ("WebFetch", "WebSearch")
@@ -305,13 +305,14 @@ def build(app: Any) -> tuple[MCPServer, ASGIApp]:
         if reads and turn is not None and not await app.state.chat.web_trusted(turn.conversation_id):
             mode = "ask"  # a local-only project in the chat: its code could leave in the address or query (D46)
         root = turn.root if turn else None
-        unsaved = app.state.approvals.unsaved.holds(tool_name, input, root)
+        unsaved = await app.state.approvals.unsaved.aholds(tool_name, input, root)
         # a trusted chat: all but a file the window's editor holds unsaved (D47) goes by the rules, after reading the
         # web too (the user's word 2026-11-18) - done unasked, refused (destruction once, the hub's data always), or
         # asked when it calls for destruction again
         if mode == "trusted" and not unsaved and turn is not None:
             said = await app.state.chat.trusted_verdict(turn.conversation_id, tool_name, input, root,
-                                                        turn.project.id if turn.project else None)  # fmt: skip
+                                                        turn.project.id if turn.project else None,
+                                                        others=turn.others)  # fmt: skip
             if said is None:
                 return json.dumps({"behavior": "allow", "updatedInput": input}, ensure_ascii=False)
             if said:
@@ -323,6 +324,7 @@ def build(app: Any) -> tuple[MCPServer, ASGIApp]:
             project_id=turn.project.id if turn and turn.project else None,
             client_id=client.id or None,
             root=root,
+            others=turn.others if turn else (),
         )
         if decision.allow and decision.hunks is not None and turn is not None and turn.project is not None:
             # a part (17.3): its own tool would put all of it - the hub writes the part, and Claude Code reads so

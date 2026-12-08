@@ -2,9 +2,11 @@
 failures that call for another way, the user approving the plan (or each step), a question and its answer, nudges
 when the model stops before its report, a pause, the user's own plan, the planner handing over to the run's model."""
 
+import asyncio
 import json
 import sqlite3
 import sys
+import threading
 import time
 
 import pytest
@@ -311,6 +313,170 @@ def test_a_pause_the_users_plan_and_the_planner_handing_over(hub):  # noqa: F811
     assert hub.post("/v1/runs/autonomous", json={"goal": "x"}).status_code == 422  # no model, no profile
 
 
+def test_a_local_planner_waits_its_turn_for_the_video_card(hub):  # noqa: F811
+    """The agents' audit, #13: local runs go one at a time - the video card holds one model - and whether a run is
+    local was read off its own model. A task with a cloud model and a local planner was «cloud»: its planner was
+    asked at once, beside the local run that had the card - two local models at a time, one of them pushed out. Now
+    a run whose planner is local waits its turn like any local run, and gives the turn on when the planner has
+    planned and the cloud model takes over."""
+    use(hub, Scripted("holder", [[PLAN]]))
+    planner = use(hub, Scripted("planner", [[PLAN]]))
+    cloudy = Scripted("cloudy", [[("ask_user", {"question": "Какой файл?"})],
+                                 [("finish", {"summary": "Сделано.", "goal_met": True})]])  # fmt: skip
+    cloudy.models = [Model("cloudy/m", "cloudy", "m", "Cloudy", "cloud", {}, {})]
+    use(hub, cloudy)
+    third = use(hub, Scripted("third", [[PLAN]]))
+
+    first = start(hub, model_id="holder/m", autonomy="plan")
+    wait(lambda: hub.get("/v1/approvals").json()["approvals"])  # its plan waits for the user: it has the card
+    run_id = start(hub, model_id="cloudy/m", planner_model_id="planner/m")
+    time.sleep(0.5)
+    assert planner.prompts == [] and hub.get(f"/v1/runs/{run_id}").json()["status"] == "queued"  # the old code: asked
+    hub.post(f"/v1/runs/{first}/cancel")
+    wait(lambda: [q for q in hub.get(f"/v1/runs/{run_id}/plan").json()["questions"] if q["status"] == "pending"])
+    assert len(planner.prompts) == 1 and len(cloudy.prompts) == 1  # planned in its turn; the cloud model went on
+
+    # the cloud model works now - it waits for the person: the card is the next local run's meanwhile
+    last = start(hub, model_id="third/m", autonomy="plan")
+    wait(lambda: hub.get("/v1/approvals").json()["approvals"])
+    assert len(third.prompts) == 1 and run_id not in hub.app.state.agents._held
+    (question,) = hub.get(f"/v1/runs/{run_id}/plan").json()["questions"]
+    hub.post(f"/v1/runs/{run_id}/questions/{question['id']}", json={"answer": "README.md"})
+    assert ended(hub, run_id)["status"] == "done"
+    hub.post(f"/v1/runs/{last}/cancel")
+    assert ended(hub, last)["status"] == "cancelled"
+
+
+def test_the_card_counts_the_model_that_works_now_after_the_planner_hands_over(hub):  # noqa: F811
+    """The agents' audit, A7: a turn was counted on the video card by the model it began with. A cloud planner handing
+    over to a local model left the card «free» while that model worked - between its requests tuning or a trial
+    took the card; a local planner handing over to a cloud one kept it counted for nothing. Now the count follows
+    the model that works."""
+    card = hub.app.state.card
+
+    def asks(run_id, question):
+        """The run's model waits on its question (aside: it holds the card for itself, not against the person)."""
+        return wait(lambda: [q for q in hub.get(f"/v1/runs/{run_id}/plan").json()["questions"]
+                             if q["status"] == "pending" and q["question"] == question])[0]  # fmt: skip
+
+    cloud_planner = Scripted("cloudplan", [[PLAN]])
+    cloud_planner.models = [Model("cloudplan/m", "cloudplan", "m", "Cloudplan", "cloud", {}, {})]
+    use(hub, cloud_planner)
+    use(hub, Scripted("agent", [[("ask_user", {"question": "Какой файл?"})],
+                                [("finish", {"summary": "Сделано.", "goal_met": True})]]))  # fmt: skip
+    run_id = start(hub, model_id="agent/m", planner_model_id="cloudplan/m")
+    question = asks(run_id, "Какой файл?")
+    assert card.asked == {"agent": 1}, card.asked  # the old code: {} - free for tuning and trials
+    hub.post(f"/v1/runs/{run_id}/questions/{question['id']}", json={"answer": "README.md"})
+    assert ended(hub, run_id)["status"] == "done"
+    assert card.asked == {}
+
+    use(hub, Scripted("planner", [[PLAN]]))
+    cloudy = Scripted("cloudy", [[("ask_user", {"question": "Какую строку?"})],
+                                 [("finish", {"summary": "Сделано.", "goal_met": True})]])  # fmt: skip
+    cloudy.models = [Model("cloudy/m", "cloudy", "m", "Cloudy", "cloud", {}, {})]
+    use(hub, cloudy)
+    run_id = start(hub, model_id="cloudy/m", planner_model_id="planner/m")
+    question = asks(run_id, "Какую строку?")
+    assert card.asked == {}, card.asked  # the old code: {"agent": 1} - a cloud model counted on the card
+    hub.post(f"/v1/runs/{run_id}/questions/{question['id']}", json={"answer": "первую"})
+    assert ended(hub, run_id)["status"] == "done"
+    assert card.asked == {}
+
+
+def test_a_paused_local_task_lets_the_cards_queue_go(hub):  # noqa: F811
+    """The agents' audit, A10: a local task paused by the person held the video card's queue for as long as it stood
+    - the next local task stayed «queued» behind one that did nothing. Now a paused task lets the queue go, and takes
+    its turn in it again when it goes on; stopped while it waits for that turn, it ends there, and the queue is as it
+    was - nobody's turn given twice."""
+    use(hub, Scripted("holder", [[PLAN], [("finish", {"summary": "Не стал.", "goal_met": False})]]))
+    use(hub, Scripted("other", [[PLAN], [("finish", {"summary": "Тоже не стал.", "goal_met": False})]]))
+    card, runner = hub.app.state.card, hub.app.state.agents
+
+    def plan_of(run_id):
+        return wait(lambda: [a for a in hub.get("/v1/approvals").json()["approvals"] if a["conversation_id"] == run_id
+                             and a["tool"] == "set_plan"])[0]  # fmt: skip
+
+    first = start(hub, model_id="holder/m", autonomy="plan")
+    asked = plan_of(first)  # its plan waits for the person: it has the card's queue
+    assert hub.post(f"/v1/runs/{first}/pause").status_code == 202
+    hub.post(f"/v1/approvals/{asked['id']}", json={"allow": True})  # its step ends: it stands, paused
+    wait(lambda: first not in runner._held)
+    second = start(hub, model_id="other/m", autonomy="plan")
+    other = plan_of(second)  # the old code: «queued» behind the paused task
+    assert hub.get(f"/v1/runs/{second}").json()["status"] == "running"
+
+    hub.post(f"/v1/runs/{first}/resume")  # it waits for its turn again: the second task has the queue now
+    time.sleep(0.5)
+    assert first not in runner._held and hub.get(f"/v1/runs/{first}").json()["status"] == "running"
+    assert hub.post(f"/v1/runs/{first}/cancel").json() == {"cancelled": True}  # «Стоп» while it waits for its turn
+    assert ended(hub, first)["status"] == "cancelled"
+    hub.post(f"/v1/approvals/{other['id']}", json={"allow": True})
+    assert ended(hub, second)["status"] == "done"
+    assert runner._held == set() and card.lane._value == 1  # the queue free, its one turn not given twice
+
+
+class Failing(Scripted):
+    """A local model that does not start: every request fails before a word."""
+
+    async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+        from hub.gateway.base import ProviderError
+
+        self.prompts.append(messages)
+        raise ProviderError(f"{self.name}: the model did not start")
+        yield  # an async generator, as a provider's stream is
+
+
+def test_work_without_the_person_takes_no_spare_model_of_the_other_place(hub, caplog):  # noqa: F811
+    """The agents' audit, A7, as decided: the spare model (D39) of the other place - a cloud one for a local model,
+    or the other way round - is not taken in work without the person: a local run holds the video card's queue for
+    nothing then, a cloud one would ask a local model past that queue. The run ends with its model's error, and the
+    hub's log says why the spare did not answer. The person's own chat takes it as before."""
+    broken = use(hub, Failing("broken", []))
+    cloudy = Scripted("cloudy", ["Отвечаю вместо неё."])
+    cloudy.models = [Model("cloudy/m", "cloudy", "m", "Cloudy", "cloud", {}, {})]
+    use(hub, cloudy)
+    roles = {"model_id": "", "settings": {"roles": {"fallback": "cloudy/m"}}}
+    assert hub.put("/v1/model_settings", json=roles).status_code == 200
+    with caplog.at_level("INFO", logger="hub.chat"):
+        run = ended(hub, start(hub, model_id="broken/m"))
+    assert broken.prompts and cloudy.prompts == []  # the old code: the cloud spare worked the local run
+    assert run["status"] == "error" and "the model did not start" in run["detail"]
+    assert any("cloudy/m" in r.getMessage() and "not taken" in r.getMessage() for r in caplog.records)
+
+    cid = hub.post("/v1/conversations", json={}).json()["id"]
+    assert hub.post(f"/v1/conversations/{cid}/messages", json={"content": "привет", "model_id": "broken/m"}
+                    ).status_code == 202  # fmt: skip
+    wait(lambda: not hub.get(f"/v1/conversations/{cid}").json()["busy"])
+    assert len(cloudy.prompts) == 1  # the person's chat: the spare answers
+
+
+def test_the_users_own_plans_are_not_the_agents_new_plans(hub):  # noqa: F811
+    """The agents' audit, #14: a task may plan anew a few times (`max_replans`), and the count was the plan's version -
+    which the user's own edits of the plan raise too. Two edits by the user, and the agent's first new plan was
+    refused: «the limit of new plans is reached». Now only the plans the agent made are counted; its limit holds."""
+    again = {"steps": [{"title": "Посчитать иначе", "check": "число сверено"}], "reason": "первый способ не вышел"}
+    agent = use(hub, Scripted("agent", [[PLAN], [("set_plan", again)], [("set_plan", {**again, "reason": "ещё раз"})],
+                                        [("finish", {"summary": "Не вышло.", "goal_met": False})]]))  # fmt: skip
+    run_id = start(hub, max_replans=1, autonomy="plan")
+    asked = wait(lambda: hub.get("/v1/approvals").json()["approvals"])[0]
+    assert hub.post(f"/v1/runs/{run_id}/pause").status_code == 202  # the user edits the plan while it stands
+    hub.post(f"/v1/approvals/{asked['id']}", json={"allow": True})
+    wait(lambda: hub.get(f"/v1/runs/{run_id}/plan").json()["plans"])
+    for reason in ("короче", "ещё короче"):
+        edited = hub.put(f"/v1/runs/{run_id}/plan", json={"steps": [{"title": "Только посчитать", "check": "число"}],
+                                                          "reason": reason})  # fmt: skip
+        assert edited.status_code == 200, edited.text
+    assert edited.json()["version"] == 3
+    hub.post(f"/v1/runs/{run_id}/resume")
+    asked = wait(lambda: hub.get("/v1/approvals").json()["approvals"])[0]  # the agent's own new plan, its first
+    hub.post(f"/v1/approvals/{asked['id']}", json={"allow": True})
+    assert ended(hub, run_id)["status"] == "done"
+    said = results(agent)
+    assert said[1].startswith("Plan version 4 saved"), said[1]  # the old code: «the limit of new plans is reached»
+    assert said[2].startswith("the limit of new plans is reached")  # its second: the limit is one
+
+
 def test_the_plan_comes_before_acting(hub):  # noqa: F811
     agent = use(hub, Scripted("agent", [
         [("run_command", {"project": "x", "command": "echo hi"})],  # acting before a plan: refused
@@ -378,6 +544,45 @@ def test_a_step_is_checked_against_what_it_changed(hub, repo):  # noqa: F811
     assert report["broken"] == ["условие «не трогать: README.md» — изменён README.md"]
 
 
+class Gate(Scripted):
+    """A Scripted model whose first request waits till the test opens the gate."""
+
+    def __init__(self, name, script):
+        super().__init__(name, script)
+        self.gate = threading.Event()
+
+    async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+        while not self.gate.is_set() and not cancel.is_set():
+            await asyncio.sleep(0.02)
+        async for event in super().stream_chat(model_ref, messages, effort, cancel, tools):
+            yield event
+
+
+def test_the_persons_plan_before_the_agents_keeps_where_the_run_began(hub, repo):  # noqa: F811
+    """«План исправлений мелочей» A8 (A9): where the files stood as the run began (`baselines`) was written only with
+    the agent's own first plan. The person made the plan first - while the agent was looking around - and it was never
+    written: the run's diff at «finish» was empty, a file the condition «готово» forbids was changed and «goal met»
+    was taken, the report saying nothing changed. Now the person's first plan writes it too."""
+    agent = use(hub, Gate("agent", [
+        [("run_command", {"project": "proj", "command": shell("Add-Content README.md 'more'",
+                                                              "echo more >> README.md")})],  # unseen at the call
+        [("finish", {"summary": "Посчитал.", "goal_met": True})],  # not taken: README.md changed
+        [("finish", {"summary": "Посчитал, но README изменён.", "goal_met": False})],
+        "Готово.",
+    ]))  # fmt: skip
+    condition = "число строк названо; не трогать: README.md"
+    run_id = start(hub, profile_id=trusted_agent(hub, repo), done_when=condition, project_ids=None)
+    wait(lambda: agent.prompts == [] and hub.get(f"/v1/runs/{run_id}").json()["status"] == "running")
+    made = hub.put(f"/v1/runs/{run_id}/plan", json={"steps": [{"title": "Посчитать строки", "check": "число"}],
+                                                    "reason": "мой план"})  # fmt: skip
+    assert made.status_code == 200 and made.json()["version"] == 1 and made.json()["made_by"] == "app"
+    agent.gate.set()
+    run = ended(hub, run_id)
+    said = results(agent)
+    assert said[1].startswith("not saved: the condition «не трогать: README.md» is broken"), said[1]  # old: saved
+    assert run["report"]["goal_met"] is False and run["report"]["changed"] == ["README.md"]
+
+
 def test_questions_come_with_answers_to_pick_in_a_task_and_in_a_chat(hub):  # noqa: F811
     """2026-10-28 (the user's word): ask_user offers answers (options) - an agent's task shows them as buttons, and
     an ordinary chat's model has the same tool now; a chat's question waits in the chat and its answer goes back."""
@@ -407,6 +612,69 @@ def test_questions_come_with_answers_to_pick_in_a_task_and_in_a_chat(hub):  # no
     hub.post(f"/v1/runs/{cid}/questions/{waiting['id']}", json={"answer": "README.md"})
     wait(lambda: not hub.get(f"/v1/conversations/{cid}").json().get("busy") and len(chat.prompts) == 2)
     assert results(chat)[0] == "The user answered: README.md"
+
+
+def test_an_agents_request_does_not_reach_this_computer(hub):  # noqa: F811
+    """The agents' audit, #2: `http_request` did not look at where the address leads. Reading a page refuses this
+    computer and its local network, a script in the container cannot reach them - and here, in «Полный», where
+    nothing is asked, a request went to a server of this computer: llama-swap (no password), the router, any program
+    listening here, at the word of a page or a letter the agent had read. Now such an address is refused in every
+    mode, before anyone is asked. A real server on this computer: nothing reaches it."""
+    import http.server
+    import threading
+
+    reached = []
+
+    class Local(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            reached.append((self.command, self.path))
+            body = b'{"unloaded": true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_POST = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Local)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    try:
+        agent = use(hub, Scripted("agent", [
+            [PLAN], [step(1, "running")],
+            [("http_request", {"method": "POST", "url": f"http://127.0.0.1:{port}/api/models/unload"})],
+            [("http_request", {"url": f"http://localhost:{port}/running"})],
+            [("finish", {"summary": "Не вышло.", "goal_met": False})],
+            "Готово.",
+        ]))  # fmt: skip
+        run_id = start(hub, autonomy="full")
+        assert ended(hub, run_id)["status"] == "done"
+        said = results(agent)
+        assert reached == []  # the old code: [("POST", "/api/models/unload"), ("GET", "/running")]
+        for answer, host in ((said[2], "127.0.0.1"), (said[3], "localhost")):
+            assert answer == f"not sent: {host} is this computer or its local network: http_request does not go there"
+        asked = hub.app.state.db.call(lambda c: c.execute(
+            "SELECT COUNT(*) FROM approvals WHERE conversation_id = ? AND tool = 'http_request'",
+            (run_id,)).fetchone()[0])  # fmt: skip
+        assert asked == 0  # refused before the level's own «allowed» is written, or a card shown
+
+        # with a card too («Авто»): the address is refused, nobody is asked
+        asking = use(hub, Scripted("asking", [
+            [PLAN], [step(1, "running")],
+            [("http_request", {"url": f"http://127.0.0.1:{port}/running"})],
+            [("finish", {"summary": "Не вышло.", "goal_met": False})],
+            "Готово.",
+        ]))  # fmt: skip
+        other = start(hub, autonomy="free", model_id="asking/m")
+        assert ended(hub, other)["status"] == "done"
+        assert results(asking)[2].startswith("not sent: 127.0.0.1 is this computer") and reached == []
+        assert hub.get("/v1/approvals").json()["approvals"] == []
+    finally:
+        server.shutdown()
 
 
 def test_full_asks_nothing_and_refuses_what_is_never_done_unasked(hub, repo):  # noqa: F811

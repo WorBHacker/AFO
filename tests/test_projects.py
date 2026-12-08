@@ -8,6 +8,7 @@ import time
 import pytest
 from starlette.testclient import TestClient
 
+from app.hub_client import HubClient, HubError
 from common.paths import data_paths
 from hub import cards, projects
 from hub.auth import create_client
@@ -153,6 +154,20 @@ def test_git_status_log_and_diff(repo, tmp_path):
     assert projects.git_log(plain.resolve()) == []
 
 
+def test_a_git_whose_hook_does_not_end_is_left_in_its_time(repo):
+    """The small leftovers, Х2 (P2): a git whose hook (here core.fsmonitor) does not end answered GitSilent only when
+    the hook ended - subprocess.run killed git at the deadline and then waited for its pipes, which the hook still
+    held: a hook that never ends held a worker of the hub for ever. Now git and what it started end at the deadline.
+    Real git, a real hook."""
+    run_git(repo, "config", "core.fsmonitor", "sleep 8 #")
+    started = time.monotonic()
+    with pytest.raises(projects.GitSilent):
+        projects.git(repo, "status", timeout=1.0)
+    assert time.monotonic() - started < 4.0  # the old code: the hook's 8 s
+    run_git(repo, "config", "--unset", "core.fsmonitor")
+    assert projects.git(repo, "status", timeout=10.0).returncode == 0
+
+
 # --- the API ---
 
 
@@ -195,6 +210,70 @@ def test_only_the_app_changes_the_list(api, repo):
     assert api.delete(f"/v1/projects/{pid}").status_code == 404
     (removed,) = api.get("/v1/feed", params={"types": "project.removed"}).json()["events"]
     assert removed["payload"] == {"id": pid, "name": "proj"}  # the log keeps what it was called
+
+
+def test_the_hubs_data_folder_is_not_added_as_a_project(api, isolated_data_dir, tmp_path):
+    """The «Проекты» audit (2026-11-30), finding 7: the hub's data folder, or a folder in it, could be added as a
+    project - and for such a root nothing is «the hub's own» (so it is meant for the proving ground's copies, which
+    live there): a model read the log and listed `tokens/app.token` and `hub.db`. Now the window's request and a
+    settings file are refused in words; the folder that holds the data folder is a project as before, with the data
+    closed; the hub's own copies go in by their own way."""
+    data = isolated_data_dir
+    for folder in (data, data / "logs", data / "tokens"):
+        refused = api.post("/v1/projects", json={"path": str(folder)})  # the old code: 201, and its files were read
+        assert refused.status_code == 422 and "папка данных AFO" in refused.json()["detail"], refused.text
+    assert api.get("/v1/projects").json()["projects"] == []
+    around = api.post("/v1/projects", json={"path": str(tmp_path)})  # the checkout that holds `data`: as it was
+    assert around.status_code == 201
+    pid = around.json()["id"]
+    assert "data" not in [e["name"] for e in api.get(f"/v1/projects/{pid}/tree").json()["entries"]]
+    assert api.get(f"/v1/projects/{pid}/file", params={"path": "data/logs/hub.log"}).status_code == 400
+    copy = data / "proving" / "run-1"
+    copy.mkdir(parents=True)
+    with pytest.raises(ProjectError):
+        api.app.state.db.call(lambda conn: projects.add_project(conn, str(copy)))
+    own = api.app.state.db.call(lambda conn: projects.add_project(conn, str(copy), own=True))
+    assert own.path == str(copy.resolve())
+
+
+def test_a_deep_listing_asks_git_once(api, repo, monkeypatch):
+    """The «Проекты» audit (2026-11-30), finding 10: `list_files` in depth asked git anew for every folder - whether
+    it is a repository, then all its files: 12 × 8 folders at depth 3 took 3.9 s (108 listings). The window paid the
+    same for each open folder when it read the tree again. Now one listing of several folders asks git once: the
+    model's tool, and the window's GET …/trees for all its open folders. Real git, counted as it is asked."""
+    from hub.tools import ToolContext, run_tool
+
+    for a, b in [(a, b) for a in range(4) for b in range(3)]:
+        (repo / f"pkg{a}" / f"sub{b}").mkdir(parents=True)
+        (repo / f"pkg{a}" / f"sub{b}" / "m.py").write_bytes(b"x = 1\n")
+    asked = []
+    git = projects.git
+    monkeypatch.setattr(projects, "git", lambda root, *args, **kw: (asked.append(args[0]), git(root, *args, **kw))[1])
+    root = repo.resolve()
+    project = projects.Project(id="p1", name="proj", path=str(root), description="", cloud_ok=False, created_at="",
+                               updated_at="")  # fmt: skip
+    listing, error = asyncio.run(run_tool("list_files", {"project": "proj", "depth": 3}, ToolContext([project])))
+    lines = listing.splitlines()
+    assert not error and lines[0] == "proj/" and lines[1:4] == ["pkg0/", "  sub0/", "    m.py  6 B"], listing
+    assert sum(line.endswith("m.py  6 B") for line in lines) == 12 and "build/" not in lines  # git hides `build`
+    assert asked.count("ls-files") == 1 and asked.count("rev-parse") == 1, asked  # the old code: 18 of each
+
+    pid = api.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    one = {path: api.get(f"/v1/projects/{pid}/tree", params={"path": path}).json()["entries"]
+           for path in ("", "src", "pkg0", "pkg0/sub1")}  # fmt: skip
+    asked.clear()
+    several = api.get(f"/v1/projects/{pid}/trees", params={"path": ["", "src", "pkg0", "pkg0/sub1", "gone"]})
+    assert several.status_code == 200 and several.json()["folders"] == one  # a folder gone meanwhile is left out
+    assert asked.count("ls-files") == 1, asked
+    assert api.get(f"/v1/projects/{pid}/trees", params={"path": ["../.."]}).json()["folders"] == {}
+    window = HubClient(BASE, api.headers["Authorization"].removeprefix("Bearer "), http=api)  # the window's own client
+    assert window.trees(pid, ["", "pkg0/sub1", "gone"]) == {"": one[""], "pkg0/sub1": one["pkg0/sub1"]}
+    with pytest.raises(HubError) as missing:
+        window.trees("nope", [""])
+    assert missing.value.status == 404
+    cline = api.app.state.db.call(lambda c: create_client(c, "cline"))
+    refused = api.get(f"/v1/projects/{pid}/trees", params={"path": [""]}, headers={"Authorization": f"Bearer {cline}"})
+    assert refused.status_code == 403  # the window's own
 
 
 def test_a_models_search_and_diff_leave_the_hub_free(api, tmp_path):

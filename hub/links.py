@@ -55,6 +55,14 @@ COMPOSE_FILES = ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "co
 PATHLIKE = re.compile(r"""(?<![\w/\\~})%.])(?:file:)?((?:[A-Za-z]:[\\/]|\.\.?[\\/]|/)[^\s"'`,;)\]}]+)""")
 SLASH_COMMENTS = ("go.mod", "build.gradle", "build.gradle.kts")  # files where `//` begins a comment
 SLASH_COMMENT = re.compile(r"(?:^|\s)//.*")  # at a line's start or after a space: not the `//` of an address
+# (ВО96) files where `#` begins a comment - at a line's start or after a space: `-e ../b#egg=b` keeps its `#egg` -
+# and where `;` does too; pom.xml's `<!-- … -->` may take several lines
+HASH_COMMENTS = ("pyproject.toml", "requirements.txt", "requirements-dev.txt", "setup.cfg", "Cargo.toml",
+                 ".gitmodules", *COMPOSE_FILES)  # fmt: skip
+HASH_COMMENT = re.compile(r"(?:^|\s)#.*")
+SEMICOLON_COMMENTS = ("setup.cfg", ".gitmodules")
+SEMICOLON_COMMENT = re.compile(r"(?:^|\s);.*")
+XML_COMMENT = re.compile(r"<!--.*?-->", re.S)
 JSON_COMMENT = re.compile(r"""^\s*"//"\s*:""")  # JSON has no comments: by custom, the key "//" is one
 PORT_QUERY = r"(localhost|127\.0\.0\.1|0\.0\.0\.0):{port}\b"
 MAX_PORT_HITS = 50
@@ -110,16 +118,36 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
+def _lines(name: str, text: str) -> list[str]:
+    """The lines of the file `name` without its comments (ВО96: a dependency taken out by a `#`, a `;` or an XML
+    comment was evidence all the same - a path, a package's name); an XML comment leaves its lines' ends, so the
+    numbers stay."""
+    if name == "pom.xml":
+        text = XML_COMMENT.sub(lambda found: "\n" * found.group().count("\n"), text)
+    lines = text.splitlines()
+    if name in HASH_COMMENTS:
+        lines = [HASH_COMMENT.sub("", line) for line in lines]
+    if name in SEMICOLON_COMMENTS:
+        lines = [SEMICOLON_COMMENT.sub("", line) for line in lines]
+    return lines
+
+
 def _paths(name: str, line: str) -> list[str]:
     """The paths a line of the file `name` names. A comment names none (ВО40: `// indirect` in go.mod, a commented
     line of build.gradle, the key "//" of package.json - their `//` was «a path», and with its slashes taken off
-    the hub's own working folder), and neither does what begins with two slashes: a network folder is not a
-    project's, and asking where it lies goes to the network - the `//host/…` of every `https://host/…` did."""
+    the hub's own working folder; ВО96: `#`, `;` and XML comments, `_lines`), and neither does what begins with two
+    slashes: a network folder is not a project's, and asking where it lies goes to the network - the `//host/…` of
+    every `https://host/…` did. A compose file's volume `../back:/app` is its folder, up to the `:` (ВО97)."""
     if name in SLASH_COMMENTS:
         line = SLASH_COMMENT.sub("", line)
     elif name.endswith(".json") and JSON_COMMENT.match(line):
         return []
-    return [raw for raw in PATHLIKE.findall(line) if raw[:2].strip("/\\")]
+    elif name in HASH_COMMENTS or name in SEMICOLON_COMMENTS:
+        line = _lines(name, line)[0] if line.strip() else line
+    found = PATHLIKE.findall(line)
+    if name in COMPOSE_FILES:  # a drive's own `:` stays
+        found = [re.match(r"(?:[A-Za-z]:[\\/])?[^:]*", raw).group() for raw in found]
+    return [raw for raw in found if raw[:2].strip("/\\")]
 
 
 def path_evidence(a: Project, b: Project) -> list[tuple[str, str]]:
@@ -127,7 +155,7 @@ def path_evidence(a: Project, b: Project) -> list[tuple[str, str]]:
     found = []
     for name in (*DEPENDENCY_FILES, *COMPOSE_FILES, ".gitmodules"):
         text = _read(a.root, name)
-        for number, line in enumerate(text.splitlines(), 1):
+        for number, line in enumerate(_lines(name, text), 1):
             for raw in _paths(name, line):
                 target = Path(raw) if Path(raw).is_absolute() else a.root / raw
                 if _inside(target, b.root):
@@ -145,7 +173,7 @@ def package_evidence(a: Project, b: Project, b_package: str | None) -> list[tupl
     pattern = re.compile(rf"""(?<![\w.-]){re.escape(b_package)}(?![\w.-])""", re.I)
     found = []
     for name in DEPENDENCY_FILES:
-        for number, line in enumerate(_read(a.root, name).splitlines(), 1):
+        for number, line in enumerate(_lines(name, _read(a.root, name)), 1):  # not a commented one (ВО96)
             if pattern.search(line):
                 found.append(("uses", tr("{a}/{file}:{number} зависит от пакета «{package}» проекта {b}", a=a.name,
                                          file=name, number=number, package=b_package, b=b.name)))  # fmt: skip

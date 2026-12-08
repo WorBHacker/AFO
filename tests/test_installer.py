@@ -579,6 +579,27 @@ def test_the_disk_image_holds_the_app_and_a_way_to_applications(tmp_path):
         subprocess.run(["hdiutil", "detach", str(mount)], check=True, capture_output=True)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Direct3D: Windows")
+def test_the_programs_folder_is_checked_drawn_by_direct3d_as_well(tmp_path, monkeypatch):
+    """Design.md, Д6.7: a window on graphics (Д6.2) draws with what the build keeps of Qt - Addons cut to the player,
+    its ShaderTools too. The build's check runs it in the program's folder: the player drawn by the processor and by
+    Direct3D 11, and the whole window drawn by Direct3D 11 (GRAPHICS_CHECK; tests/test_graphics.py runs it here), on
+    Windows' own renderer - on every Windows, GitHub's release machine too. Here the player's check drawn by Direct3D
+    runs in the tests' Python, in the check's environment."""
+    import subprocess
+
+    ran = []
+    monkeypatch.setattr(build, "_run", lambda command, **options: ran.append(command[1:]))
+    build.check(tmp_path / "AFO")
+    assert ["-c", build.PLAYER_CHECK] in ran and ["-c", build.PLAYER_CHECK, "direct3d"] in ran
+    assert ["-c", build.GRAPHICS_CHECK] in ran
+    env = {**build.isolated(tmp_path), "PYTHONPATH": str(build.ROOT)}
+    done = subprocess.run([sys.executable, "-c", build.PLAYER_CHECK, "direct3d"], env=env, cwd=tmp_path,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
+    assert done.returncode == 0, done.stderr[-3000:]
+    assert done.stdout.splitlines()[-1].strip() == "player: ok (Direct3D11)"
+
+
 def test_qts_licence_lies_beside_each_qt_library(tmp_path):
     """48.12, before the release: the READMEs say the libraries' licences lie beside them, and Qt's wheels carry only
     a commercial note - the program has the LGPL 3's text (AFO takes Qt under it) in the licences of PySide6-Essentials,

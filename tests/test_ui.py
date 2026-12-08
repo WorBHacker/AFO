@@ -7,6 +7,7 @@ import hashlib
 import itertools
 import json
 import os
+import re
 import shutil
 import struct
 import sys
@@ -18,10 +19,10 @@ from typing import ClassVar
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QSettings, QSize, Qt, QUrl
+from PySide6.QtCore import QRectF, QSettings, QSize, Qt, QUrl
 from PySide6.QtGui import QGuiApplication as QApplication  # a QML window needs no widgets
 from PySide6.QtGui import QImage
-from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
+from PySide6.QtQuick import QQuickItem, QQuickWindow, QSGRendererInterface
 
 from app import palette
 from app.hub_client import HubError
@@ -339,9 +340,10 @@ class FakeClient:
         self.ticket = ""
         self.chosen = []
         self.project_list = [dict(PROJECT)]
-        self.trees = copy.deepcopy(TREE)
+        self.tree_data = copy.deepcopy(TREE)
         self.files = dict(FILES)
-        self.tree_calls = []
+        self.tree_calls = []  # a folder's path for GET …/tree, a tuple of them for GET …/trees
+        self.old_hub = False
         self.stopped = []
         self.term_list = [dict(TERMINAL)]
         self.term_text = TAIL  # all a terminal printed; the hub's memory keeps the last `term_kept` characters of it
@@ -359,6 +361,12 @@ class FakeClient:
         self.symbol_calls = []
         self.log = []
         self.histories = {"ct": TOOL_HISTORY}
+        self.chat_list = None  # the chats the hub lists, in its order (none: the two usual ones)
+        self.created = 0  # the chats made
+        self.own_ids = False  # each chat made has an id of its own ("c2", "c3"…); else every one is "c2"
+        self.making = None  # a threading.Event: the making of a chat waits for it (a hub that takes its time)
+        self.read = []  # each read of a chat's history, by the chat
+        self.slow = None  # a threading.Event: a chat's history, once read, is held back until it is set
         self.map_by_default = ["p1"]  # a chat's map with no ticks: its own projects and those linked to them
         self.note_list = []
         self.link_list = []
@@ -395,6 +403,8 @@ class FakeClient:
         self.part_calls = []  # (62) «Скачать» of a part of «Улучшить ролик» or of sound: (kind, part, licence_ok)
         self.visual_calls = []  # «Нарисовать» (29.5)
         self.visual_jobs_list = []
+        self.visual_files_asked = []  # the jobs whose picture was asked for, each time
+        self.visual_gone = set()  # the jobs whose file is not on the disk any more: 404
         self.visual_rungs = {}  # the rung each model came out on here (29.4б)
         self.visual_owns = {}  # each model's own settings (portion 5)
         self.visual_videos = []  # the video models (29.8)
@@ -533,6 +543,11 @@ class FakeClient:
         self.model_calls.append(("revert", model_id, version))
         self.model_saved[model_id].append(self.model_saved[model_id][version - 1])
         return self._model_info(model_id)
+
+    def fill_check(self, model_id):
+        """(Н4) The hub's warning for a model in the role «Дописывание кода»: `fill_words`, model id -> its words."""
+        self.fills = [*getattr(self, "fills", []), model_id]
+        return {"model_id": model_id, "warning": getattr(self, "fill_words", {}).get(model_id, "")}
 
     def tune_state(self):
         return json.loads(json.dumps(self.tune_status))
@@ -724,9 +739,10 @@ class FakeClient:
 
     def visual_draw(self, spec):
         self.visual_calls.append(("draw", spec))
+        # from a picture («По картинке») no size is sent: the hub sizes it by the picture's shape
         job = {"id": f"v{len(self.visual_calls)}", "prompt": spec["prompt"], "model_id": spec["model"],
-               "status": "queued", "width": spec["width"], "height": spec["height"], "seed": 7, "error": "",
-               "seconds": None, "file": ""}  # fmt: skip
+               "status": "queued", "width": spec.get("width", 1024), "height": spec.get("height", 1024), "seed": 7,
+               "error": "", "seconds": None, "file": ""}  # fmt: skip
         self.visual_jobs_list.insert(0, job)
         return {"job": job}
 
@@ -734,8 +750,13 @@ class FakeClient:
         return {"jobs": list(self.visual_jobs_list)}
 
     def visual_cancel(self, job_id):
+        """As the hub answers «Стоп» (`Visual.cancel`): the job's row as it is now - one waiting is «cancelled» at
+        once; one going on stays so until its worker stops; one that ended meanwhile says how."""
         self.visual_calls.append(("cancel", job_id))
-        return {"job": {"id": job_id, "status": "running"}}
+        at = next(i for i, j in enumerate(self.visual_jobs_list) if j["id"] == job_id)
+        if self.visual_jobs_list[at]["status"] == "queued":
+            self.visual_jobs_list[at] = {**self.visual_jobs_list[at], "status": "cancelled"}
+        return {"job": dict(self.visual_jobs_list[at])}
 
     def visual_job(self, job_id):
         return {"job": next(j for j in self.visual_jobs_list if j["id"] == job_id)}
@@ -800,6 +821,9 @@ class FakeClient:
         return self._enhance_part("remove", part, state="missing", got=0)
 
     def visual_file(self, job_id):
+        self.visual_files_asked.append(job_id)
+        if job_id in self.visual_gone:  # as the hub answers for a job whose file the cleaning took
+            raise HubError("картинки ещё нет", status=404)
         return PICTURE
 
     def visual_mp4(self, job_id):
@@ -1170,9 +1194,10 @@ class FakeClient:
         said = ("apply all", run_id) + ((files,) if files is not None or hunks is not None else ())
         self.sandbox_calls.append(said + ((hunks,) if hunks is not None else ()))
         self.task_sandboxes = []
-        return {"applied": [{"task_id": "a", "project": "proj", "files": ["src/app.py"], "conflicts": []},
-                            {"task_id": "b", "project": "proj", "files": ["src/app.py", "x.py"], "conflicts": []}],
-                "kept": ["c"]}  # fmt: skip
+        return getattr(self, "tasks_answer", None) or {
+            "applied": [{"task_id": "a", "project": "proj", "files": ["src/app.py"], "conflicts": []},
+                        {"task_id": "b", "project": "proj", "files": ["src/app.py", "x.py"], "conflicts": []}],
+            "kept": ["c"]}  # fmt: skip
 
     def discard_tasks(self, run_id):
         self.sandbox_calls.append(("discard all", run_id))
@@ -1199,7 +1224,7 @@ class FakeClient:
         self.keys = [k for k in self.keys if k["name"] != name] + [
             {"name": name, "host": body["host"], "header": body["header"], "prefix": body["prefix"], "set": True}
         ]
-        return self.agent_keys()
+        return self.agent_keys() | ({"kept": False} if self.unkept else {})  # as the hub (ВО115)
 
     def delete_agent_key(self, name, ticket):
         self._open(ticket)
@@ -1214,7 +1239,7 @@ class FakeClient:
         self.mail_calls.append(("set", body))
         self.mailbox = {"address": body["address"], "imap_host": "imap.yandex.ru", "imap_port": 993,
                         "smtp_host": "smtp.yandex.ru", "smtp_port": 465}  # fmt: skip
-        return self.mail()
+        return self.mail() | ({"kept": False} if self.unkept else {})  # as the hub (ВО115)
 
     def check_mail(self, ticket):
         self._open(ticket)
@@ -1269,7 +1294,8 @@ class FakeClient:
     def retention(self):
         return {"days": 90, "max_gb": 2.0, "usage": {"snapshots": {"bytes": 12 * 1024**2, "files": 3},
                                                      "screens": {"bytes": 0, "files": 0},
-                                                     "terminals": {"bytes": 3 * 1024**3, "files": 9}}}  # fmt: skip
+                                                     "terminals": {"bytes": 3 * 1024**3, "files": 9},
+                                                     "replaced": {"bytes": 5 * 1024**2, "files": 2}}}  # fmt: skip
 
     def set_retention(self, days, max_gb):
         self.log.append(("retention", days, max_gb))
@@ -1341,6 +1367,8 @@ class FakeClient:
         return {"ok": True, "text": "на связи", "ttft_s": 0.3, "tok_s": 88.0, "seconds": 1.2, "cost_usd": 0}
 
     def conversations(self):
+        if self.chat_list is not None:
+            return {"conversations": [dict(c) for c in self.chat_list], "busy": []}
         recent = datetime.now(UTC).isoformat().replace("+00:00", "Z")  # "now" is today even at midnight
         old = (NOW - timedelta(days=30)).isoformat().replace("+00:00", "Z")
         return {
@@ -1352,7 +1380,11 @@ class FakeClient:
         }
 
     def conversation(self, cid):
-        return self.histories.get(cid, HISTORY)
+        found = self.histories.get(cid, HISTORY)
+        self.read.append(cid)
+        if self.slow is not None:  # a hub that takes its time: what it has read waits here
+            self.slow.wait(5)
+        return found
 
     def set_context(self, cid, **settings):
         self.log.append(("context", cid, settings))
@@ -1432,7 +1464,7 @@ class FakeClient:
                             {"tool": "wipe_notes", "name": f"mcp__{name}__wipe_notes", "description": "",
                              "class": "destructive", "default": "destructive"}]}  # fmt: skip
         self.mcp.append(server)
-        return server
+        return server | ({"kept": False} if self.unkept and env else {})  # as the hub (ВО115)
 
     def set_mcp_server(self, name, ticket, **change):
         self._open(ticket)
@@ -1440,7 +1472,7 @@ class FakeClient:
         server = next(s for s in self.mcp if s["name"] == name)
         if "enabled" in change:
             server.update(enabled=change["enabled"], state="ready" if change["enabled"] else "off")
-        return server
+        return server | ({"kept": False} if self.unkept and change.get("env") else {})  # as the hub (ВО115)
 
     def restart_mcp_server(self, name):
         self.mcp_calls.append(("restart", name))
@@ -1479,6 +1511,10 @@ class FakeClient:
         self._open(ticket)
         return {"code": "123456", "valid_s": 600}
 
+    def telegram_unlink(self, ticket):
+        self._open(ticket)
+        return {"linked": False}
+
     def provider_models(self, name):
         models = [
             {"id": "qwen/qwen3.8-coder", "name": "Qwen3.8 Coder", "input": 0.2, "output": 0.8, "context": 262144},
@@ -1498,10 +1534,20 @@ class FakeClient:
     def create_conversation(self, title="", home_project=None):
         if home_project:  # a project's session (2026-10-28); an ordinary chat's making is not logged
             self.log.append(("create", home_project))
-        return "c2"
+        self.created += 1
+        made = f"c{self.created + 1}" if self.own_ids else "c2"
+        if self.making is not None:
+            self.making.wait(5)
+        return made
 
     def goal(self, cid):  # a chat's goal (D44): none here
         return {"goal": None, "checks": [], "steering": [], "checking": False}
+
+    def claude_code_limits(self):  # Claude Code's subscription limits (20.3): none known
+        return {"limits": []}
+
+    def gpu(self):  # «Видеокарта — моделям» (43.6): nothing said - the view keeps what it has
+        return {}
 
     def send(self, cid, text, model_id, effort, confirm_over_budget=False, files=None):
         if self.over_budget is not None and not (confirm_over_budget and self.over_budget):
@@ -1516,6 +1562,20 @@ class FakeClient:
     def cancel(self, cid):
         self.cancelled.append(cid)
         return True
+
+    def chat_questions(self, cid):  # the model's questions to the user in a chat that answers: none waiting
+        return {"questions": []}
+
+    def continue_answer(self, cid, effort):  # «Продолжить» (Э2): taken, as the hub takes it
+        self.log.append(("continue", cid, effort))
+        return {"goes_on": self.histories.get(cid, HISTORY)["messages"][-1]["id"]}
+
+    def sync_models(self):  # «Обновить список» of the models
+        return {"synced": len(MODELS), "errors": []}
+
+    def probe_tools(self, model_id):  # «Проверить», whether the model calls tools
+        self.model_calls.append(("probe", model_id))
+        return {"result": "native", "at": "2026-10-27T18:00:00.000Z"}
 
     def delete_conversation(self, cid):
         self.deleted.append(cid)
@@ -1543,7 +1603,13 @@ class FakeClient:
 
     def tree(self, pid, path=""):
         self.tree_calls.append(path)
-        return self.trees[path]
+        return self.tree_data[path]
+
+    def trees(self, pid, paths):
+        if self.old_hub:  # a hub from before GET …/trees: the route is not there
+            raise HubError("Not Found", status=404)
+        self.tree_calls.append(tuple(paths))
+        return {path: self.tree_data[path] for path in paths if path in self.tree_data}
 
     def card(self, pid):
         return dict(self.card_state)
@@ -1681,6 +1747,7 @@ class FakeClient:
 
     complete_pieces = ("('ok')",)  # the model's grey text, as the hub streams it (14.6)
     complete_paused = None  # (reason, message): the hub's pause instead
+    complete_tail = None  # (Н4) the hub's last line in place of {done}: {paused: no_fill} after empty answers
     complete_delay = 0.0
 
     def complete(self, project_id, path, before, after, *, load=False, stop=lambda: False):
@@ -1697,7 +1764,7 @@ class FakeClient:
                 asked["stopped"] = True  # the window closed the stream: the hub would cancel its request
                 return
             yield {"text": piece}
-        yield {"done": True}
+        yield self.complete_tail or {"done": True}
 
     def terminals(self, project_id=None):
         return [dict(t) for t in self.term_list if project_id in (None, t["project_id"])]
@@ -1793,7 +1860,8 @@ class FakeClient:
         }
 
     def agents(self):
-        return {"agents": [dict(a) for a in self.agent_list], "tools": ["read_file", "edit_file", "run_command"]}
+        return {"agents": [dict(a) for a in self.agent_list], "tools": ["read_file", "edit_file", "run_command",
+                "delegate_tasks"], "default_tools": ["read_file", "edit_file", "run_command"]}  # fmt: skip
 
     def save_agent(self, body, agent_id=None):
         if not body["model_id"]:
@@ -1833,7 +1901,8 @@ class FakeClient:
 
     def revert_change(self, change_id, *, force=False):
         if self.stale and not force:
-            raise HubError("src/app.py has changed since: undoing would lose those changes")
+            # the hub's answer (Х4): its code, the words in the window's language
+            raise HubError("src/app.py изменился после этой правки: откат потерял бы эти изменения", code="changed")
         self.log.append(("revert", change_id, force))
         self.change_list = [{**c, "reverted_at": "2026-10-27T05:00:00Z"} for c in self.change_list]
         return self.change_list[0]
@@ -1858,6 +1927,11 @@ class FakeClient:
 
     def set_autostart(self, **change):
         self.started.update(change)
+        return dict(self.started)
+
+    def restart_llama_swap(self):
+        self.log.append(("restart llama-swap",))
+        self.started.update(llama_swap_config_running="", llama_swap_restart=False)
         return dict(self.started)
 
     def release(self):
@@ -1886,7 +1960,7 @@ class FakeClient:
         self.release_state["auto"] = on
         return self.release()
 
-    def set_language(self, code):
+    def set_language(self, code, timeout=None):
         self.languages.append(code)
         return {"language": code}
 
@@ -1954,10 +2028,10 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 
-def wait_until(condition, timeout=5.0):
+def wait_until(condition, timeout=5.0, message="condition not met"):
     deadline = time.monotonic() + timeout
     while not condition():
-        assert time.monotonic() < deadline, "condition not met"
+        assert time.monotonic() < deadline, message
         QApplication.processEvents()
         time.sleep(0.01)
     QApplication.processEvents()
@@ -1973,6 +2047,11 @@ def app(qapp, tmp_path):
     yield controller
     controller.shutdown()
     theme.setMode("dark")
+
+
+def listed(app) -> dict:
+    """The rows of the title bar's capsule (Design.md, Д3.2), by their key: what goes on, what waits, what it costs."""
+    return {r["key"]: r for r in app.activity.rows}
 
 
 def opened(app):
@@ -2036,6 +2115,24 @@ def test_models_chats_status_and_session(app):
     assert app.sessionText == "Сессия: 0 ток. · $0"
 
 
+def test_a_start_fallen_back_from_graphics_says_so_once(app):
+    """Design.md, Д6.3: the last start drawn by the card never showed the window - this one the processor draws, and
+    the window says it once, as it has its hub (the hub's own «Подключение…» would cover it before), with where to
+    try again; the next connection says nothing of it."""
+    app.graphics_fell = "card"
+    app.attach(FakeClient(), start_events=False)
+    wait_until(lambda: not app.bg.busy)
+    said = app.flashText
+    assert "видеокарте" in said and "процессор" in said and "Настройки → Вид → Отрисовка" in said
+    assert not app.flashError and app.activity.now["text"] == said
+    app.attach(FakeClient(), start_events=False)
+    wait_until(lambda: not app.bg.busy)
+    assert app.flashText != said
+    app.graphics_fell = "integrated"
+    app.attach(FakeClient(), start_events=False)
+    assert "встроенной графике" in app.flashText
+
+
 def test_the_window_says_the_hub_moved_off_its_port(qapp, tmp_path, monkeypatch):
     """43.9: another program held the hub's port, the hub listens on another one - the window says it once per new
     port (the flash and, with the window hidden in the tray, a notice), and «Настройки → Хаб» says it while it lasts:
@@ -2076,13 +2173,46 @@ def test_history_title_meta_and_the_chats_model(app):
     assert answer["author"] == "Claude Opus 5.5" and not answer["local"]
     assert answer["thinking"] == {"text": "подумать", "seconds": "2.5 с", "running": False, "open": False}
     assert [s["kind"] for s in answer["segments"]] == ["prose", "code", "prose"]
-    assert 'border="1"' in answer["segments"][2]["html"]  # the table has its grid
+    assert 'border="0"' in answer["segments"][2]["html"]  # the table: no grid, its head on a soft ground (Д4.4)
     assert answer["footer"] == "30.0 т/с · 12 ток. · $0.0003"
     assert app.currentTitle == "Первый"
     assert app.currentMeta == "2 сообщения · Claude Opus 5.5 · $0.0003"
     assert app.modelId == "anthropic/claude-opus-5-5"  # the chat continues with its model
     app.toggleThinking(1)
     assert app.messages.rows[1]["thinking"]["open"] is True
+
+
+def test_the_open_chat_read_anew_keeps_its_model_and_the_windows_mode(app):
+    """The «Чаты» audit, step 16 (finding Ч10): every new read of the open chat - a click on it in the list, the link
+    to the hub back, «Стоп» with nothing at the hub - put the model of its last answer back in place of the one chosen
+    since (the next message could go to a paid model), and a reconnect took the window from «Проекты» to «Чаты». A
+    chat takes its model once, as it is opened; read anew, it is not opened."""
+    opened(app)
+    assert app.modelId == "anthropic/claude-opus-5-5"
+    app.chooseModel("llama-swap/coder")  # the next message is for the local one
+    app.openChat("c1")  # a click on the same chat
+    wait_until(lambda: not app.bg.busy)
+    assert app.modelId == "llama-swap/coder"  # the old code: Claude Opus again
+    app._on_connected(False)
+    app._on_connected(True)
+    wait_until(lambda: not app.bg.busy)
+    assert app.modelId == "llama-swap/coder"
+    app.busy.add("c1")  # an answer whose end did not reach the window: «Стоп» finds nothing at the hub
+    app.client.cancel = lambda cid: False
+    app.stop()
+    wait_until(lambda: not app.bg.busy)
+    assert not app.busyNow and app.modelId == "llama-swap/coder" and len(app.messages.rows) == 2
+
+    app.setMode("projects")  # the chat stays behind «Проекты»
+    app._on_connected(False)
+    app._on_connected(True)
+    wait_until(lambda: not app.bg.busy)
+    assert app.mode == "projects"  # the old code: «Чаты»
+
+    app.setMode("chats")
+    app.openChat("c0")  # another chat: it goes on with its model, as before
+    wait_until(lambda: not app.bg.busy)
+    assert app.modelId == "anthropic/claude-opus-5-5"
 
 
 def test_a_streamed_answer(app):
@@ -2116,6 +2246,31 @@ def test_a_streamed_answer(app):
     assert app.currentMeta == "3 сообщения · Coder · $0.0003"  # the subtitle follows the conversation
     assert not app.busyNow
     assert app.sessionText == "Сессия: 42 ток. · $0"
+
+
+def test_a_run_that_ended_with_no_message_leaves_no_answering_row(app):
+    """The «Чаты» audit, step 15 (finding Ч17): «Стоп» before the first word - Claude Code's, and a run stopped while
+    it was paused - ends with `chat.done` whose `message_id` is None. The row «отвечает» stayed: the next question
+    went under it and its answer was written into that old row, above the question. What such a run had written
+    stays, as a cut answer."""
+    opened(app)
+    on = app.on_event
+    on(event("chat.run_started", model_id="llama-swap/coder"))
+    assert app.messages.find("live") == 2
+    on(event("chat.done", message_id=None, usage={}, stats={}, cancelled=True))
+    assert not app.busyNow
+    assert [row["key"] for row in app.messages.rows] == ["m1", "m2"]  # the old code: «live» after them
+    question = {"id": 3, "role": "user", "model_id": None, "content": [{"type": "text", "text": "ещё раз"}]}
+    on(event("chat.message", message=question))
+    on(event("chat.run_started", model_id="llama-swap/coder"))
+    on(event("chat.delta", kind="content", text="пол"))
+    app._render_live()
+    # the old code: m1, m2, live, m3 - the answer over its question
+    assert [row["key"] for row in app.messages.rows] == ["m1", "m2", "m3", "live"]
+    on(event("chat.done", message_id=None, usage={}, stats={}, cancelled=True))  # stopped again, some of it written
+    cut = app.messages.rows[-1]
+    assert cut["key"].startswith("cut") and cut["markdown"] == "пол" and not cut["streaming"] and len(
+        app.messages.rows) == 4  # fmt: skip
 
 
 def test_an_answer_that_wrote_nothing_up_to_its_limit_says_the_model_looped(app):
@@ -2175,6 +2330,109 @@ def test_an_answer_the_hub_lost_does_not_keep_the_chat_busy(app):
     assert app.busyNow
     send(app, "hub.stopping", {})
     assert not app.busyNow and app.messages.find("live") == -1
+
+
+def test_an_answer_that_ended_while_the_link_was_down_is_not_called_cut(app):
+    """The «Чаты» audit, step 15 (finding Ч16): the link to the hub broke with the hub alive and the answer ended
+    meanwhile. Back, the answer was marked as one the break had caught, its message and its end were replayed - and
+    the hub's status, saying the chat is free, drew «Ответ прервался: хаб остановился.» under the whole answer: an
+    answer's own end did not take that mark off."""
+    opened(app)
+    on = app.on_event
+    on(event("chat.run_started", model_id="llama-swap/coder"))
+    on(event("chat.delta", kind="content", text="половина"))
+    app._render_live()
+    app._on_connected(False)
+    final = {"id": 3, "role": "assistant", "model_id": "llama-swap/coder", "content": [{"type": "text", "text": "Всё"}]}
+    app.client.histories["c1"] = {**HISTORY, "messages": [*HISTORY["messages"], final]}
+    app._on_connected(True)  # back: the status and the chat are asked for, and the hub replays what the break hid
+    on(event("chat.message", message=final))
+    on(event("chat.done", message_id=3, usage={}, stats={}))
+    wait_until(lambda: not app.bg.busy)
+    assert [row["key"] for row in app.messages.rows] == ["m1", "m2", "m3"]  # the old code: an error row after them
+    assert not app.busyNow and app._stale_runs == set() and app._interrupted == set()
+
+    # the status may come back before the replay does: the card it draws goes when the answer's own end comes
+    on(event("chat.run_started", model_id="llama-swap/coder"))
+    on(event("chat.delta", kind="content", text="половина"))
+    app._render_live()
+    app._on_connected(False)
+    last = {**final, "id": 4}
+    app.client.histories["c1"] = {**HISTORY, "messages": [*HISTORY["messages"], final, last]}
+    app._on_connected(True)
+    app._show_status({**STATUS, "busy": []})  # the chat is free at the hub: the run looks lost
+    assert app.messages.rows[-1]["role"] == "error"
+    on(event("chat.message", message=last))
+    on(event("chat.done", message_id=4, usage={}, stats={}))
+    wait_until(lambda: not app.bg.busy)
+    # the code before: the card again after m4, put back by the chat's read
+    assert [row["key"] for row in app.messages.rows] == ["m1", "m2", "m3", "m4"]
+    assert not app.busyNow and app._stale_runs == set() and app._interrupted == set()
+
+
+def test_a_chat_read_while_its_answer_ended_is_read_again(app):
+    """The «Чаты» audit, step 15 (finding Ч3): a chat's history is read on a pool thread, and the answer's last
+    message and its end reached the window before that read did - the older history was laid over them: the answer
+    was gone, the chat was «busy» again with «ответ идёт…» in its row, and only «Стоп» or a reconnect healed it. Now
+    a history older than the chat's events is read again - for a chat just opened and for one read anew alike; and a
+    read that says the chat is free frees it here too («busy» was only ever added to)."""
+    import threading
+
+    client = app.client
+
+    def ends_while_read(message_id):
+        """The hub reads the chat while it answers; the answer's message and end come before that read does."""
+        answer = {"id": message_id, "role": "assistant", "model_id": "llama-swap/coder",
+                  "content": [{"type": "text", "text": "Ответ"}]}  # fmt: skip
+        before = client.histories.get("c1", HISTORY)
+        client.histories["c1"] = {**before, "busy": True}
+        send(app, "chat.run_started", {"conversation_id": "c1", "model_id": "llama-swap/coder"})
+        client.slow, reads = threading.Event(), len(client.read)
+        app.openChat("c1")
+        wait_until(lambda: len(client.read) == reads + 1)  # read: the chat answers, the answer is not there yet
+        client.histories["c1"] = {**before, "messages": [*before["messages"], answer]}  # what the hub has from now
+        send(app, "chat.message", {"conversation_id": "c1", "message": answer})
+        send(app, "chat.done", {"conversation_id": "c1", "message_id": message_id, "usage": {}, "stats": {}})
+        held, client.slow = client.slow, None
+        held.set()
+        wait_until(lambda: not app.bg.busy)
+        shown = [(row["key"], row.get("notice") or "") for row in app.messages.rows][2:]
+        # the old code: busy for good, [("live", "ответ идёт…")] in place of the answer
+        assert (app.busyNow, shown) == (False, [(f"m{n}", "") for n in range(3, message_id + 1)])
+        assert not app.live and client.read[reads:] == ["c1", "c1"]  # read once more, and no more than that
+
+    ends_while_read(3)  # the chat is opened as its answer ends
+    ends_while_read(4)  # the open chat is read anew (a click on it, a reconnect) as its next answer ends
+
+    # the list of chats, read as the answer ended, said the chat was answering: the chat's own read says it is free
+    app._set_conversations({"conversations": app.conversations, "busy": ["c1"]})
+    assert app.busyNow
+    app.openChat("c1")
+    wait_until(lambda: not app.bg.busy)
+    assert not app.busyNow and app.messages.find("live") == -1  # the old code: busy until «Стоп»
+
+
+def test_a_chat_read_before_its_answers_events_shows_the_answer_once(app):
+    """The «Чаты» audit, step 15 (to findings Ч3 and Ч17), the other order: the chat's read comes back with the answer
+    whole and the chat free, and only then do the answer's message and its end reach the window (the read and the
+    events come by two ways). The message was known by then and left the row that had been writing it alone: that row
+    stayed for good on the old code, and after step 15 it ended as a second, cut copy of the answer. A row whose
+    message is already shown has said its part."""
+    opened(app)
+    on = app.on_event
+    on(event("chat.run_started", model_id="llama-swap/coder"))
+    on(event("chat.delta", kind="content", text="Отв"))
+    app._render_live()
+    said = [{"type": "text", "text": "Ответ"}]
+    final = {"id": 3, "role": "assistant", "model_id": "llama-swap/coder", "content": said}
+    app.client.histories["c1"] = {**HISTORY, "messages": [*HISTORY["messages"], final]}
+    app.openChat("c1")  # a click on it, the link back: the hub has the whole answer already
+    wait_until(lambda: not app.bg.busy)
+    on(event("chat.message", message=final))
+    on(event("chat.done", message_id=3, usage={"output_tokens": 2}, stats={"tok_s": 9.0}, cost_usd=0.0))
+    # step 15's code before this: m1, m2, m3 and «cut1» with «Отв»; the code before step 15: m1, m2, m3, live
+    assert [row["key"] for row in app.messages.rows] == ["m1", "m2", "m3"] and not app.busyNow
+    assert "9.0 т/с" in app.messages.rows[2]["footer"]
 
 
 def test_the_answer_after_a_tool_step_keeps_its_model(app):
@@ -2353,10 +2611,331 @@ def test_the_apps_own_fonts_and_icons(qapp):
     named = set(re.findall(r"\b(?:name|iconName):\s*\"([a-z-]+)\"", qml))
     named |= {row[2] for row in commands.ACTIONS}
     assert named and named <= icons.NAMES, named - icons.NAMES
+    from app.ui import scenes  # a scene's drawing is one of the scenes (Design.md, Д5)
+
+    drawn = set(re.findall(r"\bdrawing:\s*\"([a-z-]+)\"", qml))
+    assert drawn and drawn <= scenes.NAMES, drawn - scenes.NAMES
     for name in icons.NAMES:
         drawn = QSvgRenderer(QByteArray(icons.svg(name, "#ff0000").encode()))
         assert drawn.isValid(), name
     assert 'stroke-width="1.75"' in icons.svg("shield", "#ff0000") and "currentColor" not in icons.svg("key", "#1")
+
+
+def test_the_sizes_come_to_qml_by_name_from_one_place(qapp):
+    """Design.md, Д0.2: every radius, font size, gap and move of the window is a name of app/palette.py that QML reads
+    through Theme - the look changes in one place."""
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+
+    theme = Theme("dark")
+    engine = QQmlEngine()
+    engine.rootContext().setContextProperty("Theme", theme)
+    names = [(kind, name, value) for kind, values in palette.SIZES.items() for name, value in values.items()]
+    lines = "\n".join(f"property var {kind}_{name}: Theme.{kind}.{name}" for kind, name, _ in names)
+    component = QQmlComponent(engine)
+    component.setData(f"import QtQml\nQtObject {{\n{lines}\n}}".encode(), QUrl())
+    made = component.create()
+    assert made is not None, component.errors()
+    assert {"radius", "font", "gap", "move", "window"} == set(palette.SIZES)
+    for kind, name, value in names:
+        assert made.property(f"{kind}_{name}") == value, (kind, name)
+
+
+def test_moves_follow_the_rule_and_stand_still_where_less_motion_is_asked(qapp):
+    """Design.md, Д1.5: a hover or a press 120 ms, a menu or a sheet 200, a window 320. Where the person asks for
+    less motion - Windows' «Анимация в Windows» off, or app.ini's ui/motion «off» - nothing moves: a menu and a sheet
+    are there at once, a scene that goes stands on its frame (Д5.2; a busy dot did not blink)."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui import theme as theme_module
+    from app.ui.main import QuickApp
+
+    names = ("fast", "normal", "slow")
+    moving, still = Theme("dark", "on"), Theme("dark", "off")
+    assert [moving.move.property(n) for n in names] == [120, 200, 320] and not moving.property("still")
+    assert [still.move.property(n) for n in names] == [0, 0, 0] and still.property("still")
+    assert Theme("dark").property("still") == (not theme_module.system_animates())  # this computer's own setting
+    for setting, at_once in (("off", True), ("on", False)):
+        paths = data_paths().ensure()
+        ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
+        ini.setValue("ui/motion", setting)
+        ini.sync()
+        quick = QuickApp(qapp, paths, connect=False)
+        try:
+            app = quick.controller
+            app.attach(FakeClient(), start_events=False)
+            wait_until(lambda a=app: not a.bg.busy)
+            menu = quick.window.findChild(QObject, "chatModeMenu")
+            QMetaObject.invokeMethod(menu, "open")
+            QApplication.processEvents()
+            assert (menu.property("opacity") == 1) == at_once, setting
+            QMetaObject.invokeMethod(menu, "close")
+            wait_until(lambda m=menu: not m.property("visible"))
+            sheet = quick.window.findChild(QObject, "budgetsSheet")  # a window in the middle too (Д3.4)
+            QMetaObject.invokeMethod(sheet, "open")
+            QApplication.processEvents()
+            assert (sheet.property("opacity") == 1) == at_once, setting
+            QMetaObject.invokeMethod(sheet, "close")
+            wait_until(lambda s=sheet: not s.property("visible"))
+            settings = quick.window.findChild(QObject, "settingsWindow")  # a window in the middle (Д2.1)
+            QMetaObject.invokeMethod(settings, "open")
+            QApplication.processEvents()
+            assert (settings.property("opacity") == 1) == at_once, setting
+        finally:
+            quick.close()
+    from pathlib import Path
+
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+
+    qml = QUrl.fromLocalFile(str(Path("app/ui/qml").resolve())).toString()
+    from app.ui.icons import IconProvider
+    from app.ui.scenes import SceneProvider, Scenes
+
+    for theme, steps in ((moving, True), (still, False)):
+        engine = QQmlEngine()
+        clock = Scenes()
+        clock._timer.setInterval(20)
+        engine.addImageProvider("scenes", SceneProvider())
+        engine.addImageProvider("icons", IconProvider())
+        engine.rootContext().setContextProperty("Theme", theme)
+        engine.rootContext().setContextProperty("Scenes", clock)
+        component = QQmlComponent(engine)
+        shown = 'Window { visible: true; width: 40; height: 40; Scene { objectName: "s"; running: true } }'
+        component.setData(f'import QtQuick\nimport "{qml}"\n{shown}'.encode(), QUrl())
+        window = component.create()
+        assert window is not None, component.errors()
+        scene = window.findChild(QObject, "s")
+        seen = set()
+        end = time.monotonic() + 0.3
+        while time.monotonic() < end:
+            QApplication.processEvents()
+            seen.add(scene.property("frame"))
+            time.sleep(0.005)
+        assert (len(seen) > 1) == steps and clock._timer.isActive() == steps, seen
+        window.close()
+        window.deleteLater()
+
+
+def test_the_window_ground_is_one_picture_with_soft_spots_and_the_work_area_stays_solid(qapp):
+    """Design.md, Д1.2 and Д1.3: the window's ground is plum with soft lavender spots - one picture for the theme and
+    the window's size, made again only once a resize is over, not at each step of it; the side panel is glass over
+    it (the spots show through), the work area - the chat - a solid colour."""
+    from PySide6.QtCore import QObject, QPointF
+    from PySide6.QtGui import QColor
+
+    from app.ui import ground as ground_module
+    from app.ui.main import QuickApp
+
+    picture = ground_module.picture(palette.DARK, 1200, 800)
+    far = picture.pixelColor(600, 700)  # no spot reaches here
+    assert far == QColor(palette.DARK.window)
+    for x, y, _r in ground_module.SPOTS:  # each spot's middle: another tone than the window
+        middle = picture.pixelColor(min(int(x * 1200), 1199), min(int(y * 800), 799))
+        assert middle.lightness() > far.lightness() + 8, (x, y)
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.setTheme("dark")
+        window.resize(1200, 800)
+        window.show()
+        ground = window.findChild(QObject, "ground")
+        wait_until(lambda: window.grabWindow() is not None and ground.property("implicitWidth") == 1200
+                   and ground.property("implicitHeight") == 800)  # fmt: skip
+        made = quick.ground.made
+        sidebar = window.findChild(QObject, "sidebar")
+        assert 0 < sidebar.property("color").alphaF() < 1  # glass: the ground shows through
+        shot = window.grabWindow()
+        spotted, plain = shot.pixelColor(20, 12), shot.pixelColor(20, 400)  # the side panel: on a spot, off it
+        assert spotted.lightness() > plain.lightness()
+        work = window.findChild(QObject, "workArea")
+        top = work.mapToScene(QPointF(work.width() - 30, 30))  # under the top right spot: solid all the same
+        assert shot.pixelColor(int(top.x()), int(top.y())) == QColor(palette.DARK.window)
+        for step in range(5):  # a person dragging the window's edge
+            window.resize(1150 - step * 30, 760 - step * 20)
+            QApplication.processEvents()
+        wait_until(lambda: window.grabWindow() is not None and ground.property("implicitWidth") == 1030
+                   and ground.property("implicitHeight") == 680)  # fmt: skip
+        time.sleep(0.5)
+        QApplication.processEvents()
+        assert quick.ground.made == made + 1
+    finally:
+        quick.close()
+
+
+def test_a_soft_shadow_is_one_picture_with_its_owners_corners(qapp):
+    """Design.md, Д1.3: a shadow under a dialog, a menu, a card is one picture (app/ui/ground.py), not nine translucent
+    rounded layers drawn each frame; its corners are its owner's - dialogs are 20 now (Д1.1б), and their shadows
+    kept a corner of 10 of their own."""
+    from pathlib import Path
+
+    from PySide6.QtCore import QObject
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+
+    from app.ui import ground as ground_module
+
+    for path in sorted(Path("app/ui/qml").glob("*.qml")):  # no shadow with corners of its own
+        assert "SoftShadow { corner" not in path.read_text(encoding="utf-8"), path.name
+    image = ground_module.shadow(20, 0.10)
+    assert image.pixelColor(image.width() // 2, image.height() - 20).alpha() > 0  # below the owner: shadow
+    assert image.pixelColor(2, 2).alpha() == 0  # out at the corner: none
+    engine = QQmlEngine()
+    engine.addImageProvider("ground", ground_module.GroundProvider())
+    theme = Theme("dark", "off")  # kept: a context property does not keep the object alive
+    engine.rootContext().setContextProperty("Theme", theme)
+    qml = QUrl.fromLocalFile(str(Path("app/ui/qml").resolve())).toString()
+    component = QQmlComponent(engine)
+    card = 'Rectangle { width: 200; height: 120; radius: Theme.radius.xl; SoftShadow { objectName: "shadow" } }'
+    component.setData(f'import QtQuick\nimport "{qml}"\nItem {{ width: 300; height: 220; {card} }}'.encode(), QUrl())
+    made = component.create()
+    assert made is not None, component.errors()
+    shadow = made.findChild(QObject, "shadow")
+    assert shadow.inherits("QQuickBorderImage")
+    assert "/20/" in shadow.property("source").toString()  # the dialog's 20, not 10
+
+
+def test_a_dialog_stands_on_the_window_frozen_under_it(qapp):
+    """Design.md, Д1.4: a dialog in the middle (a question, a new name, the command palette) stands on the window under
+    it - blurred once as it opens, dimmed so that its words read on anything, with the dialog's corners; not made
+    again while it stays open (the processor has no live blur). A white square under it comes out soft and dark."""
+    from PySide6.QtCore import Q_ARG, QMetaObject, QObject, QRect
+    from PySide6.QtGui import QColor, QImage
+
+    from app.ui import ground as ground_module
+    from app.ui.main import QuickApp
+
+    window_image = QImage(400, 300, QImage.Format.Format_RGB32)
+    window_image.fill(QColor("#000000"))
+    for y in range(100, 200):
+        for x in range(150, 250):
+            window_image.setPixelColor(x, y, QColor("#ffffff"))
+    frozen = ground_module.frosted(window_image, palette.DARK)
+    middle, edge, far = frozen.pixelColor(200, 150), frozen.pixelColor(150, 150), frozen.pixelColor(20, 20)
+    assert far.lightness() < edge.lightness() < middle.lightness() < 90  # soft, and dark even over white
+    cut = ground_module.cut(frozen, QRect(100, 80, 200, 140), 20)
+    assert cut.size().width() == 200 and cut.pixelColor(0, 0).alpha() == 0 and cut.pixelColor(100, 70).alpha() == 255
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.show()
+        opened(app)
+        for _ in range(3):
+            window.grabWindow()
+        dialog = window.findChild(QObject, "renameDialog")
+        QMetaObject.invokeMethod(dialog, "openFor", Q_ARG("QVariant", "c1"))
+        wait_until(lambda: dialog.property("opened"))
+        frost = item_named(dialog.property("background"), "frost")
+        wait_until(lambda: frost.property("source").toString().startswith("image://ground/frost/"))
+        taken = quick.frost.taken
+        for _ in range(10):  # the caret blinks, the window draws: the picture stays
+            window.grabWindow()
+            QApplication.processEvents()
+        assert quick.frost.taken == taken == 1
+        QMetaObject.invokeMethod(dialog, "close")
+        wait_until(lambda: not dialog.property("visible"))
+        QMetaObject.invokeMethod(dialog, "openFor", Q_ARG("QVariant", "c1"))
+        wait_until(lambda: dialog.property("opened") and quick.frost.taken == 2)  # each opening: the window as it is
+        for name in ("confirmDialog", "palette"):
+            popup = window.findChild(QObject, name)
+            assert item_named(popup.property("background"), "frost") is not None, name
+    finally:
+        quick.close()
+
+
+def test_large_headings_are_in_inters_light_face(qapp):
+    """Design.md, Д1.6: the large headings - a new chat's «Новый разговор», the agent's «Что сделать агенту?», the
+    project's name - in Inter's light face, which comes with the app beside the others (Inter 4.1, the same build:
+    its Regular is the one AFO had). A face asked for and not there is drawn as Regular - not light at all."""
+    from PySide6.QtGui import QFontDatabase, QFontInfo
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        assert "Light" in QFontDatabase.styles("Inter")
+        window.show()
+        app.newChat()
+        app.setMode("chats")
+        headings = {}
+        wait_until(lambda: window.grabWindow() is not None and item_saying(window.contentItem(), "Новый разговор"))
+        headings["chat"] = item_saying(window.contentItem(), "Новый разговор")
+        app.setMode("agent")
+        app.autonomy_view.newTask()
+        wait_until(lambda: window.grabWindow() is not None and item_saying(window.contentItem(), "Что сделать агенту?"))
+        headings["agent"] = item_saying(window.contentItem(), "Что сделать агенту?")
+        for name, heading in headings.items():
+            font = heading.property("font")
+            assert (font.weight(), QFontInfo(font).styleName()) == (300, "Light"), name
+    finally:
+        quick.close()
+
+
+def test_an_approval_card_that_fades_out_takes_no_click(qapp):
+    """Д1.5: leaving the chats, the open chat's approval card fades out over the next mode (320 ms), and until it was
+    quite gone it took the clicks there - its comment field got the press meant for the Studio's «Видео» under it
+    (the every-switch test lost that click now and then once the moves grew longer). A card nobody wants any more
+    takes no click and no key."""
+    from PySide6.QtCore import QObject, QPoint, QPointF
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    paths = data_paths().ensure()
+    ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
+    ini.setValue("ui/motion", "on")
+    ini.sync()
+    quick = QuickApp(qapp, paths, connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False  # the question about a new program would cover the Studio's top
+        client.pending = [APPROVAL]
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.approvals.count == 1)
+        window.resize(1100, 800)
+        window.show()
+        window.requestActivate()  # offscreen, a field takes the keyboard only in an active window
+        wait_until(window.isActive)
+        opened(app)
+        banner = window.findChild(QObject, "approvalBanner")
+        wait_until(lambda: window.grabWindow() is not None and banner.property("opacity") == 1)
+        comment = window.findChild(QObject, "approvalComment")
+        window.contentItem().forceActiveFocus()  # the card took the keyboard when it came: not where the press lands
+        middle = comment.mapToScene(QPointF(comment.width() / 2, comment.height() / 2))
+        app.setMode("studio")
+        window.grabWindow()
+        assert banner.property("opacity") > 0 and not banner.property("wanted")  # on its way out
+        QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         QPoint(int(middle.x()), int(middle.y())), 1)  # fmt: skip
+        QApplication.processEvents()
+        assert not comment.property("activeFocus")
+    finally:
+        quick.close()
+
+
+SIZE_BY_NUMBER = re.compile(
+    r"(?<!\w)(radius|pixelSize|spacing|rowSpacing|columnSpacing|duration): (\d+(?:\.\d+)?)(?=\s*(?:;|}|$|//))", re.M
+)
+
+
+def test_the_screens_take_their_sizes_by_name():
+    """Design.md, Д0.2: no screen sets a radius, a font size, a gap or a move by a number of its own - a name of
+    Theme, or a radius of half the item's height (a bar's round ends); 0 is no size."""
+    from pathlib import Path
+
+    found = Counter()
+    for path in sorted(Path("app/ui/qml").glob("*.qml")):
+        for match in SIZE_BY_NUMBER.finditer(path.read_text(encoding="utf-8")):
+            if float(match.group(2)):
+                found[(path.name, match.group(1), match.group(2))] += 1
+    assert not found, sorted(found)
 
 
 def test_the_menu_bars_icon_is_the_logos_strokes(qapp):
@@ -2401,6 +2980,45 @@ def test_refusal_is_a_row_with_its_cost(app):
     assert app.sessionText == "Сессия: 5 ток. · $0.0020"
 
 
+def test_an_error_in_a_chat_that_is_not_open_is_said_and_shown_when_it_is_opened(app):
+    """The «Чаты» audit, Ч2: an answer's error drew its card only in the chat open at that moment; in another chat
+    it was shown nowhere - the question stayed with nothing under it, then and whenever the chat was opened. Now the
+    window says in whose chat the error is, and the chat's read (the hub says the error its last answer ended with)
+    puts the card under the question - once: over the card the event drew, too, and not while an answer is written."""
+    opened(app)
+    app.on_event({"type": "chat.error", "payload": {"conversation_id": "c0", "detail": "llama-swap: 502"}})
+    assert app.flashError and "Старый" in app.flashText, app.flashText
+    assert [r["role"] for r in app.messages.rows].count("error") == 0  # not the open chat's
+    refused = {"detail": "Claude declined.", "refusal": True, "cost_usd": 0.002, "ts": "2026-12-05T10:00:00.000Z"}
+    app.client.histories["c0"] = {**HISTORY, "id": "c0", "title": "Старый", "messages": HISTORY["messages"][:1],
+                                  "error": refused}  # fmt: skip
+    app.openChat("c0")
+    wait_until(lambda: not app.bg.busy and len(app.messages.rows) == 2)
+    card = app.messages.rows[-1]
+    assert card["role"] == "error" and "Claude declined." in card["text"] and "$0.0020" in card["text"]
+    app.openChat("c0")  # read anew in its place: the card is there once
+    wait_until(lambda: not app.bg.busy)
+    assert [r["role"] for r in app.messages.rows] == ["user", "error"]
+
+    # the open chat: the event draws the card, and the chat's read after it does not draw a second one
+    app.client.histories["c1"] = {**HISTORY, "messages": HISTORY["messages"][:1]}
+    app.openChat("c1")
+    wait_until(lambda: not app.bg.busy and len(app.messages.rows) == 1)
+    app.on_event(event("chat.run_started", model_id="x"))
+    app.on_event(event("chat.error", detail="llama-swap: 502"))
+    drawn = app.messages.rows[-1]["key"]
+    app.client.histories["c1"] = {**app.client.histories["c1"], "error": {"detail": "llama-swap: 502"}}
+    app.openChat("c1")
+    wait_until(lambda: not app.bg.busy)
+    assert [(r["role"], r["key"]) for r in app.messages.rows][1:] == [("error", drawn)]
+
+    # an answer is being written (the read is older than its start): the last one's error is not put under it
+    app.on_event(event("chat.run_started", model_id="x"))
+    app.openChat("c1")
+    wait_until(lambda: not app.bg.busy)
+    assert app.messages.rows[-1]["key"] == "live" and "error" not in [r["role"] for r in app.messages.rows]
+
+
 def test_budget_question_then_confirmed_send(app):
     app.client.over_budget = True
     app.chooseModel("anthropic/claude-opus-5-5")
@@ -2424,6 +3042,194 @@ def test_declining_the_budget_restores_the_draft_and_removes_the_new_chat(app):
     app.answer(False)
     wait_until(lambda: app.client.deleted == ["c2"])
     assert drafts == ["дорогой вопрос"] and app.client.sent == []
+
+
+def held_sends(client):
+    """The stand-in's `send` waits for the returned gate: the hub has not answered the POST yet."""
+    import threading
+
+    gate, real = threading.Event(), client.send
+
+    def held(*args, **kwargs):
+        gate.wait(5)
+        return real(*args, **kwargs)
+
+    client.send = held
+    return gate
+
+
+def test_a_chat_whose_turn_ended_before_the_hub_took_the_message_is_not_busy(app):
+    """«План исправлений мелочей», step О2 а: `_sent` put the chat among the busy ones by the answer to the POST - the
+    turn's `chat.error` (or `chat.done`), come before it over the events' link, left the chat «отвечает» for good."""
+    opened(app)
+    gate = held_sends(app.client)
+    app.send("вопрос")
+    app.on_event(event("chat.run_started", model_id="anthropic/claude-opus-5-5"))
+    app.on_event(event("chat.error", detail="llama-swap: 502"))
+    assert not app.busyNow
+    gate.set()
+    wait_until(lambda: not app.bg.busy and not app.sendingNow)
+    assert not app.busyNow  # the old code: busy, with no run going at the hub
+
+
+def test_a_new_chat_made_for_a_message_is_removed_when_the_resend_after_the_budget_fails(app):
+    """«План исправлений мелочей», step О2 б: after the budget's question «Отправить» sends the message again to the
+    chat made for it; when that send failed too, nothing removed the chat - it stayed, empty, in the list."""
+    client = app.client
+    real = client.send
+
+    def refusing(cid, text, model_id, effort, confirm_over_budget=False, files=None):
+        if confirm_over_budget:
+            raise HubError("сервис не ответил")
+        return real(cid, text, model_id, effort, confirm_over_budget, files)
+
+    client.send, client.over_budget = refusing, True
+    drafts = []
+    app.draftRestored.connect(drafts.append)
+    app.chooseModel("anthropic/claude-opus-5-5")
+    app.send("дорогой вопрос")
+    wait_until(lambda: bool(app.question))
+    app.answer(True)
+    wait_until(lambda: not app.bg.busy and not app.sendingNow)
+    assert client.deleted == ["c2"]  # the old code: []
+    assert drafts == ["дорогой вопрос"] and app.current is None
+
+
+def test_files_of_a_message_that_did_not_go_out_go_back_to_its_own_chat(app, tmp_path):
+    """«План исправлений мелочей», step О2 в: the files of a message that failed came back into whatever chat was open
+    then - the window had one list of them. They wait for the chat they were sent from."""
+    paper = tmp_path / "отчёт.txt"
+    paper.write_bytes(b"x")
+    opened(app)
+    app.attachFiles([str(paper)])
+    gate = held_sends(app.client)
+    app.client.over_budget = False  # the hub refuses this one: a budget's hard limit
+    app.send("вот файл")
+    assert app.attachments == []
+    app.openChat("c0")
+    gate.set()
+    wait_until(lambda: not app.bg.busy and app.current == "c0")
+    assert app.attachments == []  # the old code: the file in «Старый»'s composer
+    app.openChat("c1")
+    assert [f["name"] for f in app.attachments] == ["отчёт.txt"]
+
+
+def test_blocks_opened_by_hand_stay_open_when_the_chat_is_read_anew(app):
+    """«План исправлений мелочей», step О3 г: the open chat read anew (the link back, a click on it in the list) put
+    each row's thinking and tool calls back as the history makes them - closed: what the reader had opened shut."""
+    opened(app)
+    app.toggleThinking(1)
+    reads = len(app.client.read)
+    app._read_chat("c1")
+    wait_until(lambda: len(app.client.read) > reads and not app.bg.busy)
+    assert app.messages.rows[1]["thinking"]["open"] is True  # the old code: False
+    app.openChat("ct")
+    wait_until(lambda: len(app.messages.rows) == 3 and not app.bg.busy)
+    app.toggleTool(1, 0)
+    reads = len(app.client.read)
+    app._read_chat("ct")
+    wait_until(lambda: len(app.client.read) > reads and not app.bg.busy)
+    assert [t["open"] for t in app.messages.rows[1]["tools"]] == [True, False]  # the old code: [False, False]
+
+
+def test_the_chat_lists_dot_follows_the_busy_chats(app):
+    """«План исправлений мелочей», step О3 д: the list of chats was made anew only on `chatsChanged`; the hub's status
+    and a chat's read change which chats answer with `busyChanged` alone - the dot stayed as it was."""
+    app._show_status({**STATUS, "busy": ["c1"]})
+    assert next(r for r in app.chat_list.rows if r["key"] == "c1")["busy"] is True  # the old code: False
+    app._show_status({**STATUS, "busy": []})
+    assert next(r for r in app.chat_list.rows if r["key"] == "c1")["busy"] is False
+
+
+def test_a_model_chosen_while_the_chat_is_read_stays_chosen(app):
+    """«План исправлений мелочей», step О3 е: a chat opened goes on with its last answer's model - and a model chosen
+    while its history was still on its way was replaced by that one when it came: the next message went to it."""
+    import threading
+
+    app.client.slow = threading.Event()
+    app.openChat("c1")  # its last answer is Claude Opus 5.5's
+    app.chooseModel("llama-swap/coder")
+    app.client.slow.set()
+    wait_until(lambda: len(app.messages.rows) == 2 and not app.bg.busy)
+    assert app.modelId == "llama-swap/coder"  # the old code: anthropic/claude-opus-5-5
+    app.openChat("c0")  # opened with nothing chosen meanwhile: its last answer's model, as before
+    wait_until(lambda: app.current == "c0" and not app.bg.busy)
+    app.openChat("c1")
+    wait_until(lambda: app.current == "c1" and not app.bg.busy)
+    assert app.modelId == "anthropic/claude-opus-5-5"
+
+
+def test_a_new_chats_first_message_on_its_way_holds_the_next(app):
+    """The «Чаты» audit, step 17 (finding Ч11): the window had no «is being sent». In a new chat a second Enter before
+    the hub answered the first (with files that is seconds) made a second chat; so did a goal's card asking for the
+    chat meanwhile. Now the chat a message is on its way to holds the next message - its words stay in the input -
+    and whoever needs the new chat meanwhile gets the one being made."""
+    import threading
+
+    client = app.client
+    client.own_ids, client.making = True, threading.Event()
+    restored = []
+    app.draftRestored.connect(restored.append)
+    app.send("первое")
+    wait_until(lambda: client.created == 1)
+    app.send("второе")  # Enter again before the hub answered
+    held, client.making = client.making, None
+    held.set()
+    wait_until(lambda: not app.bg.busy)
+    # the old code: two chats, «второе» sent to the second one
+    assert (client.created, [sent[:2] for sent in client.sent]) == (1, [("c2", "первое")])
+    assert restored == ["второе"] and app.current == "c2" and not app.sendingNow
+
+    app.newChat()  # a goal before any message has the chat made, too: one chat for all that ask meanwhile
+    client.making, got = threading.Event(), []
+    app.ensure_chat(got.append, got.append)
+    assert app.sendingNow
+    app.ensure_chat(got.append, got.append)
+    app.send("и сообщение")
+    held, client.making = client.making, None
+    held.set()
+    wait_until(lambda: not app.bg.busy)
+    assert client.created == 2 and got == ["c3", "c3"] and len(client.sent) == 1
+    assert restored == ["второе", "и сообщение"] and app.current == "c3" and not app.sendingNow
+
+    app.newChat()  # and the other way round: the chat is being made for a message when the goal's card asks for it
+    client.making = threading.Event()
+    app.send("сначала сообщение")
+    app.ensure_chat(got.append, got.append)
+    held, client.making = client.making, None
+    held.set()
+    wait_until(lambda: not app.bg.busy)
+    assert client.created == 3 and got[2:] == ["c4"] and app.current == "c4" and not app.sendingNow
+    del got[2:]
+
+    app.newChat()  # the chat could not be made: all that asked for it hear so, and the new chat is free again
+    client.create_conversation = lambda **_: (_ for _ in ()).throw(HubError("хаб занят"))
+    app.ensure_chat(got.append, got.append)
+    app.ensure_chat(got.append, got.append)
+    wait_until(lambda: not app.bg.busy)
+    assert [str(e) for e in got[2:]] == ["хаб занят", "хаб занят"] and not app.sendingNow and app.current is None
+
+
+def test_a_message_that_did_not_go_out_comes_back_to_its_own_chat(app):
+    """The «Чаты» audit, step 17 (finding Ч11): the text of a message the hub refused came back only into an empty
+    input of whatever chat was open by then - words typed meanwhile cost the message, and after a switch it landed
+    in another chat. It comes back to the chat it was written in, before what was typed there since."""
+    restored = []
+    app.draftRestored.connect(restored.append)
+    opened(app)
+    app.client.over_budget = False  # the hub refuses: a budget's hard limit
+    app.send("вопрос")
+    app.keepDraft("мысль вдогонку")  # typed before the refusal came
+    wait_until(lambda: not app.bg.busy)
+    # the old code: «вопрос» alone, for an input that had to be empty to take it
+    assert restored == ["вопрос\nмысль вдогонку"] and app.draftFor("c1") == "вопрос\nмысль вдогонку"
+    assert not app.sendingNow
+    app.keepDraft("")
+    app.send("другой вопрос")
+    app.openChat("c0")  # the user went to another chat before the refusal came
+    wait_until(lambda: not app.bg.busy)
+    assert len(restored) == 1  # the old code: «другой вопрос» into the input of the other chat
+    assert app.draftFor("c1") == "другой вопрос" and app.draftFor("c0") == ""
 
 
 def test_each_chat_keeps_its_draft_through_switches_and_a_restart(app, tmp_path):
@@ -2469,6 +3275,114 @@ def test_the_composer_shows_each_chats_draft(qapp):
         assert area.property("text") == "начал писать"
         app.openChat("c1")
         assert area.property("text") == "в первом чате"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_closed_window_leaves_no_drafts_thread(qapp):
+    """ВО90: late in a full run more than 100 «drafts_0» threads were alive - each closed window's code editor kept
+    its disk worker (the close even made it, waiting for the drafts' work), and faulthandler, which writes at most 100
+    threads, newest first, showed neither the main thread nor the test of a crash. A closed window ends it."""
+    import threading
+
+    from app.ui.main import QuickApp
+
+    def drafts():
+        return {t for t in threading.enumerate() if t.name.startswith("drafts") and t.is_alive()}
+
+    before = drafts()
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    quick.controller.attach(FakeClient(), start_events=False)
+    wait_until(lambda: not quick.controller.bg.busy)
+    quick.close()  # the window object itself is still held here, as whatever kept the closed ones
+    deadline = time.monotonic() + 2
+    while drafts() - before and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not drafts() - before, [t.name for t in drafts() - before]
+
+
+def test_the_stand_in_hub_answers_what_a_new_window_asks(qapp, caplog):
+    """«Мельче» of the internal errors' audit (after ВО78): the tests' FakeClient had no `claude_code_limits` nor
+    `gpu`, so every window test logged an AttributeError as a bug of the window's (app/tasks.py) - and a real one did
+    not stand out among them. A window that starts asks nothing the stand-in cannot answer."""
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        quick.controller.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not quick.controller.bg.busy)
+    finally:
+        quick.close()
+    assert [r.getMessage() + ": " + (r.exc_text or "") for r in caplog.records if r.name == "app.tasks"] == []
+
+
+def test_the_stand_in_hub_answers_what_a_window_asks_on_its_clicks(qapp, caplog):
+    """«План исправлений мелочей», step О1: the stand-in had no `chat_questions` (asked whenever a chat that answers is
+    opened), `continue_answer`, `probe_tools`, `sync_models` nor `telegram_unlink` - each an AttributeError logged as
+    the window's bug. A busy chat opened, «Продолжить», «Проверить» tools, «Обновить список», Telegram unlinked."""
+    from app.ui.main import QuickApp
+
+    broken = copy.deepcopy(HISTORY) | {"id": "cb"}
+    broken["messages"][-1]["usage"] = {"output_tokens": 12, "stop_reason": "broken_off"}
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client = quick.controller, FakeClient()
+        client.histories |= {"c1": {**HISTORY, "busy": True}, "cb": broken}
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.openChat("c1")
+        wait_until(lambda: not app.bg.busy and len(app.messages.rows) >= 2)
+        app.openChat("cb")
+        wait_until(lambda: not app.bg.busy and any(r.get("broken") for r in app.messages.rows))
+        app.continueAnswer()
+        app.syncModels()
+        app.model_setup.open("llama-swap/coder")
+        wait_until(lambda: not app.bg.busy)
+        app.model_setup.probeTools()
+        app.connections.unlinkTelegram()
+        wait_until(lambda: not app.bg.busy)
+    finally:
+        quick.close()
+    assert [r.getMessage() + ": " + (r.exc_text or "") for r in caplog.records if r.name == "app.tasks"] == []
+
+
+def test_the_composer_holds_the_next_message_while_one_is_on_its_way(qapp):
+    """The «Чаты» audit, step 17 (finding Ч11), the input itself: Enter while the message before is on its way keeps the
+    words in the input (they were sent, into a second chat), and a refused message's words come back before what was
+    typed meanwhile (they came back only into an empty input)."""
+    import threading
+
+    from PySide6.QtCore import QMetaObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client = quick.controller, FakeClient()
+        client.own_ids, client.making = True, threading.Event()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        composer = item_named(quick.window.contentItem(), "composer")
+        area = item_named(composer, "composerInput")
+        area.setProperty("text", "первое")
+        QMetaObject.invokeMethod(composer, "submit")
+        assert area.property("text") == ""
+        wait_until(lambda: client.created == 1)
+        area.setProperty("text", "второе")
+        QMetaObject.invokeMethod(composer, "submit")  # Enter before the hub answered
+        assert area.property("text") == "второе"  # the old code: taken, a second chat made for it
+        held, client.making = client.making, None
+        held.set()
+        wait_until(lambda: not app.bg.busy)
+        assert client.created == 1 and app.current == "c2" and area.property("text") == "второе"
+
+        area.setProperty("text", "вопрос")
+        client.over_budget = False  # the hub refuses this one: a budget's hard limit
+        QMetaObject.invokeMethod(composer, "submit")
+        area.setProperty("text", "мысль вдогонку")
+        wait_until(lambda: not app.bg.busy)
+        assert area.property("text") == "вопрос\nмысль вдогонку"  # the old code: «мысль вдогонку», the question gone
         assert quick.warnings == []
     finally:
         quick.close()
@@ -2520,6 +3434,43 @@ def test_the_language_switch_keeps_the_choice_tells_the_hub_and_opens_the_window
     assert app.settings.value(LANGUAGE_KEY) == "en" and app.client.languages == ["ru", "en"] and again == [True]
 
 
+def test_the_language_switch_waits_for_a_silent_hub_a_moment_only(app):
+    """The settings' audit, Н20: the language is told to the hub on the window's own thread, at once - the window goes
+    next -, and a hub that did not answer held the whole window for the client's 30 s. Now the window waits for it
+    a few seconds: the hub hears the language at the next connect anyway."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from app.hub_client import HubClient
+    from app.ui.translator import LANGUAGE_KEY
+
+    let_go, heard = threading.Event(), []
+
+    class Silent(BaseHTTPRequestHandler):  # a hub that takes the request and never answers it
+        def do_PUT(self):
+            heard.append(self.path)
+            let_go.wait(40)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Silent)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    again = []
+    app.restartRequested.connect(lambda: again.append(True))
+    app.client = HubClient(f"http://127.0.0.1:{server.server_address[1]}", "t")
+    try:
+        started = time.monotonic()
+        app.setLanguage("en")
+        took = time.monotonic() - started
+    finally:
+        let_go.set()
+        server.shutdown()
+        server.server_close()
+    assert heard == ["/v1/language"] and again == [True] and app.settings.value(LANGUAGE_KEY) == "en"
+    assert took < 5, took  # the old code: 30 s
+
+
 def test_afos_own_update_from_the_settings(app):
     """Settings → «О программе» (10.4d): a newer AFO said once in the status line, downloaded on a click, installed
     after a question - the window closes and opens again on the new version; a checkout is updated with git."""
@@ -2567,6 +3518,135 @@ def test_afos_own_update_from_the_settings(app):
     view.load()
     wait_until(lambda: not view.canInstall and "git pull" in view.note)
     assert not view.canDownload
+
+
+def test_a_newer_release_found_after_a_download_can_be_downloaded_and_the_question_names_the_one_ready(app):
+    """The settings' audit, Н16 (the window's part): 0.2.0 downloaded and ready, then a check found 0.3.0 - the sheet
+    asked «Установить AFO 0.3.0?» and installed 0.2.0's installer, and 0.3.0 could not be downloaded until 0.2.0 was
+    installed. Now the question names the version downloaded, and the newer one is offered beside it."""
+    view = app.release_view
+    ready = {"status": "ready", "version": "0.2.0", "done": 88_000_000, "total": 88_000_000, "file": "x.exe"}
+    app.client.release_state.update(latest="0.3.0", newer=True, size=90_000_000, job=ready)
+    view.load()
+    wait_until(lambda: not app.bg.busy and view.canInstall)
+    assert view.canDownload and view.latest == "0.3.0"  # the old code: no «Скачать» while one is ready
+    assert view.text == "AFO 0.2.0 скачана — можно ставить; вышла и AFO 0.3.0"
+    view.install()
+    assert app.question["title"] == "Установить AFO 0.2.0?"  # the old code: 0.3.0
+    app.answer(False)
+    app.client.release_state["latest"] = "0.2.0"  # the one downloaded is the newest: nothing more to fetch
+    view.load()
+    wait_until(lambda: not app.bg.busy and not view.canDownload)
+    assert view.canInstall and view.text == "AFO 0.2.0 скачана — можно ставить"
+
+
+def test_check_for_updates_says_it_goes_and_goes_once(qapp):
+    """The settings' audit, Н17 (the window's part): «Проверить обновления» showed nothing while the hub asked GitHub
+    (up to 30 s with a slow one), and each click more sent another check - four held all four of the window's
+    threads. Now the button says «Проверяю…» and is off until the answer; a click meanwhile sends nothing."""
+    import threading
+
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    let_go = threading.Event()
+
+    class Slow(FakeClient):
+        def release_check(self):
+            let_go.wait(10)
+            return super().release_check()
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, view = quick.controller, quick.controller.release_view
+        client = Slow()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and view.known)
+        sheet = quick.window.findChild(QObject, "settingsAbout")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened"))
+        button = quick.window.findChild(QObject, "releaseCheck")
+        click(quick.window, button)
+        click(quick.window, button)
+        said = (button.property("text"), button.property("enabled"), view.property("checking"))
+        let_go.set()
+        wait_until(lambda: not app.bg.busy)
+        assert client.release_calls == ["check"]  # the old code: two
+        assert said == ("Проверяю…", False, True)
+        assert button.property("text") == "Проверить обновления" and button.property("enabled")
+        assert quick.warnings == []
+    finally:
+        let_go.set()
+        quick.close()
+
+
+def test_two_quick_picks_of_the_auto_check_end_as_the_last_one(app):
+    """The settings' audit, Н23: each pick of «Проверять обновления сами» went to the hub at once, two quick ones
+    side by side - the hub could keep the first, or the window show the first answer after the second. Now one goes
+    at a time, the last pick after it; the switch shows the pick at once."""
+    import threading
+
+    let_go = threading.Event()
+    set_auto = app.client.set_release_auto
+
+    def slow_set_auto(on):
+        if on is False:  # the first pick («выкл») is answered slowly
+            let_go.wait(10)
+        return set_auto(on)
+
+    app.client.set_release_auto = slow_set_auto
+    view = app.release_view
+    wait_until(lambda: view.known)
+    view.setAuto(False)
+    view.setAuto(True)
+    assert view.auto  # the last pick, shown at once
+    let_go.set()
+    wait_until(lambda: not app.bg.busy and app.client.release_calls[-1:] == [("auto", True)])
+    wait_until(lambda: not app.bg.busy)
+    assert [c for c in app.client.release_calls if c[0] == "auto"] == [("auto", False), ("auto", True)]
+    assert app.client.release_state["auto"] is True and view.auto
+
+
+def test_the_about_sheet_with_no_hub_says_so_and_shows_no_auto_check(qapp):
+    """The settings' audit, Н18: with no hub, «Проверить обновления» (and the other buttons of «О программе») did
+    nothing - not a word - and «Проверять обновления сами» showed «вкл», a state the hub had not said. Now a button
+    says the hub is not connected, and the switch shows neither choice and takes no click until the hub has said."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, view = quick.controller, quick.controller.release_view
+        sheet = quick.window.findChild(QObject, "settingsAbout")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened"))
+        view.check()
+        assert app.flashError and "Хаб ещё не подключён" in app.flashText
+        auto = quick.window.findChild(QObject, "releaseAuto")
+        assert not auto.property("checked") and not auto.property("enabled")
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy and auto.property("checked"))
+        assert auto.property("enabled") and view.known
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_about_sheet_says_when_the_window_and_the_hub_are_not_the_same_afo(app):
+    """The settings' audit, Н22: «О программе» showed the window's version on top and the hub's update state under it -
+    after `git pull` and a restart of the window alone: «AFO 0.1.19 …» and «Есть AFO 0.1.19 — у вас 0.1.18». Now,
+    when the two differ, the sheet says both and what to do."""
+    from common import __version__
+
+    view = app.release_view
+    wait_until(lambda: view.text)
+    assert app.client.release_state["current"] == "0.1.0" != __version__  # the hub is another AFO than the window
+    assert f"Окно — AFO {__version__}, хаб — AFO 0.1.0" in view.note and "остановите хаб" in view.note
+    app.client.release_state["current"] = __version__
+    view.load()
+    wait_until(lambda: not app.bg.busy and view.note == "")
 
 
 def test_theme_switch_rerenders_the_html(app):
@@ -2896,6 +3976,53 @@ def test_a_long_chat_with_tools_rests_at_its_end(qapp):
         quick.close()
 
 
+def test_the_open_chat_read_anew_keeps_the_readers_place(qapp):
+    """The «Чаты» audit, step 16 (finding Ч10): a new read of the open chat put its rows anew (a model reset), and the
+    view of a reader who had scrolled up went to the chat's start. The rows change only where the history does now: the
+    place stays - after a click on the chat in the list, after the link's coming back, and while its answer goes on."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.histories["c1"] = long_chat_with_tools()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.openChat("c1")
+        wait_until(lambda: len(app.messages.rows) > 10)
+        view = next(o for o in quick.window.findChildren(QObject) if o.metaObject().className().startswith("ChatView"))
+
+        def settle() -> float:
+            wait_until(lambda: not app.bg.busy)
+            for _ in range(50):
+                QApplication.processEvents()
+                time.sleep(0.002)
+            return view.property("contentY")
+
+        end = settle()
+        view.setProperty("contentY", end - 1500)  # the reader goes up to read
+        place = settle()
+        assert place == end - 1500 and not view.property("follow")
+        app.openChat("c1")  # a click on the same chat
+        assert abs(settle() - place) < 1  # the old code: the chat's start
+        app._on_connected(False)
+        app._on_connected(True)
+        assert abs(settle() - place) < 1
+        app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
+        app.on_event(event("chat.delta", kind="content", text="Ответ идёт"))
+        app._render_live()
+        client.histories["c1"] = {**client.histories["c1"], "busy": True}
+        app.openChat("c1")
+        assert abs(settle() - place) < 1
+        assert app.messages.rows[-1]["markdown"] == "Ответ идёт"  # the answer being written keeps its row
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_streamed_answer_redraws_only_its_last_piece(qapp):
     """While an answer streams, the pieces it already finished stay the same items: rebuilding every piece on each
     render made a long answer freeze the window."""
@@ -3045,6 +4172,210 @@ def test_connections_behind_the_password(app):
     assert conns.error == "Подключения закрылись: введите пароль снова"
 
 
+def test_a_second_enter_while_saving_sends_nothing_more(app):
+    """The settings' audit (Н42 d, «рядом» 6): Enter in a field fired the button's `clicked()` past its `enabled` (off
+    while busy), so a second Enter sent a second save, unlock or new password while the first was on its way."""
+    conns = app.connections
+    wait_until(lambda: conns.state == "new")
+    conns.createPassword("секрет-1", "секрет-1")
+    conns.createPassword("секрет-1", "секрет-1")  # Enter again in «Ещё раз»: nothing more
+    wait_until(lambda: conns.state == "open" and not app.bg.busy)
+    conns.save("anthropic_api_key", "sk-ant-1")
+    conns.save("anthropic_api_key", "sk-ant-1")  # Enter again while the first is on its way
+    wait_until(lambda: not conns.busy and not app.bg.busy)
+    assert [c for c in app.client.secret_calls if c[0] == "set"] == [("set", "anthropic_api_key", "sk-ant-1")]
+    conns.lock()
+    wait_until(lambda: ("lock", "ticket-1") in app.client.secret_calls)
+    conns.unlock("секрет-1")
+    conns.unlock("секрет-1")  # Enter again in the password field
+    wait_until(lambda: conns.state == "open" and not app.bg.busy)
+    assert conns.error == ""
+
+
+def test_a_check_that_fails_does_not_stay_checking(app):
+    """The settings' audit (Н38): «Проверить» whose call fails (the hub slow, gone) - the row says why, not
+    «Проверяю…» until the sheet is opened again."""
+    conns = app.connections
+    wait_until(lambda: conns.state == "new")
+    conns.createPassword("секрет-1", "секрет-1")
+    wait_until(lambda: conns.state == "open")
+
+    def timed_out(name, ticket):
+        raise HubError("хаб не отвечает (ReadTimeout)")
+
+    app.client.check_connection = timed_out
+    conns.check("anthropic_api_key")
+    assert conns.items[0]["note"] == "Проверяю…"
+    wait_until(lambda: conns.error and not conns.busy)
+    wait_until(lambda: not app.bg.busy)  # the list read again after the failure
+    assert "ReadTimeout" in conns.items[0]["note"] and conns.items[0]["noteOk"] is False
+
+
+class HubDown(FakeClient):
+    def __init__(self):
+        super().__init__()
+        self.down = True
+
+    def connections(self, ticket=""):
+        if self.down:
+            raise HubError("хаб не отвечает (ConnectError)")
+        return super().connections(ticket)
+
+
+def test_connections_say_the_hub_did_not_answer(qapp):
+    """The settings' audit (Н39): «Подключения» opened while the hub does not answer - the sheet says why instead of
+    an empty page with no buttons; the hub's answer later takes the words away."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = HubDown()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        conns = app.connections
+        sheet = quick.window.findChild(QObject, "connectionsSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and conns.error)
+        assert conns.state == "loading" and conns.error.startswith("Хаб не отвечает — подключения не прочитаны")
+        assert "ConnectError" in conns.error
+        wait_until(lambda: quick.window.findChild(QObject, "connectionsError").property("visible"))
+        client.down = False
+        conns.load()
+        wait_until(lambda: conns.state == "new")
+        assert conns.error == ""
+    finally:
+        quick.close()
+
+
+def closed_sheet(quick, sheet) -> None:
+    """Closes a sheet and draws frames until it is gone (offscreen, frames drive its slide-out)."""
+    from PySide6.QtCore import QMetaObject
+
+    QMetaObject.invokeMethod(sheet, "close")
+    for _ in range(150):
+        quick.window.grabWindow()
+        QApplication.processEvents()
+        if not sheet.property("visible"):
+            return
+        time.sleep(0.02)
+    raise AssertionError("the sheet did not close")
+
+
+def test_what_was_typed_goes_with_the_closed_sheet(qapp):
+    """The settings' audit (Н33): a key typed and not saved, a password half typed - the sheet is closed, and they are
+    gone from its fields (they were back at the next opening); the locked list no longer shows a key's last
+    characters («задан · …-123»), only while the sheet is open."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.key = True  # a key saved before
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        conns = app.connections
+        sheet = quick.window.findChild(QObject, "connectionsSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and conns.state == "new")
+        body = sheet.property("contentItem")
+        item_named(body, "newPassword").setProperty("text", "полпаро")
+        closed_sheet(quick, sheet)
+        assert item_named(body, "newPassword").property("text") == ""
+
+        conns.createPassword("секрет-1", "секрет-1")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and conns.state == "open" and not app.bg.busy)
+        wait_until(lambda: conns.items[0]["status"] == "задан · …-123")
+        typed = {"value_anthropic_api_key": "sk-ant-typed", "mcpNewEnv": "TOKEN=t-1", "keyValue": "w-1",
+                 "mailPassword": "app-pass"}  # fmt: skip
+        for name, text in typed.items():
+            item_named(body, name).setProperty("text", text)
+        closed_sheet(quick, sheet)  # not saved: closed
+        assert {name: item_named(body, name).property("text") for name in typed} == dict.fromkeys(typed, "")
+        assert conns.state == "locked" and conns.items[0]["status"] == "задан"  # no «…-123» once locked
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_refused_save_keeps_what_was_typed(qapp):
+    """The settings' audit (Н34): a field was emptied by the click, before the hub answered - ten minutes idle, a
+    long key pasted, «Сохранить» → «Подключения закрылись», and the key was gone. Now each field empties when its save
+    succeeded; a refused one keeps the text for the next try. Enter twice in a field still saves once (Н42 d)."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        conns = app.connections
+        sheet = quick.window.findChild(QObject, "connectionsSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and conns.state == "new")
+        conns.createPassword("секрет-1", "секрет-1")
+        wait_until(lambda: conns.state == "open" and not app.bg.busy)
+        body = sheet.property("contentItem")
+        typed = {"value_anthropic_api_key": "sk-ant-long", "keyName": "weather", "keyHost": "api.weather.example",
+                 "keyValue": "w-1", "mailAddress": "anna@ya.ru", "mailPassword": "app-pass", "mcpNewName": "notes",
+                 "mcpNewTarget": "python server.py", "mcpNewEnv": "TOKEN=t-1"}  # fmt: skip
+        for name, text in typed.items():
+            item_named(body, name).setProperty("text", text)
+        client.ticket = "lapsed"  # ten minutes without a change: the hub forgot the ticket
+
+        def press(name: str) -> None:
+            QMetaObject.invokeMethod(item_named(body, name), "clicked")
+
+        press("save_anthropic_api_key")
+        wait_until(lambda: conns.error == "Подключения закрылись: введите пароль снова" and not app.bg.busy)
+        press("keySave")
+        wait_until(lambda: app.agent_keys.error and not app.bg.busy)
+        press("mailSave")
+        wait_until(lambda: app.mail_view.note and not app.mail_view.busy and not app.bg.busy)
+        press("mcpAdd")
+        wait_until(lambda: app.mcp_view.error and not app.mcp_view.busy and not app.bg.busy)
+        assert {name: item_named(body, name).property("text") for name in typed} == typed  # all kept
+        assert client.secret_calls == [] and client.key_calls == [] and client.mail_calls == []
+
+        conns.unlock("секрет-1")
+        wait_until(lambda: conns.state == "open" and not app.bg.busy)
+        value = item_named(body, "value_anthropic_api_key")
+        QMetaObject.invokeMethod(value, "accepted")
+        QMetaObject.invokeMethod(value, "accepted")  # Enter twice: once
+        wait_until(lambda: not conns.busy and not app.bg.busy)
+        wait_until(lambda: item_named(body, "value_anthropic_api_key").property("text") == "")  # the hub has it
+        assert client.secret_calls == [("set", "anthropic_api_key", "sk-ant-long")]
+        for button in ("keySave", "mailSave", "mcpAdd"):
+            press(button)
+            wait_until(lambda: not app.bg.busy and not app.mail_view.busy and not app.mcp_view.busy)
+        wait_until(lambda: all(item_named(body, name).property("text") == "" for name in
+                               ("keyValue", "mailPassword", "mcpNewName", "mcpNewTarget", "mcpNewEnv")))  # fmt: skip
+        assert client.key_calls[0][1]["value"] == "w-1" and client.mail_calls[0][1]["password"] == "app-pass"
+        assert client.mcp_calls[0] == ("add", "notes", "python server.py", "TOKEN=t-1")
+
+        # «План исправлений мелочей», step О9 (N5): the list went to its Repeater whole - a row's change (a check's
+        # «Проверяю…», its answer) made every row anew, and what was typed in another row's field was gone
+        address = item_named(body, "value_searxng_url")
+        address.setProperty("text", "http://127.0.0.1:8888")
+        conns.check("anthropic_api_key")
+        wait_until(lambda: not conns.busy and not app.bg.busy)
+        QApplication.processEvents()
+        assert "ключ работает" in next(r["note"] for r in conns.items if r["name"] == "anthropic_api_key")
+        assert item_named(body, "value_searxng_url").property("text") == "http://127.0.0.1:8888"  # the old code: ""
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_autostart(app):
     wait_until(lambda: app.autostart.get("llama_swap") is True)
     app.setAutostart("login", True)
@@ -3052,6 +4383,153 @@ def test_autostart(app):
     assert app.client.started["login"] is True
     app.setAutostart("nonsense", True)  # ignored
     assert "nonsense" not in app.client.started
+
+
+def test_a_config_chosen_while_llama_swap_runs_says_it_waits_for_a_restart(qapp):
+    """The settings' audit, Н10 (the window's part): a config chosen while llama-swap runs is read by the hub at once,
+    by llama-swap only when it starts again - the window said just «Конфиг llama-swap: …». Now «Запуск» says that the
+    running llama-swap has the old config and the new one comes with its restart, and offers «Перезапустить
+    llama-swap» when AFO may (it starts it, and no other AFO copy goes through it) - asked first."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    class Running(FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.started |= {"llama_swap_config": r"D:\new\config.yaml", "llama_swap_config_source": "chosen",
+                             "llama_swap_config_found": True, "llama_swap_config_running": r"C:\old\config.yaml",
+                             "llama_swap_restart": False,
+                             "llama_swap_restart_why": "через этот движок работает другой хаб AFO — его не "
+                                                       "трогаю"}  # fmt: skip
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = Running()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.autostart)
+        sheet = quick.window.findChild(QObject, "settingsStartup")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+        line = quick.window.findChild(QObject, "llamaSwapOldConfig")
+        restart = quick.window.findChild(QObject, "restartLlamaSwap")
+        assert line is not None and line.property("visible")  # the old code: no such line
+        row = line.parentItem().parentItem()  # the row: its line under the title, its «Подробнее»
+        # «План исправлений мелочей», step О8 г: not AFO's to restart - the line says why, its button is not there;
+        # (DirectorIssues 193) in the engine's words, the old file's path under «Подробнее»
+        assert line.property("text") == "Движок работает со старым файлом настроек"
+        assert row.property("hint") == "Перезапустить отсюда нельзя: через этот движок работает другой хаб AFO — его " \
+                                       "не трогаю."  # fmt: skip
+        assert "C:\\old\\config.yaml" in row.property("more")
+        assert not restart.property("visible")  # not AFO's to restart (another copy goes through it, or not its own)
+        app._set_autostart({**app.autostart, "llama_swap_restart": True, "llama_swap_restart_why": ""})
+        QApplication.processEvents()
+        assert restart.property("visible")
+        assert row.property("hint") == "Новый вступит в силу после перезапуска движка"
+        click(quick.window, restart)
+        assert app.question["title"] == "Перезапустить движок?" and not [e for e in client.log if e[0] ==
+                                                                         "restart llama-swap"]  # fmt: skip
+        app.answer(True)
+        wait_until(lambda: not app.bg.busy and ("restart llama-swap",) in client.log)
+        assert not line.property("visible") and not restart.property("visible")
+        assert app.flashText == "Движок перезапущен с новым файлом настроек"
+        # refused: the hub's words
+        client.restart_llama_swap = lambda: (_ for _ in ()).throw(HubError("движок запущен не AFO", status=409))
+        app._set_autostart({**app.autostart, "llama_swap_config_running": r"C:\old\config.yaml",
+                            "llama_swap_restart": True})  # fmt: skip
+        app.restartLlamaSwap()
+        app.answer(True)
+        wait_until(lambda: not app.bg.busy and app.flashError)
+        assert app.flashText == "Движок не перезапущен: движок запущен не AFO"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_place_set_by_an_environment_variable_offers_no_choice(qapp):
+    """The settings' audit, Н47 (the window's part): with LOCALCHAT_LLAMA_SWAP_CONFIG (or _START) set, «Выбрать…»
+    saved a choice that changed nothing - the variable goes first - and the window said the variable's path as if it
+    were the one chosen. The hub refuses such a choice now; the sheet offers no «Выбрать…» for that place and says
+    why."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.started |= {"llama_swap_config": r"D:\env\config.yaml", "llama_swap_config_source": "env",
+                           "llama_swap_config_found": True, "llama_swap_script_source": "chosen"}  # fmt: skip
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.autostart)
+        sheet = quick.window.findChild(QObject, "settingsStartup")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+        content = sheet.property("contentItem")
+        assert not item_named(content, "choose_llama_swap_config").isVisible()  # the old code: offered
+        assert item_named(content, "choose_llama_swap_start").isVisible()
+        note = item_named(content, "envNote_llama_swap_config")
+        assert note.isVisible() and note.property("text") == "задан переменной окружения — выбор здесь не действует"
+        assert not item_named(content, "envNote_llama_swap_start").isVisible()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_switch_goes_back_when_the_hub_did_not_take_it(qapp):
+    """The settings' audit, Н9: a switch flips itself at the click (`OnOff` is checkable); the hub refused, did not
+    answer or was not there - an error line, and the switch went on showing the state the hub never took, until the
+    next reload («Запуск» and «Трей» even disagreed about the start at login). Now the window says it and the switch
+    goes back: «Запускать AFO при входе» in both sheets, «Хаб сам запускает llama-swap», «Переводить неигровые
+    программы…»."""
+    from PySide6.QtCore import QMetaObject, QObject
+    from PySide6.QtQuick import QQuickItem
+
+    from app.ui.main import QuickApp
+
+    class Refusing(FakeClient):
+        def gpu(self):
+            return {"available": True, "on": False, "integrated": "Intel(R) Graphics", "card": "RTX", "programs": []}
+
+        def set_gpu(self, on):
+            raise HubError("хаб не отвечает (timed out)")
+
+        def set_autostart(self, **change):
+            raise HubError("хаб не отвечает (timed out)")
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(Refusing(), start_events=False)
+        wait_until(lambda: not app.bg.busy and app.autostart and app.gpu_view.available)
+        for ui, name, switches in (
+            ("settings-startup", "settingsStartup", ("autostartLogin", "autostartLlamaSwap", "gpuOn")),
+        ):  # one page since Д2.3
+            sheet = quick.window.findChild(QObject, name)
+            app.openUi(ui)
+            wait_until(lambda s=sheet: s.property("opened") and not app.bg.busy)
+            for switch in switches:
+                item = quick.window.findChild(QQuickItem, switch)
+                was = item.property("checked")
+                app._set_flash("")
+                click(quick.window, item)
+                wait_until(lambda: not app.bg.busy and app.flashText)
+                assert app.flashError and "хаб не отвечает" in app.flashText, switch
+                assert item.property("checked") is was, switch  # back as the hub keeps it
+            QMetaObject.invokeMethod(sheet, "close")
+            wait_until(lambda s=sheet: not s.property("opened"))
+        app.client = None  # no hub: the same
+        app.openUi("settings-startup")
+        sheet = quick.window.findChild(QObject, "settingsStartup")
+        wait_until(lambda: sheet.property("opened"))
+        item = quick.window.findChild(QQuickItem, "autostartLogin")
+        click(quick.window, item)
+        assert app.flashError and "Хаб ещё не подключён" in app.flashText and not item.property("checked")
+        assert quick.warnings == []
+    finally:
+        quick.close()
 
 
 def test_connection_rows():
@@ -3078,13 +4556,29 @@ def test_a_key_file_goes_to_the_hub_as_it_is(app, tmp_path):
     key_file = tmp_path / "project-1234-0123456789ab.json"
     key_file.write_text('{\n  "type": "service_account"\n}\n', encoding="utf-8")
     conns.saveFile("vertex_service_account", key_file.as_uri())
-    wait_until(lambda: app.client.secret_calls)
+    wait_until(lambda: app.client.secret_calls and not conns.busy)
     assert app.client.secret_calls == [("set", "vertex_service_account", '{\n  "type": "service_account"\n}')]
-    conns.saveFile("vertex_service_account", (tmp_path / "gone.json").as_uri())
-    assert conns.error.startswith("Файл не прочитан") and len(app.client.secret_calls) == 1
+
+    def refused(file: str) -> str:
+        """The file read off the window's thread (the settings' audit, Н42 b: a key file on a dead network share
+        held the window for the share's time-out): nothing is said yet when saveFile returns; then why not."""
+        conns.saveFile("vertex_service_account", (tmp_path / file).as_uri())
+        assert conns.error == "" and conns.busy
+        wait_until(lambda: not conns.busy)
+        assert len(app.client.secret_calls) == 1
+        return conns.error
+
+    assert refused("gone.json").startswith("Файл не прочитан")
+    # the settings' audit (Н32): the window's limit is the hub's - 20 000 characters; past it the hub refused in
+    # pydantic's English, and a file of 20 001-64K went that way
+    (tmp_path / "big.json").write_text("x" * 20_001, encoding="utf-8")
+    assert refused("big.json") == "Это не файл ключа: он длиннее 20 000 знаков"
     (tmp_path / "big.json").write_text("x" * 70_000, encoding="utf-8")
-    conns.saveFile("vertex_service_account", (tmp_path / "big.json").as_uri())
-    assert conns.error == "Это не файл ключа: он больше 64 КБ" and len(app.client.secret_calls) == 1
+    assert refused("big.json") == "Это не файл ключа: он длиннее 20 000 знаков"
+    (tmp_path / "wide.json").write_text("я" * 20_000 + "\n", encoding="utf-8")  # 40 000 bytes, 20 000 characters
+    conns.saveFile("vertex_service_account", (tmp_path / "wide.json").as_uri())
+    wait_until(lambda: len(app.client.secret_calls) == 2 and not conns.busy)
+    assert app.client.secret_calls[-1] == ("set", "vertex_service_account", "я" * 20_000)
 
     from hub.gateway.vertex_provider import NO_ROLE
 
@@ -3126,6 +4620,18 @@ def item_saying(root, text):
         if child.isVisible() and (found := item_saying(child, text)) is not None:
             return found
     return None
+
+
+def card_details(window):
+    """Design.md, Д4.4: an approval card says its request in three lines; its preview, its comment and the answers for
+    the chat and the project are on «Подробнее» - the checks of those open it, on every card of the window."""
+    from PySide6.QtCore import QObject
+
+    for card in window.findChildren(QObject):
+        if card.metaObject().className().startswith("ApprovalCard"):
+            card.setProperty("details", True)
+    for _ in range(5):
+        QApplication.processEvents()
 
 
 def click(window, item):
@@ -3178,7 +4684,7 @@ def test_the_palette_sheets_and_rename_dialog_open_without_warnings(qapp):
         wait_until(lambda: not app.bg.busy)
         opened(app)
         wait_until(lambda: app.approvals.count == 1)
-        assert quick.window.findChild(QObject, "approvalsButton").property("visible")  # the shield, with its count
+        assert quick.window.findChild(QObject, "activityWaiting").property("visible")  # the capsule's count (Д3.2)
         sample = data_paths().root / "settings.json"  # a settings file being looked at: its parts and lines drawn
         sample.write_text(json.dumps(app.client.export_settings()), encoding="utf-8")
         assert app.transfer_view.openFile(sample.as_uri())
@@ -3186,7 +4692,7 @@ def test_the_palette_sheets_and_rename_dialog_open_without_warnings(qapp):
         for name in (
             "palette",
             "budgetsSheet",
-            "settingsSheet",
+            "settingsWindow",
             "settingsLook",
             "settingsModels",
             "settingsAgent",
@@ -3210,12 +4716,35 @@ def test_the_palette_sheets_and_rename_dialog_open_without_warnings(qapp):
             if name == "approvalsList":  # who waits: the open chat, its card on top with its answers
                 wait_until(lambda p=popup: item_named(p.property("contentItem"), "waiting_c1") is not None)
                 card = quick.window.findChild(QQuickItem, "chatApprovalCard")
+                card_details(quick.window)
                 assert item_named(card, "approveOnce") is not None
                 assert item_named(card, "approveChat").property("visible")
             if name == "agentsSheet":  # the profile in the editor, its run in the list
                 wait_until(lambda: app.agents.runs)
                 assert quick.window.findChild(QQuickItem, "agentName").property("text") == "Ревьюер"
                 assert item_named(quick.window.findChild(QQuickItem, "agentRuns"), "") is not None
+                # (the agents' audit, #12) a number out of its bounds: the field returns to the one that is kept
+                from PySide6.QtTest import QTest
+
+                steps = quick.window.findChild(QQuickItem, "profileSteps")
+                click(quick.window, steps)
+                QTest.keyClick(quick.window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+                for key in (Qt.Key.Key_5, Qt.Key.Key_0, Qt.Key.Key_0):
+                    QTest.keyClick(quick.window, key)
+                assert steps.property("text") == "500"
+                QTest.keyClick(quick.window, Qt.Key.Key_Return)
+                wait_until(lambda field=steps: field.property("text") == "20")  # the old code: «500» stayed
+                assert app.flashText == "Шагов: целое число от 1 до 200"
+                # ... and a task not given - the agent has unsaved edits - stays in its field
+                app.agents.setField("mode", "trusted")
+                task = quick.window.findChild(QQuickItem, "profileTask")
+                click(quick.window, task)
+                for key in (Qt.Key.Key_G, Qt.Key.Key_O):
+                    QTest.keyClick(quick.window, key)
+                QTest.keyClick(quick.window, Qt.Key.Key_Return)
+                wait_until(lambda: "сохраните" in app.flashText)
+                assert task.property("text") == "go" and not any(e[0] == "run" for e in app.client.log)
+                app.agents.editProfile("a1")
             QMetaObject.invokeMethod(popup, "close")
             for _ in range(20):
                 QApplication.processEvents()
@@ -3223,6 +4752,83 @@ def test_the_palette_sheets_and_rename_dialog_open_without_warnings(qapp):
     finally:
         quick.close()
         quick.theme.setMode("dark")
+
+
+def test_enter_in_the_rename_dialog_does_not_save_an_empty_title(qapp):
+    """The «Чаты» audit, step 19 (finding Ч20): in «Переименовать чат» only the button looked whether the title was
+    empty - Enter in the field saved an empty one, and the chat was «Новый чат» in the list from then on. Enter with
+    nothing but spaces does nothing now; with a title it saves it, trimmed."""
+    from PySide6.QtCore import Q_ARG, QMetaObject, QObject
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client, window = quick.controller, FakeClient(), quick.window
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.show()
+        window.requestActivate()
+        opened(app)
+        dialog = window.findChild(QObject, "renameDialog")
+        QMetaObject.invokeMethod(dialog, "openFor", Q_ARG("QVariant", "c1"))
+        wait_until(lambda: dialog.property("opened"))
+        title = item_named(dialog.property("contentItem"), "renameTitle")
+        assert title.property("text") == "Первый" and title.property("activeFocus")
+        title.setProperty("text", "   ")
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        for _ in range(20):
+            QApplication.processEvents()
+        wait_until(lambda: not app.bg.busy)
+        assert client.renamed == []  # the old code: [("c1", "")]
+        assert dialog.property("opened")  # still there, for a title
+        title.setProperty("text", " Новое имя ")
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        wait_until(lambda: client.renamed == [("c1", "Новое имя")] and not dialog.property("visible"))
+        app.renameChat("c1", "  ")  # by any other way to it, too
+        wait_until(lambda: not app.bg.busy)
+        assert client.renamed == [("c1", "Новое имя")]
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_f2_renames_a_chat_made_by_its_first_message(qapp):
+    """The «Чаты» audit, step 19 (finding Ч20): a new chat becomes a chat with its first message, and the window took
+    its number without a word to the QML (`currentId` is told by `currentChanged`, and that is the sign of another
+    chat opened) - F2 stayed switched off in it until another chat was opened and this one again."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.show()
+        window.requestActivate()
+        dialog = window.findChild(QObject, "renameDialog")
+
+        def f2() -> bool:
+            QTest.keyClick(window, Qt.Key.Key_F2)
+            for _ in range(50):
+                QApplication.processEvents()
+                time.sleep(0.002)
+            return bool(dialog.property("visible"))
+
+        assert not f2()  # a chat not made yet: nothing to rename
+        switches = []
+        app.currentChanged.connect(lambda: switches.append(1))
+        app.send("привет")
+        wait_until(lambda: app.current == "c2" and not app.bg.busy)
+        assert switches == []  # the same chat, made: not another one opened (the view, the input stay as they are)
+        assert f2(), "F2 does nothing in a chat just made"  # the old code: nothing
+        assert dialog.property("chatId") == "c2" and quick.warnings == []
+    finally:
+        quick.close()
 
 
 def test_the_card_on_top_of_the_chat(qapp):
@@ -3347,6 +4953,7 @@ def test_a_write_allowed_in_part_on_the_card(qapp):
         wait_until(lambda: not app.bg.busy and app.approvals.count == 1)
         opened(app)
         card = quick.window.findChild(QObject, "chatApprovalCard")
+        card.setProperty("details", True)  # the hunks and the chat's answer are on «Подробнее» (Д4.4)
         wait_until(lambda: item_named(card, "approvalHunk_2") is not None)
         allow = item_named(card, "approveOnce")
         assert allow.property("text") == "Разрешить" and item_named(card, "approveChat").property("visible")
@@ -3421,7 +5028,11 @@ def test_a_request_with_no_chat_is_answered_in_the_list(qapp):
         for _ in range(10):
             QApplication.processEvents()
         assert [f.property("text") for f in fields()] == ["сначала линтер", ""]
-        assert not item_named(quick.window.findChild(QObject, "looseApprovals"), "approveChat").property("visible")
+        card_details(quick.window)  # no chat: no answer for a chat, on «Подробнее» too
+        loose = quick.window.findChild(QObject, "looseApprovals")
+        assert item_named(loose, "approveOnce").property("visible") and not item_named(loose, "approveChat").property(
+            "visible"
+        )
         assert quick.warnings == []
     finally:
         quick.close()
@@ -3455,7 +5066,7 @@ def test_model_setup_fields_back_and_forth():
     items = ms.choices(models, "llama-swap/coder")
     assert [i.get("section") or i["name"] for i in items] == [
         "Все модели — общий системный промпт",
-        "Локальные · llama-swap",
+        "Локальные",  # 193: the program's name was here
         "Coder",
         "Claude",
         "Claude Opus 5.5",
@@ -3514,6 +5125,133 @@ def test_the_models_sheet_in_the_window(qapp):
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def test_a_model_whose_settings_were_not_read_shows_and_saves_nothing_of_another(app):
+    """The settings' audit, Н24: a model opened after another and whose settings the hub did not give kept the other
+    model's draft - its name, prompt and prices in the fields -, and an edit and «Сохранить» wrote them into this one
+    as its new version. Now the fields are emptied at the opening, and a model not read saves nothing: it says to open
+    it again."""
+    client, setup = app.client, app.model_setup
+    client.model_saved["llama-swap/coder"] = [{"name": "Кодер", "system_prompt": "Кратко."}]
+    read = client.model_settings
+
+    def model_settings(model_id):
+        if model_id == "anthropic/claude-opus-5-5":
+            client.model_calls.append(("read", model_id))
+            raise HubError("хаб не отвечает (timed out)")
+        return read(model_id)
+
+    client.model_settings = model_settings
+    setup.open("llama-swap/coder")
+    wait_until(lambda: not app.bg.busy and not setup.loading and setup.draft["name"] == "Кодер")
+    setup.open("anthropic/claude-opus-5-5")
+    wait_until(lambda: not app.bg.busy and not setup.loading)
+    assert (setup.draft["name"], setup.draft["system_prompt"]) == ("", "")  # the old code: the coder's
+    assert "Настройки не прочитаны: хаб не отвечает" in setup.error and setup.unread
+    setup.setField("max_tokens", "500")
+    setup.save()
+    wait_until(lambda: not app.bg.busy)
+    assert not [c for c in client.model_calls if c[0] == "save"]
+    assert setup.error.endswith("сохранять нечего, откройте модель снова")
+    setup.open("llama-swap/coder")  # read: saved as before
+    wait_until(lambda: not app.bg.busy and not setup.loading and setup.draft["name"] == "Кодер")
+    assert not setup.unread and setup.error == ""
+
+
+def test_what_is_typed_in_the_models_sheet_stays_while_the_hub_answers(qapp):
+    """The settings' audit, Н28 and beside it: the answer to «Сохранить» put the draft back to what had been sent - a
+    prompt changed while the save was on its way was gone, not even marked unsaved; and the sheet's fields were bound
+    to the draft through the sheet's common signal - a check, a probe, the tuning, the launch read each took back a
+    name or a number being typed. Now a change made while the save goes is kept, and a field is set when the draft
+    changes - the one being typed in only when the draft is replaced (another model, «Отменить», a preset)."""
+    from PySide6.QtCore import Q_ARG, QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    class Slow(FakeClient):
+        def save_model_settings(self, model_id, settings):
+            time.sleep(1.0)
+            return super().save_model_settings(model_id, settings)
+
+    def visible(name):
+        found = [quick.window.contentItem()]
+        while found:
+            item = found.pop()
+            if item.objectName() == name and item.isVisible():
+                return item
+            found.extend(item.childItems())
+        return None
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = Slow()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.models)
+        setup = app.model_setup
+        sheet = quick.window.findChild(QObject, "modelsSheet")
+        QMetaObject.invokeMethod(sheet, "openFor", Q_ARG("QVariant", "llama-swap/coder"))
+        wait_until(lambda: sheet.property("opened") and setup.modelId == "llama-swap/coder" and not setup.loading)
+        setup.setField("system_prompt", "А")
+        setup.save()
+        setup.setField("system_prompt", "Б")  # while the save is on its way
+        wait_until(lambda: not app.bg.busy and setup.version == 1)
+        assert [c[2] for c in client.model_calls if c[0] == "save"] == [{"system_prompt": "А"}]
+        assert setup.draft["system_prompt"] == "Б" and setup.dirty  # the old code: «А», nothing unsaved
+        assert visible("area_system_prompt").property("text") == "Б"
+
+        name = visible("field_name")
+        click(quick.window, name)
+        typed(quick.window, [SELECT_ALL, Qt.Key.Key_M, Qt.Key.Key_Y])
+        setup.check()  # «Спрашиваю модель…», then its answer: the sheet's common signal twice
+        wait_until(lambda: not app.bg.busy and not setup.checking)
+        assert name.property("text") == "my"  # the old code: «»
+        setup.save()  # the name not given yet, the answer comes while it is typed on
+        typed(quick.window, [Qt.Key.Key_A])
+        wait_until(lambda: not app.bg.busy and setup.version == 2)
+        assert name.property("text") == "mya"
+        typed(quick.window, [Qt.Key.Key_Return])
+        assert setup.draft["name"] == "mya" and setup.dirty
+        setup.discard()  # the draft replaced: the field being typed in takes it too
+        assert name.property("text") == "" and setup.draft["system_prompt"] == "Б"
+
+        # «План исправлений мелочей», step О7 а: a launch field was bound to the launch draft through the sheet's
+        # common signal too - a check, a probe, the tuning took back a number being typed in «Контекст»
+        app._set_models([*MODELS, {"id": "llama-swap/big", "model_ref": "big", "name": "Big", "locality": "local",
+                                   "provider": "llama-swap", "prices": {}}])  # fmt: skip
+        QMetaObject.invokeMethod(sheet, "openFor", Q_ARG("QVariant", "llama-swap/big"))
+        wait_until(lambda: setup.modelId == "llama-swap/big" and setup.launch.get("editable") and not app.bg.busy)
+        context = visible("launch_context")
+        assert context.property("text") == "32768"
+        click(quick.window, context)
+        typed(quick.window, [SELECT_ALL, Qt.Key.Key_6, Qt.Key.Key_5])
+        setup.check()  # «Спрашиваю модель…», then its answer: the sheet's common signal twice
+        wait_until(lambda: not app.bg.busy and not setup.checking)
+        assert context.property("text") == "65"  # the old code: «32768»
+        setup.applyLaunchPreset("quality")  # the launch draft replaced: the field being typed in takes it too
+        assert context.property("text") == "65536"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_number_of_the_models_sheet_refuses_inf_and_nan_in_words(app):
+    """The settings' audit, Н25: «inf» (or 1e999) in «Контекст», «Предел ответа» or a budget made `int(inf)` - an
+    OverflowError `save` did not catch: «Сохранить» did nothing, not a word; «nan» there - «cannot convert float NaN to
+    integer»; «inf» or «nan» in a price or the temperature passed the window and came back from the client's JSON as
+    «Out of range float values are not JSON compliant» (and a bug in the log). Each is «не число» now, as any word."""
+    setup = app.model_setup
+    setup.open("llama-swap/coder")
+    wait_until(lambda: not app.bg.busy and setup.modelId == "llama-swap/coder" and not setup.loading)
+    for field, value in (("context", "inf"), ("max_tokens", "1e999"), ("context", "nan"), ("price_input", "nan"),
+                         ("temperature", "inf"), ("budget_map", "-inf")):  # fmt: skip
+        setup.discard()
+        setup.setField(field, value)
+        setup.save()
+        wait_until(lambda: not app.bg.busy)
+        assert "не число" in setup.error, (field, value, setup.error)
+    assert not [c for c in app.client.model_calls if c[0] == "save"]
 
 
 def test_the_picker_leaves_hidden_models_out_and_a_model_sets_its_depth(app):
@@ -3603,6 +5341,8 @@ def test_the_programs_window_part(app):
     assert [r["name"] for r in progs.rows.rows] == ["7-Zip", "Блокнот", "Telegram"]
     assert [q["name"] for q in progs.pending] == ["Telegram"] and progs.offer == 0
     assert progs.filters[0]["name"] == "Все 3" and "Агенту разрешено программ: 1" in progs.status
+    # the settings' audit (Н11): an undecided program is not a denied one - opened after asking, «Полный» drives it
+    assert "«Полный»" in progs.status and "спросив" in progs.status and "запрещённая" not in progs.status
 
     asked = []
     progs.pendingChanged.connect(lambda: asked.append(len(progs.pending)))
@@ -3685,6 +5425,36 @@ def test_the_programs_window_part(app):
     assert feed_rows.describe(decided, projects={}, chats={})["title"] == "Программа «Telegram»: запрещена агенту"
 
 
+def test_quick_decisions_about_a_program_reach_the_hub_in_their_order(app):
+    """The settings' audit (Н42 a): «Разрешена», then «Запрещена» quickly - two calls on the window's pool raced, the
+    first could reach the hub last, and the hub kept «allow» while the person's last click was «deny». Now a program
+    has one call at a time; the latest choice goes when the one before has answered."""
+    import threading
+
+    progs, client = app.programs, app.client
+    wait_until(lambda: progs.rows.rows)
+    held, decide = threading.Event(), client.decide_program
+    first = []
+
+    def slow(program_id, decision):
+        if not first:  # the first call is slow to come; a second, sent meanwhile, would overtake it
+            first.append(decision)
+            held.wait(5)
+        return decide(program_id, decision)
+
+    client.decide_program = slow
+    progs.decide("ptg", "allow")
+    progs.decide("ptg", "")
+    progs.decide("ptg", "deny")  # the last click
+    time.sleep(0.2)
+    held.set()
+    wait_until(lambda: not app.bg.busy)
+    calls = [c for c in client.program_calls if c[0] == "decide"]
+    assert calls == [("decide", "ptg", "allow"), ("decide", "ptg", "deny")]  # the one between never mattered
+    assert next(p for p in client.program_list if p["id"] == "ptg")["decision"] == "deny"
+    assert next(r for r in progs.rows.rows if r["id"] == "ptg")["decision"] == "deny"
+
+
 def test_the_program_question_and_list_in_the_window(qapp):
     from PySide6.QtCore import QMetaObject, QObject
 
@@ -3731,15 +5501,20 @@ def test_the_program_question_and_list_in_the_window(qapp):
         access = quick.window.findChild(QObject, "computerAccess")
         assert access.property("visible") is False  # Windows' answer: nothing to allow
         QMetaObject.invokeMethod(sheet, "close")
-        drawn(lambda: not sheet.property("visible"))
+        drawn(lambda: not sheet.property("current"))  # the settings window hidden: its next opening asks anew
 
         client.access_answer = MAC_ACCESS  # a Mac's: the block, «Разрешить» only for what is not given
         QMetaObject.invokeMethod(sheet, "open")
         drawn(lambda: sheet.property("opened") and access.property("visible"))
         from PySide6.QtQuick import QQuickItem
 
-        rows = quick.window.findChild(QQuickItem, "computerAccess").childItems()  # a Repeater's: by the visual tree
-        allow = [b for row in rows for b in row.childItems() if b.objectName() == "allowAccess"]
+        def under(item):  # a Repeater's rows in a card (Д2.8): by the visual tree
+            for child in item.childItems():
+                yield child
+                yield from under(child)
+
+        block = quick.window.findChild(QQuickItem, "computerAccess")
+        allow = [b for b in under(block) if b.objectName() == "allowAccess"]
         assert len(allow) == 2 and [b.isVisible() for b in allow] == [False, True]
         allow[1].clicked.emit()
         wait_until(lambda: ("access", "screen_recording") in client.program_calls)
@@ -3928,13 +5703,24 @@ def test_projects_follow_the_hubs_events(app):
     wait_until(lambda: projects.file.get("path") == "src/app.py")
 
     # a new file in an open folder, and the open file changed on disk
-    client.trees["src"].append({"name": "new.py", "path": "src/new.py", "dir": False, "size": 3})
+    client.tree_data["src"].append({"name": "new.py", "path": "src/new.py", "dir": False, "size": 3})
     client.files["src/app.py"] = "print('changed')\n"
     send(app, "project.files", {"project_id": "p1", "changed": ["src/new.py", "src/app.py"],
                                         "folders": ["src"], "more": False})  # fmt: skip
     wait_until(lambda: any(r["path"] == "src/new.py" for r in projects.tree.rows))
     wait_until(lambda: "changed" in projects.fileShown["text"])
     assert projects.file["linesText"] == "1 строка"
+    # the «Проекты» audit, finding 10: the tree is read again in one request - the hub asks git once for all the
+    # open folders; it was a request, and git asked anew, for each of them
+    assert client.tree_calls[-1] == ("", "src"), client.tree_calls
+
+    # a hub older than the window (it lives on while a checkout is updated) has no such request: folder by folder
+    client.old_hub = True
+    client.tree_data["src"].append({"name": "newer.py", "path": "src/newer.py", "dir": False, "size": 3})
+    send(app, "project.files", {"project_id": "p1", "changed": ["src/newer.py"], "folders": ["src"], "more": False})
+    wait_until(lambda: any(r["path"] == "src/newer.py" for r in projects.tree.rows))
+    assert sorted(client.tree_calls[-2:]) == ["", "src"]
+    client.old_hub = False
 
     # a change in a closed folder or in another project costs nothing
     calls = len(client.tree_calls)
@@ -3981,6 +5767,28 @@ def test_project_processes(app):
     assert len(projects.processes) == 1 and projects.processesSummary == "1 процесс · порт 8000"
     send(app, "processes.changed", {"projects": {}})
     assert projects.processes == [] and projects.processesSummary == ""
+
+    # ВО95: one the hub runs under (AFO's own folder a project: the window that started it) - not offered either
+    send(app, "processes.changed", {"projects": {"p1": [{**PROCESSES["p1"][0], "holds_hub": True}]}})
+    assert projects.processes[0]["holds_hub"] and not projects.processes[0]["hub"]
+    projects.askStopProcess(10)
+    assert app.question == {}
+
+
+def test_a_goal_whose_first_turn_did_not_begin_is_not_said_to_have_begun(app):
+    """«Мельче» of the internal errors' audit (after ВО71): a goal whose first turn did not begin comes back from the
+    hub «ждёт вас», with why - the window still said «модель начала работу». It says what stands, and why."""
+    opened(app)
+    detail = "следующий ход не начался: модель не отвечает"
+    app.client.set_goal = lambda cid, contract: {"id": "g1", "conversation_id": cid, "status": "blocked",
+                                                 "detail": detail}  # fmt: skip
+    view = app.goal_view
+    view.openEditor("Тесты проходят")
+    view.addCriterion("semantic")
+    view.setCriterion(0, "rule", "README описывает запуск")
+    view.start()
+    wait_until(lambda: not app.bg.busy and app.flashText)
+    assert app.flashText == f"Цель поставлена, но ждёт вас: {detail}"
 
 
 def test_search_in_a_project(app):
@@ -4102,7 +5910,7 @@ def test_feed_rows():
                                     ("llama_swap.started", {"ready": True})]}  # fmt: skip
     assert titles == {"secrets.changed": "Подключение «Google Gemini» задано",
                       "connections.denied": "Неверный пароль подключений",
-                      "llama_swap.started": "Хаб запустил llama-swap"}  # fmt: skip
+                      "llama_swap.started": "Хаб запустил движок"}  # fmt: skip
 
 
 def test_the_feed(app):
@@ -4177,6 +5985,10 @@ def test_tool_rows():
     from app.ui import agents as agent_view
 
     assert agent_view.TOOL_LABELS["delegate_tasks"] == "давать задачи пачкой, параллельно (координатор)"
+    # (the agents' audit, #12) every tool an agent may be given has its words: three were shown by their code names
+    from hub.agents import TOOL_NAMES
+
+    assert sorted(set(TOOL_NAMES) - set(agent_view.TOOL_LABELS)) == []  # the old code: ask_user, git_log, web_search
     assert agent_view.TOOL_LABELS["generate_image"] == "рисовать картинки"
     call = {"id": "g1", "name": "generate_image", "input": {"prompt": "лиса"}, "state": "running"}
     drawn = {"type": "tool_result", "id": "g1", "name": "generate_image", "output": "Drawn: 640×384", "error": False,
@@ -5028,8 +6840,10 @@ def test_the_projects_view_without_warnings(qapp):
             QApplication.processEvents()
         assert quick.window.findChild(QObject, "searchResults").property("count") == 1
         app.projects.setSymbolSearch(False)
-        assert quick.window.findChild(QObject, "outlineButton").property("visible")
         from PySide6.QtCore import QMetaObject
+
+        more = quick.window.findChild(QObject, "fileMoreMenu")  # the structure: a row of the file's «⋯» (Д4.3б)
+        assert "outline" in [i["id"] for i in more.property("items").toVariant()]
 
         outline = quick.window.findChild(QObject, "outlinePopup")
         app.projects.loadOutline()
@@ -5069,10 +6883,15 @@ def test_the_projects_view_without_warnings(qapp):
         app.openChat("ct")
         wait_until(lambda: len(app.messages.rows) == 3)
         app.toggleTool(1, 0)
+        params = quick.window.findChild(QObject, "chatParamsPanel")  # «Параметры» of the input (Д4.4)
+        QMetaObject.invokeMethod(params, "open")
+        wait_until(lambda: params.property("opened"))
         for _ in range(20):
             QApplication.processEvents()
         assert quick.window.findChild(QObject, "chatProjects").property("visible")
         assert quick.window.findChild(QObject, "contextChip").property("visible")
+        QMetaObject.invokeMethod(params, "close")
+        wait_until(lambda: not params.property("visible"))
         # a project named in the draft: the offer to attach it shows above the composer
         app.toggleChatProject("p1")
         app.mentions.typed("почему LocalChat упал?", 3)
@@ -5296,8 +7115,8 @@ def test_the_approval_queue(app):
     assert approvals.count == 2 and cards[-1] == ("ap1", 2)  # the oldest stays on top: "1 из 2"
     assert app.flashText == ""  # the open chat's card says it itself
     send(app, "approval.requested", {"approval": {**request, "id": "ap4", "conversation_id": "other"}})
-    assert approvals.count == 3 and len(cards) == 2  # another chat's: only the shield, the flash and the notice
-    assert "щита" in app.flashText
+    assert approvals.count == 3 and len(cards) == 2  # another chat's: only the capsule, the flash and the notice
+    assert "капсула наверху" in app.flashText
     assert [(w["conversationId"], w["count"], w["here"]) for w in approvals.waiting] == [
         ("c1", 2, True),
         ("other", 1, False),
@@ -5478,12 +7297,23 @@ def test_the_agents_panel(app):
     agents.load()
     wait_until(lambda: agents.profiles and agents.runs)
     assert agents.draft["name"] == "Ревьюер" and agents.draft["saved"] and agents.draft["modelName"] == "Coder"
-    assert [t["selected"] for t in agents.toolChoices] == [True, False, False]
+    assert [t["selected"] for t in agents.toolChoices] == [True, False, False, False]
     assert agents.projectChoices[0] == {"id": "p1", "name": "LocalChat", "selected": True}
 
     agents.toggleTool("run_command")
     agents.toggleProject("p1")
+    redrawn = []
+    agents.draftChanged.connect(lambda: redrawn.append(1))
     agents.setField("max_steps", "500")  # out of range: kept as it was
+    # (the agents' audit, #12) ... and said: the field went on showing «500» in silence while the agent kept 20 -
+    # «Сохранить» saved 20. Now the words say the bounds, and the field is drawn again with the number that is kept
+    assert app.flashError and app.flashText == "Шагов: целое число от 1 до 200" and redrawn == [1]
+    assert agents.draft["max_steps"] == 20
+    agents.setField("max_minutes", "много")
+    assert app.flashText == "Минут: целое число от 1 до 1440" and agents.draft["max_minutes"] == 15
+    agents.setField("budget", "дёшево")
+    assert app.flashText == "Бюджет: нужно число, например 0,5" and agents.draft["budget_usd"] is None
+    assert len(redrawn) == 3
     agents.setField("max_steps", "40")
     agents.setField("budget", "0,5")
     agents.save()
@@ -5494,12 +7324,26 @@ def test_the_agents_panel(app):
     wait_until(lambda: "версия 2" in app.flashText)
 
     agents.newProfile()
-    assert agents.draft["saved"] is False and all(t["selected"] for t in agents.toolChoices)  # [] means all tools
+    # «План исправлений мелочей» A7: a new agent's empty list is the hub's basic set (no delegation, no drawing), and
+    # the boxes said «all» - unticking one saved every tool but it, delegation too. Now they show the basic set
+    assert agents.draft["saved"] is False and [t["selected"] for t in agents.toolChoices] == [True, True, True, False]
+    agents.toggleTool("edit_file")
+    assert agents.draft["tools"] == ["read_file", "run_command"]  # the basic set less the one unticked
+    agents.toggleTool("read_file")
+    agents.toggleTool("run_command")  # the last one: refused in words, kept
+    assert agents.draft["tools"] == ["run_command"] and app.flashError
+    assert app.flashText == "У агента должен остаться хоть один инструмент"
     agents.save()  # no model chosen: the hub's refusal is shown
     wait_until(lambda: "Агент не сохранён" in app.flashText)
 
     agents.editProfile("a1")
-    agents.startRun("Проверь README")
+    # (#12) a task goes to the agent as it is saved, and the form showed the unsaved one: «Задача для «…»» with a
+    # name, a model and rights the task would not have. Now the unsaved edits are said first, the task is kept
+    agents.setField("mode", "trusted")
+    assert agents.startRun("Проверь README") is False and "сохраните" in app.flashText and app.flashError
+    assert not any(e[0] == "run" for e in client.log)
+    agents.editProfile("a1")
+    assert agents.startRun("Проверь README") is True
     wait_until(lambda: ("run", "a1", "Проверь README") in client.log)
     wait_until(lambda: agents.runs[0]["task"] == "Проверь README" and agents.runs[0]["status"] == "в очереди")
     agents.cancelRun("r2")
@@ -5508,6 +7352,40 @@ def test_the_agents_panel(app):
     assert app.flashText == "Агент «Ревьюер»: ошибка" and app.flashError
     agents.openRun("r1")
     assert app.mode == "chats"
+
+
+def test_a_removed_project_leaves_the_agents_draft(app):
+    """The agents' audit, #7, the window's part: the draft is a copy of the profile made when it was opened, and a
+    project removed after that stayed in it with no box to untick - «Сохранить» sent it and the hub refused («unknown
+    project»). Now the removal takes the project out of the draft and of the profiles read before it."""
+    agents, client = app.agents, app.client
+    agents.load()
+    wait_until(lambda: agents.profiles)
+    assert agents.draft["project_ids"] == ["p1"] and agents.draft["saved"]
+    send(app, "project.removed", {"id": "p1", "name": "LocalChat"})
+    assert agents.draft["project_ids"] == [] and agents.draft["saved"]  # nothing of the user's is unsaved by it
+    agents.setField("name", "Ревьюер кода")
+    agents.save()
+    wait_until(lambda: any(e[0] == "save_agent" for e in client.log))
+    assert next(e for e in client.log if e[0] == "save_agent")[2]["project_ids"] == []  # the old code: ["p1"]
+
+
+def test_a_removed_project_leaves_the_agent_tasks_draft(app):
+    """«План исправлений мелочей» A4, the window's part: the «Агент» form's draft - a task, or a schedule made from
+    it - kept a project the user removed meanwhile, with no box to untick, and the hub refused the task or started a
+    schedule that failed. Now the removal takes it out of the draft, and the form is drawn again."""
+    from app.ui.autonomy import goal_body
+
+    view = app.autonomy_view
+    view.newTask()
+    view.setField("goal", "Собрать сводку")
+    view.toggleProject("p1")
+    assert goal_body(view._draft)["project_ids"] == ["p1"]
+    redrawn = []
+    view.changed.connect(lambda: redrawn.append(1))
+    send(app, "project.removed", {"id": "p1", "name": "LocalChat"})
+    assert goal_body(view._draft)["project_ids"] == [] and redrawn  # the old code: ["p1"], not redrawn
+    assert goal_body(view._draft)["goal"] == "Собрать сводку"  # the rest of the draft as it was
 
 
 # --- stage 5.5: notices outside the window ---
@@ -5699,7 +7577,103 @@ def test_unloading_the_local_model_from_the_sidebar_is_asked_first(qapp):
         wait_until(lambda: getattr(app.client, "unloaded", 0) == 1)
         app._show_status({**STATUS, "local": {"reachable": True, "running": []}})
         QApplication.processEvents()
-        assert not sidebar.property("visible")  # nothing in memory: no card
+        assert sidebar.property("visible")  # nothing in memory: the card says so (Д3.1), «Выгрузить» goes
+        assert item_named(sidebar, "machineModel").property("text") == "видеопамять свободна"
+        assert not item_named(sidebar, "unloadModel").isVisible()
+    finally:
+        quick.close()
+
+
+def test_the_chat_list_keeps_its_place_when_an_answer_starts_and_ends(qapp):
+    """The «Чаты» audit, step 20 (finding Ч21): the sidebar's list of chats was a plain list given to the ListView anew
+    with every change - an answer starting or ending in any chat, the list read again - and each time the view went
+    back to its top under a reader who had scrolled down. The chats are rows of a model now: a row changes, moves,
+    comes or goes, and the view stays. The project's sessions are listed the same way."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    def said(item) -> str:
+        """The first text an item shows."""
+        for child in item.childItems():
+            text = child.property("text")
+            if isinstance(text, str) and text:
+                return text
+            if found := said(child):
+                return found
+        return ""
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, client, window = quick.controller, FakeClient(), quick.window
+        now = datetime.now(UTC)
+
+        def chat(n: int, **more) -> dict:
+            at = (now - timedelta(seconds=n)).isoformat().replace("+00:00", "Z")
+            return {"id": f"k{n}", "title": f"Чат {n}", "updated_at": at, "last_model_id": "llama-swap/coder", **more}
+
+        session = chat(900, id="s1", title="Сеанс проекта", home_project="p1")
+        client.chat_list = [*(chat(n) for n in range(80)), session]
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and len(app.chats) == 80)
+        lists = [o for o in window.findChildren(QObject) if o.metaObject().className().startswith("QQuickListView")]
+        view = next(o for o in lists if o.property("count") == 80)
+
+        def settle() -> None:
+            wait_until(lambda: not app.bg.busy)
+            for _ in range(30):
+                QApplication.processEvents()
+                time.sleep(0.002)
+
+        def rows_in_sight() -> list:
+            top = view.property("contentY")
+            made = [c for c in view.property("contentItem").childItems() if c.property("selected") is not None]
+            return sorted((c for c in made if top < c.y() + c.height() and c.y() < top + view.height()),
+                          key=lambda c: c.y())  # fmt: skip
+
+        def place() -> tuple[str, float]:
+            """The first chat in sight, and how far its row is from the view's top."""
+            first = rows_in_sight()[0]
+            return said(first), first.y() - view.property("contentY")
+
+        settle()
+        view.setProperty("contentY", 600)  # the reader looks for an old chat
+        settle()
+        before = place()
+        assert view.property("contentY") == 600 and before[0] not in ("", "Чат 0")
+        send(app, "chat.run_started", {"conversation_id": "k60", "model_id": "llama-swap/coder"})  # out of sight
+        settle()
+        assert place() == before  # the old code: «Чат 0», the list at its top
+        seen = said(rows_in_sight()[2])
+        send(app, "chat.run_started", {"conversation_id": f"k{seen.split()[1]}", "model_id": "llama-swap/coder"})
+        settle()
+        assert place() == before and rows_in_sight()[2].property("busy") is True  # its dot, in the same row
+
+        # the answer ends: the list is read again, and the chat is the first of its day now - above what is in sight
+        client.chat_list = [chat(-1, id="k60", title="Чат 60"), *(c for c in client.chat_list if c["id"] != "k60")]
+        send(app, "chat.done", {"conversation_id": "k60", "message_id": None, "usage": {}, "stats": {}})
+        settle()
+        assert [c["id"] for c in app.chats][:2] == ["k60", "k0"] and place() == before
+        client.chat_list = [chat(-2, id="k99", title="Новый"), *client.chat_list[:5], *client.chat_list[6:]]
+        app.load_conversations()  # a chat made elsewhere comes, one is deleted: the same place
+        settle()
+        assert [c["id"] for c in app.chats][:2] == ["k99", "k60"] and len(app.chats) == 80 and place() == before
+        assert app.chat_list.rows == app.chats and view.property("count") == 80  # the rows are the chats, in order
+        whole = rows_in_sight()[1]  # (the first is half out of sight: a click would be scrolled to it)
+        click(window, whole)  # and a row opens its own chat
+        settle()
+        assert app.chats[[c["title"] for c in app.chats].index(said(whole))]["id"] == app.current
+        assert whole.property("selected") is True and place() == before
+
+        app.projects.openProject("p1")  # the project's sessions: the same kind of list
+        wait_until(lambda: not app.bg.busy and app.projects.currentId == "p1")
+        app.setMode("projects")
+        settle()
+        row = item_saying(window.contentItem(), "Сеанс проекта")
+        assert row is not None
+        click(window, row)
+        wait_until(lambda: not app.bg.busy and app.current == "s1")
+        assert app.showProjectChat and quick.warnings == []
     finally:
         quick.close()
 
@@ -5792,13 +7766,40 @@ def test_roles_in_the_window(app):
     assert ms.settings_of({**ms.BLANK, "roles": {"chat": ""}}, [], general=True) == {}
 
 
+def test_a_model_not_trained_to_fill_code_in_is_said_in_the_roles(app):
+    """Н4 (the live check of 2026-12-07): the model of «Дописывание кода» - the saved one when the roles are shown,
+    the one just chosen - is asked of the hub (its file's header); its words are said under the role. The choice
+    stays the person's: saved as chosen. Another role's model is not asked."""
+    words = "эта модель не обучена дописывать код; подойдёт, например, Qwen2.5-Coder"
+    app.client.fill_words = {"llama-swap/coder": words}
+    app.client.model_saved[""] = [{"roles": {"complete": "llama-swap/coder", "chat": "llama-swap/coder"}}]
+    app.load_models()
+    setup = app.model_setup
+    setup.open("*")
+    wait_until(lambda: not app.bg.busy and setup.general and not setup.loading)
+    rows_ = {r["id"]: r for r in setup.roleRows}
+    assert rows_["complete"]["warning"] == words and rows_["chat"]["warning"] == ""
+    setup.setRole("complete", "anthropic/claude-opus-5-5")
+    wait_until(lambda: not app.bg.busy)
+    assert {r["id"]: r for r in setup.roleRows}["complete"]["warning"] == ""
+    setup.setRole("complete", "llama-swap/coder")
+    wait_until(lambda: not app.bg.busy)
+    assert {r["id"]: r for r in setup.roleRows}["complete"]["warning"] == words
+    setup.setRole("edit", "llama-swap/coder")
+    setup.save()
+    wait_until(lambda: not app.bg.busy and not setup.dirty)
+    saved = next(c for c in reversed(app.client.model_calls) if c[0] == "save")
+    assert saved[2]["roles"]["complete"] == "llama-swap/coder"
+    assert set(app.client.fills) == {"llama-swap/coder", "anthropic/claude-opus-5-5"}
+
+
 def test_tuning_by_measurement_in_the_models_sheet(app):
     """«Модели → Запуск → Подбор по замерам» (15.2, D49): the line says what goes on - measuring, checking, waiting
     for the chats, queued - or what was found; the buttons ask the hub; a model tuned is said once."""
     from app.ui import model_setup as ms
 
     state = {"job": {"status": "idle", "queue": []}, "results": {}, "auto": True}
-    assert "замерит на этом компьютере" in ms.tune_text(state, "big")
+    assert "замерит скорость модели на этом компьютере" in ms.tune_text(state, "big")  # not «llama-bench» (193)
     measuring = {"status": "measuring", "model_id": "big", "done": 3, "total": 12}
     assert ms.tune_text({**state, "job": measuring}, "big") == "Замер настроек: 3 из 12…" + UNLOADED
     assert ms.tune_text({**state, "job": {"status": "waiting", "model_id": "big"}}, "big").startswith("Жду")
@@ -5810,6 +7811,9 @@ def test_tuning_by_measurement_in_the_models_sheet(app):
     game = {**held, "why": "busy", "card": {"kind": "game", "name": "Hades2"}}
     assert ms.tune_text({**state, "job": game}, "big") == (
         "Жду: на видеокарте игра Hades2 — замер начнётся, когда её закроют.")  # fmt: skip
+    drawing = {**held, "why": "busy", "card": {"kind": "drawing", "name": "Telegram"}}  # no game («Стабилизация», 11)
+    assert ms.tune_text({**state, "job": drawing}, "big") == (
+        "Жду: Telegram сейчас нагружает видеокарту — замер начнётся, когда нагрузка спадёт.")  # fmt: skip
     assert ms.tune_text({**state, "job": {**held, "why": "given"}}, "big").startswith("Жду: видеокарта отдана вам")
     assert ms.tune_text({**state, "job": {"status": "idle", "queue": ["big"]}}, "big") == "В очереди на замер."
     better = {"status": "better", "at": "2026-11-04T20:00:00Z", "before": {"tg": 40.2, "pp": 900.0},
@@ -5875,7 +7879,12 @@ def test_a_local_models_launch_in_the_window(app):
     # ВО16: a number of the command the hub did not read, a file not in UTF-8 - said beside the model's settings
     odd = {**big, "context": 0, "as_written": {"context": "32k"}, "unread": "-c 32k"}
     assert ms.launch_problem(big) == "" and "-c 32k" in ms.launch_problem(odd)
-    assert ms.launch_problem(odd, "config.yaml сохранён не в UTF-8").endswith("config.yaml сохранён не в UTF-8")
+    # (DirectorIssues 193б) the hub's word on the whole file in plain ones; the file by its name under «Подробнее»
+    whole = "config.yaml сохранён не в UTF-8 — AFO его не меняет; сохраните файл в UTF-8"
+    assert ms.launch_problem(odd, whole).endswith("файл настроек движка сохранён не в UTF-8 — AFO его не меняет; "
+                                                  "сохраните его в UTF-8")  # fmt: skip
+    more = ms.launch_problem_more(odd, whole, "C:/AFO/engines/llama-swap/config.yaml")
+    assert more == f"{whole}\nФайл настроек движка: C:/AFO/engines/llama-swap/config.yaml"
     assert ms.launch_problem({"problem": "команда записана в одну строку"}) == "команда записана в одну строку"
 
     app._set_models([*MODELS, {"id": "llama-swap/big", "model_ref": "big", "name": "Big", "locality": "local",
@@ -5904,15 +7913,19 @@ def test_a_local_models_launch_in_the_window(app):
     wait_until(lambda: not app.bg.busy and not setup.launchBusy)
     launched = next(c for c in reversed(app.client.model_calls) if c[0] == "launch")
     assert launched == ("launch", "big", {"context": 262144, "gpu_layers": "auto"})
-    assert "llama-swap перечитал" in setup.launchStatus and not setup.launchDirty
+    assert "движок перечитал настройки" in setup.launchStatus and not setup.launchDirty
     setup.trialLaunch()
     wait_until(lambda: not app.bg.busy and not setup.launchBusy)
-    assert "не запустилась — конфиг возвращён из config.yaml.bak-1" in setup.launchStatus
+    # (193б) llama-swap's word in plain ones, said once; the hub's own under «Подробнее»
+    assert setup.launchStatus == "Не ответила: модель не запустилась. Прежние настройки запуска возвращены"
+    assert setup.launchMore == "llama-swap: upstream command exited"
     gone = "копии прежних настроек (config.yaml.bak-1) уже нет — настройки модели остались как записаны"
     app.client.trial_llama_model = lambda model_id: {"ok": False, "error": "не поднялась", "not_restored": gone}
-    setup.trialLaunch()  # ВО15: nothing was put back - the sheet says so, in the hub's words
+    setup.trialLaunch()  # ВО15: nothing was put back - the sheet says so, in the hub's words - the copy's name aside
     wait_until(lambda: not app.bg.busy and not setup.launchBusy)
-    assert "не поднялась" in setup.launchStatus and gone in setup.launchStatus and setup.launchFailed
+    assert "не поднялась" in setup.launchStatus and setup.launchFailed
+    assert "копии прежних настроек уже нет — настройки модели остались как записаны" in setup.launchStatus
+    assert "config.yaml" not in setup.launchStatus and setup.launchMore == gone
     over = "≈ 23.4 ГБ видеопамяти из 15.9 (KV-кэш 19.1 ГБ) — не поместится в видеопамять: меньше контекст"
     app.client.trial_llama_model = lambda model_id: {"ok": True, "text": "на связи", "tok_s": 16.2, "seconds": 18.0,
                                                      "over": over}  # fmt: skip
@@ -6044,6 +8057,222 @@ def test_all_the_settings_into_a_file_and_back_after_a_look(app, tmp_path):
     assert not transfer.openFile((tmp_path / "models.json").as_uri()) and "Настройке моделей" in app.flashText
 
 
+def test_the_cross_the_trays_items_and_code_completion_go_with_the_file(app, tmp_path):
+    """The settings' audit (Н58, the window's part): the window's own yes/no settings - the cross hides the window in
+    the tray, the tray menu's items, code completion in the editor - did not go to another computer; now they are in
+    the file's window part and are loaded like the rest of it, each said «да»/«нет»."""
+    transfer = app.transfer_view
+    app.setCloseToTray(False)
+    app.setTrayItem("gpu", False)
+    app.editor.ghost.setEverywhere(False)
+    target = tmp_path / "all.json"
+    transfer.exportTo(target.as_uri())
+    wait_until(lambda: not app.bg.busy and target.exists())
+    saved = json.loads(target.read_text(encoding="utf-8"))
+    assert {k: saved["window"][k] for k in ("ui/close_to_tray", "tray/gpu", "tray/model", "editor/complete")} == {
+        "ui/close_to_tray": "false", "tray/gpu": "false", "tray/model": "true", "editor/complete": "false"}  # fmt: skip
+
+    app.setCloseToTray(True)  # this computer otherwise, then the file loaded
+    app.setTrayItem("gpu", True)
+    app.editor.ghost.setEverywhere(True)
+    saved["window"] = {"ui/close_to_tray": "false", "tray/gpu": "false", "tray/model": "true",
+                       "editor/complete": "false", "tray/quiet": "maybe"}  # fmt: skip
+    target.write_text(json.dumps(saved), encoding="utf-8")
+    assert transfer.openFile(target.as_uri())
+    wait_until(lambda: not transfer.busy and transfer.parts)
+    window = next(p for p in transfer.parts if p["id"] == "window")
+    assert {i["what"]: (i["actionText"], i["detail"]) for i in window["items"]} == {
+        "крестик прячет окно в трей": ("изменится", "нет"),
+        "в меню трея: «Видеокарта — моделям»": ("изменится", "нет"),
+        "в меню трея: загруженная модель": ("без изменений", "да"),
+        "в меню трея: тихие часы": ("пропущено", "неизвестное значение «maybe»"),
+        "дописывание кода в редакторе": ("изменится", "нет")}  # fmt: skip
+    transfer.apply()
+    wait_until(lambda: not app.bg.busy and not transfer.parts)
+    assert not app.closeToTray and app.trayItems["gpu"] is False and app.trayItems["model"] is True
+    assert not app.editor.ghost.everywhere and app.trayItems["quiet"] is True
+
+
+def test_the_transfer_sheet_says_what_the_file_carries_of_the_window(qapp):
+    """«План исправлений мелочей», step О9 (N5): the file's window part grew - the cross and the tray's menu, code
+    completion (Н58), the layout (25.4), what a new chat or task starts with - and «Перенос настроек» named only
+    «тема окна» of it. Its line says them now."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    def said(root):
+        for child in root.childItems():
+            text = child.property("text")
+            if isinstance(text, str) and text.startswith("Все настройки одним файлом"):
+                return text
+            if (found := said(child)) is not None:
+                return found
+        return None
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        sheet = quick.window.findChild(QObject, "settingsTransfer")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened"))
+        text = said(sheet.property("contentItem"))
+        assert text is not None
+        for word in ("тема", "раскладка", "крестик", "трея", "дописывание кода", "для новых чатов"):
+            assert word in text, word  # the old code: «тема окна» alone
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_settings_file_with_a_bom_is_read_a_huge_one_is_not_and_a_failed_write_keeps_the_old(app, tmp_path):
+    """The settings' audit (Н69): a file saved by PowerShell 5.1 or the old Notepad (UTF-8 with a BOM) was refused
+    in English («Unexpected UTF-8 BOM»); a file of any size was read and parsed on the window's thread; the export
+    was written over the old copy on the window's thread, and a write that failed half way left it cut short. Now a
+    BOM is read, a file over 20 MB is refused unread, and the export is written off the window's thread into a
+    «.part» file that takes the old one's place only when whole - a file held by another program stays as it was."""
+    transfer = app.transfer_view
+    target = tmp_path / "bom.json"
+    target.write_bytes(b"\xef\xbb\xbf" + json.dumps(app.client.export_settings()).encode())
+    assert transfer.openFile(target.as_uri()) and transfer.fileName == "bom.json"
+    wait_until(lambda: not app.bg.busy and transfer.parts)
+    transfer.close()
+
+    huge = tmp_path / "huge.json"
+    huge.write_bytes(b" " * (21 * 1024 * 1024))
+    assert not transfer.openFile(huge.as_uri()) and app.flashText == "Файл больше 20 МБ — это не файл настроек AFO"
+
+    out = tmp_path / "out.json"
+    out.write_text("старая копия", encoding="utf-8")
+    transfer.exportTo(out.as_uri())
+    wait_until(lambda: not app.bg.busy and app.flashText.startswith("Настройки записаны"))
+    assert json.loads(out.read_text(encoding="utf-8"))["kind"] == "localchat-settings"
+    assert sorted(p.name for p in tmp_path.glob("*.json*")) == ["bom.json", "huge.json", "out.json"]  # no «.part»
+    if os.name == "nt":  # held open by another program (an editor): Windows refuses to replace it
+        out.write_text("старая копия", encoding="utf-8")
+        with open(out, "rb"):
+            transfer.exportTo(out.as_uri())
+            wait_until(lambda: not app.bg.busy and app.flashError)
+        assert "занят другой программой" in app.flashText and out.read_text(encoding="utf-8") == "старая копия"
+        assert sorted(p.name for p in tmp_path.glob("*.json*")) == ["bom.json", "huge.json", "out.json"]
+    transfer.exportTo((tmp_path / "no such folder" / "x.json").as_uri())
+    wait_until(lambda: not app.bg.busy and app.flashError and app.flashText.startswith("Файл не записан"))
+
+
+def test_the_window_maximized_goes_to_the_file_and_back_as_it_is(qapp, tmp_path):
+    """The settings' audit (Н66): «окно во весь экран» was read from app.ini (the state at the last quit) and loaded
+    only into app.ini - a maximized window went to the file as «нет», and a file's «да» changed nothing, then the
+    quit wrote the real state over it. Now the window's own state goes out and comes in; a window hidden in the tray
+    comes maximized when it is shown."""
+    from PySide6.QtGui import QWindow
+
+    from app.ui.main import QuickApp
+
+    maximized = QWindow.Visibility.Maximized
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        transfer = app.transfer_view
+        quick.window.showMaximized()
+        wait_until(lambda: quick.window.visibility() == maximized)
+        target = tmp_path / "all.json"
+        transfer.exportTo(target.as_uri())
+        wait_until(lambda: not app.bg.busy and target.exists())
+        saved = json.loads(target.read_text(encoding="utf-8"))
+        assert saved["window"]["quick/maximized"] == "true"  # as the window is, not as app.ini had it
+
+        saved["window"] = {"quick/maximized": "false"}
+        target.write_text(json.dumps(saved), encoding="utf-8")
+        assert transfer.openFile(target.as_uri())
+        wait_until(lambda: not app.bg.busy and transfer.parts)
+        window = next(p for p in transfer.parts if p["id"] == "window")
+        assert [(i["what"], i["actionText"]) for i in window["items"]] == [("окно во весь экран", "изменится")]
+        transfer.apply()
+        wait_until(lambda: not app.bg.busy and not transfer.parts)
+        wait_until(lambda: quick.window.visibility() != maximized)
+
+        quick.quit_app = lambda: None  # (a hidden window with no tray quits AFO)
+        app.set_tray(True)  # the offscreen platform has no tray: as on the desktop
+        quick.window.hide()  # in the tray: it comes maximized when shown
+        saved["window"] = {"quick/maximized": "true"}
+        target.write_text(json.dumps(saved), encoding="utf-8")
+        assert transfer.openFile(target.as_uri())
+        wait_until(lambda: not app.bg.busy and transfer.parts)
+        transfer.apply()
+        wait_until(lambda: not app.bg.busy and not transfer.parts)
+        assert not quick.window.isVisible() and quick.maximized()  # shown maximized (show_window; offscreen Qt
+        # draws a shown window normal whatever its state, so that step is Windows' own)
+        quick.close()  # quit from the tray: the state to come is kept, not «not maximized» of a hidden window
+        assert quick.settings.value("quick/maximized") in (True, "true")
+    finally:
+        quick.close()
+
+
+def test_a_late_answer_about_one_file_never_lands_on_the_next(app, tmp_path):
+    """The settings' audit (Н64, «рядом» Р3, Р5): file A's look was slow, the sheet closed, file B opened - A's look
+    came last and its lines were shown while «Загрузить выбранное» sent B; a password's ticket that came after the
+    sheet closed stayed open ten minutes; an import that ended after B was opened closed B's sheet. Now each answer
+    belongs to the file it was asked for: a late one is dropped (a late ticket is locked at once), and a late import
+    still says what it loaded and reloads the window, but leaves the file open now alone."""
+    import threading
+
+    transfer, client = app.transfer_view, app.client
+    files = {}
+    for name, folder in (("A", r"C:\a"), ("B", r"C:\b")):
+        files[name] = tmp_path / f"{name}.json"
+        data = {"kind": "localchat-settings", "version": 1, "exported_at": name, "projects": [{"path": folder}]}
+        files[name].write_text(json.dumps(data), encoding="utf-8")
+    held = threading.Event()
+    look, unlock, load = client.preview_settings, client.unlock_connections, client.import_settings
+
+    def slow_look(data, parts, ticket=""):
+        if data.get("exported_at") == "A":
+            held.wait(5)
+        return look(data, parts, ticket)
+
+    client.preview_settings = slow_look
+    assert transfer.openFile(files["A"].as_uri())
+    transfer.close()  # the sheet closed while A's look is on its way
+    assert transfer.openFile(files["B"].as_uri())
+    wait_until(lambda: transfer.parts)
+    held.set()
+    wait_until(lambda: not app.bg.busy)
+    projects = next(p for p in transfer.parts if p["id"] == "projects")
+    assert [i["what"] for i in projects["items"]] == [r"C:\b"] and transfer.fileName == "B.json"
+
+    held.clear()  # a ticket asked for, the sheet closed before it came: locked at once
+    client.set_connections_password("пароль подключений")
+    client.unlock_connections = lambda password: (held.wait(5), unlock(password))[1]
+    transfer.unlock("пароль подключений")
+    transfer.close()
+    held.set()
+    wait_until(lambda: not app.bg.busy and ("lock", "ticket-1") in client.secret_calls)
+
+    held.clear()  # an import on its way, another file opened meanwhile: that file stays
+    client.preview_settings = look
+    client.import_settings = lambda data, parts, ticket="": (held.wait(5), load(data, parts, ticket))[1]
+    assert transfer.openFile(files["A"].as_uri())
+    wait_until(lambda: not app.bg.busy and transfer.parts)
+    finished = []
+    transfer.finished.connect(lambda: finished.append(True))
+    transfer.apply()
+    assert transfer.openFile(files["B"].as_uri())
+    held.set()
+    wait_until(lambda: not app.bg.busy and app.flashText.startswith("Настройки загружены"))
+    assert transfer.fileName == "B.json" and transfer.parts and finished == []
+
+
+def test_a_task_paused_before_the_hub_restarted_is_shown_paused(app):
+    """The agents' audit, #8, the window's part: which tasks are paused the window knew from the events it had heard
+    and from a task it had opened - after a restart of the hub, or of the window, a paused task in the list read
+    «идёт». The hub's list says it now."""
+    app.client.run_list = [{**AUTO_RUN, "paused": 1}, {**AUTO_RUN, "id": "auto2"}]
+    app.autonomy_view.load()
+    wait_until(lambda: len(app.autonomy_view.tasks) == 2)
+    assert [(t["id"], t["status"]) for t in app.autonomy_view.tasks] == [("auto1", "paused"), ("auto2", "running")]
+
+
 def test_the_agent_modes_rows():
     from app.ui import autonomy as au
 
@@ -6127,7 +8356,7 @@ def test_the_agent_mode_in_the_window(qapp):
         run = next(r for r in view._runs if r["id"] == "auto1")
         run["detail"] = "llama-swap: HTTP 400: request (15961 tokens) exceeds the available context size (8192 tokens)"
         assert view.task["detailPlain"].startswith("Разговор не помещается в модель — ")
-        assert "Запуск в llama-swap → Контекст" in view.task["detailPlain"]
+        assert "Запуск модели → Контекст" in view.task["detailPlain"]  # the card's name (193)
         run["detail"] = ""
         assert view.task["detailPlain"] == ""
         assert quick.window.findChild(QObject, "agentQuestion").property("visible")
@@ -6205,6 +8434,8 @@ def test_the_agents_memory_in_the_window(qapp):
 
     rows_ = memory_view.fact_rows(FakeClient().fact_list)
     assert rows_[0]["meta"].startswith("отчёты · агент · ") and rows_[1]["meta"].startswith("вы · ")
+    kept_in_chat = {**FakeClient().fact_list[0], "source": "chat:c1"}  # (К4) a plain chat's model kept it
+    assert memory_view.fact_rows([kept_in_chat])[0]["meta"].startswith("отчёты · чат · ")
     assert memory_view.skill_rows(FakeClient().skill_list)[0]["steps"] == "1. Прочитать" + chr(10) + "2. Посчитать"
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
     try:
@@ -6233,8 +8464,66 @@ def test_the_agents_memory_in_the_window(qapp):
         quick.close()
 
 
-def test_folders_and_sites_for_the_agent_in_the_window(qapp, tmp_path):
+def test_a_fact_typed_stays_until_the_hub_has_kept_it(qapp):
+    """«План исправлений мелочей», step О9 (N5): «Запомнить» emptied its field at once - a fact the hub refused went
+    with its words - and it was on with nothing typed. Now it is off till something is typed, Enter in an empty field
+    does nothing, and the field empties only once the hub has kept that fact (another one typed meanwhile stays)."""
+    import threading
+
     from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        keeps = client.add_fact
+        client.add_fact = lambda text, about="", personal=False: (_ for _ in ()).throw(HubError("база занята"))
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        sheet = quick.window.findChild(QObject, "memorySheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+        field = quick.window.findChild(QObject, "memoryNewFact")
+        button = quick.window.findChild(QObject, "memoryAdd")
+        assert not button.property("enabled")  # the old code: on with nothing typed
+        click(quick.window, field)
+        typed(quick.window, [Qt.Key.Key_Space, Qt.Key.Key_Return])  # a space is nothing to keep
+        assert not button.property("enabled") and not app.bg.busy and client.memory_calls == []
+
+        field.setProperty("text", "Сервер — на 8000")
+        assert button.property("enabled")
+        click(quick.window, button)
+        wait_until(lambda: not app.bg.busy and app.flashError)
+        assert app.flashText == "Не запомнено: база занята"
+        assert field.property("text") == "Сервер — на 8000"  # the old code: emptied, the words gone
+
+        let_go = threading.Event()
+
+        def slow(text, about="", personal=False):
+            let_go.wait(10)
+            return keeps(text, about, personal)
+
+        client.add_fact = slow
+        click(quick.window, button)
+        field.setProperty("text", "Отчёты — в D:\\Отчёты")  # another fact typed while the first is on its way
+        let_go.set()
+        wait_until(lambda: not app.bg.busy and client.memory_calls)
+        assert client.memory_calls == [("add", "Сервер — на 8000", False)]
+        assert field.property("text") == "Отчёты — в D:\\Отчёты"
+        click(quick.window, field)
+        typed(quick.window, [Qt.Key.Key_Return])  # Enter keeps it; kept, the field empties
+        wait_until(lambda: not app.bg.busy and len(client.memory_calls) == 2)
+        QApplication.processEvents()
+        assert client.memory_calls[1] == ("add", "Отчёты — в D:\\Отчёты", False) and field.property("text") == ""
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_folders_and_sites_for_the_agent_in_the_window(qapp, tmp_path):
+    from PySide6.QtCore import Q_ARG, QMetaObject, QObject
 
     from app.ui.main import QuickApp
 
@@ -6265,8 +8554,7 @@ def test_folders_and_sites_for_the_agent_in_the_window(qapp, tmp_path):
         wait_until(lambda: not app.bg.busy and view.accessFolders[-1].get("cloud"))
         assert view.accessFolders[-1]["write"]  # the folder's writing kept
         switch = quick.window.findChild(QObject, "accessScreenCloud")
-        switch.toggle()
-        QMetaObject.invokeMethod(switch, "toggled")
+        QMetaObject.invokeMethod(switch, "switched", Q_ARG(bool, True))
         wait_until(lambda: not app.bg.busy and view.screenCloud)
         assert client.access_calls[-1] == {"screen_cloud": True}
         view.newTask()
@@ -6289,6 +8577,141 @@ def test_folders_and_sites_for_the_agent_in_the_window(qapp, tmp_path):
         assert client.auto_calls[0][1]["screen_cloud"] is None  # not said: the switch, as the hub has it
         for _ in range(10):
             QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+class SlowAccess(FakeClient):
+    """«Папки и сайты для агента» of a hub that may not answer a read (`down`), may hold a change until `held` is set,
+    may refuse the sites, and keeps a folder's path as the real hub does - with Windows' backslashes."""
+
+    def __init__(self, folder: str):
+        super().__init__()
+        self.access = {"folders": [{"path": folder, "write": False}], "domains": ["pypi.org"],
+                       "default_domains": ["pypi.org"], "screen_cloud": False}  # fmt: skip
+        self.down = False
+        self.held = None  # a threading.Event: a change waits for it
+        self.refuse = ""  # the hub's refusal of a list of sites
+
+    def agent_access(self):
+        if self.down:
+            raise HubError("хаб не отвечает (ConnectError)")
+        return super().agent_access()
+
+    def set_agent_access(self, **changes):
+        if self.held is not None:
+            self.held.wait(5)
+        if "domains" in changes and self.refuse:
+            raise HubError(self.refuse)
+        if "folders" in changes:
+            changes = {"folders": [{**f, "path": os.path.normpath(f["path"])} for f in changes["folders"]]}
+        return super().set_agent_access(**changes)
+
+
+def test_the_agents_folders_change_only_once_read_and_one_at_a_time(qapp, tmp_path):
+    """The settings' audit (Н5, Н40, «рядом» 7): the window sent the whole list from its own copy. Opened while the
+    hub had not answered, «Добавить папку…» replaced the saved folders with one, «Сохранить сайты» with none; two
+    quick changes - the second was built before the answer to the first and undid it; a folder chosen again came as
+    D:/Docs against the hub's D:\\Docs - a second entry; the hub's «agent.access» was not heard. Now nothing changes
+    until the hub's list is read (the sheet says so), changes go one at a time on the hub's latest answer, a folder
+    already there is not sent again, «agent.access» reads the list again, «Список сайтов сохранён» comes with the
+    hub's answer, not before, and the sheet says «Сохраняю…» meanwhile."""
+    import threading
+
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        kept = tmp_path / "kept"
+        kept.mkdir()
+        client = SlowAccess(str(kept))
+        client.down = True
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.autonomy_view
+        sheet = quick.window.findChild(QObject, "agentAccessSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+        view.addFolder((tmp_path / "new").as_uri())  # not read: nothing changes, and the sheet says why
+        view.setDomains("")
+        wait_until(lambda: not app.bg.busy)
+        assert client.access_calls == [] and app.flashText != "Список сайтов сохранён"
+        assert not view.accessLoaded and view.accessNote.startswith("Хаб не ответил — папки и сайты не прочитаны")
+        assert quick.window.findChild(QObject, "accessNotRead").property("visible")
+        assert not quick.window.findChild(QObject, "accessAddFolder").property("enabled")
+
+        client.down = False
+        send(app, "agent.access", {})  # the hub says its list changed: read again
+        wait_until(lambda: view.accessLoaded and view.accessFolders)
+        assert view.accessNote == "" and quick.window.findChild(QObject, "accessAddFolder").property("enabled")
+        view.addFolder(kept.as_uri())  # the same folder, as the dialog gives it: not a second entry
+        wait_until(lambda: not app.bg.busy)
+        assert client.access_calls == [] and len(view.accessFolders) == 1
+
+        client.held = threading.Event()  # two quick changes: the second on the hub's answer to the first
+        path = view.accessFolders[0]["path"]
+        view.setFolderWrite(path, True)
+        view.setFolderCloud(path, True)
+        assert view.accessBusy
+        client.held.set()
+        wait_until(lambda: not app.bg.busy and not view.accessBusy and len(client.access_calls) == 2)
+        assert client.access["folders"] == [{"path": str(kept), "write": True, "cloud": True}]
+
+        client.held = threading.Event()  # the sites: said saved when the hub has them
+        view.setDomains("pypi.org, docs.python.org")
+        assert app.flashText != "Список сайтов сохранён" and view.accessBusy
+        client.held.set()
+        wait_until(lambda: not app.bg.busy and not view.accessBusy)
+        assert app.flashText == "Список сайтов сохранён" and client.access["domains"] == ["pypi.org", "docs.python.org"]
+        client.held, client.refuse = None, "«пример.рф» — не адрес сайта"
+        view.setDomains("пример.рф")
+        wait_until(lambda: not app.bg.busy and app.flashError)
+        assert app.flashText == "Не сохранено: «пример.рф» — не адрес сайта"
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_sites_typed_stay_while_the_agent_works(qapp):
+    """The settings' audit (Н36, the sites): the list of sites was redrawn from the hub's copy on every start and end
+    of any agent's task - what was being typed snapped back. Now only a change of the list itself redraws it, and not
+    over what is being typed; «Сохранить сайты» shows the list as the hub keeps it."""
+    from PySide6.QtCore import Q_ARG, QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.autonomy_view
+        sheet = quick.window.findChild(QObject, "agentAccessSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and view.accessFolders)
+        area = quick.window.findChild(QObject, "accessDomains")
+        assert area.property("text") == "pypi.org"
+        QMetaObject.invokeMethod(area, "insert", Q_ARG(int, 0), Q_ARG(str, "api.x.example\n"))
+        send(app, "run.started", {"run": dict(RUN)})  # any task starts: the hub's lists are read again
+        send(app, "run.finished", {"run": dict(RUN)})
+        wait_until(lambda: not app.bg.busy)
+        for _ in range(10):
+            QApplication.processEvents()
+        assert area.property("text") == "api.x.example\npypi.org"
+        client.access = {**client.access, "folders": []}  # another window took a folder away: the list follows
+        send(app, "agent.access", {})
+        wait_until(lambda: not app.bg.busy and view.accessFolders == [])
+        assert area.property("text") == "api.x.example\npypi.org"  # what is typed stays
+        view.setDomains(area.property("text"))
+        wait_until(lambda: not app.bg.busy and client.access["domains"] == ["api.x.example", "pypi.org"])
+        assert area.property("text") == "api.x.example\npypi.org"
         assert quick.warnings == []
     finally:
         quick.close()
@@ -6482,6 +8905,52 @@ def test_schedules_in_the_window(qapp, tmp_path):
         quick.close()
 
 
+def test_a_refused_quiet_hour_does_not_hold_the_rest(qapp):
+    """The settings' audit (Н35, Н36 - the quiet hours): «abc» in «с» was refused and stayed in the field, and every
+    later change - the other field, «вкл/выкл» - sent it again and was refused with the words about «с»; and a
+    schedule's event redrew the fields over what was being typed. Now «вкл/выкл» sends the saved times, a refusal puts
+    the saved time back into the field, and only a change of the quiet hours themselves redraws the fields."""
+    from PySide6.QtCore import Q_ARG, QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        schedules = app.schedules_view
+        sheet = quick.window.findChild(QObject, "settingsAgent")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and schedules.quiet.get("from"))
+        start = quick.window.findChild(QObject, "quietFrom")
+        assert start.property("text") == "23:00"
+
+        def typed(text: str) -> None:  # as typing does: the field's binding stays
+            QMetaObject.invokeMethod(start, "remove", Q_ARG(int, 0), Q_ARG(int, len(start.property("text"))))
+            QMetaObject.invokeMethod(start, "insert", Q_ARG(int, 0), Q_ARG(str, text))
+
+        typed("22:3")
+        send(app, "schedule.started", {"schedule": {"title": "Счета"}})  # a schedule fires meanwhile
+        wait_until(lambda: not app.bg.busy)
+        for _ in range(10):
+            QApplication.processEvents()
+        assert start.property("text") == "22:3"  # what is being typed stays
+        typed("abc")
+        QMetaObject.invokeMethod(start, "editingFinished")  # the field left: refused
+        wait_until(lambda: not app.bg.busy and app.flashError)
+        wait_until(lambda: start.property("text") == "23:00")  # the saved time is back in the field
+        typed("abc")
+        switch = quick.window.findChild(QObject, "quietEnabled")
+        QMetaObject.invokeMethod(switch, "switched", Q_ARG(bool, False))  # off: the saved times go, not «abc»
+        wait_until(lambda: not app.bg.busy and schedules.quiet["enabled"] is False)
+        assert client.quiet == {"enabled": False, "from": "23:00", "to": "08:00"}
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_agents_mailbox_in_the_window(qapp):
     from PySide6.QtCore import QMetaObject, QObject
 
@@ -6582,6 +9051,20 @@ def test_the_agents_api_keys_in_the_window(qapp):
         quick.close()
 
 
+def test_a_saved_agent_key_is_named_as_the_hub_keeps_it(app):
+    """The settings' audit («рядом» 3 by Н6): the flash said the name as typed («weather-api»), while the hub keeps
+    it as «weather_api» - the name the agent must give; now it says the hub's."""
+    client, conns, keys = app.client, app.connections, app.agent_keys
+    client.set_agent_key = lambda name, body, ticket: FakeClient.set_agent_key(client, name.replace("-", "_"), body,
+                                                                              ticket)  # fmt: skip
+    wait_until(lambda: conns.state == "new")
+    conns.createPassword("секрет-1", "секрет-1")
+    wait_until(lambda: conns.state == "open" and not app.bg.busy)
+    keys.save("Weather-API", "api.weather.example", "", "", "w-1")
+    wait_until(lambda: keys.items and not app.bg.busy)
+    assert app.flashText == "Ключ «weather_api» сохранён в хабе"
+
+
 def test_a_coordinators_board_in_the_window(qapp):
     """16.4 (D50): the open coordinator's tasks - a bar over the composer, what waits for the user first; the board
     with each task's agent, model, status, time, cost and check; its tasks' requests show on its card."""
@@ -6659,7 +9142,7 @@ def test_the_composers_menus_open_at_their_chips_after_the_window_changed(qapp):
     edge): a menu's place was a binding worked out when its anchor changed - opened again from the same chip after
     the window changed size, it came where the chip had been. Now each opening works it out; the menu stays in the
     window, and below its chip when there is no room above."""
-    from PySide6.QtCore import QObject, QPointF
+    from PySide6.QtCore import QMetaObject, QObject, QPointF
 
     from app.ui.main import QuickApp
 
@@ -6683,7 +9166,12 @@ def test_the_composers_menus_open_at_their_chips_after_the_window_changed(qapp):
         app.newChat()
         pump()
 
+        params = window.findChild(QObject, "chatParamsPanel")  # «Глубина» and the rights are in «Параметры» (Д4.4)
+
         def chips():
+            if not params.property("visible"):
+                QMetaObject.invokeMethod(params, "open")
+                pump()
             return {c.property("text"): c for c in walk(window.contentItem())
                     if c.metaObject().className().startswith("Chip") and c.isVisible()}  # fmt: skip
 
@@ -6782,10 +9270,15 @@ def test_every_popup_and_sheet_stays_inside_a_small_window(qapp):
         quick.close()
 
 
-def test_the_settings_are_a_button_and_a_sheet_for_each_category(qapp):
-    """2026-11-05 (the user's word: «сделай кнопку и отдельную окну для каждого категории»): «Настройки» lists the
-    categories, each with how it stands now; a category opens a sheet of its own, whose arrow goes back to the list."""
-    from PySide6.QtCore import QMetaObject, QObject
+def test_the_settings_are_one_window_in_the_middle_with_their_sections_on_the_left(qapp):
+    """Д2.1 (the user's word: «когда я нажимаю на настройки оно открывается на противоположном боковом части программы
+    нужно всплывающий окно»): the settings are one window in the middle, on frozen glass; its sections on the left, in
+    their order, a dot by the one that wants the person; a section is a page of the same window - the window stays,
+    the page changes. The names stay: `openUi("settings-…")`, `openUi("connections")`. The keys shown in
+    «Подключения» are locked as soon as another section is chosen, not only when the window closes. Esc closes it;
+    opened again, it shows the section seen last."""
+    from PySide6.QtCore import QObject, Qt
+    from PySide6.QtTest import QTest
 
     from app.ui.main import QuickApp
 
@@ -6793,38 +9286,370 @@ def test_the_settings_are_a_button_and_a_sheet_for_each_category(qapp):
     try:
         app = quick.controller
         client = FakeClient()
+        client.password = "secret"
         client.started.update(llama_swap_config="D:/swap/config.yaml", llama_swap_config_found=False,
                               llama_swap_config_source="chosen", llama_swap_script_source="default")  # fmt: skip
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy and app.autostart.get("llama_swap_config"))
+        quick.window.show()
+        quick.window.requestActivate()
         app.openUi("settings")
-        menu = quick.window.findChild(QObject, "settingsSheet")
-        wait_until(lambda: menu.property("opened"))
+        win = quick.window.findChild(QObject, "settingsWindow")
+        wait_until(lambda: win.property("opened"))
+        # in the middle across; its top where the tallest one's would be - a page's height moves its bottom (Д2.7)
+        middle, top = win.property("x") + win.property("width") / 2, win.property("y")
+        assert abs(middle - quick.window.width() / 2) <= 1
+        assert abs(top - (quick.window.height() - win.property("tallest")) / 2) <= 1
+        assert item_named(win.property("background"), "frost") is not None
         names = ("look", "models", "connections", "agent", "startup", "hub", "transfer", "about")
-        found = {name: item_named(menu.property("contentItem"), f"settings_{name}") for name in names}
+        nav = item_named(win.property("contentItem"), "settingsNav")
+        found = {name: item_named(nav, f"settings_{name}") for name in names}
         assert all(found.values()), found
-        assert found["look"].property("summary") == "Русский · Как в системе"
-        assert found["models"].property("summary").startswith("Подбор: Баланс")
-        assert found["agent"].property("summary").endswith("тихие часы 23:00–08:00")
-        startup = found["startup"]
-        assert startup.property("warn") and startup.property("summary") == "llama-swap: файла нет — укажите, где он"
-        from common import __version__
+        assert [found[n].property("y") for n in names] == sorted(found[n].property("y") for n in names)
+        assert found["startup"].property("warn") and not found["look"].property("warn")  # llama-swap's file: not there
+        look = quick.window.findChild(QObject, "settingsLook")
+        wait_until(lambda: look.property("opened"))  # the first section, the window opened with no page asked for
+        assert found["look"].property("chosen")
+        click(quick.window, found["hub"])  # a section: the same window, its page changes
+        hub = quick.window.findChild(QObject, "settingsHub")
+        wait_until(lambda: hub.property("opened"))
+        assert win.property("opened") and not look.property("visible") and hub.property("visible")
+        assert found["hub"].property("chosen") and not found["look"].property("chosen")
+        assert not item_named(hub, "sheetBack").property("visible")  # a section: no arrow back
+        app.openUi("connections")  # the connections are a section of the same window
+        conns = quick.window.findChild(QObject, "connectionsSheet")
+        wait_until(lambda: conns.property("opened") and app.connections.state == "locked")
+        app.connections.unlock("secret")
+        wait_until(lambda: client.ticket == "ticket-1" and app.connections.state == "open")
+        click(quick.window, found["agent"])  # another section: the keys are locked at once
+        wait_until(lambda: ("lock", "ticket-1") in client.secret_calls)
+        assert win.property("opened")
+        QTest.keyClick(quick.window, Qt.Key.Key_Escape)
+        wait_until(lambda: not win.property("visible"))
+        app.openUi("settings")  # again: the section seen last
+        agent = quick.window.findChild(QObject, "settingsAgent")
+        wait_until(lambda: agent.property("opened"))
+        app.openUi("settings-tray")  # the old name: «Запуск и трей» (Д2.3)
+        wait_until(lambda: quick.window.findChild(QObject, "settingsStartup").property("opened"))
+        assert not agent.property("visible")
+        assert quick.warnings == []
+    finally:
+        quick.close()
 
-        assert found["about"].property("summary") == f"AFO {__version__} · обновления"
-        found["about"].clicked.emit()  # a category: the list goes, its own sheet comes
-        about = quick.window.findChild(QObject, "settingsAbout")
-        wait_until(lambda: about.property("opened") and not menu.property("visible"))
-        assert item_named(about.property("contentItem"), "releaseCheck") is not None
-        back = item_named(about.property("contentItem"), "sheetBack")
+
+def items_below(root):
+    """Every item below `root`, through the visual tree."""
+    found = []
+    for child in root.childItems():
+        found.append(child)
+        found += items_below(child)
+    return found
+
+
+def scene_box(item):
+    return item.mapRectToScene(QRectF(0, 0, item.width(), item.height()))
+
+
+def test_a_setting_is_one_row_its_name_on_the_left_its_control_on_the_right(qapp):
+    """Design.md, Д2.2 (З10: a settings' page was two to four lines, and grey paragraphs of up to six lines under
+    them): a setting is a row of one look - its name on the left, its control on the right, one line under the name
+    says what it does; a longer word waits under «Подробнее» and opens there at a click. The rows stand in cards; no
+    grey paragraph is left between them - more than one line is said only in a row that holds a list or a status
+    under its words, or in a «Подробнее» opened."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        quick.window.show()
+        quick.window.requestActivate()
+        for name in ("settingsLook", "settingsModels", "connectionsSheet", "settingsAgent", "settingsHub",
+                     "settingsTransfer", "settingsAbout"):  # fmt: skip
+            page = quick.window.findChild(QObject, name)
+            QMetaObject.invokeMethod(page, "open")
+            wait_until(lambda p=page: p.property("opened") and not app.bg.busy)
+            quick.window.grabWindow()
+            everything = items_below(page)
+            rows = [i for i in everything if i.property("settingRow") and i.isVisible()]
+            assert len(rows) >= 2, name  # the old code: no rows - a column of titles, switches and paragraphs
+            for row in rows:
+                hint = row.property("hint")
+                if hint:
+                    line = item_saying(row, hint)
+                    assert line.property("lineCount") == 1, (name, hint)
+                control = item_named(row, "rowControl")
+                if not row.property("title") or control is None or row.property("below") or control.width() == 0:
+                    continue
+                title, place, box = item_saying(row, row.property("title")), scene_box(control), scene_box(row)
+                assert abs(place.right() - (box.right() - 16)) <= 1, (name, row.property("title"))
+                assert abs(scene_box(title).left() - (box.left() + 16)) <= 1, (name, row.property("title"))
+                assert scene_box(title).right() <= place.left(), (name, row.property("title"))
+            wide = [i for i in everything if i.isVisible() and i.metaObject().className().startswith("QQuickText")
+                    and (i.property("lineCount") or 0) > 1]  # fmt: skip
+            for text in wide:
+                owner = text.parentItem()
+                while owner is not None and not (owner.property("settingRow") and owner.property("below")):
+                    owner = owner.parentItem()
+                assert owner is not None, (name, text.property("text")[:60])
+        models = quick.window.findChild(QObject, "settingsModels")
+        QMetaObject.invokeMethod(models, "open")
+        wait_until(lambda: models.property("opened"))
+        row = next(i for i in items_below(models) if i.property("title") == "Видеопамять, ГБ")
+        more, height = item_named(row, "rowMoreText"), row.height()
+        assert not more.isVisible() and row.property("more").startswith("Сколько памяти локальная модель не займёт")
+        click(quick.window, item_named(row, "rowMore"))
+        wait_until(lambda: more.isVisible())
+        quick.window.grabWindow()  # offscreen, the window lays its items out when it is drawn
+        assert more.property("text") == row.property("more") and row.height() > height
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_settings_sections_are_those_of_the_plan_and_login_is_said_once(qapp, tmp_path):
+    """Design.md, Д2.3: the sections are «Вид», «Модели», «Подключения», «Агент», «Запуск и трей», «Хаб и хранение»,
+    «Перенос», «О программе» - «Запуск» and «Трей и видеокарта» are one page, and «Запускать AFO при входе» is on it
+    once (З9: it was in both). «Вид» has «Движение»: as the system says, on, off - the window's moves follow at once,
+    not after the window opens again, and the choice is kept in app.ini and goes with «Перенос настроек»."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        quick.window.show()
+        quick.window.requestActivate()
+        app.openUi("settings")
+        win = quick.window.findChild(QObject, "settingsWindow")
+        wait_until(lambda: win.property("opened"))
+        quick.window.grabWindow()
+        nav = item_named(win.property("contentItem"), "settingsNav")
+        entries = sorted((i for i in items_below(nav) if i.objectName().startswith("settings_")), key=lambda i: i.y())
+        assert [e.property("text") for e in entries] == ["Вид", "Модели", "Подключения", "Агент", "Запуск и трей",
+                                                         "Хаб и хранение", "Перенос", "О программе"]  # fmt: skip
+        app.openUi("settings-tray")  # the old name leads to the page that took it in
+        startup = quick.window.findChild(QObject, "settingsStartup")
+        wait_until(lambda: startup.property("opened"))
+        pages = [i for i in quick.window.findChildren(QQuickItem) if i.property("navName") is not None]
+        login = [i for page in pages for i in items_below(page) if i.objectName() in ("autostartLogin", "trayLogin")]
+        assert len(login) == 1  # the old code: «Запуск» and «Трей и видеокарта» had one each
+        for name in ("closeToTray", "trayItem_projects", "autostartLlamaSwap", "gpuSummary"):
+            assert item_named(startup, name) is not None, name
+
+        look = quick.window.findChild(QObject, "settingsLook")
+        QMetaObject.invokeMethod(look, "open")
+        wait_until(lambda: look.property("opened"))
+        motion, theme = item_named(look, "motion"), quick.theme
+        assert motion is not None and motion.property("value") == theme.property("motion") == "system"
+        click(quick.window, item_saying(motion, "Нет"))
+        wait_until(lambda: theme.property("still"))
+        assert theme.property("move").property("normal") == 0 and app.settings.value("ui/motion") == "off"
+        assert motion.property("value") == "off"
+        menu = quick.window.findChild(QObject, "chatModeMenu")  # at once, in this window: nothing moves
+        QMetaObject.invokeMethod(menu, "open")
+        QApplication.processEvents()
+        assert menu.property("opacity") == 1
+        QMetaObject.invokeMethod(menu, "close")
+        wait_until(lambda: not menu.property("visible"))
+        click(quick.window, item_saying(motion, "Есть"))
+        wait_until(lambda: not theme.property("still"))
+        assert theme.property("move").property("normal") == 200 and app.settings.value("ui/motion") == "on"
+
+        app.setMotion("off")
+        target = tmp_path / "all.json"
+        app.transfer_view.exportTo(target.as_uri())
+        wait_until(lambda: not app.bg.busy and target.exists())
+        assert json.loads(target.read_text(encoding="utf-8"))["window"]["ui/motion"] == "off"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_what_a_section_leads_to_is_a_page_of_the_same_window_with_an_arrow_back(qapp):
+    """Design.md, Д2.4: «Настройка моделей», «Установка моделей», the first-run wizard, «Программы для агента»,
+    «Папки и сайты», «Проверка системы» and «Загрузка настроек» slid in from the right over the settings, which closed
+    first. Now each is a page of the settings window - opened from its section's row or from elsewhere (the model
+    picker, the first run, an error) - its section lit on the left and an arrow back to it; the window never closes
+    on the way. The texts the person reads say no development words (З12: «этап 9», «(L0)»)."""
+    from PySide6.QtCore import SIGNAL, QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+    from app.ui.model_setup import BUDGETS, ROLES
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        quick.window.show()
+        quick.window.requestActivate()
+        win = quick.window.findChild(QObject, "settingsWindow")
+        area = item_named(win.property("contentItem"), "settingsArea")
+        nav = item_named(win.property("contentItem"), "settingsNav")
+        models = quick.window.findChild(QObject, "settingsModels")
+        QMetaObject.invokeMethod(models, "open")
+        wait_until(lambda: models.property("opened"))
+        closings = []
+        QObject.connect(win, SIGNAL("closed()"), lambda: closings.append(True))  # the old way closed it first
+        click(quick.window, item_named(models, "openModelSettings"))  # a section's row: the page in the same window
+        nested = quick.window.findChild(QObject, "modelsSheet")
+        wait_until(lambda: nested.property("opened"))
+        assert win.property("opened") and closings == [] and not models.property("visible")
+        assert item_named(nav, "settings_models").property("chosen")  # its section is lit
+        back = item_named(nested, "sheetBack")
         assert back.property("visible")
-        back.clicked.emit()
-        wait_until(lambda: menu.property("opened") and not about.property("visible"))
-        assert not item_named(menu.property("contentItem"), "sheetBack").property("visible")  # the list: no arrow
-        found["connections"].clicked.emit()  # this one is the connections' own sheet
-        wait_until(lambda: quick.window.findChild(QObject, "connectionsSheet").property("opened"))
-        QMetaObject.invokeMethod(quick.window.findChild(QObject, "connectionsSheet"), "close")
-        for _ in range(10):
+        click(quick.window, back)
+        wait_until(lambda: models.property("opened") and not nested.property("visible"))
+        assert win.property("opened") and closings == []
+
+        for ui, name, section in (("model-settings", "modelsSheet", "models"),
+                                  ("install-models", "installSheet", "models"),
+                                  ("setup", "wizardSheet", "models"), ("programs", "programsSheet", "agent"),
+                                  ("agent-access", "agentAccessSheet", "agent"), ("check-system", "checkSheet", "hub"),
+                                  ("transfer", "transferSheet", "transfer")):  # fmt: skip
+            app.openUi(ui)  # from elsewhere: the same window, at the page
+            page = quick.window.findChild(QObject, name)
+            wait_until(lambda p=page: p.property("opened"))
+            assert win.property("opened"), name
+            assert page.parentItem() == area and page.property("width") == area.property("width"), name
+            assert item_named(nav, f"settings_{section}").property("chosen"), name
+            assert item_named(page, "sheetBack").property("visible"), name
+        assert closings == []
+        QMetaObject.invokeMethod(win, "close")
+        wait_until(lambda: closings == [True])  # the ear hears a closing: none came before
+        assert not [hint for _role, _name, hint in ROLES if "этап" in hint]
+        assert not [label for _name, label in BUDGETS if "(L" in label]
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_stopping_the_hub_is_a_red_card_at_the_bottom_and_asks_first(qapp):
+    """Design.md, Д2.5 (З11): «Остановить хаб и выйти» stood among «Обновить» and «Выгрузить» in the hub's card. Now
+    it is a card of its own, the last on «Хаб и хранение», its heading and outline in the error colour; its button
+    asks before anything stops, and «Нет» leaves everything as it was."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    class Stopping(FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.shutdowns: list[bool] = []
+
+        def shutdown(self, everything: bool = False):
+            self.shutdowns.append(everything)
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = Stopping()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        quick.window.show()
+        hub = quick.window.findChild(QObject, "settingsHub")
+        QMetaObject.invokeMethod(hub, "open")
+        wait_until(lambda: hub.property("opened"))
+        quick.window.grabWindow()
+        card = item_named(hub, "dangerCard")
+        assert card is not None and card.property("danger")
+        cards = [i for i in items_below(hub) if i.property("danger") is not None and i.property("visible")]
+        assert max(cards, key=lambda c: scene_box(c).y()) == card  # the last on the page
+        stop = item_named(card, "hubStop")
+        assert stop.property("kind") == "danger"
+        stops = [i for i in items_below(hub) if i.property("text") == "Остановить…" and i.property("kind") is not None]
+        assert stops == [stop]  # not also among the ordinary buttons
+        click(quick.window, stop)
+        wait_until(lambda: (app.question or {}).get("title") == "Остановить хаб?")
+        app.answer(False)
+        for _ in range(20):
             QApplication.processEvents()
+        assert not app.quitting and not client.shutdowns and hub.property("opened")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_settings_search_finds_a_row_by_its_name_or_its_words_and_opens_it(qapp):
+    """Design.md, Д2.6: a search over the sections. Typed in, the list shows what is found in place of the sections -
+    a page by its title, a row by its name, then by its line and its «Подробнее», each with where it is; a row hidden
+    by its state is not found («Сменить пароль» while the connections are not open). A click opens the page at the
+    row, lit for a moment; Enter opens the first; Esc empties the field and the sections come back, the window
+    stays."""
+    from PySide6.QtCore import QEvent, QObject, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        quick.window.show()
+        quick.window.requestActivate()
+        app.openUi("settings")
+        win = quick.window.findChild(QObject, "settingsWindow")
+        wait_until(lambda: win.property("opened"))
+        nav = item_named(win.property("contentItem"), "settingsNav")
+        field = item_named(nav, "settingsSearch")
+        assert field is not None  # the old code: no search
+        found = item_named(win.property("contentItem"), "settingsFound")
+
+        def search(text):
+            click(quick.window, field)
+            QTest.keyClick(quick.window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+            for char in text:  # typed over what was chosen
+                for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+                    QApplication.sendEvent(
+                        quick.window, QKeyEvent(kind, Qt.Key.Key_unknown, Qt.KeyboardModifier.NoModifier, char)
+                    )
+            quick.window.grabWindow()
+            return [(h.property("text"), h.property("where"))
+                    for h in sorted((i for i in items_below(found) if i.objectName() == "settingsHit"),
+                                    key=lambda i: scene_box(i).y())]  # fmt: skip
+
+        hits = search("движ")
+        assert hits[0] == ("Движение", "Вид")  # by its name first
+        assert ("Мастер первого запуска", "Модели") in hits[1:]  # «Движок локальных моделей…» under the name
+        assert not item_named(nav, "settings_look").property("visible")  # the sections give way
+        hits = search("журнал")  # in the words under the names only
+        assert ("Проверить систему", "Хаб и хранение") in hits and ("Хранить, дней", "Хаб и хранение") in hits
+        assert ("Перенос", "") in search("перенос")  # a page by its title
+        assert not [h for h in search("сменить пароль") if h[0] == "Сменить пароль"]  # hidden while not open
+        assert search("ъъъ") == [] and item_named(found, "settingsNothing").property("visible")
+
+        search("хранить, дней")
+        hit = next(i for i in items_below(found) if i.objectName() == "settingsHit")
+        click(quick.window, hit)
+        hub = quick.window.findChild(QObject, "settingsHub")
+        wait_until(lambda: hub.property("opened"))
+        row = next(i for i in items_below(hub) if i.property("settingRow") and i.property("title") == "Хранить, дней")
+        wait_until(lambda: row.property("lit"))
+        quick.window.grabWindow()
+        flick = item_named(hub, "sheetFlick")
+        top = scene_box(row).y() - scene_box(flick).y()
+        assert top >= 0 and top + row.height() <= flick.height()  # scrolled to it
+        wait_until(lambda: not row.property("lit"), timeout=5)  # for a moment
+
+        search("движение")
+        QTest.keyClick(quick.window, Qt.Key.Key_Return)  # the first found
+        look = quick.window.findChild(QObject, "settingsLook")
+        wait_until(lambda: look.property("opened"))
+        click(quick.window, field)
+        QTest.keyClick(quick.window, Qt.Key.Key_Escape)  # the field empties, the window stays
+        wait_until(lambda: field.property("text") == "")
+        assert win.property("opened") and item_named(nav, "settings_look").property("visible")
+        QTest.keyClick(quick.window, Qt.Key.Key_Escape)  # and now the window goes
+        wait_until(lambda: not win.property("visible"))
         assert quick.warnings == []
     finally:
         quick.close()
@@ -7062,6 +9887,52 @@ def test_a_sandbox_chat_in_the_window(qapp):
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_tasks_files_git_does_not_see_are_shown_and_go_by_their_tick(qapp):
+    """The audit of internal errors, ВО116: the files git does not see in a coordinator's task copies were shown for
+    the chat's own copy only - a task's row had none, «Применить всё» never named them, and an apply that left them
+    behind did not say so. Now a task's row lists them, a tick sends one, and what went with the copies is said."""
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        opened(app)
+        view = app.sandbox_view
+        changed = {"project_id": "p1", "name": "proj", "files": [{"path": "src/app.py", "status": "changed"}],
+                   "hidden": [{"path": "build/report.txt", "replaces": False}], "diff": "", "exists": True}  # fmt: skip
+
+        def listed() -> None:
+            client.task_sandboxes = [{"task_id": "a", "agent": "Правщик", "status": "done", "run_id": "r1",
+                                      "projects": [changed]}]  # fmt: skip
+            app.on_event({"type": "sandbox.changed", "payload": {"conversation_id": "c1"}})
+            wait_until(lambda: not app.bg.busy and view.taskCount == 1)
+
+        listed()
+        (row,) = view.tasks
+        assert [h["label"] for h in row["hidden"]] == ["build/report.txt — скрыт от git"]  # the old code: none
+        assert view.taskApplyText == "Применить всё"
+        view.tick(row["hidden"][0]["key"])
+        assert view.taskApplyText == "Применить выбранные (2 из 2)"
+        client.tasks_answer = {"applied": [{"task_id": "a", "project": "proj", "conflicts": [],
+                                            "files": ["src/app.py", "build/report.txt"]}], "kept": []}  # fmt: skip
+        view.applyAll()
+        wait_until(lambda: not app.bg.busy and view.taskCount == 0)
+        assert client.sandbox_calls[-1] == ("apply all", "c1", {"a": {"p1": ["src/app.py", "build/report.txt"]}})
+
+        listed()  # nothing of it ticked: it goes with the copy, and the line says so
+        client.tasks_answer = {"applied": [{"task_id": "a", "project": "proj", "conflicts": [],
+                                            "files": ["src/app.py"]}], "kept": [], "hidden_lost": 1}  # fmt: skip
+        view.applyAll()
+        wait_until(lambda: not app.bg.busy and view.taskCount == 0)
+        assert client.sandbox_calls[-1] == ("apply all", "c1")
+        assert "Скрытые от git файлы (1) не перенесены и удалены вместе с копией." in app.flashText, app.flashText
     finally:
         quick.close()
 
@@ -7389,7 +10260,7 @@ def test_installing_a_local_model_from_the_window(qapp):
         assert [d["id"] for d in places] == ["home", "D", "F"] and places[0]["selected"] and places[2]["slow"]
         assert places[0]["name"] == "Папка AFO (D: NVMe) · свободно 456,5 ГБ"
 
-        assert view.status["name"] == "" and not quick.window.findChild(QObject, "statusInstall").property("visible")
+        assert view.status["name"] == "" and "install" not in listed(app)
         view.installRecommended("ggml-org/gemma-4-E4B-it-GGUF")
         wait_until(lambda: not app.bg.busy and view.jobs)
         assert client.install_calls[-1] == ("install", {"repo": "ggml-org/gemma-4-E4B-it-GGUF", "quant": "Q8_0"})
@@ -7404,12 +10275,12 @@ def test_installing_a_local_model_from_the_window(qapp):
         assert row["percent"] == 50.0 and row["progress"].startswith("4,3 ГБ из 8,6 ГБ · 21,7 МБ/с")
         assert [a["id"] for a in row["actions"]] == ["pause", "cancel"]
         assert view.catalog[0]["job"]["line"] == "50 % · 4,3 ГБ из 8,6 ГБ · 21,7 МБ/с · ещё ≈ 3 мин"
-        bar = view.status  # the status bar at the bottom of the window
+        bar = view.status  # the title bar's capsule lists it (Д3.2; it was the status bar at the bottom)
         assert (bar["name"], bar["text"], bar["percent"]) == ("Gemma 4 E4B Q8_0", "50 % · 21,7 МБ/с · ещё ≈ 3 мин", 0.5)
         assert bar["tip"].endswith("Нажмите — «Установки»")
         for _ in range(10):
             QApplication.processEvents()
-        assert quick.window.findChild(QObject, "statusInstall").property("visible")
+        assert listed(app)["install"]["text"] == "Gemma 4 E4B Q8_0"
         view.act("j1", "pause")
         wait_until(lambda: not app.bg.busy and view.jobs[0]["status"] == "paused")
         assert [a["label"] for a in view.jobs[0]["actions"]] == ["Продолжить", "Отменить"]
@@ -7524,13 +10395,14 @@ def test_choosing_where_llama_swap_is(qapp):
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy and app.autostart.get("llama_swap_config"))
         app.openUi("settings")
-        wait_until(lambda: quick.window.findChild(QObject, "settingsSheet").property("opened"))
+        wait_until(lambda: quick.window.findChild(QObject, "settingsWindow").property("opened"))
         url, path = picked("E:/models/swap.yaml", "/Users/me/models/swap.yaml")
         app.chooseLlamaSwap("llama_swap_config", url)
         wait_until(lambda: not app.bg.busy and app.autostart["llama_swap_config"] == path)
-        assert app.flashText == f"Конфиг llama-swap: {path}"
+        assert app.flashText == "Файл настроек движка выбран"  # 193: the path is in its row, not in the flash
         app.chooseLlamaSwap("llama_swap_start", "")
         wait_until(lambda: not app.bg.busy and app.autostart.get("llama_swap_start") == "")
+        wait_until(lambda: app.flashText == "Программа запуска движка — как по умолчанию")
         app.chooseLlamaSwap("login", "x")  # only the two paths
         assert "login" not in [k for k, v in app.autostart.items() if v == "x"]
         for _ in range(10):
@@ -7596,7 +10468,7 @@ def test_the_first_run_wizard(qapp):
         wait_until(lambda: not app.bg.busy and client.install_calls[-1][0] == "install")
         assert client.install_calls[-1][1]["repo"] == "ggml-org/gemma-4-E4B-it-GGUF"
         wait_until(lambda: not app.bg.busy and view.updateAvailable)
-        assert view.updateText.startswith("llama.cpp b11800 — есть проверенная новее: b11899")
+        assert view.updateText.startswith("llama.cpp b11800 — есть версия новее, проверенная с AFO: b11899")
         view.updateEngine()
         wait_until(lambda: not app.bg.busy and client.install_calls[-1] == ("update", "checked"))
         view.dismiss()
@@ -7639,7 +10511,7 @@ def test_the_engine_fetched_by_itself_shows_in_the_status_bar_then_offers_a_mode
         status = app.setup_view.status
         assert status["text"] == "Скачиваю программу для локальных моделей… 340 МБ из 820 МБ"
         assert (status["short"], round(status["percent"], 2)) == ("340 МБ из 820 МБ", 0.41)
-        wait_until(lambda: quick.window.findChild(QObject, "statusEngine").property("visible"))
+        wait_until(lambda: listed(app).get("engine", {}).get("note") == "340 МБ из 820 МБ")
 
         client.setup = {**client.setup, "needed": False, "answering": True, "job": {"status": "done", "auto": True}}
         app.on_event({"type": "setup.changed", "payload": {"job": {"status": "done", "auto": True}}})
@@ -7807,12 +10679,12 @@ def test_the_wizard_says_which_llama_cpp_build_runs(qapp):
         assert words == ("llama.cpp b12318 — новее проверенной b11899: AFO на ней не проверялась. Сама AFO её не "
                          "заменит.")  # fmt: skip
         back = named("wizardCheckedEngine")
-        assert back.property("visible") and back.property("text") == "Поставить проверенную b11899"
+        assert back.property("visible") and back.property("text") == "Поставить проверенную"
         assert not named("wizardUpdateEngine").property("visible")
         for _ in range(3):
             QMetaObject.invokeMethod(back, "clicked")
         QApplication.processEvents()
-        assert not back.property("visible") and view.jobText == "Скачиваю сборку…"  # at once, the hub still silent
+        assert not back.property("visible") and view.jobText == "Скачиваю новую версию движка…"  # at once
         gate.set()
         wait_until(lambda: not app.bg.busy and ("update", "checked") in client.install_calls)
         for _ in range(10):
@@ -7822,7 +10694,7 @@ def test_the_wizard_says_which_llama_cpp_build_runs(qapp):
         client.build_info = {**client.build_info, "current": "b11899", "state": "checked", "newest_newer": True}
         done = {"status": "done", "update": True, "tag": "b12444", "checked": "b11899", "unchecked": True}
         app.on_event({"type": "setup.changed", "payload": {"job": done}})
-        assert view.jobText == ("Движок обновлён. Проверенной сборки b11899 на GitHub уже нет — поставлена b12444, "
+        assert view.jobText == ("Движок обновлён. Проверенной версии на GitHub уже нет — поставлена самая новая, "
                                 "AFO на ней не проверялась.")  # fmt: skip
         wait_until(lambda: not app.bg.busy and "проверенная сборка" in view.updateText)
         assert view.updateText == "llama.cpp b11899 — проверенная сборка: AFO проверена на ней."
@@ -7864,12 +10736,12 @@ def test_the_newest_llama_cpp_build_is_put_only_after_a_warning(qapp):
                                                           "новая сейчас — b12400.")  # fmt: skip
         QMetaObject.invokeMethod(put, "clicked")
         wait_until(lambda: bool(app.question))
-        assert app.question["title"] == "Поставить самую новую сборку llama.cpp?"
-        assert app.question["confirm"] == "Поставить b12400" and "не проверялась" in app.question["text"]
-        assert app.question["text"] == (
-            "Сборка b12400 новее проверенной b11899: AFO на ней не проверялась, что-то может работать иначе. Она "
-            "нужна, если новая модель не запускается на проверенной. Прежняя сборка останется рядом, вернуться можно "
-            "кнопкой «Поставить проверенную». Поставить b12400?")  # fmt: skip
+        assert app.question["title"] == "Поставить самую новую версию движка?"
+        assert app.question["confirm"] == "Поставить самую новую" and "не проверялась" in app.question["text"]
+        assert app.question["text"] == (  # 193: the build numbers are under the row's «Подробнее», not here
+            "Самая новая версия движка новее проверенной: AFO на ней не проверялась, что-то может работать иначе. Она "
+            "нужна, если новая модель не запускается на проверенной. Прежняя версия останется рядом, вернуться можно "
+            "кнопкой «Поставить проверенную».")  # fmt: skip
         app.answer(False)
         for _ in range(10):
             QApplication.processEvents()
@@ -8038,7 +10910,7 @@ def test_the_agent_input_as_a_chat(qapp):
 def test_the_refusal_switch_for_a_model_and_a_new_task(qapp):
     """2026-10-28 (the user's word): a Strata model with a refusal vector gets «Снятие отказов» in its settings, and a
     new agent task gets its own switch - starting from how the model is set; a model without one shows none."""
-    from PySide6.QtCore import QObject
+    from PySide6.QtCore import QMetaObject, QObject
 
     from app.ui import model_setup as ms
     from app.ui.main import QuickApp
@@ -8063,10 +10935,14 @@ def test_the_refusal_switch_for_a_model_and_a_new_task(qapp):
         view.setField("model_id", "llama-swap/coder")
         assert not view.refusalShown  # its abliteration is in its weights, or none: nothing to switch
         view.setField("model_id", "llama-swap/flash")
+        more = quick.window.findChild(QObject, "agentMorePanel")  # the input's «Ещё» (Д4.2): the key is there
+        QMetaObject.invokeMethod(more, "open")
+        wait_until(lambda: more.property("opened"))
         for _ in range(10):
             QApplication.processEvents()
         chip = quick.window.findChild(QObject, "agentRefusal")
         assert view.refusalShown and chip.property("visible") and chip.property("text") == "Снятие отказов: выкл"
+        QMetaObject.invokeMethod(more, "close")
         items = view.refusalItems
         assert items[1]["name"] == "Как в настройках модели" and items[1]["note"] == "Сейчас там: выключено."
         assert (
@@ -8096,7 +10972,7 @@ def test_the_refusal_switch_for_a_model_and_a_new_task(qapp):
 def test_the_refusal_switch_in_a_chat(qapp):
     """2026-10-28 (the user's word): the chat input has «Снятие отказов» for a model with Strata's vector - each chat
     its own, starting from the model's setting; a new chat takes it with its first message, an open one at once."""
-    from PySide6.QtCore import QObject
+    from PySide6.QtCore import QMetaObject, QObject
 
     from app.ui.main import QuickApp
 
@@ -8114,10 +10990,14 @@ def test_the_refusal_switch_in_a_chat(qapp):
         app.chooseModel("anthropic/claude-opus-5-5")
         assert not app.chatRefusalShown
         app.chooseModel("llama-swap/flash")
+        params = quick.window.findChild(QObject, "chatParamsPanel")  # «Параметры» of the input (Д4.4): the key there
+        QMetaObject.invokeMethod(params, "open")
+        wait_until(lambda: params.property("opened"))
         for _ in range(10):
             QApplication.processEvents()
         chip = quick.window.findChild(QObject, "chatRefusal")
         assert app.chatRefusalShown and chip.property("visible") and chip.property("text") == "Снятие отказов: выкл"
+        QMetaObject.invokeMethod(params, "close")
         items = app.chatRefusalItems
         assert items[0]["section"].endswith("для этого чата") and items[1]["note"] == "Сейчас там: выключено."
         app.setChatRefusal("on")  # a chat not made yet: with its first message
@@ -8186,6 +11066,7 @@ def test_drawing_a_picture_in_the_window(qapp, tmp_path):
         assert [r["id"] for r in view.recent] == [job["id"]] and view.recent[0]["chosen"]
         assert view.provider.requestImage(f"job/{job['id']}", QSize(), QSize()).width() == 32
         view.saveAs(str(tmp_path / "fox"))
+        wait_until(lambda: not app.bg.busy)  # (Б12) written off the window's thread
         assert (tmp_path / "fox.png").read_bytes() == PICTURE
         view.setQuality("quality")
         assert view.modelText.startswith("Z-Image-Turbo")
@@ -8214,6 +11095,7 @@ def test_drawing_a_picture_in_the_window(qapp, tmp_path):
         app.on_event({"type": "visual.changed", "payload": {"job": lighter}})
         assert view.statusText == "готово за 12 с — моделью FLUX.2 [klein] 4B"
         client.visual_rungs = {"z-image-turbo": {"instead": "flux2-klein-4b"}, "flux2-klein-4b": {"pixels": 512 * 512}}
+        client.visual_jobs_list[0] = lighter  # the hub's own row of it: the list read anew is the canvas's truth (А2)
         view.load()
         wait_until(lambda: not app.bg.busy and view.modelText.startswith("FLUX"))
         assert view.modelText == "FLUX.2 [klein] 4B · 672 × 384 — Z-Image-Turbo здесь не выходит"
@@ -8260,12 +11142,14 @@ def test_drawing_a_picture_in_the_window(qapp, tmp_path):
         app.on_event({"type": "visual.changed", "payload": {"job": client.visual_jobs_list[0]}})
         (tmp_path / "мой.png").write_bytes(PICTURE)
         view.chooseSource(QUrl.fromLocalFile(str(tmp_path / "мой.png")).toString())
+        wait_until(lambda: not app.bg.busy)  # (Б12) the file is made a PNG off the window's thread
         assert view.hasSource
         view.again()
         wait_until(lambda: not app.bg.busy and "from_png" in client.visual_calls[-1][1])
         sent = QImage.fromData(base64.b64decode(client.visual_calls[-1][1]["from_png"]), "PNG")  # sent as PNG
         assert sent.size() == QSize(32, 32) and sent.pixel(5, 7) == QImage.fromData(PICTURE).pixel(5, 7)
         view.chooseSource(QUrl.fromLocalFile(str(tmp_path / "нет.png")).toString())
+        wait_until(lambda: not app.bg.busy and app.flashText.startswith("Не открыть картинку: "))
         assert view.hasSource  # a file that is not there: the one chosen stays, the error said
         view.fromChat("ef" * 32)
         assert view.sourceSource == "image://pictures/blob/" + "ef" * 32
@@ -8277,6 +11161,8 @@ def test_drawing_a_picture_in_the_window(qapp, tmp_path):
         view.draw()
         wait_until(lambda: not app.bg.busy and "from_blob" in client.visual_calls[-1][1])
         assert client.visual_calls[-1][1]["from_blob"] == "ef" * 32
+        client.visual_jobs_list[0]["status"] = "done"  # (the fake took no picture drawn from another before: it ended)
+        app.on_event({"type": "visual.changed", "payload": {"job": client.visual_jobs_list[0]}})
         view.clearSource()
 
         # 29.8б: a video - «Видео» beside «Картинка» once a video model is here; it plays from the hub's file
@@ -8310,6 +11196,7 @@ def test_drawing_a_picture_in_the_window(qapp, tmp_path):
         assert view.done and view.videoFile == QUrl.fromLocalFile(str(clip)).toString()
         assert view.pictureSource == "" and view.statusText == "готово за 22 с"
         view.saveAs(str(tmp_path / "лиса.webp"))
+        wait_until(lambda: not app.bg.busy and app.flashText.startswith("Сохранено: "))  # (Б12) copied off the thread
         assert (tmp_path / "лиса.webp").read_bytes() == clip.read_bytes()
         view.saveAs(QUrl.fromLocalFile(str(tmp_path / "лиса")).toString())  # 29.8в: MP4 unless WebP is chosen
         wait_until(lambda: not app.bg.busy and (tmp_path / "лиса.mp4").exists())
@@ -8685,6 +11572,43 @@ def test_a_chats_video_card_plays_on_the_same_player_and_keeps_no_frames(qapp):
         wait_until(lambda: not media.source().isEmpty())
         for _ in range(10):
             QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_playing_video_keeps_none_of_its_frames(qapp, tmp_path):
+    """Design.md, Д6.1б (found by the measurement Д6.1): the player said «a new frame» to its QML through the sink's
+    videoFrameChanged(QVideoFrame) - each frame went into the QML's JavaScript as a value, and its garbage collector,
+    seeing a small wrapper and not the frame's megabytes behind it, never took them: a 960×960 clip held 120-130 MiB a
+    second of playing, and gave none back once it was gone. The window's memory now stands while a clip plays."""
+    import psutil
+    from PySide6.QtQml import QQmlComponent
+
+    from app.ui.main import QML_DIR, QuickApp
+
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(mjpeg_mp4(COLOURS * 2, side=960, fps=24))  # a second at 24 frames, played round and round
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        component = QQmlComponent(quick.engine)
+        component.setData(b"import QtQuick\nVideoPlayer { width: 480; height: 480 }",
+                          QUrl.fromLocalFile(str(QML_DIR / "Played.qml")))  # fmt: skip
+        player = component.create(quick.engine.rootContext())
+        assert player is not None, component.errorString()
+        player.setParentItem(quick.window.contentItem())
+        frames = []
+        item_named(player, "videoOutput").property("videoSink").videoFrameChanged.connect(lambda f: frames.append(1))
+        player.setProperty("source", QUrl.fromLocalFile(str(clip)).toString())
+        wait_until(lambda: len(frames) >= 24, timeout=10)  # it plays; the decoder has its buffers
+        me = psutil.Process()
+        before, counted = me.memory_info().private, len(frames)
+        wait_until(lambda: len(frames) >= counted + 72, timeout=15)  # three seconds more
+        grown = (me.memory_info().private - before) / 2**20
+        assert grown < 40, f"the window's memory grew {grown:.0f} MiB in 72 frames"  # before: ~130 MiB
+        player.setProperty("source", "")
+        player.setParentItem(None)
+        player.deleteLater()
         assert quick.warnings == []
     finally:
         quick.close()
@@ -9084,6 +12008,1091 @@ def test_a_picture_or_a_video_that_did_not_come_out_is_asked_again_by_a_click(qa
         quick.close()
 
 
+def test_the_canvas_follows_the_hub_after_it_restarted(qapp):
+    """The Studio's audit, А2: the hub restarted while a picture was drawn - it fails such jobs in its base with no
+    event (`Visual.start`) -, and the canvas stayed «рисую…» for ever: only events changed the job on it, the list
+    read anew went to «Последние» alone, and the answer of «Стоп» - the job as it is - was dropped with any error.
+    «Последние» did not open, «Повторить» did not appear; only a restart of the window helped. Now the list read
+    anew and the answer of «Стоп» are the canvas's truth too, what the hub refuses is said, and a job it does not
+    know any more leaves the canvas. Real QML, clicks."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.visual_view
+        view.open("рыжая лиса в снегу")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and view.hasModels)
+        button = item_named(studio, "visualDraw")
+        lost = "хаб перезапускался — картинка не нарисована"
+
+        def drawing():
+            """«Нарисовать» clicked and the picture being drawn, as the hub's events say; the hub's row of it."""
+            calls = len(client.visual_calls)
+            assert button.property("text") == "Нарисовать"
+            click(window, button)
+            wait_until(lambda: not app.bg.busy and len(client.visual_calls) == calls + 1)
+            job = {**client.visual_jobs_list[0], "status": "running", "updated_at": f"2026-12-05T10:0{calls}:01.000Z"}
+            client.visual_jobs_list[0] = job
+            send(app, "visual.changed", {"job": job})
+            send(app, "visual.progress", {"id": job["id"], "step": 2, "steps": 4})
+            assert view.busy and view.statusText == "рисую: шаг 2 из 4" and button.property("text") == "Стоп"
+            return job
+
+        def restarted(job):
+            """The hub restarted: the job is failed in its base, and no event says so."""
+            at = next(i for i, j in enumerate(client.visual_jobs_list) if j["id"] == job["id"])
+            client.visual_jobs_list[at] = {**job, "status": "failed", "error": lost,
+                                           "updated_at": job["updated_at"].replace(":01.", ":30.")}  # fmt: skip
+
+        first = drawing()
+        restarted(first)
+        app.reload_all()  # the window found the hub again
+        wait_until(lambda: not app.bg.busy)
+        assert not view.busy and view.failed  # on the old code: «рисую» for ever
+        assert view.statusText == f"не вышло: {lost}" and view.percent == 0.0 and view.queue == []
+        window.grabWindow()
+        assert item_named(studio, "visualRetry").property("visible") and button.property("text") == "Нарисовать"
+
+        second = drawing()  # the hub restarted again, the window did not notice: «Стоп» is answered with the job
+        restarted(second)
+        click(window, button)
+        wait_until(lambda: not app.bg.busy and client.visual_calls[-1] == ("cancel", second["id"]))
+        assert not view.busy and view.failed and view.statusText == f"не вышло: {lost}"
+
+        third = drawing()  # «Стоп» the hub did not take: said
+
+        def silent(job_id):
+            raise HubError("хаб не отвечает (timed out)")
+
+        client.visual_cancel = silent
+        click(window, button)
+        wait_until(lambda: not app.bg.busy and app.flashText != "")
+        assert app.flashText == "Не остановить: хаб не отвечает (timed out)" and view.busy
+
+        def unknown(job_id):
+            raise HubError("нет такой картинки", status=404)
+
+        client.visual_cancel = unknown  # deleted in the hub meanwhile: it leaves the canvas and the queue
+        click(window, button)
+        wait_until(lambda: not app.bg.busy and not view.busy)
+        assert view.statusText == "" and third["id"] not in [q["id"] for q in view.queue]
+        assert button.property("text") == "Нарисовать" and quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_an_older_answer_does_not_undo_what_an_event_said_of_a_job(app):
+    """The Studio's audit, А2: the hub's answers come to the window after its events may have said more. The answer
+    to «Нарисовать» («в очереди») put over «рисую» that came first; the list of the latest read anew replaced a job
+    that ended meanwhile by its older row, dropped one begun meanwhile and brought back one deleted meanwhile. Now a
+    job is taken only if it is not older than what is known of it (`updated_at`), and what came while the list was
+    on its way stays."""
+    client, view = app.client, app.visual_view
+    view.open("рыжая лиса")
+    wait_until(lambda: not app.bg.busy and view.hasModels)
+    draw = client.visual_draw
+
+    def stamped(spec):
+        made = draw(spec)
+        made["job"]["updated_at"] = "2026-12-05T10:00:00.000Z"
+        return made
+
+    client.visual_draw = stamped
+    view.draw()
+    row = {"id": "v1", "prompt": "рыжая лиса", "model_id": "flux2-klein-4b", "width": 1024, "height": 1024, "seed": 7,
+           "error": "", "seconds": None, "file": ""}  # fmt: skip
+    running = {**row, "status": "running", "updated_at": "2026-12-05T10:00:01.000Z"}
+    send(app, "visual.changed", {"job": running})  # the event outran the answer to the request
+    send(app, "visual.progress", {"id": "v1", "step": 1, "steps": 4})
+    wait_until(lambda: not app.bg.busy and client.visual_calls)
+    assert view.statusText == "рисую: шаг 1 из 4"  # on the old code: «в очереди»
+    assert [(q["id"], q["words"]) for q in view.queue] == [("v1", "рисую: шаг 1 из 4")]
+
+    # the list is asked for (the Studio shown again); meanwhile v1 is done, v9 begins and an older one is deleted
+    client.visual_jobs_list[:] = [dict(running), {**row, "id": "v0", "status": "done", "file": "2026-11/v0.png",
+                                                   "updated_at": "2026-12-05T09:00:00.000Z"}]  # fmt: skip
+    view.load()
+    done = {**row, "status": "done", "seconds": 3.0, "file": "2026-11/v1.png", "updated_at": "2026-12-05T10:00:05.000Z"}
+    send(app, "visual.changed", {"job": done})
+    send(app, "visual.changed", {"job": {**row, "id": "v9", "status": "queued",
+                                         "updated_at": "2026-12-05T10:00:06.000Z"}})  # fmt: skip
+    send(app, "visual.deleted", {"id": "v0"})
+    wait_until(lambda: not app.bg.busy)
+    assert not view.busy and view.statusText == "готово за 3,0 с"
+    assert [q["id"] for q in view.queue] == ["v9"]  # on the old code: v1 again «рисую», v9 gone
+    assert [r["id"] for r in view.recent] == ["v1"]  # on the old code: v0 back among the latest
+
+
+def test_a_new_job_does_not_show_the_previous_pictures_preview(app):
+    """The Studio's audit, Б13: the preview's counter was never put back, and the big frame shows the preview while a
+    job goes on - so the next job showed the previous picture's last preview until its own first one came, and a
+    video, which has none, for the whole filming."""
+    client, view = app.client, app.visual_view
+    client.visual_videos = [{"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832,
+                             "steps": 4, "cfg": 1.0, "modes": ["text"]}]  # fmt: skip
+    view.open("рыжая лиса")
+    wait_until(lambda: not app.bg.busy and view.hasVideo)
+    view.draw()
+    wait_until(lambda: not app.bg.busy and client.visual_calls)
+    job = {**client.visual_jobs_list[0], "status": "running"}
+    send(app, "visual.changed", {"job": job})
+    preview = base64.b64encode(PICTURE).decode()
+    send(app, "visual.progress", {"id": job["id"], "step": 2, "steps": 4, "preview": preview})
+    assert view.pictureSource.startswith("image://pictures/preview/")
+    send(app, "visual.changed", {"job": {**job, "status": "done", "seconds": 4.5, "file": "2026-11/v1.png"}})
+    wait_until(lambda: not app.bg.busy and view.done)
+    view.again()
+    assert view.busy and view.pictureSource == ""  # on the old code: the picture before, as it was half drawn
+    wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 2)
+    assert view.busy and view.pictureSource == "" and view.percent == 0.0
+    send(app, "visual.changed", {"job": {**client.visual_jobs_list[0], "status": "failed", "error": "нет памяти"}})
+    view.setMode("video")
+    view.draw()
+    wait_until(lambda: not app.bg.busy and client.visual_calls[-1][0] == "video")
+    assert view.busy and view.shownVideo and view.pictureSource == ""
+    assert view.provider.requestImage("preview/1", QSize(), QSize()).isNull()  # nothing kept of it
+
+
+def test_a_deleted_picture_is_no_longer_the_sample(app):
+    """The Studio's audit, Б15: a picture chosen as the sample («По этой картинке») and then deleted - here or in
+    another window - stayed the sample: its thumbnail in the left column, and «Нарисовать» refused «нет такой
+    картинки»."""
+    client, view = app.client, app.visual_view
+    view.open("рыжая лиса")
+    wait_until(lambda: not app.bg.busy and view.hasModels)
+    view.draw()
+    wait_until(lambda: not app.bg.busy and client.visual_calls)
+    done = {**client.visual_jobs_list[0], "status": "done", "seconds": 4.5, "file": "2026-11/v1.png"}
+    client.visual_jobs_list[0] = done
+    send(app, "visual.changed", {"job": done})
+    wait_until(lambda: not app.bg.busy and view.done)
+    view.fromThis()
+    assert view.hasSource and view.modelText.endswith("по картинке")
+    send(app, "visual.deleted", {"id": done["id"]})
+    assert not view.hasSource and view.sourceSource == ""  # on the old code: still the sample
+    view.draw()
+    wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 2)
+    assert "from_job" not in client.visual_calls[-1][1] and client.visual_calls[-1][1]["width"] == 1024
+
+
+def test_a_click_on_the_latest_while_a_job_goes_on_says_why_nothing_opens(qapp):
+    """The Studio's audit, Б17: the thumbnails of «Последние» look clickable (a hand cursor), and a click on one while
+    a picture is drawn or a video filmed did nothing and said nothing - the same for a film's improved video opened
+    from «Режиссёр». Now the click says why. Real QML, a click."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False
+        client.visual_jobs_list = [{"id": "old", "prompt": "синяя птица", "model_id": "flux2-klein-4b", "width": 1024,
+                                    "height": 1024, "seed": 7, "error": "", "seconds": 4.0, "status": "done",
+                                    "file": "2026-11/old.png"}]  # fmt: skip
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.visual_view
+        view.open("рыжая лиса в снегу")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and [r["id"] for r in view.recent] == ["old"])
+        view.draw()
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        assert view.busy and app.flashText == ""
+        window.grabWindow()
+        thumb = item_named(studio, "visualDelete_old").parentItem()
+        click(window, thumb)
+        said = "Сейчас идёт работа — откроется, когда она закончится или после «Стоп»"
+        assert app.flashText == said and view.busy and view.prompt == "рыжая лиса в снегу"  # the old code: ""
+        app._set_flash("")
+        app.film_view.openImproved("old")  # «Открыть в «Студии»» of «Режиссёр»: the same words
+        assert app.flashText == said
+        send(app, "visual.changed", {"job": {**client.visual_jobs_list[0], "status": "cancelled"}})
+        app._set_flash("")
+        window.grabWindow()
+        click(window, item_named(studio, "visualDelete_old").parentItem())
+        assert view.prompt == "синяя птица" and view.recent[0]["chosen"] and app.flashText == ""
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_another_variant_is_of_the_kind_that_is_on_the_frame(qapp):
+    """The Studio's audit, Б14: «Ещё вариант» made what the switch said, not what the frame shows - under a picture
+    with the switch on «Видео» it filmed a video by the picture's description, under a video with «Картинка» it drew
+    a picture. Now it makes another of what is on the frame, and the switch goes to that kind first - the left column
+    shows what is being made. Real QML, clicks."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832,
+                                 "steps": 4, "cfg": 1.0, "modes": ["text"]}]  # fmt: skip
+        for one in client.program_list:
+            one["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.visual_view
+        view.open("рыжая лиса в снегу")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and view.hasVideo)
+        switch, again = item_named(studio, "visualMode"), item_named(studio, "visualAgain")
+
+        click(window, item_named(studio, "visualDraw"))
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        picture = {**client.visual_jobs_list[0], "status": "done", "seconds": 4.5, "file": "2026-11/v1.png"}
+        send(app, "visual.changed", {"job": picture})
+        wait_until(lambda: not app.bg.busy and view.done)
+        click(window, item_saying(switch, "Видео"))  # the next one would be a video; the picture is still on the frame
+        assert view.mode == "video" and lit(switch) == ["video"] and again.property("visible")
+        click(window, again)
+        wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 2)
+        assert client.visual_calls[-1][0] == "draw"  # on the old code: "video" - a video of the picture's words
+        assert client.visual_calls[-1][1]["seed"] == -1 and view.mode == "picture" and lit(switch) == ["picture"]
+        send(app, "visual.changed", {"job": {**client.visual_jobs_list[0], "status": "cancelled"}})
+
+        click(window, item_saying(switch, "Видео"))  # now a video on the frame, and the switch on «Картинка»
+        click(window, item_named(studio, "visualDraw"))
+        wait_until(lambda: not app.bg.busy and client.visual_calls[-1][0] == "video")
+        filmed = client.visual_jobs_list[0]
+        clip = app.paths.media / "2026-11" / f"{filmed['id']}.webp"
+        clip.parent.mkdir(parents=True, exist_ok=True)
+        frame = QImage(32, 32, QImage.Format.Format_RGB32)
+        frame.fill(Qt.GlobalColor.darkCyan)
+        assert frame.save(str(clip), "WEBP")  # one frame stands for the engine's animated WebP
+        send(app, "visual.changed", {"job": {**filmed, "status": "done", "seconds": 21.7,
+                                             "file": f"2026-11/{filmed['id']}.webp"}})  # fmt: skip
+        wait_until(lambda: not app.bg.busy and view.done and view.shownVideo)
+        click(window, item_saying(switch, "Картинка"))
+        assert view.mode == "picture" and again.property("visible")
+        calls = len(client.visual_calls)
+        click(window, again)
+        wait_until(lambda: not app.bg.busy and [c for c in client.visual_calls[calls:] if c[0] != "mp4"])
+        made = [c for c in client.visual_calls[calls:] if c[0] != "mp4"][-1]  # "mp4": the player's, of the video shown
+        assert made[0] == "video" and made[1]["seed"] == -1  # on the old code: "draw"
+        assert view.mode == "video" and lit(switch) == ["video"]
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_another_variant_is_of_the_description_on_the_frame(app):
+    """«План исправлений мелочей», step О5 а: «Ещё вариант» took the kind from the frame, but the words from the field -
+    a description typed for the next picture made a «variant» of a picture it never was. Now it is the frame's own."""
+    client, view = app.client, app.visual_view
+    view.open("рыжая лиса в снегу")
+    wait_until(lambda: not app.bg.busy and view.hasModels)
+    view.draw()
+    wait_until(lambda: not app.bg.busy and client.visual_calls)
+    picture = {**client.visual_jobs_list[0], "status": "done", "seconds": 4.5, "file": "2026-11/v1.png"}
+    send(app, "visual.changed", {"job": picture})
+    wait_until(lambda: not app.bg.busy and view.done)
+    view.setPrompt("серый волк в лесу")  # typed for the next one; the fox still on the frame
+    view.again()
+    wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 2)
+    assert client.visual_calls[-1][0] == "draw" and client.visual_calls[-1][1]["seed"] == -1
+    assert client.visual_calls[-1][1]["prompt"] == "рыжая лиса в снегу"  # the old code: «серый волк в лесу»
+    assert view.prompt == "серый волк в лесу"  # what was typed stays for the next one
+
+
+def test_a_chats_picture_and_an_mp4_are_written_off_the_windows_thread(app, tmp_path, monkeypatch):
+    """«План исправлений мелочей», step О5 в: «Сохранить как…» of a chat's picture and of a video's MP4 wrote the file
+    on the window's thread - a slow or network disk held the window. Now each goes as the Studio's other saves do
+    (`save_copy`, the Studio's audit Б12). The thread each file is written on is noted by a wrapper around the real
+    `Path.write_bytes`."""
+    import pathlib
+    import threading
+
+    written, real = {}, pathlib.Path.write_bytes
+
+    def noting(path, data):
+        written[path.name] = threading.current_thread() is threading.main_thread()
+        return real(path, data)
+
+    monkeypatch.setattr(pathlib.Path, "write_bytes", noting)
+    view = app.visual_view
+    view.saveChatPicture("ab" * 32, str(tmp_path / "лиса"))  # from the hub: not shown in the chat
+    wait_until(lambda: not app.bg.busy and (tmp_path / "лиса.png").exists())
+    assert (tmp_path / "лиса.png").read_bytes() == PICTURE and app.flashText.startswith("Сохранено: ")
+    view._save_mp4("v1", str(tmp_path / "лиса.mp4"))
+    wait_until(lambda: not app.bg.busy and (tmp_path / "лиса.mp4").exists())
+    assert (tmp_path / "лиса.mp4").read_bytes() == b"MP4 of v1"
+    assert written == {"лиса.png": False, "лиса.mp4": False}  # the old code: True - the window's thread
+
+
+def test_draw_from_a_chat_opens_the_picture_mode_by_hand(qapp):
+    """The Studio's audit, Б16: «Нарисовать» in a chat's input and «Нарисовать по ней» of a chat's picture opened the
+    Studio as it was left - on «Аудио» the description was not even shown, on «Режиссёр» a film's screen stood in
+    place of the canvas, on «Видео» the chat's picture became a video's first frame. Now both open «Вручную»,
+    «Картинка». Real QML, clicks."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text", "picture"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        for one in client.program_list:
+            one["fresh"] = False
+        blob = "ab" * 32
+        client.histories["cp"] = {"id": "cp", "title": "Лиса", "busy": False, "projects": [], "messages": [
+            {"id": 21, "role": "user", "model_id": None, "usage": None,
+             "content": [{"type": "text", "text": "нарисуй лису"}]},
+            {"id": 22, "role": "assistant", "model_id": "llama-swap/coder", "usage": None, "content": [
+                {"type": "tool_call", "id": "g1", "name": "generate_image", "input": {"prompt": "a red fox"}}]},
+            {"id": 23, "role": "tool", "model_id": None, "usage": None, "content": [
+                {"type": "tool_result", "id": "g1", "name": "generate_image", "output": "Drawn: 32×32",
+                 "error": False, "blob": blob, "media_type": "image/png", "size": 100}]},
+            {"id": 24, "role": "assistant", "model_id": "llama-swap/coder", "usage": None,
+             "content": [{"type": "text", "text": "Готово."}]}]}  # fmt: skip
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1400, 900)
+        window.show()
+        view, films = app.visual_view, app.film_view
+        studio = window.findChild(QObject, "studioView")
+
+        def left_on_audio_and_the_director():
+            """The Studio as the person left it: «Режиссёр» on the screen, «Аудио» under «Вручную»; then a chat."""
+            app.setMode("studio")
+            wait_until(lambda: not app.bg.busy and films.available)
+            view.setMode("audio")
+            films.setKind("director")
+            wait_until(lambda: not app.bg.busy)
+            app.setMode("chats")
+            app.openChat("cp")
+            wait_until(lambda: len(app.messages.rows) == 3 and not studio.property("visible"))
+
+        def by_hand_a_picture():
+            wait_until(lambda: app.mode == "studio" and studio.property("visible") and not app.bg.busy)
+            window.grabWindow()
+            assert (view.mode, films.kind) == ("picture", "manual")  # on the old code: ("audio", "director")
+            assert item_named(studio, "visualPrompt").property("visible")
+            assert item_named(studio, "visualDraw").property("text") == "Нарисовать"
+            assert not item_named(studio, "directorView").property("visible")
+
+        left_on_audio_and_the_director()
+        item_named(window.contentItem(), "composerInput").setProperty("text", "рыжая лиса в снегу")
+        params = window.findChild(QObject, "chatParamsPanel")  # «Нарисовать» is in «Параметры» (Д4.4)
+        click(window, item_named(window.contentItem(), "chatParams"))
+        wait_until(lambda: params.property("opened"))
+        click(window, item_named(params.property("contentItem"), "drawChip"))
+        by_hand_a_picture()
+        assert item_named(studio, "visualPrompt").property("text") == "рыжая лиса в снегу"
+
+        left_on_audio_and_the_director()
+
+        def drawn(name):
+            window.grabWindow()
+            item = item_named(window.contentItem(), name)
+            return item if item is not None and item.isVisible() and item.property("implicitWidth") > 0 else None
+
+        wait_until(lambda: drawn("toolPicture"), timeout=10)
+        click(window, drawn("toolPicture"))
+        wait_until(lambda: drawn("pictureViewerDraw"), timeout=10)
+        click(window, item_named(window.contentItem(), "pictureViewerDraw"))
+        by_hand_a_picture()
+        assert view.sourceSource == f"image://pictures/blob/{blob}" and item_named(studio, "visualSource").isVisible()
+        assert item_named(studio, "visualStrength").property("visible")  # a sample of a picture, no video's first frame
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_studios_strips_keep_their_place_while_a_job_goes_on(qapp):
+    """The Studio's audit, Б19: the queue's strip and «Последние» were plain lists given to their ListViews anew with
+    every change of the Studio - each step of a picture being drawn - and each time both went back to their start
+    under a person who had scrolled along them (and every thumbnail was read again). They are rows of a model now:
+    a row changes, comes or goes, and the strip stays. Real QML, a click."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False  # the question about a new program would cover the Studio's top
+        row = {"model_id": "flux2-klein-4b", "width": 1024, "height": 1024, "seed": 7, "error": "", "seconds": None,
+               "file": ""}  # fmt: skip
+        going = [{**row, "id": f"q{n}", "prompt": f"в очереди {n}", "status": "queued"} for n in range(8)]
+        made = [{**row, "id": f"d{n}", "prompt": f"готово {n}", "status": "done", "seconds": 4.0,
+                 "file": f"2026-11/d{n}.png"} for n in range(22)]  # fmt: skip
+        client.visual_jobs_list = [*going, *made]
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.visual_view
+        view.open("")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and len(view.recent) == 22)
+        assert len(view.queue) == 8
+        latest, queue = item_named(studio, "visualRecent"), item_named(studio, "visualQueue")
+
+        def settle() -> None:
+            wait_until(lambda: not app.bg.busy)
+            for _ in range(30):
+                QApplication.processEvents()
+                time.sleep(0.002)
+            window.grabWindow()
+
+        def cards(strip, mark: str) -> list:
+            """A strip's cards in sight, left to right: (the job's id - by its ✕'s name -, how far from the left)."""
+            left, out = strip.property("contentX"), []
+            for card in strip.property("contentItem").childItems():
+                named = next((c.objectName() for c in _items(card) if c.objectName().startswith(mark)), "")
+                if named and left < card.x() + card.width() and card.x() < left + strip.width():
+                    out.append((named.removeprefix(mark), card.x() - left))
+            return sorted(out, key=lambda found: found[1])
+
+        def places() -> tuple[list, list]:
+            return cards(latest, "visualDelete_"), cards(queue, "visualCancel_")
+
+        settle()
+        latest.setProperty("contentX", 600)  # the person looks along both strips
+        queue.setProperty("contentX", 500)
+        settle()
+        before = places()
+        assert before[0][0][0] not in ("", "d0") and before[1][0][0] not in ("", "q0")
+        seen = before[1][1][0]  # a job whose card is in sight goes on a step
+        send(app, "visual.changed", {"job": {**next(j for j in going if j["id"] == seen), "status": "running"}})
+        send(app, "visual.progress", {"id": seen, "step": 1, "steps": 4})
+        settle()
+        # on the old code: the queue at its start, q0, at once - «Последние» as soon as one of its rows changed
+        assert places() == before
+        assert item_saying(queue, "рисую: шаг 1 из 4") is not None  # the same card says its step
+        send(app, "visual.progress", {"id": seen, "step": 2, "steps": 4})
+        settle()
+        assert places() == before and item_saying(queue, "рисую: шаг 2 из 4") is not None
+
+        # a job out of sight ends: it leaves the queue and comes into «Последние» before what is in sight
+        send(app, "visual.changed", {"job": {**going[0], "status": "done", "seconds": 5.0, "file": "2026-11/q0.png"}})
+        wait_until(lambda: not app.bg.busy and len(view.recent) == 23)
+        settle()
+        assert [r["id"] for r in view.recent][:2] == ["q0", "d0"] and len(view.queue) == 7
+        assert places()[0] == before[0] and [c[0] for c in places()[1]] == [c[0] for c in before[1]]
+        assert latest.property("count") == 23 and queue.property("count") == 7
+
+        picked = before[0][1][0]  # (the first may be half out of sight) a thumbnail still opens its own picture
+        thumb = next(c for c in _items(latest) if c.objectName() == f"visualDelete_{picked}").parentItem()
+        click(window, thumb)
+        settle()
+        assert [r["id"] for r in view.recent if r["chosen"]] == [picked] and places()[0] == before[0]
+        assert view.pictureSource == f"image://pictures/job/{picked}" and quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_window_keeps_only_the_pictures_it_shows(app):
+    """The Studio's audit, Б19: every picture ever drawn while the window was open stayed in its memory - the list of
+    the latest is cut to 30, the bytes kept for it were not. Now the pictures kept are those of «Последние», the
+    canvas and the sample."""
+    from app.ui import visual_view
+
+    view = app.visual_view
+    view.open("рыжая лиса")
+    wait_until(lambda: not app.bg.busy and view.hasModels)
+    row = {"prompt": "рыжая лиса", "model_id": "flux2-klein-4b", "width": 1024, "height": 1024, "seed": 7,
+           "error": "", "seconds": 4.0, "status": "done"}  # fmt: skip
+    for n in range(visual_view.RECENT + 5):
+        send(app, "visual.changed", {"job": {**row, "id": f"p{n}", "file": f"2026-11/p{n}.png"}})
+        if n == 2:  # an early one on the canvas, and the sample: kept while they are, though out of the latest
+            wait_until(lambda: not app.bg.busy and "p2" in view.provider.pictures)
+            view.pick("p2")
+            view.fromThis()
+            view.pick("p1")
+    wait_until(lambda: not app.bg.busy)
+    kept = view.provider.pictures
+    assert len(view.recent) == visual_view.RECENT and "p34" in kept
+    assert len(kept) <= visual_view.RECENT + 2, len(kept)  # on the old code: all 35
+    assert {"p1", "p2"} <= set(kept) and "p0" not in kept and "p3" not in kept
+    assert view.pictureSource == "image://pictures/job/p1"
+    view.clearSource()
+    view.pick("p34")
+    assert "p1" not in kept and "p2" not in kept and len(kept) == visual_view.RECENT
+
+
+def test_the_window_keeps_the_chats_pictures_shown_last(app):
+    """The Studio's audit, Б19: every chat's picture ever shown stayed in the window's memory as the hub gave it
+    (megabytes each). Now the last sixteen shown are kept; an older one is asked of the hub again when it is shown
+    again."""
+    client, provider = app.client, app.visual_view.provider
+    blobs = [hashlib.sha256(str(n).encode()).hexdigest() for n in range(20)]
+
+    def asked() -> list:
+        return [c[1] for c in client.visual_calls if c[0] == "picture"]
+
+    for blob in blobs[:-1]:
+        assert not provider.requestImage(f"blob/{blob}", QSize(), QSize()).isNull()
+    assert asked() == blobs[:-1]
+    provider.requestImage(f"blob/{blobs[4]}", QSize(), QSize())  # shown again: no request, and it is the latest shown
+    assert asked() == blobs[:-1]
+    provider.requestImage(f"blob/{blobs[-1]}", QSize(), QSize())
+    assert len(provider.blobs) == 16  # on the old code: all twenty
+    assert blobs[4] in provider.blobs and blobs[-1] in provider.blobs and blobs[0] not in provider.blobs
+    assert not provider.requestImage(f"blob/{blobs[0]}", QSize(), QSize()).isNull() and asked()[-1] == blobs[0]
+
+
+def test_why_a_picture_did_not_come_out_is_said_whole(qapp):
+    """The Studio's audit, Б19: why a picture or a video did not come out was said in the status line alone - one
+    line, cut with «…» - so a longer reason (the engine's words, a path) could not be read anywhere. Now the empty
+    canvas says it in its middle, whole, wrapped."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.visual_view
+        view.open("рыжая лиса в снегу")
+        app.openUi("draw")
+        window.resize(1100, 700)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and view.hasModels)
+        view.draw()
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        why = ("движок не запустился: sd-cli.exe вышел с кодом 3221225781 — не найдена библиотека; файл модели "
+               "D:\\AI model\\LocalChat\\data\\models\\pictures\\flux2-klein-4b\\flux-2-klein-4b-Q4_K_M.gguf на месте, "
+               "проверьте «Проверку системы» и поставьте движок заново — конец причины")  # fmt: skip
+        send(app, "visual.changed", {"job": {**client.visual_jobs_list[0], "status": "failed", "error": why}})
+        for _ in range(10):
+            QApplication.processEvents()
+        window.grabWindow()
+
+        def saying(root):
+            """The visible items below `root` whose text holds the reason."""
+            out = []
+            for child in root.childItems():
+                if child.isVisible():
+                    out += [child] if why in str(child.property("text") or "") else []
+                    out += saying(child)
+            return out
+
+        # Design.md, Д10.9: the orb stands in the error's colour and its words under it say why - the line over the
+        # canvas, which held the reason cut, is not shown beside it
+        assert not item_named(studio, "visualStatus").isVisible()
+        whole = [item for item in saying(studio) if not item.property("truncated")]
+        assert whole == saying(studio), "the reason is cut wherever it is said"  # on the old code: the cut line alone
+        assert whole[0].property("lineCount") > 1 and whole[0].width() <= item_named(studio, "visualPicture").width()
+        view.setPrompt("другая лиса")  # the next one asked: the canvas says what it does again
+        view.draw()
+        wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 2)
+        window.grabWindow()
+        assert saying(studio) == [] and item_saying(studio, "Загружаю модель…") is not None
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_films_status_is_said_whole_and_the_studios_colour_follows_the_state(qapp):
+    """«План исправлений мелочей», step О6: «Режиссёр»'s status line was one line, cut with «…» - a film's error (the
+    hub's words, a path) could not be read anywhere; it wraps now, up to three lines, the progress and the scenes
+    below it. The Studio's status line took the error's colour when its words began with «не вышло» - in English the
+    retry («did not come out — trying…») was not red, in Russian it was: the colour is the job's state now
+    (`statusTone`). Real QML."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    why = ("ffmpeg не склеил ролик: D:\\AI model\\LocalChat\\data\\media\\2026-11\\film-f1-s1.mp4 — нет потока видео; "
+           "переснимите первую сцену или соберите ролик без неё — конец причины")  # fmt: skip
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        client.films_list = [{"id": "f1", "idea": "Лампа на столе", "seconds": 15, "shape": "wide", "photo": "",
+                              "director": "", "model_id": "", "status": "ready", "error": why, "file": "",
+                              "fade": 0.0, "tokens": 0, "cost_usd": 0.0,
+                              "scenes": film_scenes("done", "done", "done", "done")}]  # fmt: skip
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films, view = app.film_view, app.visual_view
+        view.open("рыжая лиса в снегу")
+        app.openUi("draw")
+        window.resize(1100, 700)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and view.hasModels)
+
+        view.draw()  # the Studio's own line: its colour by the job's state
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        job = client.visual_jobs_list[0]
+        lower = {"status": "running", "width": 768, "height": 768,  # a rung lower: «не вышло — пробую …»
+                 "tries": [{"model_id": job["model_id"], "width": 1024, "height": 1024}]}  # fmt: skip
+        send(app, "visual.changed", {"job": {**job, **lower}})
+        assert view.statusText.startswith("не вышло — пробую") and view.statusTone == "error"
+        send(app, "visual.changed", {"job": {**job, "status": "done", "seconds": 3.0, "file": ""}})
+        assert view.statusTone == ""
+        send(app, "visual.changed", {"job": {**job, "status": "failed", "error": "нет памяти"}})
+        assert view.statusTone == "error"
+        window.grabWindow()
+        line, canvas = item_named(studio, "visualStatus"), item_named(studio, "visualCanvasText")
+        assert line.property("color") == canvas.property("color")  # the error's colour, as the canvas says it
+
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.hasFilm and films.failed)
+        window.grabWindow()
+        status, cards = item_named(studio, "filmStatus"), item_named(studio, "filmScenes")
+        assert status.property("text") == why
+        assert not status.property("truncated") and status.property("lineCount") > 1  # the old code: one cut line
+        assert cards.property("y") >= status.property("y") + status.property("height")  # the scenes below it
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_studios_lists_that_did_not_come_say_why(qapp):
+    """«План исправлений мелочей», step О6: «Аудио»'s pieces and parts, «Режиссёр»'s films, the Studio's latest jobs
+    and «Улучшить ролик»'s parts were asked of the hub with nothing done when it refused - an empty list, not a word.
+    Each view says why now, with «Повторить», and the word goes when they come. Real QML."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    class Busy(FakeClient):
+        down = True
+
+        def _refuse(self):
+            if self.down:
+                raise HubError("хаб занят")
+
+        def sound(self):
+            self._refuse()
+            return super().sound()
+
+        def sound_pieces(self, limit=50):
+            self._refuse()
+            return super().sound_pieces(limit)
+
+        def films(self):
+            self._refuse()
+            return super().films()
+
+        def visual_jobs(self, limit=30):
+            self._refuse()
+            return super().visual_jobs(limit)
+
+        def enhance(self):
+            self._refuse()
+            return super().enhance()
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = Busy()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, audio, films, improve = app.visual_view, app.audio_view, app.film_view, app.enhance_view
+        view.open("")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and view.hasModels)
+        audio.load()
+        films.load()
+        improve.load_parts()
+        wait_until(lambda: not app.bg.busy)
+        window.grabWindow()
+        said = {"list": view.listError, "audio": audio.loadError, "films": films.loadError,
+                "improve": improve.loadError}  # fmt: skip
+        assert all("хаб занят" in words for words in said.values()), said  # the old code: no such words at all
+        shown = item_named(studio, "visualListError")
+        assert shown.isVisible() and "хаб занят" in shown.property("text")
+
+        client.down = False  # the hub answers again: «Повторить»
+        click(window, item_named(studio, "visualListRetry"))
+        wait_until(lambda: not app.bg.busy and view.listError == "")
+        audio.load()
+        films.load()
+        improve.load_parts()
+        wait_until(lambda: not app.bg.busy)
+        assert (audio.loadError, films.loadError, improve.loadError) == ("", "", "")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_macs_studio_films_a_short_small_clip(qapp):
+    """M3.1: on a Mac's chip (the hub's status: `unified`) the Studio films Wan2.2-TI2V-5B only to try it - 1 or 2 s,
+    no HD («Качественнее» keeps the clip's own size), and how long it takes said before it is filmed: tens of minutes;
+    no «Другие модели для видео» - no other family films there; the queue's «Продолжить» names the chip's graphics
+    on a Mac."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+    from common.i18n import tr
+    from hub.gpu_card import GIVEN_WORDS
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.visual_models = lambda: {"models": [], "default": "", "videos": client.visual_videos}
+        client.status = lambda: {**STATUS, "gpu": {**STATUS["gpu"], "name": "Apple M1 Pro", "unified": True}}
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.status.get("unified"))
+        view = app.visual_view
+        view.open("рыжая лиса")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and view.loaded)
+        studio = quick.window.findChild(QObject, "studioView")
+        quick.window.grabWindow()
+        assert item_named(studio, "visualInstallVideo").property("visible")  # no model yet: Wan2.2-TI2V-5B's card
+        assert not item_named(studio, "visualMoreVideo").property("visible")
+        client.visual_videos = [{"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832,
+                                 "steps": 4, "cfg": 1.0, "modes": ["text", "picture"]}]  # fmt: skip
+        view.load()
+        wait_until(lambda: not app.bg.busy and view.hasVideo)
+        assert view.onChip and [m["id"] for m in view.lengths] == ["1", "2"]
+        view.setMode("video")
+        view.setShape("wide")
+        view.setQuality("quality")
+        view.setLength("3")
+        assert view.length == "2"
+        assert view.modelText == "Wan2.2 TI2V 5B Turbo · 832 × 480 · 2 с — графика чипа снимает его десятки минут"
+        view.draw()
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        asked = client.visual_calls[-1][1]
+        assert (asked["hd"], asked["seconds"]) == (False, 2.0)
+        waiting = {**client.visual_jobs_list[0], "status": "queued"}
+        app.on_event({"type": "system.status", "payload": {**client.status(), "card": {"studio_held": True}}})
+        app.on_event({"type": "visual.changed", "payload": {"job": waiting}})
+        wait_until(lambda: view.queue and view.queue[0]["words"] == tr(GIVEN_WORDS))
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_palettes_draw_a_picture_opens_the_studio_on_a_picture(app):
+    """«План исправлений мелочей», step О6: the palette's «Нарисовать картинку…» opened the Studio as it was left - on
+    «Аудио», on «Режиссёр». It opens drawing a picture by hand now, as «Нарисовать» of a chat does."""
+    asked = []
+    app.uiRequested.connect(asked.append)
+    view = app.visual_view
+    app.client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+    view.load()
+    wait_until(lambda: not app.bg.busy and view.hasModels)
+    view.setMode("audio")
+    app.film_view.setKind("director")
+    app.runCommand("action:draw")
+    wait_until(lambda: not app.bg.busy)
+    assert asked == ["draw"]
+    assert (view.mode, app.film_view.kind) == ("picture", "manual")  # the old code: ("audio", "director")
+
+
+def test_a_film_joined_with_no_added_sound_can_be_stopped(qapp):
+    """«План исправлений мелочей», step О6 (with the Studio's С8: the hub stops such a join now): «Стоп» was offered
+    only while a film's added sound was made - a join with none showed «Собрать ролик», off, until it ended. Real QML,
+    a click."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        client.films_list = [{"id": "f1", "idea": "Лампа", "seconds": 15, "shape": "wide", "photo": "",
+                              "director": "", "model_id": "", "status": "joining", "error": "", "file": "",
+                              "fade": 0.0, "tokens": 0, "cost_usd": 0.0, "sound": False, "voice": "", "music": "",
+                              "scenes": film_scenes("done", "done", "done", "done")}]  # fmt: skip
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films = app.film_view
+        app.visual_view.open("")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        wait_until(lambda: not app.bg.busy and films.available)
+        studio = window.findChild(QObject, "studioView")
+        window.grabWindow()
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.hasFilm)
+        window.grabWindow()
+        join = item_named(studio, "filmJoin")
+        assert films.statusText == "склеиваю ролик…" and not films.addsSound
+        assert join.property("text") == "Стоп" and join.property("enabled")  # the old code: «Собрать ролик», off
+        click(window, join)
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1:] == [("stop", "f1")])
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_scene_filmed_whose_clip_is_gone_says_to_film_it_again(app):
+    """«План исправлений мелочей», step О6: a scene the hub has as filmed, whose clip is not on the disk any more (the
+    cleaning took it, it was deleted by hand), said «снята» like any other - and «Собрать ролик» failed on it. Its card
+    says so now, in the error's colour."""
+    media = app.paths.media / "2026-11"
+    media.mkdir(parents=True, exist_ok=True)
+    (media / "j2.webp").write_bytes(b"RIFF")
+    clips = {f"s{n}": {"job_id": f"j{n}", "clip": f"2026-11/j{n}.webp", "took": 60.0} for n in (1, 2, 3, 4)}
+    app.client.films_list = [{"id": "f1", "idea": "Лампа", "seconds": 15, "shape": "wide", "photo": "",
+                              "director": "", "model_id": "", "status": "ready", "error": "", "file": "", "fade": 0.0,
+                              "tokens": 0, "cost_usd": 0.0,
+                              "scenes": film_scenes("done", "done", "new", "new", **clips)}]  # fmt: skip
+    films = app.film_view
+    films.load()
+    wait_until(lambda: not app.bg.busy and films.scenes)
+    gone, here = films.scenes[:2]
+    assert (gone["statusText"], gone["failed"]) == ("клипа нет на диске — переснимите", True)  # the old code: «снята»
+    assert (here["statusText"], here["failed"]) == ("снята за 1 мин", False)
+
+
+def test_save_as_says_why_nothing_was_saved(app, tmp_path):
+    """«План исправлений мелочей», step О6: «Сохранить как…» of the Studio's picture, of a sound and of a joined film
+    did nothing and said nothing when what it was to save was not there (its file gone from the disk since it was
+    shown, a picture that never came into the window). Each says why now."""
+    client, view, audio, films = app.client, app.visual_view, app.audio_view, app.film_view
+    piece = {"id": "a1", "kind": "voice", "voice": "ryan", "words": "Звук.", "seconds": 1.0, "status": "done",
+             "error": "", "file": "2026-11/a1.wav"}  # fmt: skip
+    client.piece_list = [piece]
+    silent_wav(app.paths.media / "2026-11" / "a1.wav", 1.0)
+    joined = app.paths.media / "2026-11" / "film-f1-joined.mp4"
+    joined.write_bytes(b"MP4")
+    client.films_list = [{"id": "f1", "idea": "Лампа", "seconds": 15, "shape": "wide", "photo": "", "director": "",
+                          "model_id": "", "status": "ready", "error": "", "file": "2026-11/film-f1-joined.mp4",
+                          "fade": 0.0, "tokens": 0, "cost_usd": 0.0,
+                          "scenes": film_scenes("done", "done", "done", "done")}]  # fmt: skip
+    client.visual_jobs_list = [{"id": "v1", "prompt": "лиса", "model_id": "flux2-klein-4b", "status": "done",
+                                "width": 64, "height": 64, "seed": 7, "error": "", "seconds": 2.0,
+                                "file": "2026-11/v1.png"}]  # fmt: skip
+    client.visual_gone = {"v1"}  # its picture is not on the hub's disk any more: it never comes into the window
+    audio.load()
+    films.load()
+    view.load()
+    wait_until(lambda: not app.bg.busy and audio.playing and films.joined)
+    (app.paths.media / "2026-11" / "a1.wav").unlink()  # gone since it was shown
+    joined.unlink()
+    said = []
+    for save in (audio.saveAs, films.saveAs):
+        save(str(tmp_path / "out" / "копия"))
+        wait_until(lambda: not app.bg.busy)
+        said.append(app.flashText)
+    view.pick("v1")
+    wait_until(lambda: not app.bg.busy and view.shown_job().get("id") == "v1")
+    view.saveAs(str(tmp_path / "out" / "лиса"))
+    said.append(app.flashText)
+    assert len(set(said)) == 3 and all(w.startswith("Не сохранить: ") for w in said), said  # the old code: no word
+    assert not (tmp_path / "out").exists()  # nothing written
+
+
+def sent_size(png: str) -> QSize:
+    """The size of a picture as it was sent to the hub: a PNG in base64."""
+    return QImage.fromData(base64.b64decode(png), "PNG").size()
+
+
+def test_a_large_sample_is_made_smaller_off_the_windows_thread(app, tmp_path):
+    """The Studio's audit, Б12: a picture chosen from the disk as a sample, a video's frame or a film's photo was
+    read, turned into PNG and into base64 on the window's thread, whole - a phone's photo held the window, and its
+    PNG, tens of megabytes, was more than the hub takes («Не нарисовать: [{'type': 'string_too_long', …}]»). Now it
+    is prepared on a pool thread and sent no larger than 2048 on its longer side - the hub sizes it to the model
+    anyway; a small one goes as it is."""
+    from PySide6.QtGui import QTransform
+
+    client, view, films = app.client, app.visual_view, app.film_view
+    client.visual_videos = [{"model_id": "i2v", "name": "Wan2.2 I2V A14B", "tier": "video", "size": 832, "steps": 20,
+                             "cfg": 3.5, "modes": ["picture", "frames"], "clip": {"fps": 16}}]  # fmt: skip
+    view.open("рыжая лиса")
+    wait_until(lambda: not app.bg.busy and view.hasVideo)
+    photo = QImage(6000, 4000, QImage.Format.Format_RGB32)  # a phone's photo
+    photo.fill(Qt.GlobalColor.darkCyan)
+    assert photo.save(str(tmp_path / "photo.jpg"), "JPG")
+    url = QUrl.fromLocalFile(str(tmp_path / "photo.jpg")).toString()
+
+    view.chooseSource(url)
+    assert app.bg.busy and not view.hasSource  # being prepared - on the old code: done, on the window's thread
+    wait_until(lambda: not app.bg.busy and view.hasSource)
+    assert view.sourceSource.startswith("image://pictures/source/")
+    assert view.provider.requestImage("source/1", QSize(), QSize()).size() == QSize(2048, 1365)
+    view.draw()
+    wait_until(lambda: not app.bg.busy and client.visual_calls)
+    assert sent_size(client.visual_calls[-1][1]["from_png"]) == QSize(2048, 1365)  # on the old code: 6000 × 4000
+    send(app, "visual.changed", {"job": {**client.visual_jobs_list[0], "status": "cancelled"}})
+
+    tall = photo.transformed(QTransform().rotate(90))  # held upright: 4000 × 6000
+    assert tall.save(str(tmp_path / "tall.jpg"), "JPG")
+    view.setMode("video")
+    view.setVideoMode("frames")
+    view.chooseLast(QUrl.fromLocalFile(str(tmp_path / "tall.jpg")).toString())  # a video's last frame: the same
+    assert app.bg.busy and not view.hasLast
+    wait_until(lambda: not app.bg.busy and view.hasLast)
+    view.draw()
+    wait_until(lambda: not app.bg.busy and client.visual_calls[-1][0] == "video")
+    spec = client.visual_calls[-1][1]
+    assert sent_size(spec["last_png"]) == QSize(1365, 2048) and sent_size(spec["from_png"]) == QSize(2048, 1365)
+
+    films.setIdea("Ролик о латунной лампе")
+    films.setDirector("llama-swap/coder")
+    films.choosePhoto(url)  # a film's photo of the product: the same
+    assert app.bg.busy and not films.hasPhoto
+    wait_until(lambda: not app.bg.busy and films.hasPhoto)
+    assert films.photoSource == url
+    films.write()
+    wait_until(lambda: not app.bg.busy and client.film_calls)
+    assert sent_size(client.film_calls[0][1]["photo_png"]) == QSize(2048, 1365)
+
+    (tmp_path / "small.png").write_bytes(PICTURE)  # a small one: as it is; one that does not open: said
+    view.chooseSource(QUrl.fromLocalFile(str(tmp_path / "small.png")).toString())
+    wait_until(lambda: not app.bg.busy)
+    assert view.provider.requestImage("source/2", QSize(), QSize()).size() == QSize(32, 32)
+    (tmp_path / "broken.png").write_bytes(b"not a picture")
+    view.chooseSource(QUrl.fromLocalFile(str(tmp_path / "broken.png")).toString())
+    wait_until(lambda: not app.bg.busy and app.flashText.startswith("Не открыть картинку: "))
+    assert view.sourceSource == "image://pictures/source/2"  # the one chosen before stays
+
+
+def test_a_text_longer_than_the_hub_takes_is_said_before_it_is_sent(app):
+    """The Studio's audit, Б12: the hub takes a description of 4000 characters, «что слышно» of 600, a text to read
+    of 2000 - the window had no limit, sent a longer one and showed the hub's refusal as it came («Не нарисовать:
+    [{'type': 'string_too_long', 'loc': ['body', 'prompt'], …}]»). Now the window says it in words before anything
+    is sent, and cuts nothing."""
+    from app.ui import audio_view, visual_view
+    from hub import sound_pieces
+    from hub import visual as hub_visual
+    from hub.api import sound as sound_api
+    from hub.api import visual as api
+
+    client, view, audio = app.client, app.visual_view, app.audio_view
+    client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                             "cfg": 1.0, "modes": ["text"], "sound": True}]  # fmt: skip
+    client.sound_state["parts"][0]["state"] = "ready"
+    view.open("")
+    audio.load()
+    wait_until(lambda: not app.bg.busy and view.hasVideo and audio.part.get("state") == "ready")
+    view.setPrompt("лиса " * 800 + "!")  # 4001
+    view.draw()
+    wait_until(lambda: not app.bg.busy)
+    assert client.visual_calls == []  # on the old code: sent, and the hub's list shown as it came
+    assert app.flashText == "Описание длиннее 4000 знаков (сейчас 4001) — сократите его" and not view.busy
+    assert len(view.prompt) == 4001  # nothing is cut
+    view.setPrompt("лиса " * 800)  # 4000 with the space at its end, 3999 without: goes
+    view.draw()
+    wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 1)
+    send(app, "visual.changed", {"job": {**client.visual_jobs_list[0], "status": "cancelled"}})
+
+    view.setMode("video")
+    view.setPrompt("лиса бежит")
+    view.setSoundWords("дождь " * 100 + "!")  # 601
+    view.draw()
+    wait_until(lambda: not app.bg.busy)
+    assert len(client.visual_calls) == 1
+    assert app.flashText == "Описание звука длиннее 600 знаков (сейчас 601) — сократите его"
+    view.setSound(False)  # without sound its words are not sent: nothing to refuse
+    view.draw()
+    wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 2)
+    assert "sound_words" not in client.visual_calls[-1][1]
+
+    audio.setWords("слово " * 333 + "абв")  # 2001
+    audio.make()
+    wait_until(lambda: not app.bg.busy)
+    assert not [c for c in client.sound_calls if c[0] == "piece"]
+    assert app.flashText == "Текст длиннее 2000 знаков (сейчас 2001) — сократите его"
+    audio.setWords("слово " * 333 + "аб")
+    audio.make()
+    wait_until(lambda: not app.bg.busy and client.sound_calls and client.sound_calls[-1][0] == "piece")
+
+    def longest(model, field: str) -> int:
+        return next(m.max_length for m in model.model_fields[field].metadata if hasattr(m, "max_length"))
+
+    # the window's limits are the hub's own
+    assert visual_view.PROMPT == longest(api.Image, "prompt") == longest(api.Video, "prompt")
+    assert visual_view.SOUND_WORDS == hub_visual.SOUND_WORDS == longest(api.Video, "sound_words")
+    assert audio_view.WORDS == sound_pieces.WORDS == longest(sound_api.Piece, "words")
+
+
+def test_saving_a_copy_does_not_hold_the_window(app, tmp_path):
+    """The Studio's audit, Б12: «Сохранить как…» of a film, a picture, a video's WebP and a sound copied the file on
+    the window's thread - a film of hundreds of megabytes to a slow disk held the window. Now the copy is made on a
+    pool thread; «Сохранено: …» - or why not - is said when it ends."""
+    client, view, audio, films = app.client, app.visual_view, app.audio_view, app.film_view
+    media = app.paths.media / "2026-11"
+    media.mkdir(parents=True, exist_ok=True)
+    (media / "film-f1-abc.mp4").write_bytes(b"MP4 of the film " * 1000)
+    client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                             "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+    client.new_film({"idea": "Ролик о латунной лампе", "seconds": 15})
+    client.films_list[0] |= {"status": "ready", "file": "2026-11/film-f1-abc.mp4"}
+    silent_wav(media / "s1.wav", 1.0)
+    client.piece_list = [{"id": "s1", "kind": "voice", "words": "Привет.", "voice": "ryan", "seconds": 1.0,
+                          "status": "done", "error": "", "file": "2026-11/s1.wav"}]  # fmt: skip
+    client.visual_jobs_list = [{"id": "p1", "prompt": "лиса", "model_id": "flux2-klein-4b", "width": 1024,
+                                "height": 1024, "seed": 7, "error": "", "seconds": 4.0, "status": "done",
+                                "file": "2026-11/p1.png"}]  # fmt: skip
+    view.open("")
+    films.load()
+    audio.load()
+    wait_until(lambda: not app.bg.busy and films.joined and audio.playing and view.recent)
+    view.pick("p1")
+
+    def saved(save, name: str, same_as: bytes) -> None:
+        target = tmp_path / name
+        save(str(tmp_path / name.rsplit(".", 1)[0]))  # the dialog's answer, without the ending
+        assert app.bg.busy  # being copied - on the old code: copied already, on the window's thread
+        wait_until(lambda: not app.bg.busy)
+        assert target.read_bytes() == same_as and app.flashText == f"Сохранено: {target}"
+
+    saved(films.saveAs, "lamp.mp4", (media / "film-f1-abc.mp4").read_bytes())
+    saved(view.saveAs, "fox.png", PICTURE)
+    saved(audio.saveAs, "hello.wav", (media / "s1.wav").read_bytes())
+    films.saveAs(str(tmp_path / "no such folder" / "lamp"))  # where it cannot be written: said
+    wait_until(lambda: not app.bg.busy and app.flashText.startswith("Не сохранить: "))
+
+
 def test_a_models_own_settings_are_set_in_the_studio_and_put_back(qapp):
     """«Стабилизация», portion 5 (the user's complaint 13 of 2026-11-27: no settings for picture and video models):
     «Настройки модели» in the Studio unfolds the model's steps, «сила подсказки», negative and seed - empty, what it
@@ -9221,7 +13230,11 @@ def test_the_studio_makes_a_voice_music_and_a_sound_and_plays_them(qapp, tmp_pat
         wait_until(lambda: not app.bg.busy and client.part_calls[-1] == ("sound", "voice", False))
         client.sound_state["parts"][0].update(state="ready")
         app.on_event({"type": "sound.changed", "payload": client.sound()})
-        assert not note.property("visible") and not make.property("enabled")  # nothing to read yet
+        # nothing to read yet: «Прочитать» waits for the words, bright (Д0.3б), and a click puts the cursor there
+        assert not note.property("visible") and make.property("enabled") and make.property("waiting")
+        click(window, make)
+        wait_until(lambda: named("audioWords").property("activeFocus"))
+        assert not app.bg.busy and not [c for c in client.sound_calls if c[0] == "piece"]
         named("audioWords").setProperty("text", "Привет, это проверка звука.")
         assert make.property("enabled") and make.property("text") == "Прочитать"
         click(window, named("audioVoice"))
@@ -9255,11 +13268,13 @@ def test_the_studio_makes_a_voice_music_and_a_sound_and_plays_them(qapp, tmp_pat
         assert named("audioPlaying").property("text") == "Привет, это проверка звука."
         assert audio.pieces[0]["note"] == "0:01" and audio.pieces[0]["voice"] == "Серена — женский"
         audio.saveAs(str(tmp_path / "привет"))
+        wait_until(lambda: not app.bg.busy and app.flashText.startswith("Сохранено: "))  # (Б12) copied off the thread
         assert (tmp_path / "привет.wav").read_bytes() == wav.read_bytes()
 
         going = {**piece, "id": "s9", "words": "Долгая речь.", "status": "running"}
         client.piece_list.insert(0, dict(going))
         app.on_event({"type": "sound.piece", "payload": {"piece": going}})
+        window.grabWindow()  # the list's row is put in at its next layout (step О5 б: rows change in place)
         assert audio.pieces[0]["note"] == "делаю…" and not named("audioDelete_s9").property("visible")
         click(window, named("audioCancel_s9"))
         wait_until(lambda: not app.bg.busy and client.sound_calls[-1] == ("cancel", "s9"))
@@ -9281,6 +13296,192 @@ def test_the_studio_makes_a_voice_music_and_a_sound_and_plays_them(qapp, tmp_pat
         assert view.mode == "audio" and named("audioSide").property("visible") and quick.warnings == []
     finally:
         quick.close()
+
+
+def silent_wav(path, seconds: float) -> None:
+    """A WAV of silence, as long as asked - a piece of sound of the Studio's on the disk."""
+    import wave
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(24000)
+        out.writeframes(struct.pack("<h", 0) * round(24000 * seconds))
+
+
+def studio_on_audio(quick, client):
+    """The window with the Studio open on «Аудио»: (the app, the window, a finder of items by their names)."""
+    from PySide6.QtCore import QObject
+
+    app, window = quick.controller, quick.window
+    for one in client.program_list:
+        one["fresh"] = False  # the question about a new program would cover the Studio's top
+    app.attach(client, start_events=False)
+    wait_until(lambda: not app.bg.busy)
+    app.openUi("draw")
+    window.resize(1400, 900)
+    window.show()
+    studio = window.findChild(QObject, "studioView")
+    wait_until(lambda: studio.property("visible") and not app.bg.busy and app.visual_view.hasModels)
+
+    def named(name):
+        return item_named(window.contentItem(), name)
+
+    click(window, item_saying(named("visualMode"), "Аудио"))
+    wait_until(lambda: app.visual_view.mode == "audio" and not app.bg.busy)
+    window.grabWindow()
+    return app, window, named
+
+
+def test_a_sound_whose_file_is_gone_is_not_offered_to_play(qapp):
+    """The Studio's audit, А6 (the window's part): the hub's cleaning takes a sound's file after 90 days or over the
+    limit, and its record stayed «готово» - the list offered ▶ for it, and the click did nothing and said nothing.
+    Now such a piece says «файла нет на диске» in place of its length, has no ▶ (it can be deleted), is not put into
+    the player, and choosing it says why. Real QML."""
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        client = FakeClient()
+        piece = {"kind": "voice", "voice": "ryan", "seconds": 5.0, "status": "done", "error": ""}
+        client.piece_list = [
+            {**piece, "id": "gone", "words": "Этот звук убрала очистка.", "file": "2026-08/gone.wav"},
+            {**piece, "id": "here", "words": "А этот на месте.", "file": "2026-11/here.wav"},
+        ]
+        silent_wav(data_paths().media / "2026-11" / "here.wav", 5.0)
+        app, _window, named = studio_on_audio(quick, client)
+        audio = app.audio_view
+        wait_until(lambda: len(audio.pieces) == 2)
+        gone, here = audio.pieces
+        assert (here["done"], here["note"]) == (True, "0:05") and named("audioPlay_here").property("visible")
+        assert not named("audioPlay_gone").property("visible")  # on the old code: ▶ that plays nothing
+        assert (gone["done"], gone["note"]) == (False, "файла нет на диске")
+        said = "Голос · Райан — мужской · файла нет на диске"
+        assert named("audioDelete_gone").property("visible") and item_saying(named("audioPiece_gone"), said)
+        assert audio.playing.endswith("/here.wav")  # the player holds one that is there, not the newest
+        assert audio.pick("gone") is False and audio.playing.endswith("/here.wav")
+        assert app.flashText == "Файла этого звука уже нет на диске — удалите запись"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_list_of_sounds_keeps_its_place_while_words_are_typed(qapp):
+    """«План исправлений мелочей», step О5 б: «Аудио»'s list of sounds was a list handed to the view whole at each
+    signal of the view's; a piece made, stopped or failed took the list back to its top under the reader (a letter
+    typed gave an equal list, which Qt let pass). Now its rows change in place. Real QML."""
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        client = FakeClient()
+        piece = {"kind": "voice", "voice": "ryan", "seconds": 5.0, "status": "done", "error": ""}
+        client.piece_list = [{**piece, "id": f"p{n}", "words": f"Звук номер {n}.", "file": f"2026-11/p{n}.wav"}
+                             for n in range(30)]  # fmt: skip
+        app, window, named = studio_on_audio(quick, client)
+        audio = app.audio_view
+        wait_until(lambda: len(audio.pieces) == 30)
+        listing = named("audioList")
+        window.grabWindow()
+        assert listing.property("contentHeight") > listing.property("height") + 300
+        listing.setProperty("contentY", 300.0)
+        audio.setWords("Новый")  # a letter typed: the view's signal
+        window.grabWindow()
+        assert listing.property("contentY") == 300.0  # the old code: 0, the list's top
+        send(app, "sound.piece", {"piece": {**client.piece_list[3], "status": "failed", "error": "нет"}})
+        window.grabWindow()
+        assert listing.property("contentY") == 300.0
+        assert audio.pieces[3]["status"] == "failed" and quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_audio_player_plays_only_when_asked(qapp):
+    """The Studio's audit, Б19: the player of «Аудио» began to play whenever it was given a file - at every opening
+    of the Studio's «Аудио» (the newest piece), and when a piece was made. Now a piece is put into the player and is
+    silent there; ▶ in the list, or the player's own, plays it. Real QML, clicks."""
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        client = FakeClient()
+        piece = {"kind": "voice", "voice": "ryan", "seconds": 8.0, "status": "done", "error": ""}
+        client.piece_list = [{**piece, "id": "a1", "words": "Первый звук.", "file": "2026-11/a1.wav"}]
+        for name in ("a1", "a2"):
+            silent_wav(data_paths().media / "2026-11" / f"{name}.wav", 8.0)
+        app, window, named = studio_on_audio(quick, client)
+        audio = app.audio_view
+        wait_until(lambda: audio.playing.endswith("/a1.wav") and named("audioPlayer").property("visible"))
+        player = named("audioPlayer")
+
+        def stays_silent() -> bool:
+            """Half a second of the window's life, and the player has not begun."""
+            until = time.monotonic() + 0.5
+            while time.monotonic() < until:
+                QApplication.processEvents()
+                if player.property("playing"):
+                    return False
+                time.sleep(0.01)
+            return True
+
+        assert stays_silent()  # on the old code: it plays as soon as «Аудио» is opened
+        made = {**piece, "id": "a2", "words": "Второй звук.", "file": "2026-11/a2.wav"}
+        client.piece_list.insert(0, made)
+        send(app, "sound.piece", {"piece": made})  # a piece just made: in the list, and nothing plays
+        assert stays_silent() and audio.playing.endswith("/a1.wav")
+
+        click(window, named("audioPlay_a2"))  # ▶ in the list: that piece, playing
+        assert audio.playing.endswith("/a2.wav") and named("audioPlaying").property("text") == "Второй звук."
+        wait_until(lambda: player.property("playing"), timeout=10)
+        click(window, named("audioPlayPause"))  # the player's own button: a pause, then on again
+        wait_until(lambda: not player.property("playing"))
+        click(window, named("audioPlayPause"))
+        wait_until(lambda: player.property("playing"), timeout=10)
+
+        app.setMode("chats")  # the Studio left: the file let go; shown again: silent
+        wait_until(lambda: not player.property("playing"))
+        app.setMode("studio")
+        wait_until(lambda: not app.bg.busy and named("audioPlayer").property("visible"))
+        assert stays_silent() and quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_picture_whose_file_is_gone_is_asked_for_once(app):
+    """The Studio's audit, А6 (the window's part): a picture «готово» whose file the hub's cleaning took was asked of
+    the hub again at every opening of the Studio - up to thirty requests answered 404 each time. Now the window
+    remembers that the hub has no such file; a request that failed otherwise (the link) is made again."""
+    client, view = app.client, app.visual_view
+    row = {"prompt": "рыжая лиса", "model_id": "flux2-klein-4b", "width": 1024, "height": 1024, "seed": 7,
+           "error": "", "seconds": 4.0, "status": "done"}  # fmt: skip
+    client.visual_jobs_list = [{**row, "id": "here", "file": "2026-11/here.png"},
+                               {**row, "id": "gone", "file": "2026-08/gone.png"}]  # fmt: skip
+    client.visual_gone = {"gone"}
+    for _ in range(3):  # the Studio opened three times
+        view.load()
+        wait_until(lambda: not app.bg.busy)
+    assert [r["id"] for r in view.recent] == ["here"]
+    assert client.visual_files_asked.count("gone") == 1  # on the old code: 3
+    client.visual_jobs_list = [j for j in client.visual_jobs_list if j["id"] != "gone"]
+    send(app, "visual.deleted", {"id": "gone"})  # the hub's cleaning removes the record: forgotten here too
+    assert "gone" not in view._gone
+
+    file = client.visual_file
+
+    def no_link(job_id):
+        if job_id == "late" and client.visual_files_asked.count("late") == 0:
+            client.visual_files_asked.append(job_id)
+            raise HubError("хаб не отвечает (timed out)")
+        return file(job_id)
+
+    client.visual_file = no_link
+    client.visual_jobs_list.insert(0, {**row, "id": "late", "file": "2026-11/late.png"})
+    view.load()
+    wait_until(lambda: not app.bg.busy)
+    assert [r["id"] for r in view.recent] == ["here"]
+    view.load()
+    wait_until(lambda: not app.bg.busy and [r["id"] for r in view.recent] == ["late", "here"])
 
 
 def test_a_chats_picture_is_read_at_the_size_it_is_shown(qapp):
@@ -9420,11 +13621,11 @@ def test_a_chats_picture_opens_large_in_the_chat(qapp, tmp_path):
         quick.close()
 
 
-def test_a_parts_download_is_in_the_status_bar_and_the_parts_here_are_in_installs(qapp):
+def test_a_parts_download_is_in_the_capsule_and_the_parts_here_are_in_installs(qapp):
     """«Стабилизация», portion 5 (О2 and Т of the portion before): a part of «Звук фильма» or «Улучшить…»
-    downloading is in the status bar at the bottom of the window as an install is - its name, how far, a click opens
-    «Установки» (before: in «Установки» alone); the parts on the disk are listed there with «Удалить», asked first, as
-    in their own sheets - which were never opened. Real QML, clicks."""
+    downloading is in the list of the title bar's capsule as an install is (Д3.2; it was the status bar at the bottom)
+    - its name, how far, a click opens «Установки» (before: in «Установки» alone); the parts on the disk are listed
+    there with «Удалить», asked first, as in their own sheets - which were never opened. Real QML, clicks."""
     from PySide6.QtCore import QObject, QPointF
 
     from app.ui.main import QuickApp
@@ -9438,16 +13639,18 @@ def test_a_parts_download_is_in_the_status_bar_and_the_parts_here_are_in_install
         wait_until(lambda: not app.bg.busy)
         window.resize(1400, 900)
         window.show()
-        status = window.findChild(QObject, "statusInstall")
-        assert not status.property("visible")
+        assert "install" not in listed(app)
         client.sound_state["parts"][0].update(state="loading", got=1408527600, speed=20_000_000)
         app.on_event({"type": "sound.changed", "payload": client.sound()})  # the hub, as the download goes
-        wait_until(lambda: status.property("visible"))  # the old code: nothing at the bottom
+        wait_until(lambda: "install" in listed(app))  # the old code: nothing at the bottom
         line = app.install_view.status
         assert line["name"] == "Голос диктора" and line["text"].startswith("скачивается: 50%")
         assert line["percent"] == 0.5 and line["short"] == "50 %"
         assert "Звук фильма" in line["tip"]
-        click(window, status)
+        click(window, item_named(window.contentItem(), "activityCapsule"))
+        listed_ = window.findChild(QObject, "activityList")
+        wait_until(lambda: listed_.property("opened"))
+        click(window, item_named(listed_.property("contentItem"), "activity-install"))
         wait_until(lambda: not app.bg.busy and app.install_view.tab == "jobs")
 
         def named(name):
@@ -9471,9 +13674,9 @@ def test_a_parts_download_is_in_the_status_bar_and_the_parts_here_are_in_install
         app.answer(True)
         wait_until(lambda: not app.bg.busy and client.enhance_calls[-1] == ("remove", "smooth"))
 
-        client.sound_state["parts"][0].update(state="ready", got=0)  # the download done: nothing at the bottom
+        client.sound_state["parts"][0].update(state="ready", got=0)  # the download done: not in the list
         app.on_event({"type": "sound.changed", "payload": client.sound()})
-        wait_until(lambda: not status.property("visible"))
+        wait_until(lambda: "install" not in listed(app))
         assert quick.warnings == []
     finally:
         quick.close()
@@ -9657,59 +13860,6 @@ def test_the_studio_with_only_video_models_films(qapp):
         view.draw()
         wait_until(lambda: not app.bg.busy and client.visual_calls)
         assert client.visual_calls[-1][0] == "video" and client.visual_calls[-1][1]["model"] == "wan"
-        for _ in range(10):
-            QApplication.processEvents()
-        assert quick.warnings == []
-    finally:
-        quick.close()
-
-
-def test_a_macs_studio_films_a_short_small_clip(qapp):
-    """M3.1: on a Mac's chip (the hub's status: `unified`) the Studio films Wan2.2-TI2V-5B only to try it - 1 or 2 s,
-    no HD («Качественнее» keeps the clip's own size), and how long it takes said before it is filmed: tens of minutes;
-    no «Другие модели для видео» - no other family films there; the queue's «Продолжить» names the chip's graphics
-    on a Mac."""
-    from PySide6.QtCore import QObject
-
-    from app.ui.main import QuickApp
-    from common.i18n import tr
-    from hub.gpu_card import GIVEN_WORDS
-
-    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
-    try:
-        app = quick.controller
-        client = FakeClient()
-        client.visual_models = lambda: {"models": [], "default": "", "videos": client.visual_videos}
-        client.status = lambda: {**STATUS, "gpu": {**STATUS["gpu"], "name": "Apple M1 Pro", "unified": True}}
-        app.attach(client, start_events=False)
-        wait_until(lambda: not app.bg.busy and app.status.get("unified"))
-        view = app.visual_view
-        view.open("рыжая лиса")
-        app.openUi("draw")
-        wait_until(lambda: not app.bg.busy and view.loaded)
-        studio = quick.window.findChild(QObject, "studioView")
-        quick.window.grabWindow()
-        assert item_named(studio, "visualInstallVideo").property("visible")  # no model yet: Wan2.2-TI2V-5B's card
-        assert not item_named(studio, "visualMoreVideo").property("visible")
-        client.visual_videos = [{"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832,
-                                 "steps": 4, "cfg": 1.0, "modes": ["text", "picture"]}]  # fmt: skip
-        view.load()
-        wait_until(lambda: not app.bg.busy and view.hasVideo)
-        assert view.onChip and [m["id"] for m in view.lengths] == ["1", "2"]
-        view.setMode("video")
-        view.setShape("wide")
-        view.setQuality("quality")
-        view.setLength("3")
-        assert view.length == "2"
-        assert view.modelText == "Wan2.2 TI2V 5B Turbo · 832 × 480 · 2 с — графика чипа снимает его десятки минут"
-        view.draw()
-        wait_until(lambda: not app.bg.busy and client.visual_calls)
-        asked = client.visual_calls[-1][1]
-        assert (asked["hd"], asked["seconds"]) == (False, 2.0)
-        waiting = {**client.visual_jobs_list[0], "status": "queued"}
-        app.on_event({"type": "system.status", "payload": {**client.status(), "card": {"studio_held": True}}})
-        app.on_event({"type": "visual.changed", "payload": {"job": waiting}})
-        wait_until(lambda: view.queue and view.queue[0]["words"] == tr(GIVEN_WORDS))
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []
@@ -9907,6 +14057,151 @@ def test_the_empty_studio_offers_a_model_for_pictures_and_one_for_video(qapp):
         quick.close()
 
 
+def test_a_window_opened_on_the_studio_loads_it(qapp):
+    """The Studio's audit, А1: the Studio asked the hub for its models and lists only when it became visible, and a
+    window closed on «Студия» opens with it visible from the start - no change, no load: an empty grey screen until
+    the person went to «Чаты» and back. Now what the window reads when the hub is there (`reload_all`) includes the
+    Studio's models, its latest jobs, the pieces of sound and the films when «Студия» is the screen shown - at the
+    start and after the hub came back."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    paths = data_paths().ensure()
+    kept = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
+    kept.setValue("ui/mode", "studio")  # the window was closed on «Студия»
+    kept.sync()
+    del kept
+    quick = QuickApp(qapp, paths, connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False  # the question about a new program would cover the Studio's top
+        client.piece_list = [{"id": "s1", "kind": "voice", "words": "Привет.", "voice": "ryan", "seconds": None,
+                              "status": "queued", "error": "", "file": ""}]  # fmt: skip
+        client.new_film({"idea": "Ролик о латунной лампе", "seconds": 15})
+        app.attach(client, start_events=False)
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        assert app.mode == "studio" and studio.property("visible")
+        wait_until(lambda: not app.bg.busy)
+        for _ in range(10):
+            QApplication.processEvents()
+        view, audio, films = app.visual_view, app.audio_view, app.film_view
+        assert view.loaded and view.hasModels  # on the old code: never asked
+        window.grabWindow()
+        assert item_named(studio, "visualPrompt").property("visible")
+        assert item_named(studio, "visualDraw").property("visible")
+        assert [p["id"] for p in audio.pieces] == ["s1"] and [f["id"] for f in films.filmChoices] == ["", "f1"]
+
+        # the hub came back (it was restarted): what it has now is read again, the Studio still on the screen
+        client.piece_list[0]["status"] = "failed"
+        client.visual_videos = [{"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832,
+                                 "steps": 4, "cfg": 1.0}]  # fmt: skip
+        app.reload_all()
+        wait_until(lambda: not app.bg.busy and view.hasVideo)
+        assert audio.pieces[0]["status"] == "failed"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_model_installed_from_the_empty_studio_appears_there(qapp):
+    """The Studio's audit, А1: the empty Studio offers to install a model; the install's sheet is not a change of the
+    Studio's `visible`, so the model just installed did not appear - «Моделей … ещё нет» stayed with the model on the
+    disk. Now an install that is done (or a model removed) reads the Studio's models again while it is the screen
+    shown."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False
+        client.visual_models = lambda: {"models": [], "default": "", "videos": []}
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1400, 900)
+        window.show()
+        app.setMode("studio")
+        view, studio = app.visual_view, window.findChild(QObject, "studioView")
+        wait_until(lambda: not app.bg.busy and view.loaded)
+        window.grabWindow()
+        assert not view.hasModels and item_named(studio, "visualInstall").property("visible")
+        del client.visual_models  # the hub has the model now
+        job = {"id": "p1", "repo": "leejet/Z-Image-Turbo-GGUF", "quant": "Q4_K", "name": "Z-Image-Turbo",
+               "model_id": "z-image-turbo", "status": "done", "done_bytes": 1, "total_bytes": 1, "percent": 100.0,
+               "error": "", "trial": {"seconds": 2.0}, "files": []}  # fmt: skip
+        send(app, "install.changed", {"job": job})
+        wait_until(lambda: not app.bg.busy and view.hasModels)  # on the old code: never
+        window.grabWindow()
+        assert not item_named(studio, "visualInstall").property("visible")
+        assert item_named(studio, "visualPrompt").property("visible")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def shown_texts(root):
+    """What the visible items below `root` say - each `text` that is not empty."""
+    out = []
+    for child in root.childItems():
+        if not child.isVisible():
+            continue
+        if isinstance(said := child.property("text"), str) and said:
+            out.append(said)
+        out += shown_texts(child)
+    return out
+
+
+def test_the_studio_says_it_did_not_load_and_loads_by_a_click(qapp):
+    """The Studio's audit, А1: one failed `GET /v1/visual/models` (the hub busy, the link down for a moment) left the
+    Studio an empty screen with no word - the error was dropped, and neither the columns nor «Моделей ещё нет» are
+    shown before the first answer. Now the screen says it and offers «Повторить»."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False
+
+        def refused():
+            raise HubError("хаб не отвечает (timed out)")
+
+        client.visual_models = refused
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1400, 900)
+        window.show()
+        app.setMode("studio")
+        view, studio = app.visual_view, window.findChild(QObject, "studioView")
+        wait_until(lambda: not app.bg.busy)
+        for _ in range(10):
+            QApplication.processEvents()
+        window.grabWindow()
+        assert not view.loaded
+        said = shown_texts(studio)
+        assert "Студия не загрузилась: хаб не отвечает (timed out)" in said, said  # on the old code: nothing at all
+        del client.visual_models  # the hub answers again
+        click(window, item_saying(studio, "Повторить"))
+        wait_until(lambda: not app.bg.busy and view.loaded)
+        window.grabWindow()
+        assert item_named(studio, "visualPrompt").property("visible")
+        assert not any("не загрузилась" in text for text in shown_texts(studio))
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_studio_chooses_its_model_and_films_by_two_frames(qapp, tmp_path):
     """48.7б: in the Studio the model is chosen - «Авто» as «Быстрее ↔ Качественнее» says, or one of those installed;
     a video by words, by a picture or by two frames as its model films (the hub's `modes`): the first frame as «По
@@ -9934,6 +14229,7 @@ def test_the_studio_chooses_its_model_and_films_by_two_frames(qapp, tmp_path):
         (tmp_path / "last.png").write_bytes(PICTURE)
         view.setMode("video")
         view.chooseSource(QUrl.fromLocalFile(str(tmp_path / "first.png")).toString())
+        wait_until(lambda: not app.bg.busy and view.hasSource)  # (Б12) made a PNG off the window's thread
         view.draw()  # a video by a picture: the picture goes with it
         wait_until(lambda: not app.bg.busy and client.visual_calls)
         assert client.visual_calls[-1][0] == "video" and "from_png" in client.visual_calls[-1][1]
@@ -9961,6 +14257,7 @@ def test_the_studio_chooses_its_model_and_films_by_two_frames(qapp, tmp_path):
         assert [c[0] for c in client.visual_calls] == ["video", "draw"]
         view.chooseSource(QUrl.fromLocalFile(str(tmp_path / "first.png")).toString())
         view.chooseLast(QUrl.fromLocalFile(str(tmp_path / "last.png")).toString())
+        wait_until(lambda: not app.bg.busy)  # (Б12) both made PNGs off the window's thread
         assert view.hasSource and view.hasLast and view.lastSource.startswith("image://pictures/last/")
         view.draw()
         wait_until(lambda: not app.bg.busy and client.visual_calls[-1][0] == "video")
@@ -9984,10 +14281,8 @@ def test_the_studio_chooses_its_model_and_films_by_two_frames(qapp, tmp_path):
 
 
 def test_an_install_going_on_shows_in_the_status_bar_from_the_start(qapp):
-    """2026-10-28: the window learns of an install going on as it connects - the status bar shows it before the
-    sheet is ever opened, and follows its progress."""
-    from PySide6.QtCore import QObject
-
+    """2026-10-28: the window learns of an install going on as it connects - the capsule's list shows it (Д3.2; it
+    was the status bar) before the sheet is ever opened, and follows its progress."""
     from app.ui.main import QuickApp
 
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
@@ -10006,17 +14301,18 @@ def test_an_install_going_on_shows_in_the_status_bar_from_the_start(qapp):
         assert app.install_view.status["text"] == "75 % · 22,0 МБ/с · ещё ≈ 25 с"
         for _ in range(10):
             QApplication.processEvents()
-        assert quick.window.findChild(QObject, "statusInstall").property("visible")
+        assert listed(app)["install"]["note"] == "75 % · 22,0 МБ/с · ещё ≈ 25 с"
         assert quick.warnings == []
     finally:
         quick.close()
 
 
-def test_the_card_given_shows_in_the_status_bar_and_continue_gives_it_back(qapp):
-    """48.9д (the user's word): while «Выгрузить» has given the card to the person, the window's status line says so,
-    with «Продолжить» - which gives it back; the Studio's queue says why it waits, tuning what it waits for; the
-    question before «Выгрузить» says the card stays the person's."""
-    from PySide6.QtCore import QObject
+def test_the_card_given_shows_in_the_capsule_and_continue_gives_it_back(qapp):
+    """48.9д (the user's word): while «Выгрузить» has given the card to the person, the window says so - the title
+    bar's capsule (Д3.2; it was the status line), its list with «Продолжить» - which gives it back; the Studio's
+    queue says why it waits, tuning what it waits for; the question before «Выгрузить» says the card stays the
+    person's."""
+    from PySide6.QtCore import QMetaObject, QObject
 
     from app.ui import model_setup as ms
     from app.ui.main import QuickApp
@@ -10026,27 +14322,32 @@ def test_the_card_given_shows_in_the_status_bar_and_continue_gives_it_back(qapp)
         app = quick.controller
         client = FakeClient()
         client.status = lambda: {**STATUS, "card": {"given": True, "studio_held": True}}
+        client.pending, client.program_list = [], []  # nobody waits for an approval, no new program: the card
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy and app.status.get("given"))
         for _ in range(10):
             QApplication.processEvents()
-        line = quick.window.findChild(QObject, "statusCard")
-        assert line is not None and line.property("visible")
-        said = quick.window.findChild(QObject, "statusCardText")
-        assert said.property("text") == "Видеокарта отдана"
-        assert quick.window.findChild(QObject, "statusContinue").property("visible")
+        capsule = quick.window.findChild(QObject, "activityCapsule")
+        assert capsule.property("text") == "Видеокарта отдана"
+        assert listed(app)["card"]["action"] == "continue"
+        listed_ = quick.window.findChild(QObject, "activityList")
+        QMetaObject.invokeMethod(listed_, "open")
+        wait_until(lambda: listed_.property("opened"))
+        line = item_named(listed_.property("contentItem"), "activity-card")
+        assert line is not None and item_saying(line, "Продолжить") is not None
+        QMetaObject.invokeMethod(listed_, "close")
         chip = {**STATUS["gpu"], "name": "Apple M1 Pro", "unified": True}  # a Mac's (M2.3): its chip's graphics
         given = {"given": True, "studio_held": True}
         app.on_event({"type": "system.status", "payload": {**STATUS, "gpu": chip, "card": given}})
         for _ in range(10):
             QApplication.processEvents()
-        assert said.property("text") == "Графика отдана"
+        assert capsule.property("text") == "Графика отдана"
         app.continueCard()
         wait_until(lambda: ("gpu_continue",) in client.log)
         app.on_event({"type": "system.status", "payload": {**STATUS, "card": {"given": False, "studio_held": False}}})
         for _ in range(10):
             QApplication.processEvents()
-        assert not line.property("visible")
+        assert "card" not in listed(app) and capsule.property("text") == "AFO готов"
         waiting = {"status": "waiting", "model_id": "big", "why": "given"}
         assert "Продолжить" in ms.tune_text({"results": {}, "job": waiting}, "big")
         assert "тишины" in ms.tune_text({"results": {}, "job": {**waiting, "why": "quiet"}}, "big")
@@ -10060,6 +14361,578 @@ def test_the_card_given_shows_in_the_status_bar_and_continue_gives_it_back(qapp)
                                                            "или другая программа.")  # fmt: skip
         quiet = ms.tune_text({"results": {}, "job": {**waiting, "why": "quiet"}}, "big", unified=True)
         assert quiet.startswith("Жду тишины на графике чипа")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_status_bar_is_gone_and_its_readings_are_said_once_each(qapp):
+    """Design.md, Д3.1: no status bar at the bottom - the navigator and the work area go down to the window's edge; the
+    machine is the card at the bottom of the navigator (the local model, VRAM and Windows' memory under it, the hub's
+    word in its tooltip, «Выгрузить»), the hub's state the dot by «Хаб · N моделей» (its address the tooltip), the
+    chat's model the composer's chip alone."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtGui import QColor
+    from PySide6.QtQuick import QQuickItem
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy and app.status.get("loaded") == ["coder"])
+        window.show()
+        window.grabWindow()
+        for gone in ("statusRight", "statusModel"):
+            assert window.findChild(QObject, gone) is None, gone
+        sidebar = window.findChild(QQuickItem, "sidebar")
+        assert sidebar.height() == window.height()
+        card = item_named(window.contentItem(), "loadedModelCard")
+        assert card.isVisible() and item_named(card, "unloadModel").isVisible()
+        assert item_named(card, "machineModel").property("text") == app.status["local"]
+        memory = item_named(card, "machineMemory").property("text")
+        assert memory.startswith(f"VRAM {app.status['vramText']} · Память {app.status['commitText']}"), memory
+        dot = item_named(window.contentItem(), "hubDot")
+        assert dot.property("state") == "up" and dot.property("color") == QColor(app.theme.p["ok"])
+        assert item_named(window.contentItem(), "hubLine").property("text") == f"Хаб · {app.modelCountText}"
+        app._status = {**app._status, "loaded": []}  # nothing in memory: the card stays, «Выгрузить» goes
+        app.statusChanged.emit()
+        assert card.isVisible() and not item_named(card, "unloadModel").isVisible()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_capsule_in_the_title_bar_says_what_goes_on_and_lists_it_all(qapp):
+    """Design.md, Д3.2: in the middle of the title bar the capsule says what AFO does now - a short message for its
+    seconds, else who waits for the person, else what goes on, else «AFO готов» - with «ещё N» and the count of what
+    waits; a click lists it all by sections, a row leads where it is seen. The shield, the flask, the robot and the
+    feed's mark left the title bar for the list."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending, client.program_list = [], []  # nobody waits: no approval, no new program
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.conversations)
+        window.show()
+        root = window.contentItem()
+        capsule = item_named(root, "activityCapsule")
+        assert capsule is not None and capsule.property("text") == "AFO готов"
+        for gone in ("approvalsButton", "provingButton", "agentsButton"):
+            assert window.findChild(QObject, gone) is None, gone
+        assert not item_named(capsule, "activityWaiting").isVisible()
+
+        app.flash("Скопировано", ms=200)  # a short message takes it for its seconds
+        assert capsule.property("text") == "Скопировано"
+        wait_until(lambda: capsule.property("text") == "AFO готов")
+
+        title = next(c["title"] for c in app.conversations if c["id"] == "c1")
+        app.busy.add("c1")
+        app.busyChanged.emit()
+        assert capsule.property("text") == f"Пишет ответ: {title}"
+        scene = item_named(capsule, "activityScene")  # a cup of tea (Д5.2; a dot that breathed)
+        assert scene.isVisible() and scene.property("drawing") == "tea" and scene.property("running")
+        app.on_event({"type": "approval.requested", "payload": {"approval": dict(APPROVAL)}})
+        assert capsule.property("text") == "Claude Code ждёт подтверждения — капсула наверху"  # its message first
+        app.flash("")
+        assert capsule.property("text") == "Ждут подтверждения: 1"  # then who waits for the person
+        assert not item_named(capsule, "activityWaiting").isVisible()  # one waits: its words say it (Д3.2б)
+        assert item_saying(capsule, "ещё 1") is not None  # the answer being written
+        assert [(r["section"], r["key"]) for r in app.activity.rows] == [
+            ("Ждут вас", "approvals"), ("Идёт", "chat-c1"), ("Расходы", "session")]  # fmt: skip
+
+        click(window, capsule)
+        listed_ = window.findChild(QObject, "activityList")
+        wait_until(lambda: listed_.property("opened"))
+        body = listed_.property("contentItem")
+        for name in ("activity-approvals", "activity-chat-c1", "activity-session", "activityApprovals", "activityFeed",
+                     "activityAgents", "activityProving"):  # fmt: skip
+            assert item_named(body, name) is not None, name
+        for words in ("Ждут вас", "Идёт", "Расходы", title):
+            assert item_saying(body, words) is not None, words
+        app.setMode("projects")
+        click(window, item_named(body, "activity-chat-c1"))  # the chat that answers - from another mode too
+        wait_until(lambda: not listed_.property("visible") and app.mode == "chats" and app.currentId == "c1")
+
+        click(window, capsule)
+        wait_until(lambda: listed_.property("opened"))
+        click(window, item_named(listed_.property("contentItem"), "activityFeed"))  # what the feed's mark did
+        wait_until(lambda: window.findChild(QObject, "feedSheet").property("opened"))
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_rows_of_the_hand_form_are_named_as_the_directors(qapp):
+    """Design.md, Д4.1б (the shots of 2026-12-08, З34): the rows of the form «Вручную» stood unnamed - «Квадрат /
+    Широкая / Высокая», «Быстрее / Качественнее» one under another - while «Режиссёр» names its own («Длина», «Кадр»).
+    Each choice of the form has its name over it now, as the Director's have: the shape of the frame, the length, the
+    quality, what a video is made from."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    def named(row):
+        """The words just over a row: the visible item before it in its column."""
+        seen = [c for c in row.parentItem().childItems() if c.isVisible() and c.height() > 0]
+        before = seen[seen.index(row) - 1]
+        return before.property("text") if before.inherits("QQuickText") else None
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending = []
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text", "picture"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1280, 800)
+        window.show()
+        app.setMode("studio")
+        studio = window.findChild(QObject, "studioView")
+        view = app.visual_view
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and view.hasModels and view.hasVideo)
+        view.setMode("video")
+        wait_until(lambda: view.mode == "video")
+        window.grabWindow()
+        rows = {"visualVideoMode": "Основа", "visualShape": "Форма кадра", "visualLength": "Длина",
+                "visualQuality": "Качество"}  # fmt: skip
+        for name, words in rows.items():
+            row = item_named(studio, name)
+            if name == "visualQuality" and not row.isVisible():
+                continue  # one model of a kind: no choice of quality to make
+            assert row.isVisible(), name
+            assert named(row) == words, (name, named(row))  # the old code: the row above, no name
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_row_of_choices_is_one_track_its_chosen_one_a_plate_its_name_close(qapp):
+    """Design.md, Д1.8 (the shots of 2026-12-08, З33): a row of choices was three or four frames, the chosen one only
+    lavender-edged on nearly the same tone - in the Studio's form four such rows one under another. The options lie on
+    one track now, the others with no frame of their own, the chosen one a light plate that stands out from it in
+    «Ночь» and in «День»; a row's name stands close to it, farther from what is above (Д4.1б: in the middle between
+    the two). The hand form and «Режиссёр». Real QML, by the pixels drawn."""
+    from PySide6.QtCore import QObject, QPointF
+
+    from app.ui.main import QuickApp
+    from tests.test_ui_bounds import contrast
+
+    def colour(image, item, x):
+        point = item.mapToScene(QPointF(x, item.height() / 2))
+        return image.pixelColor(int(point.x()), int(point.y()))
+
+    def near(one, other):
+        return max(abs(a - b) for a, b in zip(one.getRgb()[:3], other.getRgb()[:3], strict=True)) <= 3
+
+    def gaps(row):
+        """From a row's name down to it, and from what stands above down to the name."""
+        seen = [c for c in row.parentItem().childItems() if c.isVisible() and c.height() > 0]
+        at = seen.index(row)
+        name = seen[at - 1]
+        assert name.inherits("QQuickText"), row.objectName()
+        below = row.y() - name.y() - name.height()
+        if at - 1 > 0:
+            over = seen[at - 2]
+            return below, name.y() - over.y() - over.height()
+        column = row.parentItem()  # the name heads a column of its own: what is above stands over that column
+        outer = [c for c in column.parentItem().childItems() if c.isVisible() and c.height() > 0]
+        over = outer[outer.index(column) - 1]
+        return below, column.y() - over.y() - over.height()
+
+    def check(row, theme):
+        image = window.grabWindow()
+        options = options_of(row)
+        assert len(options) >= 3, row.objectName()
+        chosen = [b for b in options.values() if b.property("chosen")]
+        others = [b for b in options.values() if not b.property("chosen")]
+        assert len(chosen) == 1, row.objectName()
+        plate = colour(image, chosen[0], 6)
+        for other in others:
+            inside = colour(image, other, 6)
+            edge = colour(image, other, 0.5)
+            assert near(edge, inside), (theme, row.objectName(), edge.name(), inside.name())  # the old code: a frame
+            found = contrast(plate.name(), inside.name())
+            assert found >= 1.25, (theme, row.objectName(), plate.name(), inside.name(), round(found, 2))  # old: 1.1
+        first, second = sorted(options.values(), key=lambda b: b.x())[:2]
+        if abs(first.y() - second.y()) < 1:  # one track: the gap between two options is the track, not the ground
+            gap = colour(image, second, -second.parentItem().property("spacing") / 2)
+            assert near(gap, colour(image, others[0], 6)), (theme, row.objectName(), gap.name())
+        below, above = gaps(row)
+        assert below < above, (row.objectName(), below, above)  # the old code: the same both ways
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending = []
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text", "picture"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1280, 800)
+        window.show()
+        app.setMode("studio")
+        studio = window.findChild(QObject, "studioView")
+        view = app.visual_view
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and view.hasModels and view.hasVideo)
+        for theme in ("dark", "light"):
+            app.setTheme(theme)
+            window.grabWindow()
+            check(item_named(studio, "visualShape"), theme)
+        app.setTheme("dark")
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        director = item_named(studio, "directorView")
+        wait_until(lambda: director.isVisible() and not app.bg.busy)
+        window.grabWindow()
+        check(item_named(director, "filmLength"), "dark")
+        check(item_named(director, "filmShape"), "dark")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_long_word_under_a_control_ends_at_a_whole_word_and_opens_by_more(qapp):
+    """Design.md, Д4.6 (the shots of 2026-12-08, З32): «Режиссёр»'s two words under its controls and the agent's word of
+    its mode were cut with «…» in the middle of a word, the whole of them only in a tooltip the mouse finds. A line
+    ends at a whole word now, and «Подробнее» after it opens the whole right there - a click, or Space with the focus
+    on it - «Скрыть» folds it. The agent's input grows up for it, not past the window's bottom."""
+    from PySide6.QtCore import QObject, QPointF
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    def check(note, whole):
+        more = item_saying(note, "Подробнее")
+        assert more is not None, "the rest of it in a tooltip alone"  # the old code: a Text cut, a tooltip
+        line = item_named(note, "noteLine")
+        assert note.property("truncated") and more.objectName() == "noteMore"
+        cut = line.property("text")
+        assert cut.endswith("…") and not line.property("truncated"), cut
+        start = cut[:-1]
+        assert whole.startswith(start) and whole[len(start)] in " ,.:;—", cut  # it ends where a word ends
+        assert more.mapToItem(note, QPointF(more.width(), 0)).x() <= note.width()
+        click(window, more)
+        wait_until(lambda: note.property("open"))
+        window.grabWindow()
+        body = item_named(note, "noteWhole")
+        assert body.isVisible() and body.property("text") == whole and body.property("lineCount") > 1
+        assert not note.property("truncated") and more.property("text") == "Скрыть"
+        assert note.height() >= body.height() + more.height()
+        return body
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending = []
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1280, 800)
+        window.show()
+        root = window.contentItem()
+        app.setMode("studio")
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and app.visual_view.hasModels)
+        window.grabWindow()
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        director = item_named(studio, "directorView")
+        wait_until(lambda: director.isVisible() and not app.bg.busy)
+        window.grabWindow()
+        checks = item_named(director, "filmChecksNote")
+        check(checks, checks.property("text"))
+        checks.forceActiveFocus()
+        QTest.keyClick(window, Qt.Key.Key_Space)  # the keyboard folds it, as the click opened it
+        wait_until(lambda: not checks.property("open"))
+        check(item_named(director, "filmDirectorNote"), app.film_view.directorNote)
+
+        app.setMode("agent")
+        app.autonomy_view.newTask()
+        window.grabWindow()
+        hint = item_named(root, "agentModeHint")
+        whole = f"«{app.autonomy_view.modeName}» — {app.autonomy_view.modeHint}"
+        body = check(hint, whole)
+        assert body.mapToItem(root, QPointF(0, body.height())).y() <= root.height()  # the input went up for it
+        card = item_named(root, "agentInput")
+        assert card.mapToItem(root, QPointF(0, card.height())).y() <= hint.mapToItem(root, QPointF(0, 0)).y()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_capsules_words_and_its_number_say_one_thing(qapp):
+    """Design.md, Д3.2б (the shots of 2026-12-08, З35): the capsule said «Ждут подтверждения: 1» and beside it the
+    number «2» - the number counted all that waits (the approval and a new program), the words the first of them. One
+    waits: its words, no number; more wait: «Ждут вас» and how many, what each is - in the list under it."""
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending, client.program_list = [], []
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.conversations)
+        window.show()
+        capsule = item_named(window.contentItem(), "activityCapsule")
+        number = item_named(capsule, "activityWaiting")
+        app.on_event({"type": "approval.requested", "payload": {"approval": dict(APPROVAL)}})
+        app.flash("")
+        assert capsule.property("text") == "Ждут подтверждения: 1" and not number.isVisible()
+        client.program_list = [dict(p) for p in PROGRAMS]  # a new program found: two wait
+        app.programs.load()
+        wait_until(lambda: not app.bg.busy and app.programs.pending)
+        assert capsule.property("text") == "Ждут вас"
+        assert number.isVisible() and item_saying(number, "2") is not None
+        assert [r["key"] for r in app.activity.rows if r["section"] == "Ждут вас"] == ["approvals", "programs"]
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_scenes_show_what_goes_on_step_on_one_clock_and_stand_when_nothing_goes_or_none_is_seen(qapp):
+    """Design.md, Д5.2: the dots that breathed are scenes - the capsule's mark is the scene of what it says (the cat
+    asleep when nothing goes on, the cup of tea of an answer), «Загрузка модели» has the kettle, «Думает…» the cup, a
+    search going the flashlight, the Studio's empty canvas its brush. Every scene that goes steps at the tick of one
+    clock; the clock stands when none goes, when the window is hidden and when less motion is asked - a scene then
+    rests on its frame."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending, client.program_list = [], []  # nobody waits
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.conversations)
+        app.setMotion("on")
+        clock = app.scenes
+        clock._timer.setInterval(30)
+        window.show()
+        root = window.contentItem()
+
+        def shown(name, under=root):  # the one seen: rows not seen have their own
+            for child in under.childItems():
+                if child.objectName() == name and child.isVisible():
+                    return child
+                if (found := shown(name, child)) is not None:
+                    return found
+            return None
+
+        capsule = item_named(root, "activityScene")
+        assert capsule.property("drawing") == "cat-sleep" and not capsule.property("going")
+        assert not clock._timer.isActive()  # nothing goes: the clock stands
+
+        app.openChat("ct")  # a search going: the flashlight, till its result comes
+        wait_until(lambda: not app.bg.busy and len(app.messages.rows) == 3)
+        call = {"type": "tool_call", "id": "c9", "name": "search_code", "input": {"query": "def main"}}
+        send(app, "chat.message", {"conversation_id": "ct", "message": {"id": 21, "role": "assistant",
+             "model_id": "llama-swap/coder", "content": [call]}})  # fmt: skip
+        wait_until(lambda: shown("toolScene") is not None)
+        tool = shown("toolScene")
+        assert tool.property("drawing") == "flashlight" and tool.property("going")
+        wait_until(lambda: clock._timer.isActive())
+        result = {"type": "tool_result", "id": "c9", "name": "search_code", "output": "app.py:1"}
+        send(app, "chat.message", {"conversation_id": "ct", "message": {"id": 22, "role": "tool", "content": [result]}})
+        wait_until(lambda: not clock._timer.isActive())  # its result came: nothing goes
+
+        opened(app)
+        on = app.on_event
+        on(event("chat.run_started", model_id="llama-swap/coder"))
+        on(event("chat.loading", text="llama-swap loading model: coder\n"))
+        wait_until(lambda: shown("loadingScene") is not None)
+        kettle = shown("loadingScene")
+        assert kettle.property("drawing") == "kettle" and kettle.property("going")
+        wait_until(lambda: capsule.property("drawing") == "tea" and capsule.property("going"))
+        seen = set()
+        end = time.monotonic() + 0.5
+        while time.monotonic() < end:
+            QApplication.processEvents()
+            tick = clock.property("tick")  # one clock: every scene at its tick
+            assert (capsule.property("frame"), kettle.property("frame")) == (tick % 8, tick % 6)
+            seen.add(capsule.property("frame"))
+            time.sleep(0.005)
+        assert len(seen) > 1 and clock._timer.isActive()
+        on(event("chat.delta", kind="reasoning", text="хм"))  # the model loaded: the kettle goes, it thinks
+        wait_until(lambda: shown("thinkingScene") is not None and shown("loadingScene") is None)
+        thinking = shown("thinkingScene")
+        assert thinking.property("drawing") == "tea" and thinking.property("going")
+
+        window.hide()  # in the tray: nothing is seen, the clock stands
+        wait_until(lambda: not clock._timer.isActive())
+        assert capsule.property("frame") == 2  # the cup at rest: its steam seen
+        window.show()
+        wait_until(lambda: clock._timer.isActive())
+        app.setMotion("off")  # less motion: they rest
+        wait_until(lambda: not clock._timer.isActive())
+        assert (capsule.property("frame"), thinking.property("frame")) == (2, 2)
+        app.setMotion("on")
+        wait_until(lambda: clock._timer.isActive())
+
+        final = {
+            "id": 3,
+            "role": "assistant",
+            "model_id": "llama-swap/coder",
+            "content": [{"type": "text", "text": "Да"}],
+        }
+        on(event("chat.message", message=final))
+        on(event("chat.done", message_id=3, usage={"input_tokens": 1, "output_tokens": 1}, stats={}, cost_usd=0.0,
+                 cancelled=False))  # fmt: skip
+        wait_until(lambda: capsule.property("drawing") == "cat-sleep" and not clock._timer.isActive())
+
+        app.setMode("studio")  # the empty canvas: its scene, standing
+        wait_until(lambda: shown("visualScene") is not None)
+        canvas = shown("visualScene")
+        assert canvas.property("drawing") == "brush" and canvas.property("size") == 64 and not canvas.property("going")
+        assert window.findChild(QObject, "activityBusy") is None  # the dot that breathed is gone
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()
+
+
+def test_cozy_scenes_are_a_setting_of_the_look_and_off_the_plain_marks_stand_in_their_places(qapp, tmp_path):
+    """Design.md, Д5.3: «Настройки → Вид → Уютные сценки», kept in app.ini's ui/scenes; the window follows at once.
+    Off: the capsule shows the mark of what it says, as before the scenes, and nothing goes - the clock stands even
+    while an answer is written; on again: the scene, and it goes. «Перенос настроек» carries it as the window's other
+    switches."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    paths = data_paths().ensure()
+    ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
+    ini.setValue("ui/scenes", "off")
+    ini.sync()
+    quick = QuickApp(qapp, paths, connect=False)
+    app = quick.controller
+    try:
+        window = quick.window
+        client = FakeClient()
+        client.pending, client.program_list = [], []  # nobody waits
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.conversations)
+        app.setMotion("on")
+        window.show()
+        capsule = item_named(window.contentItem(), "activityScene")
+        picture, mark = item_named(capsule, "sceneImage"), item_named(capsule, "sceneMark")
+        assert not app.scenes.property("shown") and not picture.isVisible()
+        assert mark.isVisible() and mark.property("name") == "check"  # «AFO готов»'s mark
+        app.busy.add("c1")
+        app.busyChanged.emit()
+        assert mark.property("name") == "chat" and capsule.property("running") and not capsule.property("going")
+        assert not app.scenes._timer.isActive()
+
+        app.openUi("settings")
+        settings = window.findChild(QObject, "settingsWindow")
+        wait_until(lambda: settings.property("opened"))
+        switch = window.findChild(QObject, "scenes")  # in «Вид», under «Движение»
+        assert switch is not None and not switch.property("checked")
+        QMetaObject.invokeMethod(switch, "click")
+        assert app.settings.value("ui/scenes") == "on" and switch.property("checked")
+        wait_until(lambda: capsule.property("going") and app.scenes._timer.isActive())
+        assert picture.isVisible() and not mark.isVisible()
+        QMetaObject.invokeMethod(switch, "click")  # off again: at once
+        assert app.settings.value("ui/scenes") == "off"
+        wait_until(lambda: not app.scenes._timer.isActive() and mark.isVisible())
+
+        from app.ui.transfer_view import window_part  # «Перенос настроек» carries it (Design.md, risk 10)
+
+        transfer = app.transfer_view
+        target = tmp_path / "all.json"
+        transfer.exportTo(target.as_uri())
+        wait_until(lambda: not app.bg.busy and target.exists())
+        assert json.loads(target.read_text(encoding="utf-8"))["window"]["ui/scenes"] == "false"
+        part = window_part({"ui/scenes": "true"}, transfer._window_now(), app.models)
+        assert [(i["what"], i["action"]) for i in part["items"]] == [("уютные сценки", "change")]
+        transfer._apply_window({"ui/scenes": "true"}, part)
+        assert app.scenes.property("shown") and app.settings.value("ui/scenes") == "on" and switch.property("checked")
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        app.setScenes(True)
+        quick.close()
+
+
+def test_what_draws_the_window_is_a_setting_of_the_look_and_another_way_opens_it_again(qapp, tmp_path, monkeypatch):
+    """Design.md, Д6.4: «Настройки → Вид → Отрисовка» - «Авто», «Процессор», «Встроенная графика», «Видеокарта»;
+    the row says what draws now and why. A way that draws otherwise than now is kept in app.ini and the window opens
+    again (as for a language); one that draws the same is only kept; a way this computer has not is faint, saying so,
+    and not kept. A chosen way is tried again after a fall (Д6.3). «Перенос настроек» carries it, kept for the
+    window's next start: a loaded file does not reopen the window."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui import graphics
+    from app.ui.main import QuickApp
+    from app.ui.transfer_view import window_part
+    from tests.test_graphics import CARD_ONLY, USERS_PC
+
+    def options():
+        segmented = quick.window.findChild(QObject, "render")
+        return {b.property("modelData")["id"]: b for b in segmented.childItems() if b.property("modelData")}
+
+    restarted = []
+    monkeypatch.setattr(QuickApp, "restart", lambda _self: restarted.append(True))  # a real one starts a real AFO
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    app = quick.controller
+    try:
+        window = quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.use_drawing(graphics.decide("auto", USERS_PC), USERS_PC)  # the user's PC: both screens on the card
+        window.show()
+        app.openUi("settings-look")
+        settings = window.findChild(QObject, "settingsWindow")
+        wait_until(lambda: settings.property("opened"))
+        segmented = window.findChild(QObject, "render")
+        assert list(options()) == ["auto", "cpu", "integrated", "card"] and segmented.property("value") == "auto"
+        said = "Сейчас рисует: процессор — экраны подключены к видеокарте, её память остаётся моделям"
+        assert app.renderNow == said and item_saying(settings.property("contentItem"), said) is not None
+        assert not any(b.property("modelData").get("tip") for b in options().values())  # all four are here
+        QMetaObject.invokeMethod(options()["cpu"], "click")  # the processor draws already: kept, not opened again
+        assert app.settings.value("ui/render") == "cpu" and segmented.property("value") == "cpu" and restarted == []
+        app.settings.setValue(graphics.FELL_SETTING, "card")  # the card fell once (Д6.3)
+        QMetaObject.invokeMethod(options()["card"], "click")  # drawn otherwise: the window opens again
+        wait_until(lambda: restarted == [True])
+        assert app.settings.value("ui/render") == "card" and app.settings.value(graphics.FELL_SETTING) is None
+        app.use_drawing(graphics.decide("card", USERS_PC), USERS_PC)  # the window opened again, on the card
+        assert app.renderNow == "Сейчас рисует: видеокарта (RTX 5080)"
+        app.use_drawing(graphics.decide("auto", CARD_ONLY), CARD_ONLY)  # a computer without integrated graphics
+        absent = options()["integrated"].property("modelData")
+        assert absent["tip"] == "Встроенной графики на этом компьютере нет"
+        QMetaObject.invokeMethod(options()["integrated"], "click")
+        assert app.settings.value("ui/render") == "card" and app.flashText == absent["tip"] and restarted == [True]
+
+        transfer = app.transfer_view
+        target = tmp_path / "all.json"
+        transfer.exportTo(target.as_uri())
+        wait_until(lambda: not app.bg.busy and target.exists())
+        assert json.loads(target.read_text(encoding="utf-8"))["window"]["ui/render"] == "card"
+        part = window_part({"ui/render": "auto"}, transfer._window_now(), app.models)
+        assert [(i["what"], i["action"], i["detail"]) for i in part["items"]] == [
+            ("отрисовка окна (со следующего запуска окна)", "change", "авто")]  # fmt: skip
+        transfer._apply_window({"ui/render": "auto"}, part)
+        assert app.settings.value("ui/render") == "auto" and segmented.property("value") == "auto"
+        assert restarted == [True]  # kept for the next start
+        assert window_part({"ui/render": "fast"}, transfer._window_now(), app.models)["items"][0]["action"] == "skip"
         assert quick.warnings == []
     finally:
         quick.close()
@@ -10270,10 +15143,155 @@ def test_a_file_opens_over_the_projects_session(qapp):
         quick.close()
 
 
+def test_what_is_asked_of_the_person_stands_under_the_capsule(qapp):
+    """Design.md, Д3.5: the question about a new program, who waits for an answer and the capsule's own list stand in
+    one place - under the middle of the title bar's capsule, below the title bar, one width - not over the title in
+    the middle of the window; a question that stays open follows the capsule when the sidebar is dragged."""
+    from PySide6.QtCore import QMetaObject, QObject, QPointF
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.attach(FakeClient(), start_events=False)  # Telegram is new: it is asked about by itself
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1440, 900)
+        window.show()
+        capsule = item_named(window.contentItem(), "activityCapsule")
+        question = window.findChild(QObject, "newProgramPopup")
+        wait_until(lambda: question.property("opened"))
+
+        def under_the_capsule(popup):
+            window.grabWindow()
+            middle = capsule.mapToScene(QPointF(capsule.width() / 2, capsule.height()))
+            assert abs(popup.property("x") + popup.property("width") / 2 - middle.x()) <= 1, popup.objectName()
+            assert middle.y() + 8 <= popup.property("y") <= 60, popup.objectName()  # below the title bar (52)
+
+        under_the_capsule(question)
+        app.setSidebarWidth(420)  # the capsule moves: the question that stays open goes with it
+        wait_until(lambda: abs(question.property("x") + question.property("width") / 2
+                               - capsule.mapToScene(QPointF(capsule.width() / 2, 0)).x()) <= 1)  # fmt: skip
+        for name in ("approvalsList", "activityList"):
+            popup = window.findChild(QObject, name)
+            QMetaObject.invokeMethod(popup, "open")
+            wait_until(lambda p=popup: p.property("opened"))
+            under_the_capsule(popup)
+            assert popup.property("width") == question.property("width"), name
+            QMetaObject.invokeMethod(popup, "close")
+            wait_until(lambda p=popup: not p.property("visible"))
+        app.setSidebarWidth(0)
+        app.settings.remove("ui/sidebarWidth/chats")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_settings_and_the_wide_windows_are_as_tall_as_their_content(qapp):
+    """Design.md, Д2.7 and Д3.6 (the shots of 2026-12-08, З38): the settings window and the wide windows in the middle
+    were always 720 high - «Вид» had five rows and its lower half empty, «Полигон» and «Память агента» stood half
+    empty. Each is as tall as what it holds now, from 480 to 720; its top stays where the tallest one's would be - a
+    change of the page moves the bottom alone, and the sections on the left keep their places. Real QML."""
+    from PySide6.QtCore import QMetaObject, QObject, QPointF
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1440, 900)
+        window.show()
+        top = (900 - 720) / 2  # where the tallest window's top is
+
+        settings = window.findChild(QObject, "settingsWindow")
+        look, models = (window.findChild(QObject, name) for name in ("settingsLook", "settingsModels"))
+        QMetaObject.invokeMethod(look, "open")
+        wait_until(lambda: look.property("opened") and not app.bg.busy)
+        window.grabWindow()
+        short = settings.property("height")
+        assert 480 <= short <= 720 - 100, short  # the old code: 720
+        flick = item_named(look, "sheetFlick")
+        assert flick.property("contentHeight") <= flick.property("height") + 1  # whole, nothing to scroll
+        assert abs(settings.property("y") - top) <= 1
+        entry = item_named(window.contentItem(), "settings_look")
+        place = entry.mapToScene(QPointF(0, 0))
+
+        QMetaObject.invokeMethod(models, "open")
+        wait_until(lambda: models.property("opened") and not app.bg.busy)
+        tall = min(720, max(480, round(models.property("wants"))))
+        wait_until(lambda: abs(settings.property("height") - tall) <= 1)  # its bottom moved, over move.normal
+        window.grabWindow()
+        assert tall > short, (short, tall)
+        assert abs(settings.property("y") - top) <= 1  # the top stood
+        assert entry.mapToScene(QPointF(0, 0)) == place  # the sections too
+        QMetaObject.invokeMethod(settings, "close")
+        wait_until(lambda: not settings.property("visible"))
+
+        for name in ("provingSheet", "memorySheet"):
+            sheet = window.findChild(QObject, name)
+            QMetaObject.invokeMethod(sheet, "open")
+            wait_until(lambda s=sheet: s.property("opened") and not app.bg.busy)
+            window.grabWindow()
+            wants, height = sheet.property("wants"), sheet.property("height")
+            assert height < 720 and height == round(min(720, max(480, wants))), (name, wants, height)  # old: 720
+            assert abs(sheet.property("y") - top) <= 1, name
+            QMetaObject.invokeMethod(sheet, "close")
+            wait_until(lambda s=sheet: not s.property("visible"))
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_windows_are_of_two_sizes_and_the_inspector_of_one(qapp):
+    """Design.md, Д3.4: eleven widths of sheets gave way to two sizes of windows - the usual one and the wide one -
+    both in the middle on frozen glass; on the right only the inspector stays - what belongs to the chat or the
+    project open - one width, the usual one. The settings, a file's history, «Улучшить ролик» and the command palette
+    take the same two."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1440, 900)
+        window.show()
+        normal, wide = palette.WINDOWS["normal"], palette.WINDOWS["wide"]
+
+        def kind(o):
+            return o.metaObject().className().split("_QML")[0]
+
+        drawers = [o for o in window.findChildren(QObject) if o.inherits("QQuickDrawer")]
+        windows = [o for o in window.findChildren(QObject) if o.property("windowSheet")]
+        assert sorted(kind(o) for o in drawers) == ["CardSheet", "ContextSheet", "GoalSheet", "ProjectSheet"]
+        assert {kind(o): o.property("width") for o in windows} == {
+            "BudgetsSheet": normal, "FeedSheet": normal, "AgentsSheet": wide, "MemorySheet": wide,
+            "ProvingSheet": wide, "SandboxSheet": wide, "TasksSheet": wide}  # fmt: skip
+        assert {o.property("width") for o in drawers} == {normal}
+        for name, size in (("settingsWindow", wide), ("historySheet", wide), ("improveSheet", normal),
+                           ("palette", normal)):  # fmt: skip
+            assert window.findChild(QObject, name).property("width") == size, name
+        for sheet in windows:  # in the middle of the window
+            QMetaObject.invokeMethod(sheet, "open")
+            wait_until(lambda s=sheet: s.property("opened"))
+            middle = sheet.property("x") + sheet.property("width") / 2
+            assert abs(middle - window.width() / 2) <= 1, kind(sheet)
+            QMetaObject.invokeMethod(sheet, "close")
+            wait_until(lambda s=sheet: not s.property("visible"))
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_sidebar_is_as_wide_as_dragged(qapp):
     """2026-10-28 (the user's word): the sidebar's right edge moves; its width is kept, within limits; a double click
-    gives the usual width back."""
-    from PySide6.QtCore import QObject
+    gives the usual width back. Design.md, Д3.3: each mode its own width; the least is 232 - its four tabs each say
+    their name, under their mark, even then (before: on a narrow sidebar only the chosen tab said its name)."""
+    from PySide6.QtCore import QObject, QPointF
 
     from app.ui.main import QuickApp
 
@@ -10282,21 +15300,392 @@ def test_the_sidebar_is_as_wide_as_dragged(qapp):
         app = quick.controller
         quick.window.resize(1280, 860)
         sidebar = quick.window.findChild(QObject, "sidebar")
-        assert app.sidebarWidth == 264 and sidebar.property("width") == 264
+        assert app.mode == "chats" and app.sidebarWidth == 264 and sidebar.property("width") == 264
         assert quick.window.findChild(QObject, "sidebarGrip") is not None
         app.setSidebarWidth(380)
         for _ in range(5):
             QApplication.processEvents()
-        assert sidebar.property("width") == 380 and int(app.settings.value("ui/sidebarWidth")) == 380
+        assert sidebar.property("width") == 380 and int(app.settings.value("ui/sidebarWidth/chats")) == 380
+        now = app.transfer_view._window_now()  # «Перенос настроек» takes each mode's own width
+        assert now["ui/sidebarWidth/chats"] == "380" and "ui/sidebarWidth/agent" not in now
+        app.setMode("agent")  # another mode, another width: not dragged there yet - the usual
+        for _ in range(5):
+            QApplication.processEvents()
+        assert app.sidebarWidth == 264 and sidebar.property("width") == 264
         app.setSidebarWidth(50)  # too narrow: the least it may be
-        assert app.sidebarWidth == 200
+        assert app.sidebarWidth == 232 and app.sidebarMin == 232
+        quick.window.grabWindow()
+        tabs = item_named(quick.window.contentItem(), "modeTabs")
+        for mode, name in (("chats", "Чаты"), ("projects", "Проекты"), ("agent", "Агент"), ("studio", "Студия")):
+            tab = item_named(tabs, "tab-" + mode)
+            label = item_named(tab, "tabName")
+            assert label.isVisible() and label.property("text") == name and not label.property("truncated"), mode
+            left = label.mapToItem(tab, QPointF(0, 0)).x()
+            assert left >= 0 and left + label.property("contentWidth") <= tab.width(), mode
+        app.setMode("chats")
+        assert app.sidebarWidth == 380  # the chats kept theirs
         app.setSidebarWidth(5000)  # too wide: the most, and the window keeps its main area
         for _ in range(5):
             QApplication.processEvents()
         assert app.sidebarWidth == 560 and sidebar.property("width") == 560
         app.setSidebarWidth(0)  # a double click
         assert app.sidebarWidth == 264
-        app.settings.remove("ui/sidebarWidth")
+        app.setMode("agent")
+        assert app.sidebarWidth == 232
+        # the Studio's form is in its sidebar (Д4.1): 320 until dragged, never under 280, a double click - 320
+        app.setMode("studio")
+        for _ in range(5):
+            QApplication.processEvents()
+        assert app.sidebarWidth == 320 and sidebar.property("width") == 320 and app.sidebarMin == 280
+        app.setSidebarWidth(50)
+        for _ in range(5):
+            QApplication.processEvents()
+        assert app.sidebarWidth == 280 and sidebar.property("width") == 280
+        app.setSidebarWidth(0)
+        assert app.sidebarWidth == 320
+        for mode in ("chats", "agent", "studio"):
+            app.settings.remove(f"ui/sidebarWidth/{mode}")
+        app.setMode("chats")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_studios_form_stands_in_the_navigator_and_the_centre_is_the_works(qapp):
+    """Design.md, Д4.1 (З22–З25, З27): the Studio's form - and «Вручную | Режиссёр» over it - stand in the navigator,
+    between the mode tabs and the machine at the bottom (it was empty, the form a second column beside it); the centre
+    is the work's from the navigator's edge. With nothing drawn there is no tile - a mark and a line in the middle (an
+    empty tile the size of the screen, bright white in the light theme). «Режиссёр»'s form is there too; its
+    explanations are one line each, all of it in the hint. A part of sound that did not come says why on a line of its
+    own in the colour of an error, and «Скачать» is «Повторить». Real QML."""
+    from PySide6.QtCore import QObject, QPointF
+    from PySide6.QtGui import QColor
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending = []
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1280, 800)
+        window.show()
+        app.setMode("studio")
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and app.visual_view.hasModels)
+        window.grabWindow()
+        root, sidebar = window.contentItem(), window.findChild(QObject, "sidebar")
+        edge = sidebar.width()
+        tabs, machine = item_named(sidebar, "modeTabs"), item_named(sidebar, "loadedModelCard")
+        top = tabs.mapToItem(root, QPointF(0, tabs.height())).y()
+        bottom = machine.mapToItem(root, QPointF(0, 0)).y()
+        for name in ("studioKind", "visualPrompt", "visualMode", "visualDraw"):
+            item = item_named(studio, name)
+            at = item.mapToItem(root, QPointF(0, 0))
+            assert item.isVisible() and at.x() >= 0 and at.x() + item.width() <= edge, name  # the old code: x > edge
+            assert top <= at.y() and at.y() + item.height() <= bottom, name
+        window.resize(900, 560)  # the least window: the form scrolls, «Нарисовать» stays in sight under it
+        wait_until(lambda: root.width() == 900)
+        window.grabWindow()
+        draw, bottom = item_named(studio, "visualDraw"), machine.mapToItem(root, QPointF(0, 0)).y()
+        assert draw.mapToItem(root, QPointF(0, draw.height())).y() <= bottom
+        window.resize(1280, 800)
+        wait_until(lambda: root.width() == 1280)
+        window.grabWindow()
+        canvas = item_named(studio, "visualCanvas")
+        assert edge < canvas.mapToItem(root, QPointF(0, 0)).x() < edge + 40  # the work, from the navigator's edge
+        assert QColor(canvas.property("color")).alpha() == 0 and item_named(studio, "visualScene").isVisible()
+        click(window, item_named(studio, "visualPrompt"))  # the form takes the mouse where it stands
+        wait_until(lambda: item_named(studio, "visualPrompt").property("activeFocus"))
+
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        director = item_named(studio, "directorView")
+        wait_until(lambda: director.isVisible() and not app.bg.busy)
+        window.grabWindow()
+        form = item_named(director, "filmForm")
+        at = form.mapToItem(root, QPointF(0, 0))
+        assert at.x() == 0 and form.width() == edge and at.y() >= top
+        note = item_named(director, "filmChecksNote")
+        assert note.property("lineCount") == 1 and note.property("truncated")  # «Подробнее» opens the rest (Д4.6)
+
+        click(window, item_saying(item_named(studio, "studioKind"), "Вручную"))
+        click(window, item_saying(item_named(studio, "visualMode"), "Аудио"))
+        wait_until(lambda: app.visual_view.mode == "audio" and not app.bg.busy)
+        client.sound_state["parts"][0].update(error="GitHub ответил 403: rate limit")
+        app.on_event({"type": "sound.changed", "payload": client.sound()})
+        window.grabWindow()
+        note, error = item_named(studio, "audioPartNote"), item_named(studio, "audioPartError")
+        assert "403" not in note.property("text") and error.isVisible()  # the old code: grey, after the note
+        assert error.property("text") == "GitHub ответил 403: rate limit"
+        assert QColor(error.property("color")) == QColor(app.theme.p["error"])
+        assert item_named(studio, "audioGetPart").property("text") == "Повторить"
+        assert item_named(studio, "audioScene").isVisible()  # nothing made yet: in the middle, with its scene
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_agents_input_says_its_mode_its_model_and_more_and_its_links_are_in_the_navigator(qapp):
+    """Design.md, Д4.2 (З20, З21): under the agent's input - its mode, its model and «Ещё»; projects, the start and the
+    limits are rows on glass over the input («Ещё» says how many are not as they start) - six chips stood in two
+    rows. What the mode means is one line, the whole of it in the hint (a paragraph of three lines). «Память агента»
+    and «Папки и сайты» are rows of the navigator, under «Новая задача» - they were buttons under the examples. Real
+    QML."""
+    from PySide6.QtCore import QMetaObject, QObject, QPointF
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending = []
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1280, 800)
+        window.show()
+        app.setMode("agent")
+        app.autonomy_view.newTask()
+        settle_at = time.monotonic() + 0.6  # the window's first moments: what closes as it starts still takes a press
+        while time.monotonic() < settle_at:
+            window.grabWindow()
+            QApplication.processEvents()
+        window.grabWindow()
+        root = window.contentItem()
+        composer = item_named(root, "agentComposer")
+        shown = [n for n in ("agentMode", "agentModel", "agentMore", "agentProjects", "agentWhen", "agentLimits")
+                 if (c := item_named(root, n)) is not None and c.isVisible()]  # fmt: skip
+        assert shown == ["agentMode", "agentModel", "agentMore"]  # the old code: no «Ещё», six chips
+        hint = item_named(composer, "agentModeHint")
+        assert hint.property("lineCount") == 1 and hint.property("text").startswith("«Авто» — Работает сам")
+
+        more = window.findChild(QObject, "agentMorePanel")
+        click(window, item_named(root, "agentMore"))
+        wait_until(lambda: more.property("opened"))
+        window.grabWindow()
+        projects = item_named(more.property("contentItem"), "agentProjects")
+        card_top = item_named(composer, "agentInput").mapToItem(root, QPointF(0, 0)).y() - 6
+        glass = more.property("background")
+        panel_bottom = glass.mapToItem(root, QPointF(0, glass.height())).y()
+        assert projects.isVisible() and panel_bottom <= card_top  # over the input, not over its words
+        QMetaObject.invokeMethod(more, "close")
+        wait_until(lambda: not more.property("visible"))
+        assert item_named(root, "agentMore").property("text") == "Ещё"
+        app.schedules_view.setField("when", "time")  # a start not at once: «Ещё» says one is set
+        assert item_named(root, "agentMore").property("text") == "Ещё · 1"
+        app.schedules_view.setField("when", "now")
+
+        sidebar = window.findChild(QObject, "sidebar")
+        for name in ("agentMemory", "agentAccess"):
+            row = item_named(sidebar, name)
+            assert row is not None and row.isVisible(), name  # the old code: buttons in the middle
+        click(window, item_named(sidebar, "agentMemory"))
+        sheet = window.findChild(QObject, "memorySheet")
+        wait_until(lambda: sheet.property("opened"))
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_open_files_head_has_words_or_marks_all_know(qapp):
+    """Design.md, Д4.3б (the shots of 2026-12-08, З37): over a file in a wide window six marks stood without words -
+    the history, the structure, «Закрепить», «Копировать», VS Code, the folder (the rule of minimalism 2: a mark without
+    words only where everyone knows it). On the head now: «Править», «Файл / Изменения», «Копировать» (its mark is
+    known), «⋯» and the cross; the rest are rows of «⋯» with words, «Структура файла» opening under it."""
+    from PySide6.QtCore import QObject, QPointF
+
+    from app.ui.main import QuickApp
+
+    def marks(item):
+        """The buttons below `item` that are a mark alone, no words: their marks' names."""
+        found = []
+        for child in item.childItems():
+            if not child.isVisible():
+                continue
+            if child.property("iconName") and not child.property("text"):
+                found.append(child.property("iconName"))
+            found += marks(child)
+        return found
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending = []
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.conversations)
+        app.openChat("c1")
+        window.resize(1440, 900)
+        window.show()
+        root = window.contentItem()
+        app.setMode("projects")
+        app.projects.openProject("p1")
+        app.projects.openFile("src/app.py", False)
+        wait_until(lambda: not app.bg.busy and app.projects.file.get("path") == "src/app.py")
+        window.grabWindow()
+        head = item_named(root, "fileHead")
+        assert head.width() > 820  # wide: before, every mark stood here
+        assert sorted(marks(head)) == ["back", "close", "copy", "dots"], marks(head)  # the old code: six of them
+
+        more = item_named(head, "fileMore")
+        menu = window.findChild(QObject, "fileMoreMenu")
+        click(window, more)
+        wait_until(lambda: menu.property("opened"))
+        ids = [i["id"] for i in menu.property("items").toVariant()]
+        assert {"history", "pin", "code", "folder"} <= set(ids) and "copy" not in ids, ids  # copy has its mark
+        assert "outline" in ids  # the structure of a Python file: under «⋯», its right edge in line
+        outline = window.findChild(QObject, "outlinePopup")
+        click(window, item_named(menu.property("contentItem"), "menuItem_outline"))
+        wait_until(lambda: outline.property("opened"))
+        right = more.mapToItem(root, QPointF(more.width(), 0)).x()
+        assert abs(outline.property("x") + outline.property("width") - right) <= 2
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_projects_parts_fold_and_its_overview_stands_on_cards(qapp):
+    """Design.md, Д4.3 (З17–З19): in the navigator the project's chats stand right under its few files (they stood at
+    the bottom, nothing between); a click on «Файлы» or «Чаты проекта» folds it, the other takes the room. The
+    overview's sections are cards - in two columns when it is wide, one under the other when not; its head has «Чат»,
+    «Терминал», «Настройки» with their words and the rest in «Ещё» (eight marks without words); the title bar says
+    «обзор проекта» (it repeated git and the processes). An open file in a narrow window keeps its name: the less used
+    marks go into «Ещё». Real QML."""
+    from PySide6.QtCore import QMetaObject, QObject, QPointF
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending = []
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.projects.items)
+        app.projects.openProject("p1")
+        wait_until(lambda: not app.bg.busy and app.projects.currentId == "p1")
+        window.resize(1440, 900)
+        window.show()
+        app.setMode("projects")
+        settle_at = time.monotonic() + 0.6  # the window's first moments: what closes as it starts still takes a press
+        while time.monotonic() < settle_at:
+            window.grabWindow()
+            QApplication.processEvents()
+        root, sidebar = window.contentItem(), window.findChild(QObject, "sidebar")
+        chats, tree = item_named(sidebar, "projectChats"), item_named(sidebar, "projectTree")
+        footer_top = item_named(sidebar, "loadedModelCard").mapToItem(root, QPointF(0, 0)).y()
+        rows_end = tree.mapToItem(root, QPointF(0, 0)).y() + tree.property("count") * 26
+        top = chats.mapToItem(root, QPointF(0, 0)).y()
+        assert rows_end <= top <= rows_end + 20  # right under the files (the old code: at the bottom)
+        assert abs(top + chats.height() - (footer_top - 8)) <= 1  # and down to the machine
+        click(window, item_named(sidebar, "filesHead"))  # «Файлы» folds: the chats up under its head
+        window.grabWindow()
+        assert not tree.isVisible() and chats.mapToItem(root, QPointF(0, 0)).y() < top
+        click(window, item_named(sidebar, "filesHead"))
+        click(window, item_named(chats, "projectChatsHead"))  # «Чаты проекта» folds to its head
+        window.grabWindow()
+        assert chats.height() == 32 and not item_named(chats, "projectChatList").isVisible()
+        click(window, item_named(chats, "projectChatsHead"))
+
+        overview = window.findChild(QObject, "projectOverview")
+        about, now = item_named(overview, "projectAbout"), item_named(overview, "projectNow")
+        assert now.mapToItem(root, QPointF(0, 0)).x() > about.mapToItem(root, QPointF(0, 0)).x() + about.width()
+        heads = (("projectNewChat", "Чат"), ("projectTerminals", "Терминал"), ("projectSettings", "Настройки"))
+        for name, words in heads:
+            button = item_named(overview, name)
+            assert button.isVisible() and button.property("text") == words, name  # the old code: marks, no words
+        menu = window.findChild(QObject, "projectMoreMenu")
+        click(window, item_named(overview, "projectMore"))
+        wait_until(lambda: menu.property("opened"))
+        assert "path" in [i["id"] for i in menu.property("items").toVariant()]
+        QMetaObject.invokeMethod(menu, "close")
+        wait_until(lambda: not menu.property("visible"))
+        assert item_saying(item_named(root, "titleWords"), "обзор проекта") is not None
+        window.resize(1000, 700)  # a narrow overview: the cards one under the other
+        wait_until(lambda: root.width() == 1000)
+        window.grabWindow()
+        assert now.mapToItem(root, QPointF(0, 0)).y() >= about.mapToItem(root, QPointF(0, 0)).y() + about.height()
+
+        window.resize(900, 560)
+        wait_until(lambda: root.width() == 900)
+        app.projects.openFile("src/app.py", False)
+        wait_until(lambda: app.projects.file.get("path") == "src/app.py")
+        window.grabWindow()
+        head = item_named(root, "fileHead")
+        assert item_named(head, "fileMore").isVisible()  # the less used: its rows (Д4.3б - in every width)
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_chats_input_its_approval_card_and_its_tables_are_quiet(qapp):
+    """Design.md, Д4.4 (З14–З16): under the chat's input - the model and «Параметры» (depth, the rights, the goal, the
+    project, the key, «Нарисовать» on glass over it), a clip and send; eight chips stood in two rows. An approval
+    card says its request in three lines - who asks what, the first line of the change, «Разрешить», «Отклонить»,
+    «Подробнее» - and «Подробнее» opens the preview, the comment and the answers for the chat and the project (half
+    the screen, four answers in a row). A table in an answer has no grid all round. Real QML."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.approvals.count == 1)
+        window.resize(1280, 800)
+        window.show()
+        opened(app)
+        settle_at = time.monotonic() + 0.6  # the card slides in; the window's first moments
+        while time.monotonic() < settle_at:
+            window.grabWindow()
+            QApplication.processEvents()
+        root = window.contentItem()
+        composer = item_named(root, "composer")
+
+        def walk(item):
+            yield item
+            for child in item.childItems():
+                yield from walk(child)
+
+        chips = [c for c in walk(composer) if c.metaObject().className().startswith("Chip") and c.isVisible()]
+        assert [c.objectName() for c in chips] == ["", "chatParams"]  # the model's, «Параметры» (the old code: 8)
+        params = window.findChild(QObject, "chatParamsPanel")
+        click(window, item_named(composer, "chatParams"))
+        wait_until(lambda: params.property("opened"))
+        for name in ("chatModeChip", "goalChip", "drawChip"):
+            assert item_named(params.property("contentItem"), name).isVisible(), name
+        QMetaObject.invokeMethod(params, "close")
+        wait_until(lambda: not params.property("visible"))
+
+        card = window.findChild(QObject, "chatApprovalCard")
+        first = item_named(card, "approvalFirst")
+        assert first.isVisible() and first.property("text") == "+b"  # the change itself, not the diff's file names
+        assert not item_named(card, "approveChat").isVisible() and not item_named(card, "approvalComment").isVisible()
+        assert card.height() < 200  # three lines (the old code: 300 and more)
+        click(window, item_named(card, "approvalDetails"))
+        window.grabWindow()
+        assert item_named(card, "approveChat").isVisible() and item_named(card, "approvalComment").isVisible()
+        assert item_named(card, "approvalDetails").property("text") == "Свернуть"
+
+        answer = next(r for r in app.messages.rows if r["role"] == "assistant")
+        table = next(s["html"] for s in answer["segments"] if "<table" in s.get("html", ""))
+        assert 'border="1"' not in table and 'border="0"' in table and 'width="100%" bgcolor=' in table
         assert quick.warnings == []
     finally:
         quick.close()
@@ -10304,7 +15693,8 @@ def test_the_sidebar_is_as_wide_as_dragged(qapp):
 
 def test_what_the_hub_keeps_in_the_settings(qapp):
     """2026-10-28 (D30, Q4): «Настройки → Хаб» says how long and how much the hub keeps and what it takes now; the
-    limits are set there, and «Очистить старое сейчас» prunes at once."""
+    limits are set there, and «Очистить старое сейчас» prunes at once. («мелочи» Х17) The project's files a sandbox's
+    copy went over are kept and pruned too - the line names them."""
     from app.ui.main import QuickApp
 
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
@@ -10316,7 +15706,7 @@ def test_what_the_hub_keeps_in_the_settings(qapp):
         kept = app.retention
         assert (kept["days"], kept["maxGb"]) == ("90", "2")
         assert kept["usage"] == ("снимки файлов 12 МБ · снимки экрана 0 МБ · журналы терминалов 3,0 ГБ · "
-                                 "файлы из чатов 0 МБ · картинки 0 МБ")  # fmt: skip
+                                 "файлы из чатов 0 МБ · картинки 0 МБ · файлы, заменённые песочницей 5 МБ")  # fmt: skip
         app.setRetention("90", "2")  # nothing changed: nothing sent
         app.setRetention("тридцать", "2")
         assert app.flashError and not [e for e in client.log if e[0] == "retention"]
@@ -10326,6 +15716,221 @@ def test_what_the_hub_keeps_in_the_settings(qapp):
         app.pruneKept()
         wait_until(lambda: not app.bg.busy and ("prune",) in client.log)
         assert app.flashText == "Удалено старых файлов: 3"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_refused_term_of_keeping_goes_back_and_the_bounds_are_said(qapp):
+    """The settings' audit, Н48 and beside it: «3» days, refused (7–3650), stayed in its field, and the size changed
+    next sent it again - refused for the days; the bounds were said only by a refusal; with no hub, leaving a field
+    said «дни — целое число…» of fields nobody had typed in; «inf» passed to the client's JSON (English back). Now a
+    refused number goes back to the one kept, the bounds are said under the fields, the fields are off until the hub
+    has said its terms, and «inf» is no number."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+    from hub.retention import DAYS, MAX_GB
+
+    class Bounded(FakeClient):
+        def set_retention(self, days, max_gb):
+            if days < DAYS[0]:
+                self.log.append(("refused", days, max_gb))
+                raise HubError("сколько дней хранить: целое от 7 до 3650", status=422)
+            return super().set_retention(days, max_gb)
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        sheet = quick.window.findChild(QObject, "settingsHub")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened"))
+        days, size = quick.window.findChild(QObject, "retentionDays"), quick.window.findChild(QObject, "retentionGb")
+        assert not days.property("enabled") and not size.property("enabled")  # no hub: nothing to change
+        app.setRetention("", "")
+        assert not app.flashError
+        client = Bounded()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.retention and days.property("text") == "90")
+        bounds = quick.window.findChild(QObject, "retentionBounds").property("text")
+        low, high = (f"{gb:g}".replace(".", ",") for gb in MAX_GB)
+        assert bounds == f"можно: от {DAYS[0]} до {DAYS[1]} дней, от {low} до {high} ГБ"
+        click(quick.window, days)
+        typed(quick.window, [SELECT_ALL, Qt.Key.Key_3, Qt.Key.Key_Tab])  # on to the size's field
+        wait_until(lambda: not app.bg.busy and ("refused", 3, 2.0) in client.log)
+        assert app.flashError and "от 7 до 3650" in app.flashText
+        assert days.property("text") == "90"  # the old code: «3»
+        typed(quick.window, [SELECT_ALL, Qt.Key.Key_5, Qt.Key.Key_Return])
+        wait_until(lambda: not app.bg.busy and ("retention", 90, 5.0) in client.log)  # the old code: (3, 5), refused
+        app._set_flash("")
+        app.setRetention("90", "inf")
+        assert app.flashError and app.flashText == "Хранение: дни — целое число, размер — число гигабайт"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_hub_and_startup_sheets_read_their_state_when_opened(qapp):
+    """The settings' audit, Н49: «Сейчас: …» of «Хранение» and the state of «Запуск» were read when the window
+    connected and never again - opened an hour later they showed what was then. Now each opening reads them."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    class Changing(FakeClient):
+        kept_bytes = 12 * 1024**2
+
+        def retention(self):
+            found = super().retention()
+            found["usage"]["snapshots"]["bytes"] = self.kept_bytes
+            return found
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = Changing()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.retention and app.autostart)
+        assert app.retention["usage"].startswith("снимки файлов 12 МБ")
+        client.kept_bytes = 700 * 1024**2  # the hub went on keeping
+        client.started["login"] = True  # changed in another window
+        for name, read in (("settingsHub", lambda: app.retention["usage"].startswith("снимки файлов 700 МБ")),
+                           ("settingsStartup", lambda: app.autostart["login"] is True),
+                           ("settingsStartup", None)):  # fmt: skip
+            if read is None:  # opened again, the hub's word changed again: read again
+                client.started["login"] = False
+                read = lambda: app.autostart["login"] is False  # noqa: E731
+            sheet = quick.window.findChild(QObject, name)
+            QMetaObject.invokeMethod(sheet, "open")
+            wait_until(lambda s=sheet, r=read: s.property("opened") and not app.bg.busy and r(), timeout=3)
+            QMetaObject.invokeMethod(sheet, "close")
+            wait_until(lambda s=sheet: not s.property("opened"))
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_cleaning_the_old_now_says_it_goes_and_goes_once(app):
+    """The settings' audit, Н51 (the window's part): «Очистить старое сейчас» on a big store - the hub walks every
+    project's folders and git - gave up after the client's 30 s («хаб не отвечает») while the hub went on, and a
+    second click sent a second cleaning. Now it waits for the hub up to 10 minutes, the button says «Чищу…» and is
+    off until the answer. (The 10 minutes reaching the request: tests/test_app_client.py.)"""
+    import threading
+
+    let_go = threading.Event()
+    prune = app.client.prune_kept
+
+    def slow_prune(timeout=None):
+        let_go.wait(10)
+        return prune()
+
+    app.client.prune_kept = slow_prune
+    app.pruneKept()
+    app.pruneKept()
+    going = app.property("pruning")
+    let_go.set()
+    wait_until(lambda: not app.bg.busy)
+    assert [e for e in app.client.log if e[0] == "prune"] == [("prune",)]  # the old code: two
+    assert going is True and not app.pruning
+    assert app.flashText == "Удалено старых файлов: 3"
+
+
+def test_unloading_the_local_model_from_the_hub_sheet_is_asked_first(qapp):
+    """The settings' audit, Н53: «Выгрузить локальную модель» in «Настройки → Хаб» unloaded at once - an answer going
+    on was cut with no question, while the sidebar's button asks first. The sheet's asks the same question now."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.status.get("loaded") == ["coder"])
+        sheet = quick.window.findChild(QObject, "settingsHub")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened"))
+        click(quick.window, item_named(sheet.property("contentItem"), "hubUnload"))
+        QApplication.processEvents()
+        assert app.question.get("title") == "Выгрузить coder?" and app.question["confirm"] == "Выгрузить"
+        assert getattr(client, "unloaded", 0) == 0  # asked, nothing done yet
+        app.answer(True)
+        wait_until(lambda: getattr(client, "unloaded", 0) == 1)
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_stopping_the_hub_from_its_sheet_stops_everything_and_says_what_goes(app):
+    """The settings' audit, Н52: «Остановить хаб и выйти» stopped the hub alone - llama-swap and the loaded model
+    stayed in the video memory - and its question said only that answers would be cut. It stops everything now, as
+    «Выход» in the tray does, and the question says what goes with it."""
+    stops = []
+    app.client.shutdown = lambda everything=False: stops.append(everything)
+    app.stopHub()
+    asked = dict(app.question)
+    app.answer(True)
+    wait_until(lambda: stops and not app.bg.busy)
+    assert stops == [True]
+    assert asked["title"] == "Остановить хаб?" and asked["confirm"] == "Остановить"
+    assert "модели выгрузятся" in asked["text"] and "движок" in asked["text"] and "на паузу" in asked["text"]
+
+
+def test_stopping_the_hub_asks_about_unsaved_edits_first(qapp):
+    """«План исправлений мелочей», step О8 в (N4 в): «Остановить хаб и выйти» quit at once - the editor's unsaved
+    edits went without a word, where the tray's «Выход» and the window's closing ask about them. Now they are asked
+    about first: «Отмена» keeps the window, the edits and the hub; «Не сохранять» - the window goes, everything stops
+    with it, as after «Выход»."""
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        stops, quits = [], []
+        client.shutdown = lambda everything=False: stops.append(everything)
+        quick.quit_app = lambda: quits.append(True)
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.setMode("projects")
+        app.projects.openProject("p1")
+        app.projects.openFile("src/app.py", False)
+        wait_until(lambda: app.projects.file.get("path") == "src/app.py")
+        app.editor.open("p1", "src/app.py")
+        wait_until(lambda: app.editor.editing and not app.editor.busy)
+        body = item_named(quick.window.contentItem(), "editorText")
+        quick.window.requestActivate()
+        body.forceActiveFocus()
+        typed(quick.window, [Qt.Key.Key_X])
+        wait_until(lambda: app.editor.dirty)
+
+        app.stopHub()
+        app.answer(True)  # «Остановить»
+        assert app.question.get("other") == "Не сохранять"  # the old code: stopped at once, the edits gone
+        assert app.question["text"].startswith("Окно закрывается")
+        wait_until(lambda: not app.bg.busy)
+        assert stops == [] and quick.window.isVisible()
+        app.answer(False)  # «Отмена»: the window, its edits and the hub stay
+        wait_until(lambda: not app.bg.busy)
+        assert stops == [] and quits == [] and quick.window.isVisible() and app.editor.dirty and not app.quitting
+
+        # «Сохранить», and the hub refuses the save (the file changed on the disk meanwhile): the window, its edits
+        # and the hub stay - and the cross hides the window in the tray again; the old code kept `quitting`, and the
+        # next close of the window stopped everything for good (found by the step О8 в)
+        client.files["src/app.py"] = "changed elsewhere\n"
+        app.stopHub()
+        app.answer(True)
+        app.answer(True)  # «Сохранить»
+        wait_until(lambda: not app.bg.busy and len(client.saves) == 1 and not app.editor.busy)
+        assert stops == [] and quits == [] and quick.window.isVisible() and app.editor.dirty
+        assert not app.quitting
+
+        app.stopHub()
+        app.answer(True)
+        app.answerOther()  # «Не сохранять»: the window goes, and everything stops with it
+        wait_until(lambda: not quick.window.isVisible())
+        assert stops == [True] and quits == [True]
         assert quick.warnings == []
     finally:
         quick.close()
@@ -10367,6 +15972,273 @@ def test_the_memory_reserves_in_the_models_settings(qapp):
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def typed(window, keys) -> None:
+    """Keys pressed in the window: what has the focus takes them."""
+    from PySide6.QtTest import QTest
+
+    for key in keys:
+        QTest.keyClick(window, *key) if isinstance(key, tuple) else QTest.keyClick(window, key)
+
+
+SELECT_ALL = (Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+
+
+def test_a_reserve_being_typed_is_not_written_over(qapp):
+    """The settings' audit, Н4: the reserve's fields were bound to `Installer.reserve`, whose signal was the install
+    sheet's common one - it comes every second of a model's download and after every save, and each time it put the
+    stored number over the one being typed: «10» became «30». The fields take the hub's numbers on a signal of their
+    own now, and not while one is typed in."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.install_view
+        sheet = quick.window.findChild(QObject, "settingsModels")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: not app.bg.busy and sheet.property("opened") and view.reserve)
+        ram = quick.window.findChild(QObject, "reserveRam")
+        assert ram.property("text") == "3"
+        click(quick.window, ram)
+        typed(quick.window, [SELECT_ALL, Qt.Key.Key_1])
+        send(app, "install.progress", {"id": "d1", "done_bytes": 1, "total_bytes": 2})  # a download goes on
+        QApplication.processEvents()
+        typed(quick.window, [Qt.Key.Key_0])
+        assert ram.property("text") == "10"  # the old code: «30»
+        typed(quick.window, [Qt.Key.Key_Return])
+        wait_until(lambda: not app.bg.busy and ("reserve", 1.0, 10.0) in client.log)
+        assert view.reserve["ram"] == "10" and ram.property("text") == "10"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_refused_reserve_goes_back_and_the_bounds_are_said(qapp):
+    """The settings' audit, Н14: the hub refused «9» for the video memory (0–8 GB) - the error said so, but «9» stayed
+    in its field, and the RAM changed next sent it again: the same refusal, about the video memory, and the RAM not
+    saved. Now a refused number goes back to the one the hub keeps, and the bounds are said under the fields."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    class Bounded(FakeClient):
+        def install_reserve(self, vram_gib, ram_gib):
+            if vram_gib > 8:
+                self.log.append(("refused", vram_gib, ram_gib))
+                raise HubError("запас видеопамяти: от 0 до 8 ГБ", status=422)
+            return super().install_reserve(vram_gib, ram_gib)
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = Bounded()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.install_view
+        sheet = quick.window.findChild(QObject, "settingsModels")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: not app.bg.busy and sheet.property("opened") and view.reserve)
+        vram, ram = quick.window.findChild(QObject, "reserveVram"), quick.window.findChild(QObject, "reserveRam")
+        click(quick.window, vram)
+        typed(quick.window, [SELECT_ALL, Qt.Key.Key_9, Qt.Key.Key_Tab])  # on to the RAM's field
+        wait_until(lambda: not app.bg.busy and ("refused", 9.0, 3.0) in client.log)
+        assert app.flashError and "от 0 до 8" in app.flashText
+        assert vram.property("text") == "1"  # the old code: «9»
+        typed(quick.window, [SELECT_ALL, Qt.Key.Key_4, Qt.Key.Key_Return])
+        wait_until(lambda: not app.bg.busy and ("reserve", 1.0, 4.0) in client.log)  # the old code: (9, 4), refused
+        assert ram.property("text") == "4" and vram.property("text") == "1"
+        assert view.reserve["bounds"] == "можно: видеопамять 0–8 ГБ, ОЗУ 0–32 ГБ"
+        assert quick.window.findChild(QObject, "reserveBounds").property("text") == (
+            "по умолчанию: видеопамять 1 ГБ, ОЗУ 3 ГБ · можно: видеопамять 0–8 ГБ, ОЗУ 0–32 ГБ")  # fmt: skip
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_reserve_with_no_hub_and_a_word_that_is_no_number(qapp):
+    """The settings' audit, Н15 and beside it: with the hub not answering the reserve's fields were empty with no word
+    why, and leaving one said «Запас памяти — число гигабайт…» - of a field nobody had typed in. Now the fields are
+    off with a line saying the hub has not answered, and leaving one says nothing. «inf» and «nan» passed the window's
+    check and came back from the client's JSON in English: they are no number either."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, view = quick.controller, quick.controller.install_view
+        sheet = quick.window.findChild(QObject, "settingsModels")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened"))
+        vram = quick.window.findChild(QObject, "reserveVram")
+        note = quick.window.findChild(QObject, "reserveUnknown")
+        assert not vram.property("enabled") and note is not None and note.property("visible")
+        assert note.property("text") == "Хаб ещё не ответил — запас памяти покажется, когда он ответит."
+        view.setReserve("", "")
+        assert not app.flashError
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and view.reserve)
+        assert vram.property("enabled") and not note.property("visible")
+        for vram_text, ram_text in (("inf", "3"), ("1", "nan"), ("1e999", "3")):
+            app._set_flash("")
+            view.setReserve(vram_text, ram_text)
+            assert app.flashError and app.flashText == "Запас памяти — число гигабайт, например 1 или 2,5"
+        wait_until(lambda: not app.bg.busy)
+        assert not [e for e in client.log if e[0] == "reserve"]
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_reserve_the_hub_did_not_say_says_why_and_is_asked_again(qapp, monkeypatch):
+    """«План исправлений мелочей», step О7 б (N4 б): a hub that answered but did not say what it knows of this computer,
+    all the tries, left the reserve's fields off under «Хаб ещё не ответил…» for good - no word why, nothing to ask
+    again with. Now the line says why, and «Повторить» asks once more."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui import install_view
+    from app.ui.main import QuickApp
+
+    monkeypatch.setattr(install_view, "RETRY_MS", 0)
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, view = quick.controller, quick.controller.install_view
+        client = FakeClient()
+        answer, tries = client.install_system, []
+
+        def refusing():
+            tries.append(1)
+            raise HubError("база занята")
+
+        client.install_system = refusing
+        app.attach(client, start_events=False)
+        sheet = quick.window.findChild(QObject, "settingsModels")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened"))
+        wait_until(lambda: len(tries) >= install_view.RETRIES and not app.bg.busy)
+        qapp.processEvents()
+        vram = quick.window.findChild(QObject, "reserveVram")
+        note = quick.window.findChild(QObject, "reserveUnknown")
+        assert not vram.property("enabled") and note.property("visible")
+        assert note.property("text") == "Хаб не сказал запас памяти: база занята"  # the old code: «Хаб ещё не ответил…»
+        retry = item_named(quick.window.contentItem(), "reserveRetry")
+        assert retry is not None and retry.isVisible()
+
+        client.install_system = answer  # the hub answers now: «Повторить» asks again
+        asked = len(tries)
+        click(quick.window, retry)
+        wait_until(lambda: not app.bg.busy and view.reserve)
+        assert vram.property("enabled") and not note.property("visible") and not retry.isVisible()
+        assert len(tries) == asked
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_install_sheet_says_why_the_hub_did_not_say_this_computer_and_asks_again(qapp, monkeypatch):
+    """«План доделок», П12: the install sheet whose every try to read what the hub knows of this computer failed said
+    «Смотрю, что умеет этот компьютер…» for good. Now it says why, in the error's colour, and «Повторить» asks once
+    more - as the memory reserve does (step О7 б)."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui import install_view
+    from app.ui.main import QuickApp
+
+    monkeypatch.setattr(install_view, "RETRY_MS", 0)
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, view = quick.controller, quick.controller.install_view
+        client = FakeClient()
+        answer, tries = client.install_system, []
+
+        def refusing():
+            tries.append(1)
+            raise HubError("база занята")
+
+        client.install_system = refusing
+        app.attach(client, start_events=False)
+        sheet = quick.window.findChild(QObject, "installSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened"))
+        wait_until(lambda: len(tries) >= install_view.RETRIES and not app.bg.busy)
+        qapp.processEvents()
+        body = sheet.property("contentItem")
+        line = item_named(body, "installSystem")
+        # the old code: «Смотрю, что умеет этот компьютер…», waiting for good
+        assert line.property("text") == "Хаб не сказал, что умеет этот компьютер: база занята"
+        retry = item_named(body, "installSystemRetry")
+        assert retry is not None and retry.isVisible()
+
+        client.install_system = answer  # the hub answers now: «Повторить» asks again
+        asked = len(tries)
+        click(quick.window, retry)
+        wait_until(lambda: not app.bg.busy and view.systemText.startswith("RTX 5080"))
+        qapp.processEvents()
+        assert line.property("text").startswith("RTX 5080") and not retry.isVisible()
+        assert len(tries) == asked
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_changed_reserve_reaches_the_wizard_the_search_and_the_open_repository(qapp, tmp_path):
+    """The settings' audit, Н13: after the memory reserve was saved only the curated catalog was read again - the
+    wizard went on recommending a model judged with the old reserve (its models were read once in the window's
+    life), and the found models' «поместится» and the open repository's variants kept their old verdicts until
+    searched or opened again. All of them are asked again now."""
+
+    class Judging(FakeClient):  # each verdict says the reserve it was made with
+        def _judged(self):
+            return f"по запасу {self.reserved['vram_gib']:g} ГБ"
+
+        def setup_models(self):
+            found = super().setup_models()
+            found["models"]["chat"]["recommended"] = {**found["models"]["chat"]["recommended"], "words": self._judged()}
+            return found
+
+        def install_search(self, query, **filters):
+            found = super().install_search(query, **filters)
+            found["models"] = [{**m, "fit": {**m["fit"], "words": self._judged()}} for m in found["models"]]
+            return found
+
+        def install_repo(self, repo):
+            found = super().install_repo(repo)
+            found["variants"] = [{**v, "words": self._judged()} for v in found["variants"]]
+            return found
+
+    settings = QSettings(str(tmp_path / "app.ini"), QSettings.Format.IniFormat)
+    theme = Theme("dark")
+    app = Controller(data_paths().ensure(), settings, theme)
+    try:
+        client = Judging()
+        app.attach(client, start_events=False)
+        wizard, view = app.setup_view, app.install_view
+        view.loadReserve()
+        view.search("tiny")
+        view.openRepo("someone/Tiny-GGUF")
+        wait_until(lambda: not app.bg.busy and wizard.models and view.found and view.variants and view.reserve)
+
+        def said(reserve: str) -> bool:
+            chat = next(r for r in wizard.models if r["id"] == "chat")
+            return (chat["words"] == reserve and all(reserve in m["fit"] for m in view.found)
+                    and all(v["words"] == reserve for v in view.variants))  # fmt: skip
+
+        assert said("по запасу 1 ГБ")
+        view.setReserve("4", "3")
+        wait_until(lambda: not app.bg.busy and ("reserve", 4.0, 3.0) in client.log)
+        wait_until(lambda: not app.bg.busy and said("по запасу 4 ГБ"))  # the old code: «1 ГБ» everywhere
+        assert view.repo["repo"] == "someone/Tiny-GGUF"  # the repository stays open, read again quietly
+    finally:
+        app.shutdown()
+        theme.setMode("dark")
 
 
 def test_how_full_the_models_context_is_under_the_input(qapp):
@@ -10539,7 +16411,7 @@ def test_models_found_on_the_drives_are_listed_and_added(app):
     assert gemma["note"] == "3,3 ГБ · понимает картинки · Ollama" and gemma["inConfig"] == "gemma3"
     view.addLocal(qwen["path"], qwen["projector"], qwen["name"])
     wait_until(lambda: ("local", qwen["path"], "", "Qwen3-8B-Q4_K_M") in app.client.install_calls)
-    wait_until(lambda: "«Qwen3-8B-Q4_K_M» добавляется в llama-swap" in app._flash)  # 34.5: no trial said
+    wait_until(lambda: "«Qwen3-8B-Q4_K_M» добавляется к локальным моделям" in app._flash)  # 34.5: no trial said
     view.addLocal(gemma["path"], gemma["projector"], gemma["name"])  # 34.2: its id comes from Ollama's name
     wait_until(lambda: ("local", gemma["path"], gemma["projector"], "gemma3:4b") in app.client.install_calls)
     view.addFile("file:///D:/LLM/other.gguf")  # «Добавить файл…»: any GGUF on this computer, by its file's name
@@ -10605,9 +16477,9 @@ def test_an_install_gone_from_the_config_and_one_waiting_for_the_card_say_so():
             "files": [{"path": "sha256-bb", "role": "model"}], "own_files": 0, "error": "", "trial": {},
             "status": "done", "lost": True}  # fmt: skip
     lost = job_rows([base])[0]
-    assert lost["statusWords"] == "нет в config.yaml" and "убрана из config.yaml" in lost["error"]
+    assert lost["statusWords"] == "убрана из движка" and "убрана из настроек движка" in lost["error"]  # 193
     assert [(a["id"], a["label"]) for a in lost["actions"]] == [
-        ("resume", "Вернуть в llama-swap"), ("show", SHOWN), ("remove", "Удалить")]  # fmt: skip
+        ("resume", "Вернуть в движок"), ("show", SHOWN), ("remove", "Удалить")]  # fmt: skip
     kept = job_rows([{**base, "lost": False}])[0]
     assert kept["statusWords"] == "установлена" and kept["error"] == ""
     waiting = {**base, "lost": False, "status": "trialwait", "own_files": 1, "total_bytes": 9, "done_bytes": 9}
@@ -10615,6 +16487,11 @@ def test_an_install_gone_from_the_config_and_one_waiting_for_the_card_say_so():
     assert row["statusWords"] == "ждёт пробного запуска" and row["live"] and [a["id"] for a in row["actions"]] == [
         "show"]  # fmt: skip
     assert status_line([waiting])["text"] == "ждёт пробного запуска"
+    # «Стабилизация», portion 11: waiting for a game, a program or the quiet - «Запустить сейчас» (the hub's `forcible`)
+    game = {**waiting, "error": "ждёт: на видеокарте игра quest", "forcible": True}
+    assert [(a["id"], a["label"], a["kind"]) for a in job_rows([game])[0]["actions"]] == [
+        ("now", "Запустить сейчас", "primary"), ("show", "Показать в проводнике", "plain")]  # fmt: skip
+    assert [a["id"] for a in job_rows([{**game, "status": "trial"}])[0]["actions"]] == []  # going: nothing to start
 
 
 def test_the_install_sheet_opened_before_the_hub_is_up_loads_when_it_comes(app, monkeypatch):
@@ -10744,7 +16621,8 @@ def test_a_long_llama_swap_id_stays_out_of_the_rows_text(qapp):
         def left(item):
             return item.mapToScene(QPointF(0, 0)).x()
 
-        assert said.property("text") == f"в llama-swap: {blob}" and said.property("truncated")
+        # (DirectorIssues 193) the line says «Добавлена»; the id - the name in the engine's file - on the pointer
+        assert said.property("text") == "Добавлена" and not said.property("truncated")
         assert said.width() <= 0.4 * row.width() + 1 and left(said) + said.width() <= left(row) + row.width()
         shown = [t for t in note.childItems() if t.isVisible()]
         assert [t.property("text") for t in shown] == ["7,5 ГБ · Q4_K_M · Ollama",
@@ -10909,11 +16787,11 @@ def test_guessing_ahead_in_the_models_sheet(app):
     assert said(nothing, plain) == ("Угадывание вперёд не дало выигрыша — выключено (ответ 40 ток/с). Черновой "
                                     "модели не хватило 0,4 ГБ видеопамяти; с контекстом 16 тыс. она поместится — его "
                                     "можно уменьшить выше.", "")  # fmt: skip
-    assert said({"status": "unsupported"}, plain)[0].startswith("Эта сборка llama.cpp не умеет угадывать вперёд")
-    newest = "нужна сборка новее: «Поставить самую новую» в мастере первого запуска"  # 12д: the hub's
+    assert said({"status": "unsupported"}, plain)[0].startswith("Эта версия движка не умеет угадывать вперёд")
+    newest = "нужна версия движка новее: «Поставить самую новую» в «Первом запуске»"  # 12д: the hub's (193: plain)
     assert said({"status": "unsupported", "advice": newest}, plain) == (
-        "Эта сборка llama.cpp не умеет угадывать вперёд — нужна сборка новее: «Поставить самую новую» в мастере "
-        "первого запуска.", "")  # fmt: skip
+        "Эта версия движка не умеет угадывать вперёд — нужна версия движка новее: «Поставить самую новую» в «Первом "
+        "запуске».", "")  # fmt: skip
     assert said({"status": "failed", "error": "не встала"}, plain) == ("Ускорение не подобрано: не встала", "error")
     assert said(draft, plain)[0].startswith("Угадывание вперёд не настроено")  # taken off by hand since: as it is
     coming = {"model_id": "big", "name": "Qwen3 0.6B", "done": 300 * 1024**2, "total": 767 * 1024**2}
@@ -10983,7 +16861,7 @@ def test_where_the_experts_are_in_the_models_sheet(app):
 
     state = {"job": {"status": "idle", "queue": []}, "results": {}, "auto": True}
     assert ms.moe_text(state, "big", LLAMA[1]) == ("", "")  # no experts: no line
-    assert ms.moe_text(state, "big", moe) == ("Эксперты MoE: как раскладывает llama.cpp (--fit).", "")
+    assert ms.moe_text(state, "big", moe) == ("Эксперты MoE: как раскладывает движок.", "")  # 193
     tuned = {**moe, "gpu_layers": "all", "n_cpu_moe": 14}
     found = {"status": "better", "kind": "layers", "before": {"tg": 102.4, "pp": 1455.0},
              "after": {"tg": 110.6, "pp": 1425.0},
@@ -10996,8 +16874,8 @@ def test_where_the_experts_are_in_the_models_sheet(app):
                            "1425 ток/с.", "ok")  # fmt: skip
     same = {**found, "status": "same", "kind": "now", "after": found["before"],
             "placed": {"gpu_layers": "auto", "cpu_moe": False, "n_cpu_moe": 0, "moe_cache_mib": 0}}  # fmt: skip
-    assert said(same, moe) == ("Эксперты MoE: быстрее всего как сейчас — как раскладывает llama.cpp (--fit) "
-                               "(ответ 102 ток/с).", "")  # fmt: skip
+    assert said(same, moe) == ("Эксперты MoE: быстрее всего как сейчас — как раскладывает движок (ответ 102 ток/с).",
+                               "")  # fmt: skip
     assert said(found, placed) == ("Эксперты MoE: все в ОЗУ, их кэш 7,8 ГБ на видеокарте.", "")  # changed since
     assert said({"status": "failed", "error": "не встала"}) == ("Эксперты MoE не подобраны: не встала", "error")
     measuring = {"status": "measuring", "model_id": "big", "step": "moe", "done": 1, "total": 4}
@@ -11215,7 +17093,7 @@ def test_writing_a_model_larger_than_the_card_asks_first(qapp):
         app.answer(True)  # «Записать всё равно»
         wait_until(lambda: not app.bg.busy and not setup.launchBusy)
         assert written() == [("launch", "big", {"context": 16384})]
-        assert "llama-swap перечитал" in setup.launchStatus
+        assert "движок перечитал" in setup.launchStatus
 
         client.llama_reserve = 1.0  # the user's card: 15 GB for models - it fits, written at once
         app._set_models(big)
@@ -11262,14 +17140,15 @@ def test_the_sheets_line_that_llama_swap_does_not_answer_goes_once_it_answers(ap
     setup.setLaunch("context", "16384")
     setup.saveLaunch()
     wait_until(lambda: not app.bg.busy and not setup.launchBusy)
-    assert setup.launchStatus.startswith("Записано, но не проверено: llama-swap не отвечает")
+    # 193: the engine in AFO's words; the copy's path («config.yaml.bak-7») is the hub's log's
+    assert setup.launchStatus.startswith("Записано, но не проверено: движок не отвечает")
     send(app, "system.status", STATUS)  # up again, but no «down» seen since the write: as it was
     assert setup.launchStatus.startswith("Записано, но не проверено")
     send(app, "system.status", {**STATUS, "local": {"reachable": False, "running": []}})
     assert setup.launchStatus.startswith("Записано, но не проверено")
     send(app, "system.status", STATUS)  # down, then up
-    assert setup.launchStatus.startswith("Записано, llama-swap снова отвечает") and "config.yaml.bak-7" in (
-        setup.launchStatus)  # fmt: skip
+    assert setup.launchStatus.startswith("Записано, движок снова отвечает")
+    assert "config.yaml" not in setup.launchStatus
 
     setup.setLaunch("context", "32768")
     setup.saveLaunch()
@@ -12059,7 +17938,9 @@ def _items(item):
 
 
 def options_of(switch):
-    """A Segmented's option buttons: {id: the button}."""
+    """A Segmented's option buttons: {id: the button}; an on/off is its own button for both."""
+    if on_off(switch):
+        return {"on": switch, "off": switch}
     out = {}
 
     def walk(item):
@@ -12074,7 +17955,9 @@ def options_of(switch):
 
 
 def lit(switch):
-    """The options a Segmented shows chosen."""
+    """The options a Segmented shows chosen; an on/off's - by its knob."""
+    if on_off(switch):
+        return [switch_value(switch)]
     return [key for key, option in options_of(switch).items() if option.property("chosen")]
 
 
@@ -12116,9 +17999,107 @@ def test_a_switch_shows_the_programs_own_change_after_a_click(qapp):
         quick.close()
 
 
+def test_an_on_off_shows_what_its_owner_keeps_not_the_click(qapp):
+    """Design.md, Д0.3а: the window's one on/off - a track with a knob. The old one flipped itself at a click: until
+    the hub answered it showed a state nobody kept, and when the hub refused, each owner had to say its state again to
+    put it back (the settings' audit, Н9); three sheets held it with a `Binding` of their own. Now a click only says
+    `switched`, as Segmented's `picked` (the fix after 0.1.15): the knob moves when the owner has the change - by the
+    mouse and by the program alike."""
+    import threading
+
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    class Slow(FakeClient):
+        """The hub takes «при входе» only when the test lets it."""
+
+        def __init__(self):
+            super().__init__()
+            self.go = threading.Event()
+
+        def set_autostart(self, **change):
+            assert self.go.wait(5)
+            return super().set_autostart(**change)
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window, client = quick.controller, quick.window, Slow()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.autostart)
+        app.openUi("settings-startup")
+        sheet = window.findChild(QObject, "settingsStartup")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+        switch = item_named(sheet.property("contentItem"), "autostartLogin")
+        assert not switch.property("checked")
+        click(window, switch)
+        for _ in range(20):
+            QApplication.processEvents()
+        assert app.bg.busy and not switch.property("checked")  # asked, not taken yet: still off
+        client.go.set()
+        wait_until(lambda: not app.bg.busy and switch.property("checked"))
+        app.setCloseToTray(not app.closeToTray)  # the program's own change of another: shown as well
+        tray = item_named(sheet.property("contentItem"), "closeToTray")  # the same page since Д2.3
+        wait_until(lambda: tray.property("checked") is app.closeToTray)
+        assert quick.warnings == []
+    finally:
+        client.go.set()
+        quick.close()
+
+
+def test_a_main_button_that_waits_for_words_stays_bright_and_puts_the_cursor_there(qapp):
+    """Design.md, Д0.3б (З26): «Нарисовать» looked switched off - a pale accent - while it only waited for the
+    description. Now a main button that waits for words stays bright; a click puts the cursor into the field it waits
+    for and makes nothing. A main button switched off for another reason has a look of its own: no colour, faint
+    words, not a pale accent. One PlainButton paints every main button - the input's «Отправить» too."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtGui import QColor
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window, client = quick.controller, quick.window, FakeClient()
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1280, 900)
+        window.show()
+        window.requestActivate()
+        app.setMode("studio")
+        app.visual_view.load()
+        wait_until(lambda: not app.bg.busy and app.visual_view.hasModels)
+        studio = window.findChild(QObject, "studioView")
+        draw, prompt = item_named(studio, "visualDraw"), item_named(studio, "visualPrompt")
+        prompt.setProperty("text", "")
+        window.grabWindow()
+        accent = QColor(palette.current().accent_fill)
+        assert draw.property("enabled") and draw.property("opacity") == 1
+        assert draw.property("background").property("color") == accent  # bright while it waits
+        click(window, draw)
+        wait_until(lambda: prompt.property("activeFocus"))
+        assert client.visual_calls == []  # the cursor in the field, nothing drawn
+        prompt.setProperty("text", "рыжая лиса в снегу")
+        click(window, draw)
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+
+        app.setMode("chats")  # switched off - its own look: no accent, faint words, not see-through
+        app.newChat()
+        window.grabWindow()
+        send = next(b for b in window.findChildren(QObject) if b.metaObject().className().startswith("PlainButton")
+                    and b.property("iconName") == "send" and b.property("visible"))  # fmt: skip
+        assert not send.property("enabled") and send.property("opacity") == 1
+        assert send.property("background").property("color") == QColor(qml_colour(palette.current().item_hover))
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def declared_switches():
-    """How many switches (Segmented, FilterRow) each QML file declares - not the one inside an inline component that
-    is itself the switch (FilterRow's own Segmented)."""
+    """How many switches (Segmented, FilterRow, OnOff, Tick) each QML file declares - not the one inside an inline
+    component that is itself the switch (FilterRow's own Segmented); those inside another inline component (the
+    sandbox's Entry with its ticks) are the file's own."""
     import re
     from pathlib import Path
 
@@ -12126,9 +18107,9 @@ def declared_switches():
     for qml in sorted((Path(__file__).parent.parent / "app" / "ui" / "qml").glob("*.qml")):
         depth, inside = 0, None
         for line in qml.read_text(encoding="utf-8").splitlines():
-            if inside is None and re.match(r"\s*component\s+\w+\s*:", line):
+            if inside is None and re.match(r"\s*component\s+(Segmented|FilterRow|OnOff|Tick)\s*:", line):
                 inside = depth
-            elif re.search(r"\b(Segmented|FilterRow)\s*\{", line) and inside is None:
+            elif re.search(r"\b(Segmented|FilterRow|OnOff|Tick)\s*\{", line) and inside is None:
                 out[qml.name] = out.get(qml.name, 0) + 1
             depth += line.count("{") - line.count("}")
             if inside is not None and depth <= inside:
@@ -12136,10 +18117,27 @@ def declared_switches():
     return out
 
 
+def on_off(switch):
+    """The window's one on/off (Design.md, Д0.3а) and its one tick (Д0.3в): their options are "on" and "off", the
+    on/off's choice is `checked`, the tick's - its `mark` ("all"; "part" and "none" are off)."""
+    return switch.metaObject().className().startswith(("OnOff_QML", "Tick_QML"))
+
+
+def switch_value(switch):
+    if switch.metaObject().className().startswith("Tick_QML"):
+        return "on" if switch.property("mark") == "all" else "off"
+    if on_off(switch):
+        return "on" if switch.property("checked") else "off"
+    return switch.property("value")
+
+
 def switch_name(switch):
     """A switch's file, name and options: one declaration in the QML, whichever of its copies is on screen."""
     from PySide6.QtQml import QQmlEngine
 
+    if on_off(switch):  # a list's rows are one declaration: «trayItem_projects», «trayItem_gpu» - «trayItem»
+        url = QQmlEngine.contextForObject(switch).baseUrl().fileName()
+        return url, switch.objectName().split("_")[0], ("on", "off")
     label = switch.objectName() or switch.parentItem().objectName()
     if not label:  # unnamed: by the words just before it - «Инструменты», «Картинки (зрение)» have the same options
         for sibling in switch.parentItem().childItems():
@@ -12160,7 +18158,7 @@ def switches_in(root):
         for child in item.childItems():
             if not child.isVisible():
                 continue
-            if child.metaObject().className().startswith("Segmented_QML"):
+            if child.metaObject().className().startswith(("Segmented_QML", "OnOff_QML", "Tick_QML")):
                 found.append(child)
             walk(child)
 
@@ -12179,7 +18177,7 @@ def exercise(window, root, name, seen, broken, expect):
         return next((s for s in switches_in(root) if switch_name(s) == name), None)
 
     switch = found()
-    first = switch.property("value")
+    first = switch_value(switch)
     keys = list(options_of(switch))
     for key in [k for k in keys if k != first] + ([first] if first in keys else []):
         switch = found()
@@ -12196,11 +18194,11 @@ def exercise(window, root, name, seen, broken, expect):
                 broken.append((name, key, "not as expected"))
             continue
         try:
-            wait_until(lambda k=key: (s := found()) is not None and s.property("value") == k and lit(s) == [k],
+            wait_until(lambda k=key: (s := found()) is not None and switch_value(s) == k and lit(s) == [k],
                        timeout=3)  # fmt: skip
         except AssertionError:
             now = found()
-            broken.append((name, key, now and now.property("value"), now and lit(now)))
+            broken.append((name, key, now and switch_value(now), now and lit(now)))
             return
         sweep(window, root, seen, broken, expect)
 
@@ -12228,7 +18226,9 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
     not break the others. Each switch the window shows is clicked with the mouse, option by option, those its
     options bring up too: the clicked option lights, and its owner's choice is it (a form that keeps the choice
     itself - budgets, a project's cloud - sets it; the others' owners change what `value` is bound to). Every switch
-    the QML declares is reached, but those the window never shows (UNSHOWN_SWITCHES)."""
+    the QML declares is reached, but those the window never shows (UNSHOWN_SWITCHES). Design.md, Д0.3а: the one
+    on/off (OnOff) too - its knob follows a click only through its owner, as Segmented's choice does; Д0.3в: and the
+    one tick (Tick) - a write's hunks on its card, an exam's models and tasks, a sandbox's files and hunks."""
     from PySide6.QtCore import QMetaObject, QObject, QUrl
 
     from app.ui.main import QuickApp
@@ -12246,7 +18246,7 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
         client = FakeClient()
         client.visual_videos = [
             {"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832, "steps": 4, "cfg": 1.0,
-             "modes": ["text", "picture"]},
+             "modes": ["text", "picture"], "sound": True},  # «Со звуком» in the Studio and the film
             {"model_id": "i2v", "name": "Wan2.2 I2V A14B", "tier": "video", "size": 832, "steps": 20, "cfg": 3.5,
              "modes": ["picture", "frames"], "clip": {"fps": 16}}]  # fmt: skip
         client.visual_jobs_list = [{"id": "j1", "kind": "picture", "prompt": "лиса", "model_id": "flux2-klein-4b",
@@ -12254,10 +18254,14 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
                                     "seconds": 2.0, "file": "j1.png"}]  # fmt: skip
         client.films_list = [{"id": "f1", "idea": "Ролик о лампе", "seconds": 15, "shape": "wide", "photo": "",
                               "director": "", "model_id": "", "status": "ready", "error": "", "file": "", "fade": 0.0,
+                              "voice": "Ирина",  # a narrator: a scene's «Говорит в кадре»
                               "tokens": 0, "cost_usd": 0.0, "music_file": "2026-11/film-f1-own-1.mp3",
                               "scenes": film_scenes("new", "new", "new", "new")}]  # «Режиссёр»: a film  # fmt: skip
         for program in client.program_list:
             program["fresh"] = False  # the question about a new program would cover the screens
+        gpu = {"available": True, "on": False, "integrated": "Intel(R) Graphics", "card": "RTX", "programs": []}
+        client.gpu = lambda: dict(gpu)  # «Видеокарта — моделям»: its switch shows on a computer with two
+        client.set_gpu = lambda on: gpu.update(on=on) or dict(gpu)
         client.llama_big = {"info": {**LLAMA[1]["info"], "experts": 128, "experts_used": 8}}  # where its experts are
         info = client._model_info
         client._model_info = lambda model_id: {**info(model_id), "accepts": [*info(model_id)["accepts"],
@@ -12267,6 +18271,7 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
                     for n, text in ((2, FILES["src/app.py"]), (1, "old\n"))]  # fmt: skip
         client.history = lambda project_id, path="": [dict(v) for v in versions] if path else []
         client.version = lambda version_id, against="previous": {"diff": "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"}
+        client.pending = [{**APPROVAL, "preview": PARTED}]  # a write of three hunks: a tick each, on its card (Д0.3в)
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy)
         window.resize(1280, 900)
@@ -12276,8 +18281,24 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
             if key == "trusted" and (app.question or {}).get("confirm") == "Включить":
                 app.answer(True)
 
+        def one_tool_kept(key):
+            """A profile keeps one tool at least (A7): the last one's «off» is refused in words, the switch stays on."""
+            if key == "off" and "хоть один инструмент" in app.flashText:
+                app._set_flash("")
+                return True
+            return None
+
+        def render_absent(key):
+            """«Отрисовка» (Design.md, Д6.4): a way this computer has not is refused in words, the choice stays."""
+            if key in ("integrated", "card") and "на этом компьютере нет" in app.flashText:
+                app._set_flash("")
+                return True
+            return None
+
         expect = {"language": lambda key: key == i18n.language() or wait_until(lambda: restarted) is None,
-                  "chatMode": chat_mode}  # fmt: skip
+                  "chatMode": chat_mode, "agentTool": one_tool_kept, "render": render_absent,
+                  # a part of a settings file (Д2.8в): the hub tells again what will load - till then the parts wait
+                  "part": lambda key: wait_until(lambda: not app.transfer_view.busy)}  # fmt: skip
         seen, broken = set(), []
 
         def go(root):
@@ -12285,6 +18306,8 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
             sweep(window, root, seen, broken, expect)
 
         app.openChat("c1")
+        wait_until(lambda: not app.bg.busy and app.approvals.count == 1)
+        window.findChild(QObject, "chatApprovalCard").setProperty("details", True)  # its hunks are on «Подробнее»
         go(window.contentItem())
         app.setMode("projects")
         app.projects.openProject("p1")
@@ -12302,9 +18325,13 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
         app.setMode("agent")
         app.autonomy_view.newTask()
         go(window.contentItem())
-        click(window, item_named(window.contentItem(), "agentLimits"))  # «100 шагов · 60 мин · $1»: its panel
+        more = window.findChild(QObject, "agentMorePanel")  # the input's «Ещё» (Д4.2): projects, when, limits
+        click(window, item_named(window.contentItem(), "agentMore"))
+        wait_until(lambda: more.property("opened"))
+        go(more.property("contentItem"))
+        click(window, item_named(more.property("contentItem"), "agentLimits"))  # «100 шагов · 60 мин · $1»: its panel
         limits = window.findChild(QObject, "agentLimitsPanel")
-        wait_until(lambda: limits.property("opened"))
+        wait_until(lambda: limits.property("opened") and not more.property("visible"))  # «Ещё» gone: it took presses
         go(limits.property("contentItem"))
         QMetaObject.invokeMethod(limits, "close")
         for when in ("time", "event"):  # the panel under the agent's input, by «когда» - a chip of the input
@@ -12315,6 +18342,7 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
         wait_until(lambda: app.visual_view.hasModels and app.visual_view.hasVideo)
         (tmp_path / "first.png").write_bytes(PICTURE)
         app.visual_view.chooseSource(QUrl.fromLocalFile(str(tmp_path / "first.png")).toString())
+        wait_until(lambda: not app.bg.busy and app.visual_view.hasSource)  # (Б12) made a PNG off the window's thread
         go(window.contentItem())
         app.film_view.setKind("director")  # «Режиссёр»: a scene's sheet - how it begins, its length
         wait_until(lambda: not app.bg.busy and app.film_view.scenes)
@@ -12342,8 +18370,11 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
         wait_until(lambda: not improve.property("visible"))
         app.setMode("chats")
 
-        drawers = [o for o in window.findChildren(QObject) if o.inherits("QQuickDrawer")]
-        for sheet in drawers:
+        drawers = [
+            o for o in window.findChildren(QObject) if o.inherits("QQuickDrawer") or o.property("windowSheet")
+        ]  # and the windows in the middle (Д3.4)
+        pages = [o for o in window.findChildren(QQuickItem) if o.property("navName") is not None]  # the settings (Д2.1)
+        for sheet in drawers + pages:
             kind = sheet.metaObject().className().split("_QML")[0]
             if kind == "ModelsSheet":  # llama.cpp's, of experts: its launch can be changed
                 app._set_models([*MODELS, {"id": "llama-swap/big", "model_ref": "big", "name": "Big",
@@ -12354,6 +18385,29 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
                                 "job": {"status": "idle"}, "build": {"build": "cpu", "card": "", "why": ""},
                                 "builds": {"cuda-13": "NVIDIA, CUDA 13", "cpu": "только процессор"}}  # fmt: skip
                 app.setup_view.load()
+            elif kind == "TransferSheet":  # a settings file being looked at: each of its parts an on/off (Д2.8в)
+                sample = tmp_path / "settings.json"
+                sample.write_bytes(json.dumps(client.export_settings()).encode("utf-8"))
+                assert app.transfer_view.openFile(sample.as_uri())
+                wait_until(lambda: app.transfer_view.parts)
+            elif kind == "ProvingSheet":  # the exam's tasks: a tick each (Д0.3в)
+                exam_task = {"id": "fizzbuzz", "title": "FizzBuzz с тестами", "level": "лёгкое", "about": "Тесты.",
+                             "objective": "…", "limits": {"max_turns": 12, "max_minutes": 20},
+                             "criteria": 1, "hidden": 2}  # fmt: skip
+                client.proving_tasks = lambda t=exam_task: [dict(t)]
+                client.proving_runs = client.proving_exams = list
+                app.proving_view.load()  # what «Полигон» in the menu does before it opens the sheet
+                wait_until(lambda: app.proving_view.tasks)
+            elif kind == "SandboxSheet":  # the chat writes to a copy: its files and hunks wait for the ticks (Д0.3в)
+                client.sandboxed = [{"project_id": "p1", "name": "LocalChat", "exists": True, "diff": "",
+                                     "files": [{"path": "conf.py", "status": "changed", "hunks": PARTED_HUNKS}],
+                                     "hidden": [{"path": ".env"}]},
+                                    {"project_id": "p2", "name": "Сайт", "exists": True,  # a hub that sends no hunks
+                                     "diff": "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n",
+                                     "files": [{"path": "x", "status": "changed"}]}]  # fmt: skip
+                mode = app.contextSettings.get("mode") or "ask"
+                app.setChatMode("sandbox")
+                wait_until(lambda: not app.bg.busy and len(app.sandbox_view.projects) == 2)
             QMetaObject.invokeMethod(sheet, "open")
             wait_until(lambda s=sheet: s.property("opened") and not app.bg.busy)
             body = sheet.property("contentItem")
@@ -12379,6 +18433,10 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
                 app.install_view.closeRepo()
             QMetaObject.invokeMethod(sheet, "close")
             wait_until(lambda s=sheet: not s.property("visible"))
+            if kind == "SandboxSheet":
+                client.sandboxed = []
+                app.setChatMode(mode)
+                wait_until(lambda: not app.bg.busy)
 
         assert broken == []
         declared = declared_switches()
@@ -12388,7 +18446,7 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
         for file, _ in UNSHOWN_SWITCHES:
             reached[file] = reached.get(file, 0) + 1
         assert reached == declared
-        assert sum(declared.values()) >= 57
+        assert sum(declared.values()) >= 106  # Д0.3а: the on/offs too; Д0.3в: the ticks
     finally:
         quick.close()
 
@@ -12429,6 +18487,7 @@ def test_the_card_names_what_always_covers_and_says_the_chat_read_others_text(qa
         wait_until(lambda: not app.bg.busy and app.approvals.count == 2)
         opened(app)
         card = quick.window.findChild(QObject, "chatApprovalCard")
+        card.setProperty("details", True)  # the answer for the project is on «Подробнее» (Д4.4)
         # the window done with its loads and the card in its place (2026-11-27: a click was lost 1 time in 3 - the
         # guess, not seen: the card still moved as the chat came in, and the click landed where its button had been)
         wait_until(lambda: not app.bg.busy and item_named(card, "approveProject") is not None)
@@ -12485,8 +18544,14 @@ def test_what_trusted_did_not_do_is_listed_under_the_shield_with_allow(qapp):
         app.attach(client, start_events=False)
         wait_until(lambda: not app.bg.busy and app.approvals.blockedCount == 1)
         settle()
-        shield = quick.window.findChild(QObject, "approvalsButton")
-        assert shield.property("visible") and app.approvals.count == 0  # nobody waits: the shield is for the refusal
+        capsule = quick.window.findChild(QObject, "activityList")  # the capsule's list (Д3.2; it was the shield)
+        QMetaObject.invokeMethod(capsule, "open")
+        wait_until(lambda: capsule.property("opened"))
+        settle()
+        line = item_named(capsule.property("contentItem"), "activityApprovals")
+        assert item_saying(line, "недавно заблокировано: 1") is not None and app.approvals.count == 0
+        QMetaObject.invokeMethod(capsule, "close")
+        wait_until(lambda: not capsule.property("visible"))
         listed = quick.window.findChild(QObject, "approvalsList")
         QMetaObject.invokeMethod(listed, "open")
         wait_until(lambda: listed.property("opened") and item_named(listed.property("contentItem"), "blocked_r1"))
@@ -12551,12 +18616,12 @@ def test_turning_trusted_on_says_once_what_the_model_may_do(qapp):
                                 "text": "Модель сможет менять файлы и запускать команды в проекте без вопросов. "
                                         "Команды могут затронуть и остальной компьютер.",
                                 "confirm": "Включить", "other": ""}  # fmt: skip
-        click(quick.window, item_saying(dialog.property("contentItem"), "Отмена").parentItem())
+        click(quick.window, item_saying(dialog.property("contentItem"), "Отмена"))  # the button itself (Д0.3б)
         wait_until(lambda: not dialog.property("visible"))
         assert saved() == [] and app.chatModeName == "Спрашивать"
         app.setChatMode("trusted")
         settle()
-        click(quick.window, item_saying(dialog.property("contentItem"), "Включить").parentItem())
+        click(quick.window, item_saying(dialog.property("contentItem"), "Включить"))
         wait_until(lambda: not app.bg.busy and saved() == [("context", "c1", {"mode": "trusted"})])
         assert app.chatModeName == "Доверенный" and not dialog.property("visible")
         app.setChatMode("trusted")  # on already: nothing to say
@@ -12625,6 +18690,7 @@ def test_the_director_in_the_studio_makes_a_film_by_clicks(qapp, tmp_path):
         click(window, item_saying(item_named(director, "filmShape"), "Высокая"))
         (tmp_path / "lamp.png").write_bytes(PICTURE)
         films.choosePhoto(QUrl.fromLocalFile(str(tmp_path / "lamp.png")).toString())  # the file dialog's answer
+        wait_until(lambda: not app.bg.busy and films.hasPhoto)  # (Б12) made a PNG off the window's thread
         window.grabWindow()
         # «Стабилизация» 2026-11-27 («нет выбора роли»): no role «Режиссёр» - the button waits for a model, and the
         # tab itself has the choice
@@ -12705,6 +18771,7 @@ def test_the_director_in_the_studio_makes_a_film_by_clicks(qapp, tmp_path):
         assert films.statusText == "ролик готов: 13,5 с" and join.property("text") == "Собрать заново"
         assert item_named(director, "filmSave").property("visible")
         films.saveAs(str(tmp_path / "lamp"))  # the save dialog's answer
+        wait_until(lambda: not app.bg.busy and app.flashText.startswith("Сохранено: "))  # (Б12) copied off the thread
         assert (tmp_path / "lamp.mp4").read_bytes() == mjpeg_mp4(COLOURS)
 
         click(window, item_named(director, "filmShoot_2"))  # «Переснять»
@@ -12920,6 +18987,12 @@ def test_the_directors_film_gets_a_narrator_music_and_the_parts_of_sound_by_clic
         wait_until(lambda: not sheet.property("opened") and not app.bg.busy)
         assert client.film_calls[-1] == ("update", "f1", {"music_words": "calm warm piano"})
         assert summary.property("text") == "диктор: Серена — женский · музыка по описанию"
+        # («доделки», after П7) longer than the hub keeps: said before it is sent, as in «Аудио» - it was sent, and
+        # the hub's refusal came after the sheet was closed
+        calls = len(client.film_calls)
+        films.setMusicWords("piano " * 120)
+        wait_until(lambda: "длиннее 600 знаков" in app.flashText)
+        assert len(client.film_calls) == calls and films.musicWords == "calm warm piano"
 
         click(window, item_named(director, "filmAdded"))  # the user's own music
         wait_until(lambda: sheet.property("opened"))
@@ -13013,6 +19086,103 @@ def test_the_directors_film_gets_a_narrator_music_and_the_parts_of_sound_by_clic
         for _ in range(10):
             QApplication.processEvents()
         assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_films_read_anew_do_not_undo_what_an_event_said(app):
+    """The Studio's audit, Б19: the answer of `GET /v1/films` replaced what the window knew of the films, whatever
+    had come meanwhile - «пишу сценарий…» again over a script an event had brought, a film begun meanwhile gone from
+    the list, a deleted one back. Now a film is taken from the list only if it is not older than what is known of
+    it (`updated_at`, as the other answers are taken), and what came while the list was on its way stays."""
+    client, films = app.client, app.film_view
+    lamp = client.new_film({"idea": "Ролик о латунной лампе", "seconds": 15})["film"]
+    lamp |= {"status": "writing", "updated_at": "2026-12-05T10:00:00.000Z"}
+    client.films_list.append({**lamp, "id": "f0", "idea": "Старый ролик", "status": "draft",
+                              "updated_at": "2026-12-01T10:00:00.000Z"})  # fmt: skip
+    films.load()
+    wait_until(lambda: not app.bg.busy and films.hasFilm)
+    assert films.state == "writing" and [c["id"] for c in films.filmChoices] == ["", "f1", "f0"]
+
+    films.load()  # the Studio shown again; before the answer comes the hub says more
+    written = {**lamp, "status": "ready", "scenes": film_scenes("new", "new", "new", "new"),
+               "updated_at": "2026-12-05T10:00:05.000Z"}  # fmt: skip
+    send(app, "film.changed", {"film": written})  # the script is written
+    send(app, "film.changed", {"film": {**lamp, "id": "f9", "idea": "Ролик из другого окна", "status": "draft",
+                                        "updated_at": "2026-12-05T10:00:06.000Z"}})  # fmt: skip
+    send(app, "film.deleted", {"id": "f0"})
+    wait_until(lambda: not app.bg.busy)
+    assert films.state == "ready" and films.hasScenes  # on the old code: «writing» again, no scenes
+    assert [c["id"] for c in films.filmChoices] == ["", "f9", "f1"]  # on the old code: f9 gone, f0 back
+
+    client.films_list[:] = [{**written, "status": "filming", "updated_at": "2026-12-05T10:01:00.000Z"}]
+    films.load()  # nothing came meanwhile: the list is the hub's truth - a later state, and f9 is not there
+    wait_until(lambda: not app.bg.busy and films.state == "filming")
+    assert [c["id"] for c in films.filmChoices] == ["", "f1"]
+    client.films_list.clear()  # the open film deleted while the window was away: a new one on the screen
+    films.load()
+    wait_until(lambda: not app.bg.busy and not films.hasFilm)
+    assert [c["id"] for c in films.filmChoices] == [""]
+
+
+def test_a_refused_own_music_leaves_the_film_begun_and_open(qapp, tmp_path):
+    """The Studio's audit, Б19: «Собрать сценарий» of a film not begun, with the person's own music chosen, begins
+    the film in the hub and then gives it the file - and when the hub refused the file (not a sound, too large), the
+    film stayed in the hub as a draft while the screen stayed on «Новый ролик»: every next click began one more. Now
+    the film begun is opened with the reason said, and the next click is about it. Real QML, clicks."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text", "picture", "frames"],
+                                 "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        update = client.update_film
+
+        def refuses(film_id, fields):
+            if fields.get("music_path"):  # as the hub refuses a file that is no sound
+                client.film_calls.append(("update", film_id, fields))
+                raise HubError("музыка — файл mp3, wav, ogg, flac или m4a", status=422)
+            return update(film_id, fields)
+
+        client.update_film = refuses
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films = app.film_view
+        app.visual_view.open("")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        wait_until(lambda: not app.bg.busy and films.available)
+        studio = window.findChild(QObject, "studioView")
+        window.grabWindow()
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.kind == "director")
+        director = item_named(studio, "directorView")
+        films.setDirector("llama-swap/coder")
+        item_named(director, "filmIdea").setProperty("text", "Ролик о чайнике")
+        (tmp_path / "song.txt").write_bytes(b"not a sound")
+        films.chooseMusic(str(tmp_path / "song.txt"))  # the file dialog's answer: kept for «Собрать сценарий»
+        assert films.music == "file" and client.film_calls == []
+        write = item_named(director, "filmWrite")
+        click(window, write)
+        wait_until(lambda: not app.bg.busy and app.flashText != "")
+        assert [c[0] for c in client.film_calls] == ["new", "update"] and len(client.films_list) == 1
+        assert films.hasFilm and films.filmName == "Ролик о чайнике"  # on the old code: «Новый ролик» still
+        assert app.flashText == "Файл музыки не взять: музыка — файл mp3, wav, ogg, flac или m4a"
+        assert films.music == "" and [c["id"] for c in films.filmChoices] == ["", "f1"]
+        window.grabWindow()
+        assert write.property("enabled")
+        click(window, write)  # again: the same film, its script asked
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1][0] == "write")
+        assert client.film_calls[-1] == ("write", "f1") and len(client.films_list) == 1  # the old code: a second film
+        assert [c[0] for c in client.film_calls] == ["new", "update", "write"] and quick.warnings == []
     finally:
         quick.close()
 
@@ -13405,6 +19575,277 @@ def test_a_video_is_improved_from_the_studio_and_a_film_by_clicks(qapp):
         assert view.videoFile.endswith(f"/film-f1-{film_job['id']}.jpg")
         for _ in range(10):
             QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_films_improved_videos_keep_their_rows_as_they_go(qapp):
+    """«План исправлений мелочей», step О5 б: a film's improved videos were a list handed to the view whole at every
+    step of the Studio's queue - each row made anew several times a second (a click on «Открыть в «Студии»» or ✕ could
+    land on a row already gone). Now a row stays the same row while its job goes on. Real QML."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        job = {"id": "e1", "kind": "video", "prompt": "Лампа на столе", "model_id": "enhance", "status": "running",
+               "width": 64, "height": 64, "frames": 0, "fps": 24, "seed": 0, "error": "", "seconds": None, "file": "",
+               "enhance": {"size": None, "motion": "slow2"}, "film_id": "f1"}  # fmt: skip
+        client.visual_jobs_list = [dict(job)]
+        client.films_list = [{"id": "f1", "idea": "Лампа на столе", "seconds": 15, "shape": "wide", "photo": "",
+                              "director": "", "model_id": "", "status": "ready", "error": "", "file": "", "fade": 0.0,
+                              "tokens": 0, "cost_usd": 0.0, "improved": [dict(job)],
+                              "scenes": film_scenes("done", "done", "done", "done")}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films = app.film_view
+        app.visual_view.open("")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and films.available)
+        studio = window.findChild(QObject, "studioView")
+        window.resize(1400, 900)
+        window.grabWindow()
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.hasFilm and films.improved)
+        window.grabWindow()
+        row = item_named(studio, "filmImproved_e1")
+        row.setProperty("seenBefore", True)  # a mark on this very row
+        for step in (25, 50):
+            app.on_event({"type": "visual.progress", "payload": {"id": "e1", "step": step, "steps": 100,
+                                                                 "preview": "", "seconds": 3.0}})  # fmt: skip
+            window.grabWindow()
+        assert films.improved[0]["percent"] == 50.0
+        assert item_named(studio, "filmImproved_e1").property("seenBefore") is True  # the old code: a new row, None
+        assert item_named(studio, "filmImprovedText_e1").property("text") == "Медленнее ×2 — улучшаю: 50%"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_films_many_improved_videos_scroll_below_the_video(qapp):
+    """«План доделок», П13: a film's improved videos were a column with no scroll under «Улучшить…» - with many of them
+    it grew up over the video and the scenes, its newest rows out of the window. Now it is a list of a bounded height
+    below the buttons: each row is scrolled to and clicked there, the video keeps its room. Real QML."""
+    from PySide6.QtCore import QObject, QPointF
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        jobs = [{"id": f"e{n:02d}", "kind": "video", "prompt": "Лампа на столе", "model_id": "enhance",
+                 "status": "queued", "width": 64, "height": 64, "frames": 0, "fps": 24, "seed": 0, "error": "",
+                 "seconds": None, "file": "", "enhance": {"size": None, "motion": "slow2"}, "film_id": "f1"}
+                for n in range(30)]  # fmt: skip
+        client.visual_jobs_list = [dict(j) for j in jobs]
+        client.films_list = [{"id": "f1", "idea": "Лампа на столе", "seconds": 15, "shape": "wide", "photo": "",
+                              "director": "", "model_id": "", "status": "ready", "error": "", "file": "", "fade": 0.0,
+                              "tokens": 0, "cost_usd": 0.0, "improved": [dict(j) for j in jobs],
+                              "scenes": film_scenes("done", "done", "done", "done")}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films = app.film_view
+        app.visual_view.open("")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and films.available)
+        studio = window.findChild(QObject, "studioView")
+        window.resize(1400, 900)
+        window.grabWindow()
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.hasFilm and len(films.improved) == 30)
+        window.grabWindow()
+        director, scenes = item_named(studio, "directorView"), item_named(studio, "filmScenes")
+        under_scenes = scenes.mapToScene(QPointF(0, scenes.height())).y()
+        bottom = director.mapToScene(QPointF(0, director.height())).y()
+        video = item_named(studio, "filmVideo")
+        assert video.height() > 150  # the old code: the rows took its room, its height below nothing
+        ids = [row["id"] for row in films.improved]
+        for job_id in (ids[0], ids[-1]):  # the newest, at the top; the oldest, at the bottom
+            cancel = item_named(studio, f"filmImprovedCancel_{job_id}")
+            click(window, cancel)  # the old code: the newest above the window - «not on screen»
+            middle = cancel.mapToScene(QPointF(cancel.width() / 2, cancel.height() / 2)).y()
+            assert under_scenes < middle < bottom
+            wait_until(lambda job_id=job_id: not app.bg.busy and client.visual_calls[-1] == ("cancel", job_id))
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_studio_says_when_an_improvement_or_a_sound_waits_for_a_chats_answer(qapp):
+    """«Доделки» П11 (problem 152, Ц3): «Улучшить» waiting for a local chat's answer to end, before the models are
+    unloaded, was «улучшаю…», 0 % - in the Studio's queue, on its canvas, in the film's improved videos -, and a
+    piece of sound «в очереди», as if others were before it. Now, while the hub says it waits (`waits`: «chat»), the
+    window says «ждёт конца ответа чата»; with the next progress it is as before. Real QML."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        job = {"id": "e1", "kind": "video", "prompt": "Лампа на столе", "model_id": "enhance", "status": "running",
+               "width": 64, "height": 64, "frames": 0, "fps": 24, "seed": 0, "error": "", "seconds": None, "file": "",
+               "enhance": {"size": None, "motion": "slow2"}, "film_id": "f1"}  # fmt: skip
+        client.visual_jobs_list = [dict(job)]
+        client.films_list = [{"id": "f1", "idea": "Лампа на столе", "seconds": 15, "shape": "wide", "photo": "",
+                              "director": "", "model_id": "", "status": "ready", "error": "", "file": "", "fade": 0.0,
+                              "tokens": 0, "cost_usd": 0.0, "improved": [dict(job)],
+                              "scenes": film_scenes("done", "done", "done", "done")}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films, view, audio = app.film_view, app.visual_view, app.audio_view
+        view.open("")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and films.available and view.queue)
+        view.pick("e1")  # on the canvas too
+        studio = window.findChild(QObject, "studioView")
+        window.resize(1400, 900)
+        window.grabWindow()
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.hasFilm and films.improved)
+
+        app.on_event({"type": "visual.progress", "payload": {"id": "e1", "step": 0, "steps": 0, "preview": "",
+                                                             "waits": "chat"}})  # fmt: skip
+        window.grabWindow()
+        waiting = "ждёт конца ответа чата"
+        assert item_named(studio, "filmImprovedText_e1").property("text") == f"Медленнее ×2 — {waiting}"
+        assert view.queue[0]["words"] == waiting and view.statusText == waiting  # the old code: «улучшаю…»
+        app.on_event({"type": "visual.progress", "payload": {"id": "e1", "step": 25, "steps": 100, "preview": "",
+                                                             "seconds": 3.0}})  # fmt: skip
+        window.grabWindow()
+        assert item_named(studio, "filmImprovedText_e1").property("text") == "Медленнее ×2 — улучшаю: 25%"
+        assert view.queue[0]["words"] == "улучшаю: 25%" and view.statusText == "улучшаю: 25%"
+
+        piece = {"id": "s1", "kind": "effect", "words": "rain on a roof", "voice": "", "seconds": 2.0, "take": 0,
+                 "status": "queued", "file": "", "error": "", "waits": "chat"}  # fmt: skip
+        app.on_event({"type": "sound.piece", "payload": {"piece": piece}})
+        assert audio.pieces[0]["note"] == waiting  # the old code: «в очереди»
+        app.on_event({"type": "sound.piece", "payload": {"piece": {**piece, "status": "running", "waits": ""}}})
+        assert audio.pieces[0]["note"] == "делаю…"
+
+        # («доделки», after П11) the film's join whose sound waits for the chat: it said «делаю звук и склеиваю…»
+        joining = {**client.films_list[0], "status": "joining", "voice": "", "music": "", "waits": "chat"}
+        app.on_event({"type": "film.changed", "payload": {"film": joining}})
+        wait_until(lambda: films.statusText == waiting)
+        app.on_event({"type": "film.changed", "payload": {"film": {**joining, "waits": ""}}})
+        wait_until(lambda: films.statusText != waiting)
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_studio_list_read_while_an_improvement_waits_for_a_chats_answer_says_so(qapp):
+    """«Доделки», after П11: the wait of «Улучшить» for a local chat's answer was said by the progress event alone - a
+    window that read the Studio's list meanwhile (opened, its hub reconnected) said «улучшаю…» till the next
+    progress. Now the hub's list says it too (`waits`), and the window takes it from there. Real QML."""
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.visual_jobs_list = [{"id": "e1", "kind": "video", "prompt": "Лампа на столе", "model_id": "enhance",
+                                    "status": "running", "width": 64, "height": 64, "frames": 0, "fps": 24, "seed": 0,
+                                    "error": "", "seconds": None, "file": "", "film_id": "",
+                                    "enhance": {"size": None, "motion": "slow2"}, "waits": "chat"}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.visual_view
+        view.open("")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and view.queue)
+        view.pick("e1")
+        waiting = "ждёт конца ответа чата"
+        assert view.queue[0]["words"] == waiting and view.statusText == waiting  # the old code: «улучшаю…»
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_studio_says_when_a_picture_or_a_video_waits_for_a_chats_answer(qapp):
+    """О4 (the live check of 2026-12-07): a picture or a video asked while a local chat model answered said «рисую»,
+    «снимаю» - in the Studio's queue, on its canvas, in the film's status line - all the while it waited for the
+    answer's end. Now, as for «Улучшить» (П11), while the hub says it waits (`waits`: «chat») - in its progress or in
+    its list - the window says «ждёт конца ответа чата»; with the next progress it is as before. Real QML."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        row = {"prompt": "Лиса в снегу", "status": "running", "width": 512, "height": 512, "seed": 1, "error": "",
+               "seconds": None, "file": "", "film_id": ""}  # fmt: skip
+        client.visual_jobs_list = [{**row, "id": "p1", "model_id": "flux2-klein-4b"},
+                                   {**row, "id": "v1", "kind": "video", "model_id": "ltx", "frames": 49, "fps": 24,
+                                    "waits": "chat"}]  # fmt: skip
+        client.films_list = [{"id": "f1", "idea": "Лиса в снегу", "seconds": 15, "shape": "wide", "photo": "",
+                              "director": "", "model_id": "", "status": "filming", "error": "", "file": "",
+                              "fade": 0.0, "tokens": 0, "cost_usd": 0.0, "improved": [],
+                              "scenes": film_scenes("filming", "new", "new", "new", s1={"job_id": "v1"})}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films, view = app.film_view, app.visual_view
+        view.open("")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and films.available and len(view.queue) == 2)
+        waiting = "ждёт конца ответа чата"
+
+        def words() -> dict[str, str]:
+            return {q["id"]: q["words"] for q in view.queue}
+
+        # the video's wait as the hub's list says it: a window opened, or its hub reconnected, while it waits
+        assert words() == {"p1": "рисую", "v1": waiting}  # the old code: «снимаю»
+        view.pick("p1")
+        app.on_event({"type": "visual.progress", "payload": {"id": "p1", "step": 0, "steps": 0, "preview": "",
+                                                             "waits": "chat"}})  # fmt: skip
+        assert words()["p1"] == waiting and view.statusText == waiting  # the old code: «рисую»
+        app.on_event({"type": "visual.progress", "payload": {"id": "p1", "step": 0, "steps": 0, "preview": "",
+                                                             "waits": ""}})  # fmt: skip
+        app.on_event({"type": "visual.progress", "payload": {"id": "p1", "step": 1, "steps": 4, "preview": ""}})
+        assert words()["p1"] == "рисую: шаг 1 из 4" and view.statusText == "рисую: шаг 1 из 4"
+        stopped = {**client.visual_jobs_list[0], "status": "cancelled", "updated_at": "2026-12-07T12:00:00Z"}
+        app.on_event({"type": "visual.changed", "payload": {"job": stopped}})  # the canvas is free for the video
+
+        view.pick("v1")
+        assert view.statusText == waiting  # the old code: «снимаю видео…»
+        studio = window.findChild(QObject, "studioView")
+        window.resize(1400, 900)
+        window.grabWindow()
+        click(window, item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+        wait_until(lambda: not app.bg.busy and films.hasFilm)
+        assert films.statusText == f"снимаю сцену 1 из 4 — {waiting}"  # the old code: «снимаю сцену 1 из 4»
+        app.on_event({"type": "visual.progress", "payload": {"id": "v1", "step": 0, "steps": 0, "preview": "",
+                                                             "waits": ""}})  # fmt: skip
+        app.on_event({"type": "visual.progress", "payload": {"id": "v1", "step": 0, "steps": 0, "preview": "",
+                                                             "seconds": 3.0}})  # fmt: skip
+        assert words()["v1"] == "снимаю: 0:03" and view.statusText == "снимаю: 0:03"
+        assert films.statusText == "снимаю сцену 1 из 4: 0:03"
         assert quick.warnings == []
     finally:
         quick.close()
@@ -14076,6 +20517,56 @@ def test_the_sheet_says_when_keys_will_not_be_kept(qapp):
         quick.close()
 
 
+def test_mail_keys_and_mcp_say_when_they_will_not_be_kept(qapp):
+    """The internal errors' audit, ВО115: the sections of the sheet that give the hub a secret of their own - the
+    mail's password, the agent's keys, an MCP server's environment - said «Почта подключена», «Ключ … сохранён»,
+    «Ключи сервера … сохранены» while Windows' store had not opened and all of it was gone at the hub's restart. Now,
+    told so by the hub (`kept: false`), each says it works until the hub's restart."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.unkept = "no usable keyring backend"
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        conns = app.connections
+        sheet = quick.window.findChild(QObject, "connectionsSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and conns.state == "new")
+        conns.createPassword("секрет-1", "секрет-1")
+        wait_until(lambda: conns.state == "open")
+        app.mail_view.save("anna@yandex.ru", "app-password", "", "", "", "")
+        wait_until(lambda: app.mail_view.note and not app.mail_view.busy and not app.bg.busy)
+        assert "до перезапуска хаба" in app.mail_view.note and app.mail_view.noteOk is False  # old: «подключена»
+        app.agent_keys.save("weather", "api.weather.example", "X-Api-Key", "", "w-secret-1")
+        wait_until(lambda: "weather" in app.flashText and not app.bg.busy)
+        assert "до перезапуска хаба" in app.flashText and app.flashError  # old: «сохранён в хабе»
+        app.mcp_view.add("notes", "npx notes-server", "TOKEN=t-1")
+        wait_until(lambda: "notes" in app.flashText and not app.mcp_view.busy and not app.bg.busy)
+        assert "до перезапуска хаба" in app.flashText and app.flashError
+        app.flash("")
+        app.mcp_view.setEnv("notes", "TOKEN=t-2")
+        wait_until(lambda: "Ключи сервера" in app.flashText and not app.mcp_view.busy and not app.bg.busy)
+        assert "до перезапуска хаба" in app.flashText and app.flashError  # old: «сохранены»
+
+        client.unkept = ""  # a hub whose store opened: the words as they were
+        app.mail_view.save("anna@yandex.ru", "app-password", "", "", "", "")
+        wait_until(lambda: "проверьте" in app.mail_view.note and not app.mail_view.busy and not app.bg.busy)
+        assert app.mail_view.noteOk is True
+        app.agent_keys.save("weather", "api.weather.example", "X-Api-Key", "", "w-secret-2")
+        wait_until(lambda: "сохранён в хабе" in app.flashText and not app.bg.busy)
+        assert not app.flashError
+        for _ in range(10):
+            QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 # --- the audit of internal errors, part 1 (step 1.2): the sandbox sheet shows what git does not see ---
 
 
@@ -14112,8 +20603,8 @@ def test_the_sandbox_shows_what_git_does_not_see(qapp):
         app.on_event({"type": "sandbox.changed", "payload": {"conversation_id": "c1", "project_id": "p1"}})
         wait_until(lambda: not app.bg.busy and view.count == 1 and view.hiddenCount == 2)
         row = view.projects[0]
-        assert [h["label"] for h in row["hidden"]] == [".env — скрыт от git, заменит файл проекта",
-                                                       "dist/ — папка, скрыта от git"]  # fmt: skip
+        replaces = ".env — скрыт от git, заменит файл проекта (прежний AFO сохранит)"
+        assert [h["label"] for h in row["hidden"]] == [replaces, "dist/ — папка, скрыта от git"]
         assert [h["ticked"] for h in row["hidden"]] == [False, False] and row["applyText"] == "Применить"
         sheet = quick.window.findChild(QObject, "sandboxSheet")
         QMetaObject.invokeMethod(sheet, "open")
@@ -14153,6 +20644,2067 @@ def test_the_sandbox_shows_what_git_does_not_see(qapp):
             "Скрытые от git файлы (1) остались в песочнице.")  # fmt: skip
         for _ in range(10):
             QApplication.processEvents()
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_windows_in_the_middle_name_each_field_and_have_one_main_button(qapp):
+    """Design.md, Д3.7 (the shots of 2026-12-08, З39): the windows in the middle are rows and cards, as the settings
+    pages. In «Агенты» each field has its name on its left or over it - typed, «Шагов» and «Минут» were «20» and «15»
+    with no name, theirs only grey inside the field - and one main button, «Запустить» («Сохранить» was a second one).
+    «Полигон» and «Память агента» begin with one line and «Подробнее» - grey paragraphs of two lines. Real QML."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    def named_beside(body, field, name):
+        """The visible words with `name` on the field's left or just over it - not the grey ones inside the field."""
+
+        def within(item):
+            while item is not None:
+                if item == field:
+                    return True
+                item = item.parentItem()
+            return False
+
+        place, found = scene_box(field), []
+        for text in items_below(body):
+            if not text.isVisible() or not text.metaObject().className().startswith("QQuickText") or within(text):
+                continue
+            if name not in str(text.property("text") or ""):
+                continue
+            box = scene_box(text)
+            left = box.right() <= place.left() and box.bottom() > place.top() and box.top() < place.bottom()
+            over = 0 <= place.top() - box.bottom() <= 40 and box.left() < place.right() and box.right() > place.left()
+            if left or over:
+                found.append(text.property("text"))
+        return found
+
+    def main_buttons(body):
+        return [b.property("text") for b in items_below(body) if b.isVisible() and b.property("kind") == "primary"
+                and b.metaObject().className().startswith("PlainButton")]  # fmt: skip
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending = []
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the window
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1440, 900)
+        window.show()
+        window.requestActivate()
+        sheet = window.findChild(QObject, "agentsSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and app.agents.runs)
+        window.grabWindow()
+        body = sheet.property("contentItem")
+        steps = item_named(body, "profileSteps")
+        minutes = next(f for f in texts_and_fields(body) if f.isVisible() and f.property("text") == "15")
+        for field, keys, typed_in, name in ((steps, [Qt.Key.Key_1, Qt.Key.Key_2], "12", "Шагов"),
+                                            (minutes, [Qt.Key.Key_4, Qt.Key.Key_5], "45", "Минут")):  # fmt: skip
+            click(window, field)
+            typed(window, [SELECT_ALL, *keys])
+            assert field.property("text") == typed_in
+            window.grabWindow()
+            assert named_beside(body, field, name), name  # the old code: grey inside the field alone, gone once typed
+        typed(window, [Qt.Key.Key_Return])
+        wait_until(lambda: app.agents.draft["max_steps"] == 12 and app.agents.draft["max_minutes"] == 45)
+        assert main_buttons(body) == ["Запустить"]  # the old code: «Сохранить» was a main button too
+        QMetaObject.invokeMethod(sheet, "close")
+        wait_until(lambda: not sheet.property("visible"))
+
+        for name in ("provingSheet", "memorySheet"):
+            other = window.findChild(QObject, name)
+            QMetaObject.invokeMethod(other, "open")
+            wait_until(lambda s=other: s.property("opened") and not app.bg.busy)
+            window.grabWindow()
+            column = item_named(other.property("contentItem"), "sheetFlick").property("contentItem").childItems()[0]
+            first = min((i for i in column.childItems() if i.isVisible() and i.height() > 0), key=lambda i: i.y())
+            assert first.property("lineCount") == 1, name  # the old code: a grey paragraph of two lines
+            assert len(main_buttons(other.property("contentItem"))) <= 1, name
+            QMetaObject.invokeMethod(other, "close")
+            wait_until(lambda s=other: not s.property("visible"))
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_windows_in_the_middle_are_rows_and_cards_with_one_main_button(qapp):
+    """Design.md, Д3.7б (the shots of 2026-12-08, З39): «Бюджеты», «Правки в песочнице», «Подзадачи координатора» and
+    «Лента событий» in rows and cards, as the settings. Each field of a budget has its name to its left or over it,
+    not only grey inside it; a window has one main button at most - the sandbox had a bright «Применить» on each
+    project's changes and «Применить всё» over them; an introduction is one line and «Подробнее» - no grey paragraph
+    of two or three lines (the budgets' was three, the forecast's two, the tasks' two); the tasks and the feed's events
+    stand in cards; the feed's filter is still a row of choices on its track (Д1.8). Real QML, a window of 1440x900."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        one = [{"index": 0, "header": "@@ -0,0 +1 @@", "text": "+# Новое\n"}]
+        client.sandboxed = [{"project_id": pid, "name": name, "exists": True, "diff": "",
+                             "files": [{"path": f"{pid}.md", "status": "added", "hunks": one}]}
+                            for pid, name in (("p1", "LocalChat"), ("p2", "Сайт"))]  # fmt: skip
+        changed = {"project_id": "p1", "name": "LocalChat", "exists": True, "diff": "",
+                   "files": [{"path": "conf.py", "status": "changed", "hunks": one}]}  # fmt: skip
+        client.task_sandboxes = [{"task_id": "a", "agent": "Правщик", "status": "done", "run_id": "r1",
+                                  "projects": [changed]}]  # fmt: skip
+        task = {"criteria": [], "rounds": 0, "verdict": None, "detail": None, "dependencies": [], "waiting": False,
+                "cost_usd": 0.0, "steps": 1, "started_at": None, "ended_at": None, "run_id": None}  # fmt: skip
+        client.boards["c1"] = [
+            task | {"task_id": "a", "agent": "Правщик", "status": "done", "model_id": MODELS[0]["id"], "run_id": "r1"},
+            task | {"task_id": "b", "agent": "Тестер", "status": "escalated", "run_id": "r2", "rounds": 3,
+                    "criteria": [{"kind": "semantic"}], "verdict": "INCOMPLETE",
+                    "detail": "not passed after 3 rounds: criterion 1"},
+            task | {"task_id": "c", "agent": "Ревьюер", "status": "pending", "dependencies": ["a", "b"]},
+        ]  # fmt: skip
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1440, 900)
+        window.show()
+        opened(app)
+        app.on_event({"type": "run.tasks", "payload": {"run_id": "c1"}})
+        wait_until(lambda: not app.bg.busy and len(app.tasks_view.rows) == 3)
+        app.setChatMode("sandbox")
+        view = app.sandbox_view
+        wait_until(lambda: not app.bg.busy and view.count == 2 and view.taskCount == 1)
+
+        def in_card(item):
+            while item is not None and not item.metaObject().className().startswith("SettingCard"):
+                item = item.parentItem()
+            return item is not None
+
+        def inside(item, owner):
+            while item is not None and item != owner:
+                item = item.parentItem()
+            return item is not None
+
+        for name in ("budgetsSheet", "sandboxSheet", "tasksSheet", "feedSheet"):
+            sheet = window.findChild(QObject, name)
+            QMetaObject.invokeMethod(sheet, "open")
+            wait_until(lambda s=sheet: s.property("opened") and not app.bg.busy)
+            body = sheet.property("contentItem")
+            if name == "budgetsSheet":
+                wait_until(lambda: app.forecastText != "" and app.statsRows)
+                QMetaObject.invokeMethod(sheet, "startNew")
+                fields = [f for f in texts_and_fields(body) if f.isVisible()]
+                assert [f.property("placeholderText") for f in fields] == ["нет", "нет"]
+                fields[-1].setProperty("text", "5")  # a limit: «После лимита» shows
+            if name == "feedSheet":
+                wait_until(lambda: app.feed.items)
+            for _ in range(5):
+                QApplication.processEvents()
+            window.grabWindow()
+            shown = [i for i in items_below(body) if i.isVisible()]
+            texts = [i for i in shown if i.metaObject().className().startswith("QQuickText") and i.property("text")]
+            # an introduction, a forecast, a task's line: one line each, the rest under «Подробнее»
+            assert [t.property("text")[:60] for t in texts if t.property("lineCount") > 1] == [], name
+            buttons = [i for i in shown if i.metaObject().className().startswith("PlainButton")]
+            main = [b.property("text") for b in buttons if b.property("primary")]
+            # the budget's «Сохранить»; the sandbox's «Применить всё» - the projects' own «Применить» are plain
+            assert len(main) == (1 if name in ("budgetsSheet", "sandboxSheet") else 0), (name, main)
+            if name == "budgetsSheet":  # each field named on its left, on its row, or just over it
+                for field in fields:
+                    place = scene_box(field)
+                    names = []
+                    for text in texts:
+                        if inside(text, field):
+                            continue
+                        box = scene_box(text)
+                        left = box.right() <= place.left() and box.top() < place.bottom() and box.bottom() > place.top()
+                        over = (0 <= place.top() - box.bottom() <= 24 and box.left() < place.right()
+                                and box.right() > place.left())  # fmt: skip
+                        if left or over:
+                            names.append(text.property("text"))
+                    assert names, field.property("placeholderText")
+            if name == "sandboxSheet":
+                assert main == [view.taskApplyText]
+                assert [item_named(body, f"sandboxApply_{p}").property("kind") for p in ("p1", "p2")] == ["plain"] * 2
+            if name == "tasksSheet":
+                for row in app.tasks_view.rows:
+                    assert in_card(item_named(body, "taskRow_" + row["id"])), row["id"]
+            if name == "feedSheet":
+                track = next(i for i in shown if i.metaObject().className().startswith("Segmented"))
+                assert not track.property("quiet")  # the filter on its track (Д1.8), not quiet words
+                events = [row for row in app.feed.items if not row["section"]]
+                assert events
+                for row in events:
+                    assert in_card(item_saying(body, row["title"])), row["title"]
+            QMetaObject.invokeMethod(sheet, "close")
+            wait_until(lambda s=sheet: not s.property("visible"))
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_agents_programs_and_folders_are_rows_the_settings_search_finds(qapp):
+    """Design.md, Д2.8 (З40): «Программы для агента» and «Папки и сайты для агента» were of the old look - a grey
+    paragraph of three to five lines on top, a program a block of three lines with its choice beside it, a folder a
+    line with a mark and icons, the search field named only by its grey hint, no main button on «Программы»; the
+    settings' search found none of them. Now each program and each folder is a row: its name (a folder's path) on
+    the left, its choice on the right on the same line; an introduction is a line with «Подробнее»; a field has the
+    name of its row; one main button a page; and the search finds a program and a folder by their names and opens
+    the page at the row."""
+    from PySide6.QtCore import QEvent, QMetaObject, QObject, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the page
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        quick.window.resize(1440, 900)
+        quick.window.show()
+        quick.window.requestActivate()
+        named = {"programsSheet": ("7-Zip", "Блокнот", "Telegram"), "agentAccessSheet": ("D:/Reports",)}
+        for name, titles in named.items():
+            page = quick.window.findChild(QObject, name)
+            QMetaObject.invokeMethod(page, "open")
+            wait_until(lambda p=page: p.property("opened") and not app.bg.busy)
+            quick.window.grabWindow()
+            everything = items_below(page)
+            rows = {i.property("title"): i for i in everything if i.property("settingRow") and i.isVisible()}
+            for title in titles:
+                assert title in rows, (name, title)  # the old code: no rows - blocks and lines of their own
+                row = rows[title]
+                words, control, box = item_saying(row, title), item_named(row, "rowControl"), scene_box(row)
+                place = scene_box(control)
+                assert not row.property("below") and control.width() > 0, (name, title)
+                assert abs(scene_box(words).left() - (box.left() + 16)) <= 1, (name, title)
+                assert abs(place.right() - (box.right() - 16)) <= 1, (name, title)
+                assert scene_box(words).right() <= place.left(), (name, title)
+                assert place.top() < scene_box(words).bottom() and scene_box(words).top() < place.bottom(), title
+            # an introduction is a line and «Подробнее»: more than one line only under a row's words
+            wide = [i for i in everything if i.isVisible() and i.metaObject().className().startswith("QQuickText")
+                    and (i.property("lineCount") or 0) > 1]  # fmt: skip
+            for text in wide:
+                owner = text.parentItem()
+                while owner is not None and not (owner.property("settingRow") and owner.property("below")):
+                    owner = owner.parentItem()
+                assert owner is not None, (name, text.property("text")[:60])
+            # a field is named by the row it stands in, not by its grey hint alone
+            for field in [i for i in everything if i.isVisible() and i.property("placeholderText") is not None]:
+                owner = field.parentItem()
+                while owner is not None and not (owner.property("settingRow") and owner.property("title")):
+                    owner = owner.parentItem()
+                assert owner is not None, (name, field.objectName())
+            primary = [i for i in everything if i.isVisible() and i.property("kind") == "primary"]
+            assert len(primary) == 1, (name, [i.property("text") for i in primary])
+
+        win = quick.window.findChild(QObject, "settingsWindow")
+        nav = item_named(win.property("contentItem"), "settingsNav")
+        field = item_named(nav, "settingsSearch")
+        found = item_named(win.property("contentItem"), "settingsFound")
+
+        def search(text):
+            click(quick.window, field)
+            QTest.keyClick(quick.window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+            for char in text:  # typed over what was chosen
+                for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+                    QApplication.sendEvent(
+                        quick.window, QKeyEvent(kind, Qt.Key.Key_unknown, Qt.KeyboardModifier.NoModifier, char)
+                    )
+            quick.window.grabWindow()
+            return [i for i in items_below(found) if i.objectName() == "settingsHit"]
+
+        def said(hits):
+            return [(h.property("text"), h.property("where")) for h in hits]
+
+        assert ("D:/Reports", "Папки и сайты для агента") in said(search("reports"))  # a folder by its path
+        hits = search("7-zip")
+        assert ("7-Zip", "Программы для агента") in said(hits)  # a program by its name
+        click(quick.window, next(h for h in hits if h.property("text") == "7-Zip"))
+        programs = quick.window.findChild(QObject, "programsSheet")
+        wait_until(lambda: programs.property("opened"))
+        row = next(i for i in items_below(programs) if i.property("settingRow") and i.property("title") == "7-Zip")
+        wait_until(lambda: row.property("lit"))  # the page at its row, lit for a moment
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_installing_a_model_is_cards_and_rows_with_one_main_button(qapp):
+    """Design.md, Д2.8б (З40, problem 160): «Установка моделей» stayed of the old look - a model of «Подборка» said
+    what it is in a grey paragraph and had a bright «Установить» of its own, every one of them; the search began with
+    two grey lines; an open model's choices - where it goes, pictures, the variants - were labels and lists the
+    settings' search did not find. Now a model is a card that says what it is in one line, the rest under
+    «Подробнее»; a word of introduction is one line; the page has one main button at a time - the recommended
+    variant's «Установить», a list's are ordinary ones; the open model's choices are rows, the name on the left and
+    the control on the right, and the settings' search finds them and opens the page at one. Real QML, clicks."""
+    from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        listed = client.install_catalog()
+        about = ("Небольшая модель для разговоров и для картинок: отвечает быстро, понимает русский, держит длинный "
+                 "разговор и годится для работы каждый день")  # fmt: skip
+        gemma = {**listed["models"][0], "about": {"ru": about}}
+        qwen = {**gemma, "id": "qwen3-4b", "repo": "ggml-org/Qwen3-4B-GGUF", "name": "Qwen3 4B"}
+        client.install_catalog = lambda: {"models": [gemma, qwen, listed["models"][1]]}  # two to install, one not
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1440, 900)
+        window.show()
+        view = app.install_view
+        sheet = window.findChild(QObject, "installSheet")
+        app.openUi("install-models")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and len(view.catalog) == 3)
+        window.grabWindow()
+
+        def shown():
+            return [i for i in items_below(sheet) if i.isVisible()]
+
+        def mains():  # the bright buttons: a main one, a main install at rest
+            return [i.objectName() for i in shown()
+                    if (i.metaObject().className().startswith("PlainButton") and i.property("primary"))
+                    or (i.metaObject().className().startswith("ProgressButton") and i.property("bright"))]  # fmt: skip
+
+        def paragraphs():  # words said in more than one line
+            return [i.property("text")[:60] for i in shown() if i.metaObject().className().startswith("QQuickText")
+                    and (i.property("lineCount") or 0) > 1]  # fmt: skip
+
+        installs = [i for i in shown() if i.objectName().startswith("installRecommended_")]
+        assert len(installs) == 2 and all(i.property("text") == "Установить" for i in installs)
+        assert mains() == []  # the old code: a bright «Установить» on each card
+        assert paragraphs() == []  # the old code: what the model is - wrapped into a paragraph
+        said = item_saying(sheet, about)
+        assert said.property("truncated") and item_named(said, "noteMore").isVisible()  # its first words, «Подробнее»
+
+        view.setTab("search")
+        view.search("")
+        wait_until(lambda: not app.bg.busy and view.found)
+        window.grabWindow()
+        assert paragraphs() == [] and mains() == []  # the old code: the introduction in two grey lines
+        click(window, item_saying(sheet, view.found[0]["repo"]))  # a found model opens its variants
+        wait_until(lambda: not app.bg.busy and view.repoName == view.found[0]["repo"] and view.variants)
+        window.grabWindow()
+        assert paragraphs() == []
+        assert mains() == ["installVariant_Q8_0"]  # the recommended variant's «Установить» alone
+        assert item_named(sheet, "installTarget").property("text") == f"Сохранится в: {view.target}"
+        rows_ = [i for i in shown() if i.property("settingRow")]
+        titles = [r.property("title") for r in rows_]
+        assert titles == ["Куда сохранить", "Своя папка", "Понимать картинки (+0,6 ГБ)", "Q4_0 · 4,6 ГБ",
+                          "Q8_0 · 8,0 ГБ  — рекомендую"]  # fmt: skip
+        for row in rows_:  # the name on the left, the control on the right (Д2.2)
+            control, title = item_named(row, "rowControl"), item_named(row, "rowTitle")
+            if row.property("below"):
+                continue
+            place, box = scene_box(control), scene_box(row)
+            assert abs(place.right() - (box.right() - 16)) <= 1, row.property("title")
+            assert abs(scene_box(title).left() - (box.left() + 16)) <= 1, row.property("title")
+            assert scene_box(title).right() <= place.left(), row.property("title")
+        click(window, item_named(sheet, "installProjector"))  # pictures: a switch in its row
+        wait_until(lambda: not view.projector)
+
+        win = window.findChild(QObject, "settingsWindow")
+        nav, found = (item_named(win.property("contentItem"), n) for n in ("settingsNav", "settingsFound"))
+        field = item_named(nav, "settingsSearch")
+
+        def search(text):  # typed in the settings' search
+            click(window, field)
+            QTest.keyClick(window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+            for char in text:
+                for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+                    QApplication.sendEvent(window, QKeyEvent(kind, Qt.Key.Key_unknown, Qt.KeyboardModifier.NoModifier,
+                                                             char))  # fmt: skip
+            window.grabWindow()
+            return [(h.property("text"), h.property("where"))
+                    for h in sorted((i for i in items_below(found) if i.objectName() == "settingsHit"),
+                                    key=lambda i: scene_box(i).y())]  # fmt: skip
+
+        assert ("Куда сохранить", "Установка моделей") in search("куда")  # the old code: a label, nothing found
+        assert ("Своя папка", "Установка моделей") in search("своя папка")
+        assert ("Q8_0 · 8,0 ГБ  — рекомендую", "Установка моделей") in search("Q8_0")
+        hit = next(i for i in items_below(found) if i.objectName() == "settingsHit"
+                   and i.property("text").startswith("Q8_0"))  # fmt: skip
+        click(window, hit)  # the page, at the row, lit for a moment
+        row = next(r for r in rows_ if r.property("title").startswith("Q8_0"))
+        wait_until(lambda: row.property("lit"))
+        assert sheet.property("opened") and view.repoName == view.found[0]["repo"]
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_first_run_says_no_development_words_and_its_settings_are_rows_the_search_finds(qapp):
+    """Design.md, Д2.8 (the shots of 2026-12-08, З40): «Первый запуск» was of the old look - paragraphs and buttons in
+    a column, a main button on each model, its words unseen by the settings' search - and it said development words to
+    the person: «llama-swap», «llama.cpp b11800», «конфиг». Now it is rows in cards: the person reads «программа,
+    которая запускает модели», «есть версия новее»; the programs' names and the build numbers wait under «Подробнее» -
+    with the engine in place, with none yet and while it downloads. One main button on the page; its rows are found by
+    the settings' search. Real QML."""
+    from PySide6.QtCore import QEvent, QMetaObject, QObject
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    development = re.compile(r"llama-swap|llama\.cpp|конфиг|\bb\d{3,}\b", re.IGNORECASE)
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()  # the engine in place, a newer checked build (b11800 → b11899), a newest one on GitHub
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1440, 900)
+        window.show()
+        view = app.setup_view
+        sheet = window.findChild(QObject, "wizardSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and view.updateAvailable and view.models)
+
+        def seen():
+            """Every visible line of the page, down to its bottom: words, buttons' labels."""
+            window.grabWindow()
+            return [i.property("text") for i in items_below(sheet)
+                    if i.isVisible() and i.inherits("QQuickText") and i.property("text")]  # fmt: skip
+
+        def rows():
+            window.grabWindow()
+            return {r.property("title"): r for r in items_below(sheet)
+                    if r.property("settingRow") and r.isVisible() and r.property("title")}  # fmt: skip
+
+        def mains():
+            return [b for b in items_below(sheet) if b.isVisible() and b.property("kind") == "primary"]
+
+        # the old code: «llama-swap уже работает — движок ставить не нужно», «llama.cpp b11800 — есть проверенная
+        # новее: b11899. … конфиг llama-swap получит путь к новой …», «…новая сборка llama.cpp…»
+        assert [t for t in seen() if development.search(t)] == []
+        found = rows()
+        for title in ("Видеокарта", "Программа, которая запускает модели", "Версия", "Самая новая версия", "Разговоры"):
+            assert title in found, (title, sorted(found))
+        assert found["Версия"].property("hint") == "Есть версия новее — проверенная с AFO"
+        assert len(mains()) == 1  # «Готово» - the old code: «Установить» on each model was a main button too
+        version = found["Версия"]
+        click(window, item_named(version, "rowMore"))  # the numbers are there, under «Подробнее»
+        more = item_named(version, "rowMoreText")
+        wait_until(lambda: more.isVisible())
+        assert "b11800" in more.property("text") and "b11899" in more.property("text")
+        click(window, item_named(version, "rowMore"))
+        wait_until(lambda: not more.isVisible())
+
+        client.setup = {**client.setup, "needed": True, "answering": False, "folder": "C:/Users/u/AFO/engines",
+                        "engine": {"config_found": False}, "job": {"status": "idle"},
+                        "cards": [{"name": "Radeon RX 9070", "vendor": "amd", "vram_gib": 16.0}],
+                        "build": {"build": "vulkan", "card": "Radeon RX 9070",
+                                  "why": "видеокарта AMD или Intel: сборка с Vulkan"},
+                        "builds": {"cuda-13": "NVIDIA, CUDA 13", "vulkan": "Vulkan (AMD, Intel, NVIDIA)",
+                                   "cpu": "только процессор"}}  # fmt: skip
+        view.load()  # no engine yet
+        wait_until(lambda: not app.bg.busy and view.needed)
+        assert [t for t in seen() if development.search(t)] == []  # the old: «AFO скачает llama.cpp и llama-swap …»
+        assert mains() == [item_named(sheet, "wizardInstallEngine")]
+        assert "Вариант для этого компьютера" in rows()  # the build to fetch: a row with its choice
+
+        view.installEngine()
+        wait_until(lambda: not app.bg.busy and view.jobStatus == "downloading")
+        job = {"status": "downloading", "build": "vulkan", "done": 12_000_000, "total": 48_000_000,
+               "step": "llama.cpp b200 (Vulkan) и llama-swap v300"}  # fmt: skip
+        app.on_event({"type": "setup.progress", "payload": {"job": job}})
+        assert [t for t in seen() if development.search(t)] == []  # the old: «Скачиваю llama.cpp b200 … llama-swap»
+        assert "Скачиваю движок…" in rows()
+
+        settings = window.findChild(QObject, "settingsWindow")
+        nav = item_named(settings.property("contentItem"), "settingsNav")
+        field = item_named(nav, "settingsSearch")
+        click(window, field)
+        for char in "запускает модели":
+            for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+                QApplication.sendEvent(
+                    window, QKeyEvent(kind, Qt.Key.Key_unknown, Qt.KeyboardModifier.NoModifier, char)
+                )
+        window.grabWindow()
+        listed = item_named(settings.property("contentItem"), "settingsFound")
+        hits = [(h.property("text"), h.property("where"))
+                for h in items_below(listed) if h.objectName() == "settingsHit"]  # fmt: skip
+        assert ("Программа, которая запускает модели", "Первый запуск") in hits, hits
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_models_settings_are_rows_and_cards_the_search_finds(qapp):
+    """Design.md, Д2.8а (З40): «Настройка моделей» was of the old look - labels over fields in columns, rows of a label
+    and a switch, grey paragraphs, buttons in columns - and the settings' search found nothing inside it, only the page
+    by its title. Now each of its settings is a row, as on the sections' pages: its name on the left, its control on
+    the right (under its words when it is wide), one line under the name; the rows stand in cards - the model's own,
+    its answer, its launch, the tuning. A setting's name typed in the search finds its row here, and a click opens
+    the page scrolled to it, the row lit."""
+    from PySide6.QtCore import Q_ARG, QEvent, QMetaObject, QObject
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    def row_of(item):
+        while item is not None and not item.property("settingRow"):
+            item = item.parentItem()
+        return item
+
+    def in_card(item):
+        while item is not None and item.property("danger") is None:
+            item = item.parentItem()
+        return item is not None
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy and app.models)
+        app._set_models([*MODELS, {"id": "llama-swap/big", "model_ref": "big", "name": "Big", "locality": "local",
+                                   "provider": "llama-swap", "prices": {}}])  # fmt: skip
+        quick.window.resize(1440, 900)
+        quick.window.show()
+        quick.window.requestActivate()
+        sheet, setup = quick.window.findChild(QObject, "modelsSheet"), app.model_setup
+        QMetaObject.invokeMethod(sheet, "openFor", Q_ARG("QVariant", "llama-swap/big"))
+        wait_until(lambda: sheet.property("opened") and setup.modelId == "llama-swap/big" and not setup.loading
+                   and setup.launch.get("editable") and not app.bg.busy)  # fmt: skip
+        quick.window.grabWindow()
+
+        # the model's own settings, its answer's, its launch's and the tuning's: each control in a named row, in a card
+        for name in ("modelShown", "field_name", "modelRussian", "field_context", "modelTools", "modelPreset",
+                     "field_temperature", "modelThinking", "modelEffort", "launchPreset", "launch_context",
+                     "launchLayers", "launchCache", "launch_ttl_min", "tuneModel", "tuneAuto", "speedUp"):  # fmt: skip
+            control = item_named(sheet, name)
+            assert control is not None and control.isVisible(), name
+            row = row_of(control)
+            assert row is not None and row.property("title"), name  # the old code: a label over it, or beside it
+            assert in_card(row), name
+        rows = [i for i in items_below(sheet) if i.property("settingRow") and i.isVisible()]
+        assert len(rows) >= 20
+        for row in rows:  # as the sections' rows (the test of Д2.2, a setting is one row)
+            assert in_card(row), row.property("title")
+            if row.property("hint"):
+                assert item_saying(row, row.property("hint")).property("lineCount") == 1, row.property("hint")
+            control = item_named(row, "rowControl")
+            if not row.property("title") or row.property("below") or control.width() == 0:
+                continue
+            title, place, box = item_saying(row, row.property("title")), scene_box(control), scene_box(row)
+            assert abs(place.right() - (box.right() - 16)) <= 1, row.property("title")
+            assert abs(scene_box(title).left() - (box.left() + 16)) <= 1, row.property("title")
+            assert scene_box(title).right() <= place.left(), row.property("title")
+        wide = [i for i in items_below(sheet) if i.isVisible() and i.metaObject().className().startswith("QQuickText")
+                and (i.property("lineCount") or 0) > 1]  # fmt: skip
+        for text in wide:  # no grey paragraph: more than a line only under a row's words
+            owner = text.parentItem()
+            while owner is not None and not (owner.property("settingRow") and owner.property("below")):
+                owner = owner.parentItem()
+            assert owner is not None, text.property("text")[:60]
+
+        win = quick.window.findChild(QObject, "settingsWindow")
+        nav = item_named(win.property("contentItem"), "settingsNav")
+        field = item_named(nav, "settingsSearch")
+        found = item_named(win.property("contentItem"), "settingsFound")
+
+        def search(text):
+            click(quick.window, field)
+            QTest.keyClick(quick.window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+            for char in text:  # typed over what was chosen
+                for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+                    QApplication.sendEvent(
+                        quick.window, QKeyEvent(kind, Qt.Key.Key_unknown, Qt.KeyboardModifier.NoModifier, char)
+                    )
+            quick.window.grabWindow()
+            hits = [i for i in items_below(found) if i.objectName() == "settingsHit"]
+            return sorted(hits, key=lambda i: scene_box(i).y())
+
+        def said(hits):
+            return [(h.property("text"), h.property("where")) for h in hits]
+
+        assert ("Своё имя", "Настройка моделей") in said(search("своё имя"))  # the old code: nothing found
+        assert ("Размышления", "Настройка моделей") in said(search("размышления"))
+        hits = search("слои на видеокарте")
+        hit = next(h for h in hits if (h.property("text"), h.property("where")) == ("Слои на видеокарте",
+                                                                                   "Настройка моделей"))  # fmt: skip
+        QMetaObject.invokeMethod(sheet, "reveal", Q_ARG("QVariant", item_named(sheet, "modelShown")))  # at the top
+        click(quick.window, hit)
+        row = row_of(item_named(sheet, "launchLayers"))
+        wait_until(lambda: sheet.property("opened") and row.property("lit"))
+        quick.window.grabWindow()
+        flick = item_named(sheet, "sheetFlick")
+        top = scene_box(row).y() - scene_box(flick).y()
+        assert top >= 0 and top + row.height() <= flick.height()  # scrolled to it
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def tick_ink_offset(window, tick):
+    """How far the middle of what a tick's box shows (its check, its bar) stands from the box's own middle, in points
+    (x, y): the span of the columns and of the rows it covers, each end to a part of a point - by how much of its last
+    column or row the drawing covers."""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QColor
+
+    box = next(i for i in _items(tick) if i.inherits("QQuickRectangle") and 14 <= i.width() <= 18
+               and i.width() == i.height())  # fmt: skip
+    image = window.grabWindow()
+    corner = box.mapToScene(QPointF(0, 0))
+    x0, y0, side = round(corner.x()), round(corner.y()), round(box.width())
+    inner = range(2, side - 2)  # inside the edge and its round corners
+
+    def rgb(x, y):
+        c = QColor(image.pixelColor(x0 + x, y0 + y))
+        return c.redF(), c.greenF(), c.blueF()
+
+    ground = rgb(side // 2, 1 if side < 16 else 2)  # the box's top middle: no check, no bar there
+    pixels = {(x, y): rgb(x, y) for x in inner for y in inner}
+    ink = max(pixels.values(), key=lambda c: sum((a - b) ** 2 for a, b in zip(c, ground, strict=True)))
+    span = [a - b for a, b in zip(ink, ground, strict=True)]
+    norm = sum(s * s for s in span)
+
+    def cover(c):
+        return max(0.0, min(1.0, sum((a - b) * s for a, b, s in zip(c, ground, span, strict=True)) / norm))
+
+    def middle(along):
+        profile = {}
+        for (x, y), c in pixels.items():
+            key = x if along == "x" else y
+            profile[key] = max(profile.get(key, 0.0), cover(c))
+        lit = [k for k in sorted(profile) if profile[k] > 0.05]
+        first, last = lit[0], lit[-1]
+        return ((first + 1 - profile[first]) + (last + profile[last])) / 2 - side / 2
+
+    return round(middle("x"), 2), round(middle("y"), 2)
+
+
+def test_some_of_a_list_is_chosen_by_one_tick_its_check_in_the_middle(qapp):
+    """Design.md, Д0.3в (З36, the shots of 2026-12-08): a tick was drawn four times, by copies of its own - the
+    projects on a chat's map, an exam's models, a sandbox's files and hunks, a write's hunks on its card - and an
+    agent's projects were switches: one thing, «which of these», in two looks. Now one Tick everywhere, filled lavender
+    when ticked (the user's choice of the three). And its check stands in the box's middle (the user: «у жеста
+    одобрительного центр чуть смешно»): what the check covers is as far from the box's left as from its right, from
+    its top as from its bottom - within a third of a point; a part's bar too."""
+    from pathlib import Path
+
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    qml = Path(__file__).parent.parent / "app" / "ui" / "qml"
+    own = sorted(f.name for f in qml.glob("*.qml")
+                 if re.search(r"component\s+\w*Tick\s*:", f.read_text(encoding="utf-8")))  # fmt: skip
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending = [{**APPROVAL, "preview": PARTED}]  # a write of three hunks on its card
+        client.sandboxed = [{"project_id": "p1", "name": "LocalChat", "exists": True, "diff": "",
+                             "files": [{"path": "conf.py", "status": "changed", "hunks": PARTED_HUNKS}],
+                             "hidden": [{"path": ".env"}]}]  # fmt: skip
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.approvals.count == 1)
+        window.resize(1280, 900)
+        opened(app)
+        card = window.findChild(QObject, "chatApprovalCard")
+        card.setProperty("details", True)
+        wait_until(lambda: item_named(card, "approvalHunk_0") is not None)
+        found = {}
+
+        def find(root, name):  # its kind at once: a list's rows are made anew when the list changes
+            item = item_named(root, name)
+            found[name] = item.metaObject().className().split("_QML")[0]
+            return item
+
+        offsets = {"approvalHunk_0": tick_ink_offset(window, find(card, "approvalHunk_0"))}
+
+        app.proving_view.setJudge(True)  # the exam's «Проверяющая модель тоже», ticked
+        sheet = window.findChild(QObject, "provingSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+        body = sheet.property("contentItem")
+        offsets["examJudge"] = tick_ink_offset(window, find(body, "examJudge"))
+        find(body, "examModel_0")
+        QMetaObject.invokeMethod(sheet, "close")
+        wait_until(lambda: not sheet.property("visible"))
+
+        view = app.sandbox_view
+        app.setChatMode("sandbox")  # the chat writes to a copy: its files and hunks wait for the ticks
+        wait_until(lambda: not app.bg.busy and view.projects)
+        view.tickHunk(view.projects[0]["files"][0]["key"], 1)  # two hunks of three: the file's tick says «a part»
+        sheet = window.findChild(QObject, "sandboxSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+        body = sheet.property("contentItem")
+        wait_until(lambda: item_named(body, "sandboxHunk_conf.py_2") is not None)
+        part = find(body, "sandboxFile_conf.py")
+        assert part.property("mark") == "part"
+        offsets["sandboxFile_conf.py"] = tick_ink_offset(window, part)  # the part's bar
+        offsets["sandboxHunk_conf.py_0"] = tick_ink_offset(window, find(body, "sandboxHunk_conf.py_0"))
+        find(body, "sandboxHidden_.env")
+        QMetaObject.invokeMethod(sheet, "close")
+        wait_until(lambda: not sheet.property("visible"))
+
+        sheet = window.findChild(QObject, "agentsSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and app.agents.runs)
+        find(sheet.property("contentItem"), "agentProject_p1")
+        QMetaObject.invokeMethod(sheet, "close")
+        wait_until(lambda: not sheet.property("visible"))
+
+        app.setContextLayer("map", True)  # the projects on the chat's map, each with its tick
+        wait_until(lambda: not app.bg.busy and app.contextSettings.get("map") and app.contextMapRows)
+        sheet = window.findChild(QObject, "contextSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy)
+        find(sheet.property("contentItem"), "mapProject_LocalChat")
+
+        far = {name: xy for name, xy in offsets.items() if max(abs(xy[0]), abs(xy[1])) > 0.33}
+        assert (own, far, found) == ([], {}, dict.fromkeys(found, "Tick")), offsets  # the old code: four copies,
+        # their checks off the middle; the agent's projects switches
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_long_answer_without_code_streams_a_piece_a_paragraph(qapp):
+    """Design.md, Д9.3: an answer with no code was one piece - each word it streamed laid out its whole text again.
+    While it streams its prose is a piece a paragraph (never inside a list, a quote or a table): a new word lays out
+    the paragraph it is in, the pieces before stay the same items and are not laid out again. They stand as the
+    answer does in one piece, to the pixel; ended, it is one piece again - a selection goes through its paragraphs."""
+    import shiboken6
+    from PySide6.QtCore import SIGNAL, QMetaObject, QObject, QPointF, QRect
+
+    from app.ui.main import QuickApp
+
+    blocks = [f"Абзац {n}: функция считает **итог**, [ссылка](https://example.com/{n}) и `данные`." for n in range(12)]
+    blocks[2] = "| итог | строк |\n|---|---|\n| a.py | 10 |"  # a table goes with the piece before it (no room above)
+    blocks[4] = "## Итог по частям"  # so does a heading (more room above it)
+    blocks[7] = "- итог первый\n- итог второй"
+    blocks[9] = "> Итог: так сказано в документации."
+    text = "\n\n".join(blocks)
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        quick.window.resize(1200, 2000)  # the chat shorter than its view: nothing scrolls between the shots
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        opened(app)
+
+        def pieces() -> list:
+            """The pieces of the answer being written, top down (a list's rows are not QObject children)."""
+            found, todo = [], [quick.window.contentItem()]
+            while todo:
+                item = todo.pop()
+                todo.extend(item.childItems())
+                html = item.property("html") if item.metaObject().className().startswith("Prose") else ""
+                if html and ("Абзац" in html or "тог" in html):
+                    found.append(item)
+            return sorted(found, key=lambda item: item.mapToScene(QPointF(0, 0)).y())
+
+        def stream(part: str) -> None:
+            for at in range(0, len(part), 9):
+                app.on_event(event("chat.delta", kind="content", text=part[at : at + 9]))
+                app._render_live()
+            for _ in range(5):
+                QApplication.processEvents()
+
+        def shot(shown: list) -> QImage:
+            top, last = shown[0].mapToScene(QPointF(0, 0)), shown[-1]
+            bottom = last.mapToScene(QPointF(last.width(), last.height()))
+            return quick.window.grabWindow().copy(QRect(int(top.x()), int(top.y()), int(bottom.x() - top.x()),
+                                                        int(bottom.y() - top.y()) + 1))  # fmt: skip
+
+        app.on_event(event("chat.run_started", model_id="llama-swap/coder"))
+        middle = text.index(blocks[6]) + 20
+        stream(text[:middle])  # the seventh paragraph begun
+        before = pieces()
+        assert len(before) == len(app.messages.rows[-1]["segments"]) == 5, len(before)  # the old code: one piece
+        laid = Counter()
+        for n, piece in enumerate(before):
+            QObject.connect(piece, SIGNAL("textChanged()"), lambda n=n: laid.update([n]))
+        QMetaObject.invokeMethod(before[0], "selectAll")  # a paragraph chosen while the answer goes on
+        stream(text[middle:])
+        after = pieces()
+        assert [shiboken6.getCppPointer(p)[0] for p in after[:4]] == [shiboken6.getCppPointer(p)[0] for p in before[:4]]
+        assert laid[4] and not any(laid[n] for n in range(4)), laid  # only the piece being written was laid out
+        assert "Абзац 0" in after[0].property("selectedText")  # still chosen (one piece: gone with the next word)
+        QMetaObject.invokeMethod(after[0], "deselect")
+        assert len(after) == len(app.messages.rows[-1]["segments"]) == 10
+        split, place = shot(after), after[0].mapToScene(QPointF(0, 0))
+
+        final = {"id": 3, "role": "assistant", "model_id": "llama-swap/coder", "usage": None,
+                 "content": [{"type": "text", "text": text}]}  # fmt: skip
+        app.on_event(event("chat.message", message=final))
+        wait_until(lambda: len(pieces()) == 1)
+        (whole,) = pieces()
+        assert whole.mapToScene(QPointF(0, 0)) == place
+        assert shot([whole]) == split  # the same look: the room between two pieces is the paragraphs' own
+        QMetaObject.invokeMethod(whole, "selectAll")
+        chosen = whole.property("selectedText")
+        assert "Абзац 0" in chosen and "итог второй" in chosen and "Абзац 11" in chosen
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def views_read(run) -> Counter:
+    """What of the Studio's view and «Режиссёр»'s runs while `run` runs, by name: the getters of their properties -
+    «Visual.percent», «Film.statusText» - and the Python that follows their change («VisualView._follow»). Counted by
+    the interpreter's profile hook on this thread, the window's, where QML reads them (Design.md, Д9.1)."""
+    from PySide6.QtCore import Property
+
+    from app.ui.film_view import FilmView
+    from app.ui.visual_view import VisualView
+
+    names = {}
+    for view, short in ((VisualView, "Visual"), (FilmView, "Film")):
+        for name, value in vars(view).items():
+            if isinstance(value, Property) and value.fget is not None:
+                names[value.fget.__code__] = f"{short}.{name}"
+            elif callable(value) and name in ("_follow", "_follow_queue", "_sync_cards"):
+                names[value.__code__] = f"{view.__name__}.{name}"
+    seen, before = Counter(), sys.getprofile()
+
+    def hook(frame, event, _arg):
+        if event == "call" and frame.f_code in names:
+            seen[names[frame.f_code]] += 1
+
+    sys.setprofile(hook)
+    try:
+        run()
+    finally:
+        sys.setprofile(before)
+    return seen
+
+
+def test_a_jobs_step_reads_again_only_what_shows_its_progress(qapp):
+    """Design.md, Д9.1: the Studio's view and «Режиссёр»'s had one notify for all their properties, and each step of a
+    picture - twice a second, with its preview - or of a film's scene made QML read again every binding of both: the
+    form, its model menu, «Последние», the model's own settings, the film's menus and its sound - some 270 getters for
+    one step of a picture, 290 for a scene's. Now a step reads again what shows progress - the words, the percent, the
+    preview, the queue -, and the Studio still shows the percent and the picture done, «Режиссёр» the scene's step, the
+    capsule its row. Real QML, no screen."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text", "picture", "frames"],
+                                 "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        row = {"model_id": "flux2-klein-4b", "width": 1024, "height": 1024, "seed": 7, "error": "", "seconds": 3.0}
+        client.visual_jobs_list[:] = [{**row, "id": f"old{n}", "prompt": f"картинка {n}", "status": "done",
+                                       "file": f"2026-11/old{n}.png", "updated_at": f"2026-12-01T10:0{n}:00.000Z"}
+                                      for n in range(4)]  # fmt: skip
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, films = app.visual_view, app.film_view
+        view.open("рыжая лиса в снегу")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and len(view.recent) == 4)
+        view.draw()
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        job = {**client.visual_jobs_list[0], "status": "running", "updated_at": "2026-12-08T10:00:01.000Z"}
+        send(app, "visual.changed", {"job": job})
+        window.grabWindow()
+        preview = base64.b64encode(PICTURE).decode()
+        step = {"id": job["id"], "step": 2, "steps": 4, "preview": preview}
+        read = views_read(lambda: send(app, "visual.progress", step))
+        assert {"Visual.percent", "Visual.statusText", "Visual.pictureSource"} <= set(read), read
+        # the form's model menu, «Последние», the model's own settings, the switches: not read again (on the old code
+        # each of them was, and «Режиссёр»'s menus with them)
+        heavy = {"Visual.modelChoices", "Visual.recent", "Visual.tuning", "Visual.modes", "Visual.shapes",
+                 "VisualView._follow", "Film.directorItems", "Film.filmChoices", "Film.voiceChoices",
+                 "FilmView._sync_cards"}  # fmt: skip
+        assert heavy.isdisjoint(read) and sum(read.values()) < 40, read
+        window.grabWindow()
+        assert item_named(studio, "visualStatus").property("text") == "рисую: шаг 2 из 4"
+        assert item_named(studio, "visualPicture").property("source").toString().startswith("image://pictures/preview/")
+        assert listed(app)[f"studio-{job['id']}"]["note"] == "рисую: шаг 2 из 4"  # the capsule follows the step
+        send(app, "visual.progress", {**step, "step": 3})
+        assert item_named(studio, "visualStatus").property("text") == "рисую: шаг 3 из 4" and view.percent == 75.0
+        assert listed(app)[f"studio-{job['id']}"]["percent"] == 75.0
+        send(app, "visual.changed", {"job": {**job, "status": "done", "seconds": 4.5, "file": "2026-11/v1.png",
+                                             "updated_at": "2026-12-08T10:00:09.000Z"}})  # fmt: skip
+        wait_until(lambda: not app.bg.busy and view.done)
+        window.grabWindow()
+        assert item_named(studio, "visualPicture").property("source").toString() == f"image://pictures/job/{job['id']}"
+        assert item_named(studio, "visualStatus").property("text") == "готово за 4,5 с"
+        assert f"studio-{job['id']}" not in listed(app) and len(view.recent) == 5
+
+        # «Режиссёр»: a film's first scene being filmed - its step reads again the film's words and percent alone
+        scene_job = {**row, "id": "j1", "kind": "video", "prompt": "a brass lamp", "status": "running", "file": "",
+                     "model_id": "ltx", "updated_at": "2026-12-08T10:01:00.000Z"}  # fmt: skip
+        client.visual_jobs_list.insert(0, scene_job)
+        send(app, "visual.changed", {"job": scene_job})
+        film = {"id": "f1", "idea": "Ролик о латунной лампе", "seconds": 15, "shape": "wide", "photo": "",
+                "director": "", "model_id": "ltx", "status": "filming", "error": "", "file": "", "fade": 0.0,
+                "tokens": 0, "cost_usd": 0.0, "checks": True, "checking": 0, "sound": True, "voice": "", "music": "",
+                "music_words": "", "music_file": "", "updated_at": "2026-12-08T10:01:00.000Z",
+                "scenes": film_scenes("filming", "new", "new", "new", s1={"job_id": "j1"})}  # fmt: skip
+        client.films_list[:] = [film]
+        films.load()
+        films.setKind("director")
+        wait_until(lambda: not app.bg.busy and films.hasFilm and films.kind == "director")
+        window.grabWindow()
+        director, orb = item_named(studio, "directorView"), item_named(studio, "filmOrb")
+        assert director.property("visible") and len(films.scenes) == 4
+        wait_until(lambda: orb.property("visible"))  # it fades in: the film's words under it then
+        read = views_read(lambda: send(app, "visual.progress", {"id": "j1", "step": 2, "steps": 8, "preview": ""}))
+        assert {"Film.statusText", "Film.percent"} <= set(read) and heavy.isdisjoint(read), read
+        assert sum(read.values()) < 40, read  # on the old code: some 290, the whole Studio and «Режиссёр»
+        window.grabWindow()
+        said = item_named(director, "filmCanvasText").property("text")
+        assert said == "Снимаю сцену 1 из 4: шаг 2 из 8" and orb.property("percent") == 6.2
+        assert listed(app)["film"]["note"] == "снимаю сцену 1 из 4: шаг 2 из 8"
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_full_scrollback_keeps_the_terminal_at_its_end_and_the_window_still(qapp, monkeypatch):
+    """Д9.2, found by the measure (tests/stress/test_terminal.py): once the scrollback is full, as many lines go at its
+    top as come in - the view's count and height stay the same, and it stopped following the output (after 8000 lines
+    it showed lines 4963-5000). And ListView's own highlight - an empty item, unseen - crept after its current row,
+    the first, moved up by every line let go, at 400 px a second: the window was redrawn 60 times a second for some
+    40 s after the output stopped. Scrolled up, the view keeps its lines while old ones go - and stands still too."""
+    from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QMetaObject, QObject
+
+    from app.ui import term_screen
+    from app.ui.main import QuickApp
+
+    monkeypatch.setattr(term_screen, "HISTORY_LINES", 60)
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        window, app, client = quick.window, quick.controller, FakeClient()
+        terms = app.terminals
+        client.term_text = ""  # the terminal starts empty: the events below are all it printed
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.setMode("projects")
+        app.projects.openProject("p1")
+        wait_until(lambda: terms.tabs)
+        terms.setPanelOpen(True)
+        terms.openTerminal("t1")
+        emu = terms._emus["t1"]
+        wait_until(lambda: emu.loaded and not emu.loading)
+        view = window.findChild(QObject, "terminalLines")
+        frames: list[float] = []
+        window.frameSwapped.connect(lambda: frames.append(time.monotonic()))
+
+        def idle(seconds: float) -> None:
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                QApplication.processEvents()
+                time.sleep(0.005)
+
+        def row_at(y: float) -> int:
+            return QMetaObject.invokeMethod(view, "indexAt", Qt.ConnectionType.DirectConnection, Q_RETURN_ARG(int),
+                                            Q_ARG(float, 4.0), Q_ARG(float, view.property("contentY") + y))  # fmt: skip
+
+        def output(first: int, count: int) -> None:
+            data = "".join(f"\x1b[32m{n:>5}\x1b[0m line {n}\r\n" for n in range(first, first + count))
+            send(app, "terminal.output", {"terminal_id": "t1", "offset": emu.end, "data": data})
+            idle(0.15)
+
+        idle(0.3)
+        for first in range(0, 600, 100):
+            output(first, 100)
+            bottom = row_at(view.property("height") - 2)
+            # the screen's last line at the view's bottom; the old code: from the second output on, rows far above
+            assert bottom == terms.lines.rowCount() - 1, (first, bottom)
+        assert emu.screen.dropped >= 400  # the scrollback was full from the first output on
+        idle(0.4)
+        before = len(frames)
+        idle(0.6)
+        assert len(frames) - before <= 1, len(frames) - before
+
+        # scrolled up: the lines in sight stay in sight while old ones go above them; the window stands still after
+        line = window.findChild(QObject, "terminalPanel").property("ch")
+        view.setProperty("follow", False)
+        view.setProperty("contentY", view.property("contentY") - 20 * line)
+        idle(0.3)
+        top = terms.lines.rows[row_at(2)]["key"]
+        output(600, 30)
+        assert terms.lines.rows[row_at(2)]["key"] == top and view.property("follow") is False
+        idle(0.4)
+        before = len(frames)
+        idle(0.6)
+        assert len(frames) - before <= 1, len(frames) - before  # the old code: a frame every 16 ms
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_window_says_the_engine_not_its_programs_names(qapp):
+    """DirectorIssues 193 (found at Д2.8, 2026-12-08): the settings pages were made plain, but the lines Python and the
+    hub write still said development words to the person - the model's row in «Настройка моделей» («Локальные ·
+    llama-swap · llama-swap/big»), its launch card («Запуск в llama-swap»), the tuning's line («llama-bench той же
+    сборки llama.cpp»), the line after a write («llama-swap перечитал конфиг. Копия прежнего — config.yaml.bak-…»),
+    «в llama-swap: <id>» in «Установка моделей → На этом компьютере», the events feed («Хаб запустил llama-swap»,
+    «logs/llama-swap.out.log»), the restart's question («Перезапустить llama-swap?»), the system check's names
+    («Локальные модели (llama-swap)») and the hub's refusal under the wizard's «Не вышло». Now each says «движок»,
+    «файл настроек движка», «Запуск модели»; the program's name, the id, the paths wait under «Подробнее» where the row
+    has one. Real QML, the hub's own check lines."""
+    from PySide6.QtCore import Q_ARG, QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+    from hub import diagnostics
+
+    development = re.compile(r"llama-swap|llama\.cpp|llama-bench|llama-server|config\.yaml|конфиг|\bb\d{3,}\b",
+                             re.IGNORECASE)  # fmt: skip
+
+    class Client(FakeClient):
+        def feed(self, *, limit=100, before=None, project_id="", types=""):
+            events = [{"id": 3, "ts": "2026-12-08T10:02:00.000Z", "type": "llama_swap.started", "project_id": None,
+                       "payload": {"ready": False}},
+                      {"id": 2, "ts": "2026-12-08T10:01:00.000Z", "type": "autostart.changed", "project_id": None,
+                       "payload": {"login": False, "llama_swap": True}},
+                      {"id": 1, "ts": "2026-12-08T10:00:00.000Z", "type": "autostart.changed", "project_id": None,
+                       "payload": {"login": True, "llama_swap": False}}]  # fmt: skip
+            return {"events": events, "more": False}
+
+        def support_check(self):  # the hub's own lines: llama-swap answering, and not
+            return {"lines": [diagnostics.llama_swap_line("http://127.0.0.1:8080", True, None),
+                              diagnostics.llama_swap_line("http://127.0.0.1:8080", False, None)]}  # fmt: skip
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = Client()
+        client.found = {"job": {"status": "done"}, "models": [
+            {"name": "Qwen3-8B-Q4_K_M", "path": "D:\\models\\Qwen3-8B-Q4_K_M.gguf", "size": 5_000_000_000,
+             "quant": "Q4_K_M", "projector": "", "source": "lmstudio", "verdict": "gpu",
+             "words": "помещается в видеопамять — быстро", "in_config": "qwen3-8b"}]}  # fmt: skip
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.models)
+        app._set_models([*MODELS, {"id": "llama-swap/big", "model_ref": "big", "name": "Big", "locality": "local",
+                                   "provider": "llama-swap", "prices": {}}])  # fmt: skip
+        window.resize(1440, 900)
+        window.show()
+
+        def seen(root):
+            """Every visible line below `root` (a popup's: below its content): titles, the lines under them, buttons'
+            labels, said lines."""
+            window.grabWindow()
+            root = root if root.inherits("QQuickItem") else root.property("contentItem")
+            return [i.property("text") for i in items_below(root)
+                    if i.isVisible() and i.inherits("QQuickText") and i.property("text")]  # fmt: skip
+
+        def said(texts):
+            return [t for t in texts if development.search(str(t))]
+
+        def shut(sheet):
+            QMetaObject.invokeMethod(sheet, "close")
+            wait_until(lambda: not sheet.property("opened"))
+
+        # «Настройка моделей» of a local model: its row, its menu, its launch card, the tuning's line
+        sheet, setup = window.findChild(QObject, "modelsSheet"), app.model_setup
+        QMetaObject.invokeMethod(sheet, "openFor", Q_ARG("QVariant", "llama-swap/big"))
+        wait_until(lambda: sheet.property("opened") and setup.modelId == "llama-swap/big" and not setup.loading
+                   and setup.launch.get("editable") and not app.bg.busy)  # fmt: skip
+        assert said([i.get("section") or i.get("name") or "" for i in setup.choices]) == []  # «Локальные · llama-swap»
+        assert said(seen(sheet)) == []  # the old: «Локальные · llama-swap · llama-swap/big», «Запуск в llama-swap» …
+        assert setup.subtitle.startswith("Локальные")
+        setup.setLaunch("context", "16384")
+        setup.saveLaunch()
+        wait_until(lambda: not app.bg.busy and not setup.launchBusy and setup.launchStatus)
+        assert said([setup.launchStatus, *seen(sheet)]) == []  # the old: «llama-swap перечитал конфиг … config.yaml…»
+        model = next(r for r in items_below(sheet) if r.property("settingRow") and r.property("title") == "Модель")
+        click(window, item_named(model, "rowMore"))  # the id is there, under «Подробнее»
+        more = item_named(model, "rowMoreText")
+        wait_until(lambda: more.isVisible())
+        assert "llama-swap/big" in more.property("text")
+        shut(sheet)
+
+        # the controller's questions: the engine's restart, the hub's stop
+        app.restartLlamaSwap()
+        assert said([app.question["title"], app.question["text"], app.question["confirm"]]) == []
+        app.answer(False)
+        app.stopHub()
+        assert said([app.question["title"], app.question["text"]]) == []  # the old: «…llama-swap, который запускает…»
+        app.answer(False)
+
+        # «Установка моделей → На этом компьютере»: a model already in the engine, the words before a search
+        view, sheet = app.install_view, window.findChild(QObject, "installSheet")
+        app.openUi("install-models")
+        view.setTab("local")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and view.localModels)
+        assert said(seen(sheet)) == []  # the old: «в llama-swap: qwen3-8b», «…добавляется в llama-swap…»
+        assert "Добавлена" in seen(sheet)
+        found = view.localModels[0]
+        view.addLocal(found["path"], found["projector"], found["name"])
+        wait_until(lambda: not app.bg.busy and app.flashText.startswith("«Qwen3-8B-Q4_K_M»"))
+        assert said([app.flashText]) == []  # the old: «добавляется в llama-swap»
+        lost = install_view.job_rows([{"id": "j1", "name": "Gemma", "model_id": "gemma", "repo": "", "folder": "C:\\m",
+                                       "files": [], "own_files": 0, "error": "", "trial": {}, "status": "done",
+                                       "lost": True}])[0]  # fmt: skip
+        assert said([lost["statusWords"], lost["error"], *(a["label"] for a in lost["actions"])]) == []
+        shut(sheet)
+
+        # the events feed
+        sheet = window.findChild(QObject, "feedSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and app.feed.items)
+        lines = seen(sheet)
+        assert "Хаб запустил движок" in lines and said(lines) == []  # the old: «Хаб запустил llama-swap», its log
+        shut(sheet)
+
+        # the system check: the hub's lines - the program and its address under «Подробнее»
+        sheet = window.findChild(QObject, "checkSheet")
+        app.openUi("check-system")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and app.check_view.lines)
+        assert said(seen(sheet)) == []  # the old: «Локальные модели (llama-swap)», «Хаб сам запускает llama-swap»
+        line = next(r for r in items_below(sheet) if r.property("settingRow") and r.property("hint") == "отвечает")
+        click(window, item_named(line, "rowMore"))
+        more = item_named(line, "rowMoreText")
+        wait_until(lambda: more.isVisible())
+        assert "llama-swap, http://127.0.0.1:8080" in more.property("text")
+        shut(sheet)
+
+        # the wizard: the hub's refusal under «Не вышло» - its whole word under «Подробнее»
+        client.setup = {**client.setup, "needed": True, "answering": False, "folder": "C:/Users/u/AFO/engines",
+                        "engine": {"config_found": False}, "cards": [{"name": "RTX 4060", "vendor": "nvidia",
+                                                                      "vram_gib": 8.0}],
+                        "build": {"build": "cuda-13", "card": "RTX 4060", "why": "NVIDIA"},
+                        "builds": {"cuda-13": "NVIDIA, CUDA 13", "cpu": "только процессор"},
+                        "job": {"status": "failed", "error": "llama-swap не запустился: порт 8080 занят"}}  # fmt: skip
+        sheet = window.findChild(QObject, "wizardSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and app.setup_view.jobStatus == "failed")
+        assert said(seen(sheet)) == []  # the old: «llama-swap не запустился: порт 8080 занят» under «Не вышло»
+        failed = next(r for r in items_below(sheet) if r.property("settingRow") and r.property("title") == "Не вышло")
+        assert failed.property("hint") == "Движок не установлен" and "llama-swap" in failed.property("more")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_jobs_step_changes_its_one_row_of_the_capsules_list_in_place(qapp):
+    """Design.md, Д9.5: the list under the title bar's capsule took Activity's rows as an array given anew at each
+    change, and each step of a job - twice a second while a picture is drawn - made every row's item again, the list
+    open or closed (two rows: 30 items a step), and read again the capsule and its number with them. Now the rows are
+    a RowModel's: a step changes its one row in place - the same items, only that row's words and line - and the
+    capsule's line follows it; a row that comes or goes leaves the others' items as they are, the section's name over
+    the first of each, what waits first; a click on a row still leads where it is seen. Real QML, no screen."""
+    from PySide6.QtCore import Property, QCoreApplication, QEvent, QMetaObject, QObject
+
+    from app.ui.activity import Activity
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending, client.program_list = [], []  # nobody waits: the capsule says the picture
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.conversations)
+        window.show()
+        view = app.visual_view
+        view.open("рыжая лиса в снегу")
+        wait_until(lambda: not app.bg.busy and view.modelChoices)
+        view.draw()
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        job = {**client.visual_jobs_list[0], "status": "running", "updated_at": "2026-12-08T10:00:01.000Z"}
+        send(app, "visual.changed", {"job": job})
+        key, preview = f"studio-{job['id']}", base64.b64encode(PICTURE).decode()
+        capsule = item_named(window.contentItem(), "activityCapsule")
+        click(window, capsule)
+        listed_ = window.findChild(QObject, "activityList")
+        wait_until(lambda: listed_.property("opened"))
+        body = listed_.property("contentItem")
+        assert [r["key"] for r in app.activity.rows] == [key, "session"]
+
+        def under(item):
+            for child in item.childItems():
+                yield child
+                yield from under(child)
+
+        getters = {v.fget.__code__: k for k, v in vars(Activity).items() if isinstance(v, Property) and v.fget}
+
+        def stepped(step, steps):
+            """A step of the job: what of Activity it read - its getters, its list's rows by number - and the items
+            of the list it made."""
+            for item in under(body):
+                item.setProperty("before", True)
+            ours, read = getattr(app.activity, "row_model", None), Counter()
+
+            def hook(frame, event, _arg):
+                if event == "call" and frame.f_code in getters:
+                    read[getters[frame.f_code]] += 1
+                elif event == "call" and frame.f_code is RowModel.data.__code__ and frame.f_locals["self"] is ours:
+                    read[f"row {frame.f_locals['index'].row()}"] += 1
+
+            sys.setprofile(hook)
+            try:
+                send(app, "visual.progress", {"id": job["id"], "step": step, "steps": steps, "preview": preview})
+            finally:
+                sys.setprofile(None)
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            QApplication.processEvents()
+            return read, [item for item in under(body) if not item.property("before")]
+
+        def line(name):
+            found = item_named(body, f"activity-{name}")
+            return found, (found.property("text"), found.property("note"), found.property("percent"))
+
+        job_line, _ = line(key)
+        session, session_said = line("session")
+        read, made = stepped(2, 4)
+        # the same items: none made anew (on the old code: both rows' delegates, 30 items, at each step)
+        assert made == [], [item.metaObject().className() for item in made]
+        assert line(key) == (job_line, ("Картинка", "рисую: шаг 2 из 4", 50.0)) and job_line.property("before")
+        assert line("session") == (session, session_said)  # the other row: as it was
+        assert {k for k in read if k.startswith("row ")} == {"row 0"} and "rows" not in read, read  # its row alone
+        assert capsule.property("text") == "Картинка: рисую: шаг 2 из 4" and read["now"] >= 1, read  # the line
+        bar = item_named(capsule, "activityProgress")
+        assert bar.isVisible() and bar.property("width") > 0
+        half = bar.property("width")
+
+        QMetaObject.invokeMethod(listed_, "close")  # closed, the list is there all the same: its items kept too
+        wait_until(lambda: not listed_.property("visible"))
+        read, made = stepped(3, 4)
+        assert made == [] and line(key) == (job_line, ("Картинка", "рисую: шаг 3 из 4", 75.0))
+        assert capsule.property("text") == "Картинка: рисую: шаг 3 из 4" and bar.property("width") > half
+
+        # someone waits: its row comes first, under its section's name; the others keep their items
+        app.on_event({"type": "approval.requested", "payload": {"approval": dict(APPROVAL)}})
+        app.flash("")
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert [r["key"] for r in app.activity.rows] == ["approvals", key, "session"]
+        assert line(key)[0] is job_line and line("session")[0] is session
+        assert capsule.property("text") == "Ждут подтверждения: 1" and item_saying(capsule, "ещё 1") is not None
+        click(window, capsule)
+        wait_until(lambda: listed_.property("opened"))
+        window.grabWindow()
+        sections = [item.property("text") for item in under(body) if item.isVisible()
+                    and item.property("text") in ("Ждут вас", "Идёт", "Расходы")]  # fmt: skip
+        assert sections == ["Ждут вас", "Идёт", "Расходы"]
+        read, made = stepped(4, 4)  # the capsule says who waits: its line is not read again; the job's row is
+        assert made == [] and "now" not in read and {k for k in read if k.startswith("row ")} == {"row 1"}, read
+        assert line(key) == (job_line, ("Картинка", "рисую: шаг 4 из 4", 100.0))
+        assert capsule.property("text") == "Ждут подтверждения: 1"
+
+        click(window, job_line)  # the row leads where it is seen
+        wait_until(lambda: not listed_.property("visible") and app.mode == "studio")
+        send(app, "visual.changed", {"job": {**job, "status": "done", "seconds": 4.5, "file": "2026-11/v1.png",
+                                             "updated_at": "2026-12-08T10:00:09.000Z"}})  # fmt: skip
+        wait_until(lambda: not app.bg.busy and view.done)
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert [r["key"] for r in app.activity.rows] == ["approvals", "session"]
+        assert item_named(body, f"activity-{key}") is None and line("session")[0] is session
+        assert item_saying(capsule, "ещё 1") is None
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def director_read(run) -> tuple[Counter, Counter]:
+    """What of «Режиссёр» runs while `run` runs, by name - the getters of its properties («Film.statusText») and the
+    building of its scenes' cards («FilmView._sync_cards») -, split by who asks: (QML's bindings and the views' own
+    Python, the capsule). The capsule (app/ui/activity.py) hears every change of the Studio's view and reads the film's
+    state itself, a ring of its own (Design.md, Д9.5). Counted as `views_read` does (Д9.6)."""
+    from PySide6.QtCore import Property
+
+    from app.ui.film_view import FilmView
+
+    names = {value.fget.__code__: f"Film.{name}" for name, value in vars(FilmView).items()
+             if isinstance(value, Property) and value.fget is not None}  # fmt: skip
+    names[FilmView._sync_cards.__code__] = "FilmView._sync_cards"
+    seen, capsule, before = Counter(), Counter(), sys.getprofile()
+
+    def hook(frame, event, _arg):
+        if event == "call" and frame.f_code in names:
+            caller = frame.f_back
+            asks = caller is not None and os.path.basename(caller.f_code.co_filename) == "activity.py"
+            (capsule if asks else seen)[names[frame.f_code]] += 1
+
+    sys.setprofile(hook)
+    try:
+        run()
+    finally:
+        sys.setprofile(before)
+    return seen, capsule
+
+
+def test_typing_in_the_studio_reads_nothing_of_the_director(qapp):
+    """Design.md, Д9.6: «Режиссёр» heard every change of the Studio's view - each letter typed in the Studio's
+    description, each switch of its form re-read all of «Режиссёр» (its menus, its cards, its sound: some 140 getters)
+    and built its scenes' cards anew, «Режиссёр» hidden behind the form or not. Now it hears the Studio's jobs and
+    video models alone: typing and the form's switches read nothing of it - and a video model installed still shows
+    «Вручную | Режиссёр», a scene's job finishing still shows: the film's words take the time a video took here, the
+    scene's card says it is filmed, the player gets the MP4 the hub made for it. The capsule too hears the Studio's
+    jobs, not its form: typing reads nothing of the film for it either. Real QML, real key presses and clicks, no
+    screen."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        ltx = {"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8, "cfg": 1.0,
+               "modes": ["text", "picture", "frames"], "clip": {"fps": 24, "step": 8}}  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        media = app.paths.media / "2026-11"
+        media.mkdir(parents=True, exist_ok=True)
+        (media / "j1.webp").write_bytes(animated_clip(COLOURS))
+        makes = client.visual_mp4
+
+        def visual_mp4(job_id):  # as the hub does: the MP4 beside the clip, made when it is first asked for
+            (media / f"{job_id}.mp4").write_bytes(mjpeg_mp4(COLOURS))
+            return makes(job_id)
+
+        client.visual_mp4 = visual_mp4
+        film = {"id": "f1", "idea": "Ролик о латунной лампе", "seconds": 15, "shape": "wide", "photo": "",
+                "director": "", "model_id": "ltx", "status": "filming", "error": "", "file": "", "fade": 0.0,
+                "tokens": 0, "cost_usd": 0.0, "checks": True, "checking": 0, "sound": True, "voice": "", "music": "",
+                "music_words": "", "music_file": "", "updated_at": "2026-12-08T10:01:00.000Z",
+                "scenes": film_scenes("filming", "new", "new", "new", s1={"job_id": "j1"})}  # fmt: skip
+        client.films_list[:] = [film]
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, films = app.visual_view, app.film_view
+        view.open("")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        films.load()
+        wait_until(lambda: not app.bg.busy and films.hasFilm and len(films.scenes) == 4)
+        window.grabWindow()
+        kinds = item_named(studio, "studioKind")
+        assert not kinds.property("visible")  # no video model yet: no «Вручную | Режиссёр»
+        # a video model installed, the Studio asks again - and the hub does not give its latest jobs this time: the
+        # models alone tell «Режиссёр» (`videoModelsChanged`)
+        client.visual_videos, lists = [ltx], client.visual_jobs
+
+        def no_jobs(limit=30):
+            raise HubError("хаб не ответил")
+
+        client.visual_jobs = no_jobs
+        view.load()
+        wait_until(lambda: not app.bg.busy and view.hasVideo)
+        window.grabWindow()
+        assert kinds.property("visible") and view.listError == "Последние не загрузились: хаб не ответил"
+        client.visual_jobs = lists
+        director = item_named(studio, "directorView")
+        assert not director.property("visible")  # «Вручную»: «Режиссёр» stands behind the Studio's form
+        click(window, item_named(studio, "visualPrompt"))
+        keys = [getattr(Qt.Key, f"Key_{letter.upper()}") for letter in "foxinthesnowatsunset"]
+        read, capsule = director_read(lambda: [QTest.keyClick(window, key) for key in keys])
+        assert view.prompt == "foxinthesnowatsunset"
+        assert not read, read  # on the old code: some 140 getters a letter, and the cards built anew at each
+        assert not capsule, capsule  # nor the capsule: it hears the Studio's jobs, not its form
+        shape, quality = item_named(studio, "visualShape"), item_named(studio, "visualQuality")
+        read, _capsule = director_read(lambda: (click(window, item_saying(shape, "Широкая")),
+                                                click(window, item_saying(quality, "Качественнее"))))  # fmt: skip
+        assert (view.shape, view.quality) == ("wide", "quality") and not read, read
+
+        films.setKind("director")
+        window.grabWindow()
+        assert director.property("visible")
+        words = item_named(director, "filmCanvasText")
+        wait_until(lambda: item_named(director, "filmOrb").property("visible"))  # it fades in: the film's words then
+        assert words.property("text") == "Снимаю сцену 1 из 4"  # nothing filmed here yet to tell the time by
+        # the Studio's job of scene 1 done: what a frame takes here is known - 80 s for its 97 frames, 364 to film
+        j1 = {"id": "j1", "kind": "video", "prompt": "a brass lamp on a desk", "model_id": "ltx", "status": "done",
+              "width": 768, "height": 432, "frames": 97, "fps": 24, "seed": 7, "error": "", "seconds": 80.0,
+              "file": "2026-11/j1.webp", "updated_at": "2026-12-08T10:02:00.000Z"}  # fmt: skip
+        send(app, "visual.changed", {"job": j1})
+        window.grabWindow()
+        assert words.property("text") == "Снимаю сцену 1 из 4 · ещё ≈ 5 мин"
+        # the hub's film: scene 1 filmed, scene 2 being filmed - its card says so, the film's words go on
+        film = {**film, "updated_at": "2026-12-08T10:02:01.000Z",
+                "scenes": film_scenes("done", "filming", "new", "new", s2={"job_id": "j2"},
+                                      s1={"job_id": "j1", "clip": "2026-11/j1.webp", "took": 80.0})}  # fmt: skip
+        send(app, "film.changed", {"film": film})
+        window.grabWindow()
+        assert item_saying(item_named(director, "filmCard_1"), "снята за 1 мин") is not None
+        assert films.scenes[0]["thumb"].endswith("j1.webp")
+        assert item_named(director, "filmStatus").property("text") == "снимаю сцену 2 из 4 · ещё ≈ 4 мин"
+        # the scene just filmed plays: its MP4, which the hub makes when it is first asked for, reaches the player -
+        # rung by the Studio's view (`jobsChanged`), not by the film
+        player = item_named(director, "filmVideo")
+        wait_until(lambda: not app.bg.busy and player.property("source").endswith("j1.mp4"))
+        assert ("mp4", "j1") in client.visual_calls and films.playNote == ""
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_typing_in_the_directors_own_form_reads_the_form_alone(qapp):
+    """Design.md, Д9.7: «Режиссёр»'s own form rang its whole `changed` - each letter typed in the film's idea re-read
+    all of «Режиссёр» (its menus, its cards, its sound: some 140 getters a letter) and built its scenes' cards anew,
+    and the capsule read the film's state at each. Now the form has a signal of its own: a letter re-reads the idea
+    and «Собрать сценарий»'s state, nothing else - and the button still follows the idea (none: it cannot be pressed),
+    the hub still gets the idea typed. The music's words, typed in «Звук фильма…», read nothing while typed and go to
+    the hub when the sheet closes; a film not begun keeps them, its sheet's closing re-reads the form alone. Real QML,
+    real key presses and clicks, no screen."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text", "picture", "frames"],
+                                 "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        film = {"id": "f1", "idea": "Ролик о латунной лампе", "seconds": 15, "shape": "wide", "photo": "",
+                "director": "llama-swap/coder", "model_id": "ltx", "status": "ready", "error": "", "file": "",
+                "fade": 0.0, "tokens": 0, "cost_usd": 0.0, "checks": True, "checking": 0, "sound": True, "voice": "",
+                "music": "made", "music_words": "", "music_file": "", "updated_at": "2026-12-08T10:01:00.000Z",
+                "scenes": film_scenes("new", "new", "new", "new")}  # fmt: skip
+        client.films_list[:] = [film]
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films = app.film_view
+        app.visual_view.open("")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: not app.bg.busy and films.available)
+        films.load()
+        films.setKind("director")
+        wait_until(lambda: not app.bg.busy and films.hasFilm and len(films.scenes) == 4)
+        window.grabWindow()
+        director = item_named(studio, "directorView")
+        write, idea = item_named(director, "filmWrite"), item_named(director, "filmIdea")
+        assert director.property("visible") and write.property("text") == "Переписать сценарий"
+        letters = "foxinthesnowatsunset"
+        keys = [getattr(Qt.Key, f"Key_{letter.upper()}") for letter in letters]
+        # the form's own: the idea (read by its field and by its field's own check), the music's words, the button's
+        # state - and what `canWrite` asks itself: the film's state, who writes the script
+        form = {"Film.idea", "Film.musicWords", "Film.canWrite", "Film.state", "Film.busy", "Film.hasFilm",
+                "Film.director"}  # fmt: skip
+
+        click(window, idea)
+        QTest.keyClick(window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        QTest.keyClick(window, Qt.Key.Key_Backspace)
+        assert films.idea == "" and not films.canWrite and not write.property("enabled")  # no idea: not pressed
+        read, capsule = director_read(lambda: [QTest.keyClick(window, key) for key in keys])
+        assert films.idea == letters and idea.property("text") == letters
+        assert write.property("enabled")  # the button follows the idea
+        # on the old code: 2 840 reads for 20 letters (every menu, the cards, the sound), the cards built 20 times
+        assert "FilmView._sync_cards" not in read and set(read) <= form, read
+        assert sum(read.values()) <= 7 * len(letters), read
+        assert not capsule, capsule  # nor the capsule: it hears the film's changes, not its form's
+
+        click(window, item_named(director, "filmAdded"))  # «Звук фильма…»: the music by its description
+        sheet = window.findChild(QObject, "soundSheet")
+        wait_until(lambda: sheet.property("opened"))
+        window.grabWindow()
+        words = item_named(window.contentItem(), "filmMusicWords") or window.findChild(QObject, "filmMusicWords")
+        done = item_named(window.contentItem(), "soundDone") or window.findChild(QObject, "soundDone")
+        assert words.property("visible")
+        click(window, words)
+        read, capsule = director_read(lambda: [QTest.keyClick(window, key) for key in keys])
+        assert words.property("text") == letters and not read and not capsule, (read, capsule)
+        click(window, done)  # «Готово»: the words go to the hub
+        wait_until(lambda: not sheet.property("opened") and not app.bg.busy)
+        assert client.film_calls == [("update", "f1", {"music_words": letters})] and films.musicWords == letters
+
+        click(window, write)  # «Переписать сценарий»: the idea typed goes to the hub
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1] == ("write", "f1"))
+        assert client.film_calls[-2] == ("update", "f1", {"idea": letters})
+        assert write.property("enabled") and write.property("text") == "Стоп"
+
+        # a film not begun: the music's words are kept for «Собрать сценарий» - the sheet's closing re-reads the form
+        send(app, "film.changed", {"film": {**client.films_list[0], "status": "ready",
+                                            "updated_at": "2026-12-08T10:05:00.000Z"}})  # fmt: skip
+        films.pick("")
+        window.grabWindow()
+        assert not films.hasFilm and films.idea == "" and not write.property("enabled")
+        calls = len(client.film_calls)
+        click(window, item_named(director, "filmAdded"))
+        wait_until(lambda: sheet.property("opened"))
+        window.grabWindow()
+        click(window, item_saying(item_named(window.contentItem(), "filmMusic")
+                                  or window.findChild(QObject, "filmMusic"), "По описанию"))  # fmt: skip
+        window.grabWindow()
+        assert films.music == "made" and words.property("visible") and words.property("text") == ""
+        click(window, words)
+        read, capsule = director_read(lambda: [QTest.keyClick(window, key) for key in keys[:5]])
+        assert words.property("text") == letters[:5] and not read and not capsule, (read, capsule)
+        read, capsule = director_read(lambda: click(window, done))
+        assert not sheet.property("opened") and films.musicWords == letters[:5]
+        assert "FilmView._sync_cards" not in read and set(read) <= form and not capsule, (read, capsule)
+        assert len(client.film_calls) == calls  # kept here until the film is begun
+        click(window, item_named(director, "filmAdded"))  # opened again: the words kept
+        wait_until(lambda: sheet.property("opened"))
+        assert words.property("text") == letters[:5]
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_window_says_the_hubs_refusals_in_plain_words(qapp):
+    """DirectorIssues 193б (the rest of 193, 2026-12-08): the window put the hub's refusals whole into its own lines -
+    «Не записано: llama-swap не принял правку (…) — конфиг возвращён», «Не подобрано (…): llama-bench не смог: …», an
+    install's «llama-swap не принял новую модель (…)» on its card and in the flash; the launch block's «команда записана
+    в одну строку — … в самом config.yaml»; the capsule's tip «Скачиваю llama.cpp b8000 (…) и llama-swap v180»; the
+    feed's «Поставлен ripgrep 14.1.1» and a chat's error in llama-swap's words; the sidebar's and the check's «порт 8080
+    занят: strata.exe (pid 4242, C:\\…)». Now each line says it in AFO's words - «движок», «файл настроек движка»,
+    «замер скорости», «место движка занято другой программой» - and the hub's own words, the file, the port, the path
+    wait under «Подробнее» - the mouse's and the keys'. The hub's real texts: its keys, its launch view, its check
+    line."""
+    from PySide6.QtCore import Q_ARG, QMetaObject, QObject, Qt
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+    from common.i18n import tr
+    from hub import diagnostics
+    from hub import llama_config as lc
+
+    development = re.compile(r"llama-swap|llama\.cpp|llama-bench|llama-server|config\.yaml|конфиг|\bb\d{3,}\b",
+                             re.IGNORECASE)  # fmt: skip
+    taken = {"port": 8080, "pid": 4242, "name": "strata.exe", "exe": "C:\\Strata\\engine\\strata.exe"}
+    refused = tr("llama-swap не принял правку ({problem}) — конфиг возвращён",
+                 problem=tr("llama-swap не видит: {models}", models="big"))  # fmt: skip
+    measured = tr("llama-bench не смог: {error}", error="error: unknown argument: -fa")
+    drafted = tr("llama.cpp не взял черновую модель: {error}", error="draft model is not compatible")
+    lost = tr("llama-swap не принял новую модель ({problem}) — конфиг возвращён",
+              problem=tr("llama-swap ещё не перечитал файл"))  # fmt: skip
+    config = "C:/Users/u/AFO/engines/llama-swap/config.yaml"
+    one_line = {**lc.model_view('macros:\n  llama_server: \'"D:/llama.cpp/llama-server.exe"\'\n\nmodels:\n  "big":\n'
+                                '    name: "Big"\n    cmd: ${llama_server} -m "F:/big.gguf" -c 4096 --port ${PORT}\n',
+                                "big"), "info": LLAMA[1]["info"]}  # fmt: skip
+    job = {"id": "j9", "repo": "Qwen/Qwen3-8B-GGUF", "quant": "Q4_K_M", "name": "Qwen3 8B", "model_id": "qwen3-8b",
+           "status": "configuring", "done_bytes": 5_000_000_000, "total_bytes": 5_000_000_000, "percent": 100.0,
+           "error": "", "trial": {}, "files": []}  # fmt: skip
+
+    class Client(FakeClient):
+        one_line = False
+
+        def llama_models(self):
+            listing = super().llama_models()
+            if self.one_line:
+                listing["models"] = [one_line if m["id"] == "big" else m for m in listing["models"]]
+            return {**listing, "path": config}
+
+        def change_llama_model(self, model_id, changes):
+            raise HubError(refused, status=502)
+
+        def feed(self, *, limit=100, before=None, project_id="", types=""):
+            events = [{"id": 2, "ts": "2026-12-08T10:01:00.000Z", "type": "tools.fetched", "project_id": None,
+                       "payload": {"tool": "ripgrep", "version": "14.1.1",
+                                   "path": "C:/AFO/tools/ripgrep/rg.exe"}},
+                      {"id": 1, "ts": "2026-12-08T10:00:00.000Z", "type": "chat.error", "project_id": None,
+                       "payload": {"conversation_id": "c1",
+                                   "detail": "llama-swap: HTTP 502: upstream command exited prematurely"}}]  # fmt: skip
+            return {"events": events, "more": False}
+
+        def support_check(self):  # the hub's own line: another program holds the engine's port
+            return {"lines": [diagnostics.llama_swap_line("http://127.0.0.1:8080", False, taken)]}
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = Client()
+        client.tune_status["results"] = {"big": {"status": "failed", "error": measured, "at": "2026-12-08T10:00:00Z",
+                                                 "spec": {"status": "failed", "error": drafted}}}  # fmt: skip
+        client.install_jobs_list = [job]
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy and app.models)
+        app._set_models([*MODELS, {"id": "llama-swap/big", "model_ref": "big", "name": "Big", "locality": "local",
+                                   "provider": "llama-swap", "prices": {}}])  # fmt: skip
+        window.resize(1440, 900)
+        window.show()
+
+        def seen(root):
+            """Every visible line below `root` (a popup's: below its content)."""
+            window.grabWindow()
+            root = root if root.inherits("QQuickItem") else root.property("contentItem")
+            return [i.property("text") for i in items_below(root)
+                    if i.isVisible() and i.inherits("QQuickText") and i.property("text")]  # fmt: skip
+
+        def said(texts):
+            return [t for t in texts if development.search(str(t))]
+
+        def more_of(sheet, line_name):
+            """«Подробнее» under a line of the sheet, opened: what it says."""
+            line = item_named(sheet, line_name)
+            click(window, item_named(line.parentItem(), "saidMore"))
+            whole = item_named(line.parentItem(), "saidMoreText")
+            wait_until(lambda: whole.isVisible())
+            return whole.property("text")
+
+        def shut(sheet):
+            QMetaObject.invokeMethod(sheet, "close")
+            wait_until(lambda: not sheet.property("opened"))
+
+        # «Настройка моделей»: the write the engine refused, the measure and the guessing ahead that failed
+        sheet, setup = window.findChild(QObject, "modelsSheet"), app.model_setup
+        QMetaObject.invokeMethod(sheet, "openFor", Q_ARG("QVariant", "llama-swap/big"))
+        wait_until(lambda: sheet.property("opened") and setup.modelId == "llama-swap/big" and not setup.loading
+                   and setup.launch.get("editable") and not app.bg.busy and setup.tuneText)  # fmt: skip
+        setup.setLaunch("context", "16384")
+        setup.saveLaunch()
+        wait_until(lambda: not app.bg.busy and not setup.launchBusy and setup.launchFailed)
+        assert setup.launchStatus == "Не записано: движок не принял новые настройки — прежние возвращены"
+        assert setup.tuneText.endswith(": замер скорости не удался")  # the old: «…: llama-bench не смог: …»
+        assert setup.specText == "Ускорение не подобрано: движок не взял черновую модель"
+        assert said(seen(sheet)) == []
+        assert more_of(sheet, "launchStatus") == refused  # the hub's own words, whole
+        assert more_of(sheet, "tuneText") == measured and more_of(sheet, "specText") == drafted
+        # the keys reach «Подробнее» too, as FoldNote's (З32: what only the mouse finds): Space folds it again
+        spec = item_named(sheet, "specText").parentItem()
+        more = item_named(spec, "saidMore")
+        assert more.property("activeFocusOnTab")
+        more.forceActiveFocus()
+        QTest.keyClick(window, Qt.Key.Key_Space)
+        wait_until(lambda: not item_named(spec, "saidMoreText").isVisible())
+        assert app.flashText == "" or said([app.flashText]) == []
+
+        # a one-line command (the hub's own launch view): the engine's file by its name under «Подробнее»
+        client.one_line = True
+        setup.open("anthropic/claude-opus-5-5")
+        wait_until(lambda: not app.bg.busy and not setup.loading)
+        setup.open("llama-swap/big")
+        wait_until(lambda: not app.bg.busy and setup.launch.get("problem") and not setup.launch.get("editable"))
+        assert setup.launch["problem"] == ("команда записана в одну строку — её настройки меняются в самом файле "
+                                           "настроек движка")  # the old: «… в самом config.yaml»  # fmt: skip
+        assert said(seen(sheet)) == []
+        assert config in more_of(sheet, "launchProblem")
+        shut(sheet)
+
+        # «Установки»: the install the engine refused - its card and its flash
+        view, sheet = app.install_view, window.findChild(QObject, "installSheet")
+        app.openUi("install-models")
+        view.setTab("jobs")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and view.jobs)
+        app.on_event({"type": "install.changed", "payload": {"job": {**job, "status": "failed", "error": lost}}})
+        wait_until(lambda: view.jobs[0]["status"] == "failed")
+        assert app.flashError and app.flashText == ("«Qwen3 8B»: движок не принял новую модель — прежние настройки "
+                                                    "возвращены")  # fmt: skip
+        lines = seen(sheet)
+        assert "движок не принял новую модель — прежние настройки возвращены" in lines and said(lines) == []
+        # the hub's own words under the card's «Подробнее», the keys' as the mouse's (Д4.6б)
+        more = item_named(sheet, "jobMore")
+        assert more.isVisible() and more.property("activeFocusOnTab")
+        more.forceActiveFocus()
+        QTest.keyClick(window, Qt.Key.Key_Space)
+        whole = item_named(sheet, "jobMoreText")
+        wait_until(lambda: whole.isVisible())
+        assert whole.property("text") == lost
+        shut(sheet)
+
+        # a flash of the controller's: the hub's refusal in it, the log keeps it whole
+        app.show_error(tr("Движок не перезапущен: {error}", error=tr(
+            "llama-swap закрылся сразу после запуска — подробности в журнале {log}",
+            log="C:\\Users\\u\\AFO\\logs\\llama-swap.out.log")))  # fmt: skip
+        assert app.flashText == ("Движок не перезапущен: движок закрылся сразу после запуска — подробности в журнале "
+                                 "движка")  # fmt: skip
+
+        # the capsule's tip while the hub fetches the engine by itself: the programs' numbers only in the wizard's
+        # «Подробнее» (Setup.jobText)
+        fetching = {"status": "downloading", "auto": True, "build": "cuda-13", "done": 340_000_000,
+                    "total": 820_000_000, "step": "llama.cpp b8000 (NVIDIA, CUDA 13) и llama-swap v180"}  # fmt: skip
+        app.on_event({"type": "setup.progress", "payload": {"job": fetching}})
+        assert app.setup_view.status["tip"] == "Скачиваю движок — 340 МБ из 820 МБ"  # the old: «Скачиваю llama.cpp…»
+        assert "llama.cpp b8000" in app.setup_view.jobText
+
+        # the events feed: the search program by what it does, its path in the detail; a chat's error plainly
+        sheet = window.findChild(QObject, "feedSheet")
+        QMetaObject.invokeMethod(sheet, "open")
+        wait_until(lambda: sheet.property("opened") and app.feed.items)
+        lines = seen(sheet)
+        assert "Поставлена программа быстрого поиска по проектам" in lines and said(lines) == []
+        assert not [t for t in lines if "ripgrep 14" in t]  # the old: «Поставлен ripgrep 14.1.1 — …»
+        assert any("C:/AFO/tools/ripgrep/rg.exe" in t for t in lines)  # the path: the row's detail
+        shut(sheet)
+
+        # the sidebar's card and the system check: the engine's place taken, by which program - not its port
+        app._show_status({**STATUS, "local": {"reachable": False, "running": [], "taken_by": taken}})
+        card = window.findChild(QQuickItem, "loadedModelCard")
+        window.grabWindow()
+        line = item_named(card, "machineModel")
+        assert line.property("text") == "место движка занято: strata.exe"  # the old: «порт 8080 занят: strata.exe»
+        assert not line.property("truncated")  # the program's name whole in the navigator's usual width
+        assert "порт 8080" in app.status["details"]  # its tooltip keeps the port and the pid
+        sheet = window.findChild(QObject, "checkSheet")
+        app.openUi("check-system")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and app.check_view.lines)
+        lines = seen(sheet)
+        assert not [t for t in lines if "порт" in t or "Strata\\engine" in t or development.search(t)], lines
+        row = next(r for r in items_below(sheet) if r.property("settingRow") and r.property("warn"))
+        assert "порт 8080, pid 4242, C:\\Strata\\engine\\strata.exe" in row.property("more")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def installs_read(run) -> Counter:
+    """What of «Установка моделей»'s view runs while `run` runs, by name: the getters of its properties
+    («Installer.catalog»), counted as `views_read` does (Design.md, Д9.1)."""
+    from PySide6.QtCore import Property
+
+    from app.ui.install_view import InstallView
+
+    names = {value.fget.__code__: f"Installer.{name}" for name, value in vars(InstallView).items()
+             if isinstance(value, Property) and value.fget is not None}  # fmt: skip
+    seen, before = Counter(), sys.getprofile()
+
+    def hook(frame, event, _arg):
+        if event == "call" and frame.f_code in names:
+            seen[names[frame.f_code]] += 1
+
+    sys.setprofile(hook)
+    try:
+        run()
+    finally:
+        sys.setprofile(before)
+    return seen
+
+
+def test_a_downloads_step_reads_again_only_the_installs(qapp):
+    """Design.md, Д9.1 (Installer): the install view had one notify for nearly all its properties, and each step of
+    a download - once a second, for as long as the model downloads - made QML read again every binding of the install
+    page: the search and its filters, the repository, the drives, the tabs - some 130 getters, the settings window
+    open or not (its pages stay made). The search on the drives did the same at each of its steps, for minutes. Now
+    a download's step re-reads what the installs make - the job's row in «Установки», the line on its model's card,
+    the counts, the capsule's line -, and the search on the drives its own line alone; and they still show: the card
+    and the row follow the percent, the tab counts the install, the capsule shows it, the line says how the search
+    goes and, the search done, the models found are listed. Real QML, no screen."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        local = [{"name": f"Local-{n}", "path": f"D:\\LLM\\Local-{n}.gguf", "size": 4_900_000_000, "quant": "Q4_K_M",
+                  "projector": "", "source": "file", "verdict": "gpu", "words": "поместится в видеопамять",
+                  "in_config": ""} for n in range(2)]  # fmt: skip
+        client.found = {"job": {"status": "done", "files": 2}, "at": "2026-12-08T10:00:00Z", "models": local}
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view = app.install_view
+        sheet = window.findChild(QObject, "installSheet")
+        window.resize(1400, 900)
+        window.show()
+        app.openUi("install-models")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and view.catalog)
+        view.setTab("local")  # what lies on the drives, a search on Hugging Face: on the page, as a person leaves them
+        wait_until(lambda: not app.bg.busy and len(view.localModels) == 2)
+        view.setTab("search")
+        view.search("tiny")
+        wait_until(lambda: not app.bg.busy and view.found)
+        view.setTab("catalog")
+        view.installRecommended("ggml-org/gemma-4-E4B-it-GGUF")
+        wait_until(lambda: not app.bg.busy and view.jobs)
+        window.grabWindow()
+        tabs = item_named(sheet, "installTabs")
+        assert item_saying(tabs, "Установки (1)") is not None
+        # what a download's step cannot change: on the old code each was read again at each step
+        heavy = {"Installer.repo", "Installer.repoName", "Installer.drives", "Installer.target", "Installer.found",
+                 "Installer.localModels", "Installer.tab", "Installer.purposes", "Installer.searchTasks",
+                 "Installer.searchSizes", "Installer.searchSorts", "Installer.systemText", "Installer.scanText",
+                 "Installer.catalogLoading", "Installer.moreFilters"}  # fmt: skip
+        step = {"id": "j1", "done_bytes": 4_295_000_000, "total_bytes": 8_590_000_000, "speed": 21_700_000}
+        read = installs_read(lambda: send(app, "install.progress", step))
+        assert {"Installer.catalog", "Installer.jobs", "Installer.activeCount"} <= set(read), read
+        assert heavy.isdisjoint(read), read
+        assert sum(read.values()) < 40, read  # on the old code: some 130; the cards made anew read the rest
+        window.grabWindow()
+        line = "50 % · 4,3 ГБ из 8,6 ГБ · 21,7 МБ/с · ещё ≈ 3 мин"
+        assert item_saying(sheet, f"Q8_0 · 8,0 ГБ — {line}") is not None  # the card follows its install
+        assert listed(app)["install"]["percent"] == 50.0  # and the capsule
+        view.setTab("jobs")
+        window.grabWindow()
+        step = {**step, "done_bytes": 6_442_500_000}
+        read = installs_read(lambda: send(app, "install.progress", step))
+        assert heavy.isdisjoint(read) and sum(read.values()) < 40, read
+        window.grabWindow()
+        assert view.jobs[0]["percent"] == 75.0 and item_saying(sheet, view.jobs[0]["progress"]) is not None
+        assert item_saying(tabs, "Установки (1)") is not None and listed(app)["install"]["percent"] == 75.0
+
+        # the search on the drives: each of its steps re-reads its line alone
+        view.setTab("local")
+        view.scanLocal()
+        wait_until(lambda: not app.bg.busy and view.scanning)
+        window.grabWindow()
+        assert not item_named(sheet, "scanDrives").property("visible")
+        going = {"status": "scanning", "folders": 5000, "files": 2, "drive": "D:\\"}
+        read = installs_read(lambda: send(app, "install.found", {"job": going}))
+        assert read and set(read) <= {"Installer.scanText", "Installer.scanning"}, read  # on the old code: 140
+        window.grabWindow()
+        said = "Ищу на дисках: D:\\ — просмотрено папок: 5000, найдено файлов: 2…"
+        assert item_saying(item_named(sheet, "installLocal"), said) is not None
+        client.found = {"job": {"status": "done", "files": 2}, "at": "2026-12-08T10:05:00Z", "models": local[:1]}
+        send(app, "install.found", {"job": client.found["job"]})
+        wait_until(lambda: not app.bg.busy and len(view.localModels) == 1)
+        window.grabWindow()
+        assert item_saying(item_named(sheet, "installLocal"), "Найдено моделей: 1. Список хранится до следующего "
+                                                              "поиска.") is not None  # fmt: skip
+        assert item_named(sheet, "scanDrives").property("visible") and item_named(sheet, "localRow_Local-0")
+        assert item_named(sheet, "localRow_Local-1") is None
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_studios_the_films_and_the_sounds_failures_say_the_engine_plainly(qapp):
+    """DirectorIssues 193в: the Studio's, «Режиссёр»'s and «Аудио»'s lines put a job's failure in them as the hub
+    wrote it - «не вышло: llama-swap не ответил (ConnectTimeout)» under a picture, on a scene's card, in the film's
+    status, after a sound piece, in a part of the engine of sound -, not through the flash, which says it plainly
+    (193б). Now each says the engine in AFO's words, as the flash does. The hub's own text (hub/visual.py)."""
+    import httpx
+
+    from app.ui.main import QuickApp
+    from hub import visual as hub_visual
+
+    lost = hub_visual._no_answer(httpx.ConnectTimeout("timed out"))
+    assert "llama-swap" in lost  # the hub's words: the window says them otherwise
+    plainly = "движок не ответил"
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        film = {"id": "f1", "idea": "Ролик о латунной лампе", "seconds": 15, "shape": "wide", "photo": "",
+                "director": "llama-swap/coder", "model_id": "ltx", "status": "ready", "error": lost, "file": "",
+                "fade": 0.0, "tokens": 0, "cost_usd": 0.0, "checks": True, "checking": 0, "sound": True, "voice": "",
+                "music": "made", "music_words": "", "music_file": "", "updated_at": "2026-12-08T10:01:00.000Z",
+                "scenes": film_scenes("failed", "new", "new", "new", s1={"error": lost})}  # fmt: skip
+        client.films_list[:] = [film]
+        client.piece_list = [{"id": "s1", "kind": "music", "words": "тихий джаз", "voice": "", "seconds": 10.0,
+                              "status": "failed", "error": lost, "file": ""}]  # fmt: skip
+        next(p for p in client.sound_state["parts"] if p["id"] == "music")["error"] = lost
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, films, audio = app.visual_view, app.film_view, app.audio_view
+        view.open("лиса")
+        films.load()
+        audio.load()
+        wait_until(lambda: not app.bg.busy and films.hasFilm and audio.pieces and view.hasModels)
+
+        view.draw()  # a picture asked for - and the engine did not answer
+        wait_until(lambda: not app.bg.busy and client.visual_calls and view.busy)
+        failed = {**client.visual_jobs_list[0], "status": "failed", "error": lost}
+        app.on_event({"type": "visual.changed", "payload": {"job": failed}})
+        assert not view.busy
+        assert view.statusText == f"не вышло: {plainly}"  # the old: «не вышло: llama-swap не ответил (ConnectTimeout)»
+        assert films.statusText == plainly  # the film's own failure
+        card = films.scenes[0]
+        assert card["failed"] and card["statusText"].endswith(f"не вышла: {plainly}"), card["statusText"]
+        assert next(p for p in films.soundParts if p["id"] == "music")["note"] == plainly
+        assert audio.pieces[0]["note"].endswith(f": {plainly}"), audio.pieces[0]["note"]
+        audio.setKind("music")
+        assert audio.part["error"] == plainly
+        seen = [view.statusText, films.statusText, card["statusText"], audio.pieces[0]["note"], audio.part["error"],
+                *(p["note"] for p in films.soundParts)]  # fmt: skip
+        assert not [s for s in seen if "llama" in s or "ConnectTimeout" in s], seen
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_downloads_step_changes_its_one_card_and_row_in_place(qapp):
+    """Design.md, Д9.8: «Подборка»'s cards, «Установки»' rows and an open repository's variants were Repeaters over
+    lists given anew at each step of a download - once a second, the settings window open or not (its pages stay
+    made) -, and each step made every card, row and variant again: with 12 cards and 7 installs some 1100 items and
+    41-54 ms of the window's thread a step. Now they are rows that change in place: a step makes no item - its card's
+    line, its row's progress and its variant's line follow it in the items they had -; a pause, an install that comes
+    or goes leave the others' items as they were; the buttons still act. Real QML, no screen."""
+    from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, QObject
+
+    from app.ui.main import QuickApp
+
+    gemma = "ggml-org/gemma-4-E4B-it-GGUF"
+
+    def job(n, name, repo, quant, status, **more):
+        return {"id": f"j{n}", "repo": repo, "quant": quant, "name": name, "model_id": f"m{n}", "status": status,
+                "done_bytes": 0, "total_bytes": 8_590_000_000, "percent": 0.0, "error": "", "trial": {}, "files": [],
+                **more}  # fmt: skip
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.install_jobs_list = [
+            job(1, "Gemma 4 E4B Q8_0", gemma, "Q8_0", "downloading", done_bytes=2_147_500_000, percent=25.0),
+            job(2, "Other Q4_K_M", "org/Other-GGUF", "Q4_K_M", "paused", done_bytes=1_000_000_000),
+            job(3, "Done Q4_K_M", "org/Done-GGUF", "Q4_K_M", "done", percent=100.0),
+        ]
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, sheet = app.install_view, window.findChild(QObject, "installSheet")
+        window.resize(1400, 900)
+        window.show()
+        app.openUi("install-models")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and len(view.catalog) == 2
+                   and len(view.jobs) == 3)  # fmt: skip
+        window.grabWindow()
+        tabs = item_named(sheet, "installTabs")
+
+        def marked():
+            for item in items_below(sheet):
+                item.setProperty("before", True)
+
+        def made():
+            """The sheet's items made since `marked` (those its changes put away are gone first); not the tabs': their
+            words count the installs going («Установки (2)»), made anew when the count changes."""
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            QApplication.processEvents()
+            window.grabWindow()
+            for item in items_below(tabs):
+                item.setProperty("before", True)
+            return [item for item in items_below(sheet) if not item.property("before")]
+
+        def stepped(done):
+            marked()
+            send(app, "install.progress", {"id": "j1", "done_bytes": done, "total_bytes": 8_590_000_000,
+                                           "speed": 21_700_000})  # fmt: skip
+            return made()
+
+        def card_line():
+            card = next(r for r in view.catalog if r["repo"] == gemma)
+            return f"{card['offer']} — {card['job']['line']}"
+
+        # «Подборка»: the card's line and its button's glow follow the step in their own items
+        line = item_saying(sheet, card_line())
+        button = item_named(sheet, "installRecommended_gemma-4-e4b")
+        assert line is not None and button.property("percent") == 25.0
+        assert stepped(4_295_000_000) == []  # on the old code: both cards and the three rows made anew
+        assert line.property("text") == "Q8_0 · 8,0 ГБ — 50 % · 4,3 ГБ из 8,6 ГБ · 21,7 МБ/с · ещё ≈ 3 мин"
+        assert item_named(sheet, "installRecommended_gemma-4-e4b") is button and button.property("percent") == 50.0
+        assert item_saying(tabs, "Установки (1)") is not None
+        # its «Пауза»: the hub asked, the card says so in the same items (its button's word changes letter by letter)
+        marked()
+        click(window, item_named(sheet, "installRecommended_gemma-4-e4b_pause"))
+        wait_until(lambda: not app.bg.busy and view.jobs[0]["status"] == "paused")
+        assert client.install_calls[-1] == ("pause", "j1")
+        made()
+        assert line.property("before") and item_named(sheet, "installRecommended_gemma-4-e4b") is button
+        assert line.property("text") == card_line() and "на паузе" in card_line()
+        assert item_named(sheet, "installRecommended_gemma-4-e4b_resume").isVisible()
+
+        # «Установки»: «Продолжить» on the row, then a step - its progress in its own items, the others' as they were
+        view.setTab("jobs")
+        window.grabWindow()
+        progress = item_saying(sheet, view.jobs[0]["progress"])
+        assert progress is not None
+        marked()
+        click(window, item_named(sheet, "installAct_resume_j1"))
+        wait_until(lambda: not app.bg.busy and view.jobs[0]["status"] == "queued")
+        assert client.install_calls[-1] == ("resume", "j1")
+        made()
+        assert progress.property("before") and progress.property("text") == view.jobs[0]["progress"]
+        assert stepped(6_442_500_000) == []
+        assert view.jobs[0]["percent"] == 75.0 and progress.property("text") == view.jobs[0]["progress"]
+        assert progress.property("text").startswith("6,4 ГБ из 8,6 ГБ · 21,7 МБ/с")
+        assert item_named(sheet, "installAct_pause_j1").isVisible()  # its buttons as its state: downloading
+        assert item_saying(tabs, "Установки (1)") is not None
+        # an install that comes: its row alone is made; one that goes: nothing is
+        marked()
+        send(app, "install.changed", {"job": job(4, "New Q4_K_M", "org/New-GGUF", "Q4_K_M", "queued")})
+        new = made()
+        assert new and item_saying(sheet, "New Q4_K_M") in new and progress.property("before"), new
+        assert item_saying(tabs, "Установки (2)") is not None and view.jobs[0]["id"] == "j4"
+        marked()
+        send(app, "install.forgotten", {"id": "j4"})
+        assert made() == [] and item_saying(sheet, "New Q4_K_M") is None
+        assert progress.property("text") == view.jobs[0]["progress"] and item_saying(tabs, "Установки (1)") is not None
+
+        # the repository open: its variant's line and glow follow the step in their own items too
+        view.openRepo(gemma)
+        wait_until(lambda: not app.bg.busy and len(view.variants) == 2)
+        window.grabWindow()
+        variant = next(v for v in view.variants if v["key"] == "Q8_0")
+        hint = item_saying(sheet, variant["job"]["line"])
+        glow = item_named(sheet, "installVariant_Q8_0")
+        assert hint is not None and glow.property("percent") == 75.0
+        assert stepped(7_516_250_000) == []
+        variant = next(v for v in view.variants if v["key"] == "Q8_0")
+        assert hint.property("text") == variant["job"]["line"] and variant["job"]["line"].startswith("88 % · 7,5 ГБ")
+        assert item_named(sheet, "installVariant_Q8_0") is glow and glow.property("percent") == 87.5
+        view.closeRepo()
+
+        # the settings closed: their pages stay made, and a step makes none of them again
+        QMetaObject.invokeMethod(sheet, "close")
+        wait_until(lambda: (window.grabWindow(), not sheet.property("opened"))[1])
+        assert stepped(8_000_000_000) == []
+        assert view.jobs[0]["percent"] == 93.1 and round(listed(app)["install"]["percent"], 1) == 93.1
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_settings_rows_more_opens_by_the_keys_as_by_the_mouse(qapp):
+    """Design.md, Д4.6б: a settings row's «Подробнее» (SettingRow) opened by the mouse alone - Tab went past it, the
+    longer word under it was not there for the keys or a screen reader (З32: what only the mouse finds), while
+    FoldNote's «Подробнее» took the keys since Д4.6. Now one MoreLink for both: Tab reaches it, Space opens the word,
+    Enter folds it, a click still does; it says «Скрыть» while open and is a button to a reader. Real QML, real key
+    presses, no screen."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1200, 800)
+        window.show()
+        app.openUi("settings-look")
+        settings = window.findChild(QObject, "settingsWindow")
+        wait_until(lambda: settings.property("opened"))
+        window.grabWindow()
+        links = [i for i in items_below(settings.property("contentItem"))
+                 if i.objectName() == "rowMore" and i.isVisible()]  # fmt: skip
+        assert links, "no row with «Подробнее» on «Вид»"
+        link = links[0]
+        whole = item_named(link.parentItem().parentItem(), "rowMoreText")
+        assert link.property("text") == "Подробнее" and not whole.isVisible()
+
+        for _ in range(60):  # Tab after Tab from where the window put the focus: «Подробнее» is one of its stops
+            if link.hasActiveFocus():
+                break
+            QTest.keyClick(window, Qt.Key.Key_Tab)
+        assert link.hasActiveFocus(), "Tab never reached «Подробнее»"  # the old: a Text and a MouseArea, no stop
+        QTest.keyClick(window, Qt.Key.Key_Space)
+        wait_until(lambda: whole.isVisible())
+        assert link.property("text") == "Скрыть" and whole.property("text")
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        wait_until(lambda: not whole.isVisible())
+        assert link.property("text") == "Подробнее"
+        click(window, link)  # the mouse as before
+        wait_until(lambda: whole.isVisible())
         assert quick.warnings == []
     finally:
         quick.close()

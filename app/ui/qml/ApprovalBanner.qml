@@ -19,8 +19,10 @@ Item {
     height: card.implicitHeight
     visible: opacity > 0
     opacity: wanted ? 1 : 0
-    transform: Translate { y: banner.wanted ? 0 : -12; Behavior on y { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } } }
-    Behavior on opacity { NumberAnimation { duration: 160 } }
+    // on its way out it takes no click and no key: else the next mode's switch under it lost its click (Д1.5)
+    enabled: wanted
+    transform: Translate { y: banner.wanted ? 0 : -12; Behavior on y { NumberAnimation { duration: Theme.move.slow; easing.type: Easing.OutCubic } } }
+    Behavior on opacity { NumberAnimation { duration: Theme.move.slow } }
 
     function follow() {
         const next = Approvals.card

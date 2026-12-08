@@ -12,7 +12,7 @@ AbstractButton {
     implicitWidth: 30
     implicitHeight: 30
     hoverEnabled: true
-    background: Rectangle { radius: 6; color: button.hovered ? button.hoverColour : "transparent" }
+    background: Rectangle { radius: Theme.radius.md; color: button.hovered ? button.hoverColour : "transparent" }
     contentItem: Item {
         Icon { anchors.centerIn: parent; name: button.iconName; tint: button.hovered ? button.hoverTint : button.tint }
     }

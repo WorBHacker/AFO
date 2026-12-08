@@ -3,7 +3,8 @@ import QtQuick.Controls.Basic
 import QtQuick.Dialogs
 
 // The window (D36): its own title bar, chats or projects on the left, the conversation and the composer (or the
-// project: its overview or a file), a 26px status bar.
+// project: its overview or a file). No status bar (Design.md, Д3.1): its readings are said once each - the machine and
+// the hub at the bottom of the navigator, what goes on in the title bar's capsule.
 // Drawn by the CPU through Qt Quick's software scene graph (D3).
 Window {
     id: root
@@ -33,161 +34,202 @@ Window {
         function onCloseWindow() { root.close() }
     }
 
-    Sidebar {
-        id: sidebar
-        objectName: "sidebar"
-        width: Math.max(200, Math.min(App.sidebarWidth, root.width - 480))  // the main area keeps 480px
-        height: parent.height - statusBar.height
-        onThemeMenuRequested: (anchor) => themeMenu.openAt(anchor)
-        onSettingsRequested: settingsSheet.open()
-        onChatMenuRequested: (chatId, at) => chatMenu.openFor(chatId, at)
-        onProjectMenuRequested: (anchor) => projectMenu.openBelow(anchor)
-        onAddProjectRequested: folderDialog.open()
-    }
+    onWidthChanged: regrow.restart()
+    onHeightChanged: regrow.restart()
 
-    // the sidebar's right edge moves left and right (2026-10-28, the user's word); a double click: the usual width
-    MouseArea {
-        id: sidebarGrip
-        objectName: "sidebarGrip"
-        z: 3
-        x: sidebar.width - 4
-        width: 8
-        height: sidebar.height
-        hoverEnabled: true
-        cursorShape: Qt.SizeHorCursor
-        property real startX
-        property int startWidth
-        onPressed: (mouse) => { startX = mapToItem(null, mouse.x, 0).x; startWidth = sidebar.width }
-        onPositionChanged: (mouse) => {
-            if (pressed) App.setSidebarWidth(startWidth + (mapToItem(null, mouse.x, 0).x - startX))
-        }
-        onDoubleClicked: App.setSidebarWidth(0)
-        Rectangle {
-            x: 3
-            width: 2
-            height: parent.height
-            visible: sidebarGrip.containsMouse || sidebarGrip.pressed
-            color: Theme.p.accent
-        }
-        ToolTip.visible: containsMouse && !pressed
-        ToolTip.delay: 800
-        ToolTip.text: qsTr("Потяните влево или вправо. Двойной щелчок — обычная ширина")
-    }
-
+    // what the window shows under its popups: the ground, the navigator, the work. Drawn by graphics, the popups' live
+    // glass blurs it (Design.md, Д7.2, LiveGlass.qml) - this and not the whole window, whose popups' layer would look
+    // at itself
     Item {
-        id: main
-        x: sidebar.width
-        width: parent.width - sidebar.width
-        height: parent.height - statusBar.height
-        // the bars over a chat's composer: what the conversation and the approval card leave them
-        readonly property real bars: (sandboxBar.visible ? sandboxBar.height : 0) + (folderBar.visible ? folderBar.height : 0)
-                                     + (goalBar.visible ? goalBar.height : 0) + (tasksBar.visible ? tasksBar.height : 0)
+        id: content
+        objectName: "windowContent"
+        anchors.fill: parent
 
-        TitleBar {
-            id: titleBar
-            width: parent.width
-            onSearchRequested: palette.open()
-            onFeedRequested: feedSheet.open()
-            onApprovalsRequested: waitingPopup.open()
-            onAgentsRequested: agentsSheet.open()
+        // the ground (Design.md, Д1.2): plum with soft spots, one picture for the theme and the window's size
+        // (ground.py); a resize stretches the last one and asks for a new one once it is over. The title bar and the
+        // side panel's glass show it; the work area covers it
+        Image {
+            id: ground
+            objectName: "ground"
+            anchors.fill: parent
+            property size madeFor
+            source: madeFor.width > 0 ? "image://ground/" + (Theme.dark ? "dark" : "light") : ""
+            sourceSize: madeFor
+            cache: false
+            smooth: true
+            Component.onCompleted: madeFor = Qt.size(root.width, root.height)
+            Timer {
+                id: regrow
+                interval: 300
+                onTriggered: ground.madeFor = Qt.size(root.width, root.height)
+            }
         }
-        ChatView {
-            visible: App.mode === "chats" || App.showProjectChat
-            reserve: approvalBanner.visible ? approvalBanner.height + 10 : 0
-            y: titleBar.height
-            width: parent.width
-            height: Math.max(0, parent.height - titleBar.height - composer.height - main.bars)
-        }
-        TasksBar {
-            id: tasksBar
-            visible: (App.mode === "chats" || App.showProjectChat) && Tasks.shown
-            anchors.bottom: goalBar.visible ? goalBar.top : sandboxBar.visible ? sandboxBar.top : folderBar.visible
-                            ? folderBar.top : composer.top
-            width: parent.width
-            onBoardRequested: tasksSheet.open()
-        }
-        GoalBar {
-            id: goalBar
-            visible: (App.mode === "chats" || App.showProjectChat) && Goal.shown
-            anchors.bottom: sandboxBar.visible ? sandboxBar.top : folderBar.visible ? folderBar.top : composer.top
-            width: parent.width
-            // the conversation keeps 160px and the bar takes 45% of the window at most: the rest of it scrolls (2026-11-27)
-            room: Math.min(parent.height * 0.45, parent.height - titleBar.height - composer.height - 160
-                           - (sandboxBar.visible ? sandboxBar.height : 0) - (folderBar.visible ? folderBar.height : 0)
-                           - (tasksBar.visible ? tasksBar.height : 0))
-        }
-        SandboxBar {
-            id: sandboxBar
-            visible: (App.mode === "chats" || App.showProjectChat) && Sandbox.active
-            anchors.bottom: folderBar.visible ? folderBar.top : composer.top
-            width: parent.width
-            onReviewRequested: sandboxSheet.open()
-        }
-        ChatFolderBar {  // what Claude Code made in a chat with no project (31.7)
-            id: folderBar
-            visible: (App.mode === "chats" || App.showProjectChat) && ChatFolder.shown
-            anchors.bottom: composer.top
-            width: parent.width
-        }
-        AgentView {
-            visible: App.mode === "agent"
-            y: titleBar.height
-            width: parent.width
-            height: parent.height - titleBar.height
-            reserveTop: approvalBanner.visible ? approvalBanner.height + 10 : 0
-        }
-        StudioView {  // 48.7а: pictures and videos
-            visible: App.mode === "studio"
-            y: titleBar.height
-            width: parent.width
-            height: parent.height - titleBar.height
-        }
-        ProjectView {
-            visible: App.mode === "projects" && !App.showProjectChat
-            y: titleBar.height
-            width: parent.width
-            height: parent.height - titleBar.height - (terminalPanel.visible ? terminalPanel.height : 0)
-            onAddRequested: folderDialog.open()
-            onSettingsRequested: projectSheet.open()
-            onCardEditRequested: (text, draft) => cardSheet.openWith(text, draft)
-            onExportRequested: (anchor) => { Projects.loadExport(); exportMenu.openAt(anchor) }
-        }
-        TerminalPanel {
-            id: terminalPanel
-            visible: App.mode === "projects" && !App.showProjectChat && Projects.currentId !== "" && Terminals.panelOpen
-            anchors.bottom: parent.bottom
-            width: parent.width
-            height: Math.min(Terminals.panelHeight, parent.height - titleBar.height - 160)
-        }
-        Composer {
-            id: composer
-            visible: App.mode === "chats" || App.showProjectChat
-            anchors.bottom: parent.bottom
-            width: parent.width
-            onModelMenuRequested: (anchor) => modelMenu.openAt(anchor)
-            onEffortMenuRequested: (anchor) => effortMenu.openAt(anchor)
-            onProjectMenuRequested: (anchor) => chatProjectMenu.openAt(anchor)
-            onContextRequested: contextSheet.open()
-            onFillRequested: modelsSheet.openAtContext(App.modelId)
-        }
-        // the open chat's requests: a card over the top of its conversation (D38)
-        ApprovalBanner {
-            id: approvalBanner
-            z: 2
-            column: Math.min(780, parent.width - 48)
-            x: (parent.width - width) / 2
-            y: titleBar.height + 10
-            // down to the bars over the composer: a goal's, the tasks', the sandbox's, the folder's (2026-11-27)
-            room: parent.height - y - composer.height - main.bars - 10
-            onFinished: composer.focusInput()
-        }
-    }
 
-    StatusBar {
-        id: statusBar
-        anchors.bottom: parent.bottom
-        width: parent.width
-        onBudgetsRequested: budgetsSheet.open()
+        Sidebar {
+            id: sidebar
+            objectName: "sidebar"
+            width: Math.max(App.sidebarMin, Math.min(App.sidebarWidth, root.width - 480))  // the main area keeps 480px
+            height: parent.height
+            onThemeMenuRequested: (anchor) => themeMenu.openAt(anchor)
+            onSettingsRequested: settingsWindow.showSettings()
+            onChatMenuRequested: (chatId, at) => chatMenu.openFor(chatId, at)
+            onProjectMenuRequested: (anchor) => projectMenu.openBelow(anchor)
+            onAddProjectRequested: folderDialog.open()
+        }
+
+        // the sidebar's right edge moves left and right (2026-10-28, the user's word); a double click: the usual width
+        MouseArea {
+            id: sidebarGrip
+            objectName: "sidebarGrip"
+            z: 3
+            x: sidebar.width - 4
+            width: 8
+            height: sidebar.height
+            hoverEnabled: true
+            cursorShape: Qt.SizeHorCursor
+            property real startX
+            property int startWidth
+            onPressed: (mouse) => { startX = mapToItem(null, mouse.x, 0).x; startWidth = sidebar.width }
+            onPositionChanged: (mouse) => {
+                if (pressed) App.setSidebarWidth(startWidth + (mapToItem(null, mouse.x, 0).x - startX))
+            }
+            onDoubleClicked: App.setSidebarWidth(0)  // the mode shown: each has its own width (Д3.3)
+            Rectangle {
+                x: 3
+                width: 2
+                height: parent.height
+                visible: sidebarGrip.containsMouse || sidebarGrip.pressed
+                color: Theme.p.accent
+            }
+            ToolTip.visible: containsMouse && !pressed
+            ToolTip.delay: 800
+            ToolTip.text: qsTr("Потяните влево или вправо. Двойной щелчок — обычная ширина")
+        }
+
+        Item {
+            id: main
+            x: sidebar.width
+            width: parent.width - sidebar.width
+            height: parent.height
+            // the bars over a chat's composer: what the conversation and the approval card leave them
+            readonly property real bars: (sandboxBar.visible ? sandboxBar.height : 0) + (folderBar.visible ? folderBar.height : 0)
+                                         + (goalBar.visible ? goalBar.height : 0) + (tasksBar.visible ? tasksBar.height : 0)
+
+            // the work area (Д1.2): a solid colour under the chat, the agent, the Studio and the project - no spot
+            // there
+            Rectangle {
+                objectName: "workArea"
+                y: titleBar.height
+                width: parent.width
+                height: parent.height - titleBar.height
+                color: Theme.p.window
+            }
+            TitleBar {
+                id: titleBar
+                width: parent.width
+                onSearchRequested: palette.open()
+                onActivityRequested: activityList.open()
+            }
+            ChatView {
+                id: chatView
+                // drawn by graphics (Design.md, Д7.2) the conversation runs on under the input's card, seen blurred
+                // through its glass; its last message still ends above the input. Not under a bar over the input
+                readonly property real underInput: main.bars > 0 ? 0 : composer.underCard
+                visible: App.mode === "chats" || App.showProjectChat
+                reserve: approvalBanner.visible ? approvalBanner.height + 10 : 0
+                bottomMargin: 24 + underInput  // ChatView's own 24 and the card's room
+                y: titleBar.height
+                width: parent.width
+                height: Math.max(0, parent.height - titleBar.height - composer.height - main.bars + underInput)
+            }
+            TasksBar {
+                id: tasksBar
+                visible: (App.mode === "chats" || App.showProjectChat) && Tasks.shown
+                anchors.bottom: goalBar.visible ? goalBar.top : sandboxBar.visible ? sandboxBar.top : folderBar.visible
+                                ? folderBar.top : composer.top
+                width: parent.width
+                onBoardRequested: tasksSheet.open()
+            }
+            GoalBar {
+                id: goalBar
+                visible: (App.mode === "chats" || App.showProjectChat) && Goal.shown
+                anchors.bottom: sandboxBar.visible ? sandboxBar.top : folderBar.visible ? folderBar.top : composer.top
+                width: parent.width
+                // the conversation keeps 160px and the bar takes 45% of the window at most: the rest of it scrolls
+                // (2026-11-27)
+                room: Math.min(parent.height * 0.45, parent.height - titleBar.height - composer.height - 160
+                               - (sandboxBar.visible ? sandboxBar.height : 0) - (folderBar.visible ? folderBar.height : 0)
+                               - (tasksBar.visible ? tasksBar.height : 0))
+            }
+            SandboxBar {
+                id: sandboxBar
+                visible: (App.mode === "chats" || App.showProjectChat) && Sandbox.active
+                anchors.bottom: folderBar.visible ? folderBar.top : composer.top
+                width: parent.width
+                onReviewRequested: sandboxSheet.open()
+            }
+            ChatFolderBar {  // what Claude Code made in a chat with no project (31.7)
+                id: folderBar
+                visible: (App.mode === "chats" || App.showProjectChat) && ChatFolder.shown
+                anchors.bottom: composer.top
+                width: parent.width
+            }
+            AgentView {
+                visible: App.mode === "agent"
+                y: titleBar.height
+                width: parent.width
+                height: parent.height - titleBar.height
+                reserveTop: approvalBanner.visible ? approvalBanner.height + 10 : 0
+            }
+            StudioView {  // 48.7а: pictures and videos
+                visible: App.mode === "studio"
+                y: titleBar.height
+                width: parent.width
+                height: parent.height - titleBar.height
+                // its form stands in the navigator's empty room (Д4.1), in the Studio's own points
+                side: Qt.rect(-sidebar.width, sidebar.roomTop - y, sidebar.width, sidebar.roomBottom - sidebar.roomTop)
+            }
+            ProjectView {
+                visible: App.mode === "projects" && !App.showProjectChat
+                y: titleBar.height
+                width: parent.width
+                height: parent.height - titleBar.height - (terminalPanel.visible ? terminalPanel.height : 0)
+                onAddRequested: folderDialog.open()
+                onSettingsRequested: projectSheet.open()
+                onCardEditRequested: (text, draft) => cardSheet.openWith(text, draft)
+                onExportRequested: (anchor) => { Projects.loadExport(); exportMenu.openAt(anchor) }
+            }
+            TerminalPanel {
+                id: terminalPanel
+                visible: App.mode === "projects" && !App.showProjectChat && Projects.currentId !== "" && Terminals.panelOpen
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: Math.min(Terminals.panelHeight, parent.height - titleBar.height - 160)
+            }
+            Composer {
+                id: composer
+                visible: App.mode === "chats" || App.showProjectChat
+                conversation: chatView
+                anchors.bottom: parent.bottom
+                width: parent.width
+                onModelMenuRequested: (anchor) => modelMenu.openAt(anchor)
+                onEffortMenuRequested: (anchor) => effortMenu.openAt(anchor)
+                onProjectMenuRequested: (anchor) => chatProjectMenu.openAt(anchor)
+                onContextRequested: contextSheet.open()
+                onFillRequested: modelsSheet.openAtContext(App.modelId)
+            }
+            // the open chat's requests: a card over the top of its conversation (D38)
+            ApprovalBanner {
+                id: approvalBanner
+                z: 2
+                column: Math.min(780, parent.width - 48)
+                x: (parent.width - width) / 2
+                y: titleBar.height + 10
+                // down to the bars over the composer: a goal's, the tasks', the sandbox's, the folder's (2026-11-27)
+                room: parent.height - y - composer.height - main.bars - 10
+                onFinished: composer.focusInput()
+            }
+        }
     }
 
     // ---------- menus, panels, dialogs ----------
@@ -264,36 +306,40 @@ Window {
     }
     CommandPalette { id: palette }
     BudgetsSheet { id: budgetsSheet }
-    SettingsSheet { id: settingsSheet }
-    // the settings' categories: each a sheet of its own, its arrow back to the list (2026-11-05)
-    SettingsLookSheet { id: settingsLook; backTo: settingsSheet }
-    SettingsModelsSheet { id: settingsModels; backTo: settingsSheet }
-    SettingsAgentSheet { id: settingsAgent; backTo: settingsSheet }
-    SettingsStartupSheet { id: settingsStartup; backTo: settingsSheet }
-    SettingsTraySheet { id: settingsTray; backTo: settingsSheet }
-    SettingsHubSheet { id: settingsHub; backTo: settingsSheet }
-    SettingsTransferSheet { id: settingsTransfer; backTo: settingsSheet }
-    SettingsAboutSheet { id: settingsAbout; backTo: settingsSheet }
+    // the settings: one window in the middle, its sections on the left in this order (Design.md, Д2.1)
+    SettingsWindow {
+        id: settingsWindow
+        SettingsLookSheet { id: settingsLook }
+        SettingsModelsSheet { id: settingsModels }
+        ConnectionsSheet { id: connectionsSheet }
+        SettingsAgentSheet { id: settingsAgent }
+        SettingsStartupSheet { id: settingsStartup }
+        SettingsHubSheet { id: settingsHub }
+        SettingsTransferSheet { id: settingsTransfer }
+        SettingsAboutSheet { id: settingsAbout }
+        // nested pages (Д2.4): opened from their section or from elsewhere, an arrow leads back to the section
+        ModelsSheet { id: modelsSheet; backTo: settingsModels }
+        InstallSheet { id: installSheet; backTo: settingsModels }
+        WizardSheet { id: wizardSheet; backTo: settingsModels }
+        ProgramsSheet { id: programsSheet; backTo: settingsAgent }
+        AgentAccessSheet { id: accessSheet; backTo: settingsAgent }
+        CheckSheet { id: checkSheet; backTo: settingsHub }
+        TransferSheet { id: transferSheet; backTo: settingsTransfer }
+    }
     FeedSheet { id: feedSheet }
-    WaitingPopup { id: waitingPopup }
+    // what is asked of the person, and the capsule's list: under the capsule, in one place (Д3.2, Д3.5)
+    WaitingPopup { id: waitingPopup; anchor: titleBar.capsule }
+    ActivityPopup { id: activityList; anchor: titleBar.capsule }
     AgentsSheet { id: agentsSheet }
-    ConnectionsSheet { id: connectionsSheet }
     ProjectSheet { id: projectSheet }
     ContextSheet { id: contextSheet }
     CardSheet { id: cardSheet }
-    ProgramsSheet { id: programsSheet }
-    ModelsSheet { id: modelsSheet }
     MemorySheet { id: memorySheet }
-    AgentAccessSheet { id: accessSheet }
     SandboxSheet { id: sandboxSheet }
     TasksSheet { id: tasksSheet }
     GoalSheet { id: goalSheet }
     ProvingSheet { id: provingSheet }
-    InstallSheet { id: installSheet }
-    WizardSheet { id: wizardSheet }
-    CheckSheet { id: checkSheet }
-    TransferSheet { id: transferSheet }
-    NewProgramPopup { held: wizardSheet.opened }
+    NewProgramPopup { held: wizardSheet.opened; anchor: titleBar.capsule }
     ComputerFrame {}  // the agent at the desktop: its frame and «Стоп» (D41)
     RenameDialog { id: renameDialog }
     ConfirmDialog {}
@@ -319,12 +365,12 @@ Window {
         target: App
         function onUiRequested(what) {
             if (what === "budgets") budgetsSheet.open()
-            else if (what === "settings") settingsSheet.open()
+            else if (what === "settings") settingsWindow.showSettings()
             else if (what === "settings-look") settingsLook.open()
             else if (what === "settings-models") settingsModels.open()
             else if (what === "settings-agent") settingsAgent.open()
             else if (what === "settings-startup") settingsStartup.open()
-            else if (what === "settings-tray") settingsTray.open()
+            else if (what === "settings-tray") settingsStartup.open()  // «Трей и видеокарта» is in «Запуск и трей» (Д2.3)
             else if (what === "settings-hub") settingsHub.open()
             else if (what === "settings-transfer") settingsTransfer.open()
             else if (what === "settings-about") settingsAbout.open()
@@ -333,6 +379,7 @@ Window {
             else if (what === "agents") agentsSheet.open()
             else if (what === "programs") programsSheet.open()
             else if (what === "model-settings") modelsSheet.openFor("")
+            else if (what === "model-roles") modelsSheet.openFor("*")  // the general row: the roles (Н4)
             else if (what === "install-models") installSheet.open()
             else if (what === "draw") App.setMode("studio")  // «Студия» (48.7а)
             else if (what === "setup") wizardSheet.open()
@@ -378,7 +425,7 @@ Window {
     Shortcut { sequence: "Ctrl+Shift+A"; onActivated: waitingPopup.open() }
     Shortcut { sequence: "Ctrl+Shift+G"; onActivated: agentsSheet.open() }
     Shortcut { sequence: "Ctrl+Shift+K"; onActivated: connectionsSheet.open() }
-    Shortcut { sequence: "Ctrl+,"; onActivated: settingsSheet.open() }
+    Shortcut { sequence: "Ctrl+,"; onActivated: settingsWindow.showSettings() }
     Shortcut { sequence: "F2"; enabled: App.currentId !== ""; onActivated: renameDialog.openFor(App.currentId) }
     Shortcut { sequence: "Ctrl+Shift+U"; onActivated: App.unloadLocal() }
 

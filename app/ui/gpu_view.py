@@ -18,6 +18,7 @@ WHERE = {
     "kept": N_("на видеокарте"),
     "card": N_("на видеокарте — переключатель выключен"),
 }
+MOVED = ("moved", "waits")  # on the integrated graphics by AFO's hand: «Вернуть как было» gives them back
 WHY = {
     "person": N_("вы так выбрали"),
     "windows": N_("часть Windows"),
@@ -71,8 +72,16 @@ class GpuView(QObject):
 
     @Property(list, notify=changed)
     def programs(self) -> list:
-        """With one adapter the hub looks at the card too (after 45.5), but nothing moves: no list to choose in."""
-        return program_rows(self._state.get("programs") or []) if self.available else []
+        """With one adapter the hub looks at the card too (after 45.5), but nothing moves: no list to choose in -
+        only the programs moved before (the integrated graphics turned off since), so «Вернуть как было» is there
+        for them (the settings' audit, Н54)."""
+        listed = self._state.get("programs") or []
+        return program_rows(listed if self.available else [p for p in listed if p.get("where") in MOVED])
+
+    @Property(int, notify=changed)
+    def movedCount(self) -> int:
+        """The programs AFO moved to the integrated graphics, waiting for their restart or not."""
+        return sum(1 for p in self._state.get("programs") or [] if p.get("where") in MOVED)
 
     @Property(str, notify=changed)
     def summary(self) -> str:
@@ -80,8 +89,12 @@ class GpuView(QObject):
         if not self._state or not self.possible:
             return ""
         if not self.available:
-            return tr("Встроенной графики рядом с видеокартой нет — переводить программы некуда.")
-        moved = [p for p in self._state.get("programs") or [] if p.get("where") in ("moved", "waits")]
+            text = tr("Встроенной графики рядом с видеокартой нет — переводить программы некуда.")
+            if self.movedCount:
+                text += " " + tr("Переведённых раньше: {n} — вернуть их можно кнопкой «Вернуть как было».",
+                                 n=self.movedCount)  # fmt: skip
+            return text
+        moved = [p for p in self._state.get("programs") or [] if p.get("where") in MOVED]
         waits = sum(1 for p in moved if p.get("where") == "waits")
         text = tr("Встроенная: {integrated} · видеокарта: {card}", integrated=self._state.get("integrated", ""),
                   card=self._state.get("card", ""))  # fmt: skip
@@ -109,8 +122,19 @@ class GpuView(QObject):
 
     @Slot(bool)
     def setOn(self, on: bool) -> None:
-        self.app._call(lambda: self.app.client.set_gpu(on), self._set,
-                       lambda e: self.app.show_error(tr("Не вышло: {error}", error=e)))  # fmt: skip
+        """The switch shows what the hub keeps: refused, not answered, no hub or an empty answer - it stays as it was
+        (the settings' audit, Н9; since Д0.3а a switch does not flip itself at the click)."""
+
+        def done(state: dict[str, Any]) -> None:
+            self._set(state)
+            if not state:
+                self.changed.emit()
+
+        def failed(error: Exception) -> None:
+            self.changed.emit()
+            self.app.show_error(tr("Не вышло: {error}", error=error))
+
+        self.app.call_or_fail(lambda: self.app.client.set_gpu(on), done, failed)
 
     @Slot(str, str)
     def choose(self, exe: str, where: str) -> None:

@@ -93,13 +93,22 @@ def test_a_way_back_that_stopped_at_a_held_file_says_what_went_back_and_what_did
     assert (repo / "README.md").read_text(encoding="utf-8") == "# Проект\n" and not (repo / "мусор.txt").exists()
 
 
-def test_the_refs_of_goals_no_longer_kept_go(repo):
+def test_the_refs_of_goals_no_longer_kept_go(repo, caplog):
+    """The refs of the goals named go; the others stay - another AFO's on the same project too (the settings' audit,
+    Н50). A ref git refuses to remove (its .lock left behind) is said in the log, and the others go all the same."""
     checkpoints.save(repo, "g1", "start")
     checkpoints.save(repo, "g1", "stage-1")
     checkpoints.save(repo, "g2", "start")
-    assert checkpoints.prune(repo, {"g2"}) == ["refs/localchat/goals/g1/stage-1", "refs/localchat/goals/g1/start"]
+    assert checkpoints.prune(repo, {"g1"}) == ["refs/localchat/goals/g1/stage-1", "refs/localchat/goals/g1/start"]
     assert list(refs(repo)) == ["refs/localchat/goals/g2/start"]
+    assert checkpoints.prune(repo, set()) == [] and list(refs(repo)) == ["refs/localchat/goals/g2/start"]
+    checkpoints.save(repo, "g2", "stage-1")
+    (repo / ".git" / "refs" / "localchat" / "goals" / "g2" / "stage-1.lock").write_bytes(b"")  # a git that died
+    with caplog.at_level("WARNING", logger="hub.checkpoints"):
+        assert checkpoints.prune(repo, {"g2"}) == ["refs/localchat/goals/g2/start"]
+    assert list(refs(repo)) == ["refs/localchat/goals/g2/stage-1"]
+    assert any("refs/localchat/goals/g2/stage-1" in r.getMessage() for r in caplog.records)
     plain = repo.parent / "plain"
     plain.mkdir()
-    assert checkpoints.prune(plain, set()) == []  # not a git project: nothing to do
+    assert checkpoints.prune(plain, {"g2"}) == []  # not a git project: nothing to do
     run_git(repo, "status")  # the repository is well

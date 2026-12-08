@@ -129,6 +129,7 @@ class Programs(QObject):
         self._offer = 0
         self._pending: list[dict[str, Any]] = []
         self._access: dict[str, Any] = {"needed": False, "permissions": []}
+        self._deciding: dict[str, str | None] = {}  # program id -> the decision last clicked, while one is on its way
 
     # ================= properties for QML =================
 
@@ -159,7 +160,11 @@ class Programs(QObject):
             return tr("Хаб ещё не искал программы")
         allowed = sum(1 for p in self._programs if p.get("decision") == "allow" and visible(p))
         when = tr("Последний поиск — {time}. ", time=local_time(self._scanned_at)[-5:]) if self._scanned_at else ""
-        return when + tr("Агенту разрешено программ: {count}. Не решённая — то же, что запрещённая.", count=allowed)
+        return when + tr(
+            "Агенту разрешено программ: {count}. Не решённую агент без вас не трогает — откроет, только спросив; в "
+            "режиме «Полный» он управляет любой, кроме запрещённых.",
+            count=allowed,
+        )
 
     @Property(bool, notify=changed)
     def empty(self) -> bool:
@@ -196,7 +201,9 @@ class Programs(QObject):
         self.app._call(lambda: self.app.client.programs(), self._show, lambda _e: None)
 
     def _show(self, answer: dict[str, Any]) -> None:
-        self._programs = answer.get("programs") or []
+        deciding = dict(self._deciding)  # a choice still on its way shows as clicked, not as the hub had it before
+        self._programs = [{**p, "decision": deciding[p["id"]], "fresh": False} if p.get("id") in deciding else p
+                          for p in answer.get("programs") or []]  # fmt: skip
         self._scanning = bool(answer.get("scanning"))
         self._scanned_at = answer.get("scanned_at") or self._scanned_at
         self._error = answer.get("error") or ""
@@ -262,19 +269,35 @@ class Programs(QObject):
 
     @Slot(str, str)
     def decide(self, program_id: str, decision: str) -> None:
-        """allow / deny / "" (not decided). The list shows it at once; if the hub refuses, it is read again."""
+        """allow / deny / "" (not decided). The list shows it at once; if the hub refuses, it is read again. One call
+        per program at a time (the settings' audit, Н42 a: two quick clicks raced on the window's pool, and the hub
+        could keep the first): a click while one is on its way is sent when it answers - the last one only."""
         value = decision or None
         self._programs = [
             {**p, "decision": value, "fresh": False} if p["id"] == program_id else p for p in self._programs
         ]
         self._refresh()
         self._ask()
+        if program_id in self._deciding:
+            self._deciding[program_id] = value
+        else:
+            self._send_decision(program_id, value)
 
-        def failed(error: Exception) -> None:
+    def _send_decision(self, program_id: str, value: str | None) -> None:
+        self._deciding[program_id] = value
+
+        def done(_result: Any) -> None:
+            wanted = self._deciding.pop(program_id, value)
+            if wanted != value:  # clicked again meanwhile
+                self._send_decision(program_id, wanted)
+
+        def failed(error: Exception) -> None:  # what waited was a choice made on a list the hub did not take
+            self._deciding.pop(program_id, None)
             self.app.show_error(tr("Решение не сохранено: {error}", error=error))
             self.load()
 
-        self.app._call(lambda: self.app.client.decide_program(program_id, value), None, failed)
+        if not self.app._call(lambda: self.app.client.decide_program(program_id, value), done, failed):
+            self._deciding.pop(program_id, None)
 
     @Slot(str)
     def later(self, program_id: str) -> None:

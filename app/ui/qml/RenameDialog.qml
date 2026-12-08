@@ -19,42 +19,39 @@ Popup {
     modal: true
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-    Overlay.modal: Rectangle { color: Theme.dark ? Qt.rgba(0.02, 0.02, 0.03, 0.55) : Qt.rgba(0.1, 0.1, 0.12, 0.22) }
+    Overlay.modal: Rectangle { color: Theme.p.scrim }
     onOpened: {
         title.text = App.chatTitle(chatId)
         title.selectAll()
         title.forceActiveFocus()
     }
     function save() {
+        if (title.text.trim() === "") return  // Enter in an empty field, as the button: a chat keeps a title
         App.renameChat(chatId, title.text)
         close()
     }
 
-    background: Rectangle {
-        radius: 10
-        color: Theme.p.popup
-        border.color: Theme.p.hairline_strong
-        SoftShadow { corner: 10 }
-    }
+    background: Frosted { popup: dialog }
     contentItem: Column {
-        spacing: 14
+        spacing: Theme.gap.xl2
         Text {
             text: qsTr("Переименовать чат")
             color: Theme.p.text
             font.family: Theme.uiFont
-            font.pixelSize: 16
+            font.pixelSize: Theme.font.xl
             font.weight: Font.DemiBold
         }
         Field {
             id: title
+            objectName: "renameTitle"
             width: dialog.availableWidth
             onAccepted: dialog.save()
         }
         Row {
             anchors.right: parent.right
-            spacing: 8
+            spacing: Theme.gap.md
             PlainButton { text: qsTr("Отмена"); onClicked: dialog.close() }
-            PlainButton { kind: "primary"; text: qsTr("Сохранить"); enabled: title.text.trim() !== ""; onClicked: dialog.save() }
+            PlainButton { kind: "primary"; text: qsTr("Сохранить"); waitsFor: title; onClicked: dialog.save() }
         }
     }
 }

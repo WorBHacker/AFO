@@ -18,7 +18,8 @@ is asked for its tools every WATCH_S while no call of the hub's is at work in it
 or got no answer. The program gone (the SDK closes its streams quietly: «Connection closed») or no answer in
 PROBE_WAIT_S - the server is «unresponsive»: its tools leave new chats, the session is closed (a hung program ended),
 and the hub starts it again once, in the server's own queue; a server lost again soon after such a start waits for
-the user's «restart».
+the user's «restart». A server reached by its address is not asked every WATCH_S - only once after a call that
+failed or got no answer (ВО83).
 
 Events: mcp.status {server, state, detail, tools} - not kept in the feed; state: starting | ready | error (it did not
 start) | unresponsive (it was ready; detail - why) | stopped.
@@ -36,11 +37,14 @@ import sqlite3
 import subprocess
 import time
 from typing import Any
+from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
-from . import approvals
+from common.i18n import tr
+
+from . import approvals, cancelling
 from .db import Database, utc_now
 from .events import EventBus
-from .secret_filter import clean
+from .secret_filter import MASK, clean, redact
 
 log = logging.getLogger("hub.mcp_client")
 
@@ -60,6 +64,9 @@ PROBE_WAIT_S = 20.0  # no answer to that question for this long: it does not ans
 # a server the hub itself started again is started again by itself only once it has worked this long: one that dies at
 # every start is not started in a loop
 STEADY_S = 300.0
+# a question to a server - a call, the watcher's look - or a start of it again, still going this long after its cancel
+# (told again meanwhile: anyio now and then takes one for its own, ВО89), is left behind
+LEFT_S = 5.0
 LOST = "unresponsive"  # mcp.status's state of a server that was ready and is gone or silent
 OUTPUT_CHARS = 30_000
 SECRET_ENV = "mcp_env."  # the secret store keeps a server's environment as JSON: "mcp_env.<server>"
@@ -100,6 +107,52 @@ def closed_world(annotations: Any) -> bool:
     return next((hints[k] for k in ("openWorldHint", "open_world_hint") if hints.get(k) is not None), True) is False
 
 
+SECRET_FLAG = re.compile(r"-{1,2}[A-Za-z0-9_.-]*(?:key|token|secret|pass|auth)[A-Za-z0-9_.-]*", re.IGNORECASE)
+LIKE_A_KEY = re.compile(r"(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{16,}")
+
+
+def masked(server: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """The server with what may be a key in its command or address cut out, and how many (the settings' audit, Н60:
+    a file of settings and the feed got the command as it was, and the patterns of keys miss most of what a command
+    holds): the argument after a flag named like a key (`--api-key 9f8a…`, `--token=…`), whatever its letters; in
+    an address - its user and password, every value of its query, a part of its path that mixes letters and digits
+    over 16 characters; and what the patterns of keys find anywhere."""
+    cut = 0
+
+    def hidden(text: str) -> str:
+        nonlocal cut
+        text, found = redact(text)
+        cut += found
+        return text
+
+    if server["transport"] == "http":
+        parts = urlsplit(server["command"])
+        netloc = parts.netloc
+        if "@" in netloc:
+            netloc, cut = f"{MASK}@{netloc.rsplit('@', 1)[1]}", cut + 1
+        path = []
+        for piece in parts.path.split("/"):
+            if LIKE_A_KEY.fullmatch(piece):
+                piece, cut = MASK, cut + 1
+            path.append(piece)
+        query = []
+        for name, value in parse_qsl(parts.query, keep_blank_values=True):
+            query.append(f"{name}={MASK if value else ''}")
+            cut += bool(value)
+        address = urlunsplit((parts.scheme, netloc, "/".join(path), "&".join(query), parts.fragment))
+        return {**server, "command": hidden(address)}, cut
+    args, after_flag = [], False
+    for arg in server["args"]:
+        flag, eq, value = arg.partition("=")
+        if after_flag:
+            arg, cut = MASK, cut + 1
+        elif eq and SECRET_FLAG.fullmatch(flag) and value:
+            arg, cut = f"{flag}={MASK}", cut + 1
+        after_flag = not eq and bool(SECRET_FLAG.fullmatch(arg))
+        args.append(hidden(arg))
+    return {**server, "command": hidden(server["command"]), "args": args}, cut
+
+
 def target_text(server: dict[str, Any]) -> str:
     if server["transport"] == "http":
         return server["command"]
@@ -124,20 +177,26 @@ def get_server(conn: sqlite3.Connection, name: str) -> dict[str, Any] | None:
 
 
 def check_server(data: dict[str, Any]) -> dict[str, Any]:
+    """`target` - the command as one line, or the address; `argv` - the command as its program and arguments (a file
+    of settings, the settings' audit Н70: a line with a quote or a final backslash is not split back the same)."""
     name = str(data.get("name") or "").strip().lower()
     if len(name) > NAME_CHARS or not NAME.fullmatch(name):
-        raise McpError(f"the name: latin letters and digits, parted by - or _, up to {NAME_CHARS}")
+        raise McpError(tr("имя: латинские буквы и цифры, через «-» или «_», не длиннее {count} знаков",
+                          count=NAME_CHARS))  # fmt: skip
+    argv = data.get("argv")
+    if isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv) and argv[0].strip():
+        return {"name": name, "transport": "stdio", "command": argv[0], "args": argv[1:]}
     target = str(data.get("target") or "").strip()
     if not target:
-        raise McpError("a command that starts the server, or its address")
+        raise McpError(tr("нужна команда, которая запускает сервер, или его адрес"))
     if target.startswith(("http://", "https://")):
         if any(c.isspace() for c in target):
-            raise McpError("an address has no spaces")
+            raise McpError(tr("в адресе не бывает пробелов"))
         return {"name": name, "transport": "http", "command": target, "args": []}
     try:
         parts = shlex.split(target, posix=False)
     except ValueError as exc:
-        raise McpError(f"the command does not parse: {exc}") from exc
+        raise McpError(tr("команду не разобрать: {error}", error=exc)) from exc
     parts = [p[1:-1] if len(p) > 1 and p[0] == p[-1] == '"' else p for p in parts]
     return {"name": name, "transport": "stdio", "command": parts[0], "args": parts[1:]}
 
@@ -152,7 +211,7 @@ def check_env(text: str) -> dict[str, str]:
         key, sep, value = line.partition("=")
         key = key.strip()
         if not sep or not ENV_NAME.fullmatch(key):
-            raise McpError(f"not KEY=value: {key[:40]!r}")
+            raise McpError(tr("строка не вида ИМЯ=значение: «{line}»", line=key[:40]))
         env[key] = value.strip()
     return env
 
@@ -163,7 +222,7 @@ def add_server(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]
         conn.execute("INSERT INTO mcp_servers (name, transport, command, args) VALUES (?, ?, ?, ?)",
                      (server["name"], server["transport"], server["command"], json.dumps(server["args"])))  # fmt: skip
     except sqlite3.IntegrityError as exc:
-        raise McpError(f"a server named «{server['name']}» exists already") from exc
+        raise McpError(tr("сервер «{name}» уже есть", name=server["name"])) from exc
     return get_server(conn, server["name"])
 
 
@@ -184,7 +243,7 @@ def tool_classes(conn: sqlite3.Connection, server: str) -> dict[str, str]:
 
 def set_tool_class(conn: sqlite3.Connection, server: str, tool: str, cls: str) -> None:
     if cls not in CLASSES:
-        raise McpError(f"a class: {', '.join(CLASSES)}")
+        raise McpError(tr("класс — одно из {kinds}", kinds=", ".join(CLASSES)))
     conn.execute(
         "INSERT INTO mcp_tool_classes (server, tool, class, set_at) VALUES (?, ?, ?, ?) ON CONFLICT (server, tool)"
         " DO UPDATE SET class = excluded.class, set_at = excluded.set_at",
@@ -199,6 +258,12 @@ def _first_error(exc: BaseException) -> BaseException:
 
 
 # ---------------------------------------------------------------- the sessions
+
+
+async def _cut_when(closing: asyncio.Event, scope: Any) -> None:
+    """The session's anyio cancel scope cancelled once the hub closes it (`_hold`, problem 156 Ф4)."""
+    await closing.wait()
+    scope.cancel()
 
 
 class McpServers:
@@ -226,9 +291,7 @@ class McpServers:
     async def stop(self) -> None:
         await asyncio.gather(*(self.disconnect(name) for name in list(self._held)))
         left = list(self._retries.values())  # none is: a lost server stays held until it is started again or closed
-        for retry in left:
-            retry.cancel()
-        await asyncio.gather(*left, return_exceptions=True)
+        await cancelling.ended(*left, limit_s=LEFT_S)
         self._retries.clear()
 
     # --- the environment: in the secret store, never shown back ---
@@ -278,7 +341,14 @@ class McpServers:
                     *, again: bool = True) -> None:  # fmt: skip
         """A server's session, open until the hub closes it (`closing`) - or until the server is lost (`_watch`):
         then it is said, and started again once (`again`: not a session that is itself such a start, until it has
-        worked for STEADY_S)."""
+        worked for STEADY_S).
+
+        (Problem 156, Ф4) `closing` cuts the session wherever it waits - its handshake, its first list of tools, the
+        watch - through an anyio cancel scope: the SDK's shutdown (stdin closed, a grace, the program's tree ended) is
+        shielded from that, and goes through whole. «Close it» was seen only by the watch over a ready session: a
+        server that never answered its handshake was cancelled as a task after 10 s (`_disconnect`) - a cancel that
+        shield does not hold - and its session and hung program were left behind."""
+        import anyio
         from mcp.client import Client
         from mcp.client.stdio import StdioServerParameters
 
@@ -293,26 +363,31 @@ class McpServers:
             else:  # the SDK's safe environment (PATH, the user's folders), with the server's own keys - not the hub's
                 target = StdioServerParameters(command=server["command"], args=server["args"],
                                                env=self.env(name) or None)  # fmt: skip
-            async with Client(target, read_timeout_seconds=CALL_TIMEOUT_S) as client:
-                listed = await client.list_tools()
-                self._tools[name] = [
-                    {"tool": t.name, "name": tool_name(name, t.name), "description": t.description or "",
-                     "schema": t.input_schema or {"type": "object", "properties": {}},
-                     "default": default_class(t.annotations), "closed": closed_world(t.annotations)}
-                    for t in getattr(listed, "tools", listed)
-                ]  # fmt: skip
-                self._classes[name] = await self._db.acall(lambda conn: tool_classes(conn, name))
-                self._clients[name] = client
-                self._register(name)
-                await self._say(name, "ready")
-                ready.set()
-                since = time.monotonic()
-                lost = await self._watch(server, client, closing, look)
-                if lost and not closing.is_set():  # said before the session closes: the SDK waits for a stopped
-                    # program to end, and a Mac's waits seconds (SIGTERM waits for SIGCONT; SIGKILL after its 2 s) -
-                    # the silent server's tools were in new chats meanwhile (the macOS plan, M1.7)
-                    await self._out(name, lost)
-                    said = True
+            with anyio.CancelScope() as scope:
+                cut = asyncio.ensure_future(_cut_when(closing, scope))
+                try:
+                    async with Client(target, read_timeout_seconds=CALL_TIMEOUT_S) as client:
+                        listed = await client.list_tools()
+                        self._tools[name] = [
+                            {"tool": t.name, "name": tool_name(name, t.name), "description": t.description or "",
+                             "schema": t.input_schema or {"type": "object", "properties": {}},
+                             "default": default_class(t.annotations), "closed": closed_world(t.annotations)}
+                            for t in getattr(listed, "tools", listed)
+                        ]  # fmt: skip
+                        self._classes[name] = await self._db.acall(lambda conn: tool_classes(conn, name))
+                        self._clients[name] = client
+                        self._register(name)
+                        await self._say(name, "ready")
+                        ready.set()
+                        since = time.monotonic()
+                        lost = await self._watch(server, client, closing, look)
+                        if lost and not closing.is_set():  # said before the session closes: the SDK waits for a
+                            # stopped program to end, and a Mac's waits seconds (SIGTERM waits for SIGCONT; SIGKILL
+                            # after its 2 s) - the silent server's tools were in new chats meanwhile (M1.7)
+                            await self._out(name, lost)
+                            said = True
+                finally:
+                    cut.cancel()
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # a server that does not start, or breaks: said, never a crash of the hub
@@ -338,14 +413,13 @@ class McpServers:
         a call of the hub's is at work in it: a server of one thread answers nobody meanwhile, and that call's own
         end tells what became of it. '' - the hub closes the session; else why the server is lost: its program
         ended (the SDK's «Connection closed»), or no answer in PROBE_WAIT_S. A server reached by its address is not
-        watched (WATCH_S): its session waits for the hub's «close», as before."""
-        name = server["name"]
-        if server["transport"] != "stdio":
-            await closing.wait()
-            return ""
+        polled (WATCH_S): a moment without the network would end a session that works again once it is back - it is
+        asked once after a call that failed or got no answer (ВО83: a hung one stayed «ready» for good, each call
+        waiting out its whole time)."""
+        name, polled = server["name"], server["transport"] == "stdio"
         while True:
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(look.wait(), WATCH_S)
+                await asyncio.wait_for(look.wait(), WATCH_S if polled else None)
             if closing.is_set():
                 return ""
             look.clear()
@@ -358,9 +432,9 @@ class McpServers:
                                              return_when=asyncio.FIRST_COMPLETED)  # fmt: skip
             finally:
                 closed.cancel()
-                if not asking.done():
-                    asking.cancel()
-                await asyncio.gather(asking, return_exceptions=True)  # its end, whatever it is, is read below
+                # told again until it ends (ВО89: a cancel lost held the watcher for good, the server «ready»); its
+                # end, whatever it is, is read below - one left behind is a server that does not answer
+                await cancelling.ended(asking, limit_s=LEFT_S)
             if closing.is_set():
                 return ""
             if asking not in done or asking.cancelled():
@@ -406,8 +480,8 @@ class McpServers:
         retry = self._retries.get(name)
         if retry is not None and retry is not asyncio.current_task():  # not the start again that asks for this
             del self._retries[name]
-            retry.cancel()  # it waits for this turn, or for its session's tools: neither is its to wait for now
-            await asyncio.gather(retry, return_exceptions=True)
+            # it waits for this turn, or for its session's tools: neither is its to wait for now (told again, ВО89)
+            await cancelling.ended(retry, limit_s=LEFT_S)
         held = self._held.pop(name, None)
         self._clients.pop(name, None)
         for t in self._tools.pop(name, []):
@@ -417,13 +491,25 @@ class McpServers:
         task, closing, look = held
         closing.set()
         look.set()  # the watcher's wait ends at once
-        try:
-            await asyncio.wait_for(task, 10)
-        except BaseException:
-            task.cancel()
+        # («доделки» П4) a cancel said to the caller - a start again cut by the hub's stop - was swallowed here, and
+        # the start went on to start the server anew: it goes on to the caller now, once the session has ended. Its
+        # end is waited for all the same - the SDK's shutdown is bounded, it ends a program that does not end; cut
+        # by a cancel, it left a hung server's program running and the session held by its pipe
+        cancelled: asyncio.CancelledError | None = None
+        loop = asyncio.get_running_loop()
+        until = loop.time() + 10
+        while not task.done() and (left := until - loop.time()) > 0:
+            try:
+                await asyncio.wait({task}, timeout=left)
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+        if not task.done():  # cancelled, and told again until it ends (ВО89: wait_for waited for it for good)
+            await cancelling.ended(task, limit_s=LEFT_S)
         self.status.pop(name, None)
         await self._bus.publish("mcp.status", {"server": name, "state": "stopped", "detail": "", "tools": 0},
                                 persist=False)  # fmt: skip
+        if cancelled is not None:
+            raise cancelled
 
     def _register(self, server: str) -> None:
         """The approval queue shows and asks each tool as its class says."""
@@ -491,9 +577,7 @@ class McpServers:
             finally:
                 stopping.cancel()
             if calling not in done:
-                calling.cancel()
-                with contextlib.suppress(BaseException):
-                    await calling
+                await cancelling.ended(calling, limit_s=LEFT_S)  # told again until it ends (ВО89)
                 if cancel is not None and cancel.is_set():
                     return "not run: the user stopped the run", True
                 suspect = True

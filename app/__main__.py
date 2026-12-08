@@ -1,8 +1,9 @@
 """App entry point: `python -m app` opens the chat window, which finds the hub or starts it (D2, D3); one AFO at a
 time (43.1: a second start shows the first window), `--tray` starts it in the tray (Windows' login).
 
-The window is Qt Quick drawn by the CPU (app/ui, D3). `--smoke` builds the window without connecting and exits:
-a check that the GUI starts.
+The window is Qt Quick, drawn as app/ui/graphics.py chooses at the start (Design.md, Д6: the processor unless the
+screens hang on an integrated graphics, or the person's word). `--smoke` builds the window without connecting and
+exits: a check that the GUI starts.
 """
 
 from __future__ import annotations
@@ -23,9 +24,9 @@ from common.paths import data_paths
 from hub.secret_filter import clean
 
 from .single import Single, ask_running, hold
-from .ui import brand, translator
+from .ui import brand, graphics, translator
 from .ui.hitches import HitchWatch
-from .ui.main import QuickApp, use_software_rendering
+from .ui.main import QuickApp
 
 APP_ID = "AFO.App"  # the taskbar's group: the window's, and the installer's shortcuts' (installer/afo.iss)
 
@@ -53,7 +54,11 @@ def main(argv: list[str] | None = None) -> int:
     if sys.platform == "win32":
         # the taskbar groups the window as AFO, not as python.exe
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
-    use_software_rendering()
+    # what draws the window (Design.md, Д6): the one AFO reads and keeps the mark of a window that never drew (Д6.3)
+    root = paths.root if lock is not None else None
+    adapters = graphics.found_adapters()
+    drawing = graphics.choose(QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat), root, adapters)
+    graphics.use(drawing)
     app = QApplication(sys.argv[:1])  # QtWidgets for the tray icon and its menu (D21); QML runs on it
     app.setApplicationName("AFO")
     app.setWindowIcon(brand.icon())
@@ -66,6 +71,9 @@ def main(argv: list[str] | None = None) -> int:
     log.info("language: %s", language)
     hidden = args.tray and QSystemTrayIcon.isSystemTrayAvailable()  # no tray: the window, or AFO could not be found
     quick = QuickApp(app, paths, connect=not args.smoke, hidden=hidden)
+    if drawing.index >= 0 and root is not None:  # drawn by graphics: its mark from its showing to its first frame
+        graphics.FirstFrame(quick.window, root, drawing.way)
+    quick.controller.use_drawing(drawing, adapters)  # «Отрисовка» says it; a fall is told once (Д6.3, Д6.4)
     if single is not None:
         quick.single = single
         single.asked.connect(quick.asked)

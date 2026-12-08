@@ -126,6 +126,21 @@ class GpuProbe:
                 "util_pct": stats["utilization"], "temp_c": None, "unified": True}  # fmt: skip
 
 
+class StillCard:
+    """The card of a hub that does not look at the real one's work (HubSettings.real_gpu off - the tests, Т2): its name
+    and memory as they are, its load nothing - a game or a video on the person's card does not hold the tests' trials
+    and installs (recommendation О3)."""
+
+    def __init__(self) -> None:
+        self._probe: GpuProbe | None = None
+
+    def sample(self) -> dict[str, Any] | None:
+        if self._probe is None:
+            self._probe = GpuProbe()
+        found = self._probe.sample()
+        return None if found is None else {**found, "util_pct": 0}
+
+
 class _MemoryStatusEx(ctypes.Structure):
     _fields_ = [
         ("dwLength", ctypes.c_ulong),

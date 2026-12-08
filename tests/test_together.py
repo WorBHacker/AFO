@@ -39,6 +39,7 @@ from hub.chat import Limits
 from hub.claude_code import ClaudeCodeProvider
 from hub.events import matches
 from hub.gateway import GatewayError
+from hub.gateway.base import Model, StreamEvent
 from hub.gateway.openai_compat import OpenAICompatProvider
 from hub.projects import get_project
 from hub.settings import LLAMA_SWAP_URL_ENV, PORT_ENV
@@ -410,6 +411,64 @@ def test_a_stream_that_breaks_tells_the_window_to_come_back_for_what_it_missed(s
     assert "1013" in caplog.text, "the window must have been told to try again"
 
 
+def test_the_window_is_on_line_again_only_after_what_it_missed(served):
+    """«План исправлений мелочей», step О4: back after a break, the window's thread said «на связи» as soon as it had
+    asked for what it missed - before the hub replayed it. The window then took every answer still shown as going for
+    one the hub lost, and «Ответ прервался» could flash for an answer whose `chat.done` was a moment behind. Now the
+    link is up with the hub's `hub.subscribed`, sent after the replay: the events stored meanwhile come first."""
+    db = served.app.state.db
+    token = db.call(lambda conn: create_client(conn, "outside", cloud=False))
+    made = served.http.post("/v1/conversations", headers={"Authorization": f"Bearer {token}"}, json={"title": ""})
+    cid = made.json()["id"]
+    seen = []  # the events and the link's ups and downs, in the order the window heard them
+    thread = EventThread(f"ws://127.0.0.1:{served.server.config.port}/v1/events", token)
+    thread.event.connect(lambda e: seen.append(e["type"]), Qt.ConnectionType.DirectConnection)
+    thread.connected.connect(seen.append, Qt.ConnectionType.DirectConnection)
+    thread.start()
+    try:
+        wait(lambda: True in seen)
+        say(served, "hub.listening", {})
+        wait(lambda: "hub.listening" in seen)
+        db.call(lambda conn: conn.execute("ALTER TABLE conversations RENAME TO conversations_away"))
+        say(served, "chat.done", {"conversation_id": cid, "message_id": 1})  # the hub breaks the stream (1013)
+        wait(lambda: False in seen, timeout=5)
+        db.call(lambda conn: conn.execute("ALTER TABLE conversations_away RENAME TO conversations"))
+        say(served, "chat.done", {"conversation_id": cid, "message_id": 2})  # stored while the window is away
+        wait(lambda: seen.count("chat.done") == 2 and seen.count(True) == 2, timeout=10)
+    finally:
+        thread.stop()
+    assert seen[seen.index(False) :] == [False, "chat.done", "chat.done", True]  # the old code: True first
+
+
+def test_a_hub_that_never_says_it_has_subscribed_the_window_is_on_line_all_the_same(monkeypatch):
+    """Step О4's spare: a hub that sends no `hub.subscribed` (one older than the window) - the link is up a few seconds
+    after the window asked for its events, not never. A real WebSocket server on 127.0.0.1 that only says hello."""
+    from websockets.sync.server import serve
+
+    from app import events as app_events
+
+    monkeypatch.setattr(app_events, "SUBSCRIBED_WAIT_S", 0.5)
+
+    def old_hub(ws):
+        ws.send(json.dumps({"type": "hub.hello", "payload": {"last_event_id": 0}}))
+        with suppress(Exception):
+            for _message in ws:  # the subscription heard, never answered
+                pass
+
+    with serve(old_hub, "127.0.0.1", 0) as server:
+        port = server.socket.getsockname()[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        links = []
+        thread = EventThread(f"ws://127.0.0.1:{port}/v1/events", "t")
+        thread.connected.connect(links.append, Qt.ConnectionType.DirectConnection)
+        thread.start()
+        try:
+            wait(lambda: links, timeout=5)
+        finally:
+            thread.stop()
+    assert links == [True]
+
+
 def test_the_window_subscribes_to_every_event_the_hub_sends_for_it():
     """TOPICS is kept by hand, and what it misses never arrives, without a word: `history.changed` did not, and
     «История файла» stood still. A new event: a topic for it in app/events.py, or a place in this list, with why."""
@@ -499,6 +558,82 @@ def test_an_answer_the_server_stopped_midway_is_said_to_be_broken_off(served, br
     assert whole["usage"]["stop_reason"] == "stop" and "оборван" not in presenter.answer_meta(whole["usage"])
 
 
+def test_a_connection_that_broke_midway_keeps_what_was_written(served, broke_off):  # noqa: F811
+    """The «Чаты» audit, Ч13: the connection to the model's server broke in the middle of an answer - a network that
+    dropped, a server that fell. Only a stream closed cleanly was «оборван»; a broken one was the provider's error:
+    what the model had written was lost, the chat showed an error under a question with no answer. Now what came is
+    kept as a broken-off answer, and «Продолжить» writes it on. A connection that broke before the first word is the
+    provider's failure as before (the spare model may answer)."""
+    from app import presenter
+
+    served.app.state.gateway.register(OpenAICompatProvider("cut", broke_off.url))
+    assert served.http.post("/v1/models/sync").status_code == 200
+    cid = served.http.post("/v1/conversations", json={}).json()["id"]
+    broke_off.torn = True
+    token = (data_paths().tokens / "app.token").read_text(encoding="utf-8")
+    with window_listening(served, token) as (events, _links):
+        body = {"content": "Скажи привет", "model_id": "cut/coder"}
+        assert served.http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
+        wait(lambda: of_kind(events, "chat.done") or of_kind(events, "chat.error"), timeout=10)
+        assert not of_kind(events, "chat.error"), of_kind(events, "chat.error")[-1]["payload"]["detail"]
+        done = of_kind(events, "chat.done")[-1]["payload"]
+    assert done["stop_reason"] == "broken_off" and not done["cancelled"]
+    saved = served.wait_idle(cid, timeout=5)["messages"][-1]
+    assert [b["text"] for b in saved["content"] if b["type"] == "text"] == [BrokeOff.PIECE]
+    assert "ответ оборван" in presenter.answer_meta(saved["usage"])
+
+    broke_off.torn, broke_off.whole, broke_off.piece = False, True, "вет!"
+    assert served.http.post(f"/v1/conversations/{cid}/continue", json={}).status_code == 202
+    messages = served.wait_idle(cid, timeout=10)["messages"]
+    assert "".join(b["text"] for m in messages[1:] for b in m["content"] if b["type"] == "text") == "Привет!"
+
+    broke_off.torn, broke_off.piece = True, ""  # it broke before a word came
+    other = served.http.post("/v1/conversations", json={}).json()["id"]
+    with window_listening(served, token) as (events, _links):
+        body = {"content": "Ещё", "model_id": "cut/coder"}
+        assert served.http.post(f"/v1/conversations/{other}/messages", json=body).status_code == 202
+        wait(lambda: of_kind(events, "chat.done") or of_kind(events, "chat.error"), timeout=10)
+        assert of_kind(events, "chat.error") and not of_kind(events, "chat.done")
+
+
+@pytest.mark.parametrize("way", ["error_after", "stall"])
+def test_an_answer_cut_by_the_services_error_or_its_silence_keeps_what_was_written(served, broke_off, way,  # noqa: F811
+                                                                                  monkeypatch):  # fmt: skip
+    """The «Чаты» audit, C1 (decided as Ч13): the service's error in the middle of the stream (OpenRouter writes it
+    there), a line that is not JSON, or a socket silent past the read timeout - after the model had begun to write.
+    Only a broken connection kept what came; these were the provider's error: what the model had written was lost,
+    the chat showed an error under a question with no answer. Now what came is kept as a broken-off answer with the
+    service's words in its usage row, and «Продолжить» writes it on; the spare model answers only before a word."""
+    from app import presenter
+
+    monkeypatch.setattr(OpenAICompatProvider, "READ_TIMEOUT_S", 0.5)
+    served.app.state.gateway.register(OpenAICompatProvider("cut", broke_off.url))
+    assert served.http.post("/v1/models/sync").status_code == 200
+    cid = served.http.post("/v1/conversations", json={}).json()["id"]
+    setattr(broke_off, way, True)
+    token = (data_paths().tokens / "app.token").read_text(encoding="utf-8")
+    with window_listening(served, token) as (events, _links):
+        body = {"content": "Скажи привет", "model_id": "cut/coder"}
+        assert served.http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
+        wait(lambda: of_kind(events, "chat.done") or of_kind(events, "chat.error"), timeout=10)
+        assert not of_kind(events, "chat.error"), of_kind(events, "chat.error")[-1]["payload"]["detail"]
+        done = of_kind(events, "chat.done")[-1]["payload"]
+    assert done["stop_reason"] == "broken_off" and not done["cancelled"]
+    saved = served.wait_idle(cid, timeout=5)["messages"][-1]
+    assert [b["text"] for b in saved["content"] if b["type"] == "text"] == [BrokeOff.PIECE]
+    assert "ответ оборван" in presenter.answer_meta(saved["usage"])
+    said = BrokeOff.FAILED if way == "error_after" else "nothing came for 0.5 s"
+    assert said in saved["usage"]["provider_error"]
+    if way == "stall":
+        assert broke_off.released.wait(5), "the silent connection was kept"
+
+    setattr(broke_off, way, False)
+    broke_off.whole, broke_off.piece = True, "вет!"
+    assert served.http.post(f"/v1/conversations/{cid}/continue", json={}).status_code == 202
+    messages = served.wait_idle(cid, timeout=10)["messages"]
+    assert "".join(b["text"] for m in messages[1:] for b in m["content"] if b["type"] == "text") == "Привет!"
+
+
 @pytest.mark.parametrize("server", ["local", "cloud", "no_prefill"])
 def test_a_broken_off_answer_goes_on_in_the_same_answer(served, broke_off, server):  # noqa: F811
     """Portion 9, step 6 (DirectorIssues, recommendation Э2): an answer the server broke off could only be followed by
@@ -541,6 +676,48 @@ def test_a_broken_off_answer_goes_on_in_the_same_answer(served, broke_off, serve
     served.wait_idle(cid, timeout=10)
     turns = [(m["role"], m["content"]) for m in broke_off.bodies[-1]["messages"] if m["role"] != "system"]
     assert turns == [("user", "Скажи привет"), ("assistant", "Привет!"), ("user", "Ещё")]
+
+
+def test_a_message_after_one_that_got_no_answer_goes_as_one_turn(served, broke_off):  # noqa: F811
+    """The «Чаты» audit, Ч4: a request failed - the person's message is already stored, no answer follows it - and the
+    next request carried two user turns in a row. The Anthropic and Gemini adapters join such turns; the chat API's
+    did not, and a model whose template wants the turns to alternate refuses every later message of the chat. The
+    same after «Стоп» before the first word, and after a local model's call cut off with no text before it (the hub's
+    own note follows an answer that is not sent). Now such turns go as one, their pictures kept."""
+    from hub.gateway.openai_compat import wire_messages
+
+    served.app.state.gateway.register(OpenAICompatProvider("cut", broke_off.url))
+    assert served.http.post("/v1/models/sync").status_code == 200
+    cid = served.http.post("/v1/conversations", json={}).json()["id"]
+    broke_off.whole, broke_off.fail = True, 1
+    token = (data_paths().tokens / "app.token").read_text(encoding="utf-8")
+    with window_listening(served, token) as (events, _links):
+        body = {"content": "Раз", "model_id": "cut/coder"}
+        assert served.http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
+        failed = wait(lambda: of_kind(events, "chat.error"), timeout=10)[-1]["payload"]
+    assert "did not start" in failed["detail"]
+    served.wait_idle(cid, timeout=5)
+    body = {"content": "Два", "model_id": "cut/coder"}
+    assert served.http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
+    saved = served.wait_idle(cid, timeout=10)["messages"]
+    assert [m["role"] for m in saved] == ["user", "user", "assistant"]  # stored as they were sent (D14)
+    turns = [(m["role"], m["content"]) for m in broke_off.bodies[-1]["messages"] if m["role"] != "system"]
+    assert turns == [("user", "Раз\n\nДва")], turns  # on the old code: two user turns in a row
+
+    picture = {"media_type": "image/png", "data": "QUJD"}
+    joined = wire_messages([
+        {"role": "system", "content": "Роль."},
+        {"role": "user", "content": "Что на снимке?", "images": [picture]},
+        {"role": "system", "content": "Projects: none"},
+        {"role": "user", "content": "И ещё вопрос"},
+        {"role": "assistant", "content": "Ответ"},
+        {"role": "user", "content": "Третий"},
+        {"role": "user", "content": "", "images": [picture]},
+    ])  # fmt: skip
+    assert [m["role"] for m in joined] == ["system", "user", "assistant", "user"]
+    assert [p.get("text") or p["type"] for p in joined[1]["content"]] == [
+        "Что на снимке?", "image_url", "<context>\nProjects: none\n</context>", "И ещё вопрос"]  # fmt: skip
+    assert [p.get("text") or p["type"] for p in joined[3]["content"]] == ["Третий", "image_url"]
 
 
 def test_the_last_answer_a_goal_and_a_run_read_is_whole_after_continue(hub):  # noqa: F811
@@ -754,6 +931,143 @@ def test_a_local_models_answer_in_a_chat_with_a_project_has_a_limit(served, tmp_
     assert chat.step_tokens(8192) == 2048 and chat.step_tokens(16384) == 4096 and chat.step_tokens(200000) == 8192
 
 
+# --- the audit of the «Проекты» mode (2026-11-30), fixed 2026-12-05
+
+
+def test_a_projects_broken_or_silent_git_does_not_stop_its_chat(hub, repo, monkeypatch):  # noqa: F811
+    """Finding 1: the context a message gets (`_store_context`) asked git with no guard, after the message was kept -
+    a repository git could not read (its index cut short) made every POST …/messages a 500 with the message left in
+    the chat and the model never asked, until git was mended. So did a git that did not answer in its time (a hook
+    that hangs, a huge folder). Now the layers are built without git and say so; a model's own git_status and the
+    window's GET …/git answer in words. Real git both times: a spoilt index, then an fsmonitor hook that sleeps."""
+    from hub import projects
+    from tests.test_tools import run_chat
+
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    index = repo / ".git" / "index"
+    whole = index.read_bytes()
+    index.write_bytes(b"not an index")
+    asks = [{"id": "c1", "name": "git_status", "input": {"project": "proj"}}]
+    provider = ToolProvider([asks])
+    conv, events = run_chat(hub, provider, attach=[pid])  # the old code: ProjectError out of the POST itself
+    assert events[-1]["type"] == "chat.done", events[-1]
+    context = provider.calls[0][0][1]["content"]
+    assert "git: could not be read (git status failed:" in context and "Git: could not be read now" in context
+    told = next(m for m in provider.calls[1][0] if m["role"] == "tool")["content"]
+    assert "git status failed" in told
+    assert [m["role"] for m in hub.get(f"/v1/conversations/{conv}").json()["messages"]] == [
+        "user", "system", "assistant", "tool", "assistant"]  # fmt: skip
+    assert hub.get(f"/v1/projects/{pid}/git").status_code == 400
+
+    index.write_bytes(whole)
+    subprocess.run(["git", "-C", str(repo), "config", "core.fsmonitor", "sleep 2 #"], check=True)
+    monkeypatch.setattr(projects, "GIT_TIMEOUT_S", 1.0)  # rev-parse answers at once; status waits for the hook
+    provider.steps = [asks]
+    before = len(provider.calls)
+    with hub.websocket_connect("/v1/events", headers={**dict(hub.headers), "Host": "127.0.0.1:8765"}) as ws:
+        ws.receive_json()
+        sent = hub.post(f"/v1/conversations/{conv}/messages", json={"content": "а теперь?", "model_id": "fake/echo"})
+        assert sent.status_code == 202, sent.text
+        events = []
+        while not events or events[-1]["type"] not in ("chat.done", "chat.error"):
+            events.append(ws.receive_json())
+    assert events[-1]["type"] == "chat.done", events[-1]
+    live = provider.calls[before][0][-1]["content"]
+    assert "git: could not be read (git did not answer in 1 s" in live, live
+    told = [m for m in provider.calls[-1][0] if m["role"] == "tool"][-1]["content"]
+    assert "git did not answer in 1 s" in told, told  # the old code: TimeoutExpired, «internal error»
+    answer = hub.get(f"/v1/projects/{pid}/git")
+    assert answer.status_code == 400 and "did not answer" in answer.json()["detail"]  # the old code: 500
+
+
+def test_a_file_another_program_holds_is_said_in_words_and_the_answer_goes_on(hub, repo):  # noqa: F811
+    """Finding 2: a model's edit of a file another program held with no sharing (an antivirus, a build writing it) -
+    `changes.plan` read the file, PermissionError went up to the run: `chat.error` «internal error» at the audit;
+    since the tools' common guard, «the tool did not work: PermissionError … an error inside AFO» - which it is not.
+    A reading tool on the same file told the model «could not read». Now the write tells it the same, with the
+    reason, and the answer goes on; the window's own reading and saving of that file answer in words too, not with
+    a 500. A real program holds the file (CreateFileW, no sharing)."""
+    from tests.test_sandbox import a_program_reading
+
+    file = repo / "src" / "app.py"
+    pid, conv, provider = ch.setup_chat(hub, repo, [[{"id": "w1", "name": "edit_file", "input": edit()}]], "trusted")
+    with a_program_reading(file, shared=False):
+        ch.say(hub, conv)
+        messages = ch.finished(hub, conv)
+        assert [m["role"] for m in messages] == ["user", "system", "assistant", "tool", "assistant"]  # old: no result
+        result = ch.result_of(messages)
+        assert result["error"] and result["output"].startswith("could not read app.py: "), result
+        assert "another program may hold it" in result["output"]
+        assert len(provider.calls) == 2  # the model read the refusal and answered
+        read = hub.get(f"/v1/projects/{pid}/file", params={"path": "src/app.py"})
+        assert read.status_code == 400 and read.json()["detail"].startswith("could not read: "), read.text  # old: 500
+        saved = hub.put(f"/v1/projects/{pid}/file", json={"path": "src/app.py", "text": "x = 1\n", "base": "0" * 64})
+        assert saved.status_code == 422 and "app.py сейчас не читается" in saved.json()["detail"], saved.text  # 500
+    assert file.read_text(encoding="utf-8") == "print('hi')\nprint('new line')\n"
+    provider.steps = [[{"id": "w2", "name": "edit_file", "input": edit()}]]  # the program is gone: the same edit works
+    ch.say(hub, conv)
+    assert ch.finished(hub, conv)[-2]["content"][0]["error"] is False
+    assert file.read_text(encoding="utf-8").startswith("print('привет')")
+
+
+def test_a_read_only_file_is_refused_in_words_and_nothing_is_left_beside_it(hub, repo):  # noqa: F811
+    """Finding 4: over a file marked read-only the swap of `write_atomic` failed (four tries), and so did the removal
+    of its temporary file, which had taken the mark with the file's mode: a `.app.py.….localchat` stayed in the
+    project at every try, the editor's save, «Вернуть эту версию» and the undo of a change were a 500 with no words.
+    Now each refuses in words before anything is written - the model in its own, the window in the user's - and a
+    write that fails later leaves nothing beside the file. The mark itself is the user's: the hub does not clear it."""
+    import stat
+
+    from hub import changes
+
+    file = repo / "src" / "app.py"
+    pid, conv, provider = ch.setup_chat(hub, repo, [[{"id": "w1", "name": "edit_file", "input": edit()}]], "trusted")
+    ch.say(hub, conv)
+    assert ch.finished(hub, conv)[-2]["content"][0]["error"] is False  # a change to undo, a version to take back
+    (change,) = hub.get(f"/v1/projects/{pid}/changes").json()["changes"]
+    first = hub.get(f"/v1/projects/{pid}/history", params={"path": "src/app.py"}).json()["versions"][-1]
+    now = file.read_bytes()
+    sha = hashlib.sha256(now).hexdigest()
+    os.chmod(file, stat.S_IREAD)
+    try:
+        provider.steps = [[{"id": "w2", "name": "edit_file", "input": edit(old="print('привет')", new="print('!')")}]]
+        ch.say(hub, conv)
+        result = ch.finished(hub, conv)[-2]["content"][0]
+        assert result["error"] and result["output"].startswith("src/app.py is read-only"), result
+        saved = hub.put(f"/v1/projects/{pid}/file", json={"path": "src/app.py", "text": "x = 1\n", "base": sha})
+        assert saved.status_code == 422 and "app.py помечен «только для чтения»" in saved.json()["detail"], saved.text
+        back = hub.post(f"/v1/history/{first['id']}/restore", json={"base": sha})
+        assert back.status_code == 422 and "только для чтения" in back.json()["detail"], back.text
+        undone = hub.post(f"/v1/changes/{change['id']}/revert", json={})
+        assert undone.status_code == 409 and "только для чтения" in undone.json()["detail"], undone.text
+        with pytest.raises(PermissionError):  # marked read-only between the check and the write
+            changes.write_atomic(file, b"new")
+        assert [p.name for p in file.parent.iterdir()] == ["app.py"] and file.read_bytes() == now
+    finally:
+        os.chmod(file, stat.S_IREAD | stat.S_IWRITE)
+    assert hub.post(f"/v1/changes/{change['id']}/revert", json={}).status_code == 200  # the mark cleared: it works
+
+
+@pytest.mark.parametrize(("encoding", "written"), [("cp1251", "cp1251"), ("utf-16", "utf-16")])
+def test_a_change_of_a_file_not_in_utf8_reads_in_the_changes_as_in_its_history(hub, repo, encoding, written):  # noqa: F811
+    """Finding 6: «Изменения» showed a change of a cp1251 file as «-���» / «+����» - `GET /v1/changes/{id}` read both
+    versions as UTF-8, while «История файла» turned them into text first. The file itself was saved right. Now both
+    show a change the same way. The editor's own save of a real file in each encoding."""
+    file = repo / "win.txt"
+    file.write_bytes("привет, мир\r\n".encode(written))  # utf-16: Python writes its byte order mark
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    opened = hub.get(f"/v1/projects/{pid}/file", params={"path": "win.txt"}).json()
+    assert opened["encoding"] == encoding and opened["text"] == "привет, мир\r\n"
+    saved = hub.put(f"/v1/projects/{pid}/file", json={"path": "win.txt", "text": "привет, всем\r\n",
+                                                      "encoding": encoding, "base": opened["sha256"]})  # fmt: skip
+    assert saved.status_code == 200, saved.text
+    assert file.read_bytes().decode(written) == "привет, всем\r\n"
+    shown = hub.get(f"/v1/changes/{saved.json()['change']['id']}").json()["diff"]
+    assert "-привет, мир" in shown and "+привет, всем" in shown and "�" not in shown, shown
+    version = hub.get(f"/v1/projects/{pid}/history", params={"path": "win.txt"}).json()["versions"][0]
+    assert "+привет, всем" in hub.get(f"/v1/history/{version['id']}").json()["diff"]
+
+
 # --- an agent's chat deleted while it waits or works (2026-11-10, the user's word)
 
 
@@ -839,6 +1153,72 @@ def test_two_messages_at_once_into_one_chat_start_one_answer(served):
     assert first["role"] == "user", first
     assert isinstance(second, GatewayError) and "already has a run" in str(second), second
     assert [m["role"] for m in served.wait_idle(cid)["messages"]] == ["user", "assistant"]
+
+
+def test_a_run_and_a_message_at_once_into_one_chat_start_one_answer(served):
+    """The «Чаты» audit, noticed beside: an agent's run (`ChatService.start`) asked whether the chat was busy and
+    took it a dozen awaits later - the model's row, the budgets, the context with its git - while `send` takes it at
+    once: a message sent into the run's chat meanwhile passed, both launched, the run's stop took the message's
+    place. Now `start` takes the chat at once too, and gives it back when it does not begin."""
+    served.app.state.gateway.register(Scripted("agent", ["Раз."]))
+    assert served.http.post("/v1/models/sync").status_code == 200
+    cid = served.http.post("/v1/conversations", json={}).json()["id"]
+    chat = served.app.state.chat
+    ended = []
+
+    async def on_end(outcome):
+        ended.append(outcome.status)
+
+    async def both():
+        running = chat.start(cid, "agent/m", "задача", limits=Limits(), on_end=on_end)
+        return await asyncio.gather(running, chat.send(cid, "два", "agent/m"), return_exceptions=True)
+
+    first, second = asyncio.run_coroutine_threadsafe(both(), served.server.servers[0].get_loop()).result(10)
+    assert first is None, first
+    assert isinstance(second, GatewayError) and "already has a run" in str(second), second
+    assert [m["role"] for m in served.wait_idle(cid)["messages"]] == ["user", "assistant"]
+    wait(lambda: ended)
+    assert ended == ["done"]
+
+    async def refused():  # a run that does not begin leaves the chat free
+        with pytest.raises(GatewayError, match="not available"):
+            await chat.start(cid, "agent/nope", "задача", limits=Limits(), on_end=on_end)
+        return cid in chat.busy
+
+    assert asyncio.run_coroutine_threadsafe(refused(), served.server.servers[0].get_loop()).result(10) is False
+
+
+def test_a_message_whose_context_could_not_be_gathered_is_answered_or_told_why(hub, repo, monkeypatch):  # noqa: F811
+    """The «Чаты» audit, noticed beside: `send` stores the person's message and then gathers the projects' context;
+    anything that failed there left the message with no answer and no word of why - the request ended 500, the chat
+    showed a question and nothing under it. A README another program holds with no sharing did it on every message
+    (`context._head` passed only the projects' own errors by; a real program holds the file). Now the context is
+    gathered without what cannot be read; and a failure nobody foresaw is said under the message as the answer's
+    error, the chat free again."""
+    from hub import chat as chat_module
+    from tests.test_sandbox import a_program_reading
+
+    pid, conv, _provider = ch.setup_chat(hub, repo, [])
+    with a_program_reading(repo / "README.md", shared=False):
+        sent = hub.post(f"/v1/conversations/{conv}/messages", json={"content": "что в проекте?",
+                                                                    "model_id": "fake/echo"})  # fmt: skip
+        assert sent.status_code == 202, sent.text  # on the old code: PermissionError out of the request, 500
+        assert [m["role"] for m in ch.finished(hub, conv)] == ["user", "system", "assistant"]
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("nobody foresaw this")
+
+    other = ch.new_chat(hub, pid)
+    monkeypatch.setattr(chat_module.context, "project_layer", broken)
+    sent = hub.post(f"/v1/conversations/{other}/messages", json={"content": "а так?", "model_id": "fake/echo"})
+    assert sent.status_code == 202, sent.text
+    monkeypatch.undo()
+    assert [m["role"] for m in ch.finished(hub, other)] == ["user"]
+    said = hub.app.state.db.call(lambda conn: [json.loads(r["payload"]) for r in conn.execute(
+        "SELECT payload FROM events WHERE type = 'chat.error' ORDER BY id")])  # fmt: skip
+    assert [e["detail"] for e in said if e["conversation_id"] == other] == ["internal error"]
+    ch.say(hub, other, "ещё раз")  # the chat is free, and the next message is answered
+    assert [m["role"] for m in ch.finished(hub, other)][-1] == "assistant"
 
 
 def test_a_message_whose_files_were_not_put_leaves_the_chat_free(live):
@@ -936,6 +1316,377 @@ def test_a_claude_code_goal_cut_off_by_the_hub_stopping_goes_on_after_the_restar
         after.close()
 
 
+def test_a_batch_the_hub_stopped_under_goes_on_after_the_restart(served, monkeypatch, caplog):
+    """The agents' audit, #1: the hub's ordinary stop broke a coordinator's batch. The stop sets every answer's
+    «Стоп», the coordinator's flag is its batch's too: a task still waiting for another wrote itself «cancelled», as
+    at a person's stop, and the board of that moment became the answer to the coordinator's call. After the restart
+    the running task was finished, the waiting one never ran, and the coordinator was told «the board is your call's
+    result now» over the old board. Stage 61.5 promised the opposite; its tests set «the hub stopped» by hand. Here
+    the hub really stops and another starts on the same data: the waiting task stays waiting, the call stays open,
+    and after the restart the batch goes on to its end - the board that answers the call is the finished one."""
+    from tests.test_agents import ByTask, batch
+
+    provider = ByTask("cloudy", "cloud", {"Сделай дело": [[batch(
+        ("a", "Писатель", "долго"), ("b", "Ревьюер", "потом", ["a"]))]]}, pause=30)  # fmt: skip
+    the_next_hub_has(monkeypatch, provider)
+    served.app.state.gateway.register(provider)
+    assert served.http.post("/v1/models/sync").status_code == 200
+
+    def profile(name, tools):
+        body = {"name": name, "instructions": "Работаешь.", "model_id": "cloudy/echo", "mode": "ask", "tools": tools,
+                "project_ids": [], "max_steps": 10}  # fmt: skip
+        made = served.http.post("/v1/agents", json=body)
+        assert made.status_code == 201, made.text
+        return made.json()
+
+    profile("Писатель", [])
+    profile("Ревьюер", [])
+    boss = profile("Координатор", ["delegate_tasks"])
+    run_id = served.http.post(f"/v1/agents/{boss['id']}/runs", json={"task": "Сделай дело"}).json()["id"]
+    wait(lambda: provider.active == 1)  # task a works, b waits for it
+    with caplog.at_level(logging.ERROR):
+        served.close()  # the hub's own stop: its lifespan, `release_waiting`, `ChatService.stop`
+    assert errors_in(caplog) == []
+    with closing(sqlite3.connect(data_paths().db)) as conn:
+        board = conn.execute("SELECT task_id, status FROM delegated_tasks ORDER BY task_id").fetchall()
+        answered = conn.execute("SELECT COUNT(*) FROM messages WHERE conversation_id = ? AND role = 'tool'",
+                                (run_id,)).fetchone()[0]  # fmt: skip
+        runs = dict(conn.execute("SELECT conversation_id, status FROM agent_runs").fetchall())
+    assert board == [("a", "running"), ("b", "pending")]  # the old code: b «cancelled»
+    assert answered == 0  # the old code: the call answered with «2 tasks: 1 cancelled, 1 running»
+    assert runs[run_id] == "running"
+
+    provider.pause = 0.05
+    after = cc.LiveHub()
+    try:
+        wait(lambda: after.http.get(f"/v1/runs/{run_id}").json()["status"] in ("done", "error", "cancelled"),
+             timeout=30)  # fmt: skip
+        assert after.http.get(f"/v1/runs/{run_id}").json()["status"] == "done"
+        tasks = {t["task_id"]: t for t in after.http.get(f"/v1/runs/{run_id}/tasks").json()["tasks"]}
+        assert {k: t["status"] for k, t in tasks.items()} == {"a": "done", "b": "done"}
+        later = next(task for _, task in provider.started if task.startswith("потом"))
+        assert "[a] «Писатель»:\nответ: долго" in later  # b began after a, with what a found
+        said = [b for m in after.http.get(f"/v1/conversations/{run_id}").json()["messages"] if m["role"] == "tool"
+                for b in m["content"]]  # fmt: skip
+        assert [(b["id"], b["error"]) for b in said] == [("b1", False)]
+        assert said[0]["output"].startswith("2 tasks: 2 done.")
+    finally:
+        after.close()
+
+
+def test_a_task_given_to_one_agent_is_waited_for_after_the_restart(served, monkeypatch, caplog):
+    """The agents' audit, #5: a coordinator's delegate_task - one task for one agent - across a hub's stop. The stop
+    answered the call with «agent «X» running» (an error), and after the restart both runs went on apart: the
+    sub-run finished its work with nobody waiting for it, the coordinator was told «the hub restarted, look where you
+    stopped» and gave the same task again - done twice, paid twice. Now the call stays open at the stop, and after
+    the restart the coordinator waits for its sub-run's end and gets its answer as the call's result. The hub really
+    stops, another starts on the same data."""
+    from tests.test_agents import ByTask, delegate
+
+    provider = ByTask("cloudy", "cloud", {"Сделай дело": [[delegate("Писатель", "долго")]]}, pause=30)
+    the_next_hub_has(monkeypatch, provider)
+    served.app.state.gateway.register(provider)
+    assert served.http.post("/v1/models/sync").status_code == 200
+
+    def profile(name, tools):
+        body = {"name": name, "instructions": "Работаешь.", "model_id": "cloudy/echo", "mode": "ask", "tools": tools,
+                "project_ids": [], "max_steps": 10}  # fmt: skip
+        made = served.http.post("/v1/agents", json=body)
+        assert made.status_code == 201, made.text
+        return made.json()
+
+    profile("Писатель", [])
+    boss = profile("Координатор", ["delegate_task"])
+    run_id = served.http.post(f"/v1/agents/{boss['id']}/runs", json={"task": "Сделай дело"}).json()["id"]
+    wait(lambda: provider.active == 1)  # the sub-run works, the coordinator waits for it
+    with caplog.at_level(logging.ERROR):
+        served.close()
+    assert errors_in(caplog) == []
+    with closing(sqlite3.connect(data_paths().db)) as conn:
+        answered = conn.execute("SELECT COUNT(*) FROM messages WHERE conversation_id = ? AND role = 'tool'",
+                                (run_id,)).fetchone()[0]  # fmt: skip
+        runs = conn.execute("SELECT parent_run IS NOT NULL, status FROM agent_runs ORDER BY created_at").fetchall()
+    assert answered == 0  # the old code: answered «agent «Писатель» running», an error
+    assert runs == [(0, "running"), (1, "running")]
+
+    provider.pause = 0.05
+    after = cc.LiveHub()
+    try:
+        wait(lambda: after.http.get(f"/v1/runs/{run_id}").json()["status"] in ("done", "error", "cancelled"),
+             timeout=30)  # fmt: skip
+        assert after.http.get(f"/v1/runs/{run_id}").json()["status"] == "done"
+        (child,) = [r for r in after.http.get("/v1/runs").json()["runs"] if r["parent_run"] == run_id]
+        assert child["status"] == "done"  # one sub-run: the task was not given again
+        said = [b for m in after.http.get(f"/v1/conversations/{run_id}").json()["messages"] if m["role"] == "tool"
+                for b in m["content"]]  # fmt: skip
+        assert [(b["id"], b["error"], b["output"]) for b in said] == [
+            ("d1", False, "agent «Писатель» finished. Its answer:\nответ: долго")]  # fmt: skip
+        told = [m["content"] for m in provider.calls[-1][1] if m["role"] == "user"][-1]
+        assert "its answer is your delegate_task call's result now" in told
+    finally:
+        after.close()
+
+
+CHECKED = ("import pathlib, sys, time\n"
+           "here = pathlib.Path(sys.argv[1])\n"
+           "if (here / 'pass').exists():\n"
+           "    sys.exit(0)\n"
+           "count = here / 'count'\n"
+           "n = int(count.read_text()) + 1 if count.exists() else 1\n"
+           "count.write_text(str(n))\n"
+           "if n >= 3:  # the last round's check: it works till the test lets it end\n"
+           "    (here / f'held{n}.txt').write_text('held')\n"
+           "    until = time.monotonic() + 60\n"
+           "    while not (here / f'go{n}').exists() and time.monotonic() < until:\n"
+           "        time.sleep(0.05)\n"
+           "sys.exit(1)\n")  # fmt: skip
+
+
+def test_a_tasks_check_the_hub_stopped_under_gives_no_verdict(served, repo, tmp_path, monkeypatch, caplog):
+    """«План исправлений мелочей» A5 (A6): the hub stopped while a coordinator's task was being checked at its last
+    round. The check went on through the stop, failed (its command cut short, or ended as the hub closed) and wrote
+    the task's final «к человеку» - and after the restart the task that waited for it was «skipped». Now a check that
+    ends while the hub stops says nothing: the task stays «checking» and is checked again after the restart. And a
+    batch going on after a restart, stopped again in its check, is let go before the database closes (`stopping`).
+    The hub really stops, the next starts on the same data."""
+    from hub import agents as hub_agents
+    from tests.test_agents import ByTask, batch
+
+    (tmp_path / "check.py").write_bytes(CHECKED.encode())
+    command = tc.shell(f"& '{sys.executable}' '{tmp_path / 'check.py'}' '{tmp_path}'",
+                       f"'{sys.executable}' '{tmp_path / 'check.py'}' '{tmp_path}'")  # fmt: skip
+    provider = ByTask("fake", "local", {"Сделай дело": [[batch(
+        ("d", "Правщик", "Сделай", [], [{"command": command}]), ("e", "Правщик", "Потом", ["d"]))]]},
+        pause=0.05)  # fmt: skip
+    the_next_hub_has(monkeypatch, provider)
+    served.app.state.gateway.register(provider)
+    assert served.http.post("/v1/models/sync").status_code == 200
+    pid = served.http.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+
+    def profile(name, tools, projects):
+        body = {"name": name, "instructions": "Работаешь.", "model_id": "fake/echo", "mode": "ask", "tools": tools,
+                "project_ids": projects, "max_steps": 10}  # fmt: skip
+        made = served.http.post("/v1/agents", json=body)
+        assert made.status_code == 201, made.text
+        return made.json()
+
+    profile("Правщик", ["read_file"], [pid])
+    boss = profile("Координатор", ["delegate_tasks"], [])
+    run_id = served.http.post(f"/v1/agents/{boss['id']}/runs", json={"task": "Сделай дело"}).json()["id"]
+    card = served.wait_approval()  # the batch's checks are the user's to allow
+    served.http.post(f"/v1/approvals/{card['id']}", json={"allow": True})
+    wait(lambda: (tmp_path / "held3.txt").exists(), timeout=60)  # its last round's check works
+    stop = threading.Thread(target=served.close)
+    with caplog.at_level(logging.ERROR):
+        stop.start()
+        wait(lambda: served.app.state.chat.stopping, timeout=30)
+        (tmp_path / "go3").write_bytes(b"")  # the check ends - failed - while the hub stops
+        stop.join(60)
+
+    def board():
+        with closing(sqlite3.connect(data_paths().db)) as conn:
+            return conn.execute("SELECT task_id, status, rounds FROM delegated_tasks ORDER BY task_id").fetchall()
+
+    assert board() == [("d", "checking", 3), ("e", "pending", 0)]  # the old code: d «escalated»
+    monkeypatch.setattr(hub_agents, "STOP_WAIT_S", 1.0)  # what of a batch going on is at work: cut off soon
+    after = cc.LiveHub()  # the batch goes on: d checked again - and the hub stops again in that check
+    try:
+        wait(lambda: (tmp_path / "held4.txt").exists(), timeout=60)
+    finally:
+        with caplog.at_level(logging.ERROR):
+            after.close()
+        (tmp_path / "go4").write_bytes(b"")
+    assert errors_in(caplog) == []
+    assert board() == [("d", "checking", 3), ("e", "pending", 0)]
+
+    (tmp_path / "pass").write_bytes(b"")
+    last = cc.LiveHub()
+    try:
+        wait(lambda: last.http.get(f"/v1/runs/{run_id}").json()["status"] in ("done", "error", "cancelled"),
+             timeout=60)  # fmt: skip
+        tasks = {t["task_id"]: t["status"] for t in last.http.get(f"/v1/runs/{run_id}/tasks").json()["tasks"]}
+        assert tasks == {"d": "done", "e": "done"}  # the old code: d «escalated», e «skipped»
+    finally:
+        last.close()
+
+
+def test_the_persons_word_to_a_task_outlives_a_restart(served, monkeypatch):
+    """«План исправлений мелочей» A8 (A9): what the person writes to a running task is read before its next step - and
+    was kept in the hub's memory only. The person wrote, the hub stopped (closed, an update) before the task's next
+    step, and after the restart the task went on without the word. Now it is kept in the database (073) till the task
+    reads it. The hub really stops, the next starts on the same data."""
+
+    class Waits(Scripted):
+        """Its first request waits - the person writes and the hub stops there; then it reports."""
+
+        def __init__(self):
+            super().__init__("agent", [[("finish", {"summary": "Посчитано.", "goal_met": False})]])
+            self.waiting = threading.Event()
+
+        async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+            if not self.prompts:
+                self.prompts.append(messages)
+                self.waiting.set()
+                while not cancel.is_set():
+                    await asyncio.sleep(0.02)
+                return
+            async for event in super().stream_chat(model_ref, messages, effort, cancel, tools):
+                yield event
+
+    agent = Waits()
+    the_next_hub_has(monkeypatch, agent)
+    served.app.state.gateway.register(agent)
+    assert served.http.post("/v1/models/sync").status_code == 200
+    body = {"goal": "Посчитать строки в README", "done_when": "число строк названо", "model_id": "agent/m",
+            "autonomy": "free", "project_ids": []}  # fmt: skip
+    run_id = served.http.post("/v1/runs/autonomous", json=body).json()["id"]
+    assert agent.waiting.wait(20)
+    written = served.http.post(f"/v1/runs/{run_id}/message", json={"text": "Считай только непустые строки"})
+    assert written.json() == {"noted": True}
+    served.close()
+
+    after = cc.LiveHub()
+    try:
+        wait(lambda: after.http.get(f"/v1/runs/{run_id}").json()["status"] in ("done", "error", "cancelled"),
+             timeout=30)  # fmt: skip
+        heard = [m["content"] for m in agent.prompts[-1] if m["role"] == "user"]
+        assert len(agent.prompts) > 1 and any("Считай только непустые строки" in str(h) for h in heard), heard
+    finally:
+        after.close()
+
+
+def test_a_paused_task_is_paused_still_after_the_restart(served, monkeypatch):
+    """The agents' audit, #8: an autonomous task's pause lived in the hub's memory only. The user paused a task and
+    closed AFO (or an update restarted the hub): at the next start the task went on by itself, as any run under way -
+    with nobody having said «Продолжить». Now the pause is kept with the run: after the restart the task waits,
+    is shown paused, and goes on at the user's word. The hub really stops, another starts on the same data."""
+
+    class Waits(Scripted):
+        """Its first request waits - the task is paused and the hub stops there; then it plans and finishes."""
+
+        def __init__(self):
+            super().__init__("agent", [[PLAN], [("finish", {"summary": "Посчитано.", "goal_met": True})]])
+            self.waiting = threading.Event()
+
+        async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+            if not self.prompts:
+                self.prompts.append(messages)
+                self.waiting.set()
+                while not cancel.is_set():
+                    await asyncio.sleep(0.02)
+                return
+            async for event in super().stream_chat(model_ref, messages, effort, cancel, tools):
+                yield event
+
+    agent = Waits()
+    the_next_hub_has(monkeypatch, agent)
+    served.app.state.gateway.register(agent)
+    assert served.http.post("/v1/models/sync").status_code == 200
+    body = {"goal": "Посчитать строки в README", "done_when": "число строк названо", "model_id": "agent/m",
+            "autonomy": "free", "project_ids": []}  # fmt: skip
+    run_id = served.http.post("/v1/runs/autonomous", json=body).json()["id"]
+    assert agent.waiting.wait(20)
+    assert served.http.post(f"/v1/runs/{run_id}/pause").status_code == 202
+    served.close()
+
+    def run(where):
+        return where.http.get(f"/v1/runs/{run_id}").json()
+
+    after = cc.LiveHub()
+    try:
+        wait(lambda: any(e["payload"]["resumed"] and e["payload"]["run"]["id"] == run_id for e in after.http.get(
+            "/v1/feed", params={"types": "run.started"}).json()["events"]))  # fmt: skip
+        time.sleep(1.0)  # under way again; the old code: it has planned and finished by now
+        assert len(agent.prompts) == 1 and (run(after)["status"], run(after)["paused"]) == ("running", 1)
+        assert after.http.get(f"/v1/runs/{run_id}/plan").json()["paused"] is True
+        assert after.http.post(f"/v1/runs/{run_id}/resume").status_code == 202
+        wait(lambda: run(after)["status"] in ("done", "error", "cancelled"), timeout=30)
+        assert (run(after)["status"], run(after)["paused"]) == ("done", 0) and len(agent.prompts) > 1
+    finally:
+        after.close()
+
+
+def the_next_hub_has(monkeypatch, *providers):
+    """The hub started next in this test has these stand-in models from its start, as it has the real ones: its
+    gateway is made inside its start, before `AgentRunner.start` lets the runs go on."""
+    from hub import server as hub_server
+
+    build = hub_server.build_default_gateway
+
+    def with_them(*args, **kwargs):
+        gateway = build(*args, **kwargs)
+        for provider in providers:
+            gateway.register(provider)
+        return gateway
+
+    monkeypatch.setattr(hub_server, "build_default_gateway", with_them)
+
+
+def test_a_runs_limits_go_on_counting_after_the_hub_restarts(served, repo, monkeypatch):
+    """The agents' audit, #10: a run the hub stopped in the middle of went on after the restart with its limits from
+    zero, and what it had spent till the stop was written nowhere (`_record_end` left before the write). A run with a
+    limit of four steps, stopped after two, made four more. Now its steps and money till the stop are kept, and it
+    goes on within what is left. The hub really stops, another starts on the same data."""
+
+    class Reading:
+        """Reads a file at every request; at its third it waits - the hub stops there - and then reads on."""
+
+        name = "reader"
+
+        def __init__(self):
+            self.models = [Model("reader/m", "reader", "m", "Reader", "local", {}, {"input": 1000.0,
+                                                                                     "output": 1000.0})]  # fmt: skip
+            self.asked = 0
+            self.waiting = threading.Event()
+            self.hold = True
+
+        async def list_models(self):
+            return self.models
+
+        async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+            self.asked += 1
+            if self.asked == 3 and self.hold:
+                self.waiting.set()
+                while not cancel.is_set():
+                    await asyncio.sleep(0.02)
+                return
+            call = {"id": f"r{self.asked}", "name": "read_file", "input": {"project": "proj", "path": "README.md"}}
+            yield StreamEvent("end", usage={"input_tokens": 10, "output_tokens": 2}, stop_reason="tool_use",
+                              tool_calls=[call])  # fmt: skip
+
+    reader = Reading()
+    the_next_hub_has(monkeypatch, reader)
+    served.app.state.gateway.register(reader)
+    assert served.http.post("/v1/models/sync").status_code == 200
+    pid = served.http.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    body = {"name": "Читатель", "instructions": "Читаешь.", "model_id": "reader/m", "mode": "ask",
+            "tools": ["read_file"], "project_ids": [pid], "max_steps": 4}  # fmt: skip
+    made = served.http.post("/v1/agents", json=body).json()
+    run_id = served.http.post(f"/v1/agents/{made['id']}/runs", json={"task": "читай"}).json()["id"]
+    assert reader.waiting.wait(20)  # two steps made, its third request waits
+    served.close()
+    with closing(sqlite3.connect(data_paths().db)) as conn:
+        kept = conn.execute("SELECT status, steps, cost_usd, seconds FROM agent_runs WHERE conversation_id = ?",
+                            (run_id,)).fetchone()  # fmt: skip
+    # its steps are its turns of tools, as its limit counts them (A10: they were its requests, the stopped one too - 3)
+    assert kept[0] == "running" and kept[1] == 2 and kept[2] == pytest.approx(0.024)  # the old code: 0 and 0.0
+    assert kept[3] > 0  # ... and how long it worked (#9: its minutes are the task's too)
+
+    reader.hold = False
+    after = cc.LiveHub()
+    try:
+        wait(lambda: after.http.get(f"/v1/runs/{run_id}").json()["status"] in ("done", "error", "cancelled"),
+             timeout=30)  # fmt: skip
+        run = after.http.get(f"/v1/runs/{run_id}").json()
+        assert (run["status"], run["detail"]) == ("error", "the step limit (4) was reached")
+        steps = [m for m in after.http.get(f"/v1/conversations/{run_id}").json()["messages"] if m["role"] == "tool"]
+        done = [m for m in steps if not m["content"][0]["error"]]
+        assert len(done) == 4  # two before the stop, two after it; the old code: two and four
+        assert run["steps"] == len(steps)  # A10: the turns of tools its limit counted
+    finally:
+        after.close()
+
+
 def test_an_agents_run_cut_off_by_the_hub_stopping_is_left_to_go_on(served, caplog):
     """A run the hub was running when it stopped goes on after the restart (AgentRunner.start), so the hub's stop
     must not end it as the user's «Стоп» does. It never ended it only because its end came after the database had
@@ -974,6 +1725,79 @@ def test_a_goal_checking_its_turn_while_the_hub_stops_is_not_blocked(served, rep
     with closing(sqlite3.connect(data_paths().db)) as conn:
         status, detail = conn.execute("SELECT status, detail FROM goals WHERE conversation_id = ?", (cid,)).fetchone()
     assert status == "active", detail
+
+
+FIRST = ("import pathlib, sys, time\n"
+         "here = pathlib.Path(sys.argv[1])\n"
+         "if (here / 'pass').exists():\n"
+         "    sys.exit(0)\n"
+         "(here / 'began').write_text('1')\n"
+         "until = time.monotonic() + 60\n"
+         "while not (here / 'go').exists() and time.monotonic() < until:  # it works till the test lets it end\n"
+         "    time.sleep(0.05)\n"
+         "sys.exit(1)\n")  # fmt: skip
+SECOND = ("import pathlib, sys\n"
+          "runs = pathlib.Path(sys.argv[1]) / 'second'\n"
+          "runs.write_text(str(int(runs.read_text()) + 1 if runs.exists() else 1))\n")  # fmt: skip
+
+
+def test_a_goals_check_the_hub_stopped_under_gives_no_verdict_and_goes_on_after_the_restart(served, repo, tmp_path,
+                                                                                             monkeypatch):  # fmt: skip
+    """«Доделки» П5 (problem 155), a chat's goal as a coordinator's task after A5: the hub stopped while the goal's
+    check ran a command. The check went on through the stop - its next command was started, and what the cut check
+    found was kept as the goal's check, «INCOMPLETE». Now, once the hub stops, no next command starts, and a check
+    that ends meanwhile gives no verdict: no check kept, the goal at work as it was. After the restart the goal goes
+    on - (problem 156, Ф5) with the check of the turn it was checking, not with a new turn: it got a new turn, «The
+    hub restarted», and that spent one of its limit on work already done. The hub really stops, the next starts on
+    the same data."""
+    (tmp_path / "first.py").write_bytes(FIRST.encode())
+    (tmp_path / "second.py").write_bytes(SECOND.encode())
+    commands = [tc.shell(f"& '{sys.executable}' '{tmp_path / name}' '{tmp_path}'",
+                         f"'{sys.executable}' '{tmp_path / name}' '{tmp_path}'")
+                for name in ("first.py", "second.py")]  # fmt: skip
+    agent = Scripted("agent", ["Ещё не готово."])
+    the_next_hub_has(monkeypatch, agent)
+    served.app.state.gateway.register(agent)
+    assert served.http.post("/v1/models/sync").status_code == 200
+    pid = served.http.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    cid = served.http.post("/v1/conversations", json={}).json()["id"]
+    assert served.http.put(f"/v1/conversations/{cid}/projects", json={"project_ids": [pid]}).status_code == 200
+    body = {"objective": "Дождаться проверки", "model_id": "agent/m",
+            "criteria": [{"command": command} for command in commands]}  # fmt: skip
+    assert served.http.put(f"/v1/conversations/{cid}/goal", json=body).status_code == 201
+    wait(lambda: (tmp_path / "began").exists(), timeout=60)  # its first turn's check runs its first command
+    stop = threading.Thread(target=served.close)
+    stop.start()
+    wait(lambda: served.app.state.chat.stopping, timeout=30)
+    (tmp_path / "go").write_bytes(b"")  # the command ends - failed - while the hub stops
+    stop.join(60)
+
+    def goal_and_checks():
+        with closing(sqlite3.connect(data_paths().db)) as conn:
+            goal = conn.execute("SELECT id, status, detail, turns_used FROM goals WHERE conversation_id = ?",
+                                (cid,)).fetchone()  # fmt: skip
+            kept = conn.execute("SELECT route, verdict, turn FROM goal_checks WHERE goal_id = ? ORDER BY id",
+                                (goal[0],)).fetchall()  # fmt: skip
+        return goal[1:], kept
+
+    status, kept = goal_and_checks()
+    assert status[0] == "active" and status[2] == 1, status
+    assert kept == [], kept  # the old code: the cut check kept, «INCOMPLETE»
+    assert not (tmp_path / "second").exists()  # the old code: its next command started as the hub stopped
+    turns = len(agent.prompts)
+
+    (tmp_path / "pass").write_bytes(b"")
+    after = cc.LiveHub()  # the goal goes on: the check of its turn, again
+    try:
+        wait(lambda: after.http.get(f"/v1/conversations/{cid}/goal").json()["goal"]["status"] != "active",
+             timeout=60)  # fmt: skip
+    finally:
+        after.close()
+    status, kept = goal_and_checks()
+    assert status[0] == "achieved" and kept == [("achieved", "ACHIEVED", 1)], (status, kept)
+    assert status[2] == 1, status  # the old code: 2 - a new turn, and that turn's check
+    assert len(agent.prompts) == turns  # the old code: one more - «The hub restarted»
+    assert (tmp_path / "second").read_text() == "1"
 
 
 # --- the hub's own stop lets go of what its requests wait for (the audit of internal errors, ВО43)
@@ -1100,6 +1924,73 @@ def test_stop_waits_for_the_hubs_process_to_end_and_the_next_hub_starts(isolated
                 ep.stop_tree(process)
 
 
+def test_an_answer_afo_stopped_in_all_at_once_is_kept_broken_off_and_goes_on(isolated_data_dir, stalled):  # noqa: F811
+    """П4 (the last part of problem 157, 2026-12-07): a chat's answer was stored only at its end - AFO stopped all at
+    once in the middle of it (its process ended, the power went) lost it whole, and the question stayed with no answer
+    and no word. Now what the model has written is kept as it comes, and the next hub stores it as the chat's answer,
+    broken off: the window says AFO closed in the middle of it, and «Продолжить» writes it on. Two real hubs on one
+    data folder, one after the other: the first one's process is ended from outside (TerminateProcess - no «Стоп», no
+    end of the turn), its model's answer still going."""
+    from app import presenter
+
+    port = cc.free_port()
+    env = {**os.environ, PORT_ENV: str(port), LLAMA_SWAP_URL_ENV: stalled.url}  # with the tests' isolation
+    base, database = f"http://127.0.0.1:{port}", isolated_data_dir / "hub.db"
+
+    def kept(cid):
+        try:
+            with closing(sqlite3.connect(database)) as conn:
+                return conn.execute("SELECT text FROM answer_drafts WHERE conversation_id = ?", (cid,)).fetchall()
+        except sqlite3.OperationalError:  # the old code: no such table - the answer waits for its end alone
+            return []
+
+    first, second = subprocess.Popen([sys.executable, "-m", "hub"], cwd=PROJECT_ROOT, env=env), None
+    try:
+        assert ep.wait_healthy(port)["status"] == "ok"
+        token = (isolated_data_dir / "tokens" / "app.token").read_text(encoding="utf-8")
+        http = httpx.Client(base_url=base, headers={"Authorization": f"Bearer {token}"}, timeout=30)
+        assert http.post("/v1/models/sync").status_code == 200
+        cid = http.post("/v1/conversations", json={}).json()["id"]
+        body = {"content": "Расскажи длинно", "model_id": "llama-swap/coder"}
+        assert http.post(f"/v1/conversations/{cid}/messages", json=body).status_code == 202
+        deadline = time.monotonic() + 10
+        while not kept(cid) and time.monotonic() < deadline:  # its first piece is kept at once
+            time.sleep(0.05)
+        first.kill()  # as the power going: nothing of the hub runs after this
+        first.wait(timeout=10)
+        http.close()
+
+        second = subprocess.Popen([sys.executable, "-m", "hub"], cwd=PROJECT_ROOT, env=env)
+        assert ep.wait_healthy(port)["status"] == "ok"
+        http = httpx.Client(base_url=base, headers={"Authorization": f"Bearer {token}"}, timeout=30)
+        messages = http.get(f"/v1/conversations/{cid}").json()["messages"]
+        assert [m["role"] for m in messages] == ["user", "assistant"], messages  # the old code: the question alone
+        answer = messages[-1]
+        assert [b["text"] for b in answer["content"] if b["type"] == "text"] == [Stalled.PIECE]
+        assert answer["model_id"] == "llama-swap/coder" and presenter.broken_off(answer["usage"])
+        assert "ответ оборван: AFO закрылось посреди ответа" in presenter.answer_meta(answer["usage"])
+        assert kept(cid) == []  # stored once: the next start finds nothing more
+
+        # «Продолжить» writes it on: the same model, from where it stopped - «Стоп» keeps what came as going on from it
+        assert http.post(f"/v1/conversations/{cid}/continue", json={}).status_code == 202
+        deadline = time.monotonic() + 10
+        while kept(cid) == [] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert http.post(f"/v1/conversations/{cid}/cancel").json()["cancelled"] is True
+        deadline = time.monotonic() + 10
+        while len(messages) < 3 and time.monotonic() < deadline:
+            time.sleep(0.1)
+            messages = http.get(f"/v1/conversations/{cid}").json()["messages"]
+        assert [m["role"] for m in messages] == ["user", "assistant", "assistant"], messages
+        assert messages[-1]["content"][0].get("goes_on") == answer["id"]
+        assert kept(cid) == []  # the answer stored: nothing of it is left kept
+        http.close()
+    finally:
+        for process in (first, second):
+            if process is not None and process.poll() is None:
+                ep.stop_tree(process)
+
+
 # --- tuning by hand meets a chat (42.4) ---
 
 
@@ -1130,7 +2021,7 @@ def test_a_chat_that_begins_stops_tuning_by_hand_and_it_goes_on_after(hub, setup
     conv = hub.post("/v1/conversations", json={}).json()["id"]
     hub.post(f"/v1/conversations/{conv}/messages", json={"content": "привет", "model_id": "agent/m"})
     wait(lambda: hub.get("/v1/tune").json()["job"]["status"] == "waiting", timeout=30)
-    assert "big" not in hub.get("/v1/tune").json()["results"] and not stand_ins()
+    assert "big" not in hub.get("/v1/tune").json()["results"] and not stand_ins(spec_server)
     worker.gate.set()  # the answer goes on and ends
     spec = wait(lambda: hub.get("/v1/tune").json()["results"].get("big", {}).get("spec"), timeout=60)
     assert spec["status"] == "better" and spec["kind"] == "ngram"
@@ -1816,6 +2707,39 @@ def test_a_trial_waits_while_another_program_s_model_holds_the_card_and_names_it
 
 
 @GRAPHICS
+def test_a_trial_waiting_for_a_game_goes_at_once_by_the_person_s_word(installs, monkeypatch):  # noqa: F811
+    """«Стабилизация», portion 11, step 5 (the user's word of 2026-12-04: «нужно добавить принудительный запуск»): a
+    trial waiting for a game - one that was no game on the user's computer - had no way to go but the game's end.
+    «Запустить сейчас» (POST …/now), offered while it waits so (`forcible` in its row), starts it at once, and its
+    answer is taken though the game stays on the card (48.9б4 is not for it); a trial not waiting so is refused."""
+    monkeypatch.setattr(gpu_card, "QUIET_S", 600.0)  # the quiet would not come in this test
+    state = installs.app.state
+    model = installs.tmp / "E" / "LLM" / "Mine-Q8_0.gguf"
+    model.parent.mkdir(parents=True)
+    model.write_bytes(tiny_gguf(340_000))
+    job = installs.post("/v1/install/local", json={"path": str(model), "name": "Mine-Q8_0"}).json()["job"]
+    added = wait_for(installs, job["id"], "added", "failed")
+    assert added["status"] == "added", added["error"]
+    game = {"exe": r"E:\Games\Quest\quest.exe", "name": "quest.exe", "mib": 900.0, "where": "kept", "why": "game",
+            "playing": True, "game": True}  # fmt: skip
+    state.gpu.state = {**state.gpu.state, "programs": [game]}
+    state.gpu.looked = time.monotonic() + 3600  # 43.6 looks at the card all through the trial: the game is seen
+    assert installs.post(f"/v1/install/jobs/{job['id']}/trial").status_code == 200
+    waiting = wait_for(installs, job["id"], "trialwait")
+    assert waiting["error"] == "ждёт: на видеокарте игра quest", waiting["error"]
+    wait(lambda: next(j for j in installs.get("/v1/install/jobs").json()["jobs"] if j["id"] == job["id"]).get(
+        "forcible"), timeout=10)  # fmt: skip
+    pressed = installs.post(f"/v1/install/jobs/{job['id']}/now")
+    assert pressed.status_code == 200, pressed.text
+    assert pressed.json()["job"]["forcible"] is False
+    done = wait_for(installs, job["id"], "done", "failed", timeout=20)
+    assert done["status"] == "done" and not done["error"], done["error"]  # beside the game, taken
+    assert [b for b in FakeLlamaSwap.asked if b.get("model") == added["model_id"]], "the model was not asked"
+    again = installs.post(f"/v1/install/jobs/{job['id']}/now")
+    assert again.status_code == 409, again.text  # not waiting: nothing to start
+
+
+@GRAPHICS
 def test_the_trial_s_own_model_is_not_read_as_another_s_that_has_just_left(installs, monkeypatch):  # noqa: F811
     """Found by the live check after 45.5 (the stand, the 7B): another program's model left the card, the card's use
     fell at once - the trial went; it loaded its own model and the use rose again while 43.6's last look (up to
@@ -2202,16 +3126,19 @@ def test_the_project_editors_save_button_writes_the_file(hub, repo, qapp):  # no
         # «Править» - come after the click, it took the click (GitHub's Windows, M1.7)
         wait_until(lambda: app.projects.file.get("path") == "src/app.py" and app.projects.file.get("hasDiff"),
                    timeout=10)  # fmt: skip
+        # ВО94 (timed out in full runs only): «Править» clicked before it was shown and enabled is a click lost; the
+        # editor's open goes through the window's pool and the hub, slow under a full run's load
         edit = item_named(window.contentItem(), "editFile")
-        wait_until(lambda: edit.property("visible") and edit.property("enabled"))
+        wait_until(lambda: edit.isVisible() and edit.isEnabled(), timeout=10, message="«Править» not shown, enabled")
         click(window, edit)
         try:
-            wait_until(lambda: app.editor.editing and not app.editor.busy, timeout=10)
-        except AssertionError:  # what the window was at: on GitHub's Windows the file was not taken to edit (M1.7)
+            wait_until(lambda: app.editor.busy or app.editor.editing, timeout=10, message="click not taken")
+            wait_until(lambda: app.editor.editing and not app.editor.busy, timeout=30, message="the file not opened")
+        except AssertionError as exc:  # what the window was at: on GitHub's Windows the file was not taken (M1.7)
             spot = edit.mapToScene(QPointF(edit.width() / 2, edit.height() / 2))
             file = {k: app.projects.file.get(k) for k in ("path", "editBlock", "binary", "missing", "diffMode")}
             raise AssertionError(
-                f"not editing: «Править» visible {edit.property('visible')}, enabled {edit.property('enabled')}, at "
+                f"{exc}: «Править» visible {edit.property('visible')}, enabled {edit.property('enabled')}, at "
                 f"{spot.x():.0f},{spot.y():.0f} of {window.width()}x{window.height()}; the editor opening "
                 f"{app.editor._opening}, busy {app.editor.busy}; the file {file}; said {quick.warnings}"
             ) from None
@@ -2225,13 +3152,13 @@ def test_the_project_editors_save_button_writes_the_file(hub, repo, qapp):  # no
         wait_until(lambda: app.editor.dirty)  # a pause in typing: the button is enabled
         click(window, item_named(window.contentItem(), "saveFile"))
 
-        def written() -> bool:
+        def saved() -> bool:
             try:
-                return target.read_bytes() != before
-            except PermissionError:  # Windows: the save puts the new file in the old one's place at this very moment
-                return False
+                return target.read_bytes() != before and not app.editor.busy
+            except PermissionError:  # Windows, under a full run's load: read the moment the hub puts the new file in
+                return False  # place (2026-12-06, problem 156's run) - the next look reads it
 
-        wait_until(lambda: written() and not app.editor.busy, timeout=10)
+        wait_until(saved, timeout=10)
         assert target.read_bytes() == before + b"x"
         assert not app.editor.dirty and quick.warnings == []
 
@@ -2352,6 +3279,164 @@ def test_the_continue_button_writes_a_broken_off_answer_on_in_its_row(hub, qapp,
         app.openChat(cid)  # opened again: the same one answer
         wait_until(lambda: not app.bg.busy, timeout=10)
         assert [r["markdown"] for r in app.messages.rows if r["role"] == "assistant"] == ["Привет!"]
+        assert quick.warnings == []
+
+
+@pytest.mark.filterwarnings("ignore:You should not use the .timeout. argument")  # the window's client
+def test_an_answer_being_written_on_is_shown_once_and_keeps_its_button_after_an_error(hub, qapp, broke_off, stalled):  # noqa: F811
+    """The «Чаты» audit, step 18 (finding Ч18), in the window on the real hub. A chat read anew while «Продолжить»
+    writes its broken-off answer on showed the broken part twice: the hub's history brought the stored answer back,
+    and the row of the answer being written began with the same words. And when the writing on failed, the row lost
+    «Продолжить» until the chat was opened again: it stayed as a cut answer with no line under it. Now the stored
+    answer is left out while it is written on, and a failure puts the row back as it was."""
+    from PySide6.QtCore import QObject
+
+    def broken_chat():
+        hub.app.state.gateway.register(OpenAICompatProvider("cut", broke_off.url))
+        assert hub.post("/v1/models/sync").status_code == 200
+        made = hub.post("/v1/conversations", json={}).json()["id"]
+        body = {"content": "Скажи привет", "model_id": "cut/coder"}
+        assert hub.post(f"/v1/conversations/{made}/messages", json=body).status_code == 202
+        wait_until(lambda: not hub.get(f"/v1/conversations/{made}").json()["busy"], timeout=10)
+        return made
+
+    def kept(cid, *kinds):
+        """The chat's events of these kinds, as the hub kept them."""
+        found = hub.app.state.db.call(lambda c: c.execute("SELECT type, payload FROM events ORDER BY id").fetchall())
+        return [(t, json.loads(p)) for t, p in found if t in kinds and json.loads(p).get("conversation_id") == cid]
+
+    first, second = broken_chat(), broken_chat()
+    with closing(socket.socket()) as free:  # a port nobody listens on: the model's server is gone
+        free.bind(("127.0.0.1", 0))
+        nobody = f"http://127.0.0.1:{free.getsockname()[1]}"
+    with window_on(hub, qapp) as quick:
+        window, app = quick.window, quick.controller
+        window.resize(1200, 800)
+        window.show()
+        wizard = window.findChild(QObject, "wizardSheet")
+        wait_until(lambda: wizard.property("opened"), timeout=10)  # a hub with no engine: «Первый запуск» over all
+        click(window, item_named(window.contentItem(), "wizardLater"))
+        wait_until(lambda: not wizard.property("visible"))
+        app.load_models()
+
+        def answers():
+            return [r for r in app.messages.rows if r["role"] == "assistant"]
+
+        def drawn():
+            window.grabWindow()
+            item = item_named(window.contentItem(), "continueAnswer")
+            return item if item is not None and item.isVisible() else None
+
+        def started(cid):
+            wait_until(lambda: not app.bg.busy and any(r.get("broken") for r in app.messages.rows), timeout=10)
+            wait_until(drawn, timeout=10)
+            click(window, drawn())
+            wait_until(lambda: app.busyNow and not app.bg.busy, timeout=10)
+            app.on_event({"type": "chat.run_started", "payload": {"conversation_id": cid, "model_id": "cut/coder"}})
+
+        # the server writes the rest slowly: the chat is read anew meanwhile (a click on it in the list, the link back)
+        hub.app.state.gateway.register(OpenAICompatProvider("cut", stalled.url))
+        app.openChat(first)
+        started(first)
+        wait_until(lambda: hub.get(f"/v1/conversations/{first}").json()["busy"], timeout=10)
+        piece = {"conversation_id": first, "kind": "content", "text": Stalled.PIECE}
+        app.on_event({"type": "chat.delta", "payload": piece})  # the hub's deltas are not kept: as it sent them
+        app._render_live()
+        for again in (lambda: app.openChat(first), lambda: (app.openChat(second), app.openChat(first))):
+            again()  # read anew in its place, and opened again from another chat
+            wait_until(lambda: not app.bg.busy and app.messages.find("live") >= 0, timeout=10)
+            app._render_live()
+            # the old code: «При» under the question and «ПриНачало ответа» after it
+            assert [r["markdown"] for r in answers()] == [BrokeOff.PIECE + Stalled.PIECE]
+            assert drawn() is None  # nothing to «Продолжить» while it is written on
+        assert hub.post(f"/v1/conversations/{first}/cancel").json()["cancelled"] is True
+        wait_until(lambda: not hub.get(f"/v1/conversations/{first}").json()["busy"], timeout=10)
+
+        # the model's server is gone: the writing on fails, and the answer is as it was, «Продолжить» under it
+        hub.app.state.gateway.register(OpenAICompatProvider("cut", nobody))
+        app.openChat(second)
+        wait_until(lambda: not app.bg.busy and any(r.get("broken") for r in app.messages.rows), timeout=10)
+        was = dict(answers()[-1])
+        started(second)
+        wait_until(lambda: not hub.get(f"/v1/conversations/{second}").json()["busy"], timeout=30)
+        failed = kept(second, "chat.error")
+        assert failed, "the hub said no chat.error"
+        app.on_event({"type": "chat.error", "payload": failed[-1][1]})
+        assert not app.busyNow and app.messages.find("live") < 0
+        now = answers()[-1]
+        # the old code: the key «cut1», not broken, no line under it - and no button
+        assert (now["key"], now["broken"], now["markdown"], now["footer"]) == (
+            was["key"], True, BrokeOff.PIECE, was["footer"])  # fmt: skip
+        wait_until(drawn, timeout=10)
+
+        # and the button does its work: the server is back, the answer is written on to its end
+        broke_off.whole, broke_off.piece = True, "вет!"
+        hub.app.state.gateway.register(OpenAICompatProvider("cut", broke_off.url))
+        started(second)
+        live = app.messages.rows[-1]  # the card of the failure went: the answer is written on at the chat's end
+        assert (live["key"], live["markdown"]) == ("live", BrokeOff.PIECE)
+        wait_until(lambda: not hub.get(f"/v1/conversations/{second}").json()["busy"], timeout=10)
+        for kind, payload in kept(second, "chat.message", "chat.done")[-2:]:  # the answer that went on, and its end
+            app.on_event({"type": kind, "payload": payload})
+        assert [(r["markdown"], r["broken"]) for r in answers()] == [("Привет!", False)] and not app.busyNow
+        assert quick.warnings == []
+
+
+@pytest.mark.filterwarnings("ignore:You should not use the .timeout. argument")  # the window's client
+def test_an_error_in_a_chat_that_is_not_open_is_said_and_stays_under_its_question(hub, qapp, broke_off):  # noqa: F811
+    """The «Чаты» audit, step 14 (finding Ч2), in the window on the real hub. A model's server that is gone (a port
+    nobody listens on) fails a chat's answer while another chat is open: the error was shown nowhere - not then, not
+    when the chat was opened - and its question stayed with nothing under it. Now the window says whose chat it is,
+    the chat opened later has the error's card under the question, and an answer that came after takes it away."""
+    hub.app.state.gateway.register(OpenAICompatProvider("cut", broke_off.url))
+    assert hub.post("/v1/models/sync").status_code == 200
+    with closing(socket.socket()) as free:  # a port nobody listens on: the model's server is gone
+        free.bind(("127.0.0.1", 0))
+        nobody = f"http://127.0.0.1:{free.getsockname()[1]}"
+    hub.app.state.gateway.register(OpenAICompatProvider("cut", nobody))
+    failed = hub.post("/v1/conversations", json={"title": "Отчёт"}).json()["id"]
+    other = hub.post("/v1/conversations", json={"title": "Другой"}).json()["id"]
+
+    def free_again():
+        wait_until(lambda: not hub.get(f"/v1/conversations/{failed}").json()["busy"], timeout=30)
+
+    def kept(*kinds):
+        found = hub.app.state.db.call(lambda c: c.execute("SELECT type, payload FROM events ORDER BY id").fetchall())
+        return [json.loads(p) for t, p in found if t in kinds and json.loads(p).get("conversation_id") == failed]
+
+    with window_on(hub, qapp) as quick:
+        app = quick.controller
+        app.load_models()
+        app.openChat(other)
+        wait_until(lambda: not app.bg.busy)
+        body = {"content": "Скажи привет", "model_id": "cut/coder"}
+        assert hub.post(f"/v1/conversations/{failed}/messages", json=body).status_code == 202
+        free_again()
+        said = kept("chat.error")
+        assert said, "the hub said no chat.error"
+        app.on_event({"type": "chat.error", "payload": said[-1]})  # as the hub sent it
+        assert app.flashError and "Отчёт" in app.flashText, app.flashText  # the old code: no word of it
+        assert app.messages.rows == []  # the open chat is another
+
+        app.openChat(failed)
+        wait_until(lambda: not app.bg.busy and app.messages.rows, timeout=10)
+        # the old code: the question alone
+        assert [r["role"] for r in app.messages.rows] == ["user", "error"]
+        assert said[-1]["detail"] in app.messages.rows[-1]["text"]
+        app.openChat(failed)  # read anew in its place
+        wait_until(lambda: not app.bg.busy)
+        assert [r["role"] for r in app.messages.rows] == ["user", "error"]
+
+        # the server is back: the next message is answered, and the chat no longer says the error
+        broke_off.whole, broke_off.piece = True, "Привет!"
+        hub.app.state.gateway.register(OpenAICompatProvider("cut", broke_off.url))
+        assert hub.post(f"/v1/conversations/{failed}/messages", json=body).status_code == 202
+        free_again()
+        assert hub.get(f"/v1/conversations/{failed}").json()["error"] is None
+        app.openChat(other)
+        app.openChat(failed)
+        wait_until(lambda: not app.bg.busy and app.messages.rows, timeout=10)
+        assert [r["role"] for r in app.messages.rows] == ["user", "user", "assistant"]
         assert quick.warnings == []
 
 
@@ -2867,6 +3952,17 @@ def test_a_sum_hidden_before_the_token_came_does_not_spoil_the_download(installs
     assert model.stat().st_mtime_ns == before  # the model's 12 GB stayed: only the encoder came again
 
 
+def received(ws, seconds: float = 120.0) -> dict:
+    """The hub's next event within `seconds` - an install that never ends fails its test, not the whole run after
+    ten minutes (the small leftovers, Т2)."""
+    box: list[dict] = []
+    reader = threading.Thread(target=lambda: box.append(ws.receive_json()), daemon=True)
+    reader.start()
+    reader.join(seconds)
+    assert box, f"no event from the hub in {seconds:.0f} s"
+    return box[0]
+
+
 @pytest.mark.filterwarnings("ignore:You should not use the .timeout. argument")  # the window's client
 def test_the_time_said_while_the_engine_comes_from_github_is_the_engines(installs, qapp, monkeypatch):  # noqa: F811
     """The user's complaint (2026-11-18, AFO 0.1.16): «0,3 ГБ из 22,1 ГБ · 1,0 МБ/с · ещё ≈ 359 мин» - the video
@@ -2902,7 +3998,7 @@ def test_the_time_said_while_the_engine_comes_from_github_is_the_engines(install
             assert answer.status_code == 200, answer.text
             job_id, progress, said = answer.json()["job"]["id"], [], []
             for _ in range(5000):
-                message = ws.receive_json()
+                message = received(ws)  # not a wait for ever when the install never ends (Т2)
                 kind, payload = message.get("type") or "", message.get("payload") or {}
                 if kind.startswith("install."):
                     view.on_event(kind, payload)
@@ -3159,7 +4255,9 @@ def test_a_config_that_begins_with_the_utf8_mark_is_read_and_keeps_it(installs, 
     assert (big["id"], big["engine"], big["editable"], big["context"]) == ("big", "llama.cpp", True, 32768)
     assert "problem" not in listed.json() and "problem" not in big
     assert lc.server_of(lc.read(config)) == server and lc.read(config) == text and lc.shown(config) == (text, "")
-    chosen = hub.put("/v1/autostart", json={"llama_swap_config": str(config)})  # «Настройки → Запуск» takes it
+    with monkeypatch.context() as here:  # the tests' own variable names the config, and a choice is refused under it
+        here.delenv(lc.CONFIG_ENV)  # (the settings' audit, Н47) - so only for this one choice
+        chosen = hub.put("/v1/autostart", json={"llama_swap_config": str(config)})  # «Настройки → Запуск» takes it
     assert chosen.status_code == 200, chosen.text
     hub.put("/v1/autostart", json={"llama_swap_config": ""})
     seen = hub.get("/v1/setup").json()  # the wizard's look at the file, and the scanner's of what local models need

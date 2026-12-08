@@ -66,6 +66,8 @@ def server_rows(data: dict[str, Any], opened: set[str]) -> list[dict[str, Any]]:
 
 class McpView(QObject):
     changed = Signal()
+    added = Signal()  # a server is in the hub: the fields of «Добавить сервер» empty now, not at the click (Н34)
+    envSaved = Signal(str)  # a server's keys are in the hub: its «Ключи заново» empties
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -130,16 +132,20 @@ class McpView(QObject):
     def add(self, name: str, target: str, env: str) -> None:
         name, target, ticket, env = name.strip(), target.strip(), self.app.connections.ticket, env_lines(env)
 
-        def added(server: dict[str, Any]) -> None:
+        def done(server: dict[str, Any]) -> None:
             self._opened.add(server["name"])
+            self.added.emit()
             if server.get("state") == "error":
                 self.app.flash(tr("Сервер «{name}» добавлен, но не запустился", name=server["name"]), error=True)
+            elif server.get("kept") is False:  # (ВО115) its keys: in the hub's memory, Windows' store did not open
+                self.app.flash(tr("Сервер «{name}» добавлен, но его ключи работают до перезапуска хаба: хранилище "
+                                  "паролей Windows недоступно", name=server["name"]), error=True)  # fmt: skip
             else:
                 self.app.flash(tr("Сервер «{name}» добавлен: инструментов — {count}", name=server["name"],
                                   count=len(server.get("tools", []))))  # fmt: skip
 
-        if name and target:
-            self._run(lambda: self.app.client.add_mcp_server(name, target, env, ticket), added)
+        if name and target and not self._busy:  # not a second time while the first is on its way (Н42 d)
+            self._run(lambda: self.app.client.add_mcp_server(name, target, env, ticket), done)
 
     @Slot(str, bool)
     def setEnabled(self, name: str, enabled: bool) -> None:
@@ -149,9 +155,18 @@ class McpView(QObject):
     @Slot(str, str)
     def setEnv(self, name: str, env: str) -> None:
         ticket, env = self.app.connections.ticket, env_lines(env)
-        self._run(lambda: self.app.client.set_mcp_server(name, ticket, env=env),
-                  lambda _r: self.app.flash(tr("Ключи сервера «{name}» сохранены, сервер перезапущен",
-                                               name=name)))  # fmt: skip
+        if self._busy:
+            return
+
+        def done(server: dict[str, Any]) -> None:
+            self.envSaved.emit(name)
+            if isinstance(server, dict) and server.get("kept") is False:  # (ВО115) Windows' store did not open
+                self.app.flash(tr("Ключи сервера «{name}» работают до перезапуска хаба: хранилище паролей Windows "
+                                  "недоступно; сервер перезапущен", name=name), error=True)  # fmt: skip
+            else:
+                self.app.flash(tr("Ключи сервера «{name}» сохранены, сервер перезапущен", name=name))
+
+        self._run(lambda: self.app.client.set_mcp_server(name, ticket, env=env), done)
 
     @Slot(str)
     def restart(self, name: str) -> None:

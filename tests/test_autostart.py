@@ -2,6 +2,7 @@
 and llama-swap started by the hub when it does not answer (here a fake starter and a mock llama-swap)."""
 
 import asyncio
+import contextlib
 import os
 import plistlib
 import signal
@@ -11,7 +12,7 @@ import sys
 import threading
 import time
 from dataclasses import replace
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
@@ -28,8 +29,13 @@ from tests.test_tools import BASE, hub  # noqa: F401 - the hub fixture
 
 PORT_TAKEN = autostart.port_taken
 SWAP = "llama-swap.exe" if os.name == "nt" else "llama-swap"  # the wizard's llama-swap
-SCRIPT_RUN = ["cmd", "/c"] if os.name == "nt" else ["/bin/sh"]  # what runs a start script
 SCRIPTS_SAID = ".exe" if os.name == "nt" else "llama-swap или .sh или .command"  # what a refused start is told
+
+
+def script_run(script: Path) -> list[str] | str:
+    """What runs a start script: cmd inside the quotes it keeps on Windows (the settings' audit, Н55), the path in its
+    environment (N1 б); the shell on a Mac (M1.5)."""
+    return 'cmd.exe /d /s /c ""%AFO_START%""' if os.name == "nt" else ["/bin/sh", str(script)]
 
 
 @pytest.fixture(autouse=True)
@@ -95,6 +101,7 @@ class FakeLlamaSwap:
     def __init__(self, up=False):
         self.up = up
         self.starts = []
+        self.envs = []
 
     def transport(self):
         def answer(request):
@@ -104,8 +111,9 @@ class FakeLlamaSwap:
 
         return httpx.MockTransport(answer)
 
-    def starter(self, command, cwd, log_file):
+    def starter(self, command, cwd, log_file, env=None):
         self.starts.append((command, log_file))
+        self.envs.append(env)
         self.up = True
 
 
@@ -124,15 +132,82 @@ def test_llama_swap_is_started_only_when_it_is_down_and_wanted(tmp_path):
     script.write_text("@echo off\n", encoding="utf-8")
     assert ensure(down, wanted=False, tmp_path=tmp_path) == "off" and down.starts == []
     assert ensure(down, tmp_path=tmp_path) == "started"
-    assert down.starts == [([*SCRIPT_RUN, str(script)], tmp_path / "logs" / "out.log")]
+    assert down.starts == [(script_run(script), tmp_path / "logs" / "out.log")]
+    assert down.envs == [{"AFO_START": str(script)} if os.name == "nt" else None]
     remote = FakeLlamaSwap()
     assert ensure(remote, url="http://192.168.0.5:8080", tmp_path=tmp_path) == "remote" and remote.starts == []
 
     class Stuck(FakeLlamaSwap):
-        def starter(self, command, cwd, log_file):
+        def starter(self, command, cwd, log_file, env=None):
             self.starts.append(command)  # started, but never answers within the wait
 
     assert ensure(Stuck(), tmp_path=tmp_path) == "slow"
+
+
+def test_a_llama_swap_that_ends_at_once_does_not_hold_the_start(tmp_path):
+    """N1 в: llama-swap that fell right after its start (a broken config, a missing DLL) was waited for all of
+    READY_TIMEOUT_S - 60 s, the start's lock held meanwhile. Now the wait ends when what was started ended with a
+    code other than 0; with 0 it goes on (a script may end at once, leaving llama-swap started on its own). A real
+    script, run as the hub runs it, at a port nobody listens on."""
+    port = free_port()
+    for code, timeout, said in ((1, 60, "exited"), (0, 3, "slow")):
+        script = tmp_path / str(code) / ("start-llama-swap.cmd" if os.name == "nt" else "start-llama-swap.sh")
+        script.parent.mkdir()
+        script.write_bytes(f"exit /b {code}\r\n".encode() if os.name == "nt" else f"exit {code}\n".encode())
+        begun = time.monotonic()
+        log = tmp_path / "logs" / "out.log"
+        state = asyncio.run(autostart.ensure_llama_swap(f"http://127.0.0.1:{port}", script, True, log,
+                                                        ready_timeout=timeout))  # fmt: skip
+        assert state == said, (code, state)  # the old code: "slow", after 60 s
+        assert time.monotonic() - begun < (10 if code else 30)
+
+
+class SlowModels(BaseHTTPRequestHandler):
+    """A llama-swap that listens and answers /v1/models a second late."""
+
+    def log_message(self, *_args):
+        pass
+
+    def do_GET(self):
+        time.sleep(1.0)
+        data = b'{"data": []}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def test_a_llama_swap_that_is_down_is_seen_at_once_and_a_slow_one_still_answers():
+    """«Доделки» П3 (problem 155): Windows refuses a connection to a closed port of this computer only after ≈2 s - it
+    sends its first packet again -, and the look whether llama-swap answers gave up after 2 s: each look at one that is
+    down cost 2 s, a step of the wait for its start 2.6 s instead of 0.5. A port that listens accepts at once: the
+    connection to this computer's own address is given half a second; a llama-swap slow to answer still answers. Real
+    sockets on 127.0.0.1."""
+    down = f"http://127.0.0.1:{free_port()}"
+    began = time.monotonic()
+    assert not asyncio.run(autostart.answers(down))
+    assert time.monotonic() - began < 1.0  # the old code: ≈2 s
+    slow = ThreadingHTTPServer(("127.0.0.1", 0), SlowModels)
+    threading.Thread(target=slow.serve_forever, daemon=True).start()
+    try:
+        began = time.monotonic()
+        assert asyncio.run(autostart.answers(f"http://127.0.0.1:{slow.server_address[1]}"))
+        assert time.monotonic() - began >= 1.0
+    finally:
+        slow.shutdown()
+        slow.server_close()
+
+
+def test_the_resources_look_at_a_llama_swap_that_is_down_is_quick_too():
+    """«Доделки», after П3: the other look whether llama-swap answers - its /running, as the status and the wizard ask
+    (`resources.llama_swap_answers`) - waited out the same ≈2 s of Windows for a llama-swap that is down. Real socket
+    on 127.0.0.1."""
+    from hub import resources
+
+    began = time.monotonic()
+    assert not asyncio.run(resources.llama_swap_answers(f"http://127.0.0.1:{free_port()}"))
+    assert time.monotonic() - began < 1.0  # the old code: ≈2 s
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a session; on Windows a process group of its own")
@@ -252,7 +327,7 @@ def test_where_llama_swap_and_its_config_are_found(tmp_path, monkeypatch):
     assert exe == [str(home / SWAP), "--config", str(tmp_path / "env.yaml"), "--listen", "127.0.0.1:8099",
                    "--watch-config"]  # fmt: skip
     script = autostart.start_command(tmp_path / "go.cmd", "http://127.0.0.1:8080")
-    assert script == [*SCRIPT_RUN, str(tmp_path / "go.cmd")]
+    assert script == script_run(tmp_path / "go.cmd")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a Mac's llama-swap")
@@ -295,7 +370,7 @@ def test_the_window_chooses_the_paths(hub, tmp_path, monkeypatch):  # noqa: F811
     not_swap = tmp_path / "other.yaml"
     not_swap.write_text("name: x\n", encoding="utf-8")
     refused = hub.put("/v1/autostart", json={"llama_swap_config": str(not_swap)})
-    assert "не конфиг llama-swap" in refused.json()["detail"]
+    assert "не файл настроек движка" in refused.json()["detail"]
     back = hub.put("/v1/autostart", json={"llama_swap_config": "", "llama_swap_start": ""}).json()
     assert back["llama_swap_config_source"] == "default" and back["llama_swap_script_source"] == "default"
 
@@ -449,3 +524,257 @@ def test_the_hub_moves_off_a_port_another_program_holds(tmp_path):
     with TestClient(create_app(replace(settings, port=8765, wanted_port=None)), base_url=BASE):
         pass
     assert autostart.kept_hub_port(db, 8765) is None  # on its own port again: nothing kept
+
+
+def test_a_start_script_in_a_folder_with_signs_in_its_name_starts(tmp_path):
+    """The settings' audit, Н55: the script that starts llama-swap was run as `cmd /c <path>`, and cmd reads `&`,
+    `(`, `)` in a path as its own signs - `D:\\Tools&Co\\start.cmd` ran `D:\\Tools` and then `Co\\start.cmd`, and with
+    spaces the quotes were taken off and the path split again. Now the script is called inside quotes cmd keeps.
+    N1 б: a `%` in a folder's name was cmd's own sign too - `a%PATH%b` ran a folder named after the PATH; now the
+    path comes in the environment. Real folders, a real cmd, a real file written by each script."""
+    import time
+
+    log = tmp_path / "logs" / "out.log"
+    for folder in ("a&b", "Program Files (x86)", "с пробелом & знаком", "two  spaces (1)", "a%PATH%b", "100%"):
+        place = tmp_path / folder
+        place.mkdir()
+        script = place / "start llama-swap.cmd"
+        script.write_bytes(b'@echo off\r\necho started> "%~dp0started.txt"\r\n')
+        autostart.spawn(autostart.start_command(script, "http://127.0.0.1:9"), place, log,
+                        env=autostart.start_env(script))  # fmt: skip
+        deadline = time.monotonic() + 10
+        while not (place / "started.txt").is_file() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert (place / "started.txt").is_file(), (folder, log.read_bytes().decode("cp866", "replace"))
+
+
+def test_the_login_switch_is_written_off_the_hubs_loop(hub, monkeypatch):  # noqa: F811
+    """N1 г: «AFO при входе в Windows» wrote the registry in the hub's event loop - a slow registry held every
+    request meanwhile. It is written in a worker thread now (here the tests' store in memory, the same call)."""
+    written_in: list[int] = []
+    set_login = autostart.set_login
+
+    def watched(store, on):
+        written_in.append(threading.get_ident())
+        return set_login(store, on)
+
+    monkeypatch.setattr(autostart, "set_login", watched)
+    loop = hub.portal.call(threading.get_ident)
+    for on in (True, False):
+        assert hub.put("/v1/autostart", json={"login": on}).json()["login"] is on
+    assert len(written_in) == 2 and loop not in written_in, f"{written_in.count(loop)} of 2 writes in the loop"
+
+
+def test_a_choice_a_variable_overrides_is_refused(hub, tmp_path, monkeypatch):  # noqa: F811
+    """The settings' audit, Н47: with LOCALCHAT_LLAMA_SWAP_CONFIG (or …_START) set, «Выбрать…» saved the file, the
+    window said «Конфиг llama-swap: <the variable's path>» - nothing changed - and the choice lay hidden in the
+    settings, to take over the day the variable goes. Now the hub refuses it in words while the variable is set."""
+    from hub import llama_config as lc
+
+    config = tmp_path / "my-swap" / "config.yaml"
+    config.parent.mkdir()
+    config.write_text('models:\n  "a":\n    cmd: |\n      llama-server -m a.gguf\n', encoding="utf-8")
+    start = tmp_path / "my-swap" / "llama-swap.exe"
+    start.write_bytes(b"MZ")
+    monkeypatch.setenv(lc.CONFIG_ENV, str(tmp_path / "env.yaml"))
+    monkeypatch.setenv(autostart.LLAMA_SWAP_START_ENV, str(tmp_path / "env.cmd"))
+    for key, path, name in (("llama_swap_config", config, lc.CONFIG_ENV),
+                            ("llama_swap_start", start, autostart.LLAMA_SWAP_START_ENV)):  # fmt: skip
+        refused = hub.put("/v1/autostart", json={key: str(path)})
+        assert refused.status_code == 409 and name in refused.json()["detail"], refused.text  # the old code: 200
+        cleared = hub.put("/v1/autostart", json={key: ""})  # a choice taken back is no choice: it goes
+        assert cleared.status_code == 200, cleared.text
+    keys = (lc.CONFIG_SETTING, autostart.START_SETTING)
+    saved = hub.app.state.db.call(lambda c: c.execute("SELECT key FROM settings WHERE key IN (?, ?)", keys).fetchall())
+    assert saved == []
+
+
+SWAP_SOURCE = """#!python
+import json
+import re
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def flag(name):
+    for i, arg in enumerate(sys.argv):
+        for prefix in ("-" + name, "--" + name):
+            if arg == prefix and i + 1 < len(sys.argv):
+                return sys.argv[i + 1]
+            if arg.startswith(prefix + "="):
+                return arg.split("=", 1)[1]
+    return None
+
+
+with open(flag("config") or "config.yaml", encoding="utf-8") as file:
+    models = re.findall(r'^  "?([\\w.-]+)"?:\\s*$', file.read(), re.M)
+host, port = (flag("listen") or ":8080").rsplit(":", 1)
+
+
+class Swap(BaseHTTPRequestHandler):
+    def do_GET(self):
+        data = json.dumps({"object": "list", "data": [{"id": m, "object": "model"} for m in models]}).encode()
+        self.send_response(200 if self.path in ("/v1/models", "/running") else 404)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+ThreadingHTTPServer((host or "127.0.0.1", int(port)), Swap).serve_forever()
+"""
+
+
+def stand_in_swap(folder: Path) -> Path:
+    """A real program named llama-swap.exe - a launcher distlib makes, as pip makes a venv's scripts, with a script
+    that reads --config and --listen as llama-swap does and lists the config's models at /v1/models."""
+    import os
+
+    from pip._vendor.distlib.scripts import ScriptMaker
+
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "llama_swap_stand_in.py").write_bytes(SWAP_SOURCE.encode())
+    maker = ScriptMaker(str(folder), str(folder / "bin"), add_launchers=True)
+    maker.executable = sys.executable
+    made = next(p for p in maker.make("llama_swap_stand_in.py") if p.endswith(".exe"))
+    os.replace(made, folder / "bin" / "llama-swap.exe")
+    return folder / "bin" / "llama-swap.exe"
+
+
+def swap_models(url: str) -> list[str] | None:
+    try:
+        return [m["id"] for m in httpx.get(f"{url}/v1/models", timeout=2).json()["data"]]
+    except httpx.HTTPError:
+        return None
+
+
+def until(check, timeout: float = 20.0):
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if found := check():
+            return found
+        time.sleep(0.2)
+    return check()
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def config_with(path: Path, model: str) -> Path:
+    path.write_text(f'models:\n  "{model}":\n    cmd: |\n      llama-server -m {model}.gguf\n', encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def managing(monkeypatch, tmp_path):
+    """A hub that starts llama-swap itself (as the person's hub does) at a free port, with a real stand-in for it;
+    what it started is ended after the test."""
+    from hub import llama_config as lc
+
+    port = free_port()
+    url = f"http://127.0.0.1:{port}"
+    exe = stand_in_swap(tmp_path / "swap")
+    monkeypatch.setenv(autostart.LLAMA_SWAP_START_ENV, str(exe))
+    monkeypatch.setattr(lc, "DEFAULT_CONFIG", tmp_path / "no-default.yaml")
+    monkeypatch.setattr(autostart, "DEFAULT_LLAMA_SWAP_START", tmp_path / "no-default.cmd")
+
+    @contextlib.contextmanager
+    def hub_at():
+        app = create_app(HubSettings(paths=data_paths(), llama_swap_url=url, manage_llama_swap=True,
+                                     status_interval_s=0, process_interval_s=0))  # fmt: skip
+        with TestClient(app, base_url=BASE) as client:
+            client.headers["Authorization"] = "Bearer " + (data_paths().tokens / "app.token").read_text("utf-8")
+            yield client
+
+    try:
+        yield url, exe, hub_at
+    finally:
+        while (process := autostart.llama_swap_process(url)) is not None:
+            autostart._end_tree(process)
+        lc.configured = autostart.configured_start = None
+
+
+def test_a_config_chosen_while_llama_swap_runs_is_said_and_llama_swap_is_started_again_with_it(
+    managing, tmp_path, monkeypatch
+):
+    """The settings' audit, Н10: a config chosen in «Запуск» while llama-swap runs - the hub read and wrote the new
+    file (installs, a model's launch, «Быстрее»), the catalog listed its models, and llama-swap went on serving the
+    old one, which it was started with: models offered that it did not have, the old ones gone from the picker
+    though they still ran; the window said only «Конфиг llama-swap: …». Now the state says which config llama-swap
+    runs with when it is another, and when AFO starts llama-swap (its .exe, the switch on, no other AFO hub going
+    through it) «Перезапустить llama-swap» starts it again with the new one. A real llama-swap stand-in, a real hub."""
+    import subprocess
+
+    from hub import llama_config as lc
+
+    url, exe, hub_at = managing
+    old, new = config_with(tmp_path / "old.yaml", "old-model"), config_with(tmp_path / "new.yaml", "new-model")
+    monkeypatch.delenv(lc.CONFIG_ENV)
+    port = url.rsplit(":", 1)[1]
+    subprocess.Popen([str(exe), "--config", str(old), "--listen", f"127.0.0.1:{port}", "--watch-config"],
+                     creationflags=subprocess.CREATE_NO_WINDOW)  # fmt: skip
+    assert until(lambda: swap_models(url)) == ["old-model"]
+    with hub_at() as hub:  # noqa: F811 - a hub of its own
+        assert hub.get("/v1/autostart").json()["llama_swap_config_running"] == ""  # the one it runs: nothing to say
+        chosen = hub.put("/v1/autostart", json={"llama_swap_config": str(new)}).json()
+        assert chosen["llama_swap_config_running"] == str(old), chosen  # the old code: no word of it
+        assert chosen["llama_swap_restart"] is True and chosen["llama_swap_restart_why"] == ""
+        # «План исправлений мелочей», step О8 г: AFO may not start it again itself - the state says why (the window
+        # said only «после перезапуска llama-swap», with no word why its button was not there)
+        off = hub.put("/v1/autostart", json={"llama_swap": False}).json()
+        assert off["llama_swap_restart"] is False and off["llama_swap_config_running"] == str(old)
+        assert off["llama_swap_restart_why"] == "выключено «Хаб сам запускает движок»"  # the old code: no such key
+        hub.put("/v1/autostart", json={"llama_swap": True})
+        again = hub.post("/v1/autostart/llama-swap/restart")
+        assert again.status_code == 200, again.text
+        assert until(lambda: swap_models(url)) == ["new-model"]  # started again, with the new config
+        assert again.json()["llama_swap_config_running"] == ""
+        assert "llama-swap/new-model" in {m["id"] for m in hub.get("/v1/models").json()["models"]}
+
+
+def test_llama_swap_gone_midway_is_brought_up_again(managing, tmp_path, monkeypatch):
+    """The settings' audit, Н46: «Хаб сам запускает llama-swap» worked only at the hub's start - llama-swap closed
+    or fallen midway, local models answered «llama-swap не отвечает» until the hub was started again, and turning
+    the switch on started nothing either. Now a local request that does not reach it brings it up (once a minute at
+    most), and so does the switch turned on. A real llama-swap stand-in, a real hub, a request through its own
+    provider."""
+    from hub import llama_config as lc
+
+    url, _exe, hub_at = managing
+    monkeypatch.setenv(lc.CONFIG_ENV, str(config_with(tmp_path / "config.yaml", "m")))
+    with hub_at() as hub:  # noqa: F811 - a hub of its own
+        assert until(lambda: swap_models(url)) == ["m"]  # the hub's start brings it, as before
+
+        async def started():
+            await hub.app.state.initial_sync
+
+        hub.portal.call(started)
+        autostart._end_tree(autostart.llama_swap_process(url))  # fallen
+        assert swap_models(url) is None
+        provider = hub.app.state.gateway.provider("llama-swap")
+
+        async def ask():
+            with contextlib.suppress(Exception):
+                async for _ in provider.stream_chat("m", [{"role": "user", "content": "привет"}], "low",
+                                                    asyncio.Event()):  # fmt: skip
+                    pass
+
+        hub.portal.call(ask)
+        assert until(lambda: swap_models(url)) == ["m"]  # the old code: down until the hub's next start
+        keeper = hub.app.state.swap_keeper
+        assert until(lambda: not keeper.lock.locked())  # its start has seen it answer
+        autostart._end_tree(autostart.llama_swap_process(url))
+        hub.portal.call(ask)  # within the minute: not again
+        assert until(lambda: swap_models(url), timeout=3) is None
+        hub.put("/v1/autostart", json={"llama_swap": False})
+        keeper.again_s = 0  # the minute over
+        hub.put("/v1/autostart", json={"llama_swap": True})  # the switch turned on
+        assert until(lambda: swap_models(url)) == ["m"]

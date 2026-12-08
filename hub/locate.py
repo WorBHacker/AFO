@@ -176,6 +176,16 @@ def _wmi_process(client: Any, command: list[str]) -> bool:
     return True
 
 
+def _refused(paths: DataPaths, since: float) -> str:
+    """Why the hub started at `since` would not start, when it said so (a database not this program's); '' else."""
+    try:
+        if paths.refused.stat().st_mtime < since - 1:  # an earlier hub's word: this one may yet start
+            return ""
+        return paths.refused.read_bytes().decode("utf-8", "replace").strip()
+    except OSError:
+        return ""
+
+
 def running_hub(paths: DataPaths, *, start: bool = True, timeout: float = START_TIMEOUT_S) -> str:
     """The base URL of the running hub; starts one first when none answers and `start` is set. Another program on the
     hub's port is not the hub - nor is another copy's hub (ВО47): the one started listens on a free port after it and
@@ -185,12 +195,15 @@ def running_hub(paths: DataPaths, *, start: bool = True, timeout: float = START_
         return base
     if not start:
         raise HubUnavailable(tr("хаб не запущен"))
+    began = time.time()
     start_hub()
     deadline = time.monotonic() + timeout
     while True:
         base = hub_address(paths)
         if probe(base, paths) == "ok":
             return base
+        if said := _refused(paths, began):  # the hub said why it would not start (ВО110): no waiting it out
+            raise HubUnavailable(said)
         if time.monotonic() > deadline:
             raise HubUnavailable(tr("хаб не запустился за {seconds:.0f} с, подробности в {log}", seconds=timeout,
                                      log=paths.logs / "hub.log"))  # fmt: skip

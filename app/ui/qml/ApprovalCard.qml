@@ -6,6 +6,9 @@ import QtQuick.Controls.Basic
 // answers. Keys while the card has focus: Ctrl+Enter allows once (never a destructive action: only its button
 // does), Esc goes to the comment, Enter in the comment denies with it. A write of several hunks (17.3) shows each
 // with a tick: a digit ticks one; with some unticked the rest is allowed this once, the comment saying why.
+// (Design.md, Д4.4: it took half the screen, four answers in a row) Three lines: who asks what - with its warnings,
+// always -, the first line of what it would run or write, and «Разрешить», «Отклонить», «Подробнее»; the preview,
+// the comment and the answers for the chat and the project come on «Подробнее» - it stays open for the next request.
 FocusScope {
     id: card
     property var request: ({})  // a row of Approvals: a map, or a list model's row with the same names
@@ -13,6 +16,16 @@ FocusScope {
     property real previewMax: 360  // the open preview's height at most (never below the closed one's)
     readonly property int shortLines: 12
     property bool expanded: false
+    property bool details: false
+    // the line said closed: what is written (a diff's first added line, else its first removed one), or the command's
+    // first line - not a diff's file names or the lines around the change
+    readonly property string firstLine: {
+        const said = l => (l.text || "").trim() !== ""
+        const found = card.lines.find(l => l.mark === "add" && said(l)) || card.lines.find(l => l.mark === "del" && said(l))
+                      || card.lines.find(l => !l.mark && said(l))
+                      || card.lines.find(l => l.mark !== "file" && l.mark !== "hunk" && said(l))
+        return found ? found.text : ""
+    }
     readonly property string requestId: request && request.id ? request.id : ""
     readonly property var lines: request && request.lines ? request.lines : []
     readonly property bool destructive: !!(request && request.destructive)
@@ -35,6 +48,7 @@ FocusScope {
             if (!card.destructive) card.allowOnce()
         } else if (event.key === Qt.Key_Escape) {
             event.accepted = true
+            card.details = true  // the comment is among the details: shown at once, then given the keyboard
             comment.forceActiveFocus()
         } else if (event.key >= Qt.Key_1 && event.key <= Qt.Key_9 && event.key - Qt.Key_1 < card.hunks.length) {
             event.accepted = true
@@ -44,7 +58,7 @@ FocusScope {
 
     Rectangle {
         anchors.fill: parent
-        radius: 8
+        radius: Theme.radius.lg
         color: Theme.p.card
         border.color: card.destructive ? Theme.p.error_line : card.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
     }
@@ -54,7 +68,7 @@ FocusScope {
         x: 14
         y: 14
         width: parent.width - 28
-        spacing: 10
+        spacing: Theme.gap.lg
 
         Item {
             width: parent.width
@@ -69,17 +83,17 @@ FocusScope {
                 id: heading
                 x: 26
                 width: parent.width - x - side.width - 10
-                spacing: 2
+                spacing: Theme.gap.xxs
                 Text {
                     objectName: "approvalTitle"
                     width: parent.width
                     text: (card.request.who || "") + ": " + (card.request.title || "")
                     wrapMode: Text.Wrap
-                    maximumLineCount: 3
+                    maximumLineCount: card.details ? 3 : 1
                     elide: Text.ElideRight
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 14
+                    font.pixelSize: Theme.font.lg
                     font.weight: Font.DemiBold
                 }
                 Text {
@@ -89,7 +103,7 @@ FocusScope {
                     elide: Text.ElideRight
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
             }
             Text {
@@ -99,7 +113,7 @@ FocusScope {
                 text: [card.position, card.request.time || ""].filter(s => s !== "").join(" · ")
                 color: Theme.p.faint
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
         }
 
@@ -121,13 +135,15 @@ FocusScope {
                   ? qsTr("Личные данные: агент запомнит их только с вашего разрешения — спрашивается каждый раз.")
                   : card.request.alwaysAsk === "hub"
                   ? qsTr("Команда обращается к данным самого хаба — токенам, базе, журналам: то, что она выведет, увидит модель. Спрашивается каждый раз, разрешить можно только этот раз.")
+                  : card.request.alwaysAsk === "elsewhere"
+                  ? qsTr("Запись вне проектов чата: спрашивается каждый раз, разрешить можно только этот раз.")
                   : card.request.alwaysAsk === "opaque"
                   ? qsTr("Из текста команды не видно, что она запустит: имя в переменной, псевдоним или код из строки. Спрашивается каждый раз, разрешить можно только этот раз и только кнопкой.")
                   : qsTr("Разрушительное действие: спрашивается каждый раз, разрешить можно только этот раз и только кнопкой.")
             wrapMode: Text.Wrap
             color: Theme.p.error
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
 
         Text {
@@ -140,7 +156,7 @@ FocusScope {
             wrapMode: Text.Wrap
             color: Theme.p.warn
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
         Text {
             objectName: "approvalHidden"
@@ -150,31 +166,55 @@ FocusScope {
             wrapMode: Text.Wrap
             color: Theme.p.error
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             font.weight: Font.DemiBold
         }
         Text {
             width: parent.width
-            visible: text !== ""
+            visible: card.details && text !== ""
             text: card.request.note || ""
             wrapMode: Text.Wrap
             maximumLineCount: 2
             elide: Text.ElideRight
             color: Theme.p.muted
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
+        }
+
+        // closed: what it would run or write, on one line - what is allowed is always in sight
+        Rectangle {
+            visible: !card.details && card.firstLine !== ""
+            width: parent.width
+            height: first.height + 12
+            radius: Theme.radius.md
+            color: Theme.p.code_bg
+            border.color: Theme.p.hairline
+            Text {
+                id: first
+                objectName: "approvalFirst"
+                x: 8
+                y: 6
+                width: parent.width - 16
+                text: card.firstLine
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                maximumLineCount: 1
+                color: Theme.p.text_soft
+                font.family: Theme.monoFont
+                font.pixelSize: Theme.font.sm
+            }
         }
 
         // the command, the diff or the input: a few lines, all of them on "Показать всё" (scrolling past the height)
         Rectangle {
-            visible: card.lines.length > 0
+            visible: card.details && card.lines.length > 0
             width: parent.width
             height: Math.min(flick.contentHeight, lines.lineHeight * card.shortLines
                                            * (card.expanded ? Math.max(1, card.previewMax / (lines.lineHeight * card.shortLines)) : 1)) + 16
-            radius: 6
+            radius: Theme.radius.md
             color: Theme.p.code_bg
             border.color: Theme.p.hairline
-            Behavior on height { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+            Behavior on height { NumberAnimation { duration: Theme.move.normal; easing.type: Easing.OutCubic } }
             Flickable {
                 id: flick
                 anchors.fill: parent
@@ -190,7 +230,7 @@ FocusScope {
                     id: lines
                     objectName: "approvalLines"
                     readonly property real lineHeight: metrics.height
-                    FontMetrics { id: metrics; font.family: Theme.monoFont; font.pixelSize: 12 }
+                    FontMetrics { id: metrics; font.family: Theme.monoFont; font.pixelSize: Theme.font.sm }
                     Repeater {
                         // closed, only the lines it shows are made; none when the hunks show instead
                         model: card.hunks.length ? [] : card.expanded ? card.lines : card.lines.slice(0, card.shortLines)
@@ -203,7 +243,7 @@ FocusScope {
                                    : modelData.mark === "hunk" ? Theme.p.accent
                                    : modelData.mark === "file" ? Theme.p.faint : Theme.p.text_soft
                             font.family: Theme.monoFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                     }
                 }
@@ -212,44 +252,19 @@ FocusScope {
                     id: parts
                     objectName: "approvalHunks"
                     visible: card.hunks.length > 0
-                    spacing: 6
+                    spacing: Theme.gap.sm
                     Repeater {
                         model: card.hunks
                         delegate: Column {
                             id: part
                             required property var modelData
-                            Row {
-                                spacing: 6
-                                AbstractButton {
-                                    objectName: "approvalHunk_" + part.modelData.index
-                                    width: 15
-                                    height: 15
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    focusPolicy: Qt.NoFocus  // the card keeps the keyboard
-                                    onClicked: Approvals.tickHunk(card.requestId, part.modelData.index)
-                                    background: Rectangle {
-                                        radius: 3
-                                        color: part.modelData.ticked ? Theme.p.item_selected : "transparent"
-                                        border.color: part.modelData.ticked ? Theme.p.accent : Theme.p.hairline_strong
-                                    }
-                                    contentItem: Item {
-                                        Icon {
-                                            anchors.centerIn: parent
-                                            visible: part.modelData.ticked
-                                            name: "check"
-                                            size: 11
-                                            tint: Theme.p.accent
-                                        }
-                                    }
-                                }
-                                Text {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: part.modelData.number + "  " + part.modelData.header
-                                    textFormat: Text.PlainText
-                                    color: part.modelData.ticked ? Theme.p.accent : Theme.p.faint
-                                    font.family: Theme.monoFont
-                                    font.pixelSize: 12
-                                }
+                            Tick {  // its number and its place in the file: the number ticks it from the keyboard
+                                objectName: "approvalHunk_" + part.modelData.index
+                                focusPolicy: Qt.NoFocus  // the card keeps the keyboard
+                                code: true
+                                checked: part.modelData.ticked
+                                text: part.modelData.number + "  " + part.modelData.header
+                                onSwitched: Approvals.tickHunk(card.requestId, part.modelData.index)
                             }
                             Repeater {
                                 model: part.modelData.lines
@@ -261,7 +276,7 @@ FocusScope {
                                     color: modelData.mark === "add" ? Theme.p.ok
                                            : modelData.mark === "del" ? Theme.p.error : Theme.p.text_soft
                                     font.family: Theme.monoFont
-                                    font.pixelSize: 12
+                                    font.pixelSize: Theme.font.sm
                                 }
                             }
                         }
@@ -271,12 +286,12 @@ FocusScope {
         }
         Text {
             objectName: "approvalShowAll"
-            visible: card.lines.length > card.shortLines
+            visible: card.details && card.lines.length > card.shortLines
             text: "<a href=\"x\">" + (card.expanded ? qsTr("Свернуть") : qsTr("Показать всё (%1 строк)").arg(card.lines.length)) + "</a>"
             textFormat: Text.StyledText
             linkColor: Theme.p.link
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             onLinkActivated: { card.expanded = !card.expanded; flick.contentY = 0 }
             HoverHandler { cursorShape: Qt.PointingHandCursor }
         }
@@ -284,6 +299,7 @@ FocusScope {
         Field {
             id: comment
             objectName: "approvalComment"
+            visible: card.details
             width: parent.width
             placeholderText: card.partial ? qsTr("Почему не всё — это прочтёт агент (необязательно)")
                                           : qsTr("Комментарий к отказу — его прочтёт агент (необязательно)")
@@ -300,7 +316,7 @@ FocusScope {
 
         Flow {
             width: parent.width
-            spacing: 8
+            spacing: Theme.gap.md
             PlainButton {
                 objectName: "approveOnce"
                 maxWidth: parent.width
@@ -313,14 +329,15 @@ FocusScope {
             PlainButton {
                 objectName: "approveChat"
                 maxWidth: parent.width
-                visible: (card.request.alwaysAsk || "") === "" && (card.request.conversationId || "") !== "" && !card.partial
+                visible: card.details && (card.request.alwaysAsk || "") === "" && (card.request.conversationId || "") !== ""
+                         && !card.partial
                 text: qsTr("Разрешить: %1").arg(card.request.chatScope || "")
                 onClicked: Approvals.answer(card.requestId, true, "chat", "")
             }
             PlainButton {
                 objectName: "approveProject"
                 maxWidth: parent.width
-                visible: (card.request.projectScope || "") !== "" && !card.partial
+                visible: card.details && (card.request.projectScope || "") !== "" && !card.partial
                 text: qsTr("Разрешить %1").arg(card.request.projectScope || "")
                 onClicked: Approvals.answer(card.requestId, true, "project", "")
             }
@@ -330,6 +347,13 @@ FocusScope {
                 iconName: "close"
                 text: qsTr("Отклонить")
                 onClicked: card.deny()
+            }
+            PlainButton {
+                objectName: "approvalDetails"
+                kind: "quiet"
+                iconName: card.details ? "chevron-down" : "chevron-right"
+                text: card.details ? qsTr("Свернуть") : qsTr("Подробнее")
+                onClicked: card.details = !card.details
             }
         }
         Text {
@@ -342,7 +366,7 @@ FocusScope {
             elide: Text.ElideRight
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 11
+            font.pixelSize: Theme.font.xs
         }
     }
 }

@@ -317,6 +317,46 @@ def last_result(messages):
     return [m for m in messages if m["role"] == "tool"][-1]["content"][0]
 
 
+def test_the_editors_unsaved_files_and_claude_codes_paths_are_looked_up_off_the_hubs_loop(hub, repo, monkeypatch):  # noqa: F811
+    """The small leftovers, Х12б: whether a call writes into a file the window's editor holds unsaved, and the path
+    of Claude Code's write as the guard sees it, are found on the disk (each path resolved) - in the hub's event loop,
+    where nobody else is served meanwhile: a slow or network disk held the whole hub at every card. They are looked
+    up in a worker thread."""
+    import threading
+
+    from hub import approvals as ap
+    from hub import guard
+
+    seen: list[int] = []
+    holds, claude_call = ap.Unsaved.holds, guard.claude_call
+
+    def watched_holds(self, tool, data, root):
+        seen.append(threading.get_ident())
+        return holds(self, tool, data, root)
+
+    def watched_call(tool_name, data, root):
+        seen.append(threading.get_ident())
+        return claude_call(tool_name, data, root)
+
+    monkeypatch.setattr(ap.Unsaved, "holds", watched_holds)
+    monkeypatch.setattr(guard, "claude_call", watched_call)
+    loop = hub.portal.call(threading.get_ident)
+    first = {"id": "w1", "name": "edit_file", "input": edit()}
+    pid, conv, _ = setup_chat(hub, repo, [[first]], mode="trusted")
+    assert hub.put("/v1/editor/dirty", json={"files": [{"project_id": pid, "path": "src/app.py"}]}).status_code == 200
+    say(hub, conv)
+    asked = wait(lambda: hub.get("/v1/approvals").json()["approvals"])[0]
+    hub.post(f"/v1/approvals/{asked['id']}", json={"allow": False})
+    finished(hub, conv)
+
+    class Turn:  # a goal's turn as the guard keeps it (hub/guard.py): nothing investigated, no constraints
+        investigating, rules, refused = False, [], []
+
+    hub.app.state.chat.guards[conv] = Turn()
+    assert hub.portal.call(hub.app.state.chat.claude_guarded, conv, "Write", {"file_path": "a.txt"}, repo) is None
+    assert seen and loop not in seen, f"{seen.count(loop)} of {len(seen)} looks in the loop"  # the old code: all
+
+
 def test_a_file_with_unsaved_edits_is_asked_in_a_trusted_chat_too(hub, repo):  # noqa: F811
     """D47, step 14.2c: the window says which files its editor holds with edits not saved; a model's write into one
     is asked in every mode - a trusted chat's too -, the card says why, and an answer "for the chat" covers nothing.

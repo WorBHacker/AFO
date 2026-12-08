@@ -1,16 +1,21 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-// Chats or projects (tabs at the top): chats grouped by day with a new-chat button, or a project's file tree;
-// the hub at the bottom (theme switch beside it).
-Rectangle {
+// Chats or projects (tabs at the top): chats grouped by day with a new-chat button, or a project's file tree; in the
+// Studio its form (drawn by StudioView into `roomTop`…`roomBottom`); at the bottom the machine - the local model in memory, VRAM and Windows' memory, «Выгрузить» - and the hub with the
+// dot of its state (Design.md, Д3.1: they were the status bar's), the theme and the settings beside it. Glass over the
+// window's ground (Д1.3).
+Glass {
     id: sidebar
     signal themeMenuRequested(Item anchor)
     signal settingsRequested()
     signal chatMenuRequested(string chatId, point at)
     signal projectMenuRequested(Item anchor)
     signal addProjectRequested()
-    color: Theme.p.panel
+    framed: false
+    // the room between the mode tabs and the machine at the bottom: the Studio's form stands there (Д4.1)
+    readonly property real roomTop: tabs.y + tabs.height + 10
+    readonly property real roomBottom: footer.y - 8
     Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.p.hairline }
 
     // the brand row doubles as a handle to move the window
@@ -21,7 +26,7 @@ Rectangle {
         Row {
             x: 16
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 10
+            spacing: Theme.gap.lg
             Image {  // AFO's logo (app/ui/brand.py)
                 objectName: "logo"
                 width: 26; height: 26
@@ -35,7 +40,7 @@ Rectangle {
                 text: "AFO"
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 14
+                font.pixelSize: Theme.font.lg
                 font.weight: Font.DemiBold
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -45,16 +50,16 @@ Rectangle {
 
     Rectangle {
         id: tabs
-        x: 12
+        objectName: "modeTabs"
+        x: 8
         y: 50
-        width: parent.width - 24
-        height: 32
-        radius: 6
+        width: parent.width - 16
+        height: 50
+        radius: Theme.radius.md
         color: Theme.p.window
         border.color: Theme.p.hairline
-        // four modes (48.7а: «Студия»): on a narrow sidebar the chosen one says its name, the others their icon
-        readonly property bool roomy: width >= 340
-        readonly property real slim: 34
+        // four modes (48.7а: «Студия»), each with its name under its mark (Design.md, Д3.3: on a narrow sidebar only the
+        // chosen one said its name - the others were marks to guess)
         Row {
             x: 3
             y: 3
@@ -67,41 +72,45 @@ Rectangle {
                     id: tab
                     required property var modelData
                     readonly property bool chosen: App.mode === modelData.id
-                    readonly property bool named: tabs.roomy || chosen
                     objectName: "tab-" + modelData.id
-                    width: tabs.roomy ? (tabs.width - 6) / 4 : (chosen ? tabs.width - 6 - 3 * tabs.slim : tabs.slim)
+                    width: (tabs.width - 6) / 4
                     height: tabs.height - 6
+                    text: modelData.name
                     hoverEnabled: true
                     onClicked: App.setMode(modelData.id)
                     background: Rectangle {
-                        radius: 4
+                        radius: Theme.radius.sm
                         color: tab.chosen ? Theme.p.card_hover : (tab.hovered ? Theme.p.item_hover : "transparent")
                         border.color: tab.chosen ? Theme.p.hairline : "transparent"
                     }
                     contentItem: Item {
-                        Row {
+                        Column {
                             anchors.centerIn: parent
-                            spacing: 6
+                            width: parent.width
+                            spacing: Theme.gap.xxs
                             Icon {
                                 name: tab.modelData.icon
-                                size: 14
-                                tint: tab.chosen ? Theme.p.text : Theme.p.muted
-                                anchors.verticalCenter: parent.verticalCenter
+                                size: 15
+                                tint: tab.chosen ? Theme.p.accent : Theme.p.muted
+                                anchors.horizontalCenter: parent.horizontalCenter
                             }
                             Text {
-                                visible: tab.named
-                                text: tab.modelData.name
+                                objectName: "tabName"
+                                width: parent.width - 2
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                horizontalAlignment: Text.AlignHCenter
+                                elide: Text.ElideRight
+                                text: tab.text
                                 color: tab.chosen ? Theme.p.text : Theme.p.muted
                                 font.family: Theme.uiFont
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.font.xs
                                 font.weight: tab.chosen ? Font.DemiBold : Font.Normal
-                                anchors.verticalCenter: parent.verticalCenter
                             }
                         }
                     }
                     ToolTip.visible: hovered
-                    ToolTip.delay: tab.named ? 900 : 300
-                    ToolTip.text: tab.named ? modelData.key : modelData.name + " · " + modelData.key
+                    ToolTip.delay: 900
+                    ToolTip.text: modelData.key
                 }
             }
         }
@@ -127,7 +136,7 @@ Rectangle {
         height: 32
         hoverEnabled: true
         background: Rectangle {
-            radius: 6
+            radius: Theme.radius.md
             color: row.chosen ? Theme.p.item_selected : (row.hovered ? Theme.p.item_hover : "transparent")
         }
         contentItem: Item {
@@ -146,21 +155,27 @@ Rectangle {
                 elide: Text.ElideRight
                 color: row.chosen ? Theme.p.text : Theme.p.text_soft
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
             }
         }
     }
+    // the project's chats: right under its files while they are few (Д4.3: the files stood at the top, the chats at
+    // the bottom, nothing between), at the bottom with their own height when the files are many or the line between
+    // was dragged (the person's own split, kept); a click on the head folds them, the files take the room
     Item {
         id: projectChats
         objectName: "projectChats"
         visible: App.mode === "projects" && Projects.currentId !== ""
+        property bool folded: false
         x: 8
         width: parent.width - 16
         // as tall as the user dragged its line (kept between runs), else as its chats need; files keep 200px
         readonly property int natural: Math.min(Math.round(parent.height * 0.42), 110 + Math.max(1, App.projectChats.length) * 34)
-        height: App.projectChatsHeight > 0
+        readonly property real own: folded ? 32 : App.projectChatsHeight > 0
                 ? Math.max(76, Math.min(App.projectChatsHeight, footer.y - projectsPanel.y - 210)) : natural
-        y: footer.y - height - 8
+        y: Math.max(projectsPanel.y + 40, App.projectChatsHeight > 0 && !folded ? footer.y - own - 8
+                                          : Math.min(footer.y - own - 8, projectsPanel.y + projectsPanel.need + 8))
+        height: folded ? 32 : footer.y - 8 - y
         Rectangle {
             width: parent.width
             height: grip.containsMouse || grip.pressed ? 2 : 1
@@ -186,20 +201,35 @@ Rectangle {
             ToolTip.delay: 800
             ToolTip.text: qsTr("Потяните вверх или вниз. Двойной щелчок — по размеру списка")
         }
-        Text {
-            x: 10
-            y: 10
-            text: qsTr("Чаты проекта")
-            color: Theme.p.faint
-            font.family: Theme.uiFont
-            font.pixelSize: 12
-            font.weight: Font.DemiBold
+        Item {  // the head: a click folds the chats
+            objectName: "projectChatsHead"
+            y: 6
+            width: parent.width
+            height: 24
+            Icon {
+                x: -4
+                anchors.verticalCenter: parent.verticalCenter
+                name: projectChats.folded ? "chevron-right" : "chevron-down"
+                size: 12
+                tint: Theme.p.faint
+            }
+            Text {
+                x: 10
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("Чаты проекта")
+                color: Theme.p.faint
+                font.family: Theme.uiFont
+                font.pixelSize: Theme.font.sm
+                font.weight: Font.DemiBold
+            }
+            TapHandler { onTapped: projectChats.folded = !projectChats.folded }
         }
         Column {
             id: projectChatTop
+            visible: !projectChats.folded
             y: 32
             width: parent.width
-            spacing: 2
+            spacing: Theme.gap.xxs
             PlainRow {
                 objectName: "projectOverviewRow"
                 width: parent.width
@@ -219,25 +249,28 @@ Rectangle {
         }
         ListView {
             objectName: "projectChatList"
+            visible: !projectChats.folded
             y: projectChatTop.y + projectChatTop.height + 4
             width: parent.width
             height: parent.height - y
             clip: true
-            model: App.projectChats
-            spacing: 2
+            model: App.projectChatModel  // rows that change in place: the list keeps its place (as «Чаты» below)
+            spacing: Theme.gap.xxs
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ThinScrollBar {}
             delegate: PlainRow {
-                required property var modelData
+                id: sessionRow
+                required property string key  // the chat's id
+                required property string title
                 width: ListView.view.width
                 iconName: "chat"
-                text: modelData.title
-                chosen: App.showProjectChat && modelData.id === App.currentId
-                onClicked: App.openProjectChat(modelData.id)
+                text: title
+                chosen: App.showProjectChat && key === App.currentId
+                onClicked: App.openProjectChat(key)
                 TapHandler {
                     acceptedButtons: Qt.RightButton
-                    onTapped: (point) => sidebar.chatMenuRequested(modelData.id, parent.mapToItem(null, point.position.x,
-                                                                                                    point.position.y))
+                    onTapped: (point) => sidebar.chatMenuRequested(
+                        sessionRow.key, sessionRow.mapToItem(null, point.position.x, point.position.y))
                 }
             }
         }
@@ -253,7 +286,7 @@ Rectangle {
         hoverEnabled: true
         onClicked: App.newChat()
         background: Rectangle {
-            radius: 6
+            radius: Theme.radius.md
             color: newChat.hovered ? Theme.p.card_hover : Theme.p.card
             border.color: Theme.p.hairline
         }
@@ -261,13 +294,13 @@ Rectangle {
             Row {
                 x: 12
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 8
+                spacing: Theme.gap.md
                 Icon { name: "plus"; tint: Theme.p.text; anchors.verticalCenter: parent.verticalCenter }
                 Text {
                     text: qsTr("Новый чат")
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                     anchors.verticalCenter: parent.verticalCenter
                 }
             }
@@ -287,7 +320,7 @@ Rectangle {
         hoverEnabled: true
         onClicked: Autonomy.newTask()
         background: Rectangle {
-            radius: 6
+            radius: Theme.radius.md
             color: newTask.hovered || Autonomy.selectedId === "" ? Theme.p.card_hover : Theme.p.card
             border.color: Theme.p.hairline
         }
@@ -295,23 +328,46 @@ Rectangle {
             Row {
                 x: 12
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 8
+                spacing: Theme.gap.md
                 Icon { name: "plus"; tint: Theme.p.text; anchors.verticalCenter: parent.verticalCenter }
                 Text {
                     text: qsTr("Новая задача")
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                     anchors.verticalCenter: parent.verticalCenter
                 }
             }
+        }
+    }
+    // what the agent keeps and where it may go - in the navigator, not under the examples (Д4.2)
+    Column {
+        id: agentLinks
+        visible: App.mode === "agent"
+        x: 8
+        y: newTask.y + newTask.height + 8
+        width: parent.width - 16
+        spacing: Theme.gap.xxs
+        PlainRow {
+            objectName: "agentMemory"
+            width: parent.width
+            iconName: "layers"
+            text: qsTr("Память агента")
+            onClicked: App.openUi("memory")
+        }
+        PlainRow {
+            objectName: "agentAccess"
+            width: parent.width
+            iconName: "folder"
+            text: qsTr("Папки и сайты")
+            onClicked: App.openUi("agent-access")
         }
     }
     ScheduleList {
         id: scheduled
         visible: App.mode === "agent" && Schedules.items.length > 0
         x: 8
-        y: newTask.y + newTask.height + 10
+        y: agentLinks.y + agentLinks.height + 10
         width: parent.width - 16
     }
     ListView {
@@ -319,12 +375,12 @@ Rectangle {
         objectName: "agentTasks"
         visible: App.mode === "agent"
         x: 8
-        y: (scheduled.visible ? scheduled.y + scheduled.height : newTask.y + newTask.height) + 12
+        y: (scheduled.visible ? scheduled.y + scheduled.height : agentLinks.y + agentLinks.height) + 12
         width: parent.width - 16
         height: footer.y - y - 8
         clip: true
         model: Autonomy.tasks
-        spacing: 2
+        spacing: Theme.gap.xxs
         boundsBehavior: Flickable.StopAtBounds
         section.property: "section"
         section.delegate: Text {
@@ -337,7 +393,7 @@ Rectangle {
             text: section
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             font.weight: Font.DemiBold
         }
         ScrollBar.vertical: ThinScrollBar {}
@@ -349,7 +405,7 @@ Rectangle {
             hoverEnabled: true
             onClicked: Autonomy.select(modelData.id)
             background: Rectangle {
-                radius: 6
+                radius: Theme.radius.md
                 color: taskRow.modelData.selected ? Theme.p.item_selected : (taskRow.hovered ? Theme.p.item_hover : "transparent")
             }
             contentItem: Item {
@@ -366,20 +422,20 @@ Rectangle {
                     x: 32
                     width: parent.width - 40
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 1
+                    spacing: Theme.gap.hair
                     Text {
                         width: parent.width
                         text: taskRow.modelData.title
                         elide: Text.ElideRight
                         color: taskRow.modelData.selected ? Theme.p.text : Theme.p.text_soft
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                     }
                     Text {
                         text: taskRow.modelData.statusLabel
                         color: taskRow.modelData.waiting ? Theme.p.warn : Theme.p.faint
                         font.family: Theme.uiFont
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.font.xs
                     }
                 }
             }
@@ -394,8 +450,10 @@ Rectangle {
         width: parent.width - 16
         height: footer.y - y - 8
         clip: true
-        model: App.chats
-        spacing: 2
+        // a model of rows, not a list: a list given anew with every change - an answer starting or ending in any
+        // chat - took the view back to its top under a reader who had scrolled down
+        model: App.chatModel
+        spacing: Theme.gap.xxs
         boundsBehavior: Flickable.StopAtBounds
         section.property: "section"
         section.delegate: Text {
@@ -408,27 +466,30 @@ Rectangle {
             text: section
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             font.weight: Font.DemiBold
         }
         ScrollBar.vertical: ThinScrollBar {}
         delegate: AbstractButton {
             id: chatRow
-            required property var modelData
-            readonly property bool selected: modelData.id === App.currentId
+            required property string key  // the chat's id
+            required property string title
+            required property bool busy
+            required property bool cloud
+            readonly property bool selected: key === App.currentId
             width: chats.width
             height: 34
             hoverEnabled: true
-            onClicked: App.openChat(modelData.id)
+            onClicked: App.openChat(key)
             background: Rectangle {
-                radius: 6
+                radius: Theme.radius.md
                 color: chatRow.selected ? Theme.p.item_selected : (chatRow.hovered ? Theme.p.item_hover : "transparent")
             }
             contentItem: Item {
                 Icon {
                     x: 10
                     anchors.verticalCenter: parent.verticalCenter
-                    name: chatRow.modelData.cloud ? "cloud" : "cpu"
+                    name: chatRow.cloud ? "cloud" : "cpu"
                     size: 14
                     tint: chatRow.selected ? Theme.p.text_soft : Theme.p.faint
                 }
@@ -436,32 +497,33 @@ Rectangle {
                     x: 32
                     width: parent.width - 54
                     anchors.verticalCenter: parent.verticalCenter
-                    text: chatRow.modelData.title
+                    text: chatRow.title
                     elide: Text.ElideRight
                     color: chatRow.selected ? Theme.p.text : Theme.p.text_soft
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                 }
-                Rectangle {
-                    id: busyDot
-                    visible: chatRow.modelData.busy
-                    width: 7; height: 7; radius: 3.5
-                    color: Theme.p.accent
+                Scene {  // the chat answers: its cup of tea (Д5.2; a dot that breathed)
+                    objectName: "chatBusyScene"
+                    visible: chatRow.busy
+                    running: chatRow.busy
+                    drawing: "tea"
+                    size: 14
+                    icon: "chat"
                     anchors.right: parent.right
-                    anchors.rightMargin: 12
+                    anchors.rightMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
-                    Pulse { target: busyDot; running: chatRow.modelData.busy }
                 }
             }
             TapHandler {
                 acceptedButtons: Qt.RightButton
                 onTapped: (point) => sidebar.chatMenuRequested(
-                    chatRow.modelData.id, chatRow.mapToItem(null, point.position.x, point.position.y))
+                    chatRow.key, chatRow.mapToItem(null, point.position.x, point.position.y))
             }
             ToolTip.visible: hovered && titleTooLong
             ToolTip.delay: 700
-            ToolTip.text: modelData.title
-            readonly property bool titleTooLong: modelData.title.length > 30
+            ToolTip.text: title
+            readonly property bool titleTooLong: title.length > 30
         }
     }
 
@@ -471,40 +533,76 @@ Rectangle {
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 12
         width: parent.width - 24
-        spacing: 8
+        spacing: Theme.gap.md
 
-        // the local model in memory, and a way to give its VRAM and RAM back (asked first)
+        // the machine (Д3.1): the local model in memory (or «видеопамять свободна», «движок не отвечает», «место движка
+        // занято: strata.exe» - another program on its port, DirectorIssues 193б; the port in the tooltip), how
+        // full VRAM and Windows' memory are - in the colour of «внимание» when tight - and a way to give the model's VRAM
+        // and RAM back (asked first); the hub's own word on all of it - its tooltip
         Rectangle {
             id: modelCard
             objectName: "loadedModelCard"
-            visible: (App.status.loaded || []).length > 0
+            readonly property bool loaded: (App.status.loaded || []).length > 0
+            visible: (App.status.local || "") !== ""
             width: parent.width
-            height: 40
-            radius: 8
+            height: memoryLine.y + memoryLine.height + 10  // 60; a line more where the memory takes two (Д3.1б)
+            radius: Theme.radius.lg
             color: "transparent"
             border.color: Theme.p.hairline
-            Row {
+            HoverHandler { id: machineHover }
+            ToolTip.visible: machineHover.hovered && App.status.details !== "" && !unloadButton.hovered
+            ToolTip.delay: 600
+            ToolTip.text: App.status.details
+            // the model and «Выгрузить» on the first line; how full the memory is under them, the card's whole width
+            Icon {
                 x: 10
-                width: parent.width - unloadButton.width - 18
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 6
-                Icon { name: "cpu"; tint: Theme.p.accent; anchors.verticalCenter: parent.verticalCenter }
-                Text {
-                    width: parent.width - 22
-                    elide: Text.ElideRight
-                    text: App.status.local || ""
-                    color: Theme.p.text_soft
-                    font.family: Theme.uiFont
-                    font.pixelSize: 12
-                    anchors.verticalCenter: parent.verticalCenter
-                }
+                y: 12
+                name: "cpu"
+                tint: modelCard.loaded ? Theme.p.accent : Theme.p.muted
+            }
+            Text {
+                objectName: "machineModel"
+                x: 32
+                y: 11
+                width: parent.width - x - (unloadButton.visible ? unloadButton.width + 12 : 10)
+                elide: Text.ElideRight
+                text: App.status.local || ""
+                color: modelCard.loaded ? Theme.p.text_soft : Theme.p.muted
+                font.family: Theme.uiFont
+                font.pixelSize: Theme.font.sm
+            }
+            // video memory and Windows' memory, each whole (Design.md, Д3.1б: «GPU 5 % · 4…» was cut even at the
+            // navigator's usual width): side by side where they fit, else one under the other; the graphics' load and
+            // heat - the card's tooltip says them
+            TextMetrics {
+                id: oneLine
+                font: memoryLine.font
+                text: memoryLine.parts.join(" · ")
+            }
+            Text {
+                id: memoryLine
+                objectName: "machineMemory"
+                readonly property var parts: [
+                    // a Mac's chip: «GPU» - its graphics has no memory of its own (M2.1)
+                    App.status.vramText && App.status.vramText !== "—" ? (App.status.vramLabel || "VRAM") + " " + App.status.vramText : "",
+                    App.status.commitText && App.status.commitText !== "—" ? qsTr("Память %1").arg(App.status.commitText) : ""
+                ].filter(s => s !== "")
+                x: 10  // from the card's edge, under the mark too: the whole line in the usual width
+                y: 36
+                width: parent.width - x - 10
+                elide: Text.ElideRight
+                text: parts.join(oneLine.advanceWidth <= width ? " · " : "\n")
+                color: App.status.commitWarn ? Theme.p.warn : Theme.p.faint
+                font.family: Theme.uiFont
+                font.pixelSize: Theme.font.xs
             }
             PlainButton {
                 id: unloadButton
                 objectName: "unloadModel"
+                visible: modelCard.loaded
                 anchors.right: parent.right
                 anchors.rightMargin: 4
-                anchors.verticalCenter: parent.verticalCenter
+                y: 4
                 implicitHeight: 30
                 implicitWidth: 100  // a little tighter than other buttons: the model's name needs the room
                 iconName: "power"
@@ -520,20 +618,33 @@ Rectangle {
             id: hubCard
             width: parent.width
             height: 40
-            radius: 8
+            radius: Theme.radius.lg
             color: "transparent"
             border.color: Theme.p.hairline
+            // the hub's state - its dot (it was the status bar's, Д3.1); its address and state - the tooltip
             Row {
                 x: 12
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 8
-                Icon { name: "layers"; anchors.verticalCenter: parent.verticalCenter }
+                spacing: Theme.gap.md
+                Rectangle {
+                    objectName: "hubDot"
+                    readonly property string state: App.hubState
+                    width: 8; height: 8; radius: height / 2
+                    color: state === "up" ? Theme.p.ok : state === "lost" ? Theme.p.warn
+                           : state === "connecting" ? Theme.p.muted : Theme.p.error
+                    anchors.verticalCenter: parent.verticalCenter
+                }
                 Text {
+                    objectName: "hubLine"
                     text: qsTr("Хаб · %1").arg(App.modelCountText)
                     color: Theme.p.muted
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                     anchors.verticalCenter: parent.verticalCenter
+                    HoverHandler { id: hubHover }
+                    ToolTip.visible: hubHover.hovered
+                    ToolTip.delay: 600
+                    ToolTip.text: App.hubTooltip
                 }
             }
             IconButton {

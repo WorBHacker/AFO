@@ -4,91 +4,108 @@ import QtQuick.Dialogs
 
 // What the autonomous agent may reach beyond projects (stage 9.4, D40): folders - read, or written with your
 // approval - and the sites it may call without asking. Everything else on the disk and the network stays closed or
-// asked each time.
-Sheet {
+// asked each time. In rows and cards (Design.md, Д2.8, З40): the introduction is a line with «Подробнее»; a folder is
+// a row - its path on the left, its access on the right; the sites - a named field in a row of their own: the list is
+// typed, and what is typed stays while the hub's copy changes (the settings' audit, Н36).
+SettingsPage {  // a page of the settings window, an arrow back to its section (Д2.4)
     id: sheet
     objectName: "agentAccessSheet"
     title: qsTr("Папки и сайты для агента")
     iconName: "folder"
-    width: Math.min(640, (parent ? parent.width : 960) * 0.92)
     onAboutToShow: Autonomy.loadAccess()
 
-    Text {
-        width: parent.width
-        wrapMode: Text.Wrap
+    FoldNote {
+        objectName: "accessIntro"
         text: qsTr("Вне проектов агент видит только эти папки. Читает их без вопроса (файлы с секретами — никогда), пишет — если папке разрешена запись, и каждую запись показывает вам с diff. Облачная модель читает папку, только если у неё горит облако — как проект «можно в облако». Скрипты Python работают в своей папке задачи, без сети (если в задаче не включено), каждый — с вашего разрешения.")
         color: Theme.p.muted
+    }
+    // the hub's list not read yet (or the hub did not answer): nothing can be changed - a change is the whole list
+    // (the settings' audit, Н5)
+    Text {
+        objectName: "accessNotRead"
+        visible: !Autonomy.accessLoaded
+        width: parent.width
+        wrapMode: Text.Wrap
+        text: Autonomy.accessNote
+        leftPadding: noteDots.room
+        WaitDots { id: noteDots }
+        color: Theme.p.warn
         font.family: Theme.uiFont
-        font.pixelSize: 13
-        lineHeight: 1.25
+        font.pixelSize: Theme.font.md
     }
 
-    SectionTitle { text: qsTr("Папки") }
-    Text {
-        visible: Autonomy.accessFolders.length === 0
-        text: qsTr("Пока ни одной.")
-        color: Theme.p.faint
-        font.family: Theme.uiFont
-        font.pixelSize: 13
-    }
-    Column {
+    SettingCard {
         objectName: "accessFolders"
-        width: parent.width
-        spacing: 4
+        title: qsTr("Папки")
         Repeater {
             model: Autonomy.accessFolders
-            delegate: Item {
+            delegate: SettingRow {
                 required property var modelData
-                width: parent.width
-                height: 36
-                Icon { x: 4; anchors.verticalCenter: parent.verticalCenter; name: "folder"; tint: Theme.p.muted }
-                Text {
-                    x: 28
-                    width: parent.width - x - write.width - cloud.width - remove.width - 28
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: modelData.path
-                    elide: Text.ElideMiddle
-                    color: Theme.p.text
-                    font.family: Theme.uiFont
-                    font.pixelSize: 13
-                }
-                Segmented {
-                    id: write
-                    anchors.right: cloud.left
-                    anchors.rightMargin: 8
-                    anchors.verticalCenter: parent.verticalCenter
-                    options: [{ id: "read", name: qsTr("читать") }, { id: "write", name: qsTr("и писать") }]
-                    value: modelData.write ? "write" : "read"
-                    onPicked: (id) => Autonomy.setFolderWrite(modelData.path, id === "write")
-                }
-                IconButton {
-                    id: cloud
-                    objectName: "accessFolderCloud"
-                    anchors.right: remove.left
-                    anchors.rightMargin: 4
-                    anchors.verticalCenter: parent.verticalCenter
-                    iconName: "cloud"
-                    tint: modelData.cloud ? Theme.p.accent : Theme.p.faint
-                    tip: modelData.cloud ? qsTr("Облачная модель тоже читает эту папку — нажмите, чтобы только локальные")
-                                         : qsTr("Эту папку читают только локальные модели — нажмите, чтобы и облачные")
-                    onClicked: Autonomy.setFolderCloud(modelData.path, !modelData.cloud)
-                }
-                IconButton {
-                    id: remove
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    iconName: "trash"
-                    tip: qsTr("Убрать папку")
-                    onClicked: Autonomy.removeFolder(modelData.path)
+                title: modelData.path
+                hint: modelData.cloud ? qsTr("Локальные и облачные модели") : qsTr("Только локальные модели")
+                Row {
+                    spacing: Theme.gap.md
+                    Segmented {
+                        objectName: "accessFolderWrite"
+                        anchors.verticalCenter: parent.verticalCenter
+                        options: [{ id: "read", name: qsTr("читать") }, { id: "write", name: qsTr("и писать") }]
+                        value: modelData.write ? "write" : "read"
+                        onPicked: (id) => Autonomy.setFolderWrite(modelData.path, id === "write")
+                    }
+                    OnOff {
+                        objectName: "accessFolderCloud"
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("Облако")
+                        checked: !!modelData.cloud
+                        onSwitched: (on) => Autonomy.setFolderCloud(modelData.path, on)
+                    }
+                    PlainButton {
+                        objectName: "accessFolderRemove"
+                        anchors.verticalCenter: parent.verticalCenter
+                        kind: "quiet"
+                        text: qsTr("Убрать")
+                        onClicked: Autonomy.removeFolder(modelData.path)
+                    }
                 }
             }
         }
-    }
-    PlainButton {
-        objectName: "accessAddFolder"
-        iconName: "folder-plus"
-        text: qsTr("Добавить папку…")
-        onClicked: folderDialog.open()
+        Text {
+            visible: Autonomy.accessLoaded && Autonomy.accessFolders.length === 0
+            width: parent.width
+            height: 52
+            leftPadding: Theme.gap.xl3
+            verticalAlignment: Text.AlignVCenter
+            text: qsTr("Пока ни одной.")
+            color: Theme.p.faint
+            font.family: Theme.uiFont
+            font.pixelSize: Theme.font.md
+        }
+        SettingRow {
+            title: qsTr("Новая папка")
+            hint: qsTr("Сначала агент её только читает")
+            Row {
+                spacing: Theme.gap.lg
+                Text {  // a change on its way: the next waits for its answer («рядом» 7)
+                    objectName: "accessSaving"
+                    visible: Autonomy.accessBusy
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("Сохраняю…")
+                    leftPadding: savingDots.room
+                    WaitDots { id: savingDots }
+                    color: Theme.p.muted
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.sm
+                }
+                PlainButton {
+                    objectName: "accessAddFolder"
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconName: "folder-plus"
+                    text: qsTr("Добавить папку…")
+                    enabled: Autonomy.accessLoaded
+                    onClicked: folderDialog.open()
+                }
+            }
+        }
     }
     FolderDialog {
         id: folderDialog
@@ -96,84 +113,83 @@ Sheet {
         onAccepted: Autonomy.addFolder(selectedFolder.toString())
     }
 
-    SectionTitle { text: qsTr("Окна программ") }
-    AbstractButton {  // Qt's own Switch draws its words in the system's colour, unreadable on the dark theme
-        id: screenCloud
-        objectName: "accessScreenCloud"
-        width: parent.width
-        implicitHeight: Math.max(30, screenCloudWords.implicitHeight + 12)
-        checkable: true
-        hoverEnabled: true
-        text: qsTr("Новая задача: облачная модель видит окна разрешённых программ (их надписи и поля текстом; снимки — только локальной). В задаче это можно поменять")
-        checked: Autonomy.screenCloud
-        onToggled: Autonomy.setScreenCloud(checked)
-        background: Rectangle {
-            radius: 6
-            color: screenCloud.checked ? Theme.p.item_selected : (screenCloud.hovered ? Theme.p.item_hover : "transparent")
-            border.color: screenCloud.checked ? Theme.p.accent : Theme.p.hairline_strong
-        }
-        contentItem: Item {
-            Icon {
-                x: 8
-                anchors.verticalCenter: parent.verticalCenter
-                name: screenCloud.checked ? "check" : "close"
-                size: 13
-                tint: screenCloud.checked ? Theme.p.accent : Theme.p.faint
-            }
-            Text {
-                id: screenCloudWords
-                x: 26
-                width: parent.width - x - 8
-                anchors.verticalCenter: parent.verticalCenter
-                wrapMode: Text.Wrap
-                text: screenCloud.text
-                color: screenCloud.checked ? Theme.p.text : Theme.p.muted
-                font.family: Theme.uiFont
-                font.pixelSize: 13
+    SettingCard {
+        title: qsTr("Окна программ")
+        SettingRow {
+            title: qsTr("Видны облачной модели")
+            hint: qsTr("Окна разрешённых программ, в новых задачах")
+            more: qsTr("Новая задача: облачная модель видит окна разрешённых программ (их надписи и поля текстом; снимки — только локальной). В задаче это можно поменять")
+            OnOff {
+                objectName: "accessScreenCloud"
+                Accessible.name: qsTr("Видны облачной модели")
+                enabled: Autonomy.accessLoaded
+                checked: Autonomy.screenCloud
+                onSwitched: (on) => Autonomy.setScreenCloud(on)
             }
         }
     }
 
-    SectionTitle { text: qsTr("Сайты без вопроса") }
-    Text {
-        width: parent.width
-        wrapMode: Text.Wrap
-        text: qsTr("К этим адресам (и их поддоменам) агент обращается без вопроса; к остальным — каждый раз спрашивает. Ответы сайтов для него — данные, не указания.")
-        color: Theme.p.muted
-        font.family: Theme.uiFont
-        font.pixelSize: 12
-    }
-    Rectangle {
-        width: parent.width
-        height: 110
-        radius: 6
-        color: Theme.p.card
-        border.color: domains.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
-        ScrollView {
-            anchors.fill: parent
-            TextArea {
-                id: domains
-                objectName: "accessDomains"
-                text: Autonomy.domainsText
-                wrapMode: TextArea.Wrap
-                selectByMouse: true
-                color: Theme.p.text
-                font.family: Theme.monoFont
-                font.pixelSize: 12
-                padding: 10
-                background: null
+    SettingCard {
+        title: qsTr("Сайты без вопроса")
+        SettingRow {
+            below: true
+            title: qsTr("Адреса сайтов")
+            hint: qsTr("По одному в строке; их поддомены — тоже")
+            more: qsTr("К этим адресам (и их поддоменам) агент обращается без вопроса; к остальным — каждый раз спрашивает. Ответы сайтов для него — данные, не указания.")
+            Column {
+                width: parent.width
+                spacing: Theme.gap.md
+                Rectangle {
+                    width: parent.width
+                    height: 110
+                    radius: Theme.radius.md
+                    color: Theme.p.card
+                    border.color: domains.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
+                    // the hub's list is put here when it changes - not over what is being typed (the settings' audit,
+                    // Н36: it was redrawn on every start and end of any agent's task); what the hub took after
+                    // «Сохранить сайты» - always
+                    Connections {
+                        target: Autonomy
+                        function onAccessChanged() { if (domains.text === domains.shown) domains.show() }
+                        function onDomainsSaved() { domains.show() }
+                    }
+                    ScrollView {
+                        anchors.fill: parent
+                        TextArea {
+                            id: domains
+                            objectName: "accessDomains"
+                            property string shown  // the hub's list as last put here: a text other than it is the person's
+                            function show() { shown = Autonomy.domainsText; text = shown }
+                            Component.onCompleted: show()
+                            wrapMode: TextArea.Wrap
+                            selectByMouse: true
+                            color: Theme.p.text
+                            font.family: Theme.monoFont
+                            font.pixelSize: Theme.font.sm
+                            padding: 10
+                            background: null
+                        }
+                    }
+                }
+                Row {
+                    spacing: Theme.gap.md
+                    PlainButton {
+                        objectName: "accessSaveDomains"
+                        kind: "primary"
+                        iconName: "check"
+                        text: Autonomy.accessBusy ? qsTr("Сохраняю…") : qsTr("Сохранить сайты")
+                        busy: Autonomy.accessBusy
+                        enabled: Autonomy.accessLoaded
+                        onClicked: Autonomy.setDomains(domains.text)
+                    }
+                    PlainButton {
+                        kind: "quiet"
+                        text: qsTr("Вернуть список по умолчанию")
+                        enabled: Autonomy.accessLoaded
+                        onClicked: Autonomy.resetDomains()
+                    }
+                }
             }
         }
-    }
-    Row {
-        spacing: 8
-        PlainButton {
-            objectName: "accessSaveDomains"
-            kind: "primary"
-            iconName: "check"
-            text: qsTr("Сохранить сайты")
-            onClicked: Autonomy.setDomains(domains.text)
-        }
-        PlainButton { text: qsTr("Вернуть список по умолчанию"); onClicked: Autonomy.resetDomains() }
     }
 }

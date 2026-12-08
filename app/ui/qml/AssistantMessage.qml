@@ -7,7 +7,7 @@ Column {
     property var row: ({})  // read as row?.x: while a delegate is torn down, its row is null for a moment
     property int rowIndex: -1
     property bool onScreen: true  // its row on the chat's screen (ChatView): its videos play only then
-    spacing: 12
+    spacing: Theme.gap.xl
     // the chat's row now shows another answer (ChatView.reuseItems): its pieces are kept where they match, so
     // their selection, a code block's sideways scroll and «Скопировано» are cleared
     function reused() {
@@ -19,9 +19,9 @@ Column {
     }
 
     Row {
-        spacing: 8
+        spacing: Theme.gap.md
         Rectangle {
-            width: 22; height: 22; radius: 6
+            width: 22; height: 22; radius: Theme.radius.md
             color: answer.row?.local ? Theme.p.item_selected : Theme.p.accent
             Icon {
                 anchors.centerIn: parent
@@ -37,7 +37,7 @@ Column {
             text: answer.row?.author || ""
             color: Theme.p.text
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             font.weight: Font.DemiBold
             anchors.verticalCenter: parent.verticalCenter
         }
@@ -47,19 +47,31 @@ Column {
             text: qsTr("· отвечает")
             color: Theme.p.muted
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             anchors.verticalCenter: parent.verticalCenter
         }
     }
 
-    Text {
+    Row {
         visible: !!answer.row?.notice
         width: parent.width
-        wrapMode: Text.Wrap
-        text: answer.row?.notice || ""
-        color: Theme.p.faint
-        font.family: Theme.uiFont
-        font.pixelSize: 12
+        spacing: Theme.gap.md
+        Scene {  // «Загрузка модели»: the kettle comes to the boil (Д5.2)
+            id: kettle
+            objectName: "loadingScene"
+            visible: !!answer.row?.loading
+            running: visible
+            drawing: "kettle"
+            size: 16
+        }
+        Text {
+            width: parent.width - (kettle.visible ? kettle.width + parent.spacing : 0)
+            wrapMode: Text.Wrap
+            text: answer.row?.notice || ""
+            color: Theme.p.faint
+            font.family: Theme.uiFont
+            font.pixelSize: Theme.font.sm
+        }
     }
 
     Thinking {
@@ -79,6 +91,8 @@ Column {
 
     // The pieces live in a ListModel that changes only where the answer did: while an answer streams, its new
     // text re-renders the last piece alone. A Repeater over the plain list would rebuild every piece on each tick.
+    // While it streams its prose is a piece a paragraph (rows.live_segments, Д9.3): the column's gap between two
+    // pieces (Theme.gap.xl) is rich text's own between two paragraphs, so they stand as in the answer's one piece.
     property var segments: answer.row?.segments || []
     onSegmentsChanged: syncSegments()
     Component.onCompleted: syncSegments()
@@ -117,14 +131,14 @@ Column {
 
     Row {
         visible: !answer.row?.streaming && !!answer.row?.footer
-        spacing: 8
+        spacing: Theme.gap.md
         Text {
             width: Math.max(0, Math.min(implicitWidth, answer.width - 60 - (goOn.visible ? goOn.width + 8 : 0)))
             elide: Text.ElideRight
             text: answer.row?.footer || ""
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             anchors.verticalCenter: parent.verticalCenter
         }
         IconButton {

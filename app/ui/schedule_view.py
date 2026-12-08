@@ -104,7 +104,10 @@ def trigger_body(draft: dict[str, Any]) -> dict[str, Any]:
 
 
 class SchedulesView(QObject):
-    changed = Signal()  # the list, the quiet hours
+    changed = Signal()  # the list
+    # the quiet hours - only when they change, or a refusal puts the saved ones back (the settings' audit, Н36: every
+    # schedule's event redrew the fields over what was being typed)
+    quietChanged = Signal()
     draftChanged = Signal()  # the form's «Когда»
 
     def __init__(self, app: Controller):
@@ -145,11 +148,11 @@ class SchedulesView(QObject):
     def dayNames(self) -> list:
         return [tr(day) for day in DAYS]
 
-    @Property("QVariantMap", notify=changed)
+    @Property("QVariantMap", notify=quietChanged)
     def quiet(self) -> dict:
         return dict(self._quiet)
 
-    @Property(str, notify=changed)
+    @Property(str, notify=quietChanged)
     def quietText(self) -> str:
         if not self._quiet.get("enabled"):
             return tr("Тихих часов нет: задачи по расписанию начинаются в любое время")
@@ -217,13 +220,20 @@ class SchedulesView(QObject):
 
     @Slot()
     def load(self) -> None:
+        self._load()
+
+    def _load(self, *, again: bool = False) -> None:
+        """`again`: the quiet hours are said even unchanged - a refused time in a field gives way to the saved one."""
         if self.app.client is None:
             return
 
         def show(data: dict[str, Any]) -> None:
             self._items = data.get("schedules", [])
-            self._quiet = {**QUIET_DEFAULT, **(data.get("quiet") or {})}
+            quiet = {**QUIET_DEFAULT, **(data.get("quiet") or {})}
             self.changed.emit()
+            if again or quiet != self._quiet:
+                self._quiet = quiet
+                self.quietChanged.emit()
 
         self.app._call(lambda: self.app.client.schedules(), show, lambda _e: None)
 
@@ -267,7 +277,16 @@ class SchedulesView(QObject):
         change = {"enabled": enabled, "from": start.strip(), "to": end.strip()}
         if all(self.quiet.get(k) == v for k, v in change.items()):
             return  # a field left without a change
-        self._change(lambda: self.app.client.set_quiet(**change), tr("Тихие часы сохранены"))
+
+        def saved(_result: Any) -> None:
+            self.app.flash(tr("Тихие часы сохранены"))
+            self.load()
+
+        def refused(error: Exception) -> None:  # the saved hours back into the fields (Н35): a refused time held them
+            self.app.show_error(tr("Не вышло: {error}", error=error))
+            self._load(again=True)
+
+        self.app.call_or_fail(lambda: self.app.client.set_quiet(**change), saved, refused)
 
     def on_event(self, kind: str, payload: dict[str, Any]) -> None:
         if kind == "schedule.started":

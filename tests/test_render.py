@@ -27,7 +27,9 @@ def test_a_nul_in_the_text_cannot_fake_a_code_block():
 
 def test_tables_and_inline_code():
     (prose,) = render_segments("| a | b |\n|---|---|\n| `x` | 2 |\n")
-    assert '<table border="1"' in prose.html  # the grid comes from attributes in Qt's rich text
+    # Д4.4: no grid all round - the table on the card's soft ground, its head in muted bold
+    assert '<table border="0"' in prose.html and 'width="100%" bgcolor="#' in prose.html
+    assert prose.html.count('<th align="left" style=') == 2 and "font-weight: 600" in prose.html
     assert "<code>x</code>" in prose.html
 
 
@@ -76,3 +78,27 @@ def test_both_palettes_define_every_token_and_dark_has_no_pure_black():
         assert getattr(palette.DARK, field.name) is not None
     dark_colours = [v for v in vars(palette.DARK).values() if isinstance(v, str) and v.startswith("#")]
     assert "#000000" not in dark_colours
+
+
+def test_a_streamed_answers_prose_is_cut_between_its_blocks_only():
+    """Д9.3: as it streams, an answer's prose is a piece a paragraph, list or quote - never cut inside one, nor
+    before a heading or a table (more or less room above them than between two pieces), nor after a list with code in
+    it (its end goes on with the prose after it). Its pieces are its one piece's HTML, cut."""
+    text = ("Первый абзац.\n\n## Заголовок\n\nВторой.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- один\n\n- два\n\n"
+            "> цитата\n>\n> дальше\n\n- в списке код:\n\n  ```py\n  x = 1\n  ```\n\nПосле списка.\n\n```js\nb\n```\n\n"
+            "После кода.\n\nКонец.")  # fmt: skip
+    whole, cut = render_segments(text), render_segments(text, paragraphs=True)
+    assert [type(s) for s in whole] == [Prose, Code, Prose, Code, Prose]
+    assert [type(s) for s in cut] == [Prose] * 5 + [Code, Prose, Code, Prose, Prose]
+    starts = ["<p>Первый", "<p>Второй", "<ul>\n<li>\n<p>один", "<blockquote>", "<ul>\n<li>\n<p>в списке",
+              "</li>\n</ul>\n<p>После списка", "<p>После кода", "<p>Конец"]  # fmt: skip
+    prose = [s for s in cut if isinstance(s, Prose)]
+    assert [s.html[: len(start)] for s, start in zip(prose, starts, strict=True)] == starts
+    assert "<h2>" in cut[0].html and "<table" in cut[1].html  # with the piece before them
+    joined, run = [], ""
+    for s in cut:
+        if isinstance(s, Code):
+            joined, run = [*joined, run, s], ""
+        else:
+            run += s.html
+    assert [*joined, run] == [p if isinstance(p, Code) else p.html for p in whole]

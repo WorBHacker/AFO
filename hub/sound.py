@@ -33,7 +33,7 @@ from common.i18n import decimal, tr
 from . import audio_cpp, hf
 from .engines import EngineError
 from .events import EventBus
-from .gpu_card import SOUND, GpuCard
+from .gpu_card import ASKER, SOUND, GpuCard, rank
 
 log = logging.getLogger(__name__)
 ROOM = 1 << 30  # left free on the disk after a download
@@ -69,6 +69,7 @@ class Sound:
         self.machine = build
         self._build: str | None = None
         self._one = asyncio.Lock()  # one holder of the engine at a time
+        self._listens = 0  # («доделки» П9) the listener's runs going on now: they need no holder (`listen`)
         self._engine = asyncio.Lock()  # one fetch of the engine
         self._loads: dict[str, dict[str, Any]] = {}  # part -> its download: got, total, going, error...
 
@@ -132,6 +133,10 @@ class Sound:
             raise SoundError(tr("на диске мало места: нужно {need} ГБ, свободно {free} ГБ",
                                 need=decimal(f"{(size + ROOM) / 2**30:.1f}"),
                                 free=decimal(f"{free / 2**30:.1f}")), 507)  # fmt: skip
+        # (the Studio's audit, Б19) looked at again, with no `await` before the download is begun: a second «Скачать»
+        # in the same instant saw «not fetched» too - two downloads into one file, «Стоп» reaching only the second
+        if (going := self._loads.get(part)) is not None and going["going"]:
+            return await self.state()
         load = self._loads[part] = {"got": 0, "total": size, "stage": "engine", "error": "", "going": True,
                                     "cancel": threading.Event()}  # fmt: skip
         load["task"] = asyncio.create_task(self._install(part, load))
@@ -148,6 +153,12 @@ class Sound:
 
     async def _engine_here(self, load: dict[str, Any]) -> None:
         build = await self.build()
+        # (the Studio's audit, Б8) another part fetches the engine: this one's «Стоп» is looked at while it waits -
+        # it answered only when the engine had come. A lock nobody holds is taken with no pause: nothing slips in
+        while self._engine.locked():
+            if load["cancel"].is_set():
+                raise hf.Cancelled()
+            await asyncio.sleep(0.1)
         async with self._engine:
             if await asyncio.to_thread(audio_cpp.find, self.tools, build) is not None:
                 return
@@ -187,8 +198,14 @@ class Sound:
                 await load["task"]
         return await self.state()
 
-    async def remove(self, part: str) -> dict[str, Any]:
-        """A part's model gone from the disk (the engine stays: it is small and the other parts' too)."""
+    async def remove(self, part: str, *, needed: bool = False) -> dict[str, Any]:
+        """A part's model gone from the disk (the engine stays: it is small and the other parts' too). («Мелочи» С5)
+        Not while a piece is being made - its model would go from under it - nor while one waits for this part
+        (`needed`, the caller's look at the queue): refused in words. («Доделки» П9) Nor the listener while it listens
+        - a film's join hears its sounds without the engine's holder."""
+        self._known(part)
+        if needed or self._one.locked() or (part == "listener" and self._listens):
+            raise SoundError(tr("звук сейчас делается — дождитесь конца или нажмите «Стоп», потом удалите"))
         await self.stop(part)
         self._loads.pop(part, None)
         await asyncio.to_thread(audio_cpp.remove, audio_cpp.model_file(self.models, part))
@@ -200,18 +217,51 @@ class Sound:
 
     # --- the pieces ---
 
+    def persons(self) -> None:
+        """A sound the person asked for themselves (the Studio's «Аудио», a film's «Собрать»): the card given away
+        by «Выгрузить» is theirs again (48.9г), as with a picture or a video of the Studio's (`Visual._persons`). It
+        was not (the Studio's audit, Б2): the piece stayed «в очереди» and the film «собирается» until
+        «Продолжить». Said where the work is asked for, not where it takes the card: a piece waiting in the queue
+        does not take the card back by itself after «Выгрузить»."""
+        if rank(ASKER.get()) == 1:
+            self._card.take_back()
+
     async def _unload(self) -> None:
         """The models llama-swap holds leave the card: the engine runs past it and needs the room."""
         with contextlib.suppress(httpx.HTTPError):
             async with httpx.AsyncClient(timeout=60.0) as http:
                 await http.post(f"{self._url}/api/models/unload")
 
+    async def _turn(self, cancel: asyncio.Event) -> None:
+        """The engine's one holder: this work's turn, or SoundError when `cancel` comes first («мелочи» С2: a film's
+        «Стоп» while a piece of «Аудио» was being made answered when the piece was made - tens of seconds)."""
+        turn = asyncio.ensure_future(self._one.acquire())
+        waiting = asyncio.ensure_future(cancel.wait())
+        mine = False
+        try:
+            await asyncio.wait({turn, waiting}, return_when=asyncio.FIRST_COMPLETED)
+            mine = turn.done()
+        finally:
+            waiting.cancel()
+            if not mine:  # «Стоп» came first - or the hub closes
+                turn.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await turn
+                if not turn.cancelled():  # the turn came in that very instant
+                    self._one.release()
+        if not mine:
+            raise SoundError(tr("остановлено"))
+
     @contextlib.asynccontextmanager
-    async def working(self, cancel: asyncio.Event) -> AsyncIterator[None]:
+    async def working(self, cancel: asyncio.Event,
+                      told: Callable[[bool], Awaitable[None]] | None = None) -> AsyncIterator[None]:  # fmt: skip
         """The card for the pieces made inside: taken once, the models unloaded, given at the end. `cancel` - the
         work's «Стоп»: set by whoever takes the card from it («Выгрузить»), and it ends the wait for the card too -
-        a film waiting behind the Studio's video stops at once."""
-        async with self._one:
+        a film waiting behind the Studio's video stops at once; and the wait for the engine's turn (`_turn`).
+        («Доделки» П11) `told` - whether it waits for a local answer going on to end, before the unload
+        (`GpuCard.after_answers`)."""
+        await self._turn(cancel)
+        try:
             taking = asyncio.ensure_future(self._card.take(SOUND, chats=True, stop=cancel.set))
             waiting = asyncio.ensure_future(cancel.wait())
             try:
@@ -228,10 +278,17 @@ class Sound:
                 raise SoundError(tr("остановлено"))
             try:
                 if audio_cpp.backend_of(await self.build()) != "cpu":
+                    # (the Studio's audit, Б11) a local answer going on is not cut by the unload: waited for - new
+                    # ones wait at the card's gate already -, and the work's «Стоп» ends the wait
+                    await self._card.after_answers(cancel, told)
+                    if cancel.is_set():
+                        raise SoundError(tr("остановлено"))
                     await self._unload()
                 yield
             finally:
                 self._card.give(SOUND)
+        finally:
+            self._one.release()
 
     async def _run[T](self, part: str, cancel: asyncio.Event,
                       work: Callable[[Path, str, threading.Event], T]) -> T:  # fmt: skip
@@ -261,23 +318,39 @@ class Sound:
         await self._run(
             part, cancel, lambda program, backend, halt: audio_cpp.run(program, args(backend), target, halt)
         )
+        # («мелочи» С5) the engine said it did well, and its file is no WAV: a failure of the engine, in words - it
+        # went on as a piece made, and whoever read its length failed «внутренняя ошибка хаба»
+        try:
+            await asyncio.to_thread(seconds_of, target)
+        except (wave.Error, EOFError, OSError) as exc:
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(target.unlink, True)
+            raise SoundError(tr("движок звука записал нечитаемый файл: {error}", error=exc), 502) from None
         return target
 
     async def listen(self, path: Path, cancel: asyncio.Event) -> list[tuple[str, float]]:
         """What is heard in a sound file (a WAV): the listener's labels, the surest first - [(AudioSet's name, how
         sure: 0..1)]. On the processor: the card is not taken, and `working` is not needed."""
         args = audio_cpp.listen_args(self.models, audio=path)
-        return await self._run("listener", cancel, lambda program, _backend, halt: audio_cpp.hear(program, args, halt))
+        self._listens += 1  # («доделки» П9) its model is not removed meanwhile (`remove`)
+        try:
+            return await self._run("listener", cancel,
+                                   lambda program, _backend, halt: audio_cpp.hear(program, args, halt))  # fmt: skip
+        finally:
+            self._listens -= 1
 
-    async def speak(self, target: Path, cancel: asyncio.Event, *, text: str, voice: str) -> Path:
+    async def speak(self, target: Path, cancel: asyncio.Event, *, text: str, voice: str, take: int = 0) -> Path:
         """A line read by a voice into `target` (WAV). Inside `working`. (53.8) A reading that came in another
         voice than the clip's, or did not end by itself, is not the line: it is read again by the next seed,
-        `SAY_TAKES` times at most - the nearest to the voice is kept."""
+        `SAY_TAKES` times at most - the nearest to the voice is kept. `take` - which reading of these words by this
+        voice it is (the Studio's audit, Б7: «Прочитать» once more gave the same reading): its seeds are its own,
+        `SAY_TAKES` of them, shared with no other reading."""
         takes: list[tuple[float, Path]] = []
+        seeds = take * audio_cpp.SAY_TAKES  # this reading's first: `take` below is a try's file
         try:
             for n in range(audio_cpp.SAY_TAKES):
                 take = target.with_name(f"{target.stem}.take{n}{target.suffix}")
-                args = lambda b, n=n: audio_cpp.speak_args(self.models, b, text=text, voice=voice, take=n)  # noqa: E731
+                args = lambda b, s=seeds + n: audio_cpp.speak_args(self.models, b, text=text, voice=voice, take=s)  # noqa: E731
                 await self._make("voice", take, cancel, args)
                 takes.append((await asyncio.to_thread(audio_cpp.amiss, take, text=text, voice=voice), take))
                 if takes[-1][0] <= audio_cpp.PITCH_OFF:

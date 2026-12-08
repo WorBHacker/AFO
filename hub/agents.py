@@ -29,16 +29,18 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import json
 import logging
 import re
 import sqlite3
 import time
 import uuid
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-from common.i18n import tr
+from common.i18n import N_, tr
 from common.logging_setup import log_task_exception
 
 from . import (
@@ -59,7 +61,7 @@ from . import (
 )
 from .approvals import trusted_skips
 from .autonomous import NOTE
-from .chat import CHAT_TOOLS, ChatService, Limits, Outcome, _attached
+from .chat import CHAT_TOOLS, TIME_LIMIT, ChatService, Limits, Outcome, _attached
 from .claude_code import PROVIDER as CLAUDE_CODE
 from .db import Database, utc_now
 from .delegate import (
@@ -123,9 +125,13 @@ CHAT_DELETED = "its chat was deleted"  # a run's end when the user deleted its c
 DONE_WHEN = "\n\nDONE WHEN (the hub checks it when you end; you cannot declare it done):\n"
 FILES_NOTE = "\n\nTHE FILES OF THIS TASK - their text is in your context (read_file gives more of a long one): "
 UNCHECKED = "the hub restarted before the task was checked: nobody checks it now"
+HUB_STOPS = "the hub stops"  # (A5) `_check`'s word for a check that ended while the hub stops: no verdict
+STOP_WAIT_S = 10.0  # (A5) the hub stops: how long a batch going on after a restart gets to let go (as an answer does)
 RESUMED = "[AFO hub] The hub restarted while you worked on this task. Look at where you stopped and go on."
 BATCH_RESUMED = ("[AFO hub] The hub restarted while your batch of tasks ran; the batch went on, and its board is your "
                  "delegate_tasks call's result now. Go on from there.")  # fmt: skip
+TASK_RESUMED = ("[AFO hub] The hub restarted while the agent you gave a task to worked; it went on, and its answer is "
+                "your delegate_task call's result now. Go on from there.")  # fmt: skip
 NOT_KEPT = "the hub restarted during this turn: what this call did, if anything, was not kept"
 FIELDS = ("name", "instructions", "model_id", "tools", "mode", "project_ids", "max_steps", "max_minutes", "budget_usd")
 
@@ -137,8 +143,16 @@ class AgentError(Exception):
 # --- profiles ---
 
 
-def _profile(row: sqlite3.Row) -> dict[str, Any]:
-    return dict(row) | {"tools": json.loads(row["tools"]), "project_ids": json.loads(row["project_ids"])}
+def _profile(row: sqlite3.Row, there: set[str]) -> dict[str, Any]:
+    """A profile as it is read. Its projects are a list of ids kept in the row, and a project removed since stays
+    there (the agents' audit, #7): it is left out here - the agent could be neither run («project not found») nor
+    saved («unknown project»), and the window had no box to untick. `there`: the projects that are (`_projects`)."""
+    kept = [pid for pid in json.loads(row["project_ids"]) if pid in there]
+    return dict(row) | {"tools": json.loads(row["tools"]), "project_ids": kept}
+
+
+def _projects(conn: sqlite3.Connection) -> set[str]:
+    return {row[0] for row in conn.execute("SELECT id FROM projects")}
 
 
 def check_profile(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
@@ -146,42 +160,43 @@ def check_profile(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, A
     limits within reason."""
     name = " ".join(str(data.get("name") or "").split())
     if not name or len(name) > NAME_CHARS:
-        raise AgentError(f"an agent needs a name of 1 to {NAME_CHARS} characters")
+        raise AgentError(tr("у агента должно быть имя, не длиннее {count} знаков", count=NAME_CHARS))
     instructions = str(data.get("instructions") or "").strip()
     if len(instructions) > INSTRUCTIONS_CHARS:
-        raise AgentError(f"instructions longer than {INSTRUCTIONS_CHARS} characters")
+        raise AgentError(tr("инструкции длиннее {count} знаков", count=INSTRUCTIONS_CHARS))
     model_id = str(data.get("model_id") or "")
     if model_id.startswith(f"{CLAUDE_CODE}/"):
-        raise AgentError("Claude Code is an agent of its own (D16): use a chat with it, not a hub profile")
+        raise AgentError(tr("Claude Code — агент сам по себе: работайте с ним в чате, а не в профиле агента"))
     if store.get_model(conn, model_id) is None:
-        raise AgentError(f"unknown model {model_id!r}")
+        raise AgentError(tr("модели {model} нет в этом хабе", model=model_id or "«»"))
     tools = [str(t) for t in data.get("tools") or []]
     unknown = sorted(set(tools) - set(TOOL_NAMES))
     if unknown:
-        raise AgentError(f"unknown tools: {', '.join(unknown)}; known: {', '.join(TOOL_NAMES)}")
+        raise AgentError(tr("неизвестные инструменты: {tools}; есть такие: {known}", tools=", ".join(unknown),
+                            known=", ".join(TOOL_NAMES)))  # fmt: skip
     mode = data.get("mode") or "ask"
     if mode not in MODES:
-        raise AgentError(f"unknown mode {mode!r}: {', '.join(MODES)}")
+        raise AgentError(tr("неизвестный режим «{mode}»: есть {modes}", mode=mode, modes=", ".join(MODES)))
     project_ids = [str(p) for p in data.get("project_ids") or []]
     for pid in project_ids:
         try:
             get_project(conn, pid)
         except ProjectError as exc:
-            raise AgentError(f"unknown project {pid!r}") from exc
+            raise AgentError(tr("проекта «{project}» нет", project=pid)) from exc
     budget = data.get("budget_usd")
     if budget is not None and (not isinstance(budget, int | float) or budget <= 0):
-        raise AgentError("a budget is a positive number of dollars, or none")
+        raise AgentError(tr("бюджет — положительное число долларов или пусто"))
     return {
         "name": name, "instructions": instructions, "model_id": model_id, "tools": tools, "mode": mode,
         "project_ids": project_ids, "budget_usd": float(budget) if budget is not None else None,
-        "max_steps": _within(data.get("max_steps", 30), STEPS, "max_steps"),
-        "max_minutes": _within(data.get("max_minutes", 30), MINUTES, "max_minutes"),
+        "max_steps": _within(data.get("max_steps", 30), STEPS, N_("шагов не больше")),
+        "max_minutes": _within(data.get("max_minutes", 30), MINUTES, N_("минут не больше")),
     }  # fmt: skip
 
 
 def _within(value: Any, bounds: tuple[int, int], name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not bounds[0] <= value <= bounds[1]:
-        raise AgentError(f"{name} must be a whole number from {bounds[0]} to {bounds[1]}")
+        raise AgentError(tr("{what}: целое число от {low} до {high}", what=tr(name), low=bounds[0], high=bounds[1]))
     return value
 
 
@@ -205,7 +220,7 @@ def save_profile(conn: sqlite3.Connection, data: dict[str, Any], profile_id: str
             if not updated:
                 raise AgentError(f"no such agent: {profile_id}")
     except sqlite3.IntegrityError as exc:
-        raise AgentError(f"an agent named «{fields['name']}» exists already") from exc
+        raise AgentError(tr("агент «{name}» уже есть", name=fields["name"])) from exc
     profile = get_profile(conn, profile_id)
     conn.execute(
         "INSERT INTO agent_profile_versions (profile_id, version, data) VALUES (?, ?, ?)",
@@ -218,11 +233,12 @@ def get_profile(conn: sqlite3.Connection, profile_id: str) -> dict[str, Any]:
     row = conn.execute("SELECT * FROM agent_profiles WHERE id = ?", (profile_id,)).fetchone()
     if row is None:
         raise AgentError(f"no such agent: {profile_id}")
-    return _profile(row)
+    return _profile(row, _projects(conn))
 
 
 def list_profiles(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    return [_profile(r) for r in conn.execute("SELECT * FROM agent_profiles ORDER BY name").fetchall()]
+    there = _projects(conn)
+    return [_profile(r, there) for r in conn.execute("SELECT * FROM agent_profiles ORDER BY name").fetchall()]
 
 
 def delete_profile(conn: sqlite3.Connection, profile_id: str) -> bool:
@@ -244,6 +260,38 @@ RUN_SELECT = (
     " AND q.status = 'pending')) AS waiting, (SELECT p.profile_name FROM agent_runs p"
     " WHERE p.conversation_id = r.parent_run) AS parent_name FROM agent_runs r"
 )
+
+
+def steps_made(conn: sqlite3.Connection, run_id: str) -> int:
+    """The steps the task has made: each of its turns of tools is a message of its chat, so the count holds through
+    its rounds and the hub's restarts."""
+    return conn.execute("SELECT COUNT(*) FROM messages WHERE conversation_id = ? AND role = 'tool'",
+                        (run_id,)).fetchone()[0]  # fmt: skip
+
+
+def money_spent(conn: sqlite3.Connection, run_id: str) -> float:
+    """What the task's requests have cost: each is in the usage table from the moment it ended - the run's end may
+    never be written, a hub killed (the agents' audit, A10). The judge's look at its report is not the task's."""
+    row = conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM usage WHERE conversation_id = ?"
+                       " AND COALESCE(json_extract(meta, '$.purpose'), '') <> 'judge'", (run_id,))  # fmt: skip
+    return round(row.fetchone()[0], 6)
+
+
+def used_up(conn: sqlite3.Connection, run: dict[str, Any]) -> tuple[int, str | None]:
+    """The steps the task has made (`steps_made`) and which of its limits is used up, in the words its end says
+    (None: it may go on). The limits are the whole task's (the agents' audit, #3, #10): every launch of its run - a
+    round of its check, the going on after a restart - used to get them from zero."""
+    steps = steps_made(conn, run["conversation_id"])
+    if steps >= run["max_steps"]:
+        return steps, f"the step limit ({run['max_steps']}) was reached"
+    spent = money_spent(conn, run["conversation_id"])
+    if run["budget_usd"] is not None and spent >= run["budget_usd"]:
+        return steps, f"the task's budget (${run['budget_usd']:g}) was reached at ${spent:.4f}"
+    if run["seconds"] >= run["max_minutes"] * 60:  # the time it worked, its waits for the person left out (#9)
+        return steps, TIME_LIMIT
+    return steps, None
+
+
 AUTONOMOUS_PROFILE = "Автономный агент"  # the profile an autonomous run gets when none is chosen  # i18n: keep
 
 
@@ -251,6 +299,7 @@ def _run(row: sqlite3.Row) -> dict[str, Any]:
     run = dict(row)
     run["waiting"] = bool(run["waiting"])
     run["report"] = json.loads(run["report"]) if run.get("report") else None
+    run["read_files"] = json.loads(run.get("read_files") or "[]")  # (Л4) the file a schedule's run was started by
     run["id"] = run["conversation_id"]
     run["shown_status"] = "waiting" if run["status"] == "running" and run["waiting"] else run["status"]
     return run
@@ -314,12 +363,13 @@ def create_run(
     if goal:
         conn.execute(
             "UPDATE agent_runs SET kind = 'autonomous', goal = ?, done_when = ?, autonomy = ?, max_replans = ?,"
-            " planner_model_id = ?, network = ?, schedule_id = ?, refusal_vector = ?, screen_cloud = ?"
+            " planner_model_id = ?, network = ?, schedule_id = ?, refusal_vector = ?, screen_cloud = ?, read_files = ?"
             " WHERE conversation_id = ?",
             (goal["goal"], goal.get("done_when") or None, goal["autonomy"], goal["max_replans"],
              goal.get("planner_model_id") or None, int(bool(goal.get("network"))), goal.get("schedule_id"),
              None if goal.get("refusal_vector") is None else int(bool(goal["refusal_vector"])),
-             int(bool(goal.get("screen_cloud"))), conversation_id),
+             int(bool(goal.get("screen_cloud"))), json.dumps(goal.get("read_files") or [], ensure_ascii=False),
+             conversation_id),
         )  # fmt: skip
     return conversation_id
 
@@ -350,6 +400,9 @@ def check_goal(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]
     return {"goal": goal, "done_when": " ".join(str(data.get("done_when") or "").split()), "autonomy": autonomy,
             "network": bool(data.get("network")), "computer": bool(data.get("computer", True)),
             "schedule_id": str(data.get("schedule_id") or "") or None,  # a schedule's run (9.7): may it use the screen
+            # (Л4) the new file a schedule's run was started by: it may read it (hub/schedule.py; the window's API
+            # does not take this field)
+            "read_files": [f for f in data.get("read_files") or [] if isinstance(f, str) and Path(f).is_absolute()],
             "refusal_vector": vector,  # Strata's refusal vector for this task; None: as the model is set
             # a cloud model reads other programs' windows (Q20, 22.3); not said: the switch is the default
             "screen_cloud": agent_tools.screen_cloud(conn) if screen is None else screen,
@@ -408,10 +461,14 @@ def _check_ticked(folder: Path, sandboxed: list[tuple[dict[str, Any], list]], fi
             project = next((p for p in projects if p.id == project_id), None)
             if project is None:
                 raise sandbox.SandboxError(f"task {task_id!r} has no sandbox of project {project_id!r}")
-            there = sandbox.changes(folder, task["run_id"], project)["files"]
+            found = sandbox.changes(folder, task["run_id"], project)
+            there = found["files"]
             only = files.get(task_id, {}).get(project_id) if task_id in files else None
-            sandbox.parts(there if only is None else sandbox.chosen(there, only),
-                          hunks.get(task_id, {}).get(project_id, {}))  # fmt: skip
+            if only is not None:  # a file git does not see goes by its tick too (ВО116), as in a chat's own copy
+                unseen = {h["path"] for h in found["hidden"]}
+                seen = [name for name in only if name not in unseen]
+                there = sandbox.chosen(there, seen) if seen or len(seen) == len(only) else []
+            sandbox.parts(there, hunks.get(task_id, {}).get(project_id, {}))
 
 
 def applying_order(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -711,6 +768,32 @@ def _answer_batch_call(conn: sqlite3.Connection, coordinator: str, said: str, er
     return store.add_message(conn, coordinator, "tool", results)
 
 
+def _open_task_calls(conn: sqlite3.Connection, coordinator: str) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """The calls the coordinator's last turn left unanswered, and - for its delegate_task calls - the sub-run each had
+    begun: call id -> run id (the agents' audit, #5). A sub-run of that turn is one made for the coordinator after
+    the turn's message, not a batch's task, for the agent and with the task the call names. ([], {}): no sub-run to
+    wait for or to answer with - the run goes on as any other."""
+    messages = store.get_messages(conn, coordinator)
+    answered = {b.get("id") for m in messages if m.role == "tool" for b in m.content}
+    last = next((m for m in reversed(messages) if m.role == "assistant"), None)
+    calls = [b for b in (last.content if last else []) if b.get("type") == "tool_call" and b.get("id") not in answered]
+    if last is None or not any(b.get("name") == DELEGATE["name"] for b in calls):
+        return [], {}
+    left = [dict(r) for r in conn.execute(
+        "SELECT conversation_id, profile_name, task FROM agent_runs WHERE parent_run = ? AND created_at >= ? AND"
+        " conversation_id NOT IN (SELECT run_id FROM delegated_tasks WHERE run_id IS NOT NULL)"
+        " ORDER BY created_at, rowid", (coordinator, last.created_at)).fetchall()]  # fmt: skip
+    runs: dict[str, str] = {}
+    for call in calls:
+        args = call.get("input") if isinstance(call.get("input"), dict) else {}
+        name, task = str(args.get("agent") or "").strip().casefold(), str(args.get("task") or "").strip()
+        found = next((r for r in left if r["profile_name"].casefold() == name and r["task"] == task), None)
+        if call.get("name") == DELEGATE["name"] and found is not None:
+            left.remove(found)
+            runs[call["id"]] = found["conversation_id"]
+    return (calls, runs) if runs else ([], {})
+
+
 def _cloud(conn: sqlite3.Connection, run_id: str) -> bool:
     """Whether the run's model answers in the cloud: it is not shown local-only projects' changes (D10, 61.1)."""
     model = store.get_model(conn, get_run(conn, run_id)["model_id"])
@@ -773,24 +856,75 @@ class AgentRunner:
                 elif row["status"] == "checking" or row["criteria"]:
                     _mark(conn, row["coordinator"], row["task_id"], status="escalated", detail=UNCHECKED,
                           ended_at=utc_now())  # fmt: skip
-            return runs, [(c, b, list_tasks(conn, c, b)) for c, b in going]
+            waited = {c for c, _ in going}
+            singles = {r: found for r in runs if r not in waited and (found := _open_task_calls(conn, r))[1]}
+            return runs, [(c, b, list_tasks(conn, c, b)) for c, b in going], singles
 
-        unfinished, batches = await self._db.acall(unfinished_runs)
-        coordinators = {c for c, _, _ in batches}
+        unfinished, batches, singles = await self._db.acall(unfinished_runs)
+        coordinators = {c for c, _, _ in batches} | set(singles)
+        for coordinator, (_calls, children) in singles.items():  # (#5) each waits for the one task it gave
+            self._resumed[coordinator] = asyncio.Event()
+            for child in children.values():
+                if child in unfinished:
+                    self._ended[child] = asyncio.Event()
         for coordinator, _, tasks in batches:  # set before any run goes on: whoever waits hears each end
             self._resumed[coordinator] = asyncio.Event()
             for task in tasks:
                 if task["status"] == "running" and task["run_id"]:
                     self._ended[task["run_id"]] = asyncio.Event()
+        if self._chat.autonomy is not None:  # (#8) a task the user had paused is paused still: it waits for them
+            still = "SELECT conversation_id FROM agent_runs WHERE paused = 1 AND status IN ('queued', 'running')"
+            paused = await self._db.acall(lambda conn: [r[0] for r in conn.execute(still)])
+            for run_id in paused:
+                self._chat.autonomy.hold(run_id)
         for run_id in unfinished:
             if run_id not in coordinators:  # a coordinator goes on once its batch has ended
                 await self._launch(run_id, resume=True)
-        for coordinator, number, tasks in batches:
-            going = asyncio.create_task(self._resume_batch(coordinator, number, tasks))
+        resumed = [self._resume_batch(coordinator, number, tasks) for coordinator, number, tasks in batches]
+        resumed += [self._resume_task(coordinator, calls, children, [c for c in children.values() if c in unfinished])
+                    for coordinator, (calls, children) in singles.items()]  # fmt: skip
+        for going_on in resumed:
+            going = asyncio.create_task(going_on)
             self._resuming.add(going)
             going.add_done_callback(self._resuming.discard)
             going.add_done_callback(log_task_exception)
         return unfinished
+
+    async def _resume_task(self, coordinator: str, calls: list[dict[str, Any]], children: dict[str, str],
+                           under_way: list[str]) -> None:  # fmt: skip
+        """A coordinator the hub stopped under while it waited for the one task it had given (delegate_task; the
+        agents' audit, #5): the sub-run goes on to its end, its answer is the call's result, and the coordinator goes
+        on with it - it used to go on at once, apart from its sub-run, and give the same task again. `children`:
+        call id -> its sub-run (`_open_task_calls`), `under_way`: those of them not ended yet. Stopped meanwhile
+        («Стоп»: `cancel`) - its sub-run is stopped with it."""
+        cancel = self._resumed[coordinator]
+        try:
+            for child in under_way:
+                ended = self._ended[child]
+                await _either(ended, cancel)
+                if not ended.is_set():  # the coordinator was stopped: so is its sub-run
+                    await self.cancel(child)
+                    await ended.wait()
+            if self._chat.stopping:  # the hub stops again: the same after its next start
+                return
+            results = []
+            for call in calls:
+                said, error = NOT_KEPT, True
+                if call["id"] in children:
+                    said, error = await self._sub_answer(coordinator, children[call["id"]])
+                results.append(tool_result_block(call["id"], call.get("name", ""), said, error))
+            answered = await self._db.acall(lambda conn: store.add_message(conn, coordinator, "tool", results))
+            await self._bus.publish("chat.message", {"conversation_id": coordinator, "message": answered.to_json()})
+            if cancel.is_set():
+                await self._finish(coordinator, Outcome(status="cancelled"))
+            else:
+                await self._launch(coordinator, resume=True, text=TASK_RESUMED)
+        except AgentError:  # the coordinator's chat was deleted meanwhile, and its run with it
+            log.info("coordinator %s is gone: its sub-run ended with nobody to tell", coordinator)
+        finally:
+            for child in under_way:
+                self._ended.pop(child, None)
+            self._resumed.pop(coordinator, None)
 
     async def run(self, profile_id: str, task: str, project_ids: list[str] | None = None) -> dict[str, Any]:
         task = task.strip()
@@ -879,6 +1013,10 @@ class AgentRunner:
             if gave_up:
                 await self._gpu.acquire()
                 self._held.add(parent_id)
+        return await self._sub_answer(parent_id, child_id)
+
+    async def _sub_answer(self, parent_id: str, child_id: str) -> tuple[str, bool]:
+        """What a coordinator's delegate_task call is answered with: how its sub-run ended, and its answer."""
         try:
             run, answer, names = await self._db.acall(lambda conn: (
                 get_run(conn, child_id), _last_answer(conn, child_id),
@@ -1141,6 +1279,11 @@ class AgentRunner:
             assert profile is not None
             for waited in [*task["dependencies"], *([before] if before else [])]:
                 await _either(ends[waited], cancel)
+            if self._chat.stopping:
+                # (the agents' audit, #1) the hub stops, not the coordinator: the task stays «pending» and starts
+                # after the restart (`_resume_batch`). The hub's stop sets the coordinator's «Стоп» too, and the task
+                # wrote itself «cancelled», as at a person's stop
+                return
             if cancel.is_set():
                 await self._db.acall(lambda conn: _mark(conn, parent_id, task_id, status="cancelled",
                                                         ended_at=utc_now()))  # fmt: skip
@@ -1189,6 +1332,8 @@ class AgentRunner:
             if cloud is not None:
                 await cloud.acquire()
             try:
+                if self._chat.stopping:  # its turn came as the hub stops: not begun, as above
+                    return
                 child_id = await self._db.acall(start)
                 await self._told(parent_id)
                 if child_id is None:
@@ -1248,15 +1393,41 @@ class AgentRunner:
                     await self.cancel(child_id)
                     await its_end.wait()
                     return
+                if self._chat.stopping:
+                    # (#1) the hub stopped the run, or stops as it ended: no check in the middle of a stop - its
+                    # commands would run while the hub closes. The row is as the run's end left it («running» - the
+                    # run goes on after the restart; «checking» - it is checked then)
+                    return
+                try:
+                    run = await self._db.acall(lambda conn: get_run(conn, child_id))
+                except AgentError:  # its chat was deleted, and the run with it: the board says so (`chat_deleted`)
+                    return
+                if run["status"] == "cancelled":  # (A1) the person stopped it: it stays as its end wrote it
+                    return
+                failed = (run["detail"] or "") if run["status"] == "error" else None  # (A1) checked once, no round
+            else:
+                failed = None
             under_way = ended = False
             if not task["criteria"]:
                 return
-            note = await self._check(parent_id, task, child_id, round_no, bases, since)
-            if note is None:
+            note = await self._check(parent_id, task, child_id, round_no, bases, since, failed=failed)
+            if note is None or note is HUB_STOPS:  # (A5) the latter: the row is «checking» already, nothing written
+                return
+            if self._chat.stopping:
+                # (#1) the next round begins after the restart: the row waits as «checking» - its run has ended, and
+                # a row left «running» would wait for that end for ever (`_resumed_task`); the check is made again
+                await self._db.acall(lambda conn: _mark(conn, parent_id, task_id, status="checking"))
                 return
             if cancel.is_set():
                 await self._db.acall(lambda conn: _mark(conn, parent_id, task_id, status="cancelled",
                                                         ended_at=utc_now()))  # fmt: skip
+                await self._told(parent_id)
+                return
+            _steps, used = await self._db.acall(lambda conn: used_up(conn, get_run(conn, child_id)))
+            if used:  # (#3) nothing is left of its limits for another round: a person looks
+                why = f"the check did not pass, and {used}"[:1000]
+                await self._db.acall(lambda conn, why=why: _mark(conn, parent_id, task_id, status="escalated",
+                                                                 ended_at=utc_now(), detail=why))  # fmt: skip
                 await self._told(parent_id)
                 return
             self._ended[child_id] = asyncio.Event()
@@ -1324,10 +1495,11 @@ class AgentRunner:
         return out
 
     async def _check(self, parent_id: str, task: dict[str, Any], run_id: str, round_no: int, bases: dict[str, str],
-                     since: str) -> str | None:  # fmt: skip
+                     since: str, *, failed: str | None = None) -> str | None:  # fmt: skip
         """A task's check after its round (16.3): the goal's two contours - the criteria's commands in the task's
         copy, then the hub's look and the judge. Passed - the task is done; short with rounds left - the worker's
-        word for the next one; short after the last, or a check nobody can make - a person is needed (None)."""
+        word for the next one; short after the last, or a check nobody can make - a person is needed (None).
+        `failed` - its run ended with an error (its detail, A1): short, a person is needed with no new round."""
         task_id = task["task_id"]
         await self._db.acall(lambda conn: _mark(conn, parent_id, task_id, status="checking", rounds=round_no))
         await self._told(parent_id)
@@ -1342,6 +1514,11 @@ class AgentRunner:
         }
         results = await self.goals.run_checks(goal)
         found = await self.goals.contour(goal, results, bases=bases)
+        if self._chat.stopping:
+            # (A5) a check that ended while the hub stops says nothing - its command was cut short or ended as the
+            # hub closed: no final «escalated» that would skip the tasks after it. The row stays «checking»: it is
+            # checked again after the restart (`_resumed_task`)
+            return HUB_STOPS
         verdict, feedback = found.get("verdict"), found.get("feedback") or None
         missing = [line[2:] for line in goals.missing_text(found["results"], found.get("extra")).splitlines()
                    if line.startswith("- ")]  # fmt: skip
@@ -1349,9 +1526,12 @@ class AgentRunner:
             fields = {"status": "done", "detail": found.get("detail")}
         elif found.get("blocked"):
             fields = {"status": "escalated", "detail": found["blocked"]}
-        elif round_no >= ROUNDS:
+        elif failed is not None or round_no >= ROUNDS:
             short = "; ".join(missing) or verdict or "the check did not pass"
-            fields = {"status": "escalated", "detail": f"not passed after {ROUNDS} rounds: {short}"[:1000]}
+            why = f"not passed after {ROUNDS} rounds: {short}"
+            if failed is not None:
+                why = f"its run failed{f' ({failed})' if failed else ''}, and its check did not pass: {short}"
+            fields = {"status": "escalated", "detail": why[:1000]}
         else:
             await self._db.acall(lambda conn: _mark(conn, parent_id, task_id, status="running", verdict=verdict,
                                                     feedback=feedback))  # fmt: skip
@@ -1418,14 +1598,19 @@ class AgentRunner:
                     sandbox.changes(folder, task["run_id"], p) | {"cloud_ok": p.cloud_ok} for p in projects
                 ]
             )
-            found = [p for p in found if p["files"]]
+            found = [p for p in found if p["files"] or p["hidden"]]  # a copy of files git does not see only (ВО116)
             if found:
                 out.append({"task_id": task["task_id"], "agent": task["agent"], "status": task["status"],
                             "run_id": task["run_id"], "projects": found})  # fmt: skip
         return out
 
     def busy_tasks(self, coordinator: str, tasks: list[dict[str, Any]]) -> bool:
-        return any(r in self._chat.busy for r in [coordinator, *(t["run_id"] for t in tasks if t["run_id"])])
+        """Whether the coordinator or a task of its batches still works: their copies are not to be taken. Not only
+        who answers now (the agents' audit, #6): after a restart the coordinator waits aside for its batch
+        (`_resumed`), and a run waits for its turn - for the video card, or to get under way (`_waiting`). Not by
+        the rows' statuses: a row a killed hub left «running» would refuse for ever."""
+        runs = [coordinator, *(t["run_id"] for t in tasks if t["run_id"])]
+        return coordinator in self._resumed or any(r in self._chat.busy or r in self._waiting for r in runs)
 
     async def apply_tasks(self, coordinator: str, files: dict[str, dict[str, list[str]]] | None = None,
                           hunks: dict[str, dict[str, dict[str, list[int]]]] | None = None) -> dict:  # fmt: skip
@@ -1439,7 +1624,7 @@ class AgentRunner:
         sandboxed = await self._sandboxed_tasks(coordinator)
         if files is not None or hunks:
             await asyncio.to_thread(_check_ticked, folder, sandboxed, files or {}, hunks or {})
-        applied, kept = [], []
+        applied, kept, behind = [], [], {"hidden_lost": 0, "hidden_left": 0}
         for task, projects in sandboxed:
             if task["status"] != "done":
                 kept.append(task["task_id"])
@@ -1450,14 +1635,17 @@ class AgentRunner:
                     continue  # nothing of it ticked
                 parts = (hunks or {}).get(task["task_id"], {}).get(project.id)
                 done = await asyncio.to_thread(sandbox.apply, folder, task["run_id"], project, only, parts)
+                for key in behind:  # what git does not see and nobody ticked, left or gone with the copy (ВО116)
+                    behind[key] += done.get(key, 0)
                 if done["applied"]:
                     applied.append({"task_id": task["task_id"], "agent": task["agent"], "project_id": project.id,
                                     "project": project.name, "files": done["applied"],
-                                    "conflicts": done["conflicts"], "kept": done["kept"]})  # fmt: skip
+                                    "conflicts": done["conflicts"], "kept": done["kept"],
+                                    **{k: done[k] for k in ("replaced", "unfinished") if k in done}})  # fmt: skip
                     await self._bus.publish("sandbox.applied", {"conversation_id": coordinator,
                                                                 "task_id": task["task_id"], "project_id": project.id,
                                                                 **done}, project_id=project.id)  # fmt: skip
-        return {"applied": applied, "kept": kept}
+        return {"applied": applied, "kept": kept, **{k: n for k, n in behind.items() if n}}
 
     async def discard_tasks(self, coordinator: str) -> dict[str, Any]:
         """«Отбросить всё» (16.2): every task's sandboxes go - worktrees, branches, refs; the projects stay as they
@@ -1508,14 +1696,75 @@ class AgentRunner:
             return True
         return self._chat.cancel(run_id)
 
+    async def stopping(self) -> None:
+        """(A5) The hub stops, its answers ended (`ChatService.stop`, then `server.release_waiting`): what waits aside
+        of them goes too, writing nothing, before the database closes - a run not under way yet does not begin (its
+        row goes on after the restart; whoever waits for its end hears it), a batch going on after a restart is let go
+        as its coordinator's «Стоп» lets it go, and what of it is still at work (a task's check) is cut off after
+        STOP_WAIT_S, as an answer is. Its rows stay as they are: «checking» is checked again after the restart."""
+        for run_id, waiting in list(self._waiting.items()):
+            waiting.cancel()
+            if (ended := self._ended.get(run_id)) is not None:
+                ended.set()
+        self._waiting.clear()
+        for resumed in self._resumed.values():
+            resumed.set()
+        going = set(self._resuming)
+        if going:
+            _done, left = await asyncio.wait(going, timeout=STOP_WAIT_S)
+            for task in left:
+                task.cancel()
+            if left:
+                await asyncio.wait(left, timeout=2.0)
+
     async def _launch(self, run_id: str, *, resume: bool, text: str | None = None) -> None:
         """The run starts (or goes on: `text` - the hub's word for its next round, 16.3)."""
         run = await self._db.acall(lambda conn: get_run(conn, run_id))
-        model = await self._db.acall(lambda conn: store.get_model(conn, run["model_id"]))
-        local = model is not None and model["locality"] == "local"
+
+        def asked(conn) -> list[dict[str, Any] | None]:
+            # (the agents' audit, #13) the models this launch asks: the run's own and - until its plan is made - its
+            # planner. A cloud run with a local planner was «cloud»: the planner was asked beside the local run that
+            # had the card. With either of them local the run waits its turn (`handed_over` gives it on)
+            ids = [run["model_id"]]
+            planner = run.get("planner_model_id") if run.get("kind") == "autonomous" else None
+            if planner and autonomous.current_plan(conn, run_id) is None:
+                ids.append(planner)
+            return [store.get_model(conn, model_id) for model_id in ids]
+
+        local = any(m is not None and m["locality"] == "local" for m in await self._db.acall(asked))
         task = asyncio.create_task(self._go(run, local=local, resume=resume, text=text))
         self._waiting[run_id] = task  # till its chat run is under way, a stop cancels this task
         task.add_done_callback(log_task_exception)
+
+    def handed_over(self, run_id: str, *, local: bool) -> None:
+        """The run's planner has planned and its own model goes on (hub/chat.py `_steps`). A cloud one needs no video
+        card: the turn the run took for its local planner goes to the next local run (#13)."""
+        if not local and run_id in self._held:
+            self._held.discard(run_id)
+            self._gpu.release()
+
+    @contextlib.asynccontextmanager
+    async def standing(self, run_id: str, cancel: asyncio.Event) -> AsyncIterator[None]:
+        """The run paused by the person (hub/chat.py `_steps`): the card's queue goes to the next local run meanwhile
+        (the agents' audit, A10), and the run takes its turn in it again when it goes on - unless stopped while it
+        waits for that turn. A run ended in the middle - the hub stopping - takes nothing again."""
+        gave_up = run_id in self._held
+        if gave_up:
+            self._held.discard(run_id)
+            self._gpu.release()
+        yield
+        if not gave_up or cancel.is_set():
+            return
+        taking = asyncio.ensure_future(self._gpu.acquire())
+        stopping = asyncio.ensure_future(cancel.wait())
+        try:
+            await asyncio.wait({taking, stopping}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            stopping.cancel()
+            taking.cancel()  # stopped in the queue: its place there is given up (the semaphore keeps its count)
+            await asyncio.wait({taking})
+            if not taking.cancelled() and taking.exception() is None:  # taken - the stop may have come just after:
+                self._held.add(run_id)  # let go at the run's end (`_record_end`)
 
     async def _go(self, run: dict[str, Any], *, local: bool, resume: bool, text: str | None = None) -> None:
         """The run begins (`_begin`). Whatever fails before its chat run is under way ends it here, so the GPU it
@@ -1539,8 +1788,13 @@ class AgentRunner:
         auto = run.get("kind") == "autonomous"
         if auto and (rules := autonomous.conditions(run.get("done_when"))):  # refused at the call, as a goal's (25.1)
             self._chat.guards[run_id] = guard.TurnGuard(rules)
-        limits = Limits(max_steps=run["max_steps"], deadline=time.monotonic() + run["max_minutes"] * 60,
-                        budget_usd=run["budget_usd"], autonomous=auto)  # fmt: skip
+        steps, used = await self._db.acall(lambda conn: used_up(conn, get_run(conn, run_id)))
+        if used:  # (#3, #10) it goes on within what its launches before this one left: here, nothing
+            raise GatewayError(used)
+        now, spent = await self._db.acall(lambda conn: (get_run(conn, run_id), money_spent(conn, run_id)))
+        left_s = run["max_minutes"] * 60 - now["seconds"]  # the minutes are the task's too: less what it has worked
+        limits = Limits(max_steps=run["max_steps"], deadline=time.monotonic() + left_s, budget_usd=run["budget_usd"],
+                        autonomous=auto, spent_steps=steps, spent_usd=spent)  # fmt: skip
         model_id = run["model_id"]
         if auto and run.get("planner_model_id"):  # the planner plans; once the plan is made, the run's model goes on
             planned = await self._db.acall(lambda conn: autonomous.current_plan(conn, run_id) is not None)
@@ -1570,11 +1824,17 @@ class AgentRunner:
         if run_id in self._held:
             self._held.discard(run_id)
             self._gpu.release()
+        # its minutes: neither its waits for the person (#9) nor at the card's gate, no model working («доделки» П2)
+        worked = max(outcome.seconds - outcome.waited - outcome.gated, 0.0)
         if self._chat.stopping:  # the hub stops, not the run: it goes on after the restart as it was left (start)
+            # (#10) ... with what it has spent so far written: it went on with its limits from zero. Its steps are
+            # its turns of tools, as its limit counts them, its money its requests' (A10)
+            await self._db.acall(lambda conn: conn.execute(
+                "UPDATE agent_runs SET steps = ?, cost_usd = ?, seconds = seconds + ? WHERE conversation_id = ?",
+                (steps_made(conn, run_id), money_spent(conn, run_id), worked, run_id)))  # fmt: skip
             return
         if (why := self._why.pop(run_id, None)) and not outcome.detail:
             outcome.detail = why
-        totals = outcome.totals
         status = outcome.status if outcome.status in ("done", "error", "cancelled") else "done"
         if self._chat.computer is not None:  # its hold on the desktop goes with it (D41)
             await self._chat.computer.release(run_id)
@@ -1589,11 +1849,12 @@ class AgentRunner:
 
         def write(conn):
             conn.execute(
-                "UPDATE agent_runs SET status = ?, detail = ?, steps = steps + ?, cost_usd = cost_usd + ?,"
-                " ended_at = ? WHERE conversation_id = ?",
-                (status, outcome.detail or None, totals.steps if totals else 0, totals.cost if totals else 0.0,
+                "UPDATE agent_runs SET status = ?, detail = ?, steps = ?, cost_usd = ?, seconds = seconds + ?,"
+                " ended_at = ?, paused = 0 WHERE conversation_id = ?",
+                (status, outcome.detail or None, steps_made(conn, run_id), money_spent(conn, run_id), worked,
                  utc_now(), run_id),
             )  # fmt: skip
+            autonomous.drop_notices(conn, run_id)  # (A8) what it was to hear is nobody's now
             conn.execute(  # a batch's task: the board says how it ended (16.1); one with criteria - checked next (16.3)
                 "UPDATE delegated_tasks SET status = CASE WHEN ? = 'done' AND criteria IS NOT NULL THEN 'checking'"
                 " ELSE ? END, answer = ?, detail = ?, ended_at = ? WHERE run_id = ? AND status IN ('running',"

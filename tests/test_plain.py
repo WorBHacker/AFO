@@ -29,7 +29,7 @@ def test_why_a_local_model_did_not_start_in_plain_words(monkeypatch):
 
     said = "llama-swap: HTTP 502: upstream command exited prematurely - llama.cpp: "
     flag = plain_errors.explain(said + "error: invalid argument: --no-mmap")
-    assert flag[0] == "Сборка llama.cpp не знает флаг из команды модели" and "config.yaml" in flag[1]
+    assert flag[0] == "Движок не знает настройку из команды модели" and "файла настроек движка" in flag[1]
     cache = plain_errors.explain(said + "llama_init_from_model: V cache type q8_0 with block size 32 does not divide "
                                         "n_embd_head_v=72")  # fmt: skip
     assert cache[0] == "Сжатие KV-кэша не подходит модели" and "f16" in cache[1]
@@ -37,10 +37,10 @@ def test_why_a_local_model_did_not_start_in_plain_words(monkeypatch):
                   "model: gemma3.attention.layer_norm_rms_epsilon", "error loading model hyperparameters: key "
                   "qwen35.rope.dimension_sections has wrong array length; expected 4, got 3"):  # fmt: skip
         found = plain_errors.explain(said + words)
-        assert found[0] == "llama.cpp не читает этот файл модели" and "Ollama" in found[1]
+        assert found[0] == "Движок не читает этот файл модели" and "Ollama" in found[1]
         # 0.1.16 step 12д (the user's word): the newest build is what helps - and its button is named
-        assert found[1].startswith("Этой модели нужна сборка новее проверенной: нажмите «Поставить самую новую» в "
-                                   "«Первом запуске».")  # fmt: skip
+        assert found[1].startswith("Этой модели нужна версия движка новее проверенной: нажмите «Поставить самую "
+                                   "новую» в «Первом запуске».")  # fmt: skip
     monkeypatch.setattr(plain_errors, "MAC", False)  # Windows' words, on each system
     memory = plain_errors.explain(said + "ggml_backend_cuda_buffer_type_alloc_buffer: cudaMalloc failed: out of memory")
     assert memory[0] == "Не хватает памяти" and "видеопамяти или ОЗУ" in memory[1]
@@ -49,7 +49,7 @@ def test_why_a_local_model_did_not_start_in_plain_words(monkeypatch):
     monkeypatch.setattr(plain_errors, "MAC", True)
     title, hint = plain_errors.explain(metal)
     assert title == "Не хватает памяти" and "видеопамят" not in hint and "общей памяти Mac" in hint
-    assert hint.endswith("«Настройке моделей → Запуск в llama-swap».")
+    assert hint.endswith("«Настройке моделей → Запуск модели».") and "llama-swap" not in hint  # (193) plain
     no_words = plain_errors.explain("llama-swap: HTTP 502: upstream command exited prematurely")
     assert no_words[0] == "Модель не запустилась"  # llama.cpp's own words not found: the old guess
 
@@ -161,11 +161,13 @@ def test_a_macs_install_sheet_says_its_chip_and_memory():
     kept = {"gpu": "Apple M1 Pro", "vram_total_gib": 11.8, "ram_total_gib": 16.0, "unified": True}
     assert install_view.kept_text(kept) == "Apple M1 Pro: 16,0 ГБ общей памяти — хаб запускается…"
     mac = {"vram_gib": 0.0, "ram_gib": 4.5, "default": {"vram_gib": 0.0, "ram_gib": 4.5}}
-    said = {"vram": "0", "ram": "4,5", "isDefault": True, "unified": True, "defaults": "по умолчанию: 4,5 ГБ"}
+    said = {"vram": "0", "ram": "4,5", "isDefault": True, "unified": True, "defaults": "по умолчанию: 4,5 ГБ",
+            "bounds": "можно: 0–32 ГБ"}  # fmt: skip
     assert install_view.reserve_words(mac, unified=True) == said
     card = {"vram_gib": 2.5, "ram_gib": 3.0, "default": {"vram_gib": 1.0, "ram_gib": 3.0}}
     said = {"vram": "2,5", "ram": "3", "isDefault": False, "unified": False,
-            "defaults": "по умолчанию: видеопамять 1 ГБ, ОЗУ 3 ГБ"}  # fmt: skip
+            "defaults": "по умолчанию: видеопамять 1 ГБ, ОЗУ 3 ГБ",
+            "bounds": "можно: видеопамять 0–8 ГБ, ОЗУ 0–32 ГБ"}  # fmt: skip
     assert install_view.reserve_words(card, unified=False) == said
 
 
@@ -192,3 +194,59 @@ def test_the_system_check_as_rows():
                                                         ("error", "не работает")]  # fmt: skip
     assert check_view.summary(lines) == "Не работает: 1, стоит взглянуть: 1"
     assert check_view.summary(lines[:1]) == "Всё в порядке" and check_view.summary([]) == ""
+
+
+def test_a_project_only_local_models_may_see_says_what_to_do():
+    """«Доделки», found on the live check of Claude Code (П18, Б4): a chat with Claude Code over a project that only
+    local models may see ended in a card «Ошибка» over the hub's English (D10) - nothing said what to do. Now the card
+    says it: which switch of the project, or a local model, or a new chat."""
+    from hub import chat
+
+    assert chat  # the hub's own words, as it says them
+    cc = ("«Сайт»: only local models may see it (D10), and Claude Code is a cloud model. Allow the cloud in the "
+          "project's settings to work on it with Claude Code.")  # fmt: skip
+    held = ("this chat already holds data of «Сайт», which only local models may see (D10): a cloud model may not "
+            "get it. Start a new chat, or allow the cloud in the project's settings.")  # fmt: skip
+    cc, held = rows.error_row("e1", cc), rows.error_row("e2", held)
+    for said in (cc, held):
+        assert said["title"] == "Проект только для локальных моделей"  # the old code: «Ошибка»
+        assert "«Локальные и облачные»" in said["hint"] and "новый чат" in said["hint"]
+
+
+def test_the_hubs_refusals_in_plain_words():
+    """DirectorIssues 193б: a hub's refusal the window puts into its own line is said in AFO's words - each of the
+    hub's own by its line, in the language the hub spoke it; what no rule knows, from where it names the engine's
+    programs on, by its usual error's title; a text that names none of them stays as it is."""
+    from common import i18n
+    from common.i18n import tr
+    from common.plain_errors import plain
+
+    def refused():
+        hub = tr("llama-swap не принял правку ({problem}) — конфиг возвращён",
+                 problem=tr("llama-swap не видит: {models}", models="big"))  # fmt: skip
+        return tr("Не записано: {error}", error=hub)
+
+    assert plain(refused()) == "Не записано: движок не принял новые настройки — прежние возвращены"
+    assert plain(tr("рядом с llama-server нет llama-bench ({path}) — {advice}", path="D:/e/llama-bench.exe",
+                    advice="обновите движок в «Первом запуске»")) == (
+        "рядом с движком нет программы замера скорости — обновите движок в «Первом запуске»")  # fmt: skip
+    taken = tr("порт {port} занят: {name} (pid {pid}) — закройте эту программу, и хаб запустит llama-swap сам",
+               port=8080, name="strata.exe", pid=4242)  # fmt: skip
+    assert plain(tr("llama-swap не запустился: {why}", why=taken)) == (
+        "движок не запустился: место движка занято другой программой: strata.exe — закройте её, и хаб запустит "
+        "движок сам")  # a field the line keeps: said plainly too  # fmt: skip
+    # no rule: from where it names them, the usual error's title - or that the engine said an error
+    assert plain("Не вышло: llama-swap: HTTP 502: CUDA error: out of memory") == "Не вышло: не хватает памяти"
+    assert plain("Не вышло (llama.cpp: что-то новое)") == "Не вышло (движок сообщил об ошибке)"
+    assert plain("хаб не отвечает (ReadTimeout)") == "хаб не отвечает (ReadTimeout)"  # nothing of the engine's
+    server = "Неверная конфигурация MCP-сервера «files»: нет command"  # «конфигурация» is not the engine's file
+    assert plain(server) == server
+    i18n.set_language("en")
+    try:  # the hub's English: the same rules
+        engine = "the engine did not accept the new settings — the earlier ones are back"
+        assert plain(refused()) == tr("Не записано: {error}", error=engine)
+        back = tr("с новыми настройками модель не запустилась ({error}) — конфиг возвращён", error="no answer")
+        assert "config" in back
+        assert plain(back) == "the model did not start with the new settings — the earlier settings are back"
+    finally:
+        i18n.set_language("ru")

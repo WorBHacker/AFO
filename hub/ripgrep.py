@@ -41,7 +41,7 @@ def home() -> Path:
 
 def pick(release: dict[str, Any]) -> dict[str, Any] | None:
     """The release's Windows build: {version, asset, sums} (`sums`: the URL of its .sha256 file, if any)."""
-    assets = release.get("assets") or []
+    assets = engines._assets(release)  # (ВО93) those of their shape
     asset = next((a for a in assets if ASSET.match(a["name"])), None)
     if asset is None:
         return None

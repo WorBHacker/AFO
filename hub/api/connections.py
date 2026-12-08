@@ -22,6 +22,8 @@ from ..secrets import unkept
 from ..telegram import LINK_TTL_S, linked_chat, new_link_code, unlink
 from .deps import require_client
 
+SYNC_WAIT_S = 20.0  # a key saved: its provider's models are asked this long (the window waits 30 s)
+
 router = APIRouter(prefix="/v1/connections")
 
 Ticket = Annotated[str | None, Header(alias=conns.UNLOCK_HEADER)]
@@ -47,6 +49,15 @@ class Chosen(BaseModel):
 def _app_only(client: Client) -> None:
     if client.name != APP_CLIENT:
         raise HTTPException(status_code=403, detail="only the desktop app manages connections")
+
+
+def unkept_said(state, answer: dict[str, Any]) -> dict[str, Any]:
+    """The answer to a change that gave the store of secrets something - a key, the mail's password, an MCP server's
+    environment -, with `kept: False` when Windows' store did not open: it works, and is gone with the hub, and the
+    window says so, not «сохранено» (ВО48; ВО115 - only the connections' own keys said it)."""
+    if unkept(state.secrets):
+        answer["kept"] = False
+    return answer
 
 
 def _refused(exc: conns.LockError) -> HTTPException:
@@ -155,9 +166,7 @@ async def set_connection(name: str, body: Value, request: Request, client: Annot
     else:
         state.secrets.set(name, value)
     result = await _changed(request, connection, is_set=True)
-    if connection.kind != "address" and unkept(state.secrets):
-        result["kept"] = False  # it works, and is gone with the hub: the window says so and not «сохранено» (ВО48)
-    return result
+    return result if connection.kind == "address" else unkept_said(state, result)  # an address: the database's
 
 
 @router.delete("/{name}")
@@ -228,7 +237,14 @@ async def _changed(request: Request, connection: conns.Connection, *, is_set: bo
     await state.bus.publish("secrets.changed", {"name": connection.name, "title": title, "set": is_set})
     result: dict[str, Any] = {"name": connection.name, "set": is_set}
     if connection.provider:
-        result["catalog"] = await state.gateway.sync_catalog()
+        # (the settings' audit, Н30) its own provider only, and not longer than the window waits: every provider
+        # was asked, one after another, and the window gave up - «хаб не отвечает» - with the key saved
+        try:
+            result["catalog"] = await asyncio.wait_for(state.gateway.sync_catalog(only=connection.provider),
+                                                       SYNC_WAIT_S)  # fmt: skip
+        except TimeoutError:
+            said = tr("{name}: не ответил за {seconds} с", name=connection.provider, seconds=f"{SYNC_WAIT_S:g}")
+            result["catalog"] = {"synced": 0, "providers": 1, "errors": said}
         await state.bus.publish("models.synced", result["catalog"])
     return result
 

@@ -6,7 +6,7 @@ Rectangle {
     property var row: ({})  // read as row?.x: while a delegate is torn down, its row is null for a moment
     property int rowIndex: -1
     implicitHeight: column.height + 24
-    radius: 8
+    radius: Theme.radius.lg
     color: Theme.p.card
     border.color: Theme.p.error_line
     Column {
@@ -14,14 +14,14 @@ Rectangle {
         x: 16
         y: 12
         width: parent.width - 32
-        spacing: 4
+        spacing: Theme.gap.xs
         Text {
             width: parent.width
             wrapMode: Text.Wrap
             text: card.row?.title || qsTr("Ошибка")
             color: Theme.p.error
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
             font.weight: Font.DemiBold
         }
         Text {
@@ -31,7 +31,7 @@ Rectangle {
             text: card.row?.hint || ""
             color: Theme.p.text
             font.family: Theme.uiFont
-            font.pixelSize: 14
+            font.pixelSize: Theme.font.lg
             lineHeight: 1.3
         }
         TextEdit {
@@ -44,7 +44,7 @@ Rectangle {
             color: (card.row?.hint || "") !== "" ? Theme.p.faint : Theme.p.text_soft
             selectionColor: Theme.p.selection
             font.family: Theme.uiFont
-            font.pixelSize: 14
+            font.pixelSize: Theme.font.lg
         }
     }
 }

@@ -31,6 +31,7 @@ from common.i18n import tr
 from .. import director as d
 from ..auth import Client
 from ..gpu_card import STUDIO, ask_as
+from ..visual import SOUND_WORDS
 from .llama import require_app
 
 router = APIRouter(prefix="/v1/films")
@@ -49,7 +50,7 @@ async def _film(request: Request, film_id: str) -> dict:
     found = await request.app.state.db.acall(lambda conn: d.film(conn, film_id))
     if found is None:
         raise HTTPException(status_code=404, detail=tr("нет такого фильма"))
-    return found
+    return _director(request).shown(found)  # («доделки», after П11) with what its sound waits for
 
 
 class Photo(BaseModel):
@@ -70,7 +71,7 @@ class New(Photo):
     sound: bool = True  # (52.6) the scenes are filmed with sound, when the video model films it
     voice: str = Field(default="", max_length=40)  # (53.3) the narrator's voice; '' - no narrator
     music: Literal["", "made"] = ""  # (53.4) music made by its description
-    music_words: str = Field(default="", max_length=2000)
+    music_words: str = Field(default="", max_length=SOUND_WORDS)  # («доделки» П7) the hub's limit: it cut a longer one
 
 
 class Change(Photo):
@@ -87,20 +88,21 @@ class Change(Photo):
     photo: Literal[""] | None = None
     voice: str | None = Field(default=None, max_length=40)  # (53.3)
     music: Literal["", "made", "file"] | None = None  # (53.4)
-    music_words: str | None = Field(default=None, max_length=2000)
+    music_words: str | None = Field(default=None, max_length=SOUND_WORDS)  # («доделки» П7) as at its beginning
     music_path: str | None = Field(default=None, max_length=1000)  # the user's own file, on this computer
 
 
 class Scene(BaseModel):
-    """Only what is named changes; a seed of none or below 0 - a new one each time the scene is filmed."""
+    """Only what is named changes; a seed of none or below 0 - a new one each time the scene is filmed. («Мелочи»
+    С6) The texts' limits are the hub's own: it cut a longer one without a word."""
 
-    words: str | None = Field(default=None, max_length=2000)
-    prompt: str | None = Field(default=None, max_length=4000)
+    words: str | None = Field(default=None, max_length=d.TEXT_CHARS["words"])
+    prompt: str | None = Field(default=None, max_length=d.TEXT_CHARS["prompt"])
     mode: Literal["text", "picture", "continue", "frames"] | None = None
     seconds: float | None = Field(default=None, ge=d.SCENE_S[0], le=d.SCENE_S[1])
-    seed: int | None = None
-    sound_words: str | None = Field(default=None, max_length=2000)  # (52.6) what is heard in the scene
-    say: str | None = Field(default=None, max_length=2000)  # (53.3) the narrator's line
+    seed: int | None = Field(default=None, lt=2**31)
+    sound_words: str | None = Field(default=None, max_length=SOUND_WORDS)  # (52.6) what is heard in the scene
+    say: str | None = Field(default=None, max_length=d.TEXT_CHARS["say"])  # (53.3) the narrator's line
     speaks: bool | None = None  # (57.4) the person in the frame says it: «Губы под голос» when the film is joined
 
 
@@ -114,7 +116,8 @@ class Join(BaseModel):
 
 @router.get("")
 async def films(request: Request, client: Annotated[Client, Depends(require_app)], limit: int = 50) -> dict:
-    return {"films": await request.app.state.db.acall(lambda conn: d.films(conn, max(1, min(limit, 200))))}
+    found = await request.app.state.db.acall(lambda conn: d.films(conn, max(1, min(limit, 200))))
+    return {"films": [_director(request).shown(f) for f in found]}
 
 
 @router.post("")
@@ -188,6 +191,7 @@ async def stop(request: Request, film_id: str, client: Annotated[Client, Depends
 async def join(request: Request, film_id: str, client: Annotated[Client, Depends(require_app)],
                body: Join | None = None) -> dict:  # fmt: skip
     """«Собрать ролик»: the film as it begins to be joined; the file comes with film.changed."""
+    ask_as(STUDIO)  # the person's, in the Studio: its added sound takes the card given away back (48.9г; Б2)
     try:
         return {"film": await _director(request).join(film_id, fade=body.fade if body else None)}
     except d.DirectorError as exc:

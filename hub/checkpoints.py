@@ -11,12 +11,14 @@ has now (the worker keeps a file's own, D46) - git keeps its text with LF, and i
 left an LF file looking changed to `git status`; a file gone comes back as git's checkout writes it. In «Песочница» the
 files are the sandbox's own and the hub goes back by itself; in the project they are the user's, and a card asks
 (hub/goals.py). A sandbox's checkpoint has its base then for a parent (19.3): what the user applied to the project
-after it is not taken back. The refs of goals no longer kept (ended longer ago than D30's term, or deleted with their
-chat) go with the hub's pruning (hub/retention.py).
+after it is not taken back. The refs of this hub's goals ended longer ago than D30's term go with the hub's pruning
+(hub/retention.py), those of a deleted chat's goals with the chat (hub/api/conversations.py); a goal's this hub does
+not know is another AFO's on the same project, and its refs stay (the settings' audit, Н50).
 """
 
 from __future__ import annotations
 
+import logging
 import subprocess
 import tempfile
 from pathlib import Path
@@ -24,6 +26,8 @@ from pathlib import Path
 from . import judge, projects
 from .changes import write_atomic
 from .judge import JudgeError
+
+log = logging.getLogger("hub.checkpoints")
 
 REFS = "refs/localchat/goals"
 IDENTITY = ("-c", "user.name=AFO", "-c", "user.email=afo@localhost")  # the hub's own commits (as its sandboxes')
@@ -147,15 +151,25 @@ def restore(root: Path, tree: str) -> dict[str, list[str]]:
     return planned
 
 
-def prune(root: Path, live: set[str]) -> list[str]:
-    """The checkpoints' refs of goals not in `live`, removed (their objects become git's to collect)."""
-    if not judge.is_git(root):
+def prune(root: Path, goals: set[str]) -> list[str]:
+    """The checkpoints' refs of these goals removed (their objects become git's to collect); which went. Only goals
+    named: a ref of a goal this hub does not know is another AFO's on the same project, and stays (the settings' audit,
+    Н50: it went, and the other copy lost its way back). A ref git refuses to remove - a .lock a git that died left -
+    is said in the log, and the others go all the same."""
+    if not goals or not judge.is_git(root):
         return []
     try:
         found = judge._git(root, "for-each-ref", "--format=%(refname)", REFS).split()
     except JudgeError:
         return []
-    gone = [r for r in found if r.removeprefix(REFS + "/").split("/", 1)[0] not in live]
-    for r in gone:
-        judge._git(root, "update-ref", "-d", r)
+    gone = []
+    for r in found:
+        if r.removeprefix(REFS + "/").split("/", 1)[0] not in goals:
+            continue
+        try:
+            judge._git(root, "update-ref", "-d", r)
+        except JudgeError as exc:
+            log.warning("the checkpoint %s in %s stays: %s", r, root, exc)
+            continue
+        gone.append(r)
     return sorted(gone)

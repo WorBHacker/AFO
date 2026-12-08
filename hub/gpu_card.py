@@ -55,7 +55,7 @@ import asyncio
 import contextlib
 import sys
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextvars import ContextVar
 
 from common.i18n import N_, tr
@@ -75,6 +75,24 @@ ASKER: ContextVar[str] = ContextVar("asker", default=AGENT)  # nobody named: a p
 HELD: ContextVar[tuple[GpuCard, str] | None] = ContextVar("held", default=None)
 # a Mac (M3.1): no graphics card - the queue's words name the chip's graphics
 MAC = sys.platform == "darwin"
+
+
+class Stood:
+    """How long a turn has stood aside (`aside`), in seconds: waiting for the person or for its delegated tasks is
+    not its work, and its time limit does not count it (the agents' audit, #9). Apart (`gate_s`): how long its local
+    requests waited at the card's gate (`GpuCard.gate`) - nor is that a goal's minutes (ВО101)."""
+
+    def __init__(self) -> None:
+        self.seconds = 0.0
+        self.gate_s = 0.0
+        self.gating: float | None = None  # since when a request of it waits at the gate now
+
+    def gated(self) -> float:
+        """Its time at the gate so far, a wait going on now in it (a goal's watch reads it as the turn goes on)."""
+        return self.gate_s + (time.monotonic() - self.gating if self.gating is not None else 0.0)
+
+
+STOOD: ContextVar[Stood | None] = ContextVar("stood", default=None)  # the turn's own (hub/chat.py `_run`)
 # what work without the person waiting for their local turn says (portion 6)
 PERSON_WORDS = (N_("графика чипа отвечает в вашем чате — продолжу после его ответа") if MAC else
                 N_("видеокарта отвечает в вашем чате — продолжу после его ответа"))  # fmt: skip
@@ -142,7 +160,8 @@ class GpuCard:
         self.asked: dict[str, int] = {}  # who asks the local models now -> how many (48.9а)
         # set by the server (48.9б2): the card's load now, % - the status monitor's look; what else is on it - 43.6's:
         # a game (48.9б3: one Windows or 43.6 knows, or drawing now - not a launcher by its folder's name) or another
-        # program's model (after 45.5) - {"kind": "game" | "program", "name", "gib"?}, None - nothing
+        # program's model (after 45.5) - {"kind": "game" | "drawing" | "program", "name", "gib"?}, None - nothing;
+        # «drawing» - no known game, drawing hard now (portion 11)
         self.load: Callable[[], float | None] = lambda: None
         self.other: Callable[[], dict | None] = lambda: None
         # when what `other` says was looked at (time.monotonic, 43.6's look every CHECK_S); by default now
@@ -152,6 +171,10 @@ class GpuCard:
         self._person = asyncio.Event()  # no local request or turn of the person now (portion 6): their work goes on
         self._person.set()
         self._aside: dict[str, int] = {}  # turns of `asked` waiting aside now (`aside`) -> how many
+        self._answers = 0  # local chat models' answers going on now: past the gate, at llama-swap (`answering`)
+        self._silent = asyncio.Event()  # none of them: one who unloads every model goes on (`after_answers`)
+        self._silent.set()
+        self._hushed = 0  # (О4) how many times their count has come to none: `after_answers(once=True)` looks at it
 
     @contextlib.asynccontextmanager
     async def unattended(self, local: bool = True) -> AsyncIterator[None]:
@@ -185,19 +208,57 @@ class GpuCard:
             self._count(who, -1)
 
     @contextlib.contextmanager
-    def turn(self, who: str, local: bool) -> Iterator[None]:
+    def turn(self, who: str, local: bool) -> Iterator[Turn]:
         """A chat's turn - its answer with its tools - counted on the card as `who`'s from start to end when its model
         is local (48.9а); what it waits for in the middle - the person, its delegated tasks - it waits for in `aside`
-        (portion 6). In a coroutine, not an async generator (HELD is reset in the context it was set in)."""
+        (portion 6). Its model changed midway - the planner's plan made, the spare taking over - the count follows
+        (`Turn.relocal`, the agents' audit, A7). In a coroutine, not an async generator (HELD is reset in the context
+        it was set in)."""
+        counted = Turn(self, who, local)
         token = HELD.set((self, who) if local else None)
+        if local:
+            self._count(who, 1)
         try:
-            if local:
-                with self.asking(who):
-                    yield
-            else:
-                yield
+            yield counted
         finally:
+            if counted.local:
+                self._count(who, -1)
             HELD.reset(token)
+
+    @contextlib.contextmanager
+    def answering(self) -> Iterator[None]:
+        """A local chat model's answer goes on in this scope - past the gate, asked of llama-swap (the Studio's
+        audit, Б11). `asked` counts it from before the gate: one waiting there for the card would be waited for by
+        the card's holder, for ever."""
+        self._answers += 1
+        self._silent.clear()
+        try:
+            yield
+        finally:
+            self._answers -= 1
+            if not self._answers:
+                self._hushed += 1
+                self._silent.set()
+
+    async def after_answers(self, cancel: asyncio.Event, told: Callable[[bool], Awaitable[None]] | None = None, *,
+                            once: bool = False) -> None:  # fmt: skip
+        """Until no local chat model's answer goes on - or the work's «Стоп» (the Studio's audit, Б11). For the one
+        that holds the card from chats and is about to unload every model llama-swap holds - «Улучшить ролик», a
+        piece of sound: new answers wait at the gate, but the unload cut the one going on in the middle of a word
+        (the live check with a real model, 2026-12-05: the stream ended with no [DONE]). («Доделки» П11) `told` -
+        True when it has to wait, False once the wait is over: the window says what the work waits for - it said «в
+        очереди» and «0 %». (О4, the live check of 2026-12-07) `once` - only the answers going on now, until their
+        count has come to none once: for one that does not hold the card from chats (a picture), whose wait the new
+        answers passing the gate meanwhile - an agent's run, request after request - would make endless."""
+        if not self._answers or cancel.is_set():
+            return
+        hushed = self._hushed
+        if told is not None:
+            await told(True)
+        while self._answers and not cancel.is_set() and not (once and self._hushed != hushed):
+            await _either(cancel, self._silent)
+        if told is not None:
+            await told(False)
 
     def person_busy(self) -> bool:
         """A local request or turn of the person goes on (portion 6)."""
@@ -245,6 +306,17 @@ class GpuCard:
         - once they take it back."""
         while not self.try_take(holder, chats=chats, stop=stop, model=model):
             await (self._back.wait() if self.given else self._given.wait())
+
+    def keep_on(self, holder: str, *, chats: bool, model: str) -> None:
+        """`holder` has the card already and begins another work on it (a film's next scene on a card kept since
+        the job before): what it said when it took the card is said anew - the model it works with now, and local
+        chats wait if this work needs them to (the Studio's audit, А4). A gate closed by the work before stays
+        closed: it opens when the card is given. One that does not hold the card changes nothing."""
+        if self.holder != holder:
+            return
+        self.model = model
+        if chats:
+            self.free.clear()
 
     def give(self, holder: str) -> None:
         """`holder` lets the card go; one that does not hold it changes nothing."""
@@ -311,7 +383,19 @@ class GpuCard:
         before each); whether it waited. A junior holding it - tuning, an install's trial - is stopped first (48.9б1,
         48.9в), a chat model's trial too, which does not hold the card from chats: its question is let go and
         llama-swap's queue is the asker's. Given to the person (48.9г): their own request takes it back, their work
-        without them waits until they do. The user's «Стоп» ends the wait."""
+        without them waits until they do. The user's «Стоп» ends the wait. The wait is the turn's `Stood.gate_s`
+        (ВО101); two requests of it waiting at once - one clock."""
+        stood = STOOD.get()
+        if stood is None or stood.gating is not None:
+            return await self._gate(cancel)
+        stood.gating = time.monotonic()
+        try:
+            return await self._gate(cancel)
+        finally:
+            stood.gate_s += time.monotonic() - stood.gating
+            stood.gating = None
+
+    async def _gate(self, cancel: asyncio.Event) -> bool:
         who, waited = ASKER.get(), False
         if self.given and rank(who) == 1:
             self.take_back()
@@ -327,11 +411,38 @@ class GpuCard:
         return True
 
 
+class Turn:
+    """A turn counted on the card (`GpuCard.turn`): whether its model is local now."""
+
+    def __init__(self, card: GpuCard, who: str, local: bool) -> None:
+        self._card, self._who, self.local = card, who, local
+
+    def relocal(self, local: bool) -> None:
+        """Its model is local now, or not: counted on the card from here on, or let go (A7). Called in the turn's
+        own context - HELD is that context's -, not while it waits aside."""
+        if local == self.local:
+            return
+        self.local = local
+        self._card._count(self._who, 1 if local else -1)
+        HELD.set((self._card, self._who) if local else None)
+
+
 @contextlib.contextmanager
 def aside() -> Iterator[None]:
     """The turn counted in this context waits here for the person - an approval, a question - or for work without
     them (its delegated tasks): meanwhile it does not hold that work back, or it would wait for itself (portion 6).
     Nested, or with no local turn here - nothing."""
+    stood, began = STOOD.get(), time.monotonic()
+    try:
+        with _aside_on_the_card():
+            yield
+    finally:
+        if stood is not None:  # the same turn's clock, whichever task of it waited
+            stood.seconds += time.monotonic() - began
+
+
+@contextlib.contextmanager
+def _aside_on_the_card() -> Iterator[None]:
     held = HELD.get()
     if held is None:
         yield
@@ -350,9 +461,11 @@ async def _either(cancel: asyncio.Event, event: asyncio.Event) -> None:
     """Until `event` is set or the user stops."""
     stopping = asyncio.ensure_future(cancel.wait())
     waiting = asyncio.ensure_future(event.wait())
-    await asyncio.wait({stopping, waiting}, return_when=asyncio.FIRST_COMPLETED)
-    for each in (stopping, waiting):
-        each.cancel()
+    try:
+        await asyncio.wait({stopping, waiting}, return_when=asyncio.FIRST_COMPLETED)
+    finally:  # the one waiting cancelled too (the hub closes): its two waits do not stay behind it
+        for each in (stopping, waiting):
+            each.cancel()
 
 
 class Quiet:

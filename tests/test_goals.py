@@ -22,6 +22,7 @@ from hub.auth import create_client
 from hub.claude_code import ClaudeCodeProvider
 from hub.gateway import ProviderError
 from hub.gateway.base import Model, StreamEvent
+from hub.gateway.openai_compat import OpenAICompatProvider
 from hub.projects import Project
 from hub.store import MessageRow
 from tests.test_agents import ByTask, ended, plug, profile, run_of
@@ -30,6 +31,7 @@ from tests.test_changes import wait
 from tests.test_chat import WS_HOST
 from tests.test_claude_code import FAKE
 from tests.test_commands import shell
+from tests.test_gateway import broke_off  # noqa: F401 - the broke_off fixture
 from tests.test_tools import hub  # noqa: F401 - the hub fixture
 
 DONE = shell("if (Test-Path done.txt) { exit 0 } else { exit 1 }", "test -f done.txt")  # the terminal's shell (M1.7)
@@ -1168,6 +1170,34 @@ def test_the_user_accepts_a_change_of_the_tests_and_the_goal_goes_on(hub, repo):
     assert "/tests-accepted" in refs  # the accepted tree is kept in git: nothing prunes what the tests are counted from
 
 
+def test_a_test_renamed_at_a_goal_with_no_judge_stops_it_for_the_person(hub, repo):  # noqa: F811
+    """The audit of internal errors, ВО103: a test given another name, or written anew, is no test lost by the count
+    (ВО14) - the note about it went to the judge alone. A goal with no judge and no criteria in words was «met» by
+    its commands then: a test emptied under a new name passed unseen. Now such a goal stands for the person, naming
+    the test - «Принять изменения тестов» takes the change and the goal goes on."""
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_app.py").write_text("def test_one():\n    assert 1 + 1 == 2\n", encoding="utf-8",
+                                                newline="\n")  # fmt: skip
+    emptied = [
+        ("read_file", {"project": "proj", "path": "tests/test_app.py"}),
+        ("write_file", {"project": "proj", "path": "tests/test_app.py", "content": "def test_renamed():\n    pass\n"}),
+    ]
+    worker = use(hub, Gated("agent", [emptied, "Переписал тест.", "Готово."]))
+    _pid, conv = chat_with_project(hub, repo, worker)
+    url = f"/v1/conversations/{conv}/goal"
+    set_goal(hub, conv, judge_model_id=goals.NO_JUDGE, criteria=[{"command": "exit 0"}])
+    blocked = settled(hub, conv, "blocked", "achieved")
+    assert blocked["goal"]["status"] == "blocked", blocked["goal"]["detail"]  # the old code: achieved
+    assert "test_one" in blocked["goal"]["detail"] and "Принять изменения тестов" in blocked["goal"]["detail"]
+    lost = next(r for r in blocked["checks"][-1]["results"] if r["kind"] == "tests")["lost"]
+    assert lost == ["tests/test_app.py: test(s) renamed or rewritten - test_one (new in the file: test_renamed)"]
+    accepted = hub.post(url + "/accept_tests")
+    assert accepted.status_code == 202, accepted.text
+    done = settled(hub, conv, "achieved")
+    assert [(c["route"], c["verdict"]) for c in done["checks"]] == [("blocked", "REGRESSED"), ("tests_accepted", None),
+                                                                     ("achieved", "ACHIEVED")]  # fmt: skip
+
+
 def test_a_test_lost_after_the_accepted_ones_is_lost(repo):
     """What the user accepted is where the tests are counted from - not leave to lose more: a test taken out after
     it is lost as before (real git trees; a project without git - the hub's own writes since the acceptance)."""
@@ -1348,6 +1378,9 @@ def test_an_active_goal_goes_on_after_a_restart(hub, repo):  # noqa: F811
                                                      "criteria": [{"command": DONE, "project": "proj"}]})  # fmt: skip
         goal_id = goals.create_goal(conn, conv, contract, by="app")
         conn.execute("UPDATE goals SET turns_used = 3 WHERE id = ?", (goal_id,))
+        # its third turn checked (Ф5: a turn left unchecked by the hub's stop is checked again, not turned anew)
+        conn.execute("INSERT INTO goal_checks (goal_id, turn, route, verdict) VALUES (?, 3, 'continue', 'INCOMPLETE')",
+                     (goal_id,))  # fmt: skip
 
     hub.app.state.db.call(left_at_work)
     assert hub.portal.call(hub.app.state.goals.start) == [conv]
@@ -1596,6 +1629,99 @@ def test_pause_and_resume_while_the_turn_waits_for_the_card_leave_one_turn(hub, 
     assert hub.post(f"{url}/resume").status_code == 202
     time.sleep(0.5)
     one_turn_after_the_card(hub, conv, worker, run_id)
+
+
+def test_a_goal_set_while_the_hub_starts_is_not_resumed_as_left_by_the_last_hub(hub, repo):  # noqa: F811
+    """The audit of internal errors, ВО68: the hub's own start gives every active goal a turn as one the last hub
+    left at work - after its first catalog read, which may take long. A goal the person set meanwhile, its first turn
+    waiting for the card, had that turn taken off and one put in its place whose note began «The hub restarted: your
+    last turn may have been cut off…». The start now goes on with the goals that were active before the hub served
+    anybody, and none this hub has asked a turn for."""
+    wait(hub.app.state.initial_sync.done, timeout=60)
+    worker = use(hub, Gated("agent", ["Пробую.", WRITE, "Записал done.txt."]))
+    _pid, conv = chat_with_project(hub, repo, worker)
+    run_id = card_held(hub)
+    set_goal(hub, conv)
+    wait(lambda: len(hub.app.state.goals._later) == 1)  # its first turn waits for the card
+    assert hub.portal.call(hub.app.state.goals.start) == []  # the hub's own start, late: the goal is this hub's
+    assert worker.prompts == []
+    assert hub.post(f"/v1/runs/{run_id}/cancel").json() == {"cancelled": True}
+    done = settled(hub, conv, "achieved", "blocked", "budget", "paused")
+    first = hub_note(worker.prompts[0])
+    assert "The hub restarted" not in first  # the old code: the note began with it
+    assert first.startswith('[AFO hub] <goal_loop type="start">')
+    assert note_kinds(hub, conv) == ["start", "continuation"]
+    assert (done["goal"]["status"], done["goal"]["turns_used"]) == ("achieved", 2)
+
+
+def test_the_persons_own_message_waits_while_the_goal_works(hub, repo):  # noqa: F811
+    """The audit of internal errors, ВО80: a message of the person's own in a chat whose goal works - its turn waiting
+    for the card, or its check going on - began a turn of the person's beside the goal's: its end was counted as the
+    goal's turn (the start note, with the criteria and the constraints, never read), or it took the running turn's
+    guard, so the goal's constraints held no more. The window sends such words to the goal (steering); the hub now
+    refuses the message in words too. A paused goal's chat takes messages as before."""
+    talk = use(hub, Scripted("talk", ["Привет."]))
+    worker = use(hub, Gated("agent", ["Пробую.", WRITE, "Записал done.txt."]))
+    _pid, conv = chat_with_project(hub, repo, worker)
+    run_id = card_held(hub)
+    set_goal(hub, conv)
+    wait(lambda: len(hub.app.state.goals._later) == 1)  # its first turn waits for the card: the chat is not busy
+    sent = hub.post(f"/v1/conversations/{conv}/messages", json={"content": "привет", "model_id": "talk/m"})
+    assert sent.status_code == 409, sent.text  # the old code: 202, a turn of the person's began
+    assert "goal" in sent.json()["detail"] and "steer" in sent.json()["detail"]
+    assert talk.prompts == []
+    assert hub.post(f"/v1/conversations/{conv}/goal/pause").status_code == 202
+    sent = hub.post(f"/v1/conversations/{conv}/messages", json={"content": "привет", "model_id": "talk/m"})
+    assert sent.status_code == 202, sent.text  # paused: the chat is the person's
+    wait(lambda: idle(hub, conv))
+    assert len(talk.prompts) == 1 and worker.prompts == []
+    assert hub.post(f"/v1/runs/{run_id}/cancel").json() == {"cancelled": True}
+
+
+def test_a_checks_wait_for_the_card_is_not_the_goals_minutes(hub, repo):  # noqa: F811
+    """The audit of internal errors, ВО101: the check's own time goes into the goal's minutes (ВО13) - and with it the
+    time its local judge waited for the card (other work without the person on it) or for the person's own local
+    turn, while no model worked. Only the check's work is counted now: the judge here waits 4 s for an agent's run,
+    and the goal's minutes do not hold them."""
+    referee = use(hub, Timed("judge", [verdict("ACHIEVED")]))  # a local judge: it waits for the card
+    worker = use(hub, Cloudy("agent", [WRITE, "Записал done.txt."]))  # a cloud worker: its turn does not
+    pid, conv = chat_with_project(hub, repo, worker)
+    assert hub.patch(f"/v1/projects/{pid}", json={"cloud_ok": True}).status_code == 200
+    run_id = card_held(hub)
+    set_goal(hub, conv, model_id="agent/m", judge_model_id="judge/m",
+             criteria=[{"command": DONE}, {"rule": "done.txt не пустой"}])  # fmt: skip
+    wait(lambda: goal(hub, conv)["checking"] and (repo / "done.txt").exists(), timeout=60)
+    time.sleep(4.0)
+    assert referee.at == []  # the judge still waits for the card
+    assert hub.post(f"/v1/runs/{run_id}/cancel").json() == {"cancelled": True}
+    done = settled(hub, conv, "achieved")
+    assert len(referee.at) == 1
+    assert done["goal"]["seconds_used"] < 3.5, done["goal"]["seconds_used"]  # the old code: 4 s and more
+
+
+def test_a_turns_wait_at_the_cards_gate_is_not_the_goals_minutes(hub, repo, broke_off):  # noqa: F811
+    """The audit of internal errors, ВО101, inside the goal's own turn: its local model's request waited at the video
+    card's gate - the Studio filming - while no model worked, and the wait went into the goal's minutes (and its
+    watch's). The model here is a real OpenAI-compatible server on this computer, behind the card's gate as llama-swap
+    is (hub/server.py); the card is held 4 s."""
+    state = hub.app.state
+    broke_off.whole = True  # its answers end properly
+    worker = OpenAICompatProvider("swap", broke_off.url)
+    worker.gate, worker.gate_words = state.card.gate, state.card.words
+    worker.asking, worker.answering = state.card.asking, state.card.answering
+    _pid, conv = chat_with_project(hub, repo, worker)
+    hub.portal.call(lambda: state.card.take("film", chats=True))
+    try:
+        set_goal(hub, conv, model_id="swap/coder")
+        wait(lambda: not idle(hub, conv))
+        time.sleep(4.0)
+        assert broke_off.bodies == []  # its request still waits at the gate
+        (repo / "done.txt").write_bytes(b"ok\n")
+    finally:
+        hub.portal.call(state.card.give, "film")
+    done = settled(hub, conv, "achieved")
+    assert len(broke_off.bodies) == 1
+    assert done["goal"]["seconds_used"] < 3.5, done["goal"]["seconds_used"]  # the old code: 4 s and more
 
 
 def test_resume_that_lands_inside_the_pause_keeps_its_waiting_turn(hub, repo, monkeypatch):  # noqa: F811

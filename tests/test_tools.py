@@ -5,6 +5,7 @@ import itertools
 import json
 import os
 import sys
+import time
 import unicodedata
 
 import httpx
@@ -15,7 +16,7 @@ from common import hardlinks
 from common.paths import data_paths
 from hub import changes, projects
 from hub import chat as chat_module
-from hub.chat import CHAT_TOOLS, NOT_RUN, _to_prompt
+from hub.chat import NEW_CHAT_TOOLS, NOT_RUN, _to_prompt
 from hub.gateway.anthropic_provider import replay_blocks, to_wire
 from hub.gateway.base import INVALID_JSON, Model, StreamEvent
 from hub.gateway.openai_compat import OpenAICompatProvider
@@ -131,6 +132,28 @@ def test_a_link_to_a_secret_file_is_one(ctx, repo, monkeypatch):
     assert error and "holds secrets" in said
 
 
+@pytest.mark.skipif(os.name != "nt", reason="a junction")
+def test_a_folder_link_to_a_secret_folder_inside_the_project_is_one(ctx, repo):
+    """The internal errors' audit, ВО75: a file was a secret by the name asked for and by its own name - not by the
+    folder it really is in: a folder link inside the project to its `.kube` (`k`), `.docker` (`d`), `.ssh` (`s`) let
+    `k/config` (a cluster's client key, base64 the content filter does not mask), `d/config.json`, `s/known_hosts` be
+    read. Now the path is also judged as it is inside the project's resolved root. Real junctions."""
+    import _winapi
+
+    for folder, name, text in ((".kube", "config", "client-key-data: QUJDREVGR0hJSktMTU5PUA==\n"),
+                               (".docker", "config.json", '{"auths": {"x": {"auth": "dXNlcjpwYXNz"}}}\n'),
+                               (".ssh", "known_hosts", "example.org ssh-ed25519 AAAAC3NzaC1lZDI1\n")):  # fmt: skip
+        (repo / folder).mkdir()
+        (repo / folder / name).write_text(text, encoding="utf-8")
+        _winapi.CreateJunction(str(repo / folder), str(repo / folder[1]))  # k -> .kube, d -> .docker, s -> .ssh
+    root = repo.resolve()
+    for path in ("k/config", "d/config.json", "s/known_hosts"):
+        assert projects.secret_file(root, path), path  # on the old code: False
+        said, error = tool("read_file", {"project": "proj", "path": path}, ctx)
+        assert error and "holds secrets" in said, (path, said)
+    assert not projects.secret_file(root, "README.md")
+
+
 def test_a_hard_link_is_every_file_it_is(ctx, repo, tmp_path, monkeypatch):
     """A hard link has no target to resolve (D46, step 13.12): memo.txt made a hard link of a .env elsewhere is that
     .env, and copy.txt made one of the hub's token file is the token - by any of their names: for reading, searching,
@@ -238,7 +261,7 @@ def test_an_idea_is_searched_by_several_words_of_the_code_at_once(ctx, repo):
 def test_search_git_and_bad_input(ctx):
     found, error = tool("search_code", {"project": "proj", "query": "print"}, ctx)
     assert not error and "src/app.py:1: print('hi')" in found
-    assert ".env" not in found  # .env has "print" too: never shown (ripgrep skips it, the walk filters it)
+    assert ".env" not in found  # .env has "print" too: never shown - the tool leaves a secret file's matches out
     status, _ = tool("git_status", {"project": "proj"}, ctx)
     assert "branch main" in status and "M src/app.py" in status and "first (Test," in status
     diff, _ = tool("git_diff", {"project": "proj", "path": "src/app.py"}, ctx)
@@ -426,7 +449,7 @@ def test_the_tool_loop(hub, repo):
     assert done["usage"]["input_tokens"] == 30 and done["usage"]["output_tokens"] == 5  # both steps
     assert [e["payload"]["name"] for e in events if e["type"] == "chat.tool"] == ["read_file", "git_status"]
     first, second = provider.calls
-    assert [t["name"] for t in first[1]] == [t["name"] for t in CHAT_TOOLS]  # reading, then writing (stage 5)
+    assert [t["name"] for t in first[1]] == [t["name"] for t in NEW_CHAT_TOOLS]  # reading, then writing (stage 5)
     user, ctx_message = first[0][:2]  # the context comes right after the user's message, stored (D14)
     assert user["role"] == "user" and ctx_message["role"] == "system"
     assert "- proj [local-only]:" in ctx_message["content"] and '<project name="proj">' in ctx_message["content"]
@@ -660,6 +683,44 @@ def test_the_step_limit(hub, repo, monkeypatch):
     assert events[-1]["payload"]["limited"] is True
 
 
+def test_an_answer_whose_last_turn_goes_round_again_still_ends_with_a_word(hub, repo, monkeypatch):
+    """The «Чаты» audit, Ч9: on the run's last turn the model's call was cut off by its length - the hub says so to it
+    and goes round again, but there was no turn left: the loop ended with neither `chat.done` nor `chat.error`, the
+    window stayed on «ответ идёт…» and a goal heard «done». The run ends as one that reached its step limit."""
+    monkeypatch.setattr(chat_module, "MAX_TOOL_STEPS", 3)
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+
+    class CutAtTheEnd(ToolProvider):
+        async def stream_chat(self, model_ref, messages, effort, cancel, tools=None):
+            if len(self.calls) < 4:  # three steps run their tools, the fourth is answered «answer now»
+                async for event in super().stream_chat(model_ref, messages, effort, cancel, tools):
+                    yield event
+                return
+            self.calls.append((messages, tools))  # the last turn: a call cut off by the answer's length
+            yield StreamEvent("content", "Запишу. ")
+            yield StreamEvent("end", usage={"input_tokens": 10, "output_tokens": 2}, stop_reason="length",
+                              tool_calls=[{"id": "cut", "name": "git_status", "input": {}}])  # fmt: skip
+
+    provider = CutAtTheEnd([[{"id": f"c{n}", "name": "git_status", "input": {"project": "proj"}}] for n in range(4)])
+    hub.app.state.gateway.register(provider)
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    conv = hub.post("/v1/conversations", json={}).json()["id"]
+    hub.put(f"/v1/conversations/{conv}/projects", json={"project_ids": [pid]})
+    hub.post(f"/v1/conversations/{conv}/messages", json={"content": "что в проекте?", "model_id": "fake/echo"})
+    deadline = time.monotonic() + 30
+    while hub.get(f"/v1/conversations/{conv}").json()["busy"] and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not hub.get(f"/v1/conversations/{conv}").json()["busy"] and len(provider.calls) == 5
+
+    def ended(conn):
+        rows = conn.execute("SELECT type, payload FROM events WHERE type IN ('chat.done', 'chat.error') ORDER BY id")
+        return [(r["type"], json.loads(r["payload"])) for r in rows]
+
+    ends = [(kind, payload) for kind, payload in hub.app.state.db.call(ended) if payload["conversation_id"] == conv]
+    assert [kind for kind, _ in ends] == ["chat.done"], ends  # on the old code: nothing at all
+    assert ends[0][1]["limited"] is True and ends[0][1]["steps"] == 5
+
+
 def test_context_settings_shape_the_next_context(hub, repo):
     pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
     hub.app.state.gateway.register(ToolProvider([]))
@@ -720,6 +781,35 @@ def test_git_diff_staged_a_branch_and_the_log(ctx, repo):
     assert error and "no branch or commit 'nope'" in nope
     log, error = tool("git_log", {"project": "proj", "count": 1}, ctx)
     assert not error and "feature work" in log and "first" not in log
+
+
+def test_a_file_renamed_into_a_secret_name_stays_out_of_a_models_diff(hub, ctx, repo):
+    """The «Проекты» audit (2026-11-30), finding 8: a diff's section was held back by the first of its two names only
+    (`diff --git a/X b/Y`): a file renamed into a secret name and changed (`git mv settings.txt prod.env`) came to a
+    model with its lines - plain keys are masked by the filter, the rest is not. Now a section is secret by either
+    name: the chat's tool and another client's GET …/diff alike; the window shows the user their own file."""
+    from hub.auth import create_client
+
+    (repo / "settings.txt").write_text("DB_HOST=prod-db.internal\nMODE = 1\nREGION = eu\n", encoding="utf-8")
+    run_git(repo, "add", "settings.txt")
+    run_git(repo, "commit", "-q", "-m", "settings")
+    run_git(repo, "mv", "settings.txt", "prod.env")
+    (repo / "prod.env").write_text("DB_HOST=prod-db.internal\nMODE = 2\nREGION = eu\nPIN_HINT = кот\n", "utf-8")
+    run_git(repo, "add", "src/app.py", "prod.env")
+    staged, error = tool("git_diff", {"project": "proj", "staged": True}, ctx)
+    assert not error and "+print('new line')" in staged
+    assert "prod.env" not in staged and "PIN_HINT" not in staged and "MODE" not in staged, staged  # old: all three
+    for was, now in [("a.txt", "a.txt"), ("a b.txt", "a b.txt"), ("a b/c.txt", "key.pem"), ("x.env", "y.txt")]:
+        head = f"diff --git a/{was} b/{now}\n--- a/{was}\t\n+++ b/{now}\t\n@@ -1 +1 @@\n-x\n+rename to id_rsa\n"
+        assert projects._diff_names(head) >= {was, now} and "id_rsa" not in projects._diff_names(head), head
+
+    pid = hub.post("/v1/projects", json={"path": str(repo)}).json()["id"]
+    agent = hub.app.state.db.call(lambda conn: create_client(conn, "local-agent", cloud=False))
+    seen = hub.get(f"/v1/projects/{pid}/diff", params={"staged": "true"}, headers={"Authorization": f"Bearer {agent}"})
+    assert seen.status_code == 200 and "+print('new line')" in seen.json()["diff"]
+    assert "prod.env" not in seen.json()["diff"] and "PIN_HINT" not in seen.json()["diff"], seen.json()["diff"]
+    own = hub.get(f"/v1/projects/{pid}/diff", params={"staged": "true"}).json()["diff"]
+    assert "rename to prod.env" in own and "+PIN_HINT = кот" in own  # the user's own window
 
 
 def test_encodings_line_ends_and_invisible_characters(ctx, repo):

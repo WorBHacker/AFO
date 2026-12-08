@@ -11,6 +11,8 @@ import random
 import re
 import shlex
 import struct
+import subprocess
+import sys
 import threading
 import time
 from datetime import datetime
@@ -29,6 +31,7 @@ from hub import llama_config as lc
 from hub import model_install as mi
 from hub.api.llama import _files as lc_files
 from hub.auth import create_client
+from hub.chat import step_tokens
 from hub.server import create_app
 from hub.settings import HubSettings
 from tests.stand_in import runs_python
@@ -373,9 +376,20 @@ class FakeLlamaSwap(BaseHTTPRequestHandler):
     # («Стабилизация» portion 7) the next this many questions meet llama-swap stopping its models - it rereads a file
     # another writer changed, or swaps one out (14.11, ten models added from the disk one after another)
     stopping: ClassVar[int] = 0
+    # (ВО88) before it has noticed the change (`reread_s`) the real one runs the models of the file it read before -
+    # no «group is shutting down»; and a model whose block, as served, has these words does not start
+    unnoticed: ClassVar[bool] = False
+    fails_on: ClassVar = None
 
     def log_message(self, *args):
         pass
+
+    def _fails_as_served(self, model_id) -> bool:
+        if self.fails_on is None:
+            return False
+        text = self._text()
+        start, end = lc.model_blocks(text).get(model_id, (0, 0))
+        return self.fails_on in "\n".join(text.splitlines()[start:end])
 
     def _text(self) -> str:
         now = self.config.read_text(encoding="utf-8-sig")  # the real one reads a file with the UTF-8 mark as usual
@@ -440,7 +454,7 @@ class FakeLlamaSwap(BaseHTTPRequestHandler):
             self._send(202, {"id": "job_v", "status": "queued"})
             return
         FakeLlamaSwap.asked.append(body)
-        if self.fail:
+        if self.fail or self._fails_as_served(body.get("model")):
             self._send(502, {"error": "upstream command exited prematurely"})
             return
         if self.path == "/sdapi/v1/txt2img":  # a picture asked of the hub (29.4): drawn until `held` is set
@@ -458,7 +472,8 @@ class FakeLlamaSwap(BaseHTTPRequestHandler):
             if self.fail:  # it did not start after all, while the answer was held (48.9б4: a game took the memory)
                 self._send(502, {"error": "upstream command exited prematurely"})
                 return
-        if self._rereading() or FakeLlamaSwap.stopping > 0:  # (45.5) the real one's words, 2026-11-25 on the stand
+        # (45.5) the real one's words, 2026-11-25 on the stand
+        if (self._rereading() and not self.unnoticed) or FakeLlamaSwap.stopping > 0:
             FakeLlamaSwap.stopping = max(FakeLlamaSwap.stopping - 1, 0)
             self._send(500, {"src": "llama-swap", "error": {"message": "unspecific error: group is shutting down",
                                                             "code": "internal_error"}})  # fmt: skip
@@ -522,6 +537,81 @@ def test_the_api_writes_with_a_copy_and_checks_llama_swap_read_it(hub):
 
     other = hub.app.state.db.call(lambda c: create_client(c, "cline"))
     assert hub.get("/v1/llama/models", headers={"Authorization": f"Bearer {other}"}).status_code == 403
+
+
+def test_a_context_said_in_words_reaches_a_chat_as_no_number(hub):
+    """(models step 12a) llama-swap tells a block's `metadata:` as written, and the hub passed its `context:` on to
+    the model's capabilities as it came: a person's block with «context: много», or a quoted number, gave the chat a
+    word, and a chat with a project, counting a quarter of the window for one answer, stopped with a TypeError. Now
+    the context is a whole number of tokens, or none - and the chat takes its usual window."""
+    text = CONFIG.replace("      context: 65536\n", '      context: "65536"\n')
+    text = text.replace("      context: 32768   # what the window shows\n", "      context: много\n")
+    hub.config.write_bytes(text.encode())
+    hub.portal.call(hub.app.state.gateway.sync_catalog)
+    models = {m["id"]: m["capabilities"] for m in hub.get("/v1/models").json()["models"]}
+    fast, big = models["llama-swap/fast"]["context"], models["llama-swap/big"]["context"]
+    assert (fast, big) == (65536, None)
+    assert (step_tokens(fast), step_tokens(big)) == (8192, 4096)
+
+
+@contextlib.contextmanager
+def config_on_a_slow_disk(monkeypatch, text, *, after_s=3.0):
+    """llama-swap's config on a disk that answers slowly - a network share, a drive waking up - for real: a named pipe
+    in the file's place; its reader gets the text `after_s` after it opened it (or when `go` is set). Yields (opened,
+    go): the first is set once a reader has opened it."""
+    import _winapi  # Windows' own: the tests that take it run there
+    import ctypes
+    from ctypes import wintypes
+
+    name = rf"\\.\pipe\afo-config-{os.getpid()}-{time.monotonic_ns()}"
+    pipe = _winapi.CreateNamedPipe(name, _winapi.PIPE_ACCESS_DUPLEX, _winapi.PIPE_WAIT, 1, 65536, 65536, 0,
+                                   _winapi.NULL)  # bytes, not messages (PIPE_TYPE_BYTE is 0)  # fmt: skip
+    opened, go = threading.Event(), threading.Event()
+
+    def serve():
+        try:
+            with contextlib.suppress(OSError):  # one already there: ERROR_PIPE_CONNECTED
+                _winapi.ConnectNamedPipe(pipe, False)
+            opened.set()
+            go.wait(after_s)
+            _winapi.WriteFile(pipe, text.encode("utf-8"), False)
+            ctypes.windll.kernel32.FlushFileBuffers(wintypes.HANDLE(pipe))  # the reader has it all
+        finally:
+            _winapi.CloseHandle(pipe)
+
+    server = threading.Thread(target=serve, daemon=True)
+    server.start()
+    monkeypatch.setenv(lc.CONFIG_ENV, name)
+    try:
+        yield opened, go
+    finally:
+        go.set()
+        server.join(10)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a named pipe in a file's place is Windows'")
+def test_the_config_on_a_slow_disk_holds_no_other_request(hub, tmp_path, monkeypatch):
+    """(models step 12d) The launch settings' sheet read llama-swap's config in the hub's own loop - the list, a
+    change, a copy back, the estimate -, and so did an install (the disk's room, the config): a config on a slow disk
+    held every other request of the hub - the chats' too - for as long. Now they are read in a thread. The disk is
+    real: a named pipe in the file's place, its answer held three seconds."""
+    model = gguf(tmp_path / "mine.gguf", {"general.architecture": "x", "x.block_count": 8})
+
+    def asks(method, path, **body):
+        with contextlib.suppress(Exception):  # what comes after the slow read is not this test's: a pipe takes no copy
+            getattr(hub, method)(path, **body)
+
+    for method, path, body in (("put", "/v1/llama/models/big", {"json": {"changes": {"context": 49152}}}),
+                               ("post", "/v1/install/local", {"json": {"path": str(model)}})):  # fmt: skip
+        with config_on_a_slow_disk(monkeypatch, CONFIG) as (opened, _go):
+            asking = threading.Thread(target=asks, args=(method, path), kwargs=body)
+            asking.start()
+            assert opened.wait(10), f"{path} did not read the config"
+            began = time.monotonic()
+            assert hub.get("/v1/install/jobs").status_code == 200
+            took = time.monotonic() - began
+        asking.join(30)
+        assert took < 1.5, f"another request waited {took:.1f} s while {path} read the config"
 
 
 # llama-swap's log of a model (/logs/stream/<id>): its llama-server's own words, as b11899 wrote them on the person's
@@ -604,6 +694,47 @@ def test_a_model_that_does_not_start_gets_its_old_settings_back(hub):
     back = hub.post("/v1/llama/restore", json={"backup": copies[0]}).json()
     assert back["verified"] and hub.config.read_text(encoding="utf-8") == CONFIG
     assert hub.post("/v1/llama/restore", json={"backup": "../hub.db"}).status_code == 404
+
+
+def test_the_copies_of_the_config_are_listed_off_the_hubs_loop(hub, monkeypatch):
+    """N1 г: the copies beside config.yaml were looked for in the hub's event loop - at each listing of the models'
+    settings and at «Вернуть»: a folder on a sleeping disk or a network held every request meanwhile. They are looked
+    for in a worker thread now."""
+    looked_in: list[int] = []
+    backups = lc.backups
+
+    def watched(path):
+        looked_in.append(threading.get_ident())
+        return backups(path)
+
+    monkeypatch.setattr(lc, "backups", watched)
+    loop = hub.portal.call(threading.get_ident)
+    done = hub.put("/v1/llama/models/big", json={"changes": {"gpu_layers": 120}}).json()  # a copy, and the listing
+    assert done["backup"] in hub.get("/v1/llama/models").json()["backups"]
+    back = hub.post("/v1/llama/restore", json={"backup": done["backup"]})
+    assert back.status_code == 200, back.text
+    assert len(looked_in) >= 4 and loop not in looked_in, f"{looked_in.count(loop)} of {len(looked_in)} in the loop"
+
+
+def test_a_copy_not_in_utf8_is_not_put_back_and_said_so(hub):
+    """(models step 12c) A copy of config.yaml saved since in the computer's own encoding (an editor opened it): the
+    trial of settings that did not start took it back with the reader that refuses such a file - a 500, the trial's
+    answer lost; and «Вернуть» of it read it as UTF-8 - a 500 too. Each is said in words now, and the file is not
+    touched."""
+    done = hub.put("/v1/llama/models/big", json={"changes": {"gpu_layers": 120}}).json()
+    copy = hub.config.parent / done["backup"]
+    ansi = CONFIG.replace("one address for every local model", "один адрес для всех моделей").encode("cp1251")
+    copy.write_bytes(ansi)
+    written = hub.config.read_bytes()
+    FakeLlamaSwap.fail = True
+    trial = hub.post("/v1/llama/models/big/trial")
+    assert trial.status_code == 200, trial.text
+    assert not trial.json()["ok"] and "UTF-8" in trial.json()["not_restored"], trial.json()
+    assert hub.config.read_bytes() == written
+    FakeLlamaSwap.fail = False
+    refused = hub.post("/v1/llama/restore", json={"backup": done["backup"]})
+    assert refused.status_code == 422 and "не в UTF-8" in refused.json()["detail"], refused.text
+    assert hub.config.read_bytes() == written
 
 
 def test_a_trial_past_the_video_memory_says_so(hub, tmp_path):
@@ -731,6 +862,96 @@ def test_a_write_waits_out_a_reader_of_the_file(tmp_path, monkeypatch):
         lc.write(path, new)
     reading.join()
     assert path.read_text(encoding="utf-8") == CONFIG and not path.with_name("config.yaml.part").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows refuses to open a file while os.replace puts another in its place")
+def test_a_read_waits_out_a_write_putting_its_text_in_place(tmp_path):
+    """Problem 192 (the design session's whole run, 2026-12-07): Windows refuses to open the file in the moment
+    another write's os.replace puts its text in place - `read` raised PermissionError, and the install read it as
+    «нет конфига llama-swap — сначала нужен мастер первого запуска» (409): a second /v1/install/local failed while
+    the first one's worker wrote the config. A read waits that moment out, as a write waits a reader out."""
+    path = tmp_path / "config.yaml"
+    other = lc.edit(CONFIG, "big", {"context": 49152})
+    path.write_bytes(CONFIG.encode("utf-8"))
+    stop, replaced = threading.Event(), [0]
+
+    def writer():  # another write's last step, again and again - a part put in the file's place - with a breath
+        part = path.with_name("config.yaml.part")  # between them, as writes come (without one each try of a read
+        while not stop.is_set():  # may meet the next write's moment: ~8 % of them on this PC)
+            part.write_bytes((other if replaced[0] % 2 else CONFIG).encode("utf-8"))
+            try:
+                os.replace(part, path)
+                replaced[0] += 1
+            except PermissionError:  # the read below has the file open: the write's own wait, not this test's
+                pass
+            time.sleep(0.005)
+
+    thread = threading.Thread(target=writer)
+    thread.start()
+    reads, deadline = 0, time.monotonic() + 2.0
+    try:
+        while time.monotonic() < deadline:
+            assert lc.read(path) in (CONFIG, other)  # the old code: PermissionError within the first second
+            reads += 1
+    finally:
+        stop.set()
+        thread.join()
+    assert reads > 1000 and replaced[0] > 100, (reads, replaced[0])
+
+
+def test_two_writes_in_one_second_keep_two_copies(tmp_path):
+    """The audit of internal errors, ВО87: a copy was named to the second, and a second write in the same second
+    wrote its copy over the first's - an install's picture model does so (`_configure_pictures`: its old block out,
+    llama-swap's reread, the new block in): llama-swap refusing the new block, «the file as it was» came back without
+    the model's old block. Each write keeps a copy of its own: a name taken already gets `-02`, `-03`…, still in
+    order."""
+    path = tmp_path / "config.yaml"
+    path.write_bytes(CONFIG.encode("utf-8"))
+    second = datetime(2026, 12, 6, 10, 15, 0)
+    without = lc.remove_model(CONFIG, "huge")
+    first = lc.write(path, without, now=second)
+    then = lc.write(path, lc.edit(without, "big", {"context": 8192}), now=second)
+    assert first != then and lc.backups(path) == [first, then], lc.backups(path)
+    assert first.read_bytes() == CONFIG.encode("utf-8") and then.read_bytes() == without.encode("utf-8")
+    lc.restore(path, first)
+    assert path.read_bytes() == CONFIG.encode("utf-8")
+    assert lc.write(path, without, now=second).name == "config.yaml.bak-2026-12-06-101500-03"
+    assert lc.write(path, CONFIG, now=second.replace(second=1)) == lc.backups(path)[-1]  # the next second's: last
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows refuses to delete a file another program has open")
+def test_an_old_copy_held_open_does_not_undo_a_write(tmp_path):
+    """ВО87, the other half: the old copies are cleared after the new text is in place - and one another program held
+    open (an editor, an antivirus) made the write raise PermissionError: its caller took the file for not written
+    (the window's 500 with the file changed, the tuning's «failed»). The copy stays for the next write, said in the
+    log; the write is done. The holder is real: the copy open for reading."""
+    path = tmp_path / "config.yaml"
+    path.write_bytes(CONFIG.encode("utf-8"))
+    for n in range(lc.KEEP_BACKUPS):
+        lc.write(path, lc.edit(CONFIG, "big", {"context": 1024 * (n + 1)}), now=datetime(2026, 12, 6, 10, 0, n))
+    oldest = lc.backups(path)[0]
+    new = lc.edit(CONFIG, "big", {"context": 49152})
+    with oldest.open("rb"):
+        backup = lc.write(path, new, now=datetime(2026, 12, 6, 10, 1, 0))
+    assert path.read_text(encoding="utf-8") == new and backup.exists() and oldest.exists()
+    lc.write(path, CONFIG, now=datetime(2026, 12, 6, 10, 2, 0))  # let go: the next write clears it
+    assert not oldest.exists() and len(lc.backups(path)) == lc.KEEP_BACKUPS
+
+
+def test_a_config_kept_with_crlf_lines_keeps_them(hub):
+    """ВО85 (models step 6): a config.yaml whose lines end in CRLF - Windows' own way, as Notepad and many editors keep
+    it - was read without the CR, and AFO's write gave it back with LF: every line of the file changed for one setting,
+    and a person comparing it with their own copy saw the whole file as new. Now a file that had CRLF keeps it; the
+    copy beside it is the file as it was; llama-swap reads the change as before."""
+    crlf = CONFIG.replace("\n", "\r\n").encode("utf-8")
+    hub.config.write_bytes(crlf)
+    done = hub.put("/v1/llama/models/big", json={"changes": {"context": 49152}}).json()
+    assert done["changed"] and done["verified"], done
+    data = hub.config.read_bytes()
+    assert data.count(b"\n") == data.count(b"\r\n") == crlf.count(b"\r\n"), "a line without its CR"
+    assert data == lc.edit(CONFIG, "big", {"context": 49152}).replace("\n", "\r\n").encode("utf-8")
+    assert (hub.config.parent / done["backup"]).read_bytes() == crlf  # the file as it was, byte for byte
+    assert lc.model_view(lc.read(hub.config), "big")["context"] == 49152
 
 
 def test_two_writes_in_one_second_keep_a_copy_each(tmp_path):
@@ -1484,6 +1705,78 @@ def test_a_command_is_read_and_changed_as_llama_swap_reads_it(tmp_path):
     given = lc.with_flags(pictures, "pictures", ["--max-vram", "12", "--diffusion-model", "F:/other.gguf"])
     assert given == pictures.replace('"F:/p.gguf" \\', '"F:/p.gguf" --max-vram 12 \\')
     assert lc.with_flags(given, "pictures", ["--max-vram", "12"]) == given
+
+
+QUOTED = """
+  "single":
+    name: "Quotes of all kinds"
+    cmd: |
+      ${llama_server} -m 'F:/models/a b.gguf'
+      --alias="a b" -c 8192 "a b"c a\\"b
+      --host 127.0.0.1 --port ${PORT}
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' own split of a command line")
+def test_a_commands_words_are_read_as_windows_splits_them(tmp_path):
+    """The audit of internal errors, ВО84 (the real llama-swap v267 on Windows): `-m 'F:/a b.gguf'` - the program gets
+    two words, `'F:/a` and `b.gguf'` (Windows takes a single quote for a letter), and AFO read one, `F:/a b.gguf`: the
+    sheet showed a file the program never got, the memory was estimated by it, and the tuning started llama-server
+    with words llama-swap does not give it. Beside it a quote inside a word (`--alias="a b"`, `"a b"c`) and `a\\"b`
+    outside quotes. Now the words are read by Windows' own rules - the same as a real program started with the line
+    gets, and as the system's own CommandLineToArgvW splits it -, and the sheet says why the file is not there: the
+    single quotes."""
+    text = CONFIG + QUOTED
+    view = lc.model_view(text, "single")
+    words = lc.arguments(view["command"])
+    assert words == the_program_gets(text, "single")
+    probe = tmp_path / "argv.py"
+    probe.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+    line = f'"{sys._base_executable}" "{probe}" {view["command"].split(" ", 1)[1]}'  # the program's own word: python
+    assert json.loads(subprocess.run(line, capture_output=True, text=True, check=True).stdout) == words[1:]
+    assert words[1:9] == ["-m", "'F:/models/a", "b.gguf'", "--alias=a b", "-c", "8192", "a bc", 'a"b']
+    assert view["file"] == "'F:/models/a" and view["context"] == 8192 and view["editable"]
+    assert "одинарные кавычки" in view["problem"]
+    assert "problem" not in lc.model_view(text, "big")
+    new = lc.edit(text, "single", {"gpu_layers": 20})  # a change beside them leaves every word as it was
+    changed = lc.arguments(lc.model_view(new, "single")["command"])
+    assert changed == the_program_gets(new, "single") and "-ngl" in changed
+    assert [w for w in changed if w not in ("-ngl", "20")] == words
+
+
+SPLIT_QUOTE = """
+  "split":
+    name: "A path over two lines"
+    cmd: |
+      ${llama_server} -m "F:/models/a
+      b.gguf" -c 8192
+      --host 127.0.0.1 --port ${PORT}
+"""
+
+
+def test_a_quote_carried_over_to_the_next_line_is_said_in_words():
+    """ВО84, its rest: llama-swap reads a `cmd` block's lines as one command, and AFO read each line on its own - a
+    quote opened on one line and closed on the next (`-m "F:/models/a` / `b.gguf"`) gave the sheet the file
+    `F:/models/a`, and a change wrote its words into lines as AFO split them. Now such a command is said in words: not
+    shown as settings, not changed - config.yaml is edited by hand; the other models are read as before."""
+    text = CONFIG + SPLIT_QUOTE
+    with pytest.raises(lc.ConfigError, match="кавычка переходит на другую строку"):
+        lc.model_view(text, "split")  # the old code: the file `F:/models/a`, editable
+    with pytest.raises(lc.ConfigError, match="кавычка переходит на другую строку"):
+        lc.edit(text, "split", {"gpu_layers": 20})
+    assert lc.model_view(text, "big")["editable"] and lc.server_command(text) == "${llama_server}"
+    closing = CONFIG + SPLIT_QUOTE.replace('-m "F:/models/a\n      b.gguf"', '-m "F:/models/a b.gguf"')
+    assert lc.model_view(closing, "split")["file"] == "F:/models/a b.gguf"  # one line: read as before
+
+
+def test_a_commands_words_on_macos_are_read_as_a_posix_shell_splits_them():
+    """ВО84, the other system (the macOS port, M1-M5): llama-swap there splits a command as a POSIX shell does -
+    single quotes quote, a backslash takes the next character. AFO reads it so there, as Python's shlex does."""
+    import shlex
+
+    for command in ("x -m 'F:/a b.gguf' -c 1", 'x --alias="a b" "a b"c d', "x a\\ b 'it'\\''s' \"q\\\"t\" \"b\\\\s\"",
+                    "x \"keep\\x\" 'no \\ escape' --t \"{\\\"a\\\": 1}\"\t-n"):  # fmt: skip
+        assert lc.arguments(command, windows=False) == shlex.split(command), command
 
 
 # --- what llama-swap tells of a model, and when a write counts as read (the audit of internal errors, part 4: ВО17,

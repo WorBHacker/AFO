@@ -25,6 +25,7 @@ def servers_text(account: dict[str, Any] | None) -> str:
 
 class MailView(QObject):
     changed = Signal()
+    saved = Signal()  # the mailbox is in the hub: the password's field empties now, not at the click (Н34)
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -101,8 +102,13 @@ class MailView(QObject):
                 body[key] = int(value) if key.endswith("_port") and value.strip().isdigit() else value.strip()
         ticket = self.app.connections.ticket
 
-        def saved(_result: Any) -> None:
-            self._note = {"ok": True, "text": tr("Почта подключена — проверьте её кнопкой «Проверить»")}
+        def saved(result: Any) -> None:
+            if isinstance(result, dict) and result.get("kept") is False:  # (ВО115) Windows' store did not open
+                self._note = {"ok": False, "text": tr("Почта подключена, но работает до перезапуска хаба: хранилище "
+                                                      "паролей Windows недоступно")}  # fmt: skip
+            else:
+                self._note = {"ok": True, "text": tr("Почта подключена — проверьте её кнопкой «Проверить»")}
+            self.saved.emit()
 
         self._run(lambda: self.app.client.set_mail(body, ticket), saved)
 

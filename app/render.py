@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import functools
 import html
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,8 +48,8 @@ p, li, blockquote {{ line-height: {palette.LINE_HEIGHT}; }}
 a {{ color: {p.link}; text-decoration: none; }}
 code {{ font-family: {palette.MONO_CSS}; background-color: {p.inline_code_bg}; }}
 pre {{ font-family: {palette.MONO_CSS}; }}
-th {{ border: 1px solid {p.hairline_on_card}; padding: 4px 8px; background-color: {p.code_head}; }}
-td {{ border: 1px solid {p.hairline_on_card}; padding: 4px 8px; }}
+th {{ padding: 4px 8px; }}
+td {{ padding: 4px 8px; }}
 blockquote {{ color: {p.muted}; margin-left: 12px; }}
 h1 {{ font-size: 140%; }} h2 {{ font-size: 125%; }} h3 {{ font-size: 112%; }}
 """
@@ -116,26 +117,65 @@ _md.add_render_rule("fence", _fence)
 _md.add_render_rule("code_block", _fence)
 
 
+_HEAD = re.compile(r'<th(?: style="([^"]*)")?>')
+
+
 def _grid(prose: str) -> str:
-    """Qt's rich text draws a table's grid from the table's attributes, not from CSS on its cells."""
+    """A table in the window's style (Design.md, Д4.4: a grid of lines all round): no lines - the table on the
+    card's soft ground, its head in muted bold. Qt Quick's rich text draws neither a line on one side of a cell nor a
+    cell's ground past its text; the table's own ground it draws whole. A column's alignment is kept."""
     p = palette.current()
-    table = (
-        f'<table border="1" cellspacing="0" cellpadding="7" width="100%" '
-        f'style="border-collapse: collapse; border-style: solid; border-color: {p.hairline_on_card};"'
-    )
-    return prose.replace("<table", table).replace("<th>", f'<th align="left" bgcolor="{p.code_head}">')
+
+    def head(found: re.Match) -> str:
+        own = (found.group(1) or "").rstrip(";")
+        align = "" if "text-align" in own else ' align="left"'
+        look = f"{own}; " if own else ""
+        return f'<th{align} style="{look}color: {p.muted}; font-weight: 600;">'
+
+    table = f'<table border="0" cellspacing="0" cellpadding="7" width="100%" bgcolor="{p.card}"'
+    return _HEAD.sub(head, prose.replace("<table", table))
 
 
-def render_segments(markdown_text: str) -> list[Prose | Code]:
-    """The message in reading order: prose HTML between code blocks. Raw HTML from the model is escaped."""
+# (Д9.3) the top-level blocks a streamed answer's prose piece may begin at: in Qt's rich text the room above each of
+# them is 12 px whatever block comes before it - the room the chat leaves between two pieces (AssistantMessage.qml,
+# Theme.gap.xl), so the pieces stand as the text in one. Above a heading it is up to 18, above a table none (its frame
+# takes no margin), above a line («---») it depends on the block before: those stay in the piece before them
+_PARAGRAPHS = {"paragraph_open", "bullet_list_open", "ordered_list_open", "blockquote_open"}
+_CODE = {"fence", "code_block"}
+
+
+def _chunks(tokens: list, paragraphs: bool) -> list[list]:
+    """The tokens of a message, cut where a prose piece may end: at its top-level paragraphs, lists and quotes
+    (never inside one), and not after a block with code in it - its own end goes with the prose after it, as it
+    does in one piece."""
+    if not paragraphs:
+        return [tokens]
+    chunks: list[list] = [[]]
+    coded = False  # the top-level block before has code in it (a fence in a list item)
+    for token in tokens:
+        if token.level == 0 and token.nesting >= 0:  # a top-level block begins
+            if token.type in _PARAGRAPHS and chunks[-1] and not coded:
+                chunks.append([])
+            coded = False
+        coded = coded or token.type in _CODE
+        chunks[-1].append(token)
+    return chunks
+
+
+def render_segments(markdown_text: str, *, paragraphs: bool = False) -> list[Prose | Code]:
+    """The message in reading order: prose HTML between code blocks. Raw HTML from the model is escaped.
+    `paragraphs` (Д9.3, an answer as it streams): prose is cut at its paragraphs too, each a piece - one piece of a
+    long answer was laid out whole again on every word."""
     env: dict = {}
-    parts = _md.render(markdown_text, env).split(_MARK)
+    tokens = _md.parse(markdown_text, env)
     segments: list[Prose | Code] = []
-    for i, part in enumerate(parts):
-        if i % 2:
-            segments.append(env["codes"][int(part)])
-        elif part.strip():
-            segments.append(Prose(_grid(part) if "<table" in part else part))
+    for chunk in _chunks(tokens, paragraphs):
+        parts = _md.renderer.render(chunk, _md.options, env).split(_MARK)
+        for i, part in enumerate(parts):
+            if i % 2:
+                segments.append(env["codes"][int(part)])
+            elif part.strip():
+                segments.append(Prose(_grid(part) if "<table" in part else part))
     return segments
 
 

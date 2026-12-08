@@ -81,6 +81,8 @@ VERSION_TIMEOUT_S = 15
 LIMITS_KEY = "claude_code.limits"  # the subscription's limits as last told, per window (20.3)
 LIMIT_RETRY_S = 600  # a reached limit with no reset said: tried again after this
 EARLIER_CHARS = 6_000  # of the chat so far, given in words with the first message of a Claude Code session
+EARLIER_CUT = "[the start of the chat is left out]"  # leads the chat in words when it is longer (ВО107)
+EARLIER_CALL_CHARS = 200  # of what another model's tool call was called on, in the chat in words (ВО107)
 STDERR_LINES = 30
 TOKEN_READS = (0.1, 0.2, None)  # a token file read empty is read again after these waits, then a new token is made
 STDERR_WAIT_S = 2.0  # after the CLI ended: its last words are read to their end (they say why it ended)
@@ -365,6 +367,23 @@ def usage_of(result: dict[str, Any]) -> dict[str, int]:
     }
 
 
+def _spent(event: dict[str, Any], used: dict[Any, dict[str, int]]) -> int | None:
+    """An `assistant` event's usage - its message's, which the CLI repeats on each of the message's blocks - kept in
+    `used` once a message (ВО99); then the tokens of all its messages so far as a goal counts them (`goals._count`:
+    the cache read left out). None: the event says no usage."""
+    message = event.get("message") if event.get("type") == "assistant" else None
+    if not isinstance(message, dict) or not isinstance(message.get("usage"), dict):
+        return None
+    used[message.get("id")] = usage_of(message)
+    return sum(max(u["input_tokens"] - u["cached_input_tokens"], 0) + u["output_tokens"] for u in used.values())
+
+
+def _summed(used: dict[Any, dict[str, int]]) -> dict[str, int]:
+    """What the messages in `used` took together, in the hub's terms ({} - none said)."""
+    keys = ("input_tokens", "cached_input_tokens", "cache_write_tokens", "output_tokens")
+    return {k: sum(u[k] for u in used.values()) for k in keys} | {"estimated": 1} if used else {}
+
+
 def user_line(text: str) -> bytes:
     """One user message for `--input-format stream-json`: a single newline-terminated JSON line."""
     message = {"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None}
@@ -464,43 +483,60 @@ def _own(message: store.MessageRow) -> bool:
 
 def earlier_text(history: list[store.MessageRow]) -> str:
     """The chat in words, for a Claude Code session that has not seen it: its visible text, the latest part - the
-    person's messages, other models' answers and Claude Code's own of a session before (ВО54, ВО55)."""
-    lines = []
+    person's messages, other models' answers and Claude Code's own of a session before (ВО54, ВО55) -, and a line
+    for each of another model's tool calls: its name and its target, never its result (ВО107). A chat longer than
+    that starts with a mark: its first line may be the end of one."""
+    said = []
     for message in history:
-        text = _visible(message)
-        if message.role in ("user", "assistant") and text:
-            who = "User" if message.role == "user" else "You (Claude Code)" if _own(message) else "Assistant"
-            lines.append(f"{who}: {text}")
-    joined = "\n\n".join(lines)
-    return joined[-EARLIER_CHARS:] if joined else ""
+        if message.role not in ("user", "assistant"):
+            continue
+        who = "User" if message.role == "user" else "You (Claude Code)" if _own(message) else "Assistant"
+        lines = [f"{who}: {text}"] if (text := _visible(message)) else []
+        if message.role == "assistant" and not _own(message):
+            lines += [f"{who} called {_called(block)}" for block in message.content if block.get("type") == "tool_call"]
+        if lines:
+            said.append("\n".join(lines))
+    joined = "\n\n".join(said)
+    return joined if len(joined) <= EARLIER_CHARS else f"{EARLIER_CUT}\n…{joined[-EARLIER_CHARS:]}"
 
 
 def _visible(message: store.MessageRow) -> str:
     return "".join(b.get("text", "") for b in message.content if b.get("type") == "text").strip()
 
 
-def since_own(history: list[store.MessageRow]) -> list[store.MessageRow]:
+def _called(block: dict[str, Any]) -> str:
+    """Another model's tool call in a line (ВО107): its name, and what it was called on - a file, a command, a page."""
+    data = block.get("input") if isinstance(block.get("input"), dict) else {}
+    target = next((data[k] for k in ("path", "command", "url") if isinstance(data.get(k), str) and data[k]), "")
+    target = _short(" ".join(target.split()), EARLIER_CALL_CHARS)
+    return f"{block.get('name', '')}: {target}" if target else str(block.get("name", ""))
+
+
+def since_own(history: list[store.MessageRow], heard: int | None = None) -> list[store.MessageRow]:
     """What was said in the chat after Claude Code's last answer, when another model answered there (ВО55): its
     session holds its own turns only. The person alone wrote there (a turn of its own that was stopped) - nothing:
-    its session heard them."""
-    last = max((n for n, message in enumerate(history) if _own(message)), default=-1)
+    its session heard them. `heard`: the last message its session was given (ВО108) - a turn stopped, failed or cut
+    at a limit before it answered had it all the same: what is said goes on from the later of the two."""
+    last = max((n for n, message in enumerate(history) if _own(message) or message.id == heard), default=-1)
     after = history[last + 1 :]
     others = any(m.role == "assistant" and not _own(m) and _visible(m) for m in after)
     return after if others else []
 
 
-def with_earlier(text: str, history: list[store.MessageRow], resumed: bool) -> str:
+def with_earlier(text: str, history: list[store.MessageRow], resumed: bool, heard: int | None = None) -> str:
     """The person's message as Claude Code gets it. A new session knows nothing of the chat: what was said in it
     goes first, in words. One that goes on knows its own turns: what the person and other models said since its
-    last answer goes first (ВО55, the user's word of 2026-12-02)."""
+    last answer - or since the last message it was given (`heard`, ВО108) - goes first (ВО55, the user's word of
+    2026-12-02)."""
     tag = "said_in_this_chat_since_your_last_answer" if resumed else "earlier_in_this_chat"
-    earlier = earlier_text(since_own(history) if resumed else history)
+    earlier = earlier_text(since_own(history, heard) if resumed else history)
     return f"<{tag}>\n{earlier}\n</{tag}>\n\n{text}" if earlier else text
 
 
 def session_gone(result: dict[str, Any] | None, errors: Any) -> bool:
     """Whether the CLI refused to go on with a session because it no longer has it - said on stderr, or as the
-    turn's error."""
+    turn's error. In other words, a resumed turn that failed before its session began is taken for it (`_turn`,
+    ВО106)."""
     said = error_text(result) if result and result.get("is_error") else "\n".join(errors)
     return NO_SESSION.casefold() in said.casefold()
 
@@ -522,6 +558,8 @@ class Turn:
     process: subprocess.Popen | None = None
     effort: bool = False  # the hub gives the depth (21.2)
     rejected: float | None = None  # the subscription's limit was reached: when it resets (0 - not said), 20.3
+    heard: int | None = None  # the message it is given: kept with its session (ВО108)
+    others: tuple[Path, ...] = ()  # the chat's other projects (--add-dir): an answer for the chat covers writes there
 
 
 class ClaudeCodeRunner:
@@ -540,6 +578,7 @@ class ClaudeCodeRunner:
         self._find = find
         self.turns: dict[str, Turn] = {}  # conversation_id -> its turn now running
         self._token_lock = threading.Lock()  # turns starting at once ask for the token one at a time (ВО57)
+        self._token: str | None = None  # the token last read or made: the running turns have it (ВО109)
         self._versions: dict[tuple[str, ...], tuple[int, ...] | None] = {}  # each CLI's version, asked once
 
     # --- the hub's MCP for Claude Code ---
@@ -550,9 +589,15 @@ class ClaudeCodeRunner:
         A new token ends the old one, and the old one is in the MCP config of every turn now running (ВО57): so one
         caller at a time; the file is written only when its token is not the client's, and whole - no one reads
         half of it; and a file read empty (another program has it for a moment) is read again before a new token
-        is made."""
+        is made. The token read or made is kept (ВО109): while the hub knows it, it is the token - the file is not
+        read then, and one found missing or empty is written back; held by another program, emptied or deleted,
+        it no longer makes a new token under the running turns."""
         token_file = self._paths.tokens / f"{HUB_CLIENT}.token"
         with self._token_lock:
+            held = self._token
+            if held and self._db.call(lambda conn: find_client(conn, held)):
+                self._keep_file(token_file, held)
+                return held
             stored = ""
             for wait in TOKEN_READS:
                 try:
@@ -574,7 +619,24 @@ class ClaudeCodeRunner:
             token, new = self._db.call(ensure)
             if new:
                 write_atomic(token_file, token.encode("utf-8"))
+            self._token = token
             return token
+
+    @staticmethod
+    def _keep_file(token_file: Path, token: str) -> None:
+        """The token's file back, when it is missing or empty (ВО109): the next start of the hub reads it. One that
+        cannot be written now (held) is written at a later ask."""
+        try:
+            size = token_file.stat().st_size
+        except FileNotFoundError:
+            size = 0
+        except OSError:
+            return
+        if size == 0:
+            try:
+                write_atomic(token_file, token.encode("utf-8"))
+            except OSError as exc:
+                log.warning("the hub's Claude Code token could not be written back: %s", exc)
 
     def mcp_config(self, name: str, conversation_id: str | None = None) -> Path:
         """An --mcp-config file: the hub's MCP over HTTP, with the token (and the chat, for its approvals)."""
@@ -654,24 +716,29 @@ class ClaudeCodeRunner:
         *,
         max_turns: int | None = None,
         effort: str | None = None,
+        max_tokens: int | None = None,
+        at_limit: Callable[[], Any] | None = None,
     ) -> dict[str, Any]:
         """One turn at the chat's depth (`effort`); how it ended: {usage, error ("" - none), limited (it stopped at
         `max_turns`), cancelled, rejected (the subscription's limit was reached: when it resets, 0 - not said; else
-        None)}."""
+        None)}. `max_tokens`: what a goal's turn may use - its messages' usage is added up as they come, and when
+        it is reached `at_limit` stops the turn where it is (ВО99; no `at_limit` - stopped as by «Стоп»)."""
         project = projects[0] if projects else None
         folder = project.root if project else self.chat_folder(conversation_id)
-        session, history = await self._db.acall(lambda conn: _session_and_history(conn, conversation_id))
+        session, history, sent = await self._db.acall(lambda conn: _session_and_history(conn, conversation_id))
         resume = session.get("id") if session.get("cwd") == str(folder) else None  # a session lives in its folder
         effort = effort_for(effort, session.get("model"))
         config = await asyncio.to_thread(self.mcp_config, conversation_id, conversation_id)
-        turn = Turn(conversation_id, project, folder, effort=effort is not None)
+        turn = Turn(conversation_id, project, folder, effort=effort is not None, heard=sent,
+                    others=tuple(p.root for p in projects[1:]))  # fmt: skip
 
         async def attempt(session_id: str | None) -> dict[str, Any]:
             argv = await asyncio.to_thread(self.command, model["model_ref"], config, resume=session_id,
                                            extra_dirs=[p.root for p in projects[1:]], project=project is not None,
                                            max_turns=max_turns, effort=effort, root=folder)  # fmt: skip
-            said = with_earlier(text, history, bool(session_id))
-            return await self._turn(turn, argv, model, said, cancel, client_id, resumed=bool(session_id))
+            said = with_earlier(text, history, bool(session_id), session.get("heard"))
+            return await self._turn(turn, argv, model, said, cancel, client_id, resumed=bool(session_id),
+                                    max_tokens=max_tokens, at_limit=at_limit)  # fmt: skip
 
         self.turns[conversation_id] = turn
         try:
@@ -679,9 +746,10 @@ class ClaudeCodeRunner:
                 return await attempt(resume)
             except SessionGone:
                 # ВО54: the chat kept the id for good, and every message after ended in the same refusal. Once: a
-                # new session, told the chat so far in words - a refusal of that one is an error like any other
+                # new session, told the chat so far in words - a refusal of that one is an error like any other. The
+                # old one is the chat's until the new one begins (its `init` saves it): a new one failing before its
+                # start too - not logged in, no network - did not say the old one was gone (ВО106)
                 log.warning("claude code no longer has session %s of chat %s: a new one", resume, conversation_id)
-                await self._db.acall(lambda conn: _forget_session(conn, conversation_id))
                 return await attempt(None)
         finally:
             self.turns.pop(conversation_id, None)
@@ -698,7 +766,8 @@ class ClaudeCodeRunner:
         """The chat's folder, made or not (31.7: the window shows what is in it)."""
         return self._paths.root / "claude-code" / "chats" / conversation_id
 
-    async def _turn(self, turn, argv, model, text, cancel, client_id, *, resumed: bool = False) -> dict[str, Any]:
+    async def _turn(self, turn, argv, model, text, cancel, client_id, *, resumed: bool = False,
+                    max_tokens: int | None = None, at_limit: Callable[[], Any] | None = None) -> dict:  # fmt: skip
         loop = asyncio.get_running_loop()
         lines: asyncio.Queue[bytes | None] = asyncio.Queue()
         errors: collections.deque[str] = collections.deque(maxlen=STDERR_LINES)
@@ -716,6 +785,8 @@ class ClaudeCodeRunner:
         translator = Translator()
         last_id: int | None = None
         result: dict[str, Any] | None = None
+        began = False  # its session began: `system/init` came (ВО106)
+        used: dict[Any, dict[str, int]] = {}  # what each message of its model used, by the message's id (ВО99)
         stopper = asyncio.create_task(cancel.wait())
         try:
             while True:
@@ -737,26 +808,39 @@ class ClaudeCodeRunner:
                     continue
                 for step in translator.feed(event):
                     last_id = await self._apply(turn, model, step) or last_id
+                    began = began or step.kind == "session"
                     if step.kind == "result":
                         result = step.data
                 if result is not None:  # the answer is complete; what it still does in the background is not
                     break
+                spent = _spent(event, used)
+                if max_tokens is not None and spent is not None and spent >= max_tokens and not cancel.is_set():
+                    log.info("claude code's turn for %s used %d tokens, its goal had %d left: stopped",
+                             turn.conversation_id, spent, max_tokens)  # fmt: skip
+                    (at_limit or cancel.set)()  # the goal's tokens ran out in the middle of the turn (ВО99)
             for step in translator.flush():  # a message cut off by a stop
                 last_id = await self._apply(turn, model, step) or last_id
         finally:
             stopper.cancel()
             await asyncio.to_thread(_wind_down, process)
             await asyncio.to_thread(said.join, STDERR_WAIT_S)  # its last words: why it ended (a child may hold them)
-        if resumed and last_id is None and not cancel.is_set() and session_gone(result, errors):
-            raise SessionGone
+        if resumed and last_id is None and not cancel.is_set():
+            if session_gone(result, errors):
+                raise SessionGone
+            if not began and process.returncode:  # ВО106: the same refusal in other words (another version's, or
+                # another language) - a resumed turn that failed before its session began is taken for it too
+                log.warning("claude code failed a resumed turn before its session began (code %s): taken for a "
+                            "session it no longer has; it said: %s", process.returncode,
+                            "\n".join(errors)[-1500:] or "nothing")  # fmt: skip
+                raise SessionGone
         ended = await self._finish(turn.conversation_id, model, result, last_id, cancel.is_set(), errors, client_id,
-                                   process.returncode)  # fmt: skip
+                                   process.returncode, _summed(used))  # fmt: skip
         return {**ended, "rejected": turn.rejected}
 
     async def _apply(self, turn: Turn, model: dict, step: Step) -> int | None:
         conversation_id = turn.conversation_id
         if step.kind == "session":
-            await self._db.acall(lambda conn: _save_session(conn, conversation_id, step.data, turn.root))
+            await self._db.acall(lambda conn: _save_session(conn, conversation_id, step.data, turn.root, turn.heard))
         elif step.kind == "delta" and step.data:
             payload = {"conversation_id": conversation_id, "kind": step.role, "text": step.data}
             await self._bus.publish("chat.delta", payload, persist=False)
@@ -803,17 +887,24 @@ class ClaudeCodeRunner:
                  if s["status"] == "rejected"]  # fmt: skip
         return max(found) if found else None
 
-    async def _finish(self, conversation_id, model, result, last_id, cancelled, errors, client_id, code) -> dict:
+    async def _finish(self, conversation_id, model, result, last_id, cancelled, errors, client_id, code,
+                      cut: dict[str, int] | None = None) -> dict:  # fmt: skip
+        """`cut`: what its messages used, added up as they came - the usage of a turn stopped before its result
+        (ВО99: a goal counts it)."""
         if result is None and not cancelled:
             detail = "\n".join(errors) or f"Claude Code ended (code {code}) without an answer"
             raise GatewayError(f"Claude Code: {detail[-1500:]}")
-        usage = usage_of(result) if result else {}
+        usage = usage_of(result) if result else cut or {}
         stats = {}
+        meta = None
         if result:
             stats = {"duration_s": round((result.get("duration_ms") or 0) / 1000, 1), "turns": result.get("num_turns"),
                      "cost_estimate_usd": result.get("total_cost_usd"), "subscription": True}  # fmt: skip
             meta = {"stats": stats, "stop_reason": result.get("subtype"), "session_id": result.get("session_id"),
                     "subscription": True, "model_usage": result.get("modelUsage")}  # fmt: skip
+        elif usage:  # stopped before its result (ВО99): what its messages used, as they came - «Расход» has it too
+            meta = {"stats": {"subscription": True}, "stop_reason": None, "cancelled": True, "subscription": True}
+        if meta is not None:
             await self._db.acall(lambda conn: store.record_usage(
                 conn, client_id=client_id, conversation_id=conversation_id, message_id=last_id, model_id=model["id"],
                 usage=usage, cost_usd=0.0, estimated=True, meta=meta))  # fmt: skip
@@ -894,16 +985,18 @@ def _save_limits(conn: sqlite3.Connection, known: dict[str, dict[str, Any]]) -> 
                  " value = excluded.value", (LIMITS_KEY, json.dumps(known)))  # fmt: skip
 
 
-def _session_and_history(conn: sqlite3.Connection, conversation_id: str) -> tuple[dict, list[store.MessageRow]]:
+def _session_and_history(conn: sqlite3.Connection, conversation_id: str) -> tuple[dict, list[store.MessageRow],
+                                                                                   int | None]:  # fmt: skip
+    """The chat's session, its messages without the one being sent now, and that one's id (ВО108)."""
     row = conn.execute("SELECT agent_session FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
     session = json.loads(row["agent_session"]) if row and row["agent_session"] else {}
-    return session, store.get_messages(conn, conversation_id)[:-1]  # without the message being sent now
+    messages = store.get_messages(conn, conversation_id)
+    return session, messages[:-1], messages[-1].id if messages else None
 
 
-def _forget_session(conn: sqlite3.Connection, conversation_id: str) -> None:
-    conn.execute("UPDATE conversations SET agent_session = NULL WHERE id = ?", (conversation_id,))
-
-
-def _save_session(conn: sqlite3.Connection, conversation_id: str, init: dict[str, Any], cwd: Path) -> None:
-    session = {"id": init.get("session_id"), "cwd": str(cwd), "model": init.get("model")}
+def _save_session(conn: sqlite3.Connection, conversation_id: str, init: dict[str, Any], cwd: Path,
+                  heard: int | None = None) -> None:  # fmt: skip
+    """The session a turn began or went on with, its folder, its model and the last message it was given (`heard`,
+    ВО108) - at its `init`, before any answer: a turn stopped then still had it."""
+    session = {"id": init.get("session_id"), "cwd": str(cwd), "model": init.get("model"), "heard": heard}
     conn.execute("UPDATE conversations SET agent_session = ? WHERE id = ?", (json.dumps(session), conversation_id))

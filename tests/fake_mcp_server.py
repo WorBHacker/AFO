@@ -2,7 +2,8 @@
 (list_notes says its notes stay within the server: it brings in no one else's text, D19); the NOTES_OWNER from its
 environment (as a server's API key would come) is in what add_note answers. With NOTES_SLOW in its environment - a
 fourth tool, slow_note: the whole server busy with one call (the hub's watching of a session, ВО51); with
-NOTES_SILENCE - it falls silent when that file comes."""
+NOTES_SILENCE - it falls silent when that file comes; with NOTES_MUTE - it never answers at all, from its start (it
+sleeps, and does not see its input close)."""
 
 import os
 import time
@@ -67,4 +68,11 @@ if os.environ.get("NOTES_SILENCE"):  # a file whose coming makes the server sile
 
 
 if __name__ == "__main__":
-    server.run()
+    import sys
+
+    if os.environ.get("NOTES_MUTE"):  # a server hung from its start: not even the handshake is answered
+        time.sleep(600)
+    elif sys.argv[1:2] == ["--http"]:  # a server reached by its address: Streamable HTTP on 127.0.0.1:<port>/mcp
+        server.run("streamable-http", port=int(sys.argv[2]))
+    else:
+        server.run()

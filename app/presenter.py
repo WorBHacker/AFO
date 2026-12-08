@@ -115,7 +115,9 @@ def answer_meta(usage: dict[str, Any] | None, *, stats: dict | None = None, cost
                         "или другую модель"))  # fmt: skip
     elif usage.get("stop_reason") in ("max_tokens", "length"):  # llama.cpp's and OpenAI's word: a limit or the window
         parts.append(tr("обрезано по лимиту"))
-    if broken_off(usage):
+    if broken_off(usage) and usage.get("hub_stopped"):  # (П4) what was kept of it as it came, AFO stopped all at once
+        parts.append(tr("ответ оборван: AFO закрылось посреди ответа"))
+    elif broken_off(usage):
         parts.append(tr("ответ оборван: модель остановилась посреди ответа"))
     return " · ".join(parts)
 
@@ -179,7 +181,7 @@ def subscription(limits: list[dict[str, Any]]) -> tuple[str, str, bool]:
 
 
 def status_text(status: dict[str, Any] | None) -> str:
-    """GPU, memory and the loaded local model in one line for the status bar."""
+    """GPU, memory and the loaded local model in one line for the navigator's model card."""
     if not status:
         return ""
     parts = []
@@ -298,7 +300,7 @@ def context_fill(fill: dict[str, Any] | None, model: dict[str, Any] | None) -> d
 
 @dataclass
 class Session:
-    """What the models did since this window opened: tokens and money, for the status bar."""
+    """What the models did since this window opened: tokens and money, for the capsule's list."""
 
     input_tokens: int = 0
     cached_tokens: int = 0
@@ -368,13 +370,16 @@ def gpu_load(status: dict[str, Any] | None) -> str:
 
 
 def _down(local: dict[str, Any], *, with_pid: bool = False) -> str:
-    """llama-swap does not answer - or cannot: another program holds its port (23.4)."""
+    """llama-swap does not answer - or cannot: another program holds its port (23.4). Said as the engine (193): its
+    place taken, by which program - short, the program's name whole in the navigator's width (193б: «место движка
+    занято другой программой: strata.exe» was cut before the name); the port and the pid - in the card's tooltip."""
     taken = local.get("taken_by")
     if not taken:
-        return tr("llama-swap не отвечает")
+        return tr("движок не отвечает")
     if with_pid:
-        return tr("порт {port} занят: {name} (pid {pid})", port=taken["port"], name=taken["name"], pid=taken["pid"])
-    return tr("порт {port} занят: {name}", port=taken["port"], name=taken["name"])
+        return tr("место движка занято другой программой: {name} (pid {pid}, порт {port})", port=taken["port"],
+                  name=taken["name"], pid=taken["pid"])  # fmt: skip
+    return tr("место движка занято: {name}", name=taken["name"])
 
 
 def local_model(status: dict[str, Any] | None) -> str:

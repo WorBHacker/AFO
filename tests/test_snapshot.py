@@ -139,10 +139,13 @@ def test_a_projects_html_file_is_drawn_and_no_other(tmp_path):
     assert (image.width(), image.height()) == (400, 300) and image.pixelColor(200, 250).name() == LATE
 
 
-def asked(files, path, host=None, method="GET"):
+def asked(files, path, host=None, method="GET", mark=True):
     """What the server of a page's files answers a request as it is written - the path is not tidied on the way, as
-    a browser would: (status, the reason said, the body)."""
+    a browser would: (status, the reason said, the body). `mark`: the path is put after the picture's own mark, as
+    its page's address has it (ВО74) - a path that does not begin with «/» is sent as it is."""
     connection = http.client.HTTPConnection("127.0.0.1", files.port, timeout=10)
+    if mark and path.startswith("/") and getattr(files, "mark", None):
+        path = f"/{files.mark}{path}"
     try:
         connection.putrequest(method, path, skip_host=True)
         connection.putheader("Host", host or f"127.0.0.1:{files.port}")
@@ -192,7 +195,7 @@ def test_the_server_of_a_pages_files_gives_the_projects_files_and_nothing_else(t
         connection = http.client.HTTPConnection("127.0.0.1", files.port, timeout=10)
         kinds = {}
         for name in ("index.html", "app.js", "style.css"):
-            connection.request("GET", f"/site/{name}")
+            connection.request("GET", f"/{files.mark}/site/{name}")  # after the picture's mark (ВО74)
             kinds[name] = connection.getresponse().getheader("Content-Type")
             connection.close()
         assert kinds == {"index.html": "text/html", "app.js": "text/javascript", "style.css": "text/css"}
@@ -234,6 +237,65 @@ def test_the_server_of_a_pages_files_gives_the_projects_files_and_nothing_else(t
     assert listening() == before and not [t for t in threading.enumerate() if t.name.startswith("afo-page-files")]
     with pytest.raises(OSError):
         asked(files, "/site/index.html")
+
+
+def test_another_program_gets_nothing_a_key_is_not_drawn_and_the_models_ports_are_closed(tmp_path):
+    """The internal errors' audit, ВО74, the rest after ВО2: (1) any program of this computer that found the port in
+    the picture's second or two got the project's files - only the Host header was looked at; now the page's address
+    has a mark of its own (the first part of the path), and a request without it - or without the cookie the page's
+    own answer gave Edge, for an address from the root (`/assets/app.js`) - is 404. (2) A file with an ordinary name
+    holding a key was given as it was, and drawn; now a text file goes through the secret filter. (3) The models'
+    own servers llama-swap starts were open to the page's requests; now the ports the program on llama-swap's port
+    started listen on are closed as AFO's own are - read from the system's list of connections, llama-swap is asked
+    nothing. Real servers, real Edge, real processes."""
+    import subprocess
+    import sys
+
+    (tmp_path / "site").mkdir()
+    (tmp_path / "site" / "index.html").write_bytes(b"<link rel='stylesheet' href='/site/style.css'><body>")
+    (tmp_path / "site" / "style.css").write_bytes(b"body { background: #3366ff }\n")
+    key = "sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd"
+    (tmp_path / "site" / "config.js").write_bytes(f'const API_KEY = "{key}";\nlet ready = "да";\n'.encode())
+    files = snapshot.Files(tmp_path)
+    try:
+        assert asked(files, "/site/index.html", mark=False)[0] == 404  # on the old code: 200 to whoever asked
+        assert files.refused[-1] == ("/site/index.html", snapshot.OUTSIDE)
+        page = files.address("site/index.html")
+        path = page.removeprefix(f"http://127.0.0.1:{files.port}")
+        assert path.endswith("/site/index.html") and path != "/site/index.html"
+        connection = http.client.HTTPConnection("127.0.0.1", files.port, timeout=10)
+        connection.request("GET", path)
+        answer = connection.getresponse()
+        assert answer.status == 200 and answer.read().startswith(b"<link")
+        cookie = answer.getheader("Set-Cookie").split(";")[0]
+        connection.close()
+        for header, status in ((cookie, 200), ("afo-page=a-guess", 404), ("", 404)):
+            connection = http.client.HTTPConnection("127.0.0.1", files.port, timeout=10)
+            connection.request("GET", "/site/style.css", headers={"Cookie": header} if header else {})
+            assert connection.getresponse().status == status, header
+            connection.close()
+        status, _why, body = asked(files, path.replace("index.html", "config.js"), mark=False)
+        assert status == 200 and key not in body.decode() and "[REDACTED]" in body.decode()  # old: the key as it was
+        assert 'let ready = "да"' in body.decode()
+    finally:
+        files.close()
+    picture_of = picture(snapshot.take(snapshot.page_file(tmp_path, "site/index.html"), 400, 300))
+    assert picture_of.pixelColor(200, 150).name() == "#3366ff"  # the style from the root came with the cookie
+
+    child = ("import socket, time; s = socket.create_server(('127.0.0.1', 0)); print(s.getsockname()[1], flush=True);"
+             " time.sleep(60)")  # fmt: skip
+    parent = ("import socket, subprocess, sys, time; s = socket.create_server(('127.0.0.1', 0));"
+              f" c = subprocess.Popen([sys.executable, '-c', {child!r}], stdout=subprocess.PIPE, text=True);"
+              " print(s.getsockname()[1], c.stdout.readline().strip(), flush=True); time.sleep(60)")  # fmt: skip
+    swap = subprocess.Popen([sys.executable, "-c", parent], stdout=subprocess.PIPE, text=True)  # llama-swap and a
+    try:  # model it started, each on its own port
+        swap_port, model_port = map(int, swap.stdout.readline().split())
+        rules = snapshot.closed({swap_port})
+        assert f"MAP *:{model_port} ~NOTFOUND" in rules[0] and f"MAP *:{swap_port} ~NOTFOUND" in rules[0], rules
+    finally:
+        for process in [*psutil.Process(swap.pid).children(recursive=True), psutil.Process(swap.pid)]:
+            process.kill()
+        swap.wait(10)
 
 
 def _short(path):

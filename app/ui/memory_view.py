@@ -20,7 +20,8 @@ if TYPE_CHECKING:
 def fact_rows(facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
     for f in facts:
-        source = tr("вы") if f.get("source") == "user" else tr("агент")
+        kept_by = str(f.get("source") or "")  # «user», «run:<id>», (К4) «chat:<id>» - a plain chat's model
+        source = tr("вы") if kept_by == "user" else tr("чат") if kept_by.startswith("chat:") else tr("агент")
         when = local_time(f.get("created_at", ""))
         out.append(
             {
@@ -45,6 +46,9 @@ def skill_rows(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 class MemoryView(QObject):
     changed = Signal()
+    # (step О9) a fact the hub has kept, as sent: the field that held it empties - not before (a refused one went with
+    # its words), and not when another one was typed meanwhile
+    factKept = Signal(str)
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -84,10 +88,15 @@ class MemoryView(QObject):
 
     @Slot(str, str, bool)
     def addFact(self, text: str, about: str, personal: bool) -> None:
-        if not text.strip():
+        fact = text.strip()
+        if not fact:
             return
-        self.app.call_or_fail(lambda: self.app.client.add_fact(text.strip(), about.strip(), personal),
-                              lambda _f: self.load(),
+
+        def kept(_found: dict[str, Any]) -> None:
+            self.factKept.emit(fact)
+            self.load()
+
+        self.app.call_or_fail(lambda: self.app.client.add_fact(fact, about.strip(), personal), kept,
                               lambda e: self.app.show_error(tr("Не запомнено: {error}", error=e)))  # fmt: skip
 
     @Slot(int, str)

@@ -22,6 +22,8 @@ from __future__ import annotations
 import base64
 import os
 import re
+import shutil
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -32,10 +34,12 @@ from PySide6.QtQuick import QQuickImageProvider
 
 from common.i18n import N_, tr
 from common.picture_sizes import CPU_PIXELS, GUIDANCE, SHAPES, STEPS, clip_of, fit, size_for, video_size
+from common.plain_errors import plain
 from hub.gpu_card import GIVEN_WORDS
 
 from ..hub_client import HubError
 from .enhance_view import improvement
+from .models import RowModel
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -44,7 +48,14 @@ SHAPE_NAMES = [("square", N_("Квадрат")), ("wide", N_("Широкая")),
 QUALITY = [("fast", N_("Быстрее")), ("quality", N_("Качественнее"))]
 STATUS = {"queued": N_("в очереди"), "running": N_("рисую"), "done": N_("готово"), "failed": N_("не вышло"),
           "cancelled": N_("остановлено")}  # fmt: skip
+# («доделки» П11) «Улучшить» or a piece of sound that waits for a local chat's answer to end (the hub's `waits`); (О4)
+# a picture or a video too
+WAITS_CHAT = N_("ждёт конца ответа чата")
 RECENT = 30  # the Studio's gallery (48.7в) - and its queue: the jobs going on are among the latest
+BLOBS = 16  # the chats' pictures the window keeps as the hub gave them: the last shown
+# the queue's strip and «Последние» row by row (the Studio's audit, Б19); key: the job's id
+QUEUE_ROLES = ["key", "kind", "prompt", "words", "percent"]
+RECENT_ROLES = ["key", "prompt", "source", "chosen", "video"]
 GALLERY = [("all", N_("Всё")), ("image", N_("Картинки")), ("video", N_("Видео"))]  # 48.7в
 MODES = [("picture", N_("Картинка")), ("video", N_("Видео")), ("audio", N_("Аудио"))]  # 29.8б; (portion 5) «Аудио»
 NO_KIND = {"picture": N_("Модели для картинок ещё нет — щелчок откроет «Установки»"),
@@ -60,6 +71,9 @@ _TIER = {"fast": ("main", "light", "quality"), "quality": ("quality", "main", "l
 TUNING = ("steps", "cfg", "negative", "seed")  # a model's own settings («Стабилизация», portion 5), the hub's OWN_KEYS
 SEEDS = 2**31  # a seed: 0 up to this, not it
 NEGATIVE = 2000  # the hub's longest negative
+PROMPT = 4000  # the hub's longest description of a picture or a video (hub/api/visual.py)
+SOUND_WORDS = 600  # the hub's longest «что слышно» (hub.visual.SOUND_WORDS)
+SAMPLE = 2048  # a picture from the disk goes to the hub no larger than this on its longer side: it sizes it anyway
 
 
 def pick_model(models: list[dict[str, Any]], default: str, quality: str) -> dict[str, Any] | None:
@@ -102,22 +116,42 @@ class PictureProvider(QQuickImageProvider):
     def __init__(self):
         super().__init__(QQuickImageProvider.ImageType.Image)
         self.preview = b""
-        self.pictures: dict[str, bytes] = {}
+        self.pictures: dict[str, bytes] = {}  # the Studio's, by the job's id: those it shows (`VisualView._follow`)
+        # the chats' pictures shown last, the latest at the end - no more than BLOBS (the Studio's audit, Б19: every
+        # one ever shown was kept); filled on QML's loading thread, read on the window's - under the lock
         self.blobs: dict[str, bytes] = {}
+        self._lock = threading.Lock()
         self.fetch: Callable[[str], bytes] | None = None  # a chat's picture from the hub
         self.source = b""  # «По картинке»: the source shown (29.6б)
         self.last = b""  # a video's last frame shown (48.7б)
         self.pick = b""  # (56) «Только предмет»: the frame the object is clicked on
 
+    def blob(self, key: str) -> bytes:
+        """A chat's picture, if it is among those kept - the latest shown from now on; b"" - not kept."""
+        with self._lock:
+            data = self.blobs.pop(key, b"")
+            if data:
+                self.blobs[key] = data
+            return data
+
+    def _keep_blob(self, key: str, data: bytes) -> None:
+        with self._lock:
+            self.blobs.pop(key, None)
+            self.blobs[key] = data
+            while len(self.blobs) > BLOBS:
+                del self.blobs[next(iter(self.blobs))]
+
     def requestImage(self, picture_id: str, size: QSize, requested: QSize) -> QImage:
         kind, _, key = picture_id.partition("/")
         if kind == "blob":
-            data = self.blobs.get(key, b"")
+            data = self.blob(key)
             if not data and self.fetch is not None:
                 try:
-                    data = self.blobs[key] = self.fetch(key)
+                    data = self.fetch(key)
                 except HubError:
                     data = b""
+                if data:
+                    self._keep_blob(key, data)
         elif kind in ("source", "last", "pick"):
             data = self.source if kind == "source" else self.last if kind == "last" else self.pick
         else:
@@ -155,8 +189,37 @@ def still_of(clip: Path) -> Path:
     return clip.with_suffix(".jpg") if clip.suffix in (LOUD, IMPROVED) else clip
 
 
-def improving(step: tuple[int, int]) -> str:
-    """A video being improved, in words (54.6): how far, out of 100."""
+def sample_png(path: str) -> tuple[bytes, str] | None:
+    """A picture file as it is sent to the hub - a sample, a video's frame, a film's photo: a PNG, its longer side
+    no more than SAMPLE (its shape kept; a smaller one as it is), and that PNG in base64; None - Qt does not read
+    the file. For a pool thread: a large photo takes seconds."""
+    image = QImage(path)
+    if image.isNull():
+        return None
+    if max(image.width(), image.height()) > SAMPLE:
+        image = image.scaled(SAMPLE, SAMPLE, Qt.AspectRatioMode.KeepAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)  # fmt: skip
+    array = QByteArray()
+    buffer = QBuffer(array)
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    image.save(buffer, "PNG")
+    data = bytes(array.data())
+    return data, base64.b64encode(data).decode()
+
+
+def too_long(what: str, text: str, limit: int) -> str:
+    """Words for a text longer than the hub takes - said before anything is sent, and nothing is cut (the Studio's
+    audit, Б12: the window had no limits and showed the hub's refusal as it came); "" - it fits."""
+    if len(text) <= limit:
+        return ""
+    return tr("{what} длиннее {limit} знаков (сейчас {now}) — сократите его", what=what, limit=limit, now=len(text))
+
+
+def improving(step: tuple[int, int], waits: str = "") -> str:
+    """A video being improved, in words (54.6): how far, out of 100. («Доделки» П11) `waits` - "chat": it waits for
+    a local chat's answer to end before the models are unloaded - it said «улучшаю…», 0 %."""
+    if waits == "chat":
+        return tr(WAITS_CHAT)
     if step[1]:
         return tr("улучшаю: {percent}%", percent=round(100 * step[0] / step[1]))
     return tr("улучшаю…")
@@ -164,6 +227,19 @@ def improving(step: tuple[int, int]) -> str:
 
 class VisualView(QObject):
     changed = Signal()
+    # (Design.md, Д9.1) What shows a job's progress - its words, its percent, the preview, the queue - has its own
+    # notify: a step re-reads those alone (with `changed` each step of a picture, twice a second, re-read the whole
+    # Studio - its form, its lists, its model menu - and «Режиссёр» with it). They read the job's state too: every
+    # `changed` rings this as well
+    progressChanged = Signal()
+    # a job's progress alone - its step, its time, its wait, the preview -, for the Python that follows it: «Режиссёр»
+    # (a scene's step), the capsule; never rung with `changed`, which they hear apart
+    stepped = Signal()
+    # (Design.md, Д9.6) what the director's view (film_view.py) reads of this one, each rung after the `changed` of
+    # its change: the jobs - their states, the latest, a video's MP4 made or not -, and the video models. The form's
+    # typing and switches ring `changed` alone: each letter of the description re-read the whole director's view
+    jobsChanged = Signal()
+    videoModelsChanged = Signal()
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -176,11 +252,21 @@ class VisualView(QObject):
         self._models: list[dict[str, Any]] = []
         self._default = ""
         self._loaded = False
+        self._load_error = ""  # why the models did not come at the last `load` (the Studio's audit, А1)
+        self._list_error = ""  # (step О6) why the latest jobs did not come
         self._job: dict[str, Any] = {}  # the picture shown
         self._step = (0, 0)
         self._preview = 0  # bumped with each preview: QML asks the provider again
         self._recent: list[dict[str, Any]] = []
+        # (the Studio's audit, А2) the latest jobs being read from the hub - how many requests are on their way -, and
+        # what came meanwhile (id -> the job, None: deleted): newer than what such a request read, it goes over its
+        # answer
+        self._listing = 0
+        self._heard: dict[str, dict[str, Any] | None] = {}
         self._fetching: set[str] = set()
+        # the jobs «готово» whose picture the hub does not have (404: its cleaning took the file) - not asked for at
+        # every `load` again (the Studio's audit, А6)
+        self._gone: set[str] = set()
         self._source: dict[str, str] = {}  # «По картинке»: {from_job | from_blob | from_png: value, shown: url}
         self._shown = 0  # bumped with each source: QML asks the provider again
         self._strength = "some"
@@ -196,6 +282,7 @@ class VisualView(QObject):
         self._shown_last = 0
         self._progress: dict[str, tuple[int, int]] = {}  # each job's step of its steps (48.7в: the queue)
         self._clock: dict[str, float] = {}  # a video's time so far, its model giving no step (48's review)
+        self._waits: dict[str, str] = {}  # («доделки» П11) what a job waits for, as its progress says: "chat"
         self._gallery = "all"  # the gallery: all, pictures or videos (48.7в)
         self._held = False  # the hub's queue waits for the person after «Выгрузить» (48.9д): its words change
         self._chip = False  # (M3.1) the hub's status says the computer films on a Mac's chip
@@ -203,8 +290,45 @@ class VisualView(QObject):
         self._making: set[str] = set()  # the videos whose MP4 the hub is making for the player (48.12)
         self._unplayable: dict[str, str] = {}  # those it could not make: why
         self._chat_videos: set[str] = set()  # the videos chats have shown (48.12): their MP4s wanted
+        # (the Studio's audit, Б19) the queue's strip and «Последние», row by row: a list given to its view anew with
+        # every change - each step of a picture - took the view back to its start and read every thumbnail again
+        self.queue_rows = RowModel(self, QUEUE_ROLES)
+        self.recent_rows = RowModel(self, RECENT_ROLES)
+        self.changed.connect(self._follow)
+        self.changed.connect(self.progressChanged)
+        self.stepped.connect(self.progressChanged)
+        self.progressChanged.connect(self._follow_queue)
+
+    def _follow_queue(self) -> None:
+        """The queue's strip row by row as the jobs going on are now - at each change, and at each step of a job
+        (Д9.1). It shows the jobs besides the one on the canvas (Design.md, Д10.9): that one is the canvas's own - its
+        orb or its picture, its line, the form's «Стоп»."""
+        others = [q for q in self.queue if not q["shown"]]
+        self.queue_rows.arrange([{"key": q["id"], **{k: q[k] for k in QUEUE_ROLES[1:]}} for q in others])
+
+    def _follow(self) -> None:
+        """After every change but a job's step: «Последние» row by row as the list is now, and of the pictures kept -
+        those shown alone (the Studio's audit, Б19: the bytes of every picture ever drawn stayed while the window was
+        open)."""
+        self.recent_rows.arrange([{"key": r["id"], **{k: r[k] for k in RECENT_ROLES[1:]}} for r in self.recent])
+        wanted = self._wanted()
+        for job_id in [k for k in self.provider.pictures if k not in wanted]:
+            self.provider.pictures.pop(job_id, None)
+        self._gone &= wanted
+
+    def _wanted(self) -> set[str]:
+        """The jobs whose pictures the window shows: the latest, the one on the canvas, the sample's."""
+        return {j["id"] for j in self._recent} | {self._job.get("id", ""), self._source.get("from_job", "")}
 
     # ================= for QML =================
+
+    @Property(QObject, constant=True)
+    def queueRows(self) -> RowModel:
+        return self.queue_rows
+
+    @Property(QObject, constant=True)
+    def recentRows(self) -> RowModel:
+        return self.recent_rows
 
     @Property(str, notify=changed)
     def prompt(self) -> str:
@@ -414,15 +538,18 @@ class VisualView(QObject):
                 if not mp4.is_file():  # a hub with another data folder: nothing here to play
                     self._unplayable[key] = tr("MP4 нет в папке данных")
                 self.changed.emit()
+                self.jobsChanged.emit()
 
             def failed(error: Exception) -> None:
                 self._making.discard(key)
                 self._unplayable[key] = str(error)
                 self.changed.emit()
+                self.jobsChanged.emit()
 
             def ask() -> None:
                 self.app._call(make, made, failed)
                 self.changed.emit()  # its note: being made
+                self.jobsChanged.emit()
 
             QTimer.singleShot(0, ask)
         return ""
@@ -479,6 +606,18 @@ class VisualView(QObject):
     def loaded(self) -> bool:
         return self._loaded
 
+    @Property(str, notify=changed)
+    def loadError(self) -> str:
+        """Why the Studio is not loaded, in words - the hub did not give its models (the Studio's audit, А1: the
+        screen stayed empty with no word); "" - loaded, or not asked yet."""
+        return tr("Студия не загрузилась: {error}", error=self._load_error) if self._load_error else ""
+
+    @Property(str, notify=changed)
+    def listError(self) -> str:
+        """(step О6) Why «Последние» and the queue are empty, in words - the hub did not give its jobs; "" - they
+        came, or not asked yet."""
+        return tr("Последние не загрузились: {error}", error=self._list_error) if self._list_error else ""
+
     @Property(bool, notify=changed)
     def hasModels(self) -> bool:
         """A model to make anything with - a picture's or (48.8: video models alone) a video's."""
@@ -512,13 +651,16 @@ class VisualView(QObject):
     def busy(self) -> bool:
         return self._job.get("status") in ("queued", "running")
 
-    @Property(str, notify=changed)
+    @Property(str, notify=progressChanged)
     def statusText(self) -> str:
         status, how = self._job.get("status", ""), self._how()
+        waits = self._waits.get(self._job.get("id", ""), "")
         if not status:
             return ""
         if status == "running" and self._job.get("enhance"):  # a video being improved (54.6)
-            return improving(self._step)
+            return improving(self._step, waits)
+        if status == "running" and waits == "chat":  # (О4) a picture or a video waits for a local chat's answer
+            return tr("{text} — {how}", text=tr(WAITS_CHAT), how=how) if how else tr(WAITS_CHAT)
         if status == "running" and self._job.get("kind") == "video":  # its step, or its time (48's review)
             return filming(self._step, self._clock.get(self._job.get("id", ""))) or tr("снимаю видео…")
         if status == "running" and self._step[1]:
@@ -530,21 +672,52 @@ class VisualView(QObject):
             text = tr("готово за {time}", time=seconds_text(self._job.get("seconds")))
             how = how or improvement(self._job.get("enhance"))  # (54.6) what was done to it
             return tr("{text} — {how}", text=text, how=how) if how else text
-        if status == "failed":
-            return tr("не вышло: {error}", error=self._job.get("error", ""))
+        if status == "failed":  # the engine's refusal plainly (DirectorIssues 193в): «llama-swap не ответил (…)»
+            return tr("не вышло: {error}", error=plain(self._job.get("error", "")))
         return tr(STATUS[status]) if status in STATUS else status
 
-    @Property(float, notify=changed)
+    @Property(str, notify=progressChanged)
+    def workWords(self) -> str:
+        """The words under the orb while the job on the empty canvas goes (Design.md, Д10.9): its step - or its time
+        - once known, said there and not in a line over the canvas as well; before that, what it is doing."""
+        if not self.busy:
+            return ""
+        video, running = self.shownVideo, self._job.get("status") == "running"
+        if video:
+            going = filming(self._step, self._clock.get(self._job.get("id", ""))) if running else ""
+        else:  # a picture's step, or the rung lower it went to after a try that did not come out
+            going = self.statusText if running and (self._step[1] or self._how()) else ""
+        if not going:
+            return tr("Снимаю видео — это минута или больше…") if video else tr("Загружаю модель…")
+        return going[:1].upper() + going[1:]
+
+    @Property(str, notify=progressChanged)
+    def statusTone(self) -> str:
+        """The status line's colour by the job's state (step О6: it was chosen by the words «не вышло», and their
+        English differs): «error» - failed, or gone a rung lower after a try that did not come out; "" - else."""
+        job = self._job
+        status = job.get("status", "")
+        lower = status == "running" and not job.get("enhance") and job.get("kind") != "video" and not self._step[1]
+        lower = lower and not self._waits.get(job.get("id", ""))  # (О4) a rung lower that waits for a chat says that
+        return "error" if status == "failed" or (lower and self._how()) else ""
+
+    @Property(str, notify=changed)
+    def failure(self) -> str:
+        """Why the job on the canvas did not come out, for the canvas's middle - whole and wrapped there (the Studio's
+        audit, Б19: the status line, one line, cut it); "" - it did not fail."""
+        return self.statusText if self._job.get("status") == "failed" else ""
+
+    @Property(float, notify=progressChanged)
     def percent(self) -> float:
         return round(100 * self._step[0] / self._step[1], 1) if self._step[1] else 0.0
 
-    @Property(str, notify=changed)
+    @Property(str, notify=progressChanged)
     def pictureSource(self) -> str:
         """What the big frame shows: the preview while it is drawn, then the picture."""
         job_id = self._job.get("id", "")
         if self._job.get("status") == "done" and job_id in self.provider.pictures:
             return f"image://pictures/job/{job_id}"
-        if self.busy and self._preview:
+        if self.busy and self.provider.preview:  # this job's: `_show` drops the one before's (the Studio's audit, Б13)
             return f"image://pictures/preview/{self._preview}"
         return ""
 
@@ -593,6 +766,14 @@ class VisualView(QObject):
         """Whether the job on the canvas is a video - not the mode chosen for the next one (48.7в)."""
         return self._job.get("kind") == "video"
 
+    @Property(bool, notify=changed)
+    def improvingShown(self) -> bool:
+        """The video shown being improved (Design.md, Д10.5): a job of «Улучшить…» goes on it - the player dims, the
+        glowing figure over it."""
+        shown = self._job.get("id")
+        going = (j for j in self._recent if j.get("status") in ("queued", "running"))
+        return bool(shown) and any((j.get("enhance") or {}).get("job") == shown for j in going)
+
     @Property(list, notify=changed)
     def galleryFilters(self) -> list:
         return [{"id": k, "name": tr(n)} for k, n in GALLERY]
@@ -614,7 +795,7 @@ class VisualView(QObject):
         """A Mac's chip (M3.1): a short small clip, and no other video family than Wan2.2-TI2V-5B."""
         return self._chip
 
-    @Property(list, notify=changed)
+    @Property(list, notify=progressChanged)
     def queue(self) -> list:
         """The jobs going on (48.7в) - the hub's queue, as they came: each how far it is; ✕ cancels it."""
         out = []
@@ -626,7 +807,9 @@ class VisualView(QObject):
             if j["status"] == "queued" and not steps:  # after «Выгрузить» it waits for the person (48.9д)
                 words = tr(GIVEN_WORDS) if self.app.status.get("studioHeld") else tr("в очереди")
             elif j.get("enhance"):  # a video being improved (54.6)
-                words = improving((step, steps))
+                words = improving((step, steps), self._waits.get(j["id"], ""))
+            elif self._waits.get(j["id"]) == "chat":  # (О4) a picture or a video waits for a local chat's answer
+                words = tr(WAITS_CHAT)
             elif video:
                 words = filming((step, steps), self._clock.get(j["id"])) or tr("снимаю")
             else:
@@ -712,11 +895,13 @@ class VisualView(QObject):
         """A job the hub took from elsewhere - an improved video (54.6) - among the latest: the queue shows it."""
         self._keep(job)
         self.changed.emit()
+        self.jobsChanged.emit()
 
     def open_job(self, job_id: str) -> None:
         """A job of the Studio's on its canvas - from «Режиссёр» (54.6: a film's improved video): one of the latest,
-        or asked of the hub."""
+        or asked of the hub. The canvas taken by a job going on: said (the Studio's audit, Б17)."""
         if self.busy:
+            self._say_busy()
             return
         found = next((j for j in self._recent if j["id"] == job_id), None)
         if found is not None:
@@ -727,14 +912,60 @@ class VisualView(QObject):
             job = result.get("job") or {}
             if job.get("id") and not self.busy:
                 self._keep(job)
-                self._job, self._prompt = job, job.get("prompt", "")
+                self._show(job)
+                self._prompt = job.get("prompt", "")
                 self.changed.emit()
+                self.jobsChanged.emit()
 
         self.app._call(lambda: self.app.client.visual_job(job_id), got, lambda _e: None)
+
+    def _say_busy(self) -> None:
+        """Why a click that would put another job on the canvas opens nothing (the Studio's audit, Б17: it was
+        silent, and the thumbnails look clickable)."""
+        self.app.flash(tr("Сейчас идёт работа — откроется, когда она закончится или после «Стоп»"), ms=4000)
+
+    def _show(self, job: dict[str, Any]) -> None:
+        """Another job on the canvas, or {} - none. What the window kept of the one before - its step, its preview -
+        is not this one's (the Studio's audit, Б13: the previous picture's preview stood under a new job, under a
+        video for the whole filming)."""
+        self._job, self.provider.preview = job, b""
+        self._step = self._progress.get(job.get("id", ""), (0, 0)) if job.get("status") == "running" else (0, 0)
+
+    def _took(self, job: dict[str, Any]) -> bool:
+        """A job as the hub has it now - from its event, from the answer of «Стоп», of a new job, of one asked for:
+        among the latest and, the one on the canvas, there (the Studio's audit, А2: only the events were taken, and a
+        job the hub's restart failed with no event stayed «рисую…» for ever). False, and nothing taken: it is older
+        than what is known of it (`updated_at`) - an answer that came after the event of a later change."""
+        job_id = job.get("id")
+        if not job_id:
+            return False
+        known = next((j for j in self._recent if j["id"] == job_id), None)
+        if known is None and self._job.get("id") == job_id:
+            known = self._job
+        if known is not None and job.get("updated_at", "") < known.get("updated_at", ""):
+            return False
+        self._keep(job)
+        if job.get("status") not in ("queued", "running"):
+            self._progress.pop(job_id, None)
+            self._clock.pop(job_id, None)
+            self._waits.pop(job_id, None)
+        elif job.get("waits"):  # («доделки», after П11) one asked for alone says its wait too
+            self._waits[job_id] = str(job["waits"])
+        if job_id == self._job.get("id"):
+            self._job = job
+            if job.get("status") != "running":
+                self._step = (0, 0)
+        if job.get("status") == "done" and job.get("kind") != "video":
+            self._fetch(job_id)
+        return True
 
     def step_of(self, job_id: str) -> tuple[int, int]:
         """A job's step out of its steps; (0, 0) - none said yet."""
         return self._progress.get(job_id, (0, 0))
+
+    def waits_of(self, job_id: str) -> str:
+        """(«Доделки» П11) What a job waits for, as its progress says: "chat" - a local chat's answer to end; ""."""
+        return self._waits.get(job_id, "")
 
     def clock_of(self, job_id: str) -> float | None:
         """The time a video has taken so far, its model giving no step."""
@@ -830,11 +1061,20 @@ class VisualView(QObject):
 
     @Slot(str)
     def open(self, prompt: str) -> None:
-        """The sheet opened - from the chip, with what was typed in the chat's input."""
+        """The sheet opened - from the chip, with what was typed in the chat's input: a picture by hand, whatever the
+        Studio was left on (`_by_hand`)."""
         if prompt.strip():
             self._prompt = prompt.strip()
-        self.changed.emit()
+        self._by_hand()
         self.load()
+
+    def _by_hand(self) -> None:
+        """«Нарисовать» from a chat - the chip of its input, «Нарисовать по ней» of its picture - is a picture made by
+        hand (the Studio's audit, Б16: the Studio opened as it was left - «Аудио» hid the description, «Режиссёр»
+        stood in place of the canvas, «Видео» took the chat's picture for a first frame). Video models alone: a
+        video, as `setMode` falls back."""
+        self.app.film_view.setKind("manual")
+        self.setMode("picture")
 
     @Slot()
     def load(self) -> None:
@@ -844,7 +1084,7 @@ class VisualView(QObject):
 
         def models(data: dict[str, Any]) -> None:
             self._models, self._default, self._loaded = data.get("models", []), data.get("default", ""), True
-            self._videos = data.get("videos") or []
+            self._videos, self._load_error = data.get("videos") or [], ""
             kinds = self._kinds()
             if self._mode not in [*kinds, "audio"]:  # no video model: pictures; (48.8) no picture model: videos
                 self._mode = kinds[0] if kinds else "picture"
@@ -852,29 +1092,95 @@ class VisualView(QObject):
                 self._model = ""
             self._fit_video_mode()
             self.changed.emit()
+            self.videoModelsChanged.emit()
 
         def jobs(data: dict[str, Any]) -> None:
-            self._recent = data.get("jobs", [])[:RECENT]
-            for j in self._recent:
-                if j["status"] == "done" and j.get("kind") != "video":  # a video plays from its file (29.8б)
-                    self._fetch(j["id"])
+            self._list_error = ""
+            self._listed(data.get("jobs") or [])
+            self.changed.emit()
+            self.jobsChanged.emit()
+
+        def no_jobs(error: Exception) -> None:
+            self._listing -= 1
+            if not self._listing:
+                self._heard = {}
+            self._list_error = str(error)
             self.changed.emit()
 
-        self.app._call(lambda: self.app.client.visual_models(), models, lambda _e: None)
-        self.app._call(lambda: self.app.client.visual_jobs(RECENT), jobs, lambda _e: None)
+        def no_models(error: Exception) -> None:
+            self._load_error = str(error)
+            self.changed.emit()
+
+        self.app._call(lambda: self.app.client.visual_models(), models, no_models)
+        self._listing += 1
+        self.app._call(lambda: self.app.client.visual_jobs(RECENT), jobs, no_jobs)
+
+    def _listed(self, jobs: list[dict[str, Any]]) -> None:
+        """The hub's latest jobs, read: the list of the latest - and the job on the canvas as the hub has it now (the
+        Studio's audit, А2: the canvas was left as it was, «рисую…» for ever after the hub restarted - `Visual.start`
+        fails the jobs in the base with no event). What came while the list was on its way stays: a job begun or
+        deleted meanwhile, a later state of one (`updated_at`)."""
+        self._listing -= 1
+        heard = self._heard
+        if not self._listing:
+            self._heard = {}
+        known = {j["id"]: j for j in self._recent}
+        listed = [j for j in jobs if heard.get(j["id"], j) is not None]  # not one deleted meanwhile
+        fresh = [j for i, j in heard.items() if j is not None and i not in {j["id"] for j in listed}]
+        latest = []
+        for j in [*fresh, *listed][:RECENT]:
+            before = known.get(j["id"])
+            older = before is not None and j.get("updated_at", "") < before.get("updated_at", "")
+            latest.append(before if older else j)
+        self._recent = latest
+        for j in latest:
+            if j["status"] not in ("queued", "running"):
+                self._progress.pop(j["id"], None)
+                self._clock.pop(j["id"], None)
+                self._waits.pop(j["id"], None)
+            elif j.get("waits"):  # («доделки», after П11) the hub's list says the wait too: a window opened meanwhile
+                self._waits[j["id"]] = str(j["waits"])
+            if j["status"] == "done" and j.get("kind") != "video":  # a video plays from its file (29.8б)
+                self._fetch(j["id"])
+        shown = self._job.get("id")
+        now = next((j for j in latest if j["id"] == shown), None)
+        if now is not None and now is not self._job:
+            self._job = now
+            if now["status"] != "running":
+                self._step = (0, 0)
+        elif shown and now is None and self.busy:  # not among the latest any more: what became of it
+            self._ask_job(shown)
+
+    def _ask_job(self, job_id: str) -> None:
+        """One job asked of the hub - the one on the canvas, thought to be going on, that the list did not have; a
+        job the hub does not know is forgotten."""
+
+        def got(result: dict[str, Any]) -> None:
+            if self._took((result or {}).get("job") or {}):
+                self.changed.emit()
+                self.jobsChanged.emit()
+
+        def failed(error: Exception) -> None:
+            if getattr(error, "status", None) == 404:
+                self._forget(job_id)
+
+        self.app._call(lambda: self.app.client.visual_job(job_id), got, failed)
 
     def _fetch(self, job_id: str) -> None:
-        if job_id in self.provider.pictures or job_id in self._fetching:
+        if job_id in self.provider.pictures or job_id in self._fetching or job_id in self._gone:
             return
         self._fetching.add(job_id)
 
         def keep(data: bytes) -> None:
             self._fetching.discard(job_id)
-            self.provider.pictures[job_id] = data
-            self.changed.emit()
+            if job_id in self._wanted():  # not one that left the latest meanwhile
+                self.provider.pictures[job_id] = data
+                self.changed.emit()
 
-        def failed(_error: Exception) -> None:
+        def failed(error: Exception) -> None:
             self._fetching.discard(job_id)
+            if getattr(error, "status", None) == 404 and job_id in self._wanted():  # no such file: not a lost link
+                self._gone.add(job_id)
 
         self.app._call(lambda: self.app.client.visual_file(job_id), keep, failed)
 
@@ -945,19 +1251,31 @@ class VisualView(QObject):
 
     @Slot()
     def again(self) -> None:
-        """«Ещё вариант»: the same description, a new seed."""
-        self._start(seed=-1)
+        """«Ещё вариант»: the same description, a new seed - of the kind that is on the frame (the Studio's audit,
+        Б14: it made what the switch said - a video by a picture's words, a picture under a video). The switch goes
+        to that kind first: the left column shows what is being made; no model of that kind any more - «Установки»
+        offers one (`pickMode`), nothing is made of the other kind. Its description is the frame's too (step О5 а):
+        what the field holds may be typed for the next one."""
+        if self._job.get("id"):
+            wanted = "video" if self._job.get("kind") == "video" else "picture"
+            if self._mode != wanted:
+                self.pickMode(wanted)
+            if self._mode != wanted:
+                return
+        self._start(seed=-1, prompt=(self._job.get("prompt") or None) if self._job.get("id") else None)
 
-    def _start(self, *, seed: int | None) -> None:
+    def _start(self, *, seed: int | None, prompt: str | None = None) -> None:
+        """`prompt`: the description to make it by - none, the field's."""
+        words = (self._prompt if prompt is None else prompt).strip()
         if self._mode == "audio":  # its own button (AudioView.make)
             return
         if self._mode == "video":
-            self._film(seed=seed)
+            self._film(seed=seed, words=words)
             return
         model, width, height, _why = self._plan()
-        if not self._prompt.strip() or model is None:
+        if not words or model is None or self._refused(tr("Описание"), words, PROMPT):
             return
-        spec = {"prompt": self._prompt.strip(), "model": model["model_id"], "seed": seed}
+        spec = {"prompt": words, "model": model["model_id"], "seed": seed}
         if self._source:  # its shape sizes it, in the hub (29.6б)
             spec |= {k: v for k, v in self._source.items() if k != "shown"}
             spec["strength"] = next(v for k, _n, v in STRENGTHS if k == self._strength)
@@ -972,20 +1290,22 @@ class VisualView(QObject):
         if self.app.currentId:
             spec["conversation_id"] = self.app.currentId
         if not queued:
-            self._job, self._step = {"status": "queued", "prompt": spec["prompt"],
-                                     **({"kind": "video"} if video else {})}, (0, 0)  # fmt: skip
+            self._show({"status": "queued", "prompt": spec["prompt"], **({"kind": "video"} if video else {})})
             self.changed.emit()
 
         def started(result: dict[str, Any]) -> None:
             job = result.get("job") or {}
-            self._keep(job)  # among the latest as it came: the queue keeps the hub's order
+            # among the latest as it came: the queue keeps the hub's order. Not over a later state of it - «рисую»
+            # by an event that outran this answer went back to «в очереди» (the Studio's audit, А2)
+            self._took(job)
             if not queued:
-                self._job = job
+                self._show(next((j for j in self._recent if j["id"] == job.get("id")), job))
             self.changed.emit()
+            self.jobsChanged.emit()
 
         def failed(error: Exception) -> None:
             if not queued:
-                self._job = {}
+                self._show({})
             self.app.show_error(tr("Не снять видео: {error}", error=error) if video else tr(
                 "Не нарисовать: {error}", error=error))  # fmt: skip
             self.changed.emit()
@@ -995,26 +1315,37 @@ class VisualView(QObject):
         else:
             self.app.call_or_fail(lambda: self.app.client.visual_draw(spec), started, failed)
 
+    def _refused(self, what: str, text: str, limit: int) -> bool:
+        """Whether a text is longer than the hub takes - then said, and nothing is sent (`too_long`)."""
+        if said := too_long(what, text, limit):
+            self.app.flash(said, error=True, ms=6000)
+        return bool(said)
+
     def _keep(self, job: dict[str, Any]) -> None:
         """A job among the latest: a new one first, a known one where it was (48.7в: the queue keeps its order)."""
         if not job.get("id"):
             return
+        if self._listing:  # the list is being read: this is newer than what the hub read for it
+            self._heard[job["id"]] = job
         at = next((i for i, j in enumerate(self._recent) if j["id"] == job["id"]), None)
         if at is None:
             self._recent = [job, *self._recent][:RECENT]
         else:
             self._recent[at] = job
 
-    def _film(self, *, seed: int | None) -> None:
-        """A video (29.8б): the description, the shape, how long, «Качественнее» - the family's larger size; (48.7б)
-        its model as chosen, by a picture - the first frame as «По картинке» takes one - and by two frames."""
+    def _film(self, *, seed: int | None, words: str) -> None:
+        """A video (29.8б): the description (`words`), the shape, how long, «Качественнее» - the family's larger size;
+        (48.7б) its model as chosen, by a picture - the first frame as «По картинке» takes one - and by two frames."""
         model = self._video_model()
-        if not self._prompt.strip() or model is None:
+        if not words or model is None or self._refused(tr("Описание"), words, PROMPT):
+            return
+        heard = self._sound_words.strip() if model.get("sound") and self._sound else ""  # sent only then
+        if self._refused(tr("Описание звука"), heard, SOUND_WORDS):
             return
         if self._video_mode != "text" and not self._source:
             self.app.flash(tr("Выберите первый кадр"), ms=2500)
             return
-        spec = {"prompt": self._prompt.strip(), "model": model["model_id"], "shape": self._shape,
+        spec = {"prompt": words, "model": model["model_id"], "shape": self._shape,
                 "seconds": float(self._length), "hd": self._hd(), "seed": seed}  # fmt: skip
         if model.get("sound"):  # (52.5) «Со звуком» and what is heard; a model without is not asked of it
             spec["sound"] = self._sound
@@ -1047,16 +1378,15 @@ class VisualView(QObject):
 
     @Slot(str)
     def fromChat(self, blob: str) -> None:
-        """A picture in a chat (a click on it there) is the source."""
+        """A picture in a chat (a click on it there) is the source - of a picture made by hand (`_by_hand`)."""
         if blob:
+            self._by_hand()
             self._use("from_blob", blob, shown=f"image://pictures/blob/{blob}")
 
     @Slot(str)
     def chooseSource(self, url: str) -> None:
-        """«Выбрать картинку…»: any picture Qt reads, sent as PNG."""
-        data = self.png_of(url)
-        if data is not None:
-            self._use("from_png", base64.b64encode(data).decode(), data)
+        """«Выбрать картинку…»: any picture Qt reads, sent as PNG - the sample once it is prepared (`png_of`)."""
+        self.png_of(url, lambda data, png: self._use("from_png", png, data))
 
     @Slot()
     def clearSource(self) -> None:
@@ -1065,31 +1395,35 @@ class VisualView(QObject):
 
     @Slot(str)
     def chooseLast(self, url: str) -> None:
-        """A video's last frame (48.7б): any picture Qt reads, sent as PNG."""
-        data = self.png_of(url)
-        if data is not None:
+        """A video's last frame (48.7б): any picture Qt reads, sent as PNG - once it is prepared (`png_of`)."""
+
+        def took(data: bytes, png: str) -> None:
             self.provider.last, self._shown_last = data, self._shown_last + 1
-            self._last = {"last_png": base64.b64encode(data).decode(),
-                          "shown": f"image://pictures/last/{self._shown_last}"}  # fmt: skip
+            self._last = {"last_png": png, "shown": f"image://pictures/last/{self._shown_last}"}
             self.changed.emit()
+
+        self.png_of(url, took)
 
     @Slot()
     def clearLast(self) -> None:
         self._last = {}
         self.changed.emit()
 
-    def png_of(self, url: str) -> bytes | None:
-        """A picture file - any Qt reads - as a PNG; None, and said, when it does not open."""
+    def png_of(self, url: str, then: Callable[[bytes, str], None]) -> None:
+        """A picture file - any Qt reads - made a PNG no larger than SAMPLE on a pool thread (the Studio's audit,
+        Б12: read, encoded and turned into base64 on the window's thread, whole - a phone's photo held the window,
+        and its PNG was more than the hub takes); then `then(the PNG, its base64)` on the window's. Said when it does
+        not open. No hub is asked: it goes with no hub too."""
         path = QUrl(url).toLocalFile() if url.startswith("file:") else url
-        image = QImage(path)
-        if image.isNull():
-            self.app.show_error(tr("Не открыть картинку: {path}", path=path))
-            return None
-        array = QByteArray()
-        buffer = QBuffer(array)
-        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-        image.save(buffer, "PNG")
-        return bytes(array.data())
+
+        def done(made: tuple[bytes, str] | None) -> None:
+            if made is None:
+                self.app.show_error(tr("Не открыть картинку: {path}", path=path))
+            else:
+                then(*made)
+
+        self.app.bg.run(lambda: sample_png(path), done,
+                        lambda _e: self.app.show_error(tr("Не открыть картинку: {path}", path=path)))  # fmt: skip
 
     @Slot(str)
     def setStrength(self, strength: str) -> None:
@@ -1100,13 +1434,30 @@ class VisualView(QObject):
     def stop(self) -> None:
         job_id = self._job.get("id")
         if job_id and self.busy:
-            self.app._call(lambda: self.app.client.visual_cancel(job_id), lambda _r: None, lambda _e: None)
+            self._cancel(job_id)
 
     @Slot(str)
     def cancelJob(self, job_id: str) -> None:
         """✕ of a job in the queue (48.7в)."""
         if any(j["id"] == job_id and j["status"] in ("queued", "running") for j in self._recent):
-            self.app._call(lambda: self.app.client.visual_cancel(job_id), lambda _r: None, lambda _e: None)
+            self._cancel(job_id)
+
+    def _cancel(self, job_id: str) -> None:
+        """«Стоп» / ✕ to the hub. Its answer is the job as it is now - one waiting «остановлено» at once, one the
+        hub's restart failed «не вышло» - and is taken (the Studio's audit, А2: it was dropped, and so was any
+        error); what the hub refuses is said; a job it does not know any more is forgotten."""
+
+        def stopped(result: dict[str, Any]) -> None:
+            if self._took((result or {}).get("job") or {}):
+                self.changed.emit()
+                self.jobsChanged.emit()
+
+        def failed(error: Exception) -> None:
+            self.app.show_error(tr("Не остановить: {error}", error=error))
+            if getattr(error, "status", None) == 404:
+                self._forget(job_id)
+
+        self.app._call(lambda: self.app.client.visual_cancel(job_id), stopped, failed)
 
     @Slot(str)
     def remove(self, job_id: str) -> None:
@@ -1126,12 +1477,12 @@ class VisualView(QObject):
                 return
             shown = self._job.get("id") == job_id
             if shown:  # the player lets its file go
-                self._job = {}
+                self._show({})
                 self.changed.emit()
 
             def failed(error: Any) -> None:
                 if shown and not self._job and any(j["id"] == job_id for j in self._recent):
-                    self._job = found
+                    self._show(found)
                     self.changed.emit()
                 self.app.show_error(tr("Не удалено: {error}", error=error))
 
@@ -1141,16 +1492,23 @@ class VisualView(QObject):
 
     def _forget(self, job_id: str) -> None:
         """A job deleted (2026-11-25: here, or `visual.deleted` from the hub): out of the latest, the frame and what
-        the window kept of it."""
+        the window kept of it - and, the sample of «По картинке», no sample any more (the Studio's audit, Б15: it
+        stayed, and «Нарисовать» was refused «нет такой картинки»)."""
+        if self._listing and job_id:  # the list is being read: its answer may still have it
+            self._heard[job_id] = None
         self._recent = [j for j in self._recent if j["id"] != job_id]
         self.provider.pictures.pop(job_id, None)
         self._progress.pop(job_id, None)
         self._clock.pop(job_id, None)
+        self._waits.pop(job_id, None)
         self._making.discard(job_id)
         self._unplayable.pop(job_id, None)
+        if self._source.get("from_job") == job_id:
+            self._source = {}
         if self._job.get("id") == job_id:
-            self._job = {}
+            self._show({})
         self.changed.emit()
+        self.jobsChanged.emit()
 
     @Slot(str)
     def setGallery(self, kind: str) -> None:
@@ -1159,11 +1517,18 @@ class VisualView(QObject):
 
     @Slot(str)
     def pick(self, job_id: str) -> None:
-        """One of the latest pictures to the big frame."""
+        """One of the latest pictures to the big frame. The frame taken by a job going on: said (the Studio's audit,
+        Б17)."""
         found = next((j for j in self._recent if j["id"] == job_id), None)
-        if found and not self.busy:
-            self._job, self._prompt = found, found["prompt"]
-            self.changed.emit()
+        if found is None:
+            return
+        if self.busy:
+            if job_id != self._job.get("id"):
+                self._say_busy()
+            return
+        self._show(found)
+        self._prompt = found.get("prompt", "")
+        self.changed.emit()
 
     @Slot(str)
     def saveAs(self, url: str) -> None:
@@ -1172,19 +1537,21 @@ class VisualView(QObject):
         if video is not None and target and (video.suffix != ".webp" or not target.lower().endswith(".webp")):
             self._save_mp4(self._job["id"], target if target.lower().endswith(".mp4") else target + ".mp4")
             return
-        data = video.read_bytes() if video is not None else self.provider.pictures.get(self._job.get("id", ""))
+        data = b"" if video is not None else self.provider.pictures.get(self._job.get("id", ""))
         path = QUrl(url).toLocalFile() if url.startswith("file:") else url
-        if not data or not path:
+        if not path:
+            return
+        if video is None and not data:  # said, not silent (step О6)
+            self.app.show_error(tr("Не сохранить: картинки нет в окне — её файл не пришёл из хаба"))
             return
         suffix = ".webp" if video is not None else ".png"
         if not path.lower().endswith(suffix):
             path += suffix
-        try:
-            Path(path).write_bytes(data)
-        except OSError as exc:
-            self.app.show_error(tr("Не сохранить: {error}", error=exc.strerror or exc))
-            return
-        self.app.flash(tr("Сохранено: {path}", path=path))
+        # the copy - off the window's thread (the Studio's audit, Б12)
+        if video is not None:
+            self.app.save_copy(lambda: shutil.copyfile(video, path), path)
+        else:
+            self.app.save_copy(lambda: Path(path).write_bytes(data), path)
 
     @Slot(str, str)
     def saveChatPicture(self, blob: str, url: str) -> None:
@@ -1197,23 +1564,20 @@ class VisualView(QObject):
             path += ".png"
 
         def keep(data: bytes) -> None:
-            if not data.startswith(b"\x89PNG"):
+            def write() -> None:  # off the window's thread (step О5 в), as the Studio's other saves (Б12)
+                if data.startswith(b"\x89PNG"):
+                    Path(path).write_bytes(data)
+                    return
                 image = QImage()
                 if not image.loadFromData(data) or not image.save(path, "PNG"):
-                    self.app.show_error(tr("Не сохранить: картинку не прочесть"))
-                    return
-            else:
-                try:
-                    Path(path).write_bytes(data)
-                except OSError as exc:
-                    self.app.show_error(tr("Не сохранить: {error}", error=exc.strerror or exc))
-                    return
-            self.app.flash(tr("Сохранено: {path}", path=path))
+                    raise OSError(tr("картинку не прочесть"))
+
+            self.app.save_copy(write, path)
 
         def failed(error: Exception) -> None:
             self.app.show_error(tr("Не сохранить: {error}", error=error))
 
-        if data := self.provider.blobs.get(blob):  # shown in the chat: already here
+        if data := self.provider.blob(blob):  # shown in the chat: already here
             keep(data)
         else:
             self.app._call(lambda: self._picture(blob), keep, failed)
@@ -1222,13 +1586,8 @@ class VisualView(QObject):
         """MP4 (29.8в): made in the hub with ffmpeg - the first time it fetches ffmpeg, ~86 MB."""
         self.app.flash(tr("Готовлю MP4… В первый раз AFO скачает ffmpeg (~86 МБ)"))
 
-        def keep(data: bytes) -> None:
-            try:
-                Path(path).write_bytes(data)
-            except OSError as exc:
-                self.app.show_error(tr("Не сохранить: {error}", error=exc.strerror or exc))
-                return
-            self.app.flash(tr("Сохранено: {path}", path=path))
+        def keep(data: bytes) -> None:  # written off the window's thread (step О5 в)
+            self.app.save_copy(lambda: Path(path).write_bytes(data), path)
 
         def failed(error: Exception) -> None:
             self.app.show_error(tr("Не сделать MP4: {error}", error=error))
@@ -1248,13 +1607,15 @@ class VisualView(QObject):
         if kind == "visual.deleted":  # (2026-11-25) here or in another window
             self._forget(str(payload.get("id") or ""))
             return
-        if kind == "visual.progress":
+        if kind == "visual.progress":  # what shows progress alone is read again (Д9.1: `stepped`, not `changed`)
             step = (int(payload.get("step") or 0), int(payload.get("steps") or 0))
             self._progress[str(payload.get("id") or "")] = step  # the queue's (48.7в)
+            # («доделки» П11) what it waits for: said while it waits, nothing with its next progress
+            self._waits[str(payload.get("id") or "")] = str(payload.get("waits") or "")
             if payload.get("seconds") is not None:
                 self._clock[str(payload.get("id") or "")] = float(payload["seconds"])
             if payload.get("id") != self._job.get("id"):
-                self.changed.emit()
+                self.stepped.emit()
                 return
             self._step = step
             try:
@@ -1263,22 +1624,11 @@ class VisualView(QObject):
                 preview = b""
             if preview:
                 self.provider.preview, self._preview = preview, self._preview + 1
+            self.stepped.emit()
+            return
+        if self._took(payload.get("job") or {}):
             self.changed.emit()
-            return
-        job = payload.get("job") or {}
-        if not job.get("id"):
-            return
-        self._keep(job)
-        if job["status"] not in ("queued", "running"):
-            self._progress.pop(job["id"], None)
-            self._clock.pop(job["id"], None)
-        if job["id"] == self._job.get("id"):
-            self._job = job
-            if job["status"] != "running":
-                self._step = (0, 0)
-        if job["status"] == "done" and job.get("kind") != "video":
-            self._fetch(job["id"])
-        self.changed.emit()
+            self.jobsChanged.emit()
 
 
 def _tuning_value(key: str, text: str) -> int | float | str:

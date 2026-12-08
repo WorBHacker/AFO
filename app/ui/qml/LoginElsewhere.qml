@@ -5,7 +5,7 @@ import QtQuick
 // one, and a click makes it this one. Under the switch «Запускать AFO при входе в Windows», which is off then.
 Column {
     id: root
-    spacing: 6
+    spacing: Theme.gap.sm
     readonly property string other: App.autostart.login_other || ""
     visible: other !== ""
     Text {
@@ -21,7 +21,7 @@ Column {
               : qsTr("При входе в Windows запускается другая копия AFO — из папки %1. Если открыть и эту, в трее будет два значка AFO.").arg(root.other)
         color: Theme.p.warn
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
     }
     PlainButton {
         objectName: "loginHere"

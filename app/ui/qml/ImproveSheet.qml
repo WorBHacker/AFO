@@ -17,24 +17,24 @@ Popup {
 
     parent: Overlay.overlay
     anchors.centerIn: parent
-    width: Math.min(560, parent ? parent.width - 40 : 560)
+    width: Math.min(Theme.window.normal, parent ? parent.width - 40 : 560)  // the usual window (Д3.4)
     height: Math.min(implicitHeight, parent ? parent.height - 40 : implicitHeight)
     padding: 20
     modal: true
     focus: true
     closePolicy: Popup.CloseOnEscape
-    Overlay.modal: Rectangle { color: Theme.dark ? Qt.rgba(0.02, 0.02, 0.03, 0.55) : Qt.rgba(0.1, 0.1, 0.12, 0.22) }
+    Overlay.modal: Rectangle { color: Theme.p.scrim }
     background: Rectangle {
-        radius: 10
+        radius: Theme.radius.xl
         color: Theme.p.popup
         border.color: Theme.p.hairline_strong
-        SoftShadow { corner: 10 }
+        SoftShadow {}
     }
 
     component Label: Text {
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
         font.weight: Font.DemiBold
     }
     component Note: Text {
@@ -42,7 +42,7 @@ Popup {
         wrapMode: Text.Wrap
         color: Theme.p.faint
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
         lineHeight: 1.25
     }
 
@@ -57,12 +57,12 @@ Popup {
         Column {
             id: body
             width: parent.width
-            spacing: 10
+            spacing: Theme.gap.lg
             Text {
                 text: qsTr("Улучшить ролик")
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 16
+                font.pixelSize: Theme.font.xl
                 font.weight: Font.DemiBold
             }
             Text {
@@ -72,7 +72,7 @@ Popup {
                 text: Improve.title
                 color: Theme.p.text_soft
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
             Label { text: qsTr("Размер") }
             Segmented {
@@ -99,7 +99,7 @@ Popup {
             }
             Row {
                 visible: Improve.voiceName !== ""
-                spacing: 8
+                spacing: Theme.gap.md
                 Text {
                     objectName: sheet.prefix + "VoiceName"
                     anchors.verticalCenter: parent.verticalCenter
@@ -108,7 +108,7 @@ Popup {
                     text: qsTr("Голос: %1").arg(Improve.voiceName)
                     color: Theme.p.text_soft
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 PlainButton {
                     id: otherVoice
@@ -151,7 +151,7 @@ Popup {
                 visible: Improve.clicks
                 width: sheet.availableWidth
                 height: 180
-                radius: 6
+                radius: Theme.radius.md
                 color: Theme.p.code_bg
                 border.color: Theme.p.hairline
                 Image {
@@ -181,7 +181,7 @@ Popup {
                     y: clickable.y + Improve.pointY * clickable.height - height / 2
                     width: 14
                     height: 14
-                    radius: 7
+                    radius: height / 2
                     color: Theme.p.accent
                     border.color: "white"
                     border.width: 2
@@ -194,11 +194,13 @@ Popup {
                     wrapMode: Text.Wrap
                     visible: text !== ""
                     text: Improve.frameNote
+                    leftPadding: frameDots.room
+                    WaitDots { id: frameDots }
                     color: Theme.p.text_soft
                     style: Text.Outline
                     styleColor: Theme.p.code_bg
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
             }
             Slider {
@@ -263,6 +265,28 @@ Popup {
                 text: Improve.note
             }
             Label { text: qsTr("Что для этого нужно") }
+            Row {  // (step О6) the parts that did not come: why, and «Повторить»
+                visible: Improve.loadError !== ""
+                width: sheet.availableWidth
+                spacing: Theme.gap.md
+                Text {
+                    objectName: sheet.prefix + "LoadError"
+                    width: parent.width - partsRetry.width - 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    wrapMode: Text.Wrap
+                    text: Improve.loadError
+                    color: Theme.p.error
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.sm
+                }
+                PlainButton {
+                    id: partsRetry
+                    objectName: sheet.prefix + "Retry"
+                    iconName: "refresh"
+                    text: qsTr("Повторить")
+                    onClicked: Improve.load_parts()
+                }
+            }
             Repeater {
                 model: Improve.parts
                 delegate: Item {
@@ -274,14 +298,14 @@ Popup {
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - partDo.width - 12
-                        spacing: 2
+                        spacing: Theme.gap.xxs
                         Text {
                             width: parent.width
                             elide: Text.ElideRight
                             text: part.modelData.name + " — " + part.modelData.about
                             color: part.modelData.needed ? Theme.p.text : Theme.p.text_soft
                             font.family: Theme.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                             font.weight: part.modelData.needed ? Font.DemiBold : Font.Normal
                         }
                         Text {
@@ -291,7 +315,7 @@ Popup {
                             text: part.modelData.note
                             color: part.modelData.failed ? Theme.p.error : Theme.p.faint
                             font.family: Theme.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: Theme.font.xs
                         }
                     }
                     Row {
@@ -334,11 +358,11 @@ Popup {
                 text: Improve.need
                 color: Theme.p.text_soft
                 font.family: Theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.font.sm
             }
             Row {
                 anchors.right: parent.right
-                spacing: 8
+                spacing: Theme.gap.md
                 PlainButton {
                     objectName: sheet.prefix + "Cancel"
                     text: qsTr("Отмена")

@@ -90,7 +90,7 @@ models:
     assert lines["ripgrep"]["advice"].endswith("когда будет связь (сейчас: нет связи с GitHub (ConnectError)).")
     assert lines["hub"]["ok"] and lines["llama-swap"]["ok"] is False and "Запуск" in lines["llama-swap"]["advice"]
     assert lines["config"]["ok"] and "моделей — 1" in lines["config"]["text"]
-    assert lines["gpu"]["ok"] is None and "сборка для процессора" in lines["gpu"]["advice"]
+    assert lines["gpu"]["ok"] is None and "вариант для процессора" in lines["gpu"]["advice"]
     assert "CUDA 13.3" in lines["gpu"]["text"] and "RTX 4060 (8 ГБ)" in lines["gpu"]["text"]
     assert lines["memory"]["ok"] is None and "файл подкачки ≈ 4 ГБ" in lines["memory"]["text"]
     # pictures and videos (29.2): what this computer can make, before the engine is there
@@ -181,9 +181,59 @@ def test_the_check_says_who_holds_llama_swaps_port():
     taken = {"port": 8080, "pid": 4242, "name": "strata.exe", "exe": "C:\\Strata\\engine\\strata.exe"}
     line = diagnostics.llama_swap_line("http://127.0.0.1:8080", False, taken)
     assert line["id"] == "llama-swap" and line["ok"] is False
-    assert line["text"] == "порт 8080 занят: strata.exe (pid 4242, C:\\Strata\\engine\\strata.exe)"
+    # (DirectorIssues 193б) the engine's place in the line, as the sidebar says it; the port, pid and file - detail
+    assert line["text"] == "место движка занято другой программой: strata.exe"
+    assert line["detail"].endswith("strata.exe: порт 8080, pid 4242, C:\\Strata\\engine\\strata.exe")
     assert "Закройте strata.exe" in line["advice"] and "сам" in line["advice"]
     assert diagnostics.llama_swap_line("http://127.0.0.1:8080", True, None)["ok"] is True
+
+
+def test_the_hub_answers_while_the_check_reads_the_computer(hub, monkeypatch):  # noqa: F811
+    """The settings' audit (Н57): «Проверить систему» read the disks, the registry, the card's driver, the logs and
+    the config on the hub's loop - a sleeping hard disk took seconds to wake, and the whole hub stood meanwhile: chats,
+    the window's requests. That work goes to a thread now; on the loop - only the hub's own questions and HTTP. The
+    real calls are made; each says where it ran, and the disks' look takes a sleeping disk's time."""
+    import threading
+    import time
+
+    from common import disks
+
+    ran: dict[str, bool] = {}
+    inside = threading.Event()
+
+    def watched(name, real, wait=0.0):
+        def call(*args, **kwargs):
+            try:
+                asyncio.get_running_loop()
+                ran[name] = True  # on the hub's loop
+            except RuntimeError:
+                ran.setdefault(name, False)
+            if wait:
+                inside.set()
+                time.sleep(wait)
+            return real(*args, **kwargs)
+
+        return call
+
+    monkeypatch.setattr(diagnostics, "drives", watched("drives", disks.drives, wait=1.5))
+    for module, name in ((hardware, "adapters"), (hardware, "nvidia_driver"), (diagnostics, "memory_sample"),
+                         (diagnostics, "page_file"), (diagnostics, "crashes_line"), (diagnostics.search, "ripgrep"),
+                         (lc, "shown")):  # fmt: skip
+        monkeypatch.setattr(module, name, watched(name, getattr(module, name)))
+    answer = {}
+    checking = threading.Thread(target=lambda: answer.update(response=hub.get("/v1/support/check")))
+    checking.start()
+    try:
+        assert inside.wait(30), "the check did not reach the disks"
+        started = time.monotonic()
+        assert hub.get("/v1/health").status_code == 200
+        waited = time.monotonic() - started
+    finally:
+        checking.join(60)
+    assert answer["response"].status_code == 200
+    assert waited < 0.5, f"the hub stood {waited:.1f} s while the check looked at the disks"
+    assert set(ran) >= {"drives", "adapters", "nvidia_driver", "memory_sample", "crashes_line", "ripgrep"}
+    assert not [name for name, on_loop in ran.items() if on_loop], ran
 
 
 def test_the_check_and_the_report_through_the_api(hub):  # noqa: F811

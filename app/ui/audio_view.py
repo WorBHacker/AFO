@@ -11,12 +11,17 @@ let go before it is deleted - Windows keeps a file being played.
 from __future__ import annotations
 
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
 from common.i18n import N_, decimal, tr
+from common.plain_errors import plain
+
+from .models import ITEM_ROLES, RowModel
+from .visual_view import WAITS_CHAT, too_long
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -32,6 +37,7 @@ HINTS = {"voice": N_("Текст, который прочитать голосо
 MAKE = {"voice": N_("Прочитать"), "music": N_("Сделать музыку"), "effect": N_("Сделать звук")}
 STATUS = {"queued": N_("в очереди"), "running": N_("делаю…"), "failed": N_("не вышло"), "cancelled": N_("остановлено")}
 RECENT = 50
+WORDS = 2000  # the hub's longest text to read, longest description (hub.sound_pieces.WORDS)
 
 
 def length_text(seconds: float | None) -> str:
@@ -54,8 +60,17 @@ class AudioView(QObject):
         self._pieces: list[dict[str, Any]] = []
         self._sounds: dict[str, Any] = {}  # the engine of sound and its parts (/v1/sound)
         self._chosen = ""  # the piece in the player
+        self._load_errors: dict[str, str] = {}  # (step О6) what the hub refused at the last `load`: «sound», «pieces»
+        # (step О5 б) the list's rows change in place: a list handed to the view whole took it back to its top at a
+        # piece's every change
+        self.piece_model = RowModel(self, ITEM_ROLES)
+        self.changed.connect(lambda: self.piece_model.arrange([{"key": p["id"], "row": p} for p in self.pieces]))
 
     # ================= for QML =================
+
+    @Property(QObject, constant=True)
+    def pieceModel(self) -> RowModel:
+        return self.piece_model
 
     @Property(list, notify=changed)
     def kinds(self) -> list:
@@ -112,7 +127,8 @@ class AudioView(QObject):
         if not found:
             return {}
         total, got = int(found.get("total") or found.get("size") or 0), int(found.get("got") or 0)
-        return {"id": found["id"], "name": found["name"], "state": found["state"], "error": found.get("error") or "",
+        return {"id": found["id"], "name": found["name"], "state": found["state"],
+                "error": plain(found.get("error") or ""),  # the engine plainly (DirectorIssues 193в)
                 "size": decimal(f"{int(found.get('size') or 0) / 2**30:.1f}"),
                 "percent": round(100.0 * got / total) if total else 0}  # fmt: skip
 
@@ -122,19 +138,36 @@ class AudioView(QObject):
 
     @Property(list, notify=changed)
     def pieces(self) -> list:
-        """The latest pieces, the newest first: what each is, its words, how long - or how it goes."""
+        """The latest pieces, the newest first: what each is, its words, how long - or how it goes (and, «доделки» П11,
+        what it waits for: the hub's `waits`). `done` - there to be played; `gone` - made, and its file is not on the
+        disk any more (the Studio's audit, А6: the hub's cleaning takes the files after a time, and ▶ was offered for a
+        piece that could not play): said in place of its length."""
         names = dict(KINDS)
         out = []
         for p in self._pieces:
             status = p["status"]
+            gone = status == "done" and self._file(p) is None
             note = length_text(p.get("seconds")) if status == "done" else tr(STATUS.get(status, status))
-            if status == "failed" and p.get("error"):
-                note = f"{note}: {p['error']}"
+            if status in ("queued", "running") and p.get("waits") == "chat":  # («доделки» П11) not «в очереди»
+                note = tr(WAITS_CHAT)
+            if gone:
+                note = tr("файла нет на диске")
+            if status == "failed" and p.get("error"):  # the engine's refusal plainly (DirectorIssues 193в)
+                note = f"{note}: {plain(p['error'])}"
             voice = next((v["name"] for v in self._voices() if v["id"] == p.get("voice")), "")
             out.append({"id": p["id"], "kind": tr(names.get(p["kind"], p["kind"])), "words": p["words"],
-                        "voice": voice, "note": note, "status": status, "done": status == "done",
-                        "going": status in ("queued", "running"), "chosen": p["id"] == self._chosen})  # fmt: skip
+                        "voice": voice, "note": note, "status": status, "done": status == "done" and not gone,
+                        "gone": gone, "going": status in ("queued", "running"),
+                        "chosen": p["id"] == self._chosen})  # fmt: skip
         return out
+
+    def going(self) -> list[dict[str, Any]]:
+        """The pieces being made, for the title bar's capsule (Design.md, Д3.2): what each is and how it goes - with no
+        look at the disk, as `pieces` takes for each one: the capsule asks at every change of a dozen objects."""
+        names = dict(KINDS)
+        return [{"id": p["id"], "kind": tr(names.get(p["kind"], p["kind"])), "part": p["kind"],
+                 "note": tr(WAITS_CHAT) if p.get("waits") == "chat" else tr(STATUS[p["status"]])}
+                for p in self._pieces if p["status"] in ("queued", "running")]  # fmt: skip
 
     def _file(self, found: dict[str, Any] | None) -> Path | None:
         if not found or found.get("status") != "done" or not found.get("file"):
@@ -186,6 +219,10 @@ class AudioView(QObject):
         words = " ".join(self._words[self._kind].split())
         if not words or self.app.client is None:
             return
+        # longer than the hub takes: said before it is sent, nothing cut (the Studio's audit, Б12)
+        if said := too_long(tr("Текст") if self._kind == "voice" else tr("Описание"), words, WORDS):
+            self.app.flash(said, error=True, ms=6000)
+            return
         spec: dict[str, Any] = {"kind": self._kind, "words": words}
         if self._kind == "voice":
             spec["voice"] = self._voice_id()
@@ -228,15 +265,21 @@ class AudioView(QObject):
             self._pieces = [found, *self._pieces][:RECENT]
         else:
             self._pieces[at] = found
-        if found.get("status") == "done" and not self._chosen:  # the first one done: in the player
+        if not self._chosen and self._file(found) is not None:  # the first one done: in the player, silent there
             self._chosen = found["id"]
 
-    @Slot(str)
-    def pick(self, piece_id: str) -> None:
-        """A piece into the player (a click on it): it plays."""
-        if self._file(next((p for p in self._pieces if p["id"] == piece_id), None)) is not None:
-            self._chosen = piece_id
-            self.changed.emit()
+    @Slot(str, result=bool)
+    def pick(self, piece_id: str) -> bool:
+        """A piece into the player - ▶ on it; True - it is there, and the player may play it. One made whose file is
+        gone says so (the Studio's audit, А6: nothing happened and nothing was said)."""
+        found = next((p for p in self._pieces if p["id"] == piece_id), None)
+        if self._file(found) is None:
+            if found is not None and found.get("status") == "done":
+                self.app.show_error(tr("Файла этого звука уже нет на диске — удалите запись"))
+            return False
+        self._chosen = piece_id
+        self.changed.emit()
+        return True
 
     @Slot(str)
     def cancel(self, piece_id: str) -> None:
@@ -280,16 +323,14 @@ class AudioView(QObject):
         """«Сохранить как…»: the piece in the player, a WAV, where the person said."""
         source = self._file(self._chosen_piece())
         target = QUrl(url).toLocalFile() if url.startswith("file:") else url
-        if source is None or not target:
+        if not target:
+            return
+        if source is None:  # said, not silent (step О6)
+            self.app.show_error(tr("Не сохранить: файла этого звука нет на диске"))
             return
         if not target.lower().endswith(".wav"):
             target += ".wav"
-        try:
-            shutil.copyfile(source, target)
-        except OSError as exc:
-            self.app.show_error(tr("Не сохранить: {error}", error=exc.strerror or exc))
-            return
-        self.app.flash(tr("Сохранено: {path}", path=target))
+        self.app.save_copy(lambda: shutil.copyfile(source, target), target)  # off the window's thread (Б12)
 
     # ================= loading =================
 
@@ -299,15 +340,30 @@ class AudioView(QObject):
             return
 
         def pieces(data: dict[str, Any]) -> None:
+            self._load_errors.pop("pieces", None)
             self._pieces = list(data.get("pieces") or [])[:RECENT]
-            if not self._chosen_piece():
-                self._chosen = next((p["id"] for p in self._pieces if p["status"] == "done"), "")
+            if self._file(self._chosen_piece()) is None:  # the newest that is there to play: in the player, silent
+                self._chosen = next((p["id"] for p in self._pieces if self._file(p) is not None), "")
             self.changed.emit()
 
-        self.app._call(lambda: self.app.client.sound(), self._take_sound, lambda _e: None)
-        self.app._call(lambda: self.app.client.sound_pieces(RECENT), pieces, lambda _e: None)
+        def refused(what: str) -> Callable[[Exception], None]:
+            def said(error: Exception) -> None:
+                self._load_errors[what] = str(error)
+                self.changed.emit()
+
+            return said
+
+        self.app._call(lambda: self.app.client.sound(), self._take_sound, refused("sound"))
+        self.app._call(lambda: self.app.client.sound_pieces(RECENT), pieces, refused("pieces"))
+
+    @Property(str, notify=changed)
+    def loadError(self) -> str:
+        """(step О6) Why the pieces or the parts are not shown, in words - the hub did not give them; "" - they came."""
+        said = list(dict.fromkeys(self._load_errors.values()))
+        return tr("«Аудио» не загрузилось: {error}", error="; ".join(said)) if said else ""
 
     def _take_sound(self, state: dict[str, Any]) -> None:
+        self._load_errors.pop("sound", None)
         self._sounds = state or {}
         self.changed.emit()
 

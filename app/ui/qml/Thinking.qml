@@ -52,7 +52,7 @@ Column {
             parts.append({ part: part })
     }
     ListModel { id: parts }
-    spacing: 8
+    spacing: Theme.gap.md
 
     Item {
         width: header.implicitWidth
@@ -60,14 +60,15 @@ Column {
         Row {
             id: header
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 6
-            Rectangle {
-                id: thinkingDot
-                width: 7; height: 7; radius: 3.5
-                color: Theme.p.accent
+            spacing: Theme.gap.sm
+            Scene {  // «Думает…»: a cup of tea, its steam rising (Д5.2; a dot that breathed)
+                objectName: "thinkingScene"
+                drawing: "tea"
+                size: 16
+                running: !!think.info.running
                 visible: !!think.info.running
+                icon: "sparkle"
                 anchors.verticalCenter: parent.verticalCenter
-                Pulse { target: thinkingDot; running: !!think.info.running; low: 0.25 }
             }
             Icon { name: "sparkle"; size: 14; visible: !think.info.running; anchors.verticalCenter: parent.verticalCenter }
             Text {
@@ -75,7 +76,7 @@ Column {
                       : think.info.seconds ? qsTr("Размышления · %1").arg(think.info.seconds) : qsTr("Размышления")
                 color: hover.hovered ? Theme.p.text_soft : Theme.p.muted
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
                 anchors.verticalCenter: parent.verticalCenter
             }
             Icon {
@@ -90,9 +91,9 @@ Column {
 
     Row {
         visible: !!think.info.open
-        spacing: 12
+        spacing: Theme.gap.xl
         leftPadding: 6
-        Rectangle { width: 2; height: body.height; radius: 1; color: Theme.p.hairline_strong }
+        Rectangle { width: 2; height: body.height; radius: width / 2; color: Theme.p.hairline_strong }
         Column {
             id: body
             objectName: "thinkingParts"
@@ -111,7 +112,7 @@ Column {
                     selectionColor: Theme.p.selection
                     selectedTextColor: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.font.md
                 }
             }
         }

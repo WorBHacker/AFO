@@ -6,11 +6,13 @@ import QtQuick.Dialogs
 // length, the shape, «Собрать сценарий»; the centre: the scenes' cards - the clip's first frame, what happens,
 // «Изменить», «Переснять» -, the player (a scene's clip or the joined film), «Снять всё», «Собрать ролик». The hub
 // makes the film (hub/director.py); Films (app/ui/film_view.py) asks and shows. (53.6) «Звук фильма…»: the sheet of
-// the sound added at the join - the narrator, the music, the parts of the engine of sound.
+// the sound added at the join - the narrator, the music, the parts of the engine of sound. The form stands in the
+// navigator (Design.md, Д4.1): `side` is its room there, in the director's own points (StudioView); the centre is the
+// scenes'.
 Item {
     id: director
     objectName: "directorView"
-    readonly property bool narrow: width < 860
+    property rect side: Qt.rect(0, 0, 0, 0)
     onVisibleChanged: if (visible) Films.load()
 
     component Note: Text {
@@ -18,21 +20,26 @@ Item {
         wrapMode: Text.Wrap
         color: Theme.p.text_soft
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
         lineHeight: 1.25
     }
     component Label: Text {
         color: Theme.p.muted
         font.family: Theme.uiFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.font.sm
         font.weight: Font.DemiBold
+    }
+    // a name and what it names: the name close to it, farther from what stands above (Design.md, Д1.8)
+    component Named: Column {
+        width: parent ? parent.width : 0
+        spacing: Theme.gap.sm
     }
     component Area: Rectangle {  // a text of several lines
         id: area
         property alias text: edit.text
         property alias placeholder: edit.placeholderText
         property alias edit: edit
-        radius: 6
+        radius: Theme.radius.md
         color: Theme.p.card
         border.color: edit.activeFocus ? Theme.p.accent : Theme.p.hairline_strong
         ScrollView {
@@ -44,7 +51,7 @@ Item {
                 placeholderTextColor: Theme.p.faint
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 13
+                font.pixelSize: Theme.font.md
                 background: null
             }
         }
@@ -117,20 +124,20 @@ Item {
         focus: true
         closePolicy: Popup.CloseOnEscape
         onClosed: Films.setMusicWords(musicWords.text)
-        Overlay.modal: Rectangle { color: Theme.dark ? Qt.rgba(0.02, 0.02, 0.03, 0.55) : Qt.rgba(0.1, 0.1, 0.12, 0.22) }
+        Overlay.modal: Rectangle { color: Theme.p.scrim }
         background: Rectangle {
-            radius: 10
+            radius: Theme.radius.xl
             color: Theme.p.popup
             border.color: Theme.p.hairline_strong
-            SoftShadow { corner: 10 }
+            SoftShadow {}
         }
         contentItem: Column {
-            spacing: 10
+            spacing: Theme.gap.lg
             Text {
                 text: qsTr("Звук фильма")
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 16
+                font.pixelSize: Theme.font.xl
                 font.weight: Font.DemiBold
             }
             Label { text: qsTr("Диктор") }
@@ -171,7 +178,7 @@ Item {
             }
             Row {
                 visible: Films.music === "file"
-                spacing: 10
+                spacing: Theme.gap.lg
                 Text {
                     objectName: "filmMusicFile"
                     anchors.verticalCenter: parent.verticalCenter
@@ -180,7 +187,7 @@ Item {
                     text: Films.musicFileName
                     color: Theme.p.text_soft
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 PlainButton {
                     objectName: "filmMusicOther"
@@ -206,14 +213,14 @@ Item {
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - partDo.width - 12
-                        spacing: 2
+                        spacing: Theme.gap.xxs
                         Text {
                             width: parent.width
                             elide: Text.ElideRight
                             text: part.modelData.name + " — " + part.modelData.about
                             color: Theme.p.text
                             font.family: Theme.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.font.sm
                         }
                         Text {
                             objectName: "soundNote_" + part.modelData.id
@@ -222,7 +229,7 @@ Item {
                             text: part.modelData.note
                             color: part.modelData.failed ? Theme.p.error : Theme.p.faint
                             font.family: Theme.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: Theme.font.xs
                         }
                     }
                     Row {
@@ -309,20 +316,20 @@ Item {
         modal: true
         focus: true
         closePolicy: Popup.CloseOnEscape
-        Overlay.modal: Rectangle { color: Theme.dark ? Qt.rgba(0.02, 0.02, 0.03, 0.55) : Qt.rgba(0.1, 0.1, 0.12, 0.22) }
+        Overlay.modal: Rectangle { color: Theme.p.scrim }
         background: Rectangle {
-            radius: 10
+            radius: Theme.radius.xl
             color: Theme.p.popup
             border.color: Theme.p.hairline_strong
-            SoftShadow { corner: 10 }
+            SoftShadow {}
         }
         contentItem: Column {
-            spacing: 10
+            spacing: Theme.gap.lg
             Text {
                 text: qsTr("Сцена %1").arg(sceneSheet.n)
                 color: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 16
+                font.pixelSize: Theme.font.xl
                 font.weight: Font.DemiBold
             }
             Label { text: qsTr("Что происходит") }
@@ -365,6 +372,7 @@ Item {
                 objectName: "sceneSpeaks"
                 visible: sceneSay.visible
                 text: qsTr("Говорит в кадре")
+                onSwitched: (on) => checked = on  // the scene's form keeps it until «Сохранить»
             }
             Note {
                 visible: sceneSpeaks.visible && sceneSpeaks.checked
@@ -395,13 +403,13 @@ Item {
             }
             Row {
                 anchors.right: parent.right
-                spacing: 8
+                spacing: Theme.gap.md
                 PlainButton { objectName: "sceneCancel"; text: qsTr("Отмена"); onClicked: sceneSheet.close() }
                 PlainButton {
                     objectName: "sceneSave"
                     kind: "primary"
                     text: qsTr("Сохранить")
-                    enabled: scenePrompt.text.trim() !== ""
+                    waitsFor: scenePrompt.edit
                     onClicked: {
                         Films.saveScene(sceneSheet.n, sceneWords.text, scenePrompt.text, sceneSheet.mode,
                                         sceneSheet.length, sceneSound.text, sceneSay.text, sceneSpeaks.checked)
@@ -412,23 +420,48 @@ Item {
         }
     }
 
-    // left: what the film is about
-    Rectangle {
+    // what the film is about - in the navigator (Д4.1); it scrolls, and its bar says so (З25: the last button was cut
+    // with no sign of more)
+    Item {
         id: settings
-        width: director.narrow ? 280 : 320
-        height: parent.height
-        color: Theme.p.window
-        Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.p.hairline }
+        objectName: "filmForm"
+        x: director.side.x
+        y: director.side.y
+        width: director.side.width
+        height: director.side.height
         Flickable {
-            anchors.fill: parent
-            anchors.margins: 16
-            contentHeight: column.height
+            x: 12
+            y: 4
+            width: parent.width - 24
+            height: parent.height - 4
+            contentHeight: column.height + 8
             clip: true
             boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ThinScrollBar {}
             Column {
                 id: column
                 width: parent.width
-                spacing: 12
+                spacing: Theme.gap.xl
+                Column {  // (step О6) the films or the parts of sound that did not come: why, and «Повторить»
+                    visible: Films.loadError !== ""
+                    width: parent.width
+                    spacing: Theme.gap.sm
+                    Text {
+                        objectName: "filmLoadError"
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        text: Films.loadError
+                        color: Theme.p.error
+                        font.family: Theme.uiFont
+                        font.pixelSize: Theme.font.sm
+                    }
+                    PlainButton {
+                        objectName: "filmRetry"
+                        iconName: "refresh"
+                        text: qsTr("Повторить")
+                        onClicked: Films.load()
+                    }
+                }
                 Chip {
                     id: filmChip
                     objectName: "filmChoice"
@@ -438,81 +471,91 @@ Item {
                     enabled: !Films.busy
                     onClicked: { filmMenu.anchor = filmChip; filmMenu.open() }
                 }
-                Label { text: qsTr("Фото товара") }
-                PlainButton {
-                    objectName: "filmPhoto"
-                    visible: !Films.hasPhoto
-                    iconName: "image"
-                    text: qsTr("Выбрать фото…")
-                    onClicked: photoDialog.open()
-                }
-                Row {
-                    objectName: "filmPhotoShown"
-                    visible: Films.hasPhoto
-                    spacing: 10
-                    Rectangle {
-                        width: 64
-                        height: 64
-                        radius: 6
-                        color: Theme.p.card
-                        border.color: Theme.p.hairline
-                        Image {
-                            anchors.fill: parent
-                            anchors.margins: 3
-                            source: Films.photoSource
-                            sourceSize.width: 128
-                            sourceSize.height: 128
-                            fillMode: Image.PreserveAspectCrop
-                            asynchronous: true
-                            cache: false
+                Named {
+                    Label { text: qsTr("Фото товара") }
+                    PlainButton {
+                        objectName: "filmPhoto"
+                        visible: !Films.hasPhoto
+                        iconName: "image"
+                        text: qsTr("Выбрать фото…")
+                        onClicked: photoDialog.open()
+                    }
+                    Row {
+                        objectName: "filmPhotoShown"
+                        visible: Films.hasPhoto
+                        spacing: Theme.gap.lg
+                        Rectangle {
+                            width: 64
+                            height: 64
+                            radius: Theme.radius.md
+                            color: Theme.p.card
+                            border.color: Theme.p.hairline
+                            Image {
+                                anchors.fill: parent
+                                anchors.margins: 3
+                                source: Films.photoSource
+                                sourceSize.width: 128
+                                sourceSize.height: 128
+                                fillMode: Image.PreserveAspectCrop
+                                asynchronous: true
+                                cache: false
+                            }
+                        }
+                        Column {
+                            spacing: Theme.gap.sm
+                            anchors.verticalCenter: parent.verticalCenter
+                            PlainButton { iconName: "image"; text: qsTr("Другое…"); onClicked: photoDialog.open() }
+                            PlainButton {
+                                objectName: "filmNoPhoto"
+                                iconName: "close"
+                                text: qsTr("Без фото")
+                                onClicked: Films.clearPhoto()
+                            }
                         }
                     }
-                    Column {
-                        spacing: 6
-                        anchors.verticalCenter: parent.verticalCenter
-                        PlainButton { iconName: "image"; text: qsTr("Другое…"); onClicked: photoDialog.open() }
-                        PlainButton {
-                            objectName: "filmNoPhoto"
-                            iconName: "close"
-                            text: qsTr("Без фото")
-                            onClicked: Films.clearPhoto()
-                        }
+                }
+                Named {
+                    Label { text: qsTr("Идея ролика") }
+                    Area {
+                        id: idea
+                        edit.objectName: "filmIdea"
+                        width: parent.width
+                        height: 120
+                        text: Films.idea
+                        placeholder: qsTr("О чём ролик? Например: латунная лампа на рабочем столе, уютный вечер, тёплый свет")
+                        edit.onTextChanged: if (idea.text !== Films.idea) Films.setIdea(idea.text)
                     }
                 }
-                Label { text: qsTr("Идея ролика") }
-                Area {
-                    id: idea
-                    edit.objectName: "filmIdea"
-                    width: parent.width
-                    height: 120
-                    text: Films.idea
-                    placeholder: qsTr("О чём ролик? Например: латунная лампа на рабочем столе, уютный вечер, тёплый свет")
-                    edit.onTextChanged: if (idea.text !== Films.idea) Films.setIdea(idea.text)
+                Named {
+                    Label { text: qsTr("Длина") }
+                    Segmented {
+                        objectName: "filmLength"
+                        width: parent.width
+                        options: Films.lengths
+                        value: Films.length
+                        onPicked: (id) => Films.setLength(id)
+                    }
                 }
-                Label { text: qsTr("Длина") }
-                Segmented {
-                    objectName: "filmLength"
-                    width: parent.width
-                    options: Films.lengths
-                    value: Films.length
-                    onPicked: (id) => Films.setLength(id)
+                Named {
+                    Label { text: qsTr("Форма кадра") }  // as the hand form's (Д4.1б): «Кадр» there is a way to film
+                    Segmented {
+                        objectName: "filmShape"
+                        width: parent.width
+                        options: Films.shapes
+                        value: Films.shape
+                        onPicked: (id) => Films.setShape(id)
+                    }
                 }
-                Label { text: qsTr("Кадр") }
-                Segmented {
-                    objectName: "filmShape"
-                    width: parent.width
-                    options: Films.shapes
-                    value: Films.shape
-                    onPicked: (id) => Films.setShape(id)
-                }
-                Label { text: qsTr("Сценарий пишет") }
-                Chip {  // «Стабилизация» 2026-11-27: the model was chosen only in «Модели» → «Роли»
-                    id: directorChip
-                    objectName: "filmDirector"
-                    iconName: "sparkle"
-                    text: Films.directorName
-                    enabled: !Films.busy
-                    onClicked: { directorMenu.anchor = directorChip; directorMenu.open() }
+                Named {
+                    Label { text: qsTr("Сценарий пишет") }
+                    Chip {  // «Стабилизация» 2026-11-27: the model was chosen only in «Модели» → «Роли»
+                        id: directorChip
+                        objectName: "filmDirector"
+                        iconName: "sparkle"
+                        text: Films.directorName
+                        enabled: !Films.busy
+                        onClicked: { directorMenu.anchor = directorChip; directorMenu.open() }
+                    }
                 }
                 PlainButton {
                     objectName: "filmWrite"
@@ -523,22 +566,21 @@ Item {
                     text: Films.state === "writing" ? qsTr("Стоп") : Films.writeText
                     onClicked: Films.state === "writing" ? Films.stop() : Films.write()
                 }
-                Note {
+                FoldNote {  // a line to a whole word, «Подробнее» - the rest right here (Design.md, Д4.6)
                     objectName: "filmDirectorNote"
                     text: Films.directorNote
-                    color: Theme.p.faint
                 }
                 OnOff {
                     id: checks
                     objectName: "filmChecks"
                     text: qsTr("Проверять сцены")
                     enabled: !Films.busy
-                    onToggled: Films.setChecks(checked)
-                    Binding { target: checks; property: "checked"; value: Films.checks }  // a click does not cut it
+                    checked: Films.checks
+                    onSwitched: (on) => Films.setChecks(on)
                 }
-                Note {
+                FoldNote {
+                    objectName: "filmChecksNote"
                     text: qsTr("Режиссёр смотрит шесть кадров каждой снятой сцены и фото товара. Брак — товар не тот, нет движения, искажения, ушёл цвет — переснимается с исправленным описанием, не больше двух раз. Облачной модели кадры уходят в облако.")
-                    color: Theme.p.faint
                 }
                 OnOff {  // 52.6: a video model that films with sound
                     id: filmSound
@@ -546,8 +588,8 @@ Item {
                     visible: Films.canSound
                     text: qsTr("Со звуком")
                     enabled: !Films.busy
-                    onToggled: Films.setSound(checked)
-                    Binding { target: filmSound; property: "checked"; value: Films.sound }  // a click does not cut it
+                    checked: Films.sound
+                    onSwitched: (on) => Films.setSound(on)
                 }
                 Note {
                     visible: Films.canSound
@@ -588,34 +630,40 @@ Item {
     // the centre: the scenes, the player, what to do
     Item {
         id: stage
-        x: settings.width
-        width: parent.width - settings.width
+        width: parent.width
         height: parent.height
 
+        // up to three lines (step О6: one line cut a film's error - the hub's words, a path); the progress and the
+        // scenes go below it, where one line put them before. While the orb stands its words say it, under the orb
+        // (Design.md, Д10.9): the scenes go up into its place
         Text {
+            id: filmStatus
             objectName: "filmStatus"
+            readonly property real below: y + (visible ? Math.max(height, 16) : 0)
             x: 20
             y: 14
             width: parent.width - 40
-            visible: text !== ""
+            visible: text !== "" && !filmOrb.visible
             text: Films.statusText
+            wrapMode: Text.Wrap
+            maximumLineCount: 3
             elide: Text.ElideRight
             color: Films.failed ? Theme.p.error : Theme.p.text_soft
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
-        Rectangle {
-            visible: Films.state === "filming"
+        Rectangle {  // the shooting's line: in the orb while the orb is shown (Д10.1), here over a clip
+            visible: Films.state === "filming" && !filmOrb.active
             x: 20
-            y: 34
+            y: filmStatus.below + 4
             width: parent.width - 40
             height: 3
-            radius: 1.5
+            radius: height / 2
             color: Theme.p.hairline
             Rectangle {
                 width: parent.width * Films.percent / 100
                 height: parent.height
-                radius: 1.5
+                radius: height / 2
                 color: Theme.p.accent
             }
         }
@@ -623,12 +671,12 @@ Item {
             id: cards
             objectName: "filmScenes"
             x: 20
-            y: 46
+            y: filmStatus.below + 16
             width: parent.width - 40
             height: Films.hasScenes ? (Films.anyHeard ? 228 : 212) : 0
             visible: Films.hasScenes
             orientation: ListView.Horizontal
-            spacing: 8
+            spacing: Theme.gap.md
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             model: Films.scenes
@@ -638,7 +686,7 @@ Item {
                 objectName: "filmCard_" + card.modelData.n
                 width: 220
                 height: Films.anyHeard ? 220 : 204
-                radius: 6
+                radius: Theme.radius.md
                 color: Theme.p.card
                 border.color: Films.shownScene === card.modelData.n ? Theme.p.accent : Theme.p.hairline
                 Rectangle {  // the clip's first frame; a click plays the clip
@@ -647,12 +695,13 @@ Item {
                     y: 8
                     width: parent.width - 16
                     height: 84
-                    radius: 4
+                    radius: Theme.radius.sm
                     color: Theme.p.window
                     clip: true
                     Image {
                         anchors.fill: parent
                         visible: card.modelData.thumb !== ""
+                        opacity: card.modelData.status === "filming" ? 0.35 : 1  // being shot again: dim (Д10.5)
                         source: card.modelData.thumb
                         sourceSize.width: 408
                         sourceSize.height: 168
@@ -661,10 +710,17 @@ Item {
                     }
                     Icon {
                         anchors.centerIn: parent
-                        visible: card.modelData.thumb === ""
+                        visible: card.modelData.thumb === "" && card.modelData.status !== "filming"
                         name: "image"
                         size: 20
                         tint: Theme.p.faint
+                    }
+                    GlowFigure {  // the scene being shot, or shot again (Design.md, Д10.5): over its old frame
+                        objectName: "filmFigure_" + card.modelData.n
+                        anchors.centerIn: parent
+                        width: parent.height - 4
+                        height: width
+                        visible: card.modelData.status === "filming"
                     }
                     MouseArea {
                         objectName: "filmShow_" + card.modelData.n
@@ -682,7 +738,7 @@ Item {
                     elide: Text.ElideRight
                     color: Theme.p.muted
                     font.family: Theme.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                     font.weight: Font.DemiBold
                 }
                 Text {
@@ -696,7 +752,7 @@ Item {
                     elide: Text.ElideRight
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
                 Text {
                     x: 10
@@ -706,7 +762,7 @@ Item {
                     elide: Text.ElideRight
                     color: card.modelData.failed ? Theme.p.error : Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                     ToolTip.visible: statusMouse.containsMouse && truncated
                     ToolTip.text: text
                     MouseArea { id: statusMouse; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
@@ -721,7 +777,7 @@ Item {
                     elide: Text.ElideRight
                     color: card.modelData.heardBad ? Theme.p.error : Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.font.xs
                     ToolTip.visible: heardMouse.containsMouse
                     ToolTip.text: card.modelData.heardHint
                     MouseArea { id: heardMouse; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
@@ -729,7 +785,7 @@ Item {
                 Row {
                     x: 6
                     y: Films.anyHeard ? 184 : 168
-                    spacing: 2
+                    spacing: Theme.gap.xxs
                     IconButton {
                         objectName: "filmEdit_" + card.modelData.n
                         iconName: "edit"
@@ -755,9 +811,10 @@ Item {
             width: parent.width - 40
             height: parent.height - y - actions.height - (player.visible ? player.height + 8 : 0)
                     - (improvedList.visible ? improvedList.height + 10 : 0) - 36
-            radius: 8
-            color: Theme.p.card
-            border.color: Theme.p.hairline
+            radius: Theme.radius.lg
+            // the tile frames a clip; with none, a line in the middle and no tile (Д4.1, as «Вручную»)
+            color: video.visible ? Theme.p.card : "transparent"
+            border.color: video.visible ? Theme.p.hairline : "transparent"
             VideoPlayer {
                 id: video
                 objectName: "filmVideo"
@@ -767,17 +824,45 @@ Item {
                 source: director.visible ? Films.playSource : ""  // «Режиссёр» hidden: the clip let go
                 fallback: Films.playFallback
             }
-            Text {
+            Column {
                 anchors.centerIn: parent
                 width: parent.width - 40
-                visible: !video.visible
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.Wrap
-                text: Films.hasScenes ? qsTr("Здесь появится снятая сцена, а потом и весь ролик")
-                                      : qsTr("Опишите идею ролика и нажмите «Собрать сценарий» — режиссёр разложит его на сцены")
-                color: Theme.p.faint
-                font.family: Theme.uiFont
-                font.pixelSize: 13
+                visible: !video.visible || filmOrb.visible
+                spacing: Theme.gap.lg
+                WorkOrb {  // the scenes being shot (Design.md, Д10.1): the film's percent in it, the camera
+                    id: filmOrb
+                    objectName: "filmOrb"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    size: Math.round(Math.max(160, Math.min(420, canvas.width * 0.6, canvas.height * 0.62)))
+                    active: Films.state === "filming" && !video.visible
+                    percent: Films.percent > 0 ? Films.percent : -1
+                    video: true
+                }
+                Scene {  // the projector - its reels turn while the script is written (Design.md, Д5.2)
+                    objectName: "filmScene"
+                    visible: !filmOrb.visible
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    drawing: "projector"
+                    size: 64
+                    running: Films.busy
+                    icon: "play"
+                    tint: Theme.p.faint
+                }
+                Text {
+                    objectName: "filmCanvasText"
+                    visible: !video.visible
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    // shooting: the film's words, which stood over the scenes (Д10.9) - the scene, its step, the time
+                    text: filmOrb.visible && Films.statusText !== ""
+                          ? Films.statusText.charAt(0).toUpperCase() + Films.statusText.slice(1)
+                          : Films.hasScenes ? qsTr("Здесь появится снятая сцена, а потом и весь ролик")
+                                          : qsTr("Опишите идею ролика и нажмите «Собрать сценарий» — режиссёр разложит его на сцены")
+                    color: Theme.p.faint
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.md
+                }
             }
         }
         VideoControls {
@@ -798,7 +883,7 @@ Item {
             width: parent.width - 40
             anchors.top: player.visible ? player.bottom : canvas.bottom
             anchors.topMargin: 10
-            spacing: 8
+            spacing: Theme.gap.md
             visible: Films.hasScenes
             PlainButton {
                 objectName: "filmShootAll"
@@ -811,8 +896,9 @@ Item {
             PlainButton {
                 id: joinButton
                 objectName: "filmJoin"
-                // 53.6: a film with added sound is joined for minutes - its sound is made first; «Стоп» stops that
-                readonly property bool stops: Films.state === "joining" && Films.addsSound
+                // 53.6: a film with added sound is joined for minutes - its sound is made first; «Стоп» stops that;
+                // (step О6, the hub's С8) a join with none stops too
+                readonly property bool stops: Films.state === "joining"
                 kind: stops ? "danger" : "plain"
                 iconName: stops ? "stop" : "layers"
                 enabled: stops || Films.canJoin
@@ -845,64 +931,86 @@ Item {
                 }
             }
         }
-        // 54.6: the film's video improved - each as the Studio's queue has it: how far, ✕; done - to the Studio
-        Column {
+        // 54.6: the film's video improved - each as the Studio's queue has it: how far, ✕; done - to the Studio.
+        // («доделки» П13) four rows in sight, the rest scrolled to: many of them grew up over the video and the scenes
+        Flickable {
             id: improvedList
+            objectName: "filmImprovedList"
             x: 20
             width: parent.width - 40
+            height: Math.min(improvedColumn.height, 4 * 28 + 3 * 6)
             anchors.top: actions.bottom
             anchors.topMargin: visible ? 10 : 0
-            visible: Films.improved.length > 0
-            spacing: 6
-            Repeater {
-                model: Films.improved
-                delegate: Item {
-                    id: better
-                    required property var modelData
-                    objectName: "filmImproved_" + better.modelData.id
-                    width: improvedList.width
-                    height: 28
-                    Text {
-                        objectName: "filmImprovedText_" + better.modelData.id
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: parent.width - betterDo.width - 12
-                        elide: Text.ElideRight
-                        text: better.modelData.what + " — " + better.modelData.state
-                        color: better.modelData.failed ? Theme.p.error : Theme.p.text_soft
-                        font.family: Theme.uiFont
-                        font.pixelSize: 12
-                    }
-                    Rectangle {
-                        visible: better.modelData.going
-                        anchors.bottom: parent.bottom
-                        width: parent.width - betterDo.width - 12
-                        height: 2
-                        radius: 1
-                        color: Theme.p.hairline
+            visible: improvedRows.count > 0
+            contentHeight: improvedColumn.height
+            interactive: contentHeight > height
+            clip: interactive
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ThinScrollBar {}
+            Column {
+                id: improvedColumn
+                // the scroll bar beside the rows' buttons, not over them
+                width: improvedList.width - (improvedList.interactive ? 12 : 0)
+                spacing: Theme.gap.sm
+                Repeater {
+                    id: improvedRows
+                    model: Films.improvedModel
+                    delegate: Item {
+                        id: better
+                        required property var row
+                        objectName: "filmImproved_" + better.row.id
+                        width: improvedColumn.width
+                        height: 28
+                        GlowFigure {  // being improved (Design.md, Д10.5): the figure before its words
+                            objectName: "filmImprovedFigure_" + better.row.id
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 22
+                            height: width
+                            visible: better.row.going
+                        }
+                        Text {
+                            objectName: "filmImprovedText_" + better.row.id
+                            anchors.verticalCenter: parent.verticalCenter
+                            x: better.row.going ? 28 : 0
+                            width: parent.width - betterDo.width - 12 - x
+                            elide: Text.ElideRight
+                            text: better.row.what + " — " + better.row.state
+                            color: better.row.failed ? Theme.p.error : Theme.p.text_soft
+                            font.family: Theme.uiFont
+                            font.pixelSize: Theme.font.sm
+                        }
                         Rectangle {
-                            width: parent.width * better.modelData.percent / 100
-                            height: parent.height
-                            radius: 1
-                            color: Theme.p.accent
+                            visible: better.row.going
+                            anchors.bottom: parent.bottom
+                            width: parent.width - betterDo.width - 12
+                            height: 2
+                            radius: height / 2
+                            color: Theme.p.hairline
+                            Rectangle {
+                                width: parent.width * better.row.percent / 100
+                                height: parent.height
+                                radius: height / 2
+                                color: Theme.p.accent
+                            }
                         }
-                    }
-                    Row {
-                        id: betterDo
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        PlainButton {
-                            objectName: "filmImprovedOpen_" + better.modelData.id
-                            visible: better.modelData.done
-                            iconName: "play"
-                            text: qsTr("Открыть в «Студии»")
-                            onClicked: Films.openImproved(better.modelData.id)
-                        }
-                        IconButton {
-                            objectName: "filmImprovedCancel_" + better.modelData.id
-                            visible: better.modelData.going
-                            iconName: "close"
-                            tip: qsTr("Отменить")
-                            onClicked: Visual.cancelJob(better.modelData.id)
+                        Row {
+                            id: betterDo
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            PlainButton {
+                                objectName: "filmImprovedOpen_" + better.row.id
+                                visible: better.row.done
+                                iconName: "play"
+                                text: qsTr("Открыть в «Студии»")
+                                onClicked: Films.openImproved(better.row.id)
+                            }
+                            IconButton {
+                                objectName: "filmImprovedCancel_" + better.row.id
+                                visible: better.row.going
+                                iconName: "close"
+                                tip: qsTr("Отменить")
+                                onClicked: Visual.cancelJob(better.row.id)
+                            }
                         }
                     }
                 }

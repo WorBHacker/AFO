@@ -15,7 +15,7 @@ TextEdit {
     selectionColor: Theme.p.selection
     selectedTextColor: Theme.p.text
     font.family: Theme.uiFont
-    font.pixelSize: 14
+    font.pixelSize: Theme.font.lg
     onLinkActivated: (link) => App.openLink(link)
     function reused() { deselect() }
     HoverHandler { cursorShape: prose.hoveredLink ? Qt.PointingHandCursor : Qt.IBeamCursor }

@@ -9,7 +9,7 @@ Column {
     property var tools: []
     property int rowIndex: -1
     property bool onScreen: true  // the chat's row is on the screen: a video plays only then
-    spacing: 2
+    spacing: Theme.gap.xxs
 
     // The calls live in a ListModel changed only where the list did: a result arriving or a click on one call
     // does not rebuild the others (each may hold thousands of characters of output).
@@ -64,7 +64,7 @@ Column {
             required property string picture
             required property string video
             width: calls.width
-            spacing: 4
+            spacing: Theme.gap.xs
 
             AbstractButton {
                 id: line
@@ -73,14 +73,29 @@ Column {
                 hoverEnabled: true
                 enabled: call.status !== "running"
                 onClicked: App.toggleTool(calls.rowIndex, call.index)
-                background: Rectangle { radius: 6; color: line.hovered ? Theme.p.item_hover : "transparent" }
+                background: Rectangle { radius: Theme.radius.md; color: line.hovered ? Theme.p.item_hover : "transparent" }
                 contentItem: Item {
+                    // a search going - the flashlight, a command - the fire in the hearth (Design.md, Д5.2)
+                    readonly property string scene: call.status !== "running" ? ""
+                                                    : call.icon === "search" ? "flashlight"
+                                                    : call.icon === "terminal" ? "fireplace" : ""
                     Icon {
                         x: 6
+                        visible: parent.scene === ""
                         anchors.verticalCenter: parent.verticalCenter
                         name: call.icon
                         size: 14
                         tint: Theme.p.muted
+                    }
+                    Scene {
+                        objectName: "toolScene"
+                        x: 5
+                        visible: parent.scene !== ""
+                        running: visible
+                        drawing: parent.scene || "flashlight"
+                        size: 16
+                        icon: call.icon
+                        anchors.verticalCenter: parent.verticalCenter
                     }
                     Text {
                         id: label
@@ -92,7 +107,7 @@ Column {
                         text: call.label
                         color: Theme.p.text_soft
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.font.md
                     }
                     Text {
                         x: label.x + label.width + 8
@@ -102,7 +117,7 @@ Column {
                         elide: Text.ElideRight
                         color: call.status === "error" ? Theme.p.error : Theme.p.faint
                         font.family: Theme.uiFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                     }
                     Icon {
                         anchors.right: parent.right
@@ -175,7 +190,7 @@ Column {
                 x: 28
                 width: parent.width - 28
                 height: Math.min(260, output.implicitHeight + 16)
-                radius: 6
+                radius: Theme.radius.md
                 color: Theme.p.code_bg
                 border.color: Theme.p.hairline
                 Flickable {
@@ -199,7 +214,7 @@ Column {
                         color: Theme.p.text_soft
                         selectionColor: Theme.p.selection
                         font.family: Theme.monoFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.font.sm
                     }
                 }
             }

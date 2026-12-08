@@ -2,6 +2,7 @@
 which project, answering from it, and the message following the answer - against a stand-in Bot API."""
 
 import asyncio
+import contextlib
 import html
 import json
 import re
@@ -157,6 +158,36 @@ def test_answering_from_the_phone(bot):
     assert api.sent()[-1]["text"] == "✅ Разрешено (с телефона)"
 
 
+def test_a_request_nobody_answered_says_so_without_naming_the_window(bot):
+    """Problem 156, step Ф1: the message under a request that ended said where it was answered - «(с телефона)», else
+    «(в приложении)» - and one the hub itself let go, unanswered (its run ended, the hub stopped), said «⌛ Не дождался
+    ответа (в приложении)»: as if somebody answered it in the window. Now such an end names no place; one answered in
+    the window still does."""
+    tg, api, db, queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+
+    async def scenario():
+        sub = tg._bus.subscribe(("approval.*",))
+        asked = (("pytest -q", "c1"), ("ruff check", None))
+        asks = [asyncio.create_task(queue.ask("run_command", {"command": command}, conversation_id=chat,
+                                              project_id="p1")) for command, chat in asked]  # fmt: skip
+        for _ in asks:
+            requested = await sub.queue.get()
+            await tg._send(requested.type, requested.payload)
+        await queue.expire("c1")  # its run ended: nobody answered it
+        decided = await sub.queue.get()
+        await tg._send(decided.type, decided.payload)
+        other = next(p for p in await queue.pending() if "ruff check" in json.dumps(p))
+        await queue.decide(other["id"], allow=False, by="app")  # answered in the window
+        decided = await sub.queue.get()
+        await tg._send(decided.type, decided.payload)
+        await asyncio.gather(*asks)
+
+    asyncio.run(scenario())
+    assert [m["text"] for m in api.sent()[2:]] == ["⌛ Не дождался ответа",  # the old code: «… (в приложении)»
+                                                   "⛔ Отклонено (в приложении)"]  # fmt: skip
+
+
 def test_polling_and_a_finished_run(bot):
     tg, api, db, _queue = bot
     code = db.call(telegram.new_link_code)
@@ -176,6 +207,45 @@ def test_polling_and_a_finished_run(bot):
     polls = [body for name, body in api.calls if name == "getUpdates"]
     assert polls[0]["offset"] == 0 and any(p["offset"] == 8 for p in polls[1:])  # the update is not read twice
     assert api.sent()[-1]["text"] == "Агент «Ревьюер»: готово"
+
+
+def test_an_unlinked_chat_takes_its_requests_messages_with_it(bot):
+    """Problem 156, step Ф2: unlinking the chat left `telegram.messages` - which message asks about which request - in
+    the database and in the bot's memory; a chat linked later had the old chat's message numbers edited in it at the
+    answer, and «✅ Разрешено (в приложении)» sent there under a message it never had. Now the unlinked chat takes
+    them with it: the bot hears `telegram.unlinked` (the window's «Отвязать») and forgets them, the database too."""
+    tg, api, db, queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+
+    async def until(what, what_for):
+        for _ in range(200):
+            if what():
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError(what_for)
+
+    async def scenario():
+        tg.start()
+        await asyncio.sleep(0.1)  # its first look, and it hears the bus
+        asking = asyncio.create_task(queue.ask("run_command", {"command": "pytest -q"}, conversation_id="c1",
+                                               project_id="p1"))  # fmt: skip
+        await until(lambda: len(api.sent()) == 1, "the request is not sent to the phone")
+        await until(lambda: db.call(lambda c: telegram._setting(c, telegram.MESSAGES_KEY)), "its message not kept")
+        db.call(telegram.unlink)  # as DELETE /v1/connections/telegram/link does
+        await tg._bus.publish("telegram.unlinked", {})
+        await asyncio.sleep(0.2)
+        db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, 5151))  # another chat linked
+        [asked] = await queue.pending()
+        await queue.decide(asked["id"], allow=True, by="app")  # answered in the window
+        await asking
+        await asyncio.sleep(0.3)
+        await tg.stop()
+
+    asyncio.run(scenario())
+    assert api.sent("editMessageReplyMarkup") == []  # the old code: message 101 edited in chat 5151
+    assert [m["chat_id"] for m in api.sent()] == [CHAT]  # the old code: «✅ Разрешено (в приложении)» to 5151
+    assert db.call(lambda c: telegram._setting(c, telegram.MESSAGES_KEY)) is None
+    assert tg._messages == {}
 
 
 def test_a_dropped_connection_is_logged_by_its_kind_and_repeats_as_one_line(bot, monkeypatch, caplog):
@@ -276,6 +346,238 @@ def test_the_users_words_and_the_quiet_hours(bot):
     assert said.payload == {"text": "Пришли сводку"}
     texts = [m["text"] for m in api.sent()]
     assert texts == ["<b>Агент сообщает</b>\nСводка готова"]
+
+
+def test_what_waited_the_night_outlives_a_dropped_connection(bot, caplog):
+    """The settings' audit (Н37): in the morning the night's list was taken out before sending - the first network
+    error lost all of it, requests for approval too. Each goes now and leaves the list only once sent; on a network
+    error the rest wait for the next event or minute, and a message Telegram itself refuses is not held up by. Beside
+    it («рядом» 1 of the check): the agent's question answered in the window at night is not sent in the morning, as an
+    answered request is not."""
+    tg, api, db, _queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+    night = {"quiet": True}
+
+    async def quiet():
+        return "08:00" if night["quiet"] else None
+
+    tg._quiet = quiet
+    drops = [httpx.ConnectError("refused")]
+    answer = api.handler
+
+    def flaky(request):
+        if request.url.path.endswith("/sendMessage"):
+            if drops:
+                raise drops.pop(0)
+            if "Отвергнутое" in json.loads(request.content)["text"]:
+                return httpx.Response(400, json={"ok": False, "error_code": 400,
+                                                 "description": "Bad Request: can't parse entities"})  # fmt: skip
+        return answer(request)
+
+    tg._http = httpx.AsyncClient(transport=httpx.MockTransport(flaky))
+
+    async def scenario():
+        sub = tg._bus.subscribe(("run.*",))
+        for kind, payload in (("run.notice", {"run_id": "r1", "text": "Первое"}),
+                              ("run.question", {"run_id": "r1", "id": "q1", "question": "Какой порт?"}),
+                              ("run.notice", {"run_id": "r1", "text": "Отвергнутое"}),
+                              ("run.notice", {"run_id": "r1", "text": "Второе"}),
+                              ("run.answered", {"run_id": "r1", "id": "q1", "by": "app"})):  # fmt: skip
+            await tg._bus.publish(kind, payload)
+            assert await tg._hold(await sub.queue.get()) is True  # at night: held, or its question taken back
+        night["quiet"] = False
+        with contextlib.suppress(httpx.HTTPError):
+            await tg._hold(None)  # morning: the connection drops at the first
+        await tg._hold(None)  # the next minute
+
+    with caplog.at_level("WARNING", logger="hub.telegram"):
+        asyncio.run(scenario())
+    assert [m["text"] for m in api.sent()] == ["<b>Агент сообщает</b>\nПервое", "<b>Агент сообщает</b>\nВторое"]
+    said = [r.getMessage() for r in caplog.records if r.name == "hub.telegram"]
+    assert said == ["telegram: the night's run.notice not sent, 3 wait for the next try: ConnectError: refused",
+                    "telegram: Telegram refused the night's run.notice, dropped: sendMessage: Bad Request: can't parse "
+                    "entities"]  # fmt: skip
+
+
+def test_what_waited_the_night_outlives_a_restart(bot):
+    """N3: the night's list lived in the hub's memory only - the hub started again at night (an update, Windows'
+    own restart) lost it: the agent's words, its questions, requests for approval. It is kept in the database now and
+    goes in the morning from the hub started again, once; a request the stopped hub let go - nobody waits for its
+    answer - is not sent."""
+    tg, api, db, queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+    night = {"quiet": True}
+
+    async def quiet():
+        return "08:00" if night["quiet"] else None
+
+    def again():  # the hub started again: a bot of its own, the same database
+        return telegram.TelegramBot(db, tg._bus, ApprovalQueue(db, tg._bus), tg._store, http=tg._http,
+                                    api="https://bot.test", quiet=quiet)  # fmt: skip
+
+    async def scenario():
+        tg._quiet = quiet
+        sub = tg._bus.subscribe(("approval.*", "run.*"))
+        ask = asyncio.create_task(queue.ask("run_command", {"command": "pytest -q"}, conversation_id="c1",
+                                            project_id="p1"))  # fmt: skip
+        assert await tg._hold(await sub.queue.get()) is True  # requested at night: held
+        await tg._bus.publish("run.notice", {"run_id": "r1", "text": "Сводка готова"})
+        assert await tg._hold(await sub.queue.get()) is True
+        await queue.release()  # the hub stops: its open request is let go (its bot no longer hears it)
+        await ask
+        night["quiet"] = False
+        assert await again()._hold(None) is False  # morning, the hub started again: what waited goes
+        assert await again()._hold(None) is False  # and once only
+
+    asyncio.run(scenario())
+    assert [m["text"] for m in api.sent()] == ["<b>Агент сообщает</b>\nСводка готова"]  # the old code: nothing
+
+
+def test_a_request_let_go_by_a_restart_loses_its_buttons_on_the_phone(bot):
+    """«План доделок», П16: which message asks about which request lived in the bot's memory only. A request sent to
+    the phone, then let go at the hub's stop (expired), kept «Разрешить / Отклонить» after the restart - nothing edited
+    it, a press said only «уже ответили». Now the map is kept in the database: the bot started again takes its buttons
+    away at its first look and says how it ended, as an answer does; once. One still asked stays known."""
+    tg, api, db, queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+
+    def again():  # the hub started again: a bot of its own, the same database
+        return telegram.TelegramBot(db, tg._bus, ApprovalQueue(db, tg._bus), tg._store, http=tg._http,
+                                    api="https://bot.test")  # fmt: skip
+
+    async def scenario():
+        sub = tg._bus.subscribe(("approval.requested",))
+        asks = [asyncio.create_task(queue.ask("run_command", {"command": command}, conversation_id="c1",
+                                              project_id="p1")) for command in ("pytest -q", "ruff check")]  # fmt: skip
+        for _ in asks:
+            event = await sub.queue.get()
+            await tg._send(event.type, event.payload)  # by day: sent, with its buttons
+        await tg.stop()
+        second = next(p for p in await queue.pending() if "ruff check" in json.dumps(p))
+        await queue.release()  # the hub stops: its open requests are let go - its bot no longer hears it
+        await asyncio.gather(*asks)
+        db.call(lambda c: c.execute("UPDATE approvals SET status = 'pending' WHERE id = ?", (second["id"],)))
+        assert await again()._hold(None) is False  # the hub started again: its bot's first look
+        assert await again()._hold(None) is False  # and once only
+        return second
+
+    second = asyncio.run(scenario())
+    # the BotAPI numbers its messages from 101, in the order sent
+    message_id = 101 + next(i for i, m in enumerate(api.sent()[:2]) if "pytest" in m["text"])
+    edits = api.sent("editMessageReplyMarkup")
+    assert edits == [{"chat_id": CHAT, "message_id": message_id, "reply_markup": {"inline_keyboard": []}}]  # old: []
+    said = api.sent()[2:]
+    assert [(m["text"], m["reply_parameters"]) for m in said] == [
+        ("⌛ Не дождался ответа", {"message_id": message_id})]  # fmt: skip
+    kept = db.call(lambda c: telegram._setting(c, telegram.MESSAGES_KEY))
+    assert list(kept) == [second["id"]]  # still asked: its answer will be shown under its message
+
+
+def test_a_held_question_nobody_waits_for_is_not_sent(bot):
+    """«План доделок», П17: the agent's question held for the morning - kept through a restart - went in the morning
+    though nobody waited for its answer any more: its run ended, or the hub's stop let it go (`run_questions` says
+    'expired'; no `run.answered` is said of that). As a held request let go is dropped (N3), so is such a question;
+    one still asked goes."""
+    tg, api, db, _queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+    night = {"quiet": True}
+
+    async def quiet():
+        return "08:00" if night["quiet"] else None
+
+    def again():  # the hub started again: a bot of its own, the same database
+        return telegram.TelegramBot(db, tg._bus, ApprovalQueue(db, tg._bus), tg._store, http=tg._http,
+                                    api="https://bot.test", quiet=quiet)  # fmt: skip
+
+    for qid in ("q1", "q2"):  # as the agent asks (autonomous.ask_question): its row, then the event
+        db.call(lambda c, qid=qid: c.execute("INSERT INTO run_questions (id, conversation_id, question) VALUES"
+                                             " (?, 'c1', ?)", (qid, f"Какой порт ({qid})?")))  # fmt: skip
+
+    async def scenario():
+        tg._quiet = quiet
+        sub = tg._bus.subscribe(("run.*",))
+        for qid in ("q1", "q2"):
+            await tg._bus.publish("run.question", {"run_id": "c1", "id": qid, "question": f"Какой порт ({qid})?",
+                                                   "options": None})  # fmt: skip
+            assert await tg._hold(await sub.queue.get()) is True  # at night: held
+        # the run of q1 ended (autonomous.expire_all): nobody can answer it now - and nothing is said of it
+        db.call(lambda c: c.execute("UPDATE run_questions SET status = 'expired' WHERE id = 'q1'"))
+        night["quiet"] = False
+        assert await again()._hold(None) is False  # morning, the hub started again: what waited goes
+
+    asyncio.run(scenario())
+    texts = [m["text"] for m in api.sent()]
+    assert texts == ["<b>Агент спрашивает (ответ — в окне AFO)</b>\nКакой порт (q2)?"], texts  # the old code: q1 too
+    assert db.call(lambda c: telegram._setting(c, telegram.HELD_KEY)) == []
+
+
+def test_what_was_not_sent_by_day_waits_for_the_next_try(bot, caplog):
+    """The internal errors' audit, ВО112, the part left after Н37: by day - no quiet hours, nothing held - a message
+    that failed passingly (the network, Telegram's 429 or 5xx) was logged «not sent» and gone; a request for approval
+    with it, and the agent waited for an answer no phone was asked. Now it joins the held list and goes at the next
+    event or minute, before it; a request answered in the window meanwhile is dropped from the list."""
+    tg, api, db, queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+    busy, tries = [2], []
+    answer = api.handler
+
+    def flaky(request):
+        if request.url.path.endswith("/sendMessage"):
+            tries.append(json.loads(request.content)["text"])
+            if busy[0]:
+                busy[0] -= 1
+                return httpx.Response(429, json={"ok": False, "error_code": 429, "parameters": {"retry_after": 1},
+                                                 "description": "Too Many Requests: retry after 1"})  # fmt: skip
+        return answer(request)
+
+    tg._http = httpx.AsyncClient(transport=httpx.MockTransport(flaky))
+
+    async def until(condition):
+        for _ in range(250):
+            if condition():
+                return
+            await asyncio.sleep(0.02)
+
+    async def scenario():
+        following = asyncio.create_task(tg._follow())
+        await asyncio.sleep(0.1)
+        asks = [asyncio.create_task(queue.ask("run_command", {"command": "pytest -q"}, conversation_id="c1",
+                                              project_id="p1"))]  # fmt: skip
+        await until(lambda: len(tries) == 1)  # Telegram: too many requests
+        asks.append(asyncio.create_task(queue.ask("run_command", {"command": "ruff check"}, conversation_id="c1",
+                                                  project_id="p1")))  # fmt: skip
+        await until(lambda: len(tries) == 2)  # the first again, too many again: the second waits behind it
+        second = next(p for p in await queue.pending() if "ruff check" in json.dumps(p))
+        await queue.decide(second["id"], allow=False, by="app")  # answered in the window: never sent
+        await tg._bus.publish("run.notice", {"run_id": "r1", "text": "Сводка готова"})
+        await until(lambda: len(api.sent()) == 2)
+        for pending in await queue.pending():
+            await queue.decide(pending["id"], allow=True, by="app")
+        await asyncio.gather(*asks)
+        following.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await following
+
+    with caplog.at_level("WARNING", logger="hub.telegram"):
+        asyncio.run(scenario())
+    texts = [m["text"] for m in api.sent()]
+    assert len(texts) >= 2 and "pytest -q" in texts[0], texts  # on the old code: the notice only
+    assert texts[1] == "<b>Агент сообщает</b>\nСводка готова"
+    assert not any("ruff check" in text for text in tries[1:]), tries
+    said = [r.getMessage() for r in caplog.records if r.name == "hub.telegram"]
+    assert said[0].startswith("telegram: approval.requested not sent, 1 wait for the next try: Refused"), said
+
+
+def test_a_finished_runs_long_name_is_cut(bot):
+    """The internal errors' audit, «Мельче» beside ВО112: a finished run's profile name went whole - a profile's
+    name has no limit, and Telegram refused the message as too long."""
+    tg, api, db, _queue = bot
+    db.call(lambda c: telegram._set(c, telegram.CHAT_KEY, CHAT))
+    asyncio.run(tg._send("run.finished", {"run": {"profile_name": "Ревьюер " * 1000, "status": "done"}}))
+    assert api.refused == []  # on the old code: refused, «message is too long»
+    (sent,) = api.sent()
+    assert sent["text"].startswith("Агент «Ревьюер Ревьюер") and "полностью — в окне AFO" in sent["text"]
+    assert sent["text"].endswith("»: готово") and seen_length(sent["text"]) < 300
 
 
 def test_a_long_request_reaches_the_phone(bot):

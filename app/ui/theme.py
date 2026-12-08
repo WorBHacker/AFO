@@ -1,4 +1,4 @@
-"""The theme for QML (D36): the current palette as a colour map, the mode, the fonts.
+"""The theme for QML (D36): the current palette as a colour map, the mode, the fonts, the sizes and the moves.
 
 "system" follows Windows and switches with it; "light" and "dark" are fixed and are also told to Qt, so the
 window's native parts (its frame, scroll gestures) match. Message HTML carries colours inside it, so whoever
@@ -8,15 +8,35 @@ shows HTML listens to `changed` and renders again.
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import asdict
 from pathlib import Path
 
 from PySide6.QtCore import Property, QObject, Qt, Signal, Slot
 from PySide6.QtGui import QFontDatabase, QGuiApplication
+from PySide6.QtQuick import QQuickWindow
 
 from .. import palette
 
 MODES = ["system", "light", "dark"]
+# moves (Design.md, Д1.5): "system" - as Windows says, "on", "off" - nothing moves; app.ini's ui/motion, read at the
+# start and changed from «Настройки → Вид» (Д2.3) - at once, the window is not opened again
+MOTIONS = ["system", "on", "off"]
+SPI_GETCLIENTAREAANIMATION = 0x1042
+
+
+def system_animates() -> bool:
+    """Windows' «Анимация в Windows» (Специальные возможности → Визуальные эффекты): off is the person asking for less
+    motion. Elsewhere yes - a Mac's own setting is the Mac branch's."""
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    from ctypes import wintypes
+
+    found = wintypes.BOOL(True)
+    if not ctypes.windll.user32.SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, ctypes.byref(found), 0):
+        return True
+    return bool(found.value)
 
 
 def qml_colour(value: str) -> str:
@@ -30,6 +50,13 @@ def qml_colour(value: str) -> str:
 
 def qml_palette(p: palette.Palette) -> dict:
     return {k: qml_colour(v) if isinstance(v, str) else v for k, v in asdict(p).items() if not isinstance(v, tuple)}
+
+
+def constants(name: str, values: dict[str, int], parent: QObject) -> QObject:
+    """A QObject whose constant int properties are these values (Д0.2): QML reads `Theme.radius.md` as a property - a
+    third quicker than a key of a map, and an item takes several of them (3000 Texts: 38 ms against 44)."""
+    properties = {key: Property(int, lambda _self, value=value: value, constant=True) for key, value in values.items()}
+    return type(name, (QObject,), properties)(parent)
 
 
 FONT_DIR = Path(__file__).with_name("fonts")
@@ -54,12 +81,21 @@ def pick_font(families: list[str]) -> str:
 
 class Theme(QObject):
     changed = Signal()
+    motionChanged = Signal()
 
-    def __init__(self, mode: str = "system", parent=None):
+    def __init__(self, mode: str = "system", motion: str = "system", parent=None):
         super().__init__(parent)
         self._mode = mode if mode in MODES else "system"
         self._ui_font = pick_font(palette.UI_FONTS)
         self._mono_font = pick_font(palette.MONO_FONTS)
+        self._sizes = {kind: constants(f"Sizes_{kind}", values, self) for kind, values in palette.SIZES.items()}
+        # both sets of moves made once: a change of the setting hands QML the other (its sizes stay constants)
+        still = constants("Sizes_still", dict.fromkeys(palette.MOVES, 0), self)
+        self._moves = {False: self._sizes["move"], True: still}
+        self._motion = ""
+        self._set_motion(motion)
+        # what draws the window, chosen before it (app/ui/graphics.py): not the processor - graphics
+        self._effects = QQuickWindow.sceneGraphBackend() != "software"
         QGuiApplication.styleHints().colorSchemeChanged.connect(self._system_changed)
         self._apply()
 
@@ -75,6 +111,17 @@ class Theme(QObject):
         self._colours = qml_palette(chosen)
         self.changed.emit()
 
+    def _set_motion(self, motion: str) -> None:
+        self._motion = motion if motion in MOTIONS else "system"
+        self._still = self._motion == "off" or (self._motion != "on" and not system_animates())
+        self._sizes["move"] = self._moves[self._still]
+
+    @Slot(str)
+    def setMotion(self, motion: str) -> None:
+        if motion in MOTIONS and motion != self._motion:
+            self._set_motion(motion)
+            self.motionChanged.emit()
+
     def _system_changed(self, _scheme) -> None:
         if self._mode == "system":
             self._apply()
@@ -88,6 +135,16 @@ class Theme(QObject):
     @Property("QVariantMap", notify=changed)
     def p(self) -> dict:
         return self._colours
+
+    @Property(list, notify=changed)
+    def rainbow(self) -> list:
+        """The living elements' many colours, pink to violet (palette.Palette.rainbow)."""
+        return list(palette.current().rainbow)
+
+    @Property(list, notify=changed)
+    def prism(self) -> list:
+        """The glowing figure's light: warm, haze, cool, violet, cyan (palette.Palette.prism)."""
+        return list(palette.current().prism)
 
     @Property(str, notify=changed)
     def mode(self) -> str:
@@ -104,3 +161,46 @@ class Theme(QObject):
     @Property(str, constant=True)
     def monoFont(self) -> str:
         return self._mono_font
+
+    # the sizes by name (palette.SIZES): Theme.radius.md, Theme.font.sm, Theme.gap.md, Theme.move.fast,
+    # Theme.window.wide
+    @Property(QObject, constant=True)
+    def radius(self) -> QObject:
+        return self._sizes["radius"]
+
+    @Property(QObject, constant=True)
+    def font(self) -> QObject:
+        return self._sizes["font"]
+
+    @Property(QObject, constant=True)
+    def gap(self) -> QObject:
+        return self._sizes["gap"]
+
+    @Property(QObject, constant=True)
+    def window(self) -> QObject:
+        return self._sizes["window"]
+
+    @Property(QObject, notify=motionChanged)
+    def move(self) -> QObject:
+        return self._sizes["move"]
+
+    @Property("QVariantMap", constant=True)
+    def spring(self) -> dict:
+        """Theme.spring.soft.spring, Theme.spring.bouncy.damping (palette.SPRINGS, Д10.0)."""
+        return palette.SPRINGS
+
+    @Property(bool, notify=motionChanged)
+    def still(self) -> bool:
+        """Less motion asked: every move is 0 ms, and a scene (Scene.qml) stands on its frame."""
+        return self._still
+
+    @Property(bool, constant=True)
+    def effects(self) -> bool:
+        """Drawn by graphics, not by the processor (Design.md, Д7.1): what only graphics draws comes so - a video by
+        Qt's VideoOutput (Д6.8), later the live glass. One for the run: the drawing is chosen before the window."""
+        return self._effects
+
+    @Property(str, notify=motionChanged)
+    def motion(self) -> str:
+        """The setting itself: system, on, off."""
+        return self._motion

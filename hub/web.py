@@ -104,10 +104,11 @@ def _local(address: str) -> bool:
     )
 
 
-def addresses(host: str) -> list[str]:
+def addresses(host: str, tool: str = "the web tool") -> list[str]:
     """Where a request to the host may go: the addresses its name resolves to, looked up once. This computer or its
-    local network - by name or by any of its addresses - is refused."""
-    refused = f"{host} is this computer or its local network: the web tool does not go there"
+    local network - by name or by any of its addresses - is refused; `tool` - who refuses, in the words the model
+    reads (an agent's http_request goes by the same rule: the agents' audit, #2)."""
+    refused = f"{host} is this computer or its local network: {tool} does not go there"
     if host == "localhost" or host.endswith(LOCAL_NAMES):
         raise ToolError(refused)
     try:
@@ -120,18 +121,21 @@ def addresses(host: str) -> list[str]:
     return found
 
 
+def pinned(http: httpx.AsyncClient, method: str, url: str, address: str, **more: Any) -> httpx.Request:
+    """The request to `url` that goes to `address` - one of the host's checked addresses (`addresses`), so a name
+    that answers another address the next time it is asked leads nowhere else. The name rides in Host and, over
+    https, in SNI - the certificate is checked against it, not against the address."""
+    target = httpx.URL(url)
+    headers = {**(more.pop("headers", None) or {}), "Host": target.netloc.decode("ascii")}
+    return http.build_request(method, target.copy_with(host=address), headers=headers,
+                              extensions={"sni_hostname": target.raw_host.decode("ascii")}, **more)  # fmt: skip
+
+
 @asynccontextmanager
 async def _get(http: httpx.AsyncClient, url: str, found: list[str]) -> AsyncIterator[httpx.Response]:
-    """GET to the first of the checked addresses that connects. The name rides in Host and, over https, in SNI - the
-    certificate is checked against it, not against the address."""
-    target = httpx.URL(url)
+    """GET to the first of the checked addresses that connects (`pinned`)."""
     for address in found:
-        request = http.build_request(
-            "GET",
-            target.copy_with(host=address),
-            headers={"Host": target.netloc.decode("ascii")},
-            extensions={"sni_hostname": target.raw_host.decode("ascii")},
-        )
+        request = pinned(http, "GET", url, address)
         try:
             response = await http.send(request, stream=True)
         except httpx.ConnectError:

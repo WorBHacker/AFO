@@ -3,14 +3,15 @@ writes the storyboard - the scenes, each with its words and its prompt; the Stud
 after another, a scene going on from the last frame of the one before; ffmpeg joins them into one MP4.
 
 A film and its scenes are rows (films, film_scenes); a scene's clip is a job of the Studio (visual_jobs). The files
-lie in data/media: the photo (film-<id>-photo.png), the clips (their jobs'), the joined film (film-<id>-<x>.mp4, a
-new name each time it is joined) - the cleanup of old pictures leaves them alone while the film is there (`kept`,
-hub/retention.py).
+lie in data/media: the photo (film-<id>-photo-<x>.png, a new name each time it is changed), the clips (their jobs'),
+the joined film (film-<id>-<x>.mp4, a new name each time it is joined) - the cleanup of old pictures leaves them
+alone while the film is there (`kept`, hub/retention.py).
 
 The look (stage 51): each scene filmed is shown to the director's model - six frames of the take and the product's
 photo; a take with a plain fault (the wrong product, no motion, parts out of number or place, distortions, drifted
 colours, not the scene) is filmed anew by the prompt the look writes - twice a scene at most, within the shooting's
-own limits. A look that does not come out stops no film.
+own limits. A look that does not come out stops no film; (М4) one the model says nothing of in time, or not in the
+form asked, leaves that scene alone not looked at - two such in a row, the rest.
 
 Sound (stage 52): a film whose video model films with sound (hub/visual.py) has its own switch; the director is
 asked what is heard in each scene, a scene is filmed with it, and the joined film keeps the scenes' sound.
@@ -39,6 +40,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -46,6 +48,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import threading
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -141,7 +144,9 @@ FILM_FIELDS = ("idea", "seconds", "shape", "photo", "director", "model_id", "sta
                "tokens", "cost_usd", "checks", "checking", "sound", "voice", "music", "music_words",
                "music_file")  # fmt: skip
 SCENE_FIELDS = ("mode", "words", "prompt", "frames", "seed", "job_id", "status", "error", "cfg", "tries", "verdict",
-                "reason", "sound_words", "say", "heard", "speaks", "lips")  # fmt: skip
+                "reason", "sound_words", "say", "heard", "speaks", "lips", "before")  # fmt: skip
+# («мелочи» С9) what of a scene's take before a new one is kept in its row (`before`, JSON) and given back
+BEFORE = ("status", "job_id", "heard", "tries", "verdict", "reason")
 UNLOOKED = {"cfg": None, "tries": 0, "verdict": "", "reason": ""}  # a scene the look has said nothing of (51.1)
 
 
@@ -164,7 +169,7 @@ def _film(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
         "LEFT JOIN visual_jobs j ON j.id = s.job_id WHERE s.film_id = ? ORDER BY s.n", (row["id"],),
     ).fetchall()  # fmt: skip
     # (57.4) `lips`: {job, key} of the clip with its lips made - JSON as `heard` is
-    listed = [{k: s[k] for k in s.keys() if k != "film_id"} | {"heard": heard_of(s["heard"]),  # noqa: SIM118
+    listed = [{k: s[k] for k in s.keys() if k not in ("film_id", "before")} | {"heard": heard_of(s["heard"]),  # noqa: SIM118
               "speaks": bool(s["speaks"]), "lips": heard_of(s["lips"])} for s in scenes]  # fmt: skip
     # (54.5) its joined video improved: the Studio's jobs, the newest first
     improved = [dict(j) | {"enhance": json.loads(j["enhance"])} for j in conn.execute(
@@ -186,13 +191,17 @@ def films(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str, Any]]:
     return [_film(conn, row) for row in rows]
 
 
+def new_film_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
 def new_film(conn: sqlite3.Connection, *, idea: str, seconds: int, shape: str = "wide", photo: str = "",
              director: str = "", model_id: str = "", checks: bool = True, sound: bool = True, voice: str = "",
-             music: str = "", music_words: str = "") -> dict[str, Any]:  # fmt: skip
+             music: str = "", music_words: str = "", film_id: str | None = None) -> dict[str, Any]:  # fmt: skip
     """A film begun: a draft, no scenes yet. `checks` (51.1) - its scenes are looked at once filmed; `sound` (52.6)
     - they are filmed with sound, when the video model films it; `voice` (53.3) - the narrator's, '' - none;
-    `music` (53.4) - '' none, 'made' by `music_words`."""
-    film_id = uuid.uuid4().hex[:12]
+    `music` (53.4) - '' none, 'made' by `music_words`. `film_id`: chosen beforehand - its photo is kept under it."""
+    film_id = film_id or new_film_id()
     conn.execute(
         "INSERT INTO films (id, idea, seconds, shape, photo, director, model_id, checks, sound, voice, music, "
         "music_words) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -231,6 +240,19 @@ def update_scene(conn: sqlite3.Connection, film_id: str, n: int, **fields: Any) 
     conn.execute("UPDATE films SET updated_at = ? WHERE id = ?", (utc_now(), film_id))
 
 
+def improved(conn: sqlite3.Connection, film_id: str) -> tuple[tuple[str, ...], set[str]]:
+    """The film's improved videos («Улучшить…», 54.5), as a new join must leave them (the Studio's audit, А3): how
+    their files' names begin - `film-<film>-<job>`, the video and its poster - and, of those that wait or go on, the
+    names of the joined videos they are made from."""
+    starts, sources = [], set()
+    rows = conn.execute("SELECT id, status, enhance FROM visual_jobs WHERE film_id = ?", (film_id,)).fetchall()
+    for job_id, status, how in rows:
+        starts.append(f"film-{film_id}-{job_id}")
+        if status in visual.LIVE and how:
+            sources.add(str(json.loads(how).get("source") or ""))
+    return tuple(starts), sources
+
+
 def delete_film(conn: sqlite3.Connection, film_id: str) -> None:
     """The film and its scenes gone; its files stay until the cleanup of old pictures comes to them."""
     conn.execute("DELETE FROM films WHERE id = ?", (film_id,))
@@ -242,6 +264,15 @@ class DirectorError(Exception):
     def __init__(self, message: str, status: int = 409):
         super().__init__(message)
         self.status = status
+
+
+def _within(text: Any, limit: int) -> str:
+    """A scene's text written by hand, its spaces made single. («Мелочи» С6) One longer than the hub keeps is refused
+    in words: it was cut to `limit` without a word - the request took more - and the person's line lost its end."""
+    said = " ".join(str(text).split())
+    if len(said) > limit:
+        raise DirectorError(tr("слишком длинно: не больше {count} знаков", count=limit), 422)
+    return said
 
 
 def role_model(conn: sqlite3.Connection) -> str | None:
@@ -327,6 +358,12 @@ def reader(*, clip: dict[str, Any], modes: list[str], photo: bool, seconds: int,
 LOOK_FRAMES = 6  # of a scene shown to the look, evenly from its first to its last: what changes between them
 LOOK_SIDE = 768  # their longer side, points: a scene's own size or near it - small parts are told one from another
 LOOK_TIMEOUT_S = 120.0  # one answer of the look's
+# (М4, the live check of 2026-12-07: qwen27b on this computer wrote 5709 pieces of reasoning over one scene and did not
+# answer in LOOK_TIMEOUT_S) a director on this computer thinks less, and its answer is cut at this length - llama.cpp
+# counts the reasoning in it; a cloud one is asked as the judge asks
+LOOK_EFFORT = "low"
+LOOK_TOKENS = 4096
+LOOK_MISSES = 2  # scenes in a row the look said nothing of in time or in the form asked: the rest are not looked at
 RETAKES = 2  # times the look has one scene filmed anew
 LOOK_USD = 0.5  # what the looks of one shooting may cost
 CFG_ROOM = 2.0  # how far from the video model's own guidance the look may go
@@ -430,6 +467,16 @@ def look_reader(cfg: tuple[float, float, float] | None) -> Callable[[str], dict[
     return read
 
 
+def unlooked(missed: list[int], why: str) -> str:
+    """(М4) The film's words of the scenes its look said nothing of while the others were looked at - '' none - and
+    why, as of the last of them."""
+    if not missed:
+        return ""
+    if len(missed) == 1:
+        return tr("сцена {n} не проверена: {error}", n=missed[0], error=why)
+    return tr("сцены {scenes} не проверены: {error}", scenes=", ".join(map(str, missed)), error=why)
+
+
 def _stale_after(conn: sqlite3.Connection, film_id: str, n: int) -> None:
     """Scene `n` has been filmed anew: the filmed scenes that go on from it - the chain of «продолжение» and
     «к фото» right after it - began with a frame that is no more: stale."""
@@ -447,7 +494,26 @@ def kept(conn: sqlite3.Connection) -> set[str]:
     names = {f"film-{row[0]}" for row in conn.execute("SELECT id FROM films")}
     lipped = {str(heard_of(row[0]).get("job") or "") for row in conn.execute(
         "SELECT lips FROM film_scenes WHERE lips != ''")} - {""}  # (57.4) the clips with their lips made  # fmt: skip
-    return names | lipped | {row[0] for row in conn.execute("SELECT job_id FROM film_scenes WHERE job_id IS NOT NULL")}
+    # («мелочи» С9) a scene's take before the new one being filmed: given back if that one does not come out
+    before = {str(heard_of(row[0]).get("job_id") or "") for row in conn.execute(
+        "SELECT before FROM film_scenes WHERE before != ''")} - {""}  # fmt: skip
+    clips = {row[0] for row in conn.execute("SELECT job_id FROM film_scenes WHERE job_id IS NOT NULL")}
+    return names | lipped | before | clips
+
+
+def one_at_a_time(method: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    """A film's change, one at a time for a film - from the look at its status to the status written (the Studio's
+    audit, Б19: «a film has no queue»). A film at work refuses another by its status - and the status was looked at,
+    other things were awaited (the video model, the pieces of sound, a file of music copied), and only then written:
+    two «Снять» or two «Собрать» in the same instant both began, and a change begun before «Собрать» landed in the
+    middle of the join. What goes on in the background after the status is written is not held."""
+
+    @functools.wraps(method)
+    async def held(self: Director, film_id: str, *args: Any, **kwargs: Any) -> Any:
+        async with self._locks.setdefault(film_id, asyncio.Lock()):
+            return await method(self, film_id, *args, **kwargs)
+
+    return held
 
 
 class Director:
@@ -465,10 +531,20 @@ class Director:
         self.media = studio.media
         self._stops: dict[str, asyncio.Event] = {}  # «Стоп» of a film's question or filming
         self._tasks: dict[str, asyncio.Task] = {}  # the films at work in the background: written, shot, joined
+        self._locks: dict[str, asyncio.Lock] = {}  # a film's change, one at a time (`one_at_a_time`)
+        self._waits_chat: set[str] = set()  # («доделки», after П11) films whose sound waits for a local answer
+
+    def shown(self, found: dict[str, Any]) -> dict[str, Any]:
+        """A film as the window is told it and reads it: its row and («доделки», after П11) `waits` - "chat" while its
+        sound waits for a local chat's answer to end before the models are unloaded; "" - nothing. It said «делаю
+        звук и склеиваю ролик…» all the while."""
+        return found | {"waits": "chat" if found.get("id") in self._waits_chat else ""}
 
     async def start(self) -> int:
         """Films a stopped hub left being written, shot or joined are ready again - the scenes not filmed are
-        «not filmed»: «Продолжить» goes on from them. How many."""
+        «not filmed»: «Продолжить» goes on from them. How many. («Мелочи» С9) A scene that was being filmed anew has
+        its take before back (`before`), when its clip is here - as `_take` gives it back to a take that does not
+        come out."""
 
         def mend(conn: sqlite3.Connection) -> int:
             left = [
@@ -478,14 +554,33 @@ class Director:
                 has = conn.execute("SELECT 1 FROM film_scenes WHERE film_id = ?", (film_id,)).fetchone()
                 update_film(conn, film_id, status="ready" if has else "draft", checking=0,
                             error=tr("хаб перезапускался — «Продолжить» снимет то, что не снято"))  # fmt: skip
-            conn.execute("UPDATE film_scenes SET status = 'new', error = '' WHERE status = 'filming'")
+            self._unfilming(conn)
             return len(left)
 
         return await self._db.acall(mend)
 
+    def _unfilming(self, conn: sqlite3.Connection, film_id: str | None = None) -> None:
+        """The scenes left «filming» - of this film, or of every film -, when no shooting goes on for them: a hub that
+        stopped (`start`), a shooting that failed inside («доделки» П10, `_shoot`). One being filmed anew has its take
+        before back (`before`), when its clip is here - as `_take` gives it back to a take that does not come out; the
+        others are «not filmed»; `before` is cleared."""
+        only, args = (" AND film_id = ?", (film_id,)) if film_id is not None else ("", ())
+        for scene in conn.execute("SELECT film_id, n, before FROM film_scenes WHERE status = 'filming' AND "
+                                  "before != ''" + only, args).fetchall():  # fmt: skip
+            was = heard_of(scene["before"])
+            clip = None
+            with contextlib.suppress(ValueError):  # a row that cannot be read: the scene is «not filmed»
+                clip = visual.job(conn, str(was.get("job_id") or ""))
+            if clip is not None and self._studio.file(clip) is not None:
+                update_scene(conn, scene["film_id"], scene["n"], **{k: was[k] for k in BEFORE if k in was},
+                             error="")  # fmt: skip
+        conn.execute("UPDATE film_scenes SET status = 'new', error = '' WHERE status = 'filming'" + only, args)
+        conn.execute("UPDATE film_scenes SET before = '' WHERE before != ''" + only, args)
+
     async def close(self) -> None:
-        """The hub stops: a film's question is let go, the film being shot is stopped, its scene's job with it; a
-        film being joined is left - ffmpeg ends by itself, and `start` puts the film right."""
+        """The hub stops: a film's question is let go, the film being shot is stopped, its scene's job with it, and
+        a film being joined - ffmpeg killed (С8); what is not stopped so is cancelled, and `start` puts the film
+        right."""
         for film_id, task in list(self._tasks.items()):
             if (stop := self._stops.get(film_id)) is not None:
                 stop.set()
@@ -502,6 +597,7 @@ class Director:
 
         found = await self._db.acall(write)
         if found is not None:
+            found = self.shown(found)
             await self._bus.publish("film.changed", {"film": found}, persist=False)
         return found
 
@@ -523,7 +619,10 @@ class Director:
             raise DirectorError(str(exc), exc.status) from None
 
     async def _keep_photo(self, film_id: str, data: bytes) -> str:
-        name = f"{datetime.now(UTC):%Y-%m}/film-{film_id}-photo.png"
+        """The product's photo beside the film: film-<id>-photo-<x>.png. («Доделки» П8) A new name each time: one name
+        a month was written over the old photo before the film's row - a change that failed after it left the film
+        with the new picture under the old name."""
+        name = f"{datetime.now(UTC):%Y-%m}/film-{film_id}-photo-{uuid.uuid4().hex[:6]}.png"
         await asyncio.to_thread(visual.save, self.media / name, data)
         return name
 
@@ -532,17 +631,26 @@ class Director:
         path = self.media / name if name else None
         return path if path is not None and path.is_file() else None
 
-    def _unlink(self, film_id: str, pattern: str, keep: Path | None = None) -> None:
-        """The film's own files of this kind gone, but `keep` (blocking). One a player holds open stays - until the
-        next time, or the cleanup of old pictures."""
+    def _unlink(self, film_id: str, pattern: str, keep: Path | None = None,
+                spare: tuple[tuple[str, ...], set[str]] = ((), set())) -> None:  # fmt: skip
+        """The film's own files of this kind gone, but `keep` and what `spare` names (`improved`: names that begin
+        so, and files by their names in data/media) (blocking). One a player holds open stays - until the next
+        time, or the cleanup of old pictures."""
+        starts, names = spare
         for path in self.media.glob(f"*/film-{film_id}-{pattern}"):
-            if path != keep:
-                with contextlib.suppress(OSError):
-                    path.unlink()
+            if path == keep or (starts and path.name.startswith(starts)):
+                continue
+            if path.relative_to(self.media).as_posix() in names:
+                continue
+            with contextlib.suppress(OSError):
+                path.unlink()
 
     async def create(self, spec: dict[str, Any]) -> dict[str, Any]:
         """A film begun (50.8): {idea, seconds, shape, director, model, checks, sound, voice, music, music_words}
-        and the product's photo, if there is one (`_picture`). A draft, no scenes yet."""
+        and the product's photo, if there is one (`_picture`). A draft, no scenes yet. (Problem 156, Ф3) The photo is
+        kept first, under the film's number chosen beforehand, and the film is written with its name in one step:
+        the row was written first, and a photo not kept left a film begun without it, a row that did not take the
+        photo's name left the photo on the disk - neither stays now."""
         idea = str(spec.get("idea") or "").strip()
         if not idea:
             raise DirectorError(tr("нужна идея ролика: о чём он"), 422)
@@ -552,12 +660,20 @@ class Director:
         if added.get("music") == "file":
             raise DirectorError(tr("свой файл музыки добавляется к начатому фильму"), 422)
         photo = await self._picture(spec)
-        made = await self._db.acall(lambda conn: new_film(
-            conn, idea=idea, seconds=int(spec.get("seconds") or 15), shape=str(spec.get("shape") or "wide"),
-            director=str(spec.get("director") or ""), model_id=str(spec.get("model") or ""),
-            checks=spec.get("checks") is not False, sound=spec.get("sound") is not False, **added))  # fmt: skip
-        kept = {"photo": await self._keep_photo(made["id"], photo)} if photo is not None else {}
-        return await self._changed(made["id"], **kept)
+        film_id = new_film_id()
+        kept = await self._keep_photo(film_id, photo) if photo is not None else ""
+        try:
+            made = await self._db.acall(lambda conn: new_film(
+                conn, idea=idea, seconds=int(spec.get("seconds") or 15), shape=str(spec.get("shape") or "wide"),
+                photo=kept, director=str(spec.get("director") or ""), model_id=str(spec.get("model") or ""),
+                checks=spec.get("checks") is not False, sound=spec.get("sound") is not False, film_id=film_id,
+                **added))  # fmt: skip
+        except BaseException:
+            if kept:
+                with contextlib.suppress(OSError):
+                    await asyncio.to_thread((self.media / kept).unlink, True)
+            raise
+        return await self._changed(made["id"])
 
     @staticmethod
     def _added(spec: dict[str, Any]) -> dict[str, Any]:
@@ -572,23 +688,36 @@ class Director:
             if music not in MUSIC:
                 raise DirectorError(tr("музыка — «нет», «по описанию» или «свой файл»"), 422)
             fields["music"] = music
-        if spec.get("music_words") is not None:
-            fields["music_words"] = " ".join(str(spec["music_words"]).split())[: visual.SOUND_WORDS]
+        if spec.get("music_words") is not None:  # («доделки» П7) a longer one is refused, as a scene's texts (С6)
+            fields["music_words"] = _within(spec["music_words"], visual.SOUND_WORDS)
         return fields
 
-    async def _keep_music(self, film_id: str, path: str) -> str:
-        """The user's own music, a file on this computer, copied beside the film (53.4): film-<id>-own-<x>.<ext>."""
+    @staticmethod
+    async def _music_source(path: str) -> Path:
+        """The user's own music, a file on this computer (53.4): looked at - a sound, not too large."""
         source = Path(path)
         if source.suffix.lower() not in MUSIC_FILES or not await asyncio.to_thread(source.is_file):
             raise DirectorError(tr("файл музыки не найден или это не звук: {formats}",
                                    formats=", ".join(f[1:] for f in MUSIC_FILES)), 422)  # fmt: skip
         if (await asyncio.to_thread(source.stat)).st_size > MUSIC_BYTES:
             raise DirectorError(tr("файл музыки больше {mb} МБ", mb=MUSIC_BYTES >> 20), 413)
+        return source
+
+    async def _keep_music(self, film_id: str, source: Path) -> str:
+        """The user's own music copied beside the film (53.4): film-<id>-own-<x>.<ext>. («Мелочи» С4) A copy that
+        does not come out - a player holds the file, the disk is full - is said in words, and no half of it stays."""
         name = f"{datetime.now(UTC):%Y-%m}/film-{film_id}-own-{uuid.uuid4().hex[:6]}{source.suffix.lower()}"
-        await asyncio.to_thread((self.media / name).parent.mkdir, parents=True, exist_ok=True)
-        await asyncio.to_thread(shutil.copyfile, source, self.media / name)
+        target = self.media / name
+        try:
+            await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
+            await asyncio.to_thread(shutil.copyfile, source, target)
+        except OSError as exc:
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(target.unlink, True)
+            raise DirectorError(tr("файл музыки не скопирован: {error}", error=exc.strerror or exc)) from None
         return name
 
+    @one_at_a_time
     async def change(self, film_id: str, spec: dict[str, Any]) -> dict[str, Any]:
         """The film's own changed (50.8) - only what `spec` names: idea, seconds, shape, director, model, fade, checks
         (51.1: whether its scenes are looked at), the photo (as `create` takes one; `photo: ""` - none). Another
@@ -598,11 +727,15 @@ class Director:
         found = await self._film(film_id)
         fields = {k: spec[k] for k in ("idea", "seconds", "shape", "director", "fade") if spec.get(k) is not None}
         fields |= self._added(spec)
-        if spec.get("music_path"):
-            fields |= {"music_file": await self._keep_music(film_id, str(spec["music_path"])), "music": "file"}
-        if fields.get("music", found["music"]) == "file" and not fields.get("music_file", found["music_file"]):
+        # («мелочи» С4) the user's own music is looked at here and copied last, just before the film is written: it
+        # was copied first, and a check after it refused the change - the copy stayed nobody's, kept with the film
+        music = await self._music_source(str(spec["music_path"])) if spec.get("music_path") else None
+        if music is not None:
+            fields["music"] = "file"
+        if fields.get("music", found["music"]) == "file" and music is None and not found["music_file"]:
             raise DirectorError(tr("выберите файл музыки"), 422)
-        heard = any(k in fields and fields[k] != found[k] for k in ("voice", "music", "music_words", "music_file"))
+        heard = music is not None or any(k in fields and fields[k] != found[k] for k in ("voice", "music",
+                                                                                         "music_words"))  # fmt: skip
         if "idea" in fields:
             fields["idea"] = str(fields["idea"]).strip()
             if not fields["idea"]:
@@ -614,11 +747,10 @@ class Director:
         if spec.get("sound") is not None:  # (52.6) the scenes filmed stay as they are: the next ones are filmed so
             fields["sound"] = int(bool(spec["sound"]))
         photo = await self._picture(spec)
-        if photo is not None:
-            fields["photo"] = await self._keep_photo(film_id, photo)
-        elif spec.get("photo") == "":
+        if photo is None and spec.get("photo") == "":
             fields["photo"] = ""
-        look = "photo" in fields or any(k in fields and fields[k] != found[k] for k in ("shape", "model_id"))
+        look = photo is not None or "photo" in fields or any(k in fields and fields[k] != found[k]
+                                                             for k in ("shape", "model_id"))  # fmt: skip
 
         def write(conn: sqlite3.Connection) -> None:
             update_film(conn, film_id, **fields, **({"file": ""} if look or heard else {}))
@@ -626,20 +758,48 @@ class Director:
                 conn.execute("UPDATE film_scenes SET status = 'stale' WHERE film_id = ? AND status = 'done'",
                              (film_id,))  # fmt: skip
 
-        await self._db.acall(write)
+        copied: list[Path] = []
+        try:
+            if photo is not None:
+                fields["photo"] = await self._keep_photo(film_id, photo)
+                copied.append(self.media / fields["photo"])
+            if music is not None:
+                fields["music_file"] = await self._keep_music(film_id, music)
+                copied.append(self.media / fields["music_file"])
+            await self._db.acall(write)
+        except BaseException:  # not the film's: the copies go - («доделки» П8) the new photo's too
+            for path in copied:
+                with contextlib.suppress(OSError):
+                    await asyncio.to_thread(path.unlink, True)
+            raise
         for kept in ("photo", "music_file"):  # the file before: the film has another now
             if found[kept] and fields.get(kept, found[kept]) != found[kept]:
                 with contextlib.suppress(OSError):
                     await asyncio.to_thread((self.media / found[kept]).unlink, True)
         return await self._changed(film_id)
 
+    @one_at_a_time
     async def remove(self, film_id: str) -> None:
         """The film gone, its photo and its joined file with it; its scenes' clips stay videos of the Studio's - the
         cleanup of old pictures comes to them as to any other."""
         await self._film(film_id)
+        # (the Studio's audit, А3) its improved videos are its own files, and their rows went on standing in the
+        # Studio's «Последние» with nothing behind them: they go with the film - one that waits or goes on is
+        # stopped first, so that it writes nothing into a film that is no more
+        jobs = await self._db.acall(lambda conn: [r[0] for r in conn.execute(
+            "SELECT id FROM visual_jobs WHERE film_id = ?", (film_id,))])  # fmt: skip
+        stop = asyncio.Event()
+        stop.set()
+        for job_id in jobs:
+            with contextlib.suppress(visual.VisualError):
+                await self._studio.until_done(job_id, stop)
         await self._db.acall(lambda conn: delete_film(conn, film_id))
         await asyncio.to_thread(self._unlink, film_id, "*")
+        await self._db.acall(lambda conn: conn.execute("DELETE FROM visual_jobs WHERE film_id = ?", (film_id,)))
+        for job_id in jobs:
+            await self._bus.publish("visual.deleted", {"id": job_id}, persist=False)
         await self._bus.publish("film.deleted", {"id": film_id}, persist=False)
+        self._locks.pop(film_id, None)  # one waiting for it has it still, and finds no film
 
     async def video_model(self, found: dict[str, Any]) -> dict[str, Any]:
         """The video model that films this film: the one named, else the first that films as the film needs."""
@@ -670,24 +830,27 @@ class Director:
         with the idea, the length and the photo; they replace the film's scenes. The film as it is then - or, in the
         `background` (50.8: the window's), as it begins: what could not be asked is refused at once, what the
         director did not answer is the film's `error`."""
-        found = await self._film(film_id)
-        model = await self.video_model(found)
-        chosen = found["director"] or await self._db.acall(role_model)
-        if not chosen:
-            raise DirectorError(tr("выберите модель для роли «Режиссёр»: «Модели» → «Роли»"), 422)
-        images = await self._photo(found)
-        # (52.6) what is heard - asked of a film with sound: its video model films it, or (53.4) the engine of
-        # sound makes it for the scenes filmed without
-        loud = bool(found["sound"]) and (bool(model.get("sound")) or await self._sound.ready("effects"))
-        # the music's description is the director's only while the film has none: the user's own words stay
-        tune = found["music"] == "made" and not found["music_words"]
-        asks = {"sound": loud, "say": bool(found["voice"]), "music": tune}
-        system, prompt, form = question(found["idea"], found["seconds"], found["shape"], model["modes"], bool(images),
-                                        **asks)  # fmt: skip
-        read = reader(clip=model["clip"], modes=model["modes"], photo=bool(images), seconds=found["seconds"],
-                      **asks)  # fmt: skip
-        stop = self._stops[film_id] = asyncio.Event()
-        began = await self._changed(film_id, status="writing", error="")
+        # (the Studio's audit, Б19) one at a time from the look at the film to «writing» - not while the director
+        # is asked: another change in that time is refused at once, «фильм занят», not kept waiting for the answer
+        async with self._locks.setdefault(film_id, asyncio.Lock()):
+            found = await self._film(film_id)
+            model = await self.video_model(found)
+            chosen = found["director"] or await self._db.acall(role_model)
+            if not chosen:
+                raise DirectorError(tr("выберите модель для роли «Режиссёр»: «Модели» → «Роли»"), 422)
+            images = await self._photo(found)
+            # (52.6) what is heard - asked of a film with sound: its video model films it, or (53.4) the engine of
+            # sound makes it for the scenes filmed without
+            loud = bool(found["sound"]) and (bool(model.get("sound")) or await self._sound.ready("effects"))
+            # the music's description is the director's only while the film has none: the user's own words stay
+            tune = found["music"] == "made" and not found["music_words"]
+            asks = {"sound": loud, "say": bool(found["voice"]), "music": tune}
+            system, prompt, form = question(found["idea"], found["seconds"], found["shape"], model["modes"],
+                                            bool(images), **asks)  # fmt: skip
+            read = reader(clip=model["clip"], modes=model["modes"], photo=bool(images), seconds=found["seconds"],
+                          **asks)  # fmt: skip
+            stop = self._stops[film_id] = asyncio.Event()
+            began = await self._changed(film_id, status="writing", error="")
 
         async def ask() -> dict[str, Any]:
             try:
@@ -738,7 +901,9 @@ class Director:
                                 error=tr("внутренняя ошибка хаба — подробности в журнале"))  # fmt: skip
         finally:
             self._tasks.pop(film_id, None)
+            self._waits_chat.discard(film_id)  # a wait a failure ended without its word
 
+    @one_at_a_time
     async def edit_scene(self, film_id: str, n: int, spec: dict[str, Any]) -> dict[str, Any]:
         """A scene changed by hand (50.8) - only what `spec` names: words, prompt, mode, seconds, seed (none or below
         0 - a new one each time it is filmed), sound_words (52.6: what is heard), say (53.3: the narrator's line),
@@ -753,9 +918,9 @@ class Director:
             raise DirectorError(tr("нет такой сцены"), 404)
         fields: dict[str, Any] = {}
         if spec.get("words") is not None:
-            fields["words"] = " ".join(str(spec["words"]).split())[: TEXT_CHARS["words"]]
+            fields["words"] = _within(spec["words"], TEXT_CHARS["words"])
         if spec.get("prompt") is not None:
-            fields["prompt"] = " ".join(str(spec["prompt"]).split())[: TEXT_CHARS["prompt"]]
+            fields["prompt"] = _within(spec["prompt"], TEXT_CHARS["prompt"])
             if not fields["prompt"]:
                 raise DirectorError(tr("нужно описание сцены для модели видео"), 422)
         if spec.get("mode") is not None or spec.get("seconds") is not None:
@@ -773,9 +938,9 @@ class Director:
         if "seed" in spec:
             fields["seed"] = None if spec["seed"] is None or int(spec["seed"]) < 0 else int(spec["seed"])
         if spec.get("sound_words") is not None:
-            fields["sound_words"] = " ".join(str(spec["sound_words"]).split())[: visual.SOUND_WORDS]
+            fields["sound_words"] = _within(spec["sound_words"], visual.SOUND_WORDS)
         if spec.get("say") is not None:
-            fields["say"] = " ".join(str(spec["say"]).split())[: TEXT_CHARS["say"]]
+            fields["say"] = _within(spec["say"], TEXT_CHARS["say"])
         if spec.get("speaks") is not None:
             fields["speaks"] = int(bool(spec["speaks"]))
         other = any(fields[k] != scene[k] for k in ("prompt", "mode", "frames", "seed", "sound_words") if k in fields)
@@ -799,6 +964,7 @@ class Director:
         await self._db.acall(write)
         return await self._changed(film_id)
 
+    @one_at_a_time
     async def shoot(self, film_id: str, *, only: int | None = None) -> dict[str, Any]:
         """«Снять всё» and «Продолжить» (50.7): the scenes not filmed - new, failed, stale - go one after another, in
         order; `only` - «Переснять»: that scene alone. The film as it begins; it goes on in the background."""
@@ -818,8 +984,10 @@ class Director:
 
     async def stop(self, film_id: str) -> dict[str, Any]:
         """«Стоп»: the director's question is let go, or the scene being filmed is stopped in the engine and no next
-        one begins; the film as it is once it has stopped. A film being joined is not stopped: ffmpeg is quick -
-        but one whose added sound is being made (53.3) is: the engine of sound is killed, the pieces made stay."""
+        one begins; the film as it is once it has stopped. A film being joined is stopped too: its added sound's
+        making (53.3) - the engine of sound killed, the pieces made stay - and ffmpeg, which joins every frame as a
+        key frame and takes minutes for a long film («мелочи» С8: «это недолго» was said of a film with nothing
+        added, and its «Стоп» refused)."""
         found = await self._db.acall(lambda conn: film(conn, film_id))
         if found is None:
             raise DirectorError(tr("нет такого фильма"), 404)
@@ -868,28 +1036,64 @@ class Director:
         """The card stays the Studio's between the film's scenes; taken from the film meanwhile - the film stops."""
         self._studio.keep(stop.set, tr(FILM_WORDS))
 
-    async def _take(self, found: dict[str, Any], model: dict[str, Any], n: int,
-                    stop: asyncio.Event) -> tuple[dict[str, Any] | None, str]:  # fmt: skip
-        """One take of scene `n`: (its job done, '') - or (None, why the film stops at this scene; '' - «Стоп»)."""
+    async def _take(self, found: dict[str, Any], model: dict[str, Any], n: int, stop: asyncio.Event,
+                    looked: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str]:  # fmt: skip
+        """One take of scene `n`: (its job done, '') - or (None, why the film stops at this scene; '' - «Стоп»).
+        (The Studio's audit, Б3) A scene filmed before keeps that take when the new one does not come out - refused,
+        failed, stopped: «Переснять» took the clip away for an attempt, and a film that was whole could not be joined
+        until the scene was filmed once more, though the clip lay on the disk. The joined film stays with it.
+        `looked` - what the look said of the take before (the shooting forgets it before its first take): back
+        with it."""
         film_id = found["id"]
+
+        def kept(conn: sqlite3.Connection) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
+            scene = dict(conn.execute("SELECT status, job_id, heard FROM film_scenes WHERE film_id = ? AND n = ?",
+                                      (film_id, n)).fetchone())  # fmt: skip
+            joined = conn.execute("SELECT file FROM films WHERE id = ?", (film_id,)).fetchone()[0]
+            filmed = scene["status"] in ("done", "stale") and scene["job_id"]
+            return scene, joined, visual.job(conn, scene["job_id"]) if filmed else None
+
+        before, joined, clip = await self._db.acall(kept)
+
+        async def back() -> bool:
+            """The take before is the scene's again - if there was one and its clip is here."""
+            if clip is None or self._studio.file(clip) is None:
+                return False
+            fields = {**before, "error": "", **(looked or {}), "before": ""}
+            film_file = joined if self.own(joined) is not None else ""
+
+            def write(conn: sqlite3.Connection) -> None:
+                update_scene(conn, film_id, n, **fields)
+                update_film(conn, film_id, file=film_file)
+
+            await self._db.acall(write)
+            await self._changed(film_id)
+            return True
+
         try:
             job = await self._studio.video(await self._spec(found, model, await self._the_scene(film_id, n)), "film")
         except (DirectorError, visual.VisualError) as exc:
-            await self._scene(film_id, n, status="failed", error=str(exc))
+            if not await back():
+                await self._scene(film_id, n, status="failed", error=str(exc))
             return None, tr("сцена {n} не снята: {error}", n=n, error=exc)
         await self._db.acall(lambda conn: update_film(conn, film_id, file=""))  # the joined film is of the old
-        await self._scene(film_id, n, status="filming", error="", job_id=job["id"], heard="")
+        # («мелочи» С9) the take before is kept in the scene's row too, not in memory alone: the cleanup of old
+        # pictures leaves its clip, and a hub that dies meanwhile gives it back when it starts (`start`)
+        kept_before = json.dumps({**before, **(looked or {})}, ensure_ascii=False) if clip is not None else ""
+        await self._scene(film_id, n, status="filming", error="", job_id=job["id"], heard="", before=kept_before)
         await self._bus.publish("film.progress", {"id": film_id, "scene": n, "job": job["id"]}, persist=False)
         done = await self._studio.until_done(job["id"], stop)
         if done is not None and done["status"] == "done":
             await self._db.acall(lambda conn: _stale_after(conn, film_id, n))
-            await self._scene(film_id, n, status="done")
+            await self._scene(film_id, n, status="done", before="")
             return done, ""
         if stop.is_set():
-            await self._scene(film_id, n, status="new", error="")
+            if not await back():
+                await self._scene(film_id, n, status="new", error="", before="")
             return None, ""
         said = (done or {}).get("error") or tr("видео не снято")
-        await self._scene(film_id, n, status="failed", error=said)
+        if not await back():
+            await self._scene(film_id, n, status="failed", error=said, before="")
         return None, tr("сцена {n} не снята: {error}", n=n, error=said)
 
     async def _look(self, found: dict[str, Any], model: dict[str, Any], n: int, job: dict[str, Any],
@@ -898,7 +1102,10 @@ class Director:
         photo. Whether the scene is filmed anew - it is not good, and the scene's and the shooting's retakes are not
         used up: then its prompt (and guidance) are the look's. `looks` - the shooting's: `left` retakes, `spent`
         dollars, `off` - why no scene is looked at from now on (a look that does not come out stops none: the scene
-        stays filmed)."""
+        stays filmed). (М4) A director on this computer thinks less and within LOOK_TOKENS; a look the model said
+        nothing of in time, or not in the form asked (an answer that length cut off too), leaves this one scene not
+        looked at - `missed`, `why` - and the next one is looked at; LOOK_MISSES such in a row (`missing`) - none
+        after them."""
         film_id = found["id"]
         if looks["off"] or stop.is_set():
             return False
@@ -918,25 +1125,34 @@ class Director:
             images = [{"media_type": "image/jpeg", "data": base64.b64encode(f).decode("ascii")} for f in frames]
             system, prompt, form = look_question(scene, photo=bool(photo), cfg=room, frames=len(frames))
             if local:  # its answer comes from the card: the film lets it go for the question
-                self._studio.unkeep()
+                self._studio.lend(stop.set)
+            shorter = {"effort": LOOK_EFFORT, "max_tokens": LOOK_TOKENS} if local else {}  # (М4) a cloud's: as was
             try:
                 said = await self._judge.complete(chosen, system, prompt, look_reader(room), conversation_id=None,
                                                   meta={"purpose": "director", "film_id": film_id, "scene": n},
                                                   form=form, images=images + photo, timeout_s=LOOK_TIMEOUT_S,
-                                                  cancel=stop)  # fmt: skip
+                                                  cancel=stop, **shorter)  # fmt: skip
             finally:
                 if local:
                     self._keep_card(stop)
         except (JudgeError, DirectorError, visual.VisualError) as exc:
-            if not stop.is_set():
+            # (М4) the answers not in the form asked were paid for (ВО13): the film's, and within the looks' LOOK_USD
+            await self._paid(film_id, looks, getattr(exc, "tokens", 0), getattr(exc, "cost_usd", 0.0))
+            if stop.is_set():
+                return False
+            if scene["verdict"]:  # a take filmed anew after a look: what that look said was of the take before
+                await self._scene(film_id, n, verdict="", reason="")
+            looks["missing"] += 1
+            if getattr(exc, "kind", "") in ("timeout", "form") and looks["missing"] < LOOK_MISSES:
+                looks["missed"].append(n)  # this scene not looked at, the next one is (М4)
+                looks["why"] = str(exc)
+            else:
                 looks["off"] = tr("сцены не проверены: {error}", error=exc)
             return False
         finally:
             await self._changed(film_id, checking=0)
-        looks["spent"] += said["cost_usd"]
-        await self._db.acall(lambda conn: conn.execute(
-            "UPDATE films SET tokens = tokens + ?, cost_usd = round(cost_usd + ?, 6) WHERE id = ?",
-            (said["tokens"], said["cost_usd"], film_id)))  # fmt: skip
+        looks["missing"] = 0
+        await self._paid(film_id, looks, said["tokens"], said["cost_usd"])
         if said["ok"]:
             await self._scene(film_id, n, verdict="ok", reason="")
             return False
@@ -956,6 +1172,15 @@ class Director:
         await self._scene(film_id, n, **fields)
         return again
 
+    async def _paid(self, film_id: str, looks: dict[str, Any], tokens: int, cost: float) -> None:
+        """What a look's answers used: the film's, and the shooting's looks' (LOOK_USD) - (С4) or what the words on a
+        sound used, and the joining's (HEAR_USD)."""
+        looks["spent"] += cost
+        if tokens or cost:
+            await self._db.acall(lambda conn: conn.execute(
+                "UPDATE films SET tokens = tokens + ?, cost_usd = round(cost_usd + ?, 6) WHERE id = ?",
+                (tokens, cost, film_id)))  # fmt: skip
+
     async def _shoot(self, found: dict[str, Any], model: dict[str, Any], numbers: list[int]) -> None:
         film_id, error = found["id"], ""
         stop = self._stops[film_id]
@@ -963,21 +1188,25 @@ class Director:
         # (51.3) the looks of this shooting: scenes filmed anew - as many as there are scenes to film, at most (one
         # scene alone has its own RETAKES)
         retakes = max(RETAKES, len(numbers))
-        looks = {"left": retakes, "all": retakes, "spent": 0.0, "off": "", "on": bool(found["checks"])}
+        looks = {"left": retakes, "all": retakes, "spent": 0.0, "off": "", "on": bool(found["checks"]),
+                 "missing": 0, "missed": [], "why": ""}  # fmt: skip
         hears = {"spent": 0.0, "off": "", "kept": True}  # (53.14) the words on the scenes' own sound
         try:
             for n in numbers:
                 if stop.is_set():
                     break
+                scene = await self._the_scene(film_id, n)
+                looked = {key: scene[key] for key in ("tries", "verdict", "reason")}  # of the take before (Б3)
                 await self._db.acall(lambda conn, n=n: update_scene(conn, film_id, n, tries=0, verdict="", reason=""))
                 while True:
-                    job, error = await self._take(found, model, n, stop)
+                    job, error = await self._take(found, model, n, stop, looked)
+                    looked = None  # a take filmed anew after a look: the look's own words stay
                     if job is None or not looks["on"] or not await self._look(found, model, n, job, looks, stop):
                         break
                 if job is None:  # not filmed, or «Стоп»: the next scene would go on from nothing
                     break
                 await self._heard_filmed(found, n, job, hears, stop)
-            error = error or looks["off"]
+            error = error or looks["off"] or unlooked(looks["missed"], looks["why"])
         except Exception:
             log.exception("film %s", film_id)
             error = tr("внутренняя ошибка хаба — подробности в журнале")
@@ -985,11 +1214,12 @@ class Director:
             self._studio.unkeep()
             self._stops.pop(film_id, None)
             self._tasks.pop(film_id, None)
-            await self._db.acall(lambda conn: conn.execute(
-                "UPDATE film_scenes SET status = 'new' WHERE film_id = ? AND status = 'filming'", (film_id,),
-            ))  # fmt: skip
+            # («доделки» П10) a scene left «filming» by a failure inside: mended as `start` mends it - it was «not
+            # filmed», its take before left in the row and not given back
+            await self._db.acall(lambda conn: self._unfilming(conn, film_id))
             await self._changed(film_id, status="ready", error=error, checking=0)
 
+    @one_at_a_time
     async def join(self, film_id: str, *, fade: float | None = None) -> dict[str, Any]:
         """«Собрать ролик» (50.8): the scenes' clips into one MP4 - cut to cut, or with a cross-fade of `fade` seconds
         at each joint (none said: the film's own). Every scene must be filmed, all in one size. The film as it
@@ -1009,8 +1239,11 @@ class Director:
         if len({(job["width"], job["height"], job["fps"]) for job in jobs}) > 1:
             raise DirectorError(tr("сцены сняты в разном размере — переснимите их одной моделью"), 422)
         added = await self._added_sound(found, jobs, [seconds for _clip, seconds in clips], fade)
+        # «Стоп» of the pieces' making and of ffmpeg's join - («мелочи» С8) of a film with no sound added too: its
+        # join of every frame a key frame takes minutes for a long film, and «Стоп» said «это недолго»
+        self._stops[film_id] = asyncio.Event()
         if added is not None:
-            self._stops[film_id] = asyncio.Event()  # «Стоп» of the pieces' making
+            self._sound.persons()  # (the Studio's audit, Б2) the person's own: the card given away is theirs again
         began = await self._changed(film_id, status="joining", error="")
         self._tasks[film_id] = asyncio.create_task(
             self._background(film_id, self._join(film_id, clips, int(jobs[0]["fps"]), fade, added))
@@ -1055,14 +1288,13 @@ class Director:
                         lengths: list[float]) -> list[tuple[Any, ...]]:  # fmt: skip
         """(57.4) The scenes where the person in the frame says the narrator's line: (the scene's place among the
         clips, its line's among the plan's lines, the scene, its job, where it begins, its length). Such a scene
-        with no narrator, no line, or «Губы под голос» not here - refused before anything begins."""
+        with no line, or «Губы под голос» not here - refused before anything begins. A film with no narrator has no
+        such scenes (the Studio's audit, Б4): the mark does nothing then, as a line is not read without a voice - it
+        refused the join («диктора у фильма нет») while the window hides the marks of a film without a narrator; the
+        marks stay for the day a voice is chosen again."""
         speaking = [k for k, s in enumerate(found["scenes"]) if s["speaks"]]
-        if not speaking:
+        if not speaking or not found["voice"]:
             return []
-        first = found["scenes"][speaking[0]]["n"]
-        if not found["voice"]:
-            raise DirectorError(tr("сцена {n} «говорит в кадре», а диктора у фильма нет: выберите голос — «Звук "
-                                   "фильма» → «Диктор»", n=first), 422)  # fmt: skip
         if silent := [found["scenes"][k]["n"] for k in speaking if not found["scenes"][k]["say"]]:
             raise DirectorError(tr("сцена {n} «говорит в кадре», а реплики у неё нет — напишите, что она говорит",
                                    n=silent[0]), 422)  # fmt: skip
@@ -1139,7 +1371,8 @@ class Director:
 
         def place(kind: str, make: Callable[[Path], Awaitable[Path]], *key: Any) -> Path:
             path = self._piece(film_id, kind, *key)
-            if not path.is_file():
+            # («мелочи» С6) one line of two scenes is one file: made once, not twice into one place
+            if not path.is_file() and all(path != made for made, _make in todo):
                 todo.append((path, make))
             return path
 
@@ -1147,7 +1380,9 @@ class Director:
         said = [(place("say", lambda p, t=text: self._sound.speak(p, stop, text=t, voice=plan["voice"]),
                        "clip", plan["voice"], text), at) for at, text in plan["lines"]]  # fmt: skip
         sounds = [{"scene": scene, "at": at, "seconds": length, "takes": [],
-                   "path": self._piece(film_id, "fx", scene["sound_words"], round(length, 2))}
+                   # (the Studio's audit, Б1) the scene's number: two scenes of one length with the same words had
+                   # one file between them, and the joining failed at the second
+                   "path": self._piece(film_id, "fx", scene["n"], scene["sound_words"], round(length, 2))}
                   for at, scene, length in plan["effects"]]  # fmt: skip
         music = plan["music"]
         if isinstance(music, str):
@@ -1255,6 +1490,11 @@ class Director:
             return listens and fx["scene"]["heard"].get("made", {}).get("file") != fx["path"].name
 
         going = [fx for fx in sounds if not fx["path"].is_file() or unheard(fx)]
+
+        async def waits(chat: bool) -> None:  # («доделки», after П11) the window says what the film's sound waits for
+            (self._waits_chat.add if chat else self._waits_chat.discard)(film_id)
+            await self._changed(film_id)
+
         try:
             for fx in going:  # a sound made before, not heard yet: its first take
                 if fx["path"].is_file():
@@ -1262,7 +1502,7 @@ class Director:
             for n in range(FX_TAKES if listens else 1):
                 making = [fx for fx in going if not take(fx, n).is_file()]
                 if making or todo:
-                    async with self._sound.working(stop):
+                    async with self._sound.working(stop, waits):
                         for path, make in todo:
                             if stop.is_set():
                                 raise SoundError(tr("остановлено"))
@@ -1333,7 +1573,10 @@ class Director:
                     hears: dict[str, Any], stop: asyncio.Event) -> dict[str, Any] | None:  # fmt: skip
         """The director's model's word on a scene's sound (53.13): {fits, heard, why}; None - it is not asked (no
         model for the role, the joining's money for it spent) or did not answer - then the sound is judged by its
-        measure alone, and no other sound of this joining is asked about (`hears`: spent, off)."""
+        measure alone, and no other sound of this joining is asked about (`hears`: spent, off). (С4) A director on
+        this computer is asked as the look asks it (М4): it thinks less, within LOOK_TOKENS; a sound it said nothing
+        of in time, or not in the form asked, is this one judged by its measure alone - the next one is asked;
+        LOOK_MISSES such in a row (`missing`) - no other."""
         if hears["off"] or stop.is_set():
             return None
         chosen = found["director"] or await self._db.acall(role_model)
@@ -1341,24 +1584,34 @@ class Director:
             hears["off"] = "no model" if not chosen else "spent"
             return None
         system, prompt, form = hearing.question(scene, labels)
-        local = bool(hears.get("kept")) and self._judge.local(chosen)
-        if local:  # while the film is shot the card is kept for it: let go for the answer, as for a look (51.3)
-            self._studio.unkeep()
+        local, kept = self._judge.local(chosen), bool(hears.get("kept"))
+        if local and kept:  # the film is shot, the card kept for it: let go for the answer, as for a look (51.3)
+            self._studio.lend(stop.set)
+        # («мелочи» С3) a film being joined: «Выгрузить» while its director here answers stops it - the question, the
+        # person's, would take the card back at its gate
+        asking = self._studio.asking(stop.set) if local and not kept else contextlib.nullcontext()
+        shorter = {"effort": LOOK_EFFORT, "max_tokens": LOOK_TOKENS} if local else {}  # (С4) a cloud's: as was
         try:
-            said = await self._judge.complete(chosen, system, prompt, hearing.reader(), conversation_id=None,
-                                              meta={"purpose": "director", "film_id": found["id"], "scene": scene["n"]},
-                                              form=form, timeout_s=HEAR_TIMEOUT_S, cancel=stop)  # fmt: skip
+            with asking:
+                said = await self._judge.complete(
+                    chosen, system, prompt, hearing.reader(), conversation_id=None,
+                    meta={"purpose": "director", "film_id": found["id"], "scene": scene["n"]}, form=form,
+                    timeout_s=HEAR_TIMEOUT_S, cancel=stop, **shorter)  # fmt: skip
         except JudgeError as exc:
-            hears["off"] = str(exc)
-            log.warning("film %s: the sounds are judged by their measure alone: %s", found["id"], exc)
+            await self._paid(found["id"], hears, exc.tokens, exc.cost_usd)  # (С4) the answers not in the form asked
+            hears["missing"] = hears.get("missing", 0) + 1
+            if exc.kind in ("timeout", "form") and hears["missing"] < LOOK_MISSES and not stop.is_set():
+                log.warning("film %s, scene %s: its sound is judged by its measure alone: %s", found["id"],
+                            scene["n"], exc)  # fmt: skip
+            else:
+                hears["off"] = str(exc)
+                log.warning("film %s: the sounds are judged by their measure alone: %s", found["id"], exc)
             return None
         finally:
-            if local:
+            if local and kept:
                 self._keep_card(stop)
-        hears["spent"] += said["cost_usd"]
-        await self._db.acall(lambda conn: conn.execute(
-            "UPDATE films SET tokens = tokens + ?, cost_usd = round(cost_usd + ?, 6) WHERE id = ?",
-            (said["tokens"], said["cost_usd"], found["id"])))  # fmt: skip
+        hears["missing"] = 0
+        await self._paid(found["id"], hears, said["tokens"], said["cost_usd"])
         return said
 
     async def _join(self, film_id: str, clips: list[tuple[Path, float]], fps: int, fade: float,
@@ -1377,17 +1630,24 @@ class Director:
                     made = await self._pieces(found, added, stop)
                 if added["lips"] and made is not None:
                     await self._lips(found, added, made["lines"], clips, stop)
-            await self._studio.with_ffmpeg(cut, lambda program: ffmpeg.join(program, clips, cut, fps=fps, fade_s=fade))
+            stop = self._stops.get(film_id)  # the film's «Стоп» (С8: with nothing added too)
+            await self._made(cut, stop, lambda program, halt: ffmpeg.join(program, clips, cut, fps=fps, fade_s=fade,
+                                                                          cancel=halt))  # fmt: skip
+            if stop is not None and stop.is_set():  # «Стоп» as the join ended
+                raise SoundError(tr("остановлено"))
             if added and made is not None:
                 note = made["note"]
                 used = {p for p, *_ in (*made["lines"], *made["effects"])} | {made["music"]}
                 mute = await self._replaced(film_id, added, made, amiss)
-                await self._studio.with_ffmpeg(target, lambda program: ffmpeg.dub(
+                await self._made(target, stop, lambda program, halt: ffmpeg.dub(
                     program, cut, target, seconds=added["seconds"], lines=made["lines"], music=made["music"],
-                    effects=made["effects"], own_music=isinstance(added["music"], Path), mute=mute))  # fmt: skip
+                    effects=made["effects"], own_music=isinstance(added["music"], Path), mute=mute,
+                    cancel=halt))  # fmt: skip
                 await asyncio.to_thread(self._unlink_pieces, film_id, used)
             elif added:  # the scenes' own sound was heard, and nothing is to be added: the film as it was joined
                 await asyncio.to_thread(os.replace, cut, target)
+            if made is None:  # («мелочи» С5) nothing added: the pieces made for its sound before are nobody's now
+                await asyncio.to_thread(self._unlink_pieces, film_id, set())
         except (visual.VisualError, SoundError) as exc:
             stopped = (stop := self._stops.get(film_id)) is not None and stop.is_set()
             await self._changed(film_id, status="ready", error="" if stopped else str(exc))
@@ -1397,8 +1657,29 @@ class Director:
             if cut != target:
                 with contextlib.suppress(OSError):
                     await asyncio.to_thread(cut.unlink, True)
-        await asyncio.to_thread(self._unlink, film_id, "*.mp4", target)  # the ones joined before
+        # the ones joined before - not the film's improved videos, nor the joined video one of them is being made
+        # from: the mask is theirs too (the Studio's audit, А3)
+        spare = await self._db.acall(lambda conn: improved(conn, film_id))
+        await asyncio.to_thread(self._unlink, film_id, "*.mp4", target, spare)
         await self._changed(film_id, status="ready", file=name, fade=fade, error=note)
+
+    async def _made(self, target: Path, stop: asyncio.Event | None,
+                    make: Callable[[Path, threading.Event], None]) -> None:  # fmt: skip
+        """A file of the film's made by ffmpeg (`make(program, halt)`, blocking; `Visual.with_ffmpeg`). `stop` - the
+        film's «Стоп» (the Studio's audit, Б6): it kills ffmpeg - the join and the mix did not look at it, and the
+        film came out joined after «Стоп». The work is waited for all the same: it holds the Studio's ffmpeg."""
+        halt = threading.Event()
+        going = asyncio.ensure_future(self._studio.with_ffmpeg(target, lambda program: make(program, halt)))
+        waiting = asyncio.ensure_future(stop.wait()) if stop is not None else None
+        try:
+            await asyncio.wait({going} | ({waiting} if waiting is not None else set()),
+                               return_when=asyncio.FIRST_COMPLETED)  # fmt: skip
+        finally:
+            if waiting is not None:
+                waiting.cancel()
+            if not going.done():
+                halt.set()  # «Стоп», or the hub closes
+        await going
 
     def _unlink_pieces(self, film_id: str, used: set[Path | None]) -> None:
         """The pieces of the film's added sound that the film as it is now does not use (blocking)."""

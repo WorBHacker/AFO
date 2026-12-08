@@ -1,11 +1,14 @@
 import contextlib
 import json
 import logging
+import os
 import sqlite3
 import subprocess
 import sys
 import threading
 import uuid
+from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -17,33 +20,65 @@ from hub.claude_code import CLI_ENV
 from hub.engines import GITHUB_ENV
 from hub.gpu_prefs import KEY as GPU_PREFS_KEY
 from hub.gpu_prefs import KEY_ENV as GPU_PREFS_KEY_ENV
-from hub.gpu_prefs import MOVED_SETTING
+from hub.gpu_prefs import MOVED_SETTING, preference, with_preference
 from hub.hf import BASE_ENV as HF_ENV
 from hub.llama_config import CONFIG_ENV as LLAMA_SWAP_CONFIG_ENV
 from hub.secrets import STORE_ENV
 
+pytest_plugins = ("pytester",)  # the suite's own hooks tried on a real child pytest (test_failures_file.py)
+
+FAILURES_ENV = "LOCALCHAT_TEST_FAILURES"  # the file each failure goes to the moment it happens (ВО104)
+FAILURES_FILE = ".pytest-failures.log"  # else this one, in the run's rootdir
+_failures: dict[str, object] = {}  # this run's file, and the line that begins its part of it (written once)
+
+
+def pytest_configure(config):
+    _failures["path"] = Path(os.environ.get(FAILURES_ENV) or config.rootpath / FAILURES_FILE)
+    args = " ".join(config.invocation_params.args)
+    _failures["head"] = f"=== {datetime.now():%Y-%m-%d %H:%M:%S}, pid {os.getpid()}: pytest {args} ===\n"
+
+
+def pytest_runtest_logreport(report):
+    """Each failure - an ERROR of a setup or a teardown too - written the moment it happens, not only in the summary at
+    the run's end: a run that dies (an access violation, faulthandler's exit after 10 minutes) keeps what failed
+    before it (ВО104: an ERROR whose text was lost so; ВО90, ВО94)."""
+    path = _failures.get("path")
+    if not report.failed or not isinstance(path, Path):
+        return
+    head = _failures.pop("head", "")
+    with contextlib.suppress(OSError), path.open("a", encoding="utf-8") as out:  # closed: on the disk at once
+        out.write(f"{head}FAILED {report.nodeid} ({report.when})\n{report.longreprtext}\n\n")
+
+
+def isolation(folder: Path) -> dict[str, str]:
+    """The environment that keeps a test - or the shots of the window (tests/shots.py) - off the person's own things:
+    its own data folder and in-memory secrets, so nothing touches the real data/ folder, the Windows Credential
+    Manager or the user's Claude Code (subprocesses inherit all three through the environment)."""
+    return {
+        DATA_DIR_ENV: str(folder / "data"),
+        STORE_ENV: "memory",
+        RUN_STORE_ENV: "memory",  # nor the Windows registry's Run key (autostart)
+        CLI_ENV: str(folder / "no-claude.exe"),  # the user's Claude Code CLI is never found or run
+        HF_ENV: "http://127.0.0.1:9",  # nor Hugging Face: a test that forgets its stand-in fails fast
+        GITHUB_ENV: "http://127.0.0.1:9",  # nor GitHub (the wizard's engines, the system check)
+        # nor the user's llama-swap (its config, its start script) or LocalChat's own folder in %LOCALAPPDATA% (10.3)
+        LLAMA_SWAP_CONFIG_ENV: str(folder / "no-llama-swap" / "config.yaml"),
+        LLAMA_SWAP_START_ENV: str(folder / "no-llama-swap" / "start-llama-swap.cmd"),
+        HOME_ENV: str(folder / "localchat-home"),
+        MODELS_ENV: str(folder / "localchat-model"),  # nor models into the checkout's `model` folder
+        # nor Windows' «Графика» setting of the person's programs (43.5): a key of its own, gone afterwards (drop_key)
+        GPU_PREFS_KEY_ENV: rf"Software\AFO-tests\{uuid.uuid4().hex}\UserGpuPreferences",
+    }
+
 
 @pytest.fixture(autouse=True)
 def isolated_data_dir(tmp_path, monkeypatch):
-    """Every test gets its own data folder and in-memory secrets, so no test touches the real data/ folder, the
-    Windows Credential Manager or the user's Claude Code (subprocesses inherit all three through the environment)."""
-    data = tmp_path / "data"
-    monkeypatch.setenv(DATA_DIR_ENV, str(data))
-    monkeypatch.setenv(STORE_ENV, "memory")
-    monkeypatch.setenv(RUN_STORE_ENV, "memory")  # nor the Windows registry's Run key (autostart)
-    monkeypatch.setenv(CLI_ENV, str(tmp_path / "no-claude.exe"))  # the user's Claude Code CLI is never found or run
-    monkeypatch.setenv(HF_ENV, "http://127.0.0.1:9")  # nor Hugging Face: a test that forgets its stand-in fails fast
-    monkeypatch.setenv(GITHUB_ENV, "http://127.0.0.1:9")  # nor GitHub (the wizard's engines, the system check)
-    # nor the user's llama-swap (its config, its start script) or LocalChat's own folder in %LOCALAPPDATA% (10.3)
-    monkeypatch.setenv(LLAMA_SWAP_CONFIG_ENV, str(tmp_path / "no-llama-swap" / "config.yaml"))
-    monkeypatch.setenv(LLAMA_SWAP_START_ENV, str(tmp_path / "no-llama-swap" / "start-llama-swap.cmd"))
-    monkeypatch.setenv(HOME_ENV, str(tmp_path / "localchat-home"))
-    monkeypatch.setenv(MODELS_ENV, str(tmp_path / "localchat-model"))  # nor models into the checkout's `model` folder
-    # nor Windows' «Графика» setting of the person's programs (43.5): a key of the test's own, gone afterwards
-    gpu_key = rf"Software\AFO-tests\{uuid.uuid4().hex}\UserGpuPreferences"
-    monkeypatch.setenv(GPU_PREFS_KEY_ENV, gpu_key)
-    yield data
-    _drop_key(gpu_key)
+    """Every test gets the environment of `isolation`."""
+    env = isolation(tmp_path)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    yield Path(env[DATA_DIR_ENV])
+    drop_key(env[GPU_PREFS_KEY_ENV])
 
 
 PERSONS_KEYS = (  # the person's own registry values a stray hub could write: «Графика» (43.5), AFO at sign-in (43.4)
@@ -65,18 +100,41 @@ def _persons_moved() -> dict[str, dict]:
     return {exe.lower(): record for exe, record in moved.items() if isinstance(record, dict)}
 
 
+def _preference(value) -> int | None:
+    """A «Графика» value's GpuPreference - (data, kind) or None; Windows' other fields are not looked at (ВО71)."""
+    return preference(value[0]) if value is not None and isinstance(value[0], str) else None
+
+
 def persons_afo_did(name: str, old, new, moved_before: dict[str, dict], moved_after: dict[str, dict]) -> bool:
     """Whether the person's own AFO, running beside the tests (it starts with Windows, 43.4), made this change of a
     «Графика» value: it wrote what its record says it wrote, or gave back what it had written - its own work, which
     the guard must not take back (2026-11-14: it took back the AFO's Wallpaper Engine, and the AFO, holding its record,
-    would not write it again). `old`, `new` - (data, kind) or None."""
+    would not write it again). Judged by the GpuPreference field, as its own give-back does: Windows writes fields of
+    its own beside it (ВО71). `old`, `new` - (data, kind) or None."""
     low = name.lower()
     now, then = moved_after.get(low), moved_before.get(low)
-    if new is not None and now is not None and now.get("wrote") == new[0]:
+    wrote = preference(now.get("wrote")) if now is not None else None
+    if new is not None and wrote is not None and _preference(new) == wrote:
         return True
-    if then is None or now is not None or old is None or old[0] != then.get("wrote"):
+    if then is None or now is not None or old is None or _preference(old) != preference(then.get("wrote")):
         return False
-    return new is None if then.get("before") is None else new is not None and new[0] == then["before"]
+    return _preference(new) == preference(then.get("before"))
+
+
+def tests_did(name: str, old, new, moved_before: dict[str, dict], moved_after: dict[str, dict]) -> bool:
+    """Whether a change of a «Графика» value is a test's, to be put back: its GpuPreference changed - the one field a
+    stray hub writes - and not by the person's own AFO. Windows' own fields (`SwapEffectUpgradeEnable` added to a
+    value AFO wrote, `DirectXUserGlobalSettings`) are not looked at (ВО71: the guard took them back, and failed)."""
+    return _preference(old) != _preference(new) and not persons_afo_did(name, old, new, moved_before, moved_after)
+
+
+def put_back(old, new):
+    """A value as the guard leaves it after a test changed its GpuPreference: that field as it was, Windows' fields as
+    they are now; a value taken away comes back whole. (data, kind), or None - no value."""
+    if new is None or not isinstance(new[0], str):
+        return old
+    data = with_preference(new[0], _preference(old))
+    return None if data is None else (data, new[1])
 
 
 def _values(path: str, names) -> dict[str, object]:
@@ -100,7 +158,8 @@ def _values(path: str, names) -> dict[str, object]:
 def persons_registry_untouched():
     """Whatever a test starts (a hub with too little of the isolation in its environment wrote the person's «Графика»
     once, 2026-11-13): the person's values as they were before the run - put back if changed, and the run fails.
-    What the person's own AFO did in «Графика» meanwhile (persons_afo_did) is the person's: it stays."""
+    In «Графика» only a GpuPreference a test changed (tests_did): what the person's own AFO did meanwhile
+    (persons_afo_did) and Windows' own fields are the person's - they stay (ВО71)."""
     if sys.platform != "win32":
         yield
         return
@@ -116,12 +175,12 @@ def persons_registry_untouched():
         kept = dict(before[path])
         if path == GPU_PREFS_KEY:
             for name in set(now) | set(kept):
-                if now.get(name) != kept.get(name) and persons_afo_did(name, kept.get(name), now.get(name),
-                                                                       moved_before, moved_after):  # fmt: skip
-                    if name in now:
-                        kept[name] = now[name]
-                    else:
-                        del kept[name]
+                old, new = kept.get(name), now.get(name)
+                value = put_back(old, new) if tests_did(name, old, new, moved_before, moved_after) else new
+                if value is None:
+                    kept.pop(name, None)
+                else:
+                    kept[name] = value
         if now == kept:
             continue
         changed.append(path)
@@ -134,7 +193,7 @@ def persons_registry_untouched():
     assert not changed, f"tests changed the person's registry (put back): {changed}"
 
 
-def _drop_key(path: str) -> None:
+def drop_key(path: str) -> None:
     """A test's registry key and the keys above it the test made (the topmost only when empty)."""
     if sys.platform != "win32":
         return

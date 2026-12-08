@@ -14,9 +14,9 @@ ScrollBar {
     contentItem: Rectangle {
         implicitWidth: 6
         implicitHeight: 6
-        radius: 3
+        radius: height / 2
         color: bar.pressed || bar.hovered ? Theme.p.scroll_handle_hover : Theme.p.scroll_handle
         opacity: bar.size < 1.0 && (bar.active || bar.hovered) ? 1 : 0
-        Behavior on opacity { NumberAnimation { duration: 180 } }
+        Behavior on opacity { NumberAnimation { duration: Theme.move.slow } }
     }
 }

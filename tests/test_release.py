@@ -66,6 +66,8 @@ class FakeGitHub(BaseHTTPRequestHandler):
     port = 0
     release: dict | None = None
     files: ClassVar[dict[str, bytes]] = {}
+    asked = 0  # how many times the newest release was asked for
+    hold: threading.Event | None = None  # set: the answer waits for it - GitHub silent
 
     def log_message(self, *args):
         pass
@@ -79,6 +81,10 @@ class FakeGitHub(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.path == f"/repos/{release.REPO}/releases/latest":
+            FakeGitHub.asked += 1
+            if self.hold is not None:
+                self.hold.wait(60)
         if self.path == f"/repos/{release.REPO}/releases/latest" and self.release is not None:
             self._send(self.release)
         elif self.path.startswith("/download/") and self.path.removeprefix("/download/") in self.files:
@@ -113,10 +119,12 @@ def published(tag="v0.2.0", setup=None, *, digest=True, sums=True, name=NAME):
 def github(monkeypatch):
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeGitHub)
     FakeGitHub.port = server.server_port
-    FakeGitHub.release = None
+    FakeGitHub.release, FakeGitHub.asked, FakeGitHub.hold = None, 0, None
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{server.server_port}")
     yield server
+    if FakeGitHub.hold is not None:
+        FakeGitHub.hold.set()
     server.shutdown()
 
 
@@ -174,6 +182,58 @@ def test_the_newest_release_and_its_installer(github):
         asyncio.run(newest())  # a download from anywhere but GitHub (or this computer, in tests) is refused
     FakeGitHub.release = None
     assert asyncio.run(newest()) is None  # no release yet
+
+
+class OddGitHub(BaseHTTPRequestHandler):
+    """Every release asked for, of the tag asked (AFO's newest: v0.2.0), its assets of another shape: a word, and one
+    with no name and no address."""
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        tag = self.path.rsplit("/", 1)[-1] if "/releases/tags/" in self.path else "v0.2.0"
+        data = json.dumps({"tag_name": tag, "assets": ["x", {"size": 1}]}).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def test_a_release_whose_assets_are_of_another_shape_is_said_in_words(monkeypatch):
+    """ВО-мельче (after ВО93): only the engines' and the pictures' readers of GitHub's releases passed over an asset of
+    another shape (engines._assets); ffmpeg's, ripgrep's, Strata's, audio.cpp's, the video enhancer's and AFO's own
+    update's took `asset["name"]` as it came - a TypeError, a KeyError or an AttributeError, a 500 or a silent end of
+    a fetch. Each says in words now that the release has no file it needs. A real HTTP stand-in for GitHub."""
+    from hub import audio_cpp, enhance, ffmpeg, ripgrep, strata
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), OddGitHub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv(engines.GITHUB_ENV, f"http://127.0.0.1:{server.server_port}")
+
+    async def read(reader):
+        async with httpx.AsyncClient(timeout=10) as http:
+            return await reader(http)
+
+    readers = {"ffmpeg": (ffmpeg.latest, engines.EngineError), "ripgrep": (ripgrep.latest, engines.EngineError),
+               "strata": (strata.release, strata.StrataError),
+               "audio.cpp": (lambda http: audio_cpp.latest(http, "cpu"), engines.EngineError),
+               "enhance": (lambda http: enhance.assets(http, "smooth", False), engines.EngineError),
+               "release": (release.latest, release.ReleaseError)}  # fmt: skip
+    said = {}
+    try:
+        for name, (reader, words) in readers.items():
+            try:
+                asyncio.run(read(reader))
+                said[name] = "nothing said"
+            except words as exc:
+                said[name] = "words" if "нет" in str(exc) else str(exc)
+            except Exception as exc:  # the old code: TypeError, KeyError or AttributeError
+                said[name] = type(exc).__name__
+    finally:
+        server.shutdown()
+    assert said == dict.fromkeys(readers, "words")
 
 
 def wait_for(hub, status, timeout=15.0):  # noqa: F811
@@ -251,6 +311,9 @@ def test_the_installer_runs_over_the_installed_program_only(hub, github, monkeyp
         def __init__(self, command, **options):
             started.append((command, options))
 
+        def poll(self):  # still running: it stops the hub, as the real one does (Н19's watch waits)
+            return None
+
     if MAC:  # a Mac's AFO.app (M4.2)
         program = app_frame(tmp_path / "Applications" / "AFO.app", __version__)
     monkeypatch.setattr(release, "program_folder", lambda: program)
@@ -273,6 +336,32 @@ def test_the_installer_runs_over_the_installed_program_only(hub, github, monkeyp
     assert log.parent == setup.parent
     pending = json.loads((setup.parent / release.PENDING).read_text(encoding="utf-8"))
     assert pending == {"from": __version__, "to": "0.2.0", "log": str(log)}
+
+
+@pytest.mark.skipif(MAC, reason="Windows' installer (install_command); a Mac's script: the Mac session's own test")
+def test_an_installer_that_did_not_start_or_ended_while_the_hub_lives_is_said(hub, github, monkeypatch, tmp_path):  # noqa: F811
+    """The settings' audit (Н19, and «рядом» 5 of its check): nobody watched the installer - one that ended before it
+    stopped the hub (a refusal of its own, a file held) left the sheet at «Ставится AFO…» with no button till the hub
+    restarted; and one that did not start at all was the hub's 500 with `pending.json` left behind («не установилась»
+    at the next start). A start that fails is said, the download kept; an installer that ends while the hub lives
+    makes the job «failed» in words, its note gone. The start runs off the hub's loop."""
+    published()
+    hub.post("/v1/release/check")
+    hub.post("/v1/release/download")
+    wait_for(hub, "ready")
+    pending = hub.app.state.releases.folder / release.PENDING
+    monkeypatch.setattr(release, "program_folder", lambda: tmp_path / "Programs" / "AFO")
+    monkeypatch.setattr(release, "install_command", lambda setup, log: [str(tmp_path / "нет такого.exe")])
+    refused = hub.post("/v1/release/install")
+    assert refused.status_code == 409 and "установщик не запустился" in refused.json()["detail"]
+    assert not pending.exists() and hub.get("/v1/release").json()["job"]["status"] == "ready"
+    ends = [sys.executable, "-c", "import sys, time; time.sleep(0.5); sys.exit(2)"]  # a real installer that gives up
+    monkeypatch.setattr(release, "install_command", lambda setup, log: ends)
+    assert hub.post("/v1/release/install").json()["job"]["status"] == "installing"
+    assert json.loads(pending.read_text(encoding="utf-8"))["to"] == "0.2.0"  # for the hub after it, as before
+    failed = wait_for(hub, "failed")
+    assert failed["job"]["error"] == "Установщик закрылся, не поставив AFO 0.2.0: код выхода 2"
+    assert not pending.exists()
 
 
 def test_after_an_update_the_hub_says_how_it_went(tmp_path):
@@ -318,6 +407,49 @@ def test_a_version_newer_than_the_update_just_made_can_be_taken(hub, github):  #
     assert found["newer"] and found["job"] == {"status": "idle"}
     assert hub.post("/v1/release/download").json()["job"]["status"] == "downloading"
     assert wait_for(hub, "ready")["job"]["version"] == "0.2.0"
+
+
+def test_a_newer_release_found_after_a_download_is_offered_in_its_place(hub, github):  # noqa: F811
+    """The settings' audit (Н16): a check found 0.3.0 while 0.2.0 lay downloaded - «ready» stayed with 0.2.0, so the
+    window asked «Установить AFO 0.3.0?» and would put in 0.2.0, and 0.3.0 could not be downloaded till 0.2.0 was in.
+    A «ready» or «failed» download of an older version than the one found goes back to idle; the newer one downloads
+    in its place, and the older installer goes."""
+    published()
+    hub.post("/v1/release/check")
+    hub.post("/v1/release/download")
+    old = Path(wait_for(hub, "ready")["job"]["file"])
+    newer = b"MZ" + b"new" * 4000
+    published(tag="v0.3.0", setup=newer, name="AFO-Setup-0.3.0.exe")
+    found = hub.post("/v1/release/check").json()
+    assert (found["latest"], found["job"]) == ("0.3.0", {"status": "idle"})
+    assert hub.post("/v1/release/download").json()["job"]["version"] == "0.3.0"
+    ready = wait_for(hub, "ready")
+    assert Path(ready["job"]["file"]).read_bytes() == newer and not old.exists()
+    published(tag="v0.3.0", setup=newer, name="AFO-Setup-0.3.0.exe")
+    assert hub.post("/v1/release/check").json()["job"]["status"] == "ready"  # the same version found: kept
+
+
+def test_one_check_at_a_time_and_a_silent_github_is_said_in_time(hub, github, monkeypatch):  # noqa: F811
+    """The settings' audit (Н17, and «рядом» 6 of its check): «Проверить обновления» with GitHub slow waited 30 s and
+    more (two requests of 30 s each), past the window's own 30 s - «хаб не отвечает» while the check went on; each
+    click and the 12-hourly check asked GitHub again, the slower answer winning. One check goes at a time - a second
+    caller waits for it - and it ends in CHECK_LIMIT_S with «GitHub не ответил за … с»."""
+    monkeypatch.setattr(release, "CHECK_LIMIT_S", 1.0, raising=False)
+    published()
+    FakeGitHub.hold = threading.Event()
+    first = hub.portal.start_task_soon(hub.app.state.releases.check)
+    deadline = time.monotonic() + 10
+    while FakeGitHub.asked == 0:
+        assert time.monotonic() < deadline, "the first check did not ask GitHub"
+        time.sleep(0.02)
+    started = time.monotonic()
+    said = hub.post("/v1/release/check").json()  # a second click while the first check goes on
+    assert time.monotonic() - started < 10 and FakeGitHub.asked == 1
+    assert said["error"] == "GitHub не ответил за 1 с" and not said["newer"] and said["checked"]
+    assert first.result(10)["error"] == said["error"]
+    FakeGitHub.hold.set()
+    found = hub.post("/v1/release/check").json()  # GitHub answers again: a new check, the version found
+    assert (found["latest"], found["error"], FakeGitHub.asked) == ("0.2.0", "", 2)
 
 
 def test_the_wizard_opens_the_window_again_after_a_silent_update():

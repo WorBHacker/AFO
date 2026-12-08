@@ -9,14 +9,14 @@ Popup {
     objectName: "historySheet"
     parent: Overlay.overlay
     anchors.centerIn: parent
-    width: Math.min(1000, (parent ? parent.width : 1000) - 48)
+    width: Math.min(Theme.window.wide, (parent ? parent.width : 1000) - 48)  // the wide window (Д3.4)
     height: Math.min(680, (parent ? parent.height : 680) - 48)
     modal: true
     padding: 0
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     onClosed: FileHistory.close()
     background: Rectangle {
-        radius: 10
+        radius: Theme.radius.xl
         color: Theme.p.popup
         border.color: Theme.p.hairline_strong
         SoftShadow {}
@@ -43,12 +43,12 @@ Popup {
                 x: 44
                 width: Math.max(0, headButtons.x - x - 12)
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 1
+                spacing: Theme.gap.hair
                 Text {
                     text: qsTr("История файла")
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 14
+                    font.pixelSize: Theme.font.lg
                     font.weight: Font.DemiBold
                 }
                 Text {
@@ -57,7 +57,7 @@ Popup {
                     elide: Text.ElideMiddle
                     color: Theme.p.faint
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.font.sm
                 }
             }
             Row {
@@ -65,7 +65,7 @@ Popup {
                 anchors.right: parent.right
                 anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 8
+                spacing: Theme.gap.md
                 Segmented {
                     objectName: "historyMode"
                     visible: FileHistory.rows.length > 0
@@ -83,6 +83,7 @@ Popup {
                     kind: "primary"
                     iconName: "history"
                     text: FileHistory.busy ? qsTr("Возвращаю…") : qsTr("Вернуть эту версию")
+                    busy: FileHistory.busy
                     onClicked: FileHistory.restore()
                 }
                 IconButton {
@@ -127,13 +128,13 @@ Popup {
                         x: 14
                         width: parent.width - x - (nowChip.visible ? nowChip.width + 18 : 10)
                         anchors.verticalCenter: parent.verticalCenter
-                        spacing: 2
+                        spacing: Theme.gap.xxs
                         Text {
                             width: parent.width
                             text: entry.modelData.when
                             color: entry.modelData.deleted ? Theme.p.muted : Theme.p.text
                             font.family: Theme.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.font.md
                             font.weight: entry.modelData.selected ? Font.DemiBold : Font.Normal
                         }
                         Text {
@@ -142,7 +143,7 @@ Popup {
                             elide: Text.ElideRight
                             color: entry.modelData.deleted ? Theme.p.warn : Theme.p.faint
                             font.family: Theme.uiFont
-                            font.pixelSize: 11
+                            font.pixelSize: Theme.font.xs
                         }
                     }
                     Rectangle {
@@ -153,7 +154,7 @@ Popup {
                         anchors.verticalCenter: parent.verticalCenter
                         width: nowText.implicitWidth + 12
                         height: 18
-                        radius: 9
+                        radius: height / 2
                         color: "transparent"
                         border.color: Theme.p.accent
                         Text {
@@ -162,7 +163,7 @@ Popup {
                             text: qsTr("сейчас")
                             color: Theme.p.accent
                             font.family: Theme.uiFont
-                            font.pixelSize: 10
+                            font.pixelSize: Theme.font.xs
                         }
                     }
                 }
@@ -181,7 +182,7 @@ Popup {
             elide: Text.ElideRight
             color: Theme.p.muted
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
         CodeView {
             id: code
@@ -202,6 +203,13 @@ Popup {
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             visible: !!text
+            topPadding: readingDots.room
+            WaitDots {  // the file's versions are read: the large dots over the word, in the middle
+                id: readingDots
+                visible: FileHistory.state === "loading" && FileHistory.rows.length === 0
+                above: true
+                size: "lg"
+            }
             text: FileHistory.state === "loading" && FileHistory.rows.length === 0 ? qsTr("Читаю…")
                   : FileHistory.empty ? FileHistory.empty
                   : FileHistory.view.empty ? (FileHistory.mode === "current" ? qsTr("Эта версия совпадает с файлом сейчас.")
@@ -209,7 +217,7 @@ Popup {
                   : ""
             color: Theme.p.muted
             font.family: Theme.uiFont
-            font.pixelSize: 13
+            font.pixelSize: Theme.font.md
         }
     }
 }

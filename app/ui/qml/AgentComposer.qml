@@ -1,10 +1,11 @@
 import QtQuick
 import QtQuick.Controls.Basic
 
-// The Agent mode's input, as in a chat (2026-10-28): the goal of a new task is typed here, and its mode, model,
-// projects, «when» and limits are chips under it - each choice explained in its menu. While a task runs, the same
-// input writes to the agent: the answer to its question, or another limit it reads before its next step; the mode
-// chip changes the running task's mode, and pause / the plan / the whole course of work / stop sit beside it.
+// The Agent mode's input, as in a chat (2026-10-28): the goal of a new task is typed here, its mode and model are
+// chips under it, and «Ещё» opens the rest on glass over it - projects, the refusal key, «when», limits (Design.md,
+// Д4.2: six chips stood in two rows) - each choice explained in its menu. While a task runs, the same input writes to
+// the agent: the answer to its question, or another limit it reads before its next step; the mode chip changes the
+// running task's mode, and pause / the plan / the whole course of work / stop sit beside it.
 Item {
     id: composer
     objectName: "agentComposer"
@@ -13,6 +14,8 @@ Item {
     readonly property bool running: Autonomy.running
     readonly property var task: Autonomy.task
     readonly property bool now: Schedules.draft.when === "now"
+    // how many of «Ещё» are not as they start: projects chosen, a start not at once
+    readonly property int moreSet: (Autonomy.draft.project_ids && Autonomy.draft.project_ids.length ? 1 : 0) + (now ? 0 : 1)
     property alias text: area.text
     implicitHeight: card.y + card.height + hint.height + 18
 
@@ -105,7 +108,7 @@ Item {
         onAboutToShow: room = Math.max(160, card.mapToItem(null, 0, 0).y - 16)
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
         background: Rectangle {
-            radius: 8
+            radius: Theme.radius.lg
             color: Theme.p.popup
             border.color: Theme.p.hairline_strong
             SoftShadow {}
@@ -115,12 +118,12 @@ Item {
             wrapMode: Text.Wrap
             color: Theme.p.faint
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
         }
         component Name: Text {
             color: Theme.p.text_soft
             font.family: Theme.uiFont
-            font.pixelSize: 12
+            font.pixelSize: Theme.font.sm
             font.weight: Font.DemiBold
         }
         contentItem: Flickable {
@@ -133,18 +136,18 @@ Item {
             Column {
                 id: limitRows
                 width: parent.width
-                spacing: 12
+                spacing: Theme.gap.xl
                 Text {
                     text: qsTr("Ограничения задачи")
                     color: Theme.p.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 15
+                    font.pixelSize: Theme.font.lg
                     font.weight: Font.DemiBold
                 }
                 Hint { text: qsTr("Упрётся в любое — остановится и напишет, что успел. Можно оставить как есть.") }
                 Column {
                     width: parent.width
-                    spacing: 4
+                    spacing: Theme.gap.xs
                     Name { text: Autonomy.limitFields[0].name }
                     Field {
                         objectName: "agentLimit_done_when"
@@ -159,14 +162,14 @@ Item {
                     id: numbers
                     width: parent.width
                     columns: 2
-                    columnSpacing: 16
-                    rowSpacing: 10
+                    columnSpacing: Theme.gap.xl3
+                    rowSpacing: Theme.gap.lg
                     Repeater {
                         model: Autonomy.limitFields.slice(1)
                         delegate: Column {
                             required property var modelData
                             width: (numbers.width - numbers.columnSpacing) / 2
-                            spacing: 4
+                            spacing: Theme.gap.xs
                             Name { text: modelData.name }
                             Field {
                                 objectName: "agentLimit_" + modelData.id
@@ -180,7 +183,7 @@ Item {
                 }
                 Column {
                     width: parent.width
-                    spacing: 4
+                    spacing: Theme.gap.xs
                     Name { text: qsTr("Кто планирует") }
                     PlainButton {
                         id: plannerButton
@@ -193,7 +196,7 @@ Item {
                 }
                 Column {
                     width: parent.width
-                    spacing: 4
+                    spacing: Theme.gap.xs
                     Name { text: qsTr("Скриптам Python — в сеть") }
                     Segmented {
                         objectName: "agentNetwork"
@@ -205,7 +208,7 @@ Item {
                 }
                 Column {
                     width: parent.width
-                    spacing: 4
+                    spacing: Theme.gap.xs
                     Name { text: qsTr("Облачной модели — окна программ") }
                     Segmented {
                         objectName: "agentScreenCloud"
@@ -219,13 +222,70 @@ Item {
         }
     }
 
+    ComposerPanel {
+        id: more
+        objectName: "agentMorePanel"
+        card: card
+        PanelRow {
+            label: qsTr("Проекты")
+            Chip {
+                id: projectChip
+                objectName: "agentProjects"
+                iconName: Autonomy.draft.project_ids && Autonomy.draft.project_ids.length ? "folder" : "folder-plus"
+                active: !!(Autonomy.draft.project_ids && Autonomy.draft.project_ids.length)
+                text: Autonomy.projectsText
+                onClicked: { projectMenu.anchor = projectChip; projectMenu.open() }
+                ToolTip.visible: hovered && !projectMenu.visible
+                ToolTip.delay: 500
+                ToolTip.text: qsTr("Проекты, файлы которых агент видит и может менять. Без проектов — работает с сетью, расчётами и программами")
+            }
+        }
+        PanelRow {
+            label: qsTr("Снятие отказов")
+            visible: Autonomy.refusalShown
+            Chip {
+                id: refusalChip
+                objectName: "agentRefusal"
+                iconName: "key"
+                text: Autonomy.refusalName
+                onClicked: { refusalMenu.anchor = refusalChip; refusalMenu.open() }
+                ToolTip.visible: hovered && !refusalMenu.visible
+                ToolTip.delay: 500
+                ToolTip.text: qsTr("Вектор Strata, который убирает у модели отказы отвечать, — для этой задачи")
+            }
+        }
+        PanelRow {
+            label: qsTr("Когда начать")
+            Chip {
+                id: whenChip
+                objectName: "agentWhen"
+                iconName: composer.now ? "bolt" : "clock"
+                active: !composer.now
+                text: (Schedules.whenOptions.find(o => o.id === Schedules.draft.when) || {}).name || ""
+                onClicked: { whenMenu.anchor = whenChip; whenMenu.open() }
+            }
+        }
+        PanelRow {
+            label: qsTr("Ограничения")
+            Chip {
+                objectName: "agentLimits"
+                iconName: "sliders"
+                text: Autonomy.limitsText
+                onClicked: { more.close(); limits.open() }
+                ToolTip.visible: hovered
+                ToolTip.delay: 500
+                ToolTip.text: qsTr("Ограничения: шаги, время, бюджет, «готово, когда», кто планирует")
+            }
+        }
+    }
+
     Rectangle {
         id: card
         x: (parent.width - composer.column) / 2
         y: 4
         width: composer.column
         height: input.height + controls.height + 22
-        radius: 8
+        radius: Theme.radius.lg
         color: Theme.p.card
         border.color: area.activeFocus ? Theme.p.hairline_strong : Theme.p.hairline
 
@@ -246,7 +306,7 @@ Item {
                 selectionColor: Theme.p.selection
                 selectedTextColor: Theme.p.text
                 font.family: Theme.uiFont
-                font.pixelSize: 14
+                font.pixelSize: Theme.font.lg
                 leftPadding: 10
                 rightPadding: 10
                 topPadding: 8
@@ -270,7 +330,7 @@ Item {
             Flow {
                 id: chips
                 width: parent.width - buttons.width - 12
-                spacing: 6
+                spacing: Theme.gap.sm
                 anchors.verticalCenter: parent.verticalCenter
                 Chip {
                     id: modeChip
@@ -294,47 +354,17 @@ Item {
                     ToolTip.delay: 500
                     ToolTip.text: qsTr("Модель, которая выполняет шаги задачи")
                 }
-                Chip {
-                    id: projectChip
-                    objectName: "agentProjects"
+                Chip {  // the rest of a new task's choices, on glass over the input
+                    id: moreChip
+                    objectName: "agentMore"
                     visible: !composer.running
-                    iconName: Autonomy.draft.project_ids && Autonomy.draft.project_ids.length ? "folder" : "folder-plus"
-                    active: !!(Autonomy.draft.project_ids && Autonomy.draft.project_ids.length)
-                    text: Autonomy.projectsText
-                    onClicked: { projectMenu.anchor = projectChip; projectMenu.open() }
-                    ToolTip.visible: hovered && !projectMenu.visible
+                    iconName: "dots"
+                    active: composer.moreSet > 0
+                    text: composer.moreSet > 0 ? qsTr("Ещё · %1").arg(composer.moreSet) : qsTr("Ещё")
+                    onClicked: more.visible ? more.close() : more.open()
+                    ToolTip.visible: hovered && !more.visible
                     ToolTip.delay: 500
-                    ToolTip.text: qsTr("Проекты, файлы которых агент видит и может менять. Без проектов — работает с сетью, расчётами и программами")
-                }
-                Chip {
-                    id: refusalChip
-                    objectName: "agentRefusal"
-                    visible: !composer.running && Autonomy.refusalShown
-                    iconName: "key"
-                    text: Autonomy.refusalName
-                    onClicked: { refusalMenu.anchor = refusalChip; refusalMenu.open() }
-                    ToolTip.visible: hovered && !refusalMenu.visible
-                    ToolTip.delay: 500
-                    ToolTip.text: qsTr("Вектор Strata, который убирает у модели отказы отвечать, — для этой задачи")
-                }
-                Chip {
-                    id: whenChip
-                    objectName: "agentWhen"
-                    visible: !composer.running
-                    iconName: composer.now ? "bolt" : "clock"
-                    active: !composer.now
-                    text: (Schedules.whenOptions.find(o => o.id === Schedules.draft.when) || {}).name || ""
-                    onClicked: { whenMenu.anchor = whenChip; whenMenu.open() }
-                }
-                Chip {
-                    objectName: "agentLimits"
-                    visible: !composer.running
-                    iconName: "sliders"
-                    text: Autonomy.limitsText
-                    onClicked: limits.visible ? limits.close() : limits.open()
-                    ToolTip.visible: hovered && !limits.visible
-                    ToolTip.delay: 500
-                    ToolTip.text: qsTr("Ограничения: шаги, время, бюджет, «готово, когда», кто планирует")
+                    ToolTip.text: qsTr("Проекты, время запуска, ограничения")
                 }
                 // ---------- a running task ----------
                 Chip {
@@ -374,7 +404,7 @@ Item {
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 3
-                spacing: 8
+                spacing: Theme.gap.md
                 AbstractButton {
                     id: stop
                     objectName: "agentStop"
@@ -384,7 +414,7 @@ Item {
                     hoverEnabled: true
                     onClicked: Autonomy.stop()
                     background: Rectangle {
-                        radius: 6
+                        radius: Theme.radius.md
                         color: stop.hovered ? Theme.p.item_hover : "transparent"
                         border.color: Theme.p.error_line
                     }
@@ -393,21 +423,15 @@ Item {
                     ToolTip.delay: 500
                     ToolTip.text: qsTr("Остановить задачу")
                 }
-                AbstractButton {
+                PlainButton {
                     id: send
                     objectName: "agentSend"
                     width: 32
                     height: 32
-                    hoverEnabled: true
+                    kind: "primary"
+                    iconName: "send"
                     enabled: area.text.trim() !== ""
                     onClicked: composer.submit()
-                    background: Rectangle {
-                        radius: 6
-                        color: send.enabled ? (send.hovered ? Theme.p.accent_hover : Theme.p.accent_fill) : Theme.p.item_hover
-                    }
-                    contentItem: Item {
-                        Icon { anchors.centerIn: parent; name: "send"; tint: send.enabled ? Theme.p.on_accent : Theme.p.faint }
-                    }
                     ToolTip.visible: hovered
                     ToolTip.delay: 500
                     ToolTip.text: composer.running ? qsTr("Написать агенту (Enter)") : composer.now ? qsTr("Начать задачу (Enter)")
@@ -417,17 +441,15 @@ Item {
         }
     }
 
-    // what the chosen mode means, always in sight
-    Text {
+    // what the chosen mode means, always in sight: one line to a whole word, «Подробнее» - all of it right here, the
+    // input going up for it (Д4.2: a paragraph of three lines under the input; Д4.6: the line cut in a word, the rest
+    // in a tooltip only the mouse found)
+    FoldNote {
         id: hint
         objectName: "agentModeHint"
         x: card.x + 4
         y: card.y + card.height + 6
         width: card.width - 8
-        wrapMode: Text.Wrap
         text: qsTr("«%1» — %2").arg(Autonomy.modeName).arg(Autonomy.modeHint)
-        color: Theme.p.faint
-        font.family: Theme.uiFont
-        font.pixelSize: 12
     }
 }

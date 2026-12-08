@@ -6,6 +6,8 @@ import re
 import sqlite3
 from importlib import resources
 
+from common.i18n import N_, tr
+
 _FILE_NAME = re.compile(r"^(\d{3})_([a-z0-9_]+)\.sql$")
 
 _CREATE_TABLE = """
@@ -36,8 +38,36 @@ def current_version(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()[0]
 
 
+class SchemaMismatch(RuntimeError):
+    """The database is not this program's (the audit of internal errors, ВО110): a newer AFO brought it up, or
+    another build of AFO did - old code on a new schema writes wrong data silently. Said in the person's words, with
+    the way back."""
+
+
+NEWER = N_("база данных новее этой программы: в ней схема {have}, а программа знает только до {top} — её обновила "
+           "более новая AFO. Запустите ту AFO или верните копию базы, сделанную до обновления: python -m hub db "
+           "restore (копии «before-v…»)")  # fmt: skip
+OTHER = N_("база данных обновлена другой сборкой AFO: обновление {version} в ней — «{theirs}», а у этой программы — "
+           "«{ours}». Запустите ту сборку или верните копию базы: python -m hub db restore")  # fmt: skip
+
+
+def check(conn: sqlite3.Connection) -> None:
+    """SchemaMismatch when the database is ahead of the program, or a migration it has went by another name than
+    the program's of that number (two builds each with their own 070): the numbers alone said nothing of it."""
+    known = available_migrations()
+    have = current_version(conn)
+    if have > known[-1][0]:
+        raise SchemaMismatch(tr(NEWER, have=have, top=known[-1][0]))
+    names = dict(conn.execute("SELECT version, name FROM schema_migrations").fetchall())
+    for version, name, _sql in known:
+        if names.get(version, name) != name:
+            raise SchemaMismatch(tr(OTHER, version=f"{version:03d}", theirs=names[version], ours=name))
+
+
 def migrate(conn: sqlite3.Connection) -> list[int]:
-    """Applies the migrations the database does not have yet; returns their versions."""
+    """Applies the migrations the database does not have yet; returns their versions. A database that is not this
+    program's is refused first (`check`)."""
+    check(conn)
     start = current_version(conn)
     applied = []
     for version, name, sql in available_migrations():

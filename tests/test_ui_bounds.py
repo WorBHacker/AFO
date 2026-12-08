@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QMetaObject, QObject, QRectF
+from PySide6.QtGui import QColor
+from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 
 from app.palette import DARK, LIGHT
@@ -77,7 +79,7 @@ def test_a_sheets_long_title_stops_before_its_close_button(quick):
 
 
 def test_a_chip_with_a_long_name_stays_in_its_row_and_comes_back_when_it_is_short(quick):
-    chip = item_named(quick.window.contentItem(), "chatModeChip")
+    chip = item_named(quick.window.contentItem(), "chatParams")  # a chip of the input's own row (Д4.4)
     chip.setProperty("text", LONG)
     quick.window.grabWindow()
     assert box(chip.parentItem()).contains(box(chip))
@@ -91,6 +93,7 @@ def test_a_chip_with_a_long_name_stays_in_its_row_and_comes_back_when_it_is_shor
 def test_a_button_given_a_limit_ends_its_long_label_in_dots(quick):
     opened(quick.controller)
     wait_until(lambda: quick.controller.approvals.count == 1)
+    T.card_details(quick.window)  # the answer for the chat is on «Подробнее» (Д4.4)
     quick.window.grabWindow()
     button = item_named(quick.window.contentItem(), "approveChat")
     button.setProperty("text", LONG)
@@ -206,21 +209,63 @@ def test_no_long_name_pushes_text_out_of_the_window(long_named):
     show(lambda: app.autonomy_view.select("auto1"))
 
 
-def test_the_status_bar_gives_way_on_the_left_and_keeps_its_right_side(long_named):
-    quick, width = long_named
+def test_the_machine_at_the_bottom_of_the_navigator_keeps_its_words_inside(long_named):
+    """Д3.1: the status bar went; the local model's name gives way beside «Выгрузить», which stays whole; the memory
+    under them has the card's whole width."""
+    quick, _ = long_named
     root = quick.window.contentItem()
     settle(quick)
-    name, right = item_named(root, "statusModel"), item_named(root, "statusRight")
-    assert ink(name).right() <= box(right).left()
-    assert box(right).right() <= width
+    card, button = item_named(root, "loadedModelCard"), item_named(root, "unloadModel")
+    assert card.isVisible() and button.isVisible()
+    assert ink(item_named(card, "machineModel")).right() <= box(button).left()
+    memory = item_named(card, "machineMemory")
+    assert box(memory).top() >= box(button).bottom() and ink(memory).right() <= box(card).right() - 8
+    assert box(button).right() <= box(card).right()
+
+
+def test_the_machines_memory_line_is_whole_in_the_narrowest_navigator(qapp):  # noqa: F811
+    """Д3.1б (the shots of 2026-12-08, З32): the memory line under the model ended «GPU 5 % · 4…» even at the
+    navigator's usual width. Video memory and Windows' memory are said whole in the narrowest navigator, the largest
+    numbers too; the graphics' load and heat are in the card's tooltip, with the hub's word on it all."""
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy and app.status.get("loaded") == ["coder"])
+        full = {**T.STATUS, "gpu": {**T.STATUS["gpu"], "vram_used_mib": 16300, "util_pct": 100, "temp_c": 87},
+                "memory": {**T.STATUS["memory"], "commit_used_gib": 127.0, "commit_limit_gib": 128.0}}  # fmt: skip
+        T.send(app, "system.status", full)
+        quick.window.show()
+        card = item_named(quick.window.contentItem(), "loadedModelCard")
+        memory = item_named(card, "machineMemory")
+        for width in (app.sidebarMin, 264):
+            app.set_sidebar_width_of(app.mode, width)
+            settle(quick)
+            assert item_named(quick.window.contentItem(), "sidebar").width() == width
+            said = memory.property("text")
+            assert said.startswith("VRAM 15.9/16.0 ГБ") and "127/128 ГБ" in said, said
+            assert not memory.property("truncated"), (width, said)
+            assert ink(memory).right() <= box(card).right() - 8 and box(memory).bottom() <= box(card).bottom() - 8
+            assert ("\n" in said) == (width == app.sidebarMin)  # narrowest: one under the other; the usual: a line
+        assert "100%" in app.status["details"] and "87°C" in app.status["details"]  # the card's tooltip says them
+        assert quick.warnings == []
+    finally:
+        quick.close()
 
 
 def test_the_search_box_stays_clear_of_the_buttons_in_the_title_bar(long_named):
+    """And the capsule (Д3.2) between the title and the search: the long title gives way to it."""
     quick, _ = long_named
     root = quick.window.contentItem()
     settle(quick)
     search, buttons = item_named(root, "titleSearch"), item_named(root, "titleButtons")
     assert box(search).right() <= box(buttons).left()
+    capsule, words = item_named(root, "activityCapsule"), item_named(root, "titleWords")
+    assert box(words).right() <= box(capsule).left() and box(capsule).right() <= box(search).left()
+    for text in texts_in(words):
+        assert ink(text).right() <= box(capsule).left(), text.property("text")
     for text in texts_in(search):
         assert box(search).contains(ink(text)), text.property("text")
 
@@ -228,8 +273,9 @@ def test_the_search_box_stays_clear_of_the_buttons_in_the_title_bar(long_named):
 def test_no_long_name_runs_past_any_sheet(long_named):
     quick, _ = long_named
     settle(quick)
-    drawers = [o for o in quick.window.findChildren(QObject) if o.inherits("QQuickDrawer")]
-    assert len(drawers) > 15
+    # the inspector's drawers and the windows in the middle (Д3.4)
+    drawers = [o for o in quick.window.findChildren(QObject) if o.inherits("QQuickDrawer") or o.property("windowSheet")]
+    assert len(drawers) > 10
     for sheet in drawers:
         name = sheet.metaObject().className().split("_QML")[0]
         if name == "HistorySheet":  # opened for one file, by the editor
@@ -240,6 +286,14 @@ def test_no_long_name_runs_past_any_sheet(long_named):
         assert outside(sheet.property("contentItem"), edge, []) == [], name
         QMetaObject.invokeMethod(sheet, "close")
         wait_until(lambda s=sheet: not s.property("visible"))
+    # the settings' pages - sections and what they lead to (Д2.1, Д2.4) - in the window in the middle
+    area = quick.window.findChild(QQuickItem, "settingsArea")
+    pages = [p for p in area.childItems() if p.property("navName") is not None]
+    assert len(pages) > 14
+    for page in pages:
+        open_popup(quick, page)
+        settle(quick)
+        assert outside(page, box(area).right(), []) == [], page.objectName()
     assert quick.warnings == []  # the limits above make no binding loops
 
 
@@ -253,14 +307,99 @@ def contrast(one, other):
     return (high + 0.05) / (low + 0.05)
 
 
+def darker(colour, factor):
+    """QML's Qt.darker for a colour of the palette: the pressed main button's ground."""
+    found = QColor(colour).darker(round(factor * 100))
+    return found.name()
+
+
+def over(top, under):
+    """A colour with its alpha («rgba(r, g, b, a)» or #rrggbb) laid over an opaque one: the colour that is seen."""
+    match = re.fullmatch(r"rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)", top)
+    if match:
+        rgb, alpha = [int(v) for v in match.groups()[:3]], float(match.group(4))
+    else:
+        rgb, alpha = QColor(top).getRgb()[:3], 1.0
+    below = QColor(under).getRgb()[:3]
+    return "#" + "".join(f"{round(a * alpha + b * (1 - alpha)):02x}" for a, b in zip(rgb, below, strict=True))
+
+
+@pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
+def test_words_read_on_the_glass_and_the_ground_at_their_spots(palette):
+    """Design.md, Д1.2 and Д1.3: the title bar stands on the window's ground and the side panel is glass over it; the
+    ground's soft spots are another tone than the window - a word there reads at 4.5:1 at a spot's middle too."""
+    spot = over(palette.spot, palette.window)
+    grounds = {"ground": palette.window, "spot": spot, "glass": over(palette.glass, palette.window),
+               "glass on a spot": over(palette.glass, spot)}  # fmt: skip
+    for ink in ("text", "text_soft", "muted", "faint", "link", "accent", "warn", "error", "ok"):
+        for name, ground in grounds.items():
+            found = contrast(getattr(palette, ink), ground)
+            assert found >= 4.5, f"{ink} on {name}: {found:.1f}"
+    assert spot != palette.window and over(palette.glass, spot) != spot  # there is a spot, and the glass tints it
+
+
+@pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
+def test_words_read_on_the_frozen_glass_whatever_lies_under_it(palette):
+    """Design.md, Д1.4: a dialog stands on the window under it, blurred and dimmed (frost_dim), then tinted with the
+    popup's colour (frost) - a word on it reads at 4.5:1 over white as over black: a picture in the Studio, a light
+    code block, anything."""
+    for under in ("#ffffff", "#000000", palette.window, palette.accent):
+        ground = over(palette.frost, over(palette.frost_dim, under))
+        for ink in ("text", "text_soft", "muted", "faint", "link", "accent", "warn", "error", "ok"):
+            found = contrast(getattr(palette, ink), ground)
+            assert found >= 4.5, f"{ink} over {under}: {found:.1f}"
+    white, black = (over(palette.frost, over(palette.frost_dim, under)) for under in ("#ffffff", "#000000"))
+    assert white != black  # what lies under it shows through
+
+
 @pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
 def test_every_colour_of_small_text_reads_on_the_surfaces_it_is_drawn_on(palette):
-    for ink in ("text", "text_soft", "muted", "faint", "accent", "warn", "error", "ok"):
-        for surface in ("window", "panel", "popup", "card"):
+    """4.5:1 on every ground a word stands on (Design.md, Д1.1): a row under the mouse and a chosen one are grounds
+    too - the light theme's faint words and links on a chosen row read at 3.9 and 4.1 before «День»."""
+    for ink in ("text", "text_soft", "muted", "faint", "link", "accent", "warn", "error", "ok"):
+        for surface in ("window", "panel", "popup", "card", "card_hover", "item_selected", "code_bg"):
             found = contrast(getattr(palette, ink), getattr(palette, surface))
             assert found >= 4.5, f"{ink} on {surface}: {found:.1f}"
-    assert contrast(palette.on_accent, palette.accent_fill) >= 4.5
-    assert contrast(palette.on_accent, palette.accent_hover) >= 4.5
+    for ground in (palette.accent_fill, palette.accent_hover, darker(palette.accent_hover, 1.15)):
+        assert contrast(palette.on_accent, ground) >= 4.5, ground
+
+
+@pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
+def test_a_row_under_the_mouse_is_seen_on_every_ground_and_its_words_read(palette):
+    """Design.md, Д1.9 (З43, found 2026-12-08): the row under the mouse was one colour on every ground - in «Ночь»
+    `#272231` on a card `#262130`, 1.01:1, not seen; and since Д2.8 and Д3.7 nearly every row lies on a card. Now it is
+    a see-through layer over whatever the row lies on: seen on each ground at 1.1:1 at least - the window, a panel, a
+    menu, a card, the glass, a dialog's frozen glass over white or black - and its words read on it at 4.5:1. Not on a
+    spot's middle: no row lies there (Д1.2б - the ground's own test checks the rows' places)."""
+    grounds = {"window": palette.window, "panel": palette.panel, "popup": palette.popup, "card": palette.card,
+               "glass": over(palette.glass, palette.window)}  # fmt: skip
+    for under in ("#ffffff", "#000000", palette.window, palette.accent):
+        grounds[f"frost over {under}"] = over(palette.frost, over(palette.frost_dim, under))
+    for name, ground in grounds.items():
+        lit = over(palette.item_hover, ground)
+        assert contrast(lit, ground) >= 1.1, f"{name}: {contrast(lit, ground):.3f}"
+        for ink in ("text", "text_soft", "muted", "faint", "link", "accent", "warn", "error", "ok"):
+            found = contrast(getattr(palette, ink), lit)
+            assert found >= 4.5, f"{ink} on a lit row on {name}: {found:.2f}"
+
+
+@pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
+def test_words_read_on_a_row_of_choices_wherever_it_stands(palette):
+    """Design.md, Д1.8: a row of choices is a track a step below its ground, the chosen one a light plate on it. On
+    every ground a row stands on - the window, a panel, the glass, a card, a dialog's frozen glass over white or black -
+    its words read at 4.5:1 on the track and on the plate, and the plate stands out from the track."""
+    spot = over(palette.spot, palette.window)
+    grounds = {"window": palette.window, "panel": palette.panel, "popup": palette.popup, "card": palette.card,
+               "glass": over(palette.glass, palette.window), "glass on a spot": over(palette.glass, spot),
+               "frost over white": over(palette.frost, over(palette.frost_dim, "#ffffff")),
+               "frost over black": over(palette.frost, over(palette.frost_dim, "#000000"))}  # fmt: skip
+    for name, ground in grounds.items():
+        track = over(palette.segment_track, ground)
+        for ink in ("text", "text_soft", "muted"):  # the chosen, the others, one with a tip (a filter has no track)
+            found = contrast(getattr(palette, ink), track)
+            assert found >= 4.5, f"{ink} on the track on {name}: {found:.1f}"
+        assert contrast(palette.text, palette.segment_on) >= 4.5
+        assert contrast(palette.segment_on, track) >= 1.25, name
 
 
 def test_a_control_of_qts_own_is_not_left_with_its_colours():
@@ -293,7 +432,8 @@ def test_ordinary_names_leave_every_button_its_whole_label(quick, size):
         step()
         settle(quick)
         assert cut_labels(root, []) == []
-    for sheet in [o for o in quick.window.findChildren(QObject) if o.inherits("QQuickDrawer")]:
+    sheets = [o for o in quick.window.findChildren(QObject) if o.inherits("QQuickDrawer") or o.property("windowSheet")]
+    for sheet in sheets:  # the inspector's and the windows in the middle (Д3.4)
         if sheet.metaObject().className().startswith("HistorySheet"):
             continue
         open_popup(quick, sheet)
@@ -309,3 +449,119 @@ def test_the_command_palette_ends_inside_the_narrowest_window(quick):
     open_popup(quick, palette)
     settle(quick)
     assert box(palette.property("background")).bottom() <= 560
+
+
+def scrolls_down(item):
+    while item is not None:
+        if item.inherits("QQuickFlickable") and item.property("contentHeight") > item.height() + 1:
+            return True
+        item = item.parentItem()
+    return False
+
+
+def below(item, bottom, found):
+    """Words or a button past the window's bottom edge that nothing scrolls into sight: out of reach."""
+    if not item.isVisible() or item.opacity() == 0:
+        return found
+    name = item.metaObject().className()
+    pressed = name.startswith(("PlainButton", "Chip", "IconButton"))
+    shown = pressed or (name.startswith("QQuickText") and item.property("text"))
+    if shown and box(item).bottom() > bottom + 1 and not scrolls_down(item):
+        found.append(item.objectName() or str(item.property("text"))[:40])
+    for child in item.childItems():
+        below(child, bottom, found)
+    return found
+
+
+@pytest.fixture
+def every_kind(qapp):  # noqa: F811
+    """The window with a video model too: the Studio's three kinds each have their form."""
+    from app.ui.main import QuickApp
+
+    window = QuickApp(qapp, data_paths().ensure(), connect=False)
+    client = FakeClient()
+    client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                             "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+    for program in client.program_list:
+        program["fresh"] = False  # the question about a new program would cover the screens
+    window.controller.attach(client, start_events=False)
+    wait_until(lambda: not window.controller.bg.busy)
+    yield window
+    window.close()
+
+
+def test_every_mode_holds_together_in_the_narrowest_window(every_kind):
+    """Design.md, Д4.5 (З15, З19, З21): in the smallest window (900×560) each mode's input and what stands over it do
+    not run into each other, no words leave the window, nothing to press lies under its bottom edge out of reach, and
+    every button keeps its whole label. Real QML."""
+    from PySide6.QtCore import QPointF
+
+    quick = every_kind
+    app, window = quick.controller, quick.window
+    root = window.contentItem()
+    window.resize(900, 560)
+    window.show()
+    wait_until(lambda: root.width() == 900 and root.height() == 560)
+    settle(quick)
+    QTest.qWait(600)  # the window's first moments: the first press goes to the popups' layer
+
+    def whole(where):
+        settle(quick)
+        assert outside(root, 900, []) == [], where
+        assert below(root, 560, []) == [], where
+        assert cut_labels(root, []) == [], where
+
+    def top(item):
+        return item.mapToItem(root, QPointF(0, 0)).y()
+
+    def bottom(item):
+        return item.mapToItem(root, QPointF(0, item.height())).y()
+
+    # «Чаты»: the approval card ends above the input, folded and opened (З15: it covered the chat and the input)
+    opened(app)
+    composer, card = item_named(root, "composer"), window.findChild(QObject, "chatApprovalCard")
+    wait_until(lambda: card.isVisible() and card.property("height") > 0)
+    whole("chats")
+    assert bottom(card) <= top(composer)
+    card.setProperty("details", True)
+    whole("chats, the card opened")
+    assert bottom(card) <= top(composer) and item_named(card, "approvalComment").isVisible()
+    card.setProperty("details", False)
+
+    # «Проекты»: the overview, then a file - its name whole beside the marks (З19: «src….py» beside seven)
+    app.setMode("projects")
+    app.projects.openProject("p1")
+    whole("the project's overview")
+    app.projects.openFile("src/app.py")
+    head = item_named(root, "fileHead")
+    wait_until(lambda: head.isVisible())
+    whole("a file")
+    names = [t for t in texts_in(head) if "app.py" in t.property("text")]
+    assert names and not any(t.property("truncated") for t in names)
+
+    # «Агент»: a new task - the examples end above the input (З21: they ran into it)
+    app.setMode("agent")
+    app.autonomy_view.newTask()
+    whole("a new task")
+    examples, input_ = item_named(root, "agentForm"), item_named(root, "agentComposer")
+    assert examples.isVisible() and bottom(examples) <= top(input_)
+    app.autonomy_view.select("auto1")
+    whole("a task")
+
+    # «Студия»: each kind's form - its main button in sight above the machine's card; then the director's
+    app.setMode("studio")
+    studio = window.findChild(QObject, "studioView")
+    wait_until(lambda: studio.property("visible") and not app.bg.busy)
+    machine = item_named(root, "loadedModelCard")
+    for kind in ("picture", "video", "audio"):
+        app.visual_view.setMode(kind)
+        wait_until(lambda k=kind: app.visual_view.mode == k and not app.bg.busy)
+        whole(kind)
+        form = item_named(studio, "studioForm")
+        assert bottom(form) <= top(machine), kind
+    T.click(window, T.item_saying(item_named(studio, "studioKind"), "Режиссёр"))
+    director = item_named(studio, "directorView")
+    wait_until(lambda: director.isVisible() and not app.bg.busy)
+    whole("the director")
+    assert bottom(item_named(director, "filmForm")) <= top(machine)
+    assert quick.warnings == []

@@ -2,8 +2,9 @@
 
 ripgrep lives in a checkout's tools/ripgrep (not kept in the repository), in LocalChat's app folder (where the hub
 puts it when there is none: hub/ripgrep.py) or on PATH. It follows .gitignore by itself; cache folders
-(node_modules, .venv, ...) are left out in any project. Without ripgrep the hub walks the files git shows (or,
-outside git, everything but noise) and matches lines itself - slower, same results.
+(node_modules, .venv, ...) are left out in any project; names that begin with a dot are searched as any other.
+Without ripgrep the hub walks the files git shows (or, outside git, everything but noise) and matches lines itself -
+slower, same results.
 
 Results are grouped by file: line number, the line (cut to MAX_LINE characters around the first match) and where
 the matches are in it, in characters, for highlighting. At most `limit` matches in all and PER_FILE in one file.
@@ -18,6 +19,8 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -101,7 +104,9 @@ def _grouped(found: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
 
 
 def _ripgrep(rg: str, root: Path, text: str, regex: bool, case: str, glob: str, limit: int):
-    args = [rg, "--json", "--no-config", "--max-count", str(PER_FILE), "--max-filesize", "10M"]
+    # --hidden: names that begin with a dot (.github, .eslintrc.json) are the project's files as any other - the
+    # tree and the walk show them (the «Проекты» audit, finding 5); git's own folder is among CACHES, left out below
+    args = [rg, "--json", "--no-config", "--hidden", "--max-count", str(PER_FILE), "--max-filesize", "10M"]
     args.append({"smart": "--smart-case", "sensitive": "--case-sensitive", "insensitive": "--ignore-case"}[case])
     if not regex:
         args.append("--fixed-strings")
@@ -110,7 +115,20 @@ def _ripgrep(rg: str, root: Path, text: str, regex: bool, case: str, glob: str, 
     if glob:
         args += ["--glob", glob]
     args += ["--regexp", text, "."]
-    process = subprocess.Popen(args, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=_NO_WINDOW)
+    # (the small leftovers, Х3) its errors go to a file: a pipe nobody read while the search ran filled with an error
+    # a file (files another program holds unshared), ripgrep waited on it and the search on ripgrep, for ever; and
+    # ripgrep is ended at the search's time even when it writes nothing - the time was looked at on a new line only
+    errors = tempfile.TemporaryFile()  # noqa: SIM115 - closed in the `finally` below, after ripgrep has ended
+    process = subprocess.Popen(args, cwd=root, stdout=subprocess.PIPE, stderr=errors, creationflags=_NO_WINDOW)
+    ended = threading.Event()
+
+    def end() -> None:
+        ended.set()
+        process.kill()
+
+    timer = threading.Timer(TIMEOUT_S, end)
+    timer.daemon = True
+    timer.start()
     found: dict[str, list[dict[str, Any]]] = {}
     total, truncated = 0, False
     deadline = time.monotonic() + TIMEOUT_S
@@ -141,10 +159,16 @@ def _ripgrep(rg: str, root: Path, text: str, regex: bool, case: str, glob: str, 
                 truncated = True
                 break
     finally:
+        timer.cancel()
         if process.poll() is None:
             process.kill()
-        error = process.stderr.read().decode("utf-8", "replace").strip() if process.stderr else ""
         process.wait()
+        process.stdout.close()
+        errors.seek(0)
+        error = errors.read().decode("utf-8", "replace").strip()
+        errors.close()
+    if ended.is_set():  # ended by its time, with no line after it
+        truncated = True
     if process.returncode == 2 and not total and error:
         raise ProjectError("the search failed: " + error.splitlines()[-1][:300])
     return _grouped(found), total, truncated
@@ -230,16 +254,15 @@ def _walk(root: Path, text: str, regex: bool, case: str, glob: str, limit: int):
             data = (root / path).read_bytes()
         except OSError:
             continue
-        if len(data) > WALK_MAX_BYTES or b"\0" in data[:8192]:
+        if len(data) > WALK_MAX_BYTES:
             continue
-        for encoding in ("utf-8", "cp1251"):
-            try:
-                content = data.decode(encoding)
-                break
-            except UnicodeDecodeError:
-                continue
+        # read as the viewer reads it: UTF-8, UTF-16 by its mark, cp1251 - and one that is none of them with «�» for
+        # what cannot be read (the «Проекты» audit, finding 9: it was left with the lines of the file before it)
+        shown = projects.decoded(data)
+        if shown["binary"]:
+            continue
         in_file = 0
-        for number, line in enumerate(content.splitlines(), 1):
+        for number, line in enumerate(shown["text"].splitlines(), 1):
             ranges = [[m.start(), m.end()] for m in pattern.finditer(line) if m.end() > m.start()]
             if not ranges:
                 continue

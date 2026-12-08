@@ -67,7 +67,7 @@ import httpx
 from common.i18n import N_, decimal, tr
 from common.paths import engines_home
 
-from . import engines, hf, torch_engines
+from . import engines, hf, torch_engines, winjob
 from . import ffmpeg as video
 from .engines import EngineError
 from .events import EventBus
@@ -266,7 +266,7 @@ async def assets(http: httpx.AsyncClient, part: str, linked: bool) -> list[dict[
         if spec.get("runtime") and linked:
             continue
         release = await engines.github(http, spec["repo"], f"releases/tags/{spec['tag']}")
-        asset = next((a for a in release.get("assets") or [] if a.get("name") == spec["name"]), None)
+        asset = next((a for a in engines._assets(release) if a["name"] == spec["name"]), None)  # (ВО93) of their shape
         if asset is None:
             raise EngineError(tr("в выпуске {repo} {tag} нет {name}", repo=spec["repo"], tag=spec["tag"],
                                  name=spec["name"]))  # fmt: skip
@@ -377,7 +377,10 @@ def run(program: Path, args: list[str], cancel: threading.Event, *, timeout: flo
     time out - the program is killed. It failed - its words; the card too small for the piece - said so."""
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     began = time.monotonic()
-    with tempfile.TemporaryFile() as said:  # a file, not a pipe: nothing reads a pipe while we wait
+    # a file, not a pipe: nothing reads a pipe while we wait. (The Studio's audit, Б10) A job of Windows, closed
+    # with this block and with the hub: what the program started goes with it, and a hub that dies does not leave
+    # the program at its work for hours, the card and its files held
+    with tempfile.TemporaryFile() as said, winjob.Job(None) as job:
         try:
             process = subprocess.Popen([*command(program), *args], stdout=said, stderr=subprocess.STDOUT,
                                        stdin=subprocess.DEVNULL, cwd=str(program.parent),
@@ -385,9 +388,13 @@ def run(program: Path, args: list[str], cancel: threading.Event, *, timeout: flo
         except OSError as exc:
             raise EngineError(tr("программа улучшения не запустилась: {error}", error=exc)) from exc
         try:
+            if sys.platform == "win32":
+                with contextlib.suppress(OSError):  # ended already: nothing to take into the job
+                    job.add(process)
             while process.poll() is None:
                 if cancel.is_set() or time.monotonic() - began > timeout:
                     process.kill()
+                    job.kill()
                     process.wait(timeout=30)
                     if cancel.is_set():
                         raise Stopped(tr("остановлено"))
@@ -717,6 +724,10 @@ class Enhance:
             raise EnhanceError(tr("на диске мало места: нужно {need} ГБ, свободно {free} ГБ",
                                   need=decimal(f"{(needs + ROOM) / 2**30:.1f}"),
                                   free=decimal(f"{free / 2**30:.1f}")), 507)  # fmt: skip
+        # (the Studio's audit, Б19) looked at again, with no `await` before the download is begun: a second «Скачать»
+        # in the same instant saw «not fetched» too - two downloads into one file, «Стоп» reaching only the second
+        if (going := self._loads.get(part)) is not None and going["going"]:
+            return await self.state()
         load = self._loads[part] = {"got": 0, "total": whole, "error": "", "going": True, "cancel": threading.Event()}
         load["task"] = asyncio.create_task(self._install(part, load, runtime))
         return await self._changed()
@@ -801,6 +812,24 @@ class Enhance:
         except EngineError as exc:
             raise EnhanceError(str(exc), 502) from None
 
+    async def _stage[T](self, cancel: asyncio.Event, work: Callable[[threading.Event], T]) -> T:
+        """An ffmpeg stage of `make` (`work(halt)`, blocking) in a thread; `cancel` kills its ffmpeg (the Studio's
+        audit, Б9): the stages - the video taken apart into frames, its cuts found, the frames scaled, the voice
+        taken, the video put together - did not look at a stop, and ✕ waited for ffmpeg, up to half an hour."""
+        halt = threading.Event()
+        going = asyncio.ensure_future(asyncio.to_thread(work, halt))
+        waiting = asyncio.ensure_future(cancel.wait())
+        try:
+            await asyncio.wait({going, waiting}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            waiting.cancel()
+            if not going.done():
+                halt.set()  # «Стоп», or the hub closes: ffmpeg is killed, its thread ends
+        try:
+            return await going
+        except video.Stopped as exc:
+            raise EnhanceError(str(exc)) from None
+
     async def make(self, source: Path, target: Path, cancel: asyncio.Event, *, ffmpeg: Path, fps: int,
                    size: str | None = None, motion: str | None = None, select: dict[str, Any] | None = None,
                    draw: dict[str, Any] | None = None, lips: dict[str, Any] | None = None,
@@ -848,7 +877,7 @@ class Enhance:
 
         try:
             frames = work / "in"
-            count = await asyncio.to_thread(video.frames_out, ffmpeg, source, frames)
+            count = await self._stage(cancel, lambda halt: video.frames_out(ffmpeg, source, frames, halt))
             width, height = await asyncio.to_thread(png_size, frames / (FRAMES % 1))
             if camera is not None:  # (59) wide only: ReCamMaster's frame is 832 × 480 - the new video's
                 if width <= height:
@@ -859,7 +888,7 @@ class Enhance:
             if size == "detail" and width * height > DETAIL_PIXELS:
                 raise EnhanceError(tr("«с дорисовкой» — для роликов обычного размера: этот {width} × {height}, "
                                       "выберите быстрое увеличение", width=width, height=height), 422)  # fmt: skip
-            cut = await asyncio.to_thread(video.cuts, ffmpeg, source)
+            cut = await self._stage(cancel, lambda halt: video.cuts(ffmpeg, source, halt))
             if camera is not None:  # (59) one shot: a camera's move across a cut is no move
                 if cut:
                     raise EnhanceError(tr("в ролике есть склейки — «Камера» снимает одну сцену без склеек"), 422)
@@ -880,8 +909,9 @@ class Enhance:
                                             await stage(len(stages) - 1))  # fmt: skip
             sound = None if motion in ("slow2", "slow4") else sound
             made = len(await asyncio.to_thread(os.listdir, frames))
-            await asyncio.to_thread(video.from_frames, ffmpeg, frames, target,
-                                    fps=SMOOTH_FPS if motion == "fps60" else fps, sound=sound)  # fmt: skip
+            rate = SMOOTH_FPS if motion == "fps60" else fps
+            await self._stage(cancel, lambda halt: video.from_frames(ffmpeg, frames, target, fps=rate, sound=sound,
+                                                                     cancel=halt))  # fmt: skip
         except EngineError as exc:
             raise EnhanceError(str(exc), 502) from None
         finally:
@@ -1098,10 +1128,12 @@ class Enhance:
         said so."""
         seconds, heard = count / fps, Path(lips["path"]) if lips["voice"] == "file" else source
         voice, sound = work / "voice16.wav", source
-        await asyncio.to_thread(video.voice_track, ffmpeg, heard, voice, seconds=seconds, rate=16000, channels=1)
+        await self._stage(cancel, lambda halt: video.voice_track(ffmpeg, heard, voice, seconds=seconds, rate=16000,
+                                                                 channels=1, cancel=halt))  # fmt: skip
         if lips["voice"] == "file" and not lips.get("own"):
             sound = work / "voice.wav"
-            await asyncio.to_thread(video.voice_track, ffmpeg, heard, sound, seconds=seconds, rate=48000, channels=2)
+            await self._stage(cancel, lambda halt: video.voice_track(ffmpeg, heard, sound, seconds=seconds,
+                                                                     rate=48000, channels=2, cancel=halt))  # fmt: skip
         out = work / "lips"
         said = await self.run("lips", torch_engines.lips_args(self.models, frames, voice, out, fps=fps), cancel)
         came = len(await asyncio.to_thread(os.listdir, out)) if await asyncio.to_thread(out.is_dir) else 0
@@ -1134,8 +1166,8 @@ class Enhance:
                 if came != end - first:
                     raise EngineError(tr("программа улучшения сделала {came} кадров вместо {wanted}", came=came,
                                          wanted=end - first))  # fmt: skip
-                await asyncio.to_thread(video.scaled_frames, ffmpeg, out, whole, width=side[0] * 2,
-                                        height=side[1] * 2, start=made + 1)  # fmt: skip
+                await self._stage(cancel, lambda halt, out=out, at=made + 1: video.scaled_frames(
+                    ffmpeg, out, whole, width=side[0] * 2, height=side[1] * 2, start=at, cancel=halt))  # fmt: skip
                 made += end - first
             else:
                 await self.run("detail", detail_args(self.models, piece, out, frames=end - first, fps=fps), cancel)

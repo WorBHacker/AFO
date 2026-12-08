@@ -26,11 +26,12 @@ def streaming(markdown: str) -> str:
     return UNDERLINE.sub("", markdown)
 
 
-def segments(markdown: str) -> list[dict[str, str]]:
+def segments(markdown: str, *, paragraphs: bool = False) -> list[dict[str, str]]:
     """An answer as pieces for QML: prose HTML, and code blocks with their language, coloured HTML and raw text.
-    Every piece has the same keys: the view keeps them in a ListModel, whose roles come from the first piece."""
+    Every piece has the same keys: the view keeps them in a ListModel, whose roles come from the first piece.
+    `paragraphs`: its prose cut at paragraphs too (live_segments)."""
     out = []
-    for segment in render_segments(markdown) if markdown else []:
+    for segment in render_segments(markdown, paragraphs=paragraphs) if markdown else []:
         if isinstance(segment, Code):
             spans = highlight_code(segment.code, segment.lang)
             html = f'<pre style="margin:0; font-family:{palette.MONO_CSS}; line-height:140%;">{spans}</pre>'
@@ -38,6 +39,14 @@ def segments(markdown: str) -> list[dict[str, str]]:
         else:
             out.append({"kind": "prose", "lang": "", "html": page(segment.html), "code": ""})
     return out
+
+
+def live_segments(markdown: str) -> list[dict[str, str]]:
+    """An answer as it streams, as pieces: its prose a piece per paragraph (Design.md, Д9.3) - the view lays out again
+    only the piece that changed, so a new word lays out its own paragraph, not the whole answer (one piece of 40
+    paragraphs was laid out whole on every word); a last line of «-» waits (streaming). Ended, the answer is pieces
+    again only at its code (segments): a selection goes through its paragraphs, as before."""
+    return segments(streaming(markdown), paragraphs=True)
 
 
 def thinking(text: str, elapsed: float | None, *, running: bool = False, open_: bool = False) -> dict[str, Any]:
@@ -70,10 +79,11 @@ CHAT_MODES = [
 
 
 def kept_text(usage: dict[str, dict[str, int]]) -> str:
-    """What the hub keeps on disk now, by kind (D30): «снимки файлов 12 МБ · снимки экрана 40 МБ · …»."""
+    """What the hub keeps on disk now, by kind (D30): «снимки файлов 12 МБ · снимки экрана 40 МБ · …»; («мелочи» Х17)
+    the project's files a sandbox's copy went over (data/replaced) are counted and pruned too."""
     names = [("snapshots", tr("снимки файлов")), ("screens", tr("снимки экрана")),
              ("terminals", tr("журналы терминалов")), ("files", tr("файлы из чатов")),
-             ("pictures", tr("картинки"))]  # fmt: skip
+             ("pictures", tr("картинки")), ("replaced", tr("файлы, заменённые песочницей"))]  # fmt: skip
     return " · ".join(f"{word} {mb((usage.get(kind) or {}).get('bytes', 0))}" for kind, word in names)
 
 
@@ -564,6 +574,7 @@ def live_row(model_id: str, models: dict[str, dict]) -> dict[str, Any]:
         "footer": "",
         "streaming": True,
         "notice": "",
+        "loading": False,
         "tools": [],
         "broken": False,
     }
@@ -574,6 +585,14 @@ def error_row(key: str, text: str) -> dict[str, Any]:
     plain = explain(text)
     return {"key": key, "role": "error", "text": text, "html": page(render_plain(text)),
             "title": plain[0] if plain else tr("Ошибка"), "hint": plain[1] if plain else ""}  # fmt: skip
+
+
+def error_text(said: dict[str, Any]) -> str:
+    """An answer's error in the card's words - from the hub's event, or from its read of the chat (Ч2)."""
+    detail = said.get("detail") or tr("ошибка")
+    if said.get("refusal") and said.get("cost_usd"):
+        detail += tr(" Потрачено: {cost}.", cost=presenter.money(said["cost_usd"]))
+    return detail
 
 
 STEP_LIMIT_SAID = "the step limit for one answer"  # in the hub's refusal (hub/chat.py STEP_LIMIT)
@@ -623,7 +642,7 @@ def restyled(row: dict[str, Any]) -> dict[str, Any]:
     """The same row with its HTML rendered in the current theme."""
     if row["role"] == "assistant":
         text = row["markdown"]
-        return {**row, "segments": segments(streaming(text) if row.get("streaming") else text)}
+        return {**row, "segments": live_segments(text) if row.get("streaming") else segments(text)}
     if row["role"] == "hub":
         return row
     return {**row, "html": page(render_plain(row["text"]))}
@@ -654,6 +673,7 @@ def chat_rows(
 ) -> list[dict[str, Any]]:
     return [
         {
+            "key": c["id"],  # the row's own name in the sidebar's list (RowModel.arrange)
             "id": c["id"],
             "title": c.get("title") or tr("Новый чат"),
             "section": day_section(c.get("updated_at", ""), now),
@@ -736,7 +756,7 @@ def picker_items(
     return items
 
 
-# --- the status bar ---
+# --- the machine: the navigator's model card (Д3.1) ---
 
 
 def status_parts(status: dict[str, Any] | None) -> dict[str, Any]:

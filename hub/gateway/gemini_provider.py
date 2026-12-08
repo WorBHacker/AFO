@@ -35,7 +35,7 @@ from typing import Any
 
 import httpx
 
-from .base import Model, ProviderError, StreamEvent, long_tier, scheduled
+from .base import Model, ProviderError, StreamEvent, long_tier, own_raw, scheduled, stream_lines
 
 log = logging.getLogger("hub.gateway.gemini")
 
@@ -223,7 +223,7 @@ class GeminiProvider:
                 if response.status_code != 200:
                     await response.aread()
                     raise ProviderError(f"{self.name}: {self._describe(response)}")
-                async for line in response.aiter_lines():
+                async for line in stream_lines(response):
                     if cancel.is_set():
                         break
                     if not line.startswith("data:"):
@@ -251,11 +251,9 @@ class GeminiProvider:
         if cancel.is_set() and not counted["output_tokens"]:
             counted["output_tokens"] = math.ceil(streamed_chars / CHARS_PER_TOKEN_ESTIMATE)
             counted["estimated"] = 1
-        calls = []
-        for index, part in enumerate(p for p in parts if "functionCall" in p):
-            call = part["functionCall"]
-            calls.append({"id": call.get("id") or f"{NO_ID}{index}", "name": call.get("name", ""),
-                          "input": call.get("args") or {}})  # fmt: skip
+        calls = [{"id": found, "name": part["functionCall"].get("name", ""),
+                  "input": part["functionCall"].get("args") or {}}
+                 for found, part in zip(_call_ids(parts), filter(_is_call, parts), strict=True)]  # fmt: skip
         refusal = None
         if blocked or finish in REFUSED:
             refusal = f"Gemini declined this request ({blocked or finish}). Rephrase it or choose another model."
@@ -268,6 +266,20 @@ class GeminiProvider:
             refusal=refusal,
             tool_calls=calls,
         )
+
+
+def _call_ids(parts: list[dict[str, Any]]) -> list[str]:
+    """The ids the hub knows a turn's calls by: Gemini's own, or a made one by the call's place when it gave none."""
+    calls = [part["functionCall"] for part in parts if _is_call(part)]
+    return [call.get("id") or f"{NO_ID}{index}" for index, call in enumerate(calls)]
+
+
+def _is_call(part: dict[str, Any]) -> bool:
+    return isinstance(part.get("functionCall"), dict)
+
+
+def _raw_calls(raw: dict[str, Any]) -> list[str]:
+    return _call_ids((raw.get("content") or {}).get("parts") or [])
 
 
 def _add_part(parts: list[dict[str, Any]], part: dict[str, Any]) -> None:
@@ -318,8 +330,8 @@ def to_wire(messages: list[dict[str, Any]], provider_name: str) -> tuple[str, li
                 answer["id"] = message["tool_call_id"]
             add("user", [{"functionResponse": answer}])
         elif role == "assistant":
-            raw = message.get("provider_raw")
-            if raw and message.get("provider") == provider_name:
+            raw = own_raw(message, provider_name, _raw_calls)
+            if raw:
                 add("model", [dict(p) for p in (raw.get("content") or {}).get("parts") or []])
                 continue
             parts: list[dict[str, Any]] = [{"text": message["content"]}] if message["content"] else []
