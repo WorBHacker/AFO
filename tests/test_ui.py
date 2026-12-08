@@ -14242,6 +14242,54 @@ def test_the_capsule_in_the_title_bar_says_what_goes_on_and_lists_it_all(qapp):
         quick.close()
 
 
+def test_the_rows_of_the_hand_form_are_named_as_the_directors(qapp):
+    """Design.md, Д4.1б (the shots of 2026-12-08, З34): the rows of the form «Вручную» stood unnamed - «Квадрат /
+    Широкая / Высокая», «Быстрее / Качественнее» one under another - while «Режиссёр» names its own («Длина», «Кадр»).
+    Each choice of the form has its name over it now, as the Director's have: the shape of the frame, the length, the
+    quality, what a video is made from."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.main import QuickApp
+
+    def named(row):
+        """The words just over a row: the visible item before it in its column."""
+        seen = [c for c in row.parentItem().childItems() if c.isVisible() and c.height() > 0]
+        before = seen[seen.index(row) - 1]
+        return before.property("text") if before.inherits("QQuickText") else None
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.pending = []
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text", "picture"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        for one in client.program_list:
+            one["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1280, 800)
+        window.show()
+        app.setMode("studio")
+        studio = window.findChild(QObject, "studioView")
+        view = app.visual_view
+        wait_until(lambda: studio.property("visible") and not app.bg.busy and view.hasModels and view.hasVideo)
+        view.setMode("video")
+        wait_until(lambda: view.mode == "video")
+        window.grabWindow()
+        rows = {"visualVideoMode": "Основа", "visualShape": "Форма кадра", "visualLength": "Длина",
+                "visualQuality": "Качество"}  # fmt: skip
+        for name, words in rows.items():
+            row = item_named(studio, name)
+            if name == "visualQuality" and not row.isVisible():
+                continue  # one model of a kind: no choice of quality to make
+            assert row.isVisible(), name
+            assert named(row) == words, (name, named(row))  # the old code: the row above, no name
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_a_long_word_under_a_control_ends_at_a_whole_word_and_opens_by_more(qapp):
     """Design.md, Д4.6 (the shots of 2026-12-08, З32): «Режиссёр»'s two words under its controls and the agent's word of
     its mode were cut with «…» in the middle of a word, the whole of them only in a tooltip the mouse finds. A line

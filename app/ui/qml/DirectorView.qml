@@ -29,7 +29,6 @@ Item {
         font.pixelSize: Theme.font.sm
         font.weight: Font.DemiBold
     }
-    // an explanation of one line, all of it in the hint (Д4.1, З25: two grey paragraphs in the middle of the form)
     component Area: Rectangle {  // a text of several lines
         id: area
         property alias text: edit.text
@@ -526,7 +525,7 @@ Item {
                     value: Films.length
                     onPicked: (id) => Films.setLength(id)
                 }
-                Label { text: qsTr("Кадр") }
+                Label { text: qsTr("Форма кадра") }  // as the hand form's (Д4.1б): «Кадр» there is a way to film
                 Segmented {
                     objectName: "filmShape"
                     width: parent.width

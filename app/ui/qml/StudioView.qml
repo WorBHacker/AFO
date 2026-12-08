@@ -361,21 +361,28 @@ Item {
                         text: qsTr("Модель: %1").arg(Visual.modelName)
                         onClicked: { modelMenu.anchor = modelChip; modelMenu.open() }
                     }
+                    // each choice named over it, as «Режиссёр» names its own (Design.md, Д4.1б: the rows stood unnamed)
+                    Label { text: qsTr("Основа"); visible: modeRow.visible }
                     Segmented {  // 48.7б: by words, by a picture, by two frames - as the model films
+                        id: modeRow
                         objectName: "visualVideoMode"
                         visible: Visual.mode === "video" && Visual.videoModes.length > 1
                         options: Visual.videoModes
                         value: Visual.videoMode
                         onPicked: (id) => Visual.setVideoMode(id)
                     }
+                    Label { text: qsTr("Форма кадра"); visible: shapeRow.visible }
                     Segmented {
+                        id: shapeRow
                         objectName: "visualShape"
                         visible: !studio.fromPicture  // from a picture: its shape
                         options: Visual.shapes
                         value: Visual.shape
                         onPicked: (id) => Visual.setShape(id)
                     }
+                    Label { text: qsTr("Длина"); visible: lengthRow.visible }
                     Segmented {
+                        id: lengthRow
                         objectName: "visualLength"
                         visible: Visual.mode === "video"
                         options: Visual.lengths
@@ -412,7 +419,9 @@ Item {
                             onTextChanged: if (text !== Visual.soundWords) Visual.setSoundWords(text)
                         }
                     }
+                    Label { text: qsTr("Качество"); visible: qualityRow.visible }
                     Segmented {
+                        id: qualityRow
                         objectName: "visualQuality"
                         visible: Visual.choice
                         options: Visual.qualities
