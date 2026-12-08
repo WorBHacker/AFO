@@ -757,3 +757,81 @@ def test_what_is_made_again_has_the_glowing_figure_over_it(qapp):  # noqa: F811
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def test_the_seek_line_squeezes_at_its_head_when_paused_and_opens_when_played(qapp):  # noqa: F811
+    """Д10.6 (the user's example, a progress bar that squeezes when it is paused, «что-то похожее нужно сделать для
+    перемотки»): playing, the part played is the accent's, its head straight; paused, it turns text_soft and a wave
+    rises at the head, squeezes and springs back into a small bend that stays; played again, the bend opens and
+    smooths out. Held, the head is squeezed. Less motion: only the colour. The video's and the sound's seek lines are
+    this one, going while their player plays."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import item_named
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.setMotion("on")
+        window.show()
+        box = made(quick, """Item {
+            x: 40; y: 300; width: 400; height: 40
+            Item { id: player; property bool held: false; property real position: 4000; property real duration: 10000
+                   property bool seekable: true; property bool loud: false; function toggle() { held = !held }
+                   function seek(ms) { position = ms } }
+            VideoControls { objectName: "controls"; width: 400; target: player; prefix: "test" }
+        }""")  # fmt: skip
+        window.grabWindow()
+        seek = item_named(box, "testSeek")
+        accent, soft = QColor(app.theme.p["accent"]), QColor(app.theme.p["text_soft"])
+        assert seek.property("going") and QColor(seek.property("shownInk")) == accent
+        assert seek.property("bendHeight") == 0  # playing: its head straight
+
+        item_named(box, "controls").property("target").setProperty("held", True)  # paused
+        assert not seek.property("going")
+        highest = 0.0
+        end = time.monotonic() + 2.0
+        while time.monotonic() < end:
+            QApplication.processEvents()
+            highest = max(highest, seek.property("bendHeight"))
+        assert highest > 3.05  # it rose past where it stays and sprang back
+        assert abs(seek.property("bendHeight") - 3) < 0.1 and QColor(seek.property("shownInk")) == soft
+
+        held = seek.mapToScene(QPointF(seek.property("head"), seek.property("height") / 2)).toPoint()
+        QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, held)
+        wait_until(lambda: seek.property("pressed") and seek.property("bendWidth") < 8)  # held: squeezed
+        QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, held)
+        item_named(box, "controls").property("target").setProperty("held", False)  # played again
+        wait_until(lambda: abs(seek.property("bendHeight")) < 0.1 and seek.property("bendWidth") > 20, timeout=3)
+        assert QColor(seek.property("shownInk")) == accent  # the bend opened and smoothed out
+
+        wait_until(lambda: seek.property("bendHeight") == 0)  # the spring at rest
+        app.setMotion("off")  # less motion: no wave, only the colour
+        item_named(box, "controls").property("target").setProperty("held", True)
+        end = time.monotonic() + 0.5
+        while time.monotonic() < end:
+            QApplication.processEvents()
+            assert seek.property("bendHeight") == 0
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()
+
+
+def test_the_sound_s_seek_line_is_the_same_standing_while_its_player_is_silent(qapp):  # noqa: F811
+    """Д10.6: the sound's player of «Аудио» has the same seek line: silent, it stands, its head bent."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import item_named
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.setMotion("on")
+        window.show()
+        player = made(quick, "AudioPlayer { x: 40; y: 300; width: 400 }")
+        seek = item_named(player, "audioSeek")
+        assert seek.property("going") is False and seek.property("bendHeight") == 3
+        assert QColor(seek.property("shownInk")) == QColor(app.theme.p["text_soft"])
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()

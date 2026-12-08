@@ -525,6 +525,7 @@
 - `app/ui/qml/ScheduleList.qml` — список расписаний
 - `app/ui/qml/SchedulePanel.qml` — «Когда» новой задачи
 - `app/ui/qml/SectionTitle.qml` — маленький заголовок
+- `app/ui/qml/SeekLine.qml` — полоса перемотки видео и звука: на паузе у головы изгиб (Д10.6)
 - `app/ui/qml/Segmented.qml` — один выбор из нескольких
 - `app/ui/qml/SettingCard.qml` — карточка строк настроек с заголовком (Д2.2)
 - `app/ui/qml/SettingLink.qml` — строка настроек, ведущая на вложенную страницу (Д2.2)

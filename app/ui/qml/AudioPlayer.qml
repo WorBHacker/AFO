@@ -42,8 +42,9 @@ Row {
         tip: root.playing ? qsTr("Пауза") : qsTr("Играть")
         onClicked: root.playing ? player.pause() : player.play()
     }
-    Slider {
+    SeekLine {  // (Д10.6) its head bends while the sound stands
         objectName: "audioSeek"
+        going: root.playing
         anchors.verticalCenter: parent.verticalCenter
         width: Math.max(80, root.width - playPause.width - time.width - 2 * root.spacing)
         from: 0

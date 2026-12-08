@@ -26,8 +26,9 @@ Row {
         tip: controls.target && controls.target.held ? qsTr("Дальше") : qsTr("Пауза")
         onClicked: controls.target.toggle()
     }
-    Slider {
+    SeekLine {  // (Д10.6) its head bends while the video stands
         objectName: controls.prefix + "Seek"
+        going: !!controls.target && !controls.target.held
         anchors.verticalCenter: parent.verticalCenter
         width: Math.max(60, controls.width - playPause.width - time.width - 2 * controls.spacing
                             - (controls.loud ? mute.width + volume.width + 2 * controls.spacing : 0))
