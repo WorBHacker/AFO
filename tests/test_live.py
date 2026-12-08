@@ -686,53 +686,59 @@ def test_the_tree_has_a_rail_with_the_open_file_s_dot_and_its_folders_come_in_ro
         quick.close()
 
 
-def test_the_glowing_figure_is_the_example_s_tunnel_arms_and_beam_in_space_in_the_wheel_s_glow(qapp):  # noqa: F811
-    """Д10.5б (the user's example frame by frame, their choice: its colours): thin light lines make a figure in space
-    seen in perspective as it turns - a tunnel of squares, three arms with bars, a beam with bars - each flowing into
-    the next (four seconds a figure); points of light where the lines turn, faint planes of light between them, round
-    it all a glow in the wheel's colours, warm in its middle and cooler outwards. Its frames are not kept."""
+def test_the_glowing_figure_is_the_user_s_cube_in_its_mirror_tunnel_breathing_far_and_near(qapp):  # noqa: F811
+    """Д10.5в (the user's own figure - their prism-tunnel.js and SPEC.md - moved to frames the processor draws): a
+    wireframe cube, 8 vertices and 12 edges, and four echoes behind it, each farther, smaller and dimmer. It breathes
+    between far (nearly face-on: nested squares, the echoes) and near (nearly corner-on: one large «Y», the echoes
+    faded) in 9 s - held 3.3 s, eased over 1.2 s. Its light warm in its middle, fading to nothing by the square's edge:
+    no dark square over the frame it lies on. The loop of 126 s comes round without a jump; less motion - deep in the
+    far phase. Its frames are not kept."""
     from app import palette
 
-    side, cream, wheel = 168, "#f3ede2", palette.DARK.rainbow
-    middle = side / 2
-
-    def image(frame, colours=(cream, *wheel)):
-        return live.frame_image("figure", frame, -1, colours, side)
-
-    def lines(picture):
-        every = (picture.pixelColor(x, y) for y in range(0, side, 2) for x in range(0, side, 2))
-        return sum(c.alpha() > 150 and c.red() > 220 and c.green() > 210 for c in every)
-
+    side, colours = 300, (palette.DARK.text, *palette.DARK.prism)
     drawing = live.DRAWINGS["figure"]
-    assert (drawing.frames, drawing.speed, drawing.cached) == (120, 10, False)
-    tunnel, arms, beam = image(0), image(40), image(80)
-    assert min(lines(tunnel), lines(arms), lines(beam)) > 20  # each drawn in the lines' cream
-    assert lines(beam) < lines(tunnel)  # a beam is less line than three squares
-    assert bytes(image(4).constBits()) != bytes(tunnel.constBits())  # it stands, turning
-    flowing = image(31)  # between the tunnel and the arms
-    assert bytes(flowing.constBits()) not in (bytes(tunnel.constBits()), bytes(arms.constBits()))
+    assert (drawing.frames, drawing.speed, drawing.cached) == (3780, 30, False)
+    assert drawing.still * 1000 / drawing.speed == 1600 and live._nearness(1600) == 0
+    assert len(live.CUBE) == 8 and len(live.CUBE_EDGES) == 12
+    assert [live._nearness(ms) for ms in (0, 3300, 4500, 7800, 9000, 126_000)] == [0, 0, 1, 1, 0, 0]
+    assert 0 < live._nearness(3900) < 1 and 0 < live._nearness(8400) < 1
 
-    # in perspective: the tunnel's outer square turned a quarter of the way - its near side longer than its far one
-    point = live._seen(15, side)
-    corners = [point(*live._shape(15)[0][0][i]) for i in live._corners(0, 0)]
-    lengths = sorted(math.dist(a.toTuple(), b.toTuple()) for a, b in itertools.pairwise([*corners, corners[0]]))
-    assert lengths[-1] > lengths[0] * 1.1
+    def reach(layer, middle):  # how far its farthest vertex lies from the middle
+        return max(math.dist(v.toTuple(), middle.toTuple()) for v in layer.vertices)
 
-    # the glow: warm in its middle, cooler outwards
-    near, far = tunnel.pixelColor(int(middle) + 4, int(middle) + 4), tunnel.pixelColor(int(middle), int(side * 0.12))
-    assert near.red() > near.blue() + 60 and near.alpha() > 60
-    assert max(far.green(), far.blue()) > far.red() and 0 < far.alpha() < near.alpha()
+    def front(layer, middle):  # how near its nearest vertex
+        return min(math.dist(v.toTuple(), middle.toTuple()) for v in layer.vertices)
 
-    # lines red over a glow all blue: whatever red lies off the lines is the figure's own light
-    marked = image(0, ("#ff0000", *("#0000ff",) * 8))
-    strands, point = live._shape(0)[0], live._seen(0, side)
-    outer, inner = point(*strands[0][8]), point(*strands[1][8])  # the middles of a side of two squares
-    between = marked.pixelColor(round((outer.x() + inner.x()) / 2), round((outer.y() + inner.y()) / 2))
-    assert between.red() > 12 and between.blue() > between.red()  # a plane of light between them
-    corner = point(*strands[0][live._corners(0, 0)[0]])
-    out_x, out_y = (1 if corner.x() > middle else -1), (1 if corner.y() > middle else -1)
-    beside = marked.pixelColor(round(corner.x()) + 2 * out_x, round(corner.y()) + 2 * out_y)
-    assert beside.red() > 40  # a point of light round a corner, outside its lines
+    n, middle, far = live._cube(1600, side)
+    assert n == 0 and len(far) == 5
+    sizes = [reach(layer, middle) for layer in far]
+    assert all(b < a * 0.85 for a, b in itertools.pairwise(sizes))  # each echo farther and smaller ...
+    assert all(b.alpha < a.alpha for a, b in itertools.pairwise(far))  # ... and dimmer
+    assert front(far[0], middle) > side * 0.07  # nearly face-on: its vertices round the middle, none in it
+    n, middle, near = live._cube(5500, side)
+    assert n == 1
+    assert reach(near[0], middle) > sizes[0] * 1.2  # near: the form comes at the eye
+    assert front(near[0], middle) < side * 0.055  # corner-on: its front vertex in the middle, a «Y»
+    assert all(layer.alpha < 0.11 for layer in near[1:])  # the echoes faded (theirs: to 0.15)
+    last = live._cube((drawing.frames - 1) * 1000 / drawing.speed, side)[2][0]
+    first = live._cube(0, side)[2][0]
+    assert max(math.dist(a.toTuple(), b.toTuple()) for a, b in zip(first.vertices, last.vertices, strict=True)) < 3
+
+    def image(ms):
+        return live.frame_image("figure", round(ms * drawing.speed / 1000), -1, colours, side)
+
+    def cream(picture):
+        every = (picture.pixelColor(x, y) for y in range(0, side, 2) for x in range(0, side, 2))
+        return sum(c.alpha() > 200 and c.red() > 220 and c.green() > 210 and c.blue() > 190 for c in every)
+
+    tunnel, form = image(1600), image(5500)
+    assert cream(tunnel) > 40 and cream(form) > 40  # the lines in cream
+    assert bytes(image(1633).constBits()) != bytes(tunnel.constBits())  # it turns
+    glow = form.pixelColor(round(middle.x()) + side // 8, round(middle.y()) + side // 8)
+    assert glow.red() > glow.blue() + 40 and glow.alpha() > 60  # near: a warm core
+    for picture in (tunnel, form):  # by the square's edge, nothing
+        assert max(picture.pixelColor(x, y).alpha() for x, y in ((0, 0), (side - 1, 0), (0, side - 1))) == 0
+        assert max(picture.pixelColor(side // 2, y).alpha() for y in (0, side - 1)) < 8
 
 
 def test_what_is_made_again_has_the_glowing_figure_over_it(qapp):  # noqa: F811
@@ -779,6 +785,8 @@ def test_what_is_made_again_has_the_glowing_figure_over_it(qapp):  # noqa: F811
         wait_until(lambda: figure.isVisible() and player.property("opacity") < 0.4)
         assert item_named(figure, "liveImage").property("source").toString().startswith("image://live/figure/")
         assert figure.property("going")
+        wait_until(lambda: figure.property("opacity") == 1 and figure.property("scale") == 1)  # came in (Д10.5в)
+        assert len(item_named(figure, "liveImage").property("source").toString().split("?")[1].split("-")) == 6
         finished = {**better, "status": "done", "updated_at": "2026-12-08T10:02:00.000Z"}
         app.on_event({"type": "visual.changed", "payload": {"job": finished}})
         wait_until(lambda: not figure.isVisible() and player.property("opacity") == 1)
@@ -1041,10 +1049,18 @@ def test_files_dragged_over_the_composer_show_where_to_let_them_go(qapp, tmp_pat
         assert [a["name"] for a in app.attachments] == ["a.txt", "b.png"]
         wait_until(lambda: not zone.property("visible"))
 
+        def settled():  # the last fan's spring, still running when less motion comes, at rest - not crossing nought
+            before = [card.property("rotation") for card in cards]
+            for _ in range(5):
+                qapp.processEvents()
+                time.sleep(0.02)
+            return all(abs(c.property("rotation")) < 0.01 and abs(c.property("rotation") - b) < 0.001
+                       for c, b in zip(cards, before, strict=True))  # fmt: skip
+
         app.setMotion("off")  # less motion: the place shows, the files in it stand straight
         enter()
         wait_until(lambda: zone.property("opacity") == 1)
-        wait_until(lambda: all(abs(card.property("rotation")) < 0.01 for card in cards))  # the last fan settled
+        wait_until(settled)
         for _ in range(20):
             qapp.processEvents()
         assert all(abs(card.property("rotation")) < 0.01 for card in cards)

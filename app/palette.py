@@ -67,6 +67,8 @@ class Palette:
     # the living elements' many colours (Design.md, Д10.3б, Д10.5б; the user's choice: as in their examples) - pink to
     # violet round the wheel: the dots of a wait, the glowing figure's light
     rainbow: tuple[str, ...]
+    # the glowing figure's light (Д10.5в, the user's own figure: their tokens) - warm, haze, cool, violet, cyan
+    prism: tuple[str, ...]
     code_styles: tuple[str, ...]  # Pygments styles, the first one installed is used
 
 
@@ -112,6 +114,7 @@ DARK = Palette(  # «Ночь» (Design.md, Д1.1): plum-grey, lavender, cream -
     error="#f0a07e",
     error_line="rgba(240, 160, 126, 0.45)",
     rainbow=("#ff5fa2", "#ff8a4c", "#ffd447", "#a6e05a", "#3fd99a", "#3cc8f0", "#6f8dff", "#b07bff"),
+    prism=("#f0a26e", "#7fa29c", "#3e7fb4", "#8a6fd1", "#8fe3ff"),
     code_styles=("github-dark", "monokai"),
 )
 
@@ -157,6 +160,7 @@ LIGHT = Palette(  # «День»: the same build, warm and light; the lavender d
     error="#a03e17",
     error_line="rgba(160, 62, 23, 0.45)",
     rainbow=("#d6246e", "#d9601c", "#b88a00", "#5f9e1a", "#14955f", "#0b8fbf", "#3d5fe0", "#7d43d6"),
+    prism=("#d9783e", "#4f8a82", "#2f6a9e", "#6a4fc0", "#1f9fd0"),  # deeper, to read on cream
     code_styles=("xcode", "default"),
 )
 

@@ -141,6 +141,11 @@ class Theme(QObject):
         """The living elements' many colours, pink to violet (palette.Palette.rainbow)."""
         return list(palette.current().rainbow)
 
+    @Property(list, notify=changed)
+    def prism(self) -> list:
+        """The glowing figure's light: warm, haze, cool, violet, cyan (palette.Palette.prism)."""
+        return list(palette.current().prism)
+
     @Property(str, notify=changed)
     def mode(self) -> str:
         return self._mode
