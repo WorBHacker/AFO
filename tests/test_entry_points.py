@@ -244,6 +244,46 @@ def test_a_caught_windows_exception_is_not_a_crash_and_a_crash_is_found_at_the_n
     assert since < found[0][0] <= datetime.now()
 
 
+SHARING = """
+import sys
+from pathlib import Path
+from common import crashes
+crashes.watch(Path(sys.argv[1]))
+print("watching", flush=True)
+sys.stdin.readline()  # lives until told to end
+"""
+
+
+def test_a_window_that_shares_its_crash_log_with_the_next_one_ends_without_a_caught_mark(tmp_path):
+    """M5.4ж (the live check of M5.4е, 2026-12-08): another language starts the new window while the old one still
+    lives, both write to app-crash.log - the new one its start, the old one its end. Each took the other's line for
+    an exception faulthandler wrote (the file grew) and ended with «an exception Windows caught». Now only this
+    process's own writes count. Real processes, one file; a caught exception is still marked
+    (test_a_caught_windows_exception_is_not_a_crash_and_a_crash_is_found_at_the_next_start)."""
+    log = tmp_path / "app-crash.log"
+
+    def window() -> subprocess.Popen:
+        started = subprocess.Popen([sys.executable, "-c", SHARING, str(log)], cwd=PROJECT_ROOT, stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, text=True)  # fmt: skip
+        assert started.stdout.readline().strip() == "watching"
+        return started
+
+    old = window()
+    new = None
+    try:
+        new = window()  # the new window starts while the old one lives
+        old.stdin.close()
+        assert old.wait(timeout=60) == 0  # the old one ends after the new one's start
+        new.stdin.close()
+        assert new.wait(timeout=60) == 0  # the new one ends after the old one's end
+    finally:
+        for process in (old, new):
+            if process is not None and process.poll() is None:
+                process.kill()
+    ends = [line for line in log.read_text(encoding="utf-8").splitlines() if "ended normally" in line]
+    assert len(ends) == 2 and not any(crashes.CAUGHT in line for line in ends), ends
+
+
 FIRST_WINDOW = """
 import ctypes, sys
 from PySide6.QtWidgets import QApplication
