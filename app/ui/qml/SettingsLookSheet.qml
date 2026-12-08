@@ -28,9 +28,10 @@ Sheet {
 
     SectionTitle { text: qsTr("Тема") }
     Segmented {
+        objectName: "theme"
         width: parent.width
         options: [
-            { id: "system", name: qsTr("Как в системе") },
+            { id: "system", name: Qt.platform.os === "osx" ? qsTr("Как в системе", "macos") : qsTr("Как в системе") },
             { id: "light", name: qsTr("Светлая") },
             { id: "dark", name: qsTr("Тёмная") }
         ]

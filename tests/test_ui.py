@@ -6830,6 +6830,44 @@ def test_the_settings_are_a_button_and_a_sheet_for_each_category(qapp):
         quick.close()
 
 
+def test_the_theme_that_follows_the_system_is_named_after_the_system_the_window_runs_on(qapp, monkeypatch):
+    """M5.4 (found in the live check on the Mac, 2026-12-07; the user's word 2026-12-08: «Mac: As in macOS»): the
+    English window called «Как в системе» «As in Windows» on a Mac too. On a Mac it is «As in macOS» - in the
+    settings' list, the look's own sheet and the title bar's theme menu; Windows keeps «As in Windows»."""
+    from PySide6.QtCore import QObject
+
+    from app.ui import translator
+    from app.ui.main import QuickApp
+    from common import i18n
+
+    monkeypatch.setattr(i18n, "_language", "en")
+    catalog = translator.Catalog()
+    qapp.installTranslator(catalog)
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        name = "As in macOS" if sys.platform == "darwin" else "As in Windows"
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        app.openUi("settings")
+        menu = quick.window.findChild(QObject, "settingsSheet")
+        wait_until(lambda: menu.property("opened"))
+        look = item_named(menu.property("contentItem"), "settings_look")
+        assert look.property("summary") == f"English · {name}"
+        look.clicked.emit()
+        sheet = quick.window.findChild(QObject, "settingsLook")
+        wait_until(lambda: sheet.property("opened"))
+        options = item_named(sheet.property("contentItem"), "theme").property("options")
+        options = options.toVariant() if hasattr(options, "toVariant") else options
+        assert [o["name"] for o in options] == [name, "Light", "Dark"]
+        items = quick.window.findChild(QObject, "themeMenu").property("items")
+        items = items.toVariant() if hasattr(items, "toVariant") else items
+        assert [i["name"] for i in items] == [name, "Light", "Dark"]
+        assert quick.warnings == []
+    finally:
+        quick.close()
+        qapp.removeTranslator(catalog)
+
+
 def test_the_chats_rows_are_used_again_and_forget_their_state(qapp):
     """2026-11-05 («прокрутка иногда лагает»): the chat uses a row that leaves the view again for one that comes in -
     measured at 2560×1400, the longest frames while scrolling a 1000-message chat went from ~25 ms to ~15. A row used

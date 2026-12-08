@@ -16,7 +16,8 @@ Sheet {
         || App.autostart.llama_swap_config_found === false
 
     function themeName(mode) {
-        return mode === "light" ? qsTr("Светлая") : mode === "dark" ? qsTr("Тёмная") : qsTr("Как в системе")
+        return mode === "light" ? qsTr("Светлая") : mode === "dark" ? qsTr("Тёмная")
+             : Qt.platform.os === "osx" ? qsTr("Как в системе", "macos") : qsTr("Как в системе")
     }
     function priorityName(id) {
         return id === "quality" ? qsTr("Качество") : id === "speed" ? qsTr("Скорость")
