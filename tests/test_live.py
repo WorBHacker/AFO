@@ -220,6 +220,75 @@ def test_the_studio_and_the_director_show_the_work_as_the_orb_with_its_percent_a
         quick.close()
 
 
+def test_the_studios_work_is_said_once_while_the_orb_stands(qapp):  # noqa: F811
+    """Д10.9 (the shots of 2026-12-08, З31): a video made on the empty canvas had its progress said four times - the
+    capsule, a line over the canvas, the orb, the queue's card below with the same line. While the orb stands: no line
+    over the canvas, its step in the words under the orb; the queue's strip shows only the other jobs - the one on the
+    canvas is the orb, and the form's «Стоп» stops it. «Режиссёр» the same: its line over the scenes goes into the
+    orb's words."""
+    from app.ui.main import QuickApp
+    from tests.test_ui import FakeClient, film_scenes, item_named, send
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832,
+                                 "steps": 4, "cfg": 1.0, "modes": ["text"]}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, window = app.visual_view, quick.window
+        view.open("рыжая лиса")
+        app.openUi("draw")
+        wait_until(lambda: not app.bg.busy and view.hasModels and view.hasVideo)
+        view.setMode("video")
+        window.show()
+        root = window.contentItem()
+        orb, status = item_named(root, "visualOrb"), item_named(root, "visualStatus")
+        words, strip = item_named(root, "visualCanvasText"), item_named(root, "visualQueue")
+
+        view.draw()
+        wait_until(lambda: not app.bg.busy and client.visual_calls)
+        video = {**client.visual_jobs_list[0], "status": "running"}
+        app.on_event({"type": "visual.changed", "payload": {"job": video}})
+        wait_until(lambda: orb.property("visible"))
+        assert words.property("text") == "Снимаю видео — это минута или больше…"  # no step yet: what it does
+        app.on_event({"type": "visual.progress", "payload": {"id": video["id"], "step": 9, "steps": 20,
+                                                              "seconds": 90.0, "preview": ""}})  # fmt: skip
+        wait_until(lambda: orb.property("percent") == 45)
+        assert view.statusText == "снимаю: шаг 9 из 20"  # the line is still there for a picture being shown
+        assert not status.property("visible")
+        assert words.property("text") == "Снимаю: шаг 9 из 20"
+        assert strip.property("count") == 0 and not strip.property("visible")
+
+        view.draw()  # another one into the queue: the strip shows it, and only it
+        wait_until(lambda: not app.bg.busy and len(client.visual_calls) == 2)
+        wait_until(lambda: strip.property("count") == 1)
+        assert [q["id"] for q in view.queue if not q["shown"]] == [client.visual_jobs_list[0]["id"]]
+
+        films = app.film_view  # «Режиссёр» shooting: its line over the scenes said what the orb says
+        films.setKind("director")
+        lamp = client.new_film({"idea": "Ролик о латунной лампе", "seconds": 15})["film"]
+        films.load()
+        wait_until(lambda: not app.bg.busy and films.hasFilm)
+        send(app, "film.changed", {"film": {**lamp, "status": "filming", "updated_at": "2026-12-08T10:00:00.000Z",
+                                            "scenes": film_scenes("done", "filming", "new", "new")}})  # fmt: skip
+        wait_until(lambda: not app.bg.busy and films.state == "filming")
+        film_orb, film_status = item_named(root, "filmOrb"), item_named(root, "filmStatus")
+        wait_until(lambda: film_orb.property("visible") and film_orb.property("active"))
+        assert films.statusText.startswith("снимаю сцену 2 из 4")
+        assert not film_status.property("visible")
+        said = item_named(root, "filmCanvasText").property("text")
+        assert said == "С" + films.statusText[1:]  # under the orb, not «Здесь появится снятая сцена…»
+        cards = item_named(root, "filmScenes")
+        assert cards.property("y") == film_status.property("y") + 16  # gone up into its place (was 16 lower)
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def app_live_fps(quick, name: str) -> int:
     return quick.live.fps(name)
 

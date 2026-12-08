@@ -51,7 +51,7 @@ WAITS_CHAT = N_("ждёт конца ответа чата")
 RECENT = 30  # the Studio's gallery (48.7в) - and its queue: the jobs going on are among the latest
 BLOBS = 16  # the chats' pictures the window keeps as the hub gave them: the last shown
 # the queue's strip and «Последние» row by row (the Studio's audit, Б19); key: the job's id
-QUEUE_ROLES = ["key", "kind", "prompt", "words", "percent", "shown"]
+QUEUE_ROLES = ["key", "kind", "prompt", "words", "percent"]
 RECENT_ROLES = ["key", "prompt", "source", "chosen", "video"]
 GALLERY = [("all", N_("Всё")), ("image", N_("Картинки")), ("video", N_("Видео"))]  # 48.7в
 MODES = [("picture", N_("Картинка")), ("video", N_("Видео")), ("audio", N_("Аудио"))]  # 29.8б; (portion 5) «Аудио»
@@ -281,7 +281,10 @@ class VisualView(QObject):
     def _follow(self) -> None:
         """After every change: the strips' rows as the lists are now, and of the pictures kept - those shown alone
         (the Studio's audit, Б19: the bytes of every picture ever drawn stayed while the window was open)."""
-        self.queue_rows.arrange([{"key": q["id"], **{k: q[k] for k in QUEUE_ROLES[1:]}} for q in self.queue])
+        # the strip shows the jobs besides the one on the canvas (Design.md, Д10.9): that one is the canvas's own -
+        # its orb or its picture, its line, the form's «Стоп»
+        others = [q for q in self.queue if not q["shown"]]
+        self.queue_rows.arrange([{"key": q["id"], **{k: q[k] for k in QUEUE_ROLES[1:]}} for q in others])
         self.recent_rows.arrange([{"key": r["id"], **{k: r[k] for k in RECENT_ROLES[1:]}} for r in self.recent])
         wanted = self._wanted()
         for job_id in [k for k in self.provider.pictures if k not in wanted]:
@@ -634,6 +637,21 @@ class VisualView(QObject):
         if status == "failed":
             return tr("не вышло: {error}", error=self._job.get("error", ""))
         return tr(STATUS[status]) if status in STATUS else status
+
+    @Property(str, notify=changed)
+    def workWords(self) -> str:
+        """The words under the orb while the job on the empty canvas goes (Design.md, Д10.9): its step - or its time
+        - once known, said there and not in a line over the canvas as well; before that, what it is doing."""
+        if not self.busy:
+            return ""
+        video, running = self.shownVideo, self._job.get("status") == "running"
+        if video:
+            going = filming(self._step, self._clock.get(self._job.get("id", ""))) if running else ""
+        else:  # a picture's step, or the rung lower it went to after a try that did not come out
+            going = self.statusText if running and (self._step[1] or self._how()) else ""
+        if not going:
+            return tr("Снимаю видео — это минута или больше…") if video else tr("Загружаю модель…")
+        return going[:1].upper() + going[1:]
 
     @Property(str, notify=changed)
     def statusTone(self) -> str:

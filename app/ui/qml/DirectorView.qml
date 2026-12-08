@@ -633,15 +633,16 @@ Item {
         height: parent.height
 
         // up to three lines (step О6: one line cut a film's error - the hub's words, a path); the progress and the
-        // scenes go below it, where one line put them before
+        // scenes go below it, where one line put them before. While the orb stands its words say it, under the orb
+        // (Design.md, Д10.9): the scenes go up into its place
         Text {
             id: filmStatus
             objectName: "filmStatus"
-            readonly property real below: y + Math.max(height, 16)
+            readonly property real below: y + (visible ? Math.max(height, 16) : 0)
             x: 20
             y: 14
             width: parent.width - 40
-            visible: text !== ""
+            visible: text !== "" && !filmOrb.visible
             text: Films.statusText
             wrapMode: Text.Wrap
             maximumLineCount: 3
@@ -847,11 +848,15 @@ Item {
                     tint: Theme.p.faint
                 }
                 Text {
+                    objectName: "filmCanvasText"
                     visible: !video.visible
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    text: Films.hasScenes ? qsTr("Здесь появится снятая сцена, а потом и весь ролик")
+                    // shooting: the film's words, which stood over the scenes (Д10.9) - the scene, its step, the time
+                    text: filmOrb.visible && Films.statusText !== ""
+                          ? Films.statusText.charAt(0).toUpperCase() + Films.statusText.slice(1)
+                          : Films.hasScenes ? qsTr("Здесь появится снятая сцена, а потом и весь ролик")
                                           : qsTr("Опишите идею ролика и нажмите «Собрать сценарий» — режиссёр разложит его на сцены")
                     color: Theme.p.faint
                     font.family: Theme.uiFont

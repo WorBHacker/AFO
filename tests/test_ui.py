@@ -12449,10 +12449,11 @@ def test_why_a_picture_did_not_come_out_is_said_whole(qapp):
                     out += saying(child)
             return out
 
-        line = item_named(studio, "visualStatus")
-        assert line in saying(studio) and line.property("truncated")  # the line holds it and shows its start alone
+        # Design.md, Д10.9: the orb stands in the error's colour and its words under it say why - the line over the
+        # canvas, which held the reason cut, is not shown beside it
+        assert not item_named(studio, "visualStatus").isVisible()
         whole = [item for item in saying(studio) if not item.property("truncated")]
-        assert whole, "the reason is cut wherever it is said"  # on the old code: the cut line alone
+        assert whole == saying(studio), "the reason is cut wherever it is said"  # on the old code: the cut line alone
         assert whole[0].property("lineCount") > 1 and whole[0].width() <= item_named(studio, "visualPicture").width()
         view.setPrompt("другая лиса")  # the next one asked: the canvas says what it does again
         view.draw()

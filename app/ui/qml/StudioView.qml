@@ -634,7 +634,7 @@ Item {
             x: 20
             y: 14
             width: parent.width - 40
-            visible: text !== ""
+            visible: text !== "" && !visualOrb.visible  // the orb says it (Design.md, Д10.9): its words under it
             text: Visual.statusText
             elide: Text.ElideRight
             color: Visual.statusTone === "error" ? Theme.p.error : Theme.p.text_soft  // by the job's state (step О6)
@@ -740,8 +740,7 @@ Item {
                     horizontalAlignment: Text.AlignHCenter
                     textFormat: Text.PlainText
                     text: Visual.failure !== "" ? Visual.failure
-                          : Visual.busy ? (Visual.shownVideo ? qsTr("Снимаю видео — это минута или больше…")
-                                                                   : qsTr("Загружаю модель…"))
+                          : Visual.busy ? Visual.workWords  // its step once known (Д10.9), else what it does
                                       : (Visual.mode === "video" ? qsTr("Здесь появится видео") : qsTr("Здесь появится картинка"))
                     color: Visual.failure !== "" ? Theme.p.error : Theme.p.faint
                     font.family: Theme.uiFont
@@ -824,7 +823,8 @@ Item {
             }
         }
         // 48.7в: the jobs going on - each how far it is, ✕ to cancel. Rows of a model (the Studio's audit, Б19): a
-        // list given anew at each step of a job took the strip back to its start
+        // list given anew at each step of a job took the strip back to its start. Not the one on the canvas (Д10.9):
+        // the canvas says it
         ListView {
             id: queueStrip
             objectName: "visualQueue"
@@ -846,12 +846,11 @@ Item {
                 required property string prompt
                 required property string words
                 required property real percent
-                required property bool shown
                 width: 240
                 height: 56
                 radius: Theme.radius.md
                 color: Theme.p.card
-                border.color: queued.shown ? Theme.p.accent : Theme.p.hairline
+                border.color: Theme.p.hairline
                 Icon {
                     x: 10
                     y: 10
