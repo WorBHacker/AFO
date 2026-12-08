@@ -172,7 +172,7 @@ def test_download_of_an_improving_part_pressed_twice_at_once_is_one_download(sta
 
     hub.portal.call(twice)
     assert wait_part(hub, "smooth", "ready", "missing")["state"] == "ready"
-    asked = [p for p in FakeSources.asked if p.endswith("windows.zip")]
+    asked = [p for p in FakeSources.asked if p.endswith("macos.zip" if MAC else "windows.zip")]  # RIFE's (M3.3)
     assert len(asked) == 1, asked  # the old code: 2
 
 

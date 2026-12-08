@@ -599,7 +599,11 @@ def test_a_secret_file_is_known_by_its_folder_and_the_profile_whole_is_refused(d
         with pytest.raises(at.AgentToolError, match="secrets"):  # the old code: the content
             db.call(lambda c, n=name: at.folder_read(c, str(home / n)))
     mine = Path.home()
-    for whole in (mine, mine.parent, mine / "AppData", mine / "AppData" / "Roaming", mine / "AppData" / "Local"):
+    if sys.platform == "darwin":  # a Mac's programs' data: ~/Library, its Application Support, Caches… (M1.4б)
+        programs = (mine / "Library", mine / "Library" / "Application Support", mine / "Library" / "Caches")
+    else:
+        programs = (mine / "AppData", mine / "AppData" / "Roaming", mine / "AppData" / "Local")
+    for whole in (mine, mine.parent, *programs):
         with pytest.raises(at.AgentToolError, match=r"целиком|всех программ"):  # the old code: allowed
             at.check_folders([{"path": str(whole)}])
     assert at.check_folders([{"path": str(tmp_path)}])  # a folder inside the programs' data: one chosen, allowed
@@ -616,7 +620,10 @@ def test_a_big_file_read_by_the_agent_holds_nothing_else(db, tmp_path):
     folder = tmp_path / "Видео"
     folder.mkdir()
     film = folder / "фильм.mp4"
-    subprocess.run(["fsutil", "file", "createnew", str(film), str(2 * 1024**3)], check=True, capture_output=True)
+    if sys.platform == "darwin":  # a Mac's own tool for a file of a size: its blocks are not written (-n)
+        subprocess.run(["mkfile", "-n", str(2 * 1024**3), str(film)], check=True, capture_output=True)
+    else:
+        subprocess.run(["fsutil", "file", "createnew", str(film), str(2 * 1024**3)], check=True, capture_output=True)
     (folder / "заметки.txt").write_bytes("Снять заново вторую сцену.".encode())
     db.call(lambda c: at.set_setting(c, at.FOLDERS, at.check_folders([{"path": str(folder)}])))
     toolbox = at.AgentToolbox(db, None, None, tmp_path / "sandbox")
@@ -658,6 +665,7 @@ def test_a_folder_gone_does_not_block_the_others_and_one_folder_is_one_entry(hub
     answer = hub.put("/v1/agent/access", json={"folders": [{"path": str(docs)}, {"path": str(work), "write": True}]})
     assert answer.status_code == 200, answer.text  # the old code: 422 «…Docs» is not a folder on this computer
     assert [(Path(f["path"]).name, f["write"]) for f in answer.json()["folders"]] == [("Docs", False), ("Work", True)]
+    # another case, other slashes: one folder - on a Mac too, whose disk takes names without case (the old code: two)
     twice = [{"path": str(work)}, {"path": str(work).replace("\\", "/").upper(), "write": True}]
     assert [f["write"] for f in hub.put("/v1/agent/access", json={"folders": twice}).json()["folders"]] == [True]
     assert hub.put("/v1/agent/access", json={"folders": [{"path": str(tmp_path / "Нет")}]}).status_code == 422

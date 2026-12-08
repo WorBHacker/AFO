@@ -199,10 +199,12 @@ def test_llama_swaps_program_and_config_from_the_file_are_checked_as_in_the_wind
     network path is refused before any disk is asked (Н63: Windows would go to the host a stranger's file names); a
     start taken says that AFO will run it; a config taken has the catalog read anew."""
     _first, second = hubs
-    vbs, notes, script, config = (tmp_path / n for n in ("run.vbs", "notes.txt", "start.cmd", "config.yaml"))
+    windows = sys.platform == "win32"  # a Mac's start is llama-swap itself or the shell's script (M1.5б)
+    vbs, notes, script, config = (tmp_path / n for n in ("run.vbs", "notes.txt", "start.cmd" if windows else "start.sh",
+                                                         "config.yaml"))  # fmt: skip
     vbs.write_bytes(b'WScript.Echo "hi"')
     notes.write_bytes(b"a note")
-    script.write_bytes(b"@echo off\r\n")
+    script.write_bytes(b"@echo off\r\n" if windows else b"exit 0\n")
     config.write_bytes(b"models:\n  a:\n    cmd: llama-server -m a.gguf\n")
     start, chosen = "запуск движка", "файл настроек движка"  # the names «Запуск и трей» gives them (193)
 
@@ -212,7 +214,8 @@ def test_llama_swaps_program_and_config_from_the_file_are_checked_as_in_the_wind
         return {i["what"]: i for p in preview["parts"] for i in p["items"]}
 
     said = items({"llama_swap_start": str(vbs), "llama_swap_config": str(notes)})
-    assert said[start]["action"] == "skip" and ".exe" in said[start]["detail"]  # the old code: «change», no ⚠
+    kinds = ".exe" if windows else "llama-swap или .sh или .command"  # what the start must be, in words
+    assert said[start]["action"] == "skip" and kinds in said[start]["detail"]  # the old code: «change», no ⚠
     assert said[chosen]["action"] == "skip" and ".yaml" in said[chosen]["detail"]
     wrong = tmp_path / "wrong.yaml"
     wrong.write_bytes(b"listen: 1\n")

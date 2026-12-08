@@ -2137,7 +2137,7 @@ def test_a_start_fallen_back_from_graphics_says_so_once(app):
     assert app.flashText != said
     app.graphics_fell = "integrated"
     app.attach(FakeClient(), start_events=False)
-    assert "встроенной графике" in app.flashText
+    assert ("графике чипа" if sys.platform == "darwin" else "встроенной графике") in app.flashText  # a Mac's (Д8.3)
 
 
 def test_the_window_says_the_hub_moved_off_its_port(qapp, tmp_path, monkeypatch):
@@ -18785,8 +18785,11 @@ def test_every_switch_in_the_window_follows_a_click(qapp, tmp_path, monkeypatch)
             return None
 
         def render_absent(key):
-            """«Отрисовка» (Design.md, Д6.4): a way this computer has not is refused in words, the choice stays."""
-            if key in ("integrated", "card") and "на этом компьютере нет" in app.flashText:
+            """«Отрисовка» (Design.md, Д6.4): a way this computer has not is refused in words, the choice stays - a
+            Mac's chip without Metal says so (Д8.3)."""
+            if key in ("integrated", "card") and any(
+                words in app.flashText for words in ("на этом компьютере нет", "Metal на этом Mac не отвечает")
+            ):
                 app._set_flash("")
                 return True
             return None

@@ -216,7 +216,9 @@ def test_a_release_whose_assets_are_of_another_shape_is_said_in_words(monkeypatc
         async with httpx.AsyncClient(timeout=10) as http:
             return await reader(http)
 
-    readers = {"ffmpeg": (ffmpeg.latest, engines.EngineError), "ripgrep": (ripgrep.latest, engines.EngineError),
+    # (M3.2) a Mac's ffmpeg is pinned in AFO and asks GitHub nothing: GitHub's reader is asked for Windows' build there
+    readers = {"ffmpeg": (lambda http: ffmpeg.latest(http, mac=False), engines.EngineError),
+               "ripgrep": (ripgrep.latest, engines.EngineError),
                "strata": (strata.release, strata.StrataError),
                "audio.cpp": (lambda http: audio_cpp.latest(http, "cpu"), engines.EngineError),
                "enhance": (lambda http: enhance.assets(http, "smooth", False), engines.EngineError),
@@ -448,14 +450,14 @@ def test_a_newer_release_found_after_a_download_is_offered_in_its_place(hub, git
     hub.post("/v1/release/check")
     hub.post("/v1/release/download")
     old = Path(wait_for(hub, "ready")["job"]["file"])
-    newer = b"MZ" + b"new" * 4000
-    published(tag="v0.3.0", setup=newer, name="AFO-Setup-0.3.0.exe")
+    newer = program("0.3.0") if MAC else b"MZ" + b"new" * 4000  # a Mac's: the release's disk image (M4.2)
+    published(tag="v0.3.0", setup=newer, name=release.asset_name("0.3.0"))
     found = hub.post("/v1/release/check").json()
     assert (found["latest"], found["job"]) == ("0.3.0", {"status": "idle"})
     assert hub.post("/v1/release/download").json()["job"]["version"] == "0.3.0"
     ready = wait_for(hub, "ready")
     assert Path(ready["job"]["file"]).read_bytes() == newer and not old.exists()
-    published(tag="v0.3.0", setup=newer, name="AFO-Setup-0.3.0.exe")
+    published(tag="v0.3.0", setup=newer, name=release.asset_name("0.3.0"))
     assert hub.post("/v1/release/check").json()["job"]["status"] == "ready"  # the same version found: kept
 
 

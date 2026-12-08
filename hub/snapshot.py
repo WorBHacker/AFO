@@ -50,6 +50,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 import psutil
 
+from .processes import listening_sockets
 from .projects import ProjectError, resolve_inside, secret_file
 from .secret_filter import clean, is_secret_file
 
@@ -403,17 +404,15 @@ def closed(own_ports: Iterable[int]) -> list[str]:
 def started_by(ports: set[int]) -> set[int]:
     """The ports the programs started by whoever listens on `ports` listen on - llama-swap's models' own servers
     (llama-server, sd-server), which a page could reach as it could llama-swap (ВО74). The hub itself is not looked
-    into: what its terminals start is the person's. From the system's list of connections: nobody is asked."""
-    try:
-        listening = [c for c in psutil.net_connections(kind="tcp") if c.status == psutil.CONN_LISTEN and c.pid]
-    except psutil.Error, OSError:
-        return set()
-    holders = {c.pid for c in listening if c.laddr and c.laddr.port in ports and c.pid != os.getpid()}
+    into: what its terminals start is the person's. From the system's list of connections - a Mac gives it to root
+    alone, and there each process's own sockets are read (processes.listening_sockets, M1.3б): nobody is asked."""
+    listening = listening_sockets()
+    holders = {pid for pid, _address, port in listening if port in ports and pid != os.getpid()}
     family: set[int] = set()
     for pid in holders:
         with contextlib.suppress(psutil.Error):
             family |= {child.pid for child in psutil.Process(pid).children(recursive=True)}
-    return {c.laddr.port for c in listening if c.pid in family and c.laddr}
+    return {port for pid, _address, port in listening if pid in family}
 
 
 def page_file(root: Path, path: Any) -> FilePage:

@@ -216,20 +216,20 @@ def _started(program: Path, args: list[str], cancel: threading.Event, timeout: f
     """The program once (blocking): (its exit code, what it said). `cancel` set, or the time out - the program is
     killed. What it says goes to a file, not a pipe: nothing reads a pipe while we wait. (The Studio's audit, Б10)
     In a job of Windows, closed with this run and with the hub: what the program started goes with it, and a hub
-    that dies does not leave the engine at its work, the card held."""
+    that dies does not leave the engine at its work, the card held. A Mac's job is the engine's own session
+    (hub/winjob.py, M1.3г): what it started goes with it at a stop."""
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     began = time.monotonic()
     with tempfile.TemporaryFile() as said, winjob.Job(None) as job:
         try:
             process = subprocess.Popen([*command(program), *args], stdout=said, stderr=subprocess.STDOUT,
-                                       stdin=subprocess.DEVNULL, cwd=str(program.parent),
-                                       creationflags=flags)  # fmt: skip
+                                       stdin=subprocess.DEVNULL, cwd=str(program.parent), creationflags=flags,
+                                       start_new_session=os.name != "nt")  # fmt: skip
         except OSError as exc:
             raise EngineError(tr("движок звука не запустился: {error}", error=exc)) from exc
         try:
-            if sys.platform == "win32":
-                with contextlib.suppress(OSError):  # ended already: nothing to take into the job
-                    job.add(process)
+            with contextlib.suppress(OSError):  # ended already: nothing to take into the job
+                job.add(process)
             while process.poll() is None:
                 if cancel.is_set() or time.monotonic() - began > timeout:
                     process.kill()

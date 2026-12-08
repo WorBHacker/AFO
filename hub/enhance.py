@@ -379,18 +379,18 @@ def run(program: Path, args: list[str], cancel: threading.Event, *, timeout: flo
     began = time.monotonic()
     # a file, not a pipe: nothing reads a pipe while we wait. (The Studio's audit, Б10) A job of Windows, closed
     # with this block and with the hub: what the program started goes with it, and a hub that dies does not leave
-    # the program at its work for hours, the card and its files held
+    # the program at its work for hours, the card and its files held. A Mac's job is the program's own session
+    # (hub/winjob.py, M1.3г): what it started goes with it at a stop
     with tempfile.TemporaryFile() as said, winjob.Job(None) as job:
         try:
             process = subprocess.Popen([*command(program), *args], stdout=said, stderr=subprocess.STDOUT,
-                                       stdin=subprocess.DEVNULL, cwd=str(program.parent),
-                                       creationflags=flags)  # fmt: skip
+                                       stdin=subprocess.DEVNULL, cwd=str(program.parent), creationflags=flags,
+                                       start_new_session=os.name != "nt")  # fmt: skip
         except OSError as exc:
             raise EngineError(tr("программа улучшения не запустилась: {error}", error=exc)) from exc
         try:
-            if sys.platform == "win32":
-                with contextlib.suppress(OSError):  # ended already: nothing to take into the job
-                    job.add(process)
+            with contextlib.suppress(OSError):  # ended already: nothing to take into the job
+                job.add(process)
             while process.poll() is None:
                 if cancel.is_set() or time.monotonic() - began > timeout:
                     process.kill()

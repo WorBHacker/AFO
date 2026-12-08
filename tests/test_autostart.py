@@ -531,15 +531,20 @@ def test_a_start_script_in_a_folder_with_signs_in_its_name_starts(tmp_path):
     `(`, `)` in a path as its own signs - `D:\\Tools&Co\\start.cmd` ran `D:\\Tools` and then `Co\\start.cmd`, and with
     spaces the quotes were taken off and the path split again. Now the script is called inside quotes cmd keeps.
     N1 б: a `%` in a folder's name was cmd's own sign too - `a%PATH%b` ran a folder named after the PATH; now the
-    path comes in the environment. Real folders, a real cmd, a real file written by each script."""
+    path comes in the environment. Real folders, a real cmd, a real file written by each script. A Mac (M1.5б): its
+    shell's script, the path one word of the command - a real /bin/sh."""
     import time
 
     log = tmp_path / "logs" / "out.log"
     for folder in ("a&b", "Program Files (x86)", "с пробелом & знаком", "two  spaces (1)", "a%PATH%b", "100%"):
         place = tmp_path / folder
         place.mkdir()
-        script = place / "start llama-swap.cmd"
-        script.write_bytes(b'@echo off\r\necho started> "%~dp0started.txt"\r\n')
+        if os.name == "nt":
+            script = place / "start llama-swap.cmd"
+            script.write_bytes(b'@echo off\r\necho started> "%~dp0started.txt"\r\n')
+        else:
+            script = place / "start llama-swap.sh"
+            script.write_bytes(b'echo started > "$(dirname "$0")/started.txt"\n')
         autostart.spawn(autostart.start_command(script, "http://127.0.0.1:9"), place, log,
                         env=autostart.start_env(script))  # fmt: skip
         deadline = time.monotonic() + 10
@@ -628,15 +633,57 @@ ThreadingHTTPServer((host or "127.0.0.1", int(port)), Swap).serve_forever()
 """
 
 
+# A Mac's launcher (M1.5): a program of its own runs the stand-in's script in Python as its child and waits for it, as
+# distlib's launcher does on Windows - the process is the program's, by its name (a script's #! line would make it
+# Python's, and the hub knows llama-swap by its process's name)
+SWAP_LAUNCHER = r"""
+#include <errno.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <sys/wait.h>
+
+extern char **environ;
+
+int main(int argc, char *argv[]) {
+    char *args[argc + 2];
+    args[0] = PYTHON;
+    args[1] = SCRIPT;
+    for (int i = 1; i < argc; i++) args[i + 1] = argv[i];
+    args[argc + 1] = NULL;
+    pid_t child;
+    int status = 0;
+    if (posix_spawn(&child, PYTHON, NULL, NULL, args, environ) != 0) {
+        perror(PYTHON);
+        return 127;
+    }
+    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}
+"""
+
+
 def stand_in_swap(folder: Path) -> Path:
     """A real program named llama-swap.exe - a launcher distlib makes, as pip makes a venv's scripts, with a script
-    that reads --config and --listen as llama-swap does and lists the config's models at /v1/models."""
+    that reads --config and --listen as llama-swap does and lists the config's models at /v1/models. A Mac's is
+    llama-swap without .exe (M1.5): a launcher built by the Mac's clang (SWAP_LAUNCHER), as installer/build.py builds
+    AFO.app's."""
     import os
-
-    from pip._vendor.distlib.scripts import ScriptMaker
 
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "llama_swap_stand_in.py").write_bytes(SWAP_SOURCE.encode())
+    if os.name != "nt":
+        (folder / "bin").mkdir(exist_ok=True)
+        source = folder / "launcher.c"
+        source.write_text(SWAP_LAUNCHER, encoding="utf-8")
+        program = folder / "bin" / autostart.SWAP_PROGRAM
+        subprocess.run(["xcrun", "clang", "-Wall", "-Werror", f'-DPYTHON="{sys.executable}"',
+                        f'-DSCRIPT="{folder / "llama_swap_stand_in.py"}"', "-o", str(program), str(source)],
+                       check=True, capture_output=True)  # fmt: skip
+        return program
+
+    from pip._vendor.distlib.scripts import ScriptMaker
+
     maker = ScriptMaker(str(folder), str(folder / "bin"), add_launchers=True)
     maker.executable = sys.executable
     made = next(p for p in maker.make("llama_swap_stand_in.py") if p.endswith(".exe"))
@@ -720,7 +767,7 @@ def test_a_config_chosen_while_llama_swap_runs_is_said_and_llama_swap_is_started
     monkeypatch.delenv(lc.CONFIG_ENV)
     port = url.rsplit(":", 1)[1]
     subprocess.Popen([str(exe), "--config", str(old), "--listen", f"127.0.0.1:{port}", "--watch-config"],
-                     creationflags=subprocess.CREATE_NO_WINDOW)  # fmt: skip
+                     creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)  # fmt: skip
     assert until(lambda: swap_models(url)) == ["old-model"]
     with hub_at() as hub:  # noqa: F811 - a hub of its own
         assert hub.get("/v1/autostart").json()["llama_swap_config_running"] == ""  # the one it runs: nothing to say

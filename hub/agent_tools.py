@@ -163,7 +163,10 @@ NOT_SITES = N_("не адреса сайтов: {sites} — список не с
 
 
 def _same(path: str) -> str:
-    """A folder as it is compared: `D:/Docs`, `d:\\docs\\` and `D:\\Docs` are one."""
+    """A folder as it is compared: `D:/Docs`, `d:\\docs\\` and `D:\\Docs` are one - on a Mac `/Users/a/Docs` and
+    `/USERS/A/DOCS` too, as its disk compares names (common/samepath.py)."""
+    if sys.platform == "darwin":
+        return samepath.key(os.path.normpath(path))
     return os.path.normcase(os.path.normpath(path))
 
 
@@ -197,7 +200,11 @@ def _new_folder(typed: str) -> str:
     home = Path.home().resolve()
     if samepath.inside(home, resolved):
         raise AgentToolError(tr(WHOLE_PROFILE, path=str(resolved)))
-    if home / "AppData" in (resolved, resolved.parent):
+    if sys.platform == "darwin":  # a Mac's programs' data: ~/Library whole, or its Application Support, Caches… whole
+        below = samepath.below(resolved, home / "Library")  # as the disk compares names (~/library is it too)
+        if below is not None and len(below) <= 1:
+            raise AgentToolError(tr(ALL_PROGRAMS, path=str(resolved)))
+    elif home / "AppData" in (resolved, resolved.parent):
         raise AgentToolError(tr(ALL_PROGRAMS, path=str(resolved)))
     return str(resolved)
 

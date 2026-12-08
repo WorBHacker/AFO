@@ -51,10 +51,28 @@ from .projects import CACHES, Project, ProjectError
 log = logging.getLogger("hub.watch")
 
 
-def observer() -> Any:
+def observer(*, history: bool = True) -> Any:
     """The observer, with watchdog's Windows emitter closing its folder's handle once. watchdog 6 closes it when the
     watched folder is deleted, and again when the watch is unscheduled: the second CloseHandle hits whatever handle
-    reused that number - the whole hub fell («Fatal Python error: ... ReleaseSemaphore failed», 2026-10-28)."""
+    reused that number - the whole hub fell («Fatal Python error: ... ReleaseSemaphore failed», 2026-10-28).
+
+    `history` False - a watch for what is new (the schedules' «по новому файлу»), on a Mac: FSEvents gives a new
+    watch, with its first events, those of up to 30 s before it began - the folder's files made just before were
+    «created» to it. What is in the folder as the watch begins is noted, and is not new (watchdog's
+    `suppress_history`)."""
+    if sys.platform == "darwin" and not history:
+        import functools
+
+        from watchdog.observers.api import DEFAULT_OBSERVER_TIMEOUT, BaseObserver
+        from watchdog.observers.fsevents import FSEventsEmitter, FSEventsObserver
+
+        new_only = functools.partial(FSEventsEmitter, suppress_history=True)
+
+        class NewOnly(FSEventsObserver):  # FSEventsObserver's own `schedule` (a name in NFC), its emitter told
+            def __init__(self) -> None:
+                BaseObserver.__init__(self, new_only, timeout=DEFAULT_OBSERVER_TIMEOUT)  # type: ignore[arg-type]
+
+        return NewOnly()
     if sys.platform != "win32":
         return Observer()
     from watchdog.observers import winapi
