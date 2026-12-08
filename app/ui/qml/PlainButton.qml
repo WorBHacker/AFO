@@ -73,9 +73,9 @@ AbstractButton {
                 sourceComponent: DotLoader {
                     kind: button.busyKind
                     size: "md"
-                    // on the bright button its own ink: lavender dots would melt into the lavender ground
+                    // on the bright button its own ink: the wheel's colours would melt into the lavender ground
                     colours: button.primary || button.kind === "danger" ? [button.ink, button.ink]
-                                                                        : [Theme.p.accent, Theme.p.text]
+                                                                        : Theme.rainbow.concat([Theme.p.text])
                 }
             }
             Text {

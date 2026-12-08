@@ -1,6 +1,7 @@
 """«Живые элементы» (Design.md, Д10): their drawings as frames (app/ui/live.py), the one clock that steps them, the
 moves and springs they take by name."""
 
+import itertools
 import time
 
 import pytest
@@ -412,44 +413,66 @@ def test_a_living_drawing_in_the_window_goes_on_the_clock_and_rests_unseen_or_st
         quick.close()
 
 
-def test_the_dots_of_a_wait_run_round_rise_and_float_and_are_drawn_once(qapp):  # noqa: F811
-    """Д10.3 (the user's choice, variant А: dots only where «…» is now): three kinds, each a matrix of dots - 3 x 3 in
-    the small sizes, 5 x 5 from 24 points on - softly lit in the second colour. «ring»: a bright head runs round the
-    edge, the middle stays dim; «wave»: columns rise one after another; «lava»: drops float up and sink. Every frame
-    of a loop differs, and they come round: drawn once."""
-    lavender, cream = "#b8a4e3", "#f3ede2"
+def test_the_dots_of_a_wait_are_the_example_s_bubble_pendulum_and_lava_lamp_in_the_wheel_s_colours(qapp):  # noqa: F811
+    """Д10.3б (the user's example of a dot-matrix loader, frame by frame; their choice: its colours): soft dots in the
+    wheel's colours. «ring», its bubble: twenty dots round a rounded square, the colours going round after a bright
+    spark with a short dim gap behind it, the middle empty; «wave», its pendulum wave: seven columns, all on the bottom
+    row as the loop begins, then each swinging a little quicker than the one before - waves; «lava», its lava lamp: a
+    column four dots wide, a pink drop and an orange one rising and sinking. Every frame of a loop differs, and they
+    come round: drawn once."""
+    from app import palette
 
-    def frame(kind, f, side=24):
-        return live.frame_image(f"dots-{kind}", f, -1, (lavender, cream), side)
+    wheel = palette.DARK.rainbow
+    colours = (*wheel, palette.DARK.text)
 
-    def light(image, n):
-        """Each dot's light: the alpha in its middle."""
-        pitch = image.width() / n
-        return {(c, r): image.pixelColor(int((c + 0.5) * pitch), int((r + 0.5) * pitch)).alpha()
-                for c in range(n) for r in range(n)}  # fmt: skip
+    def frame(kind, f, side=70):
+        return live.frame_image(f"dots-{kind}", f, -1, colours, side)
 
-    for kind, frames in (("ring", 16), ("wave", 16), ("lava", 24)):
+    def dots(image):
+        """Each place of the 7 x 7 matrix: its colour in its middle."""
+        pitch = image.width() / 7
+        return {(c, r): image.pixelColor(int((c + 0.5) * pitch), int((r + 0.5) * pitch))
+                for c in range(7) for r in range(7)}  # fmt: skip
+
+    def near(colour, wanted, by=40):
+        want = QColor(wanted)
+        return colour.alpha() > 200 and max(abs(colour.red() - want.red()), abs(colour.green() - want.green()),
+                                            abs(colour.blue() - want.blue())) < by  # fmt: skip
+
+    for kind, frames in (("ring", 20), ("wave", 96), ("lava", 48)):
         drawing = live.DRAWINGS[f"dots-{kind}"]
         assert drawing.cached and drawing.frames == frames and drawing.speed == 11  # its step ~90 ms
-        assert len({bytes(frame(kind, f).constBits()) for f in range(frames)}) == frames, kind
+        assert len({bytes(frame(kind, f, 28).constBits()) for f in range(frames)}) == frames, kind
         assert frame(kind, 3).cacheKey() == frame(kind, 3 + frames).cacheKey()  # come round: from memory
-        small, large = light(frame(kind, 5), 3), light(frame(kind, 5, 64), 5)
-        assert min(small.values()) > 40 and min(large.values()) > 40  # every dot of the matrix is there, dim or lit
-        lit = frame(kind, 5)
-        assert any(c.alpha() > 200 and c.red() > 225 and c.green() > 215
-                   for c in (lit.pixelColor(x, y) for y in range(24) for x in range(24))), kind  # fmt: skip # cream
 
-    heads = [max((v, k) for k, v in light(frame("ring", f), 3).items())[1] for f in (0, 4, 8, 12)]
-    assert len(set(heads)) == 4 and (1, 1) not in heads  # the head goes round the edge
-    assert all(light(frame("ring", f), 3)[(1, 1)] < 100 for f in range(16))  # the middle stays dim
+    ring = dots(frame("ring", 0))
+    assert ring[(3, 3)].alpha() == 0 and ring[(0, 0)].alpha() == 0  # the middle empty, the corners cut
+    hues = {n for n, wanted in enumerate(wheel) for colour in ring.values() if near(colour, wanted)}
+    assert len(hues) >= 6  # the wheel's colours round the ring
+    sparks = [next(p for p, c in dots(frame("ring", f)).items() if near(c, palette.DARK.text, 20)) for f in (0, 5, 10)]
+    assert len(set(sparks)) == 3 and all(0 in p or 6 in p for p in sparks)  # the spark goes round the edge
+    assert ring[(0, 1)].alpha() < 120 and ring[(0, 2)].alpha() < 120  # the dim gap behind it (it runs clockwise)
 
-    def columns(f):
-        return [sum(light(frame("wave", f), 3)[(c, r)] for r in range(3)) for c in range(3)]
+    def rows(f):  # the row of each column's brightest dot
+        found = dots(frame("wave", f))
+        return [max(range(7), key=lambda r, c=c: (found[(c, r)].alpha(), r)) for c in range(7)]
 
-    assert any(len(set(columns(f))) == 3 for f in range(16))  # the columns stand at different heights: a wave
-    tallest = {max(range(3), key=lambda c, f=f: columns(f)[c]) for f in range(16)}
-    assert tallest == {0, 1, 2}  # and it runs along them
-    assert light(frame("lava", 0), 3) != light(frame("lava", 12), 3)  # the drops have moved
+    assert rows(0) == [6] * 7  # a line on the bottom row as the loop begins
+    assert len(set(rows(30))) >= 4  # then waves
+    lit = dots(frame("wave", 30))
+    assert {n for n, wanted in enumerate(wheel) for colour in lit.values() if near(colour, wanted, 60)} >= {0, 4}
+
+    def lava(f):  # its column four dots wide in the middle: dots between the matrix's places
+        image = frame("lava", f)
+        pitch = image.width() / 7
+        places = itertools.product(range(4), range(7))
+        found = {(c, r): image.pixelColor(int((c + 2) * pitch), int((r + 0.5) * pitch)) for c, r in places}
+        return {p: c for p, c in found.items() if c.alpha() > 200}
+
+    assert lava(0) and lava(0) != lava(24)  # the drops have moved
+    assert dots(frame("lava", 0))[(0, 3)].alpha() == 0  # nothing beside the column
+    pink, orange = wheel[0], wheel[1]
+    assert any(near(c, pink, 60) for c in lava(0).values()) and any(near(c, orange, 60) for c in lava(0).values())
 
 
 def test_a_wait_shows_its_dots_before_its_words_in_a_button_and_in_a_line(qapp):  # noqa: F811

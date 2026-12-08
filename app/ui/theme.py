@@ -136,6 +136,11 @@ class Theme(QObject):
     def p(self) -> dict:
         return self._colours
 
+    @Property(list, notify=changed)
+    def rainbow(self) -> list:
+        """The living elements' many colours, pink to violet (palette.Palette.rainbow)."""
+        return list(palette.current().rainbow)
+
     @Property(str, notify=changed)
     def mode(self) -> str:
         return self._mode

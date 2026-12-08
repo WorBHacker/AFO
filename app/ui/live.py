@@ -101,7 +101,7 @@ def _paint(name: str, frame: int, level: int, colours: tuple[str, ...], side: in
     return image
 
 
-@functools.lru_cache(maxsize=512)  # the dots: three kinds, three sizes, two themes
+@functools.lru_cache(maxsize=1536)  # the dots: their loops (164 frames), three sizes, two themes
 def _kept(name: str, frame: int, level: int, colours: tuple[str, ...], side: int, more: tuple[int, ...]) -> QImage:
     return _paint(name, frame, level, colours, side, more)
 
@@ -452,74 +452,87 @@ def orb(
     _points(painter, near, _mixed(dot, lit, 0.4, 0.8), 1.9 * unit)
 
 
-# ---- the dots of a wait (Д10.3): before a word that ends in «…» ----------------------------------------------------
-# A small matrix of dots, softly lit, its frames come round (drawn once). Three kinds: "ring" - a bright head runs round
-# with a fading tail (a short wait: reads, checks, saves); "wave" - columns rise one after another (it looks round:
-# searches, asks a site); "lava" - drops of light float up and sink (a model thinks: a plan, a draft, an edit).
-# 3 x 3 dots in the small sizes, 5 x 5 from 24 points on. Colours: the dots, and the light they come to.
+# ---- the dots of a wait (Д10.3, Д10.3б): before a word that ends in «…» -------------------------------------------
+# As the user's example (a dot-matrix loader, its presets frame by frame): soft round dots in the colours of the wheel
+# (Theme.rainbow), each lit dot with a soft glow; unlit places are dark. Three kinds, each a loop that comes round
+# (drawn once):
+# - "ring", the example's bubble: twenty dots round a rounded square, the wheel's colours going round them, a bright
+#   spark at their head and a short dim gap behind it (a short wait: reads, checks, saves);
+# - "wave", its pendulum wave: seven columns, a dot in each swinging up and down with a fading trail, each column a
+#   little quicker than the one before - from a line into waves and back (it looks round: searches, asks a site);
+# - "lava", its lava lamp: a narrow column where a pink drop and an orange one rise and sink and melt into one another
+#   (a model thinks: a plan, a draft, an edit).
+# Colours: the wheel's, then the spark's (the text's: cream in the dark, ink in the light).
 
-DOTS_FRAMES = {"ring": 16, "wave": 16, "lava": 24}
+DOTS = 7  # the matrix is 7 x 7 places (the lava's column 4 of them wide)
+RING = [(c, 0) for c in range(1, 6)] + [(6, r) for r in range(1, 6)]
+RING += [(c, 6) for c in range(5, 0, -1)] + [(0, r) for r in range(5, 0, -1)]  # round the square, its corners cut
+DOTS_FRAMES = {"ring": len(RING), "wave": 96, "lava": 48}
 DOTS_SPEED = 11  # its step ~90 ms (Design.md, Д10.3)
+PENDULUM = 3  # the first column swings 3 times in the wave's loop, each next one once more
 
 
-def _grid(side: int) -> int:
-    return 3 if side < 48 else 5  # the frame is asked at twice the size on the screen: below 24 points, 3 x 3
-
-
-def _ring_order(n: int) -> list[tuple[int, int]]:
-    """The matrix's edge, clockwise from the top left."""
-    edge = [(c, 0) for c in range(n)] + [(n - 1, r) for r in range(1, n)]
-    edge += [(c, n - 1) for c in range(n - 2, -1, -1)] + [(0, r) for r in range(n - 2, 0, -1)]
-    return edge
-
-
-def _dots_light(kind: str, n: int, frame: int) -> dict[tuple[int, int], float]:
-    """How lit each dot of the matrix is in this frame, 0-1."""
-    t = frame / DOTS_FRAMES[kind]
-    lit: dict[tuple[int, int], float] = {}
+def _dots_light(kind: str, frame: int) -> dict[tuple[float, float], tuple[float, float]]:
+    """The lit dots of this frame: place (column, row) -> (how lit, 0-1; its colour along the wheel, 0-1, or -1 for
+    the spark)."""
+    frames = DOTS_FRAMES[kind]
+    lit: dict[tuple[float, float], tuple[float, float]] = {}
     if kind == "ring":
-        edge = _ring_order(n)
-        head = t * len(edge)
-        tail = len(edge) * 0.55
-        for i, place in enumerate(edge):
-            behind = (head - i) % len(edge)
-            lit[place] = max(0.0, 1 - behind / tail)
+        count = len(RING)
+        for i, place in enumerate(RING):
+            behind = (frame - i) % count  # 0 - the head, then the dots it has passed
+            if behind == 0:
+                lit[place] = (1.0, -1.0)
+            elif behind not in (1, 2):  # the short gap just behind the spark
+                lit[place] = (0.85, ((i - frame) % count) / count)
+            else:
+                lit[place] = (0.12, ((i - frame) % count) / count)
     elif kind == "wave":
-        for c in range(n):
-            height = (math.sin(2 * math.pi * t - c * 2 * math.pi / (n + 1)) + 1) / 2 * n  # how high the column stands
-            for r in range(n):
-                lit[(c, r)] = min(1.0, max(0.0, height - (n - 1 - r)))
-    else:  # lava: drops float up and sink, each its own pace (whole turns in the loop: it comes round)
-        drops = ((0.2, 1, 0.0), (0.8, 2, 0.3), (0.5, 1, 0.6))[: 2 if n == 3 else 3]  # not in step: no frame twice
-        for c in range(n):
-            for r in range(n):
-                best = 0.0
-                for across, pace, phase in drops:
-                    x = (n - 1) * across + 0.25 * math.cos(2 * math.pi * (t * pace + phase))  # a little aside
-                    y = (n - 1) * (0.5 + 0.5 * math.sin(2 * math.pi * (t * pace + phase)))
-                    best = max(best, math.exp(-((c - x) ** 2 + (r - y) ** 2) / (2 * 0.55**2)))
-                lit[(c, r)] = best
+        for c in range(DOTS):
+            for back, light in ((2, 0.2), (1, 0.45), (0, 1.0)):  # the trail, then the dot
+                swing = 2 * math.pi * (PENDULUM + c) * (frame - back) / frames
+                row = round((DOTS - 1) / 2 * (1 + math.cos(swing)))  # all at the bottom when the loop begins
+                if light > lit.get((c, row), (0.0, 0.0))[0]:
+                    lit[(c, row)] = (light, c / DOTS)
+    else:  # lava: two drops in a column four wide, rising and sinking out of step; where they meet they melt
+        t = 2 * math.pi * frame / frames
+        drops = ((3.0 + 2.4 * math.sin(t), 0.0), (3.0 - 2.4 * math.sin(t + 0.9), 1 / 8))  # pink, then orange
+        for c in range(4):
+            for r in range(DOTS):
+                fields = [math.exp(-(((c - 1.5) / 1.7) ** 2 + ((r - y) / 0.95) ** 2) / 2) for y, _hue in drops]
+                total = sum(fields)
+                hue = sum(f * h for f, (_y, h) in zip(fields, drops, strict=True)) / total if total else 0.0
+                lit[(c + 1.5, r)] = (min(1.0, total) if total > 0.3 else 0.1, hue)  # the column's unlit dots dim
     return lit
+
+
+def _wheel(colours: tuple[QColor, ...], at: float) -> QColor:
+    """The colour `at` (0-1) along the wheel's colours, blended between two."""
+    wheel = colours[:-1] if len(colours) > 2 else colours
+    spot = (at % 1.0) * len(wheel)
+    first = int(spot) % len(wheel)
+    return _mixed(wheel[first], wheel[(first + 1) % len(wheel)], spot - int(spot), 1.0)
 
 
 def _dots(kind: str) -> Draw:
     def draw(
         painter: QPainter, side: int, frame: int, level: int, colours: tuple[QColor, ...], more: tuple[int, ...]
     ) -> None:
-        dot = colours[0]
-        light = colours[1] if len(colours) > 1 else colours[0]
-        n = _grid(side)
-        pitch = side / n
-        radius = pitch * 0.3
+        pitch = side / DOTS
+        radius = pitch * 0.36
+        spark = colours[-1]
         painter.setPen(Qt.PenStyle.NoPen)
-        lit = _dots_light(kind, n, frame)
-        for c, r in itertools.product(range(n), range(n)):  # every dot of the matrix: the ring's middle stays dim
-            b = lit.get((c, r), 0.0)
+        for (c, r), (light, at) in sorted(_dots_light(kind, frame).items()):
+            colour = spark if at < 0 else _wheel(colours, at)
             centre = QPointF((c + 0.5) * pitch, (r + 0.5) * pitch)
-            if b > 0.45:  # a soft glow round a lit dot
-                painter.setBrush(_mixed(dot, light, b, 0.18 * b))
-                painter.drawEllipse(centre, radius * 1.9, radius * 1.9)
-            painter.setBrush(_mixed(dot, light, b, 0.24 + 0.76 * b))
+            if light > 0.4:  # a soft glow round a lit dot
+                glow = QColor(colour)
+                glow.setAlphaF(0.22 * light)
+                painter.setBrush(glow)
+                painter.drawEllipse(centre, radius * 1.75, radius * 1.75)
+            colour = QColor(colour)
+            colour.setAlphaF(min(1.0, 0.15 + 0.85 * light))
+            painter.setBrush(colour)
             painter.drawEllipse(centre, radius, radius)
 
     return draw
