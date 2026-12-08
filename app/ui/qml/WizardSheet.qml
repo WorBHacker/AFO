@@ -146,6 +146,7 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                   : Setup.updateBack ? qsTr("Новее проверенной: AFO на ней не проверялась")
                   : sheet.changing ? qsTr("Ставлю другую версию…")
                   : qsTr("Проверенная: AFO проверена на ней")
+            waiting: !Setup.updateAvailable && !Setup.updateBack && sheet.changing  // the dots of that wait (Д10.3)
             warn: Setup.updateBack
             Row {
                 spacing: Theme.gap.md
