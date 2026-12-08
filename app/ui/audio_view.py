@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
 from common.i18n import N_, decimal, tr
+from common.plain_errors import plain
 
 from .models import ITEM_ROLES, RowModel
 from .visual_view import WAITS_CHAT, too_long
@@ -126,7 +127,8 @@ class AudioView(QObject):
         if not found:
             return {}
         total, got = int(found.get("total") or found.get("size") or 0), int(found.get("got") or 0)
-        return {"id": found["id"], "name": found["name"], "state": found["state"], "error": found.get("error") or "",
+        return {"id": found["id"], "name": found["name"], "state": found["state"],
+                "error": plain(found.get("error") or ""),  # the engine plainly (DirectorIssues 193в)
                 "size": decimal(f"{int(found.get('size') or 0) / 2**30:.1f}"),
                 "percent": round(100.0 * got / total) if total else 0}  # fmt: skip
 
@@ -150,8 +152,8 @@ class AudioView(QObject):
                 note = tr(WAITS_CHAT)
             if gone:
                 note = tr("файла нет на диске")
-            if status == "failed" and p.get("error"):
-                note = f"{note}: {p['error']}"
+            if status == "failed" and p.get("error"):  # the engine's refusal plainly (DirectorIssues 193в)
+                note = f"{note}: {plain(p['error'])}"
             voice = next((v["name"] for v in self._voices() if v["id"] == p.get("voice")), "")
             out.append({"id": p["id"], "kind": tr(names.get(p["kind"], p["kind"])), "words": p["words"],
                         "voice": voice, "note": note, "status": status, "done": status == "done" and not gone,

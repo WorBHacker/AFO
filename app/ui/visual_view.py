@@ -34,6 +34,7 @@ from PySide6.QtQuick import QQuickImageProvider
 
 from common.i18n import N_, tr
 from common.picture_sizes import CPU_PIXELS, GUIDANCE, SHAPES, STEPS, clip_of, fit, size_for, video_size
+from common.plain_errors import plain
 
 from ..hub_client import HubError
 from .enhance_view import improvement
@@ -657,8 +658,8 @@ class VisualView(QObject):
             text = tr("готово за {time}", time=seconds_text(self._job.get("seconds")))
             how = how or improvement(self._job.get("enhance"))  # (54.6) what was done to it
             return tr("{text} — {how}", text=text, how=how) if how else text
-        if status == "failed":
-            return tr("не вышло: {error}", error=self._job.get("error", ""))
+        if status == "failed":  # the engine's refusal plainly (DirectorIssues 193в): «llama-swap не ответил (…)»
+            return tr("не вышло: {error}", error=plain(self._job.get("error", "")))
         return tr(STATUS[status]) if status in STATUS else status
 
     @Property(str, notify=progressChanged)

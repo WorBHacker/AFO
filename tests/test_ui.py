@@ -22184,3 +22184,60 @@ def test_a_downloads_step_reads_again_only_the_installs(qapp):
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def test_the_studios_the_films_and_the_sounds_failures_say_the_engine_plainly(qapp):
+    """DirectorIssues 193в: the Studio's, «Режиссёр»'s and «Аудио»'s lines put a job's failure in them as the hub
+    wrote it - «не вышло: llama-swap не ответил (ConnectTimeout)» under a picture, on a scene's card, in the film's
+    status, after a sound piece, in a part of the engine of sound -, not through the flash, which says it plainly
+    (193б). Now each says the engine in AFO's words, as the flash does. The hub's own text (hub/visual.py)."""
+    import httpx
+
+    from app.ui.main import QuickApp
+    from hub import visual as hub_visual
+
+    lost = hub_visual._no_answer(httpx.ConnectTimeout("timed out"))
+    assert "llama-swap" in lost  # the hub's words: the window says them otherwise
+    plainly = "движок не ответил"
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text"], "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        film = {"id": "f1", "idea": "Ролик о латунной лампе", "seconds": 15, "shape": "wide", "photo": "",
+                "director": "llama-swap/coder", "model_id": "ltx", "status": "ready", "error": lost, "file": "",
+                "fade": 0.0, "tokens": 0, "cost_usd": 0.0, "checks": True, "checking": 0, "sound": True, "voice": "",
+                "music": "made", "music_words": "", "music_file": "", "updated_at": "2026-12-08T10:01:00.000Z",
+                "scenes": film_scenes("failed", "new", "new", "new", s1={"error": lost})}  # fmt: skip
+        client.films_list[:] = [film]
+        client.piece_list = [{"id": "s1", "kind": "music", "words": "тихий джаз", "voice": "", "seconds": 10.0,
+                              "status": "failed", "error": lost, "file": ""}]  # fmt: skip
+        next(p for p in client.sound_state["parts"] if p["id"] == "music")["error"] = lost
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        view, films, audio = app.visual_view, app.film_view, app.audio_view
+        view.open("лиса")
+        films.load()
+        audio.load()
+        wait_until(lambda: not app.bg.busy and films.hasFilm and audio.pieces and view.hasModels)
+
+        view.draw()  # a picture asked for - and the engine did not answer
+        wait_until(lambda: not app.bg.busy and client.visual_calls and view.busy)
+        failed = {**client.visual_jobs_list[0], "status": "failed", "error": lost}
+        app.on_event({"type": "visual.changed", "payload": {"job": failed}})
+        assert not view.busy
+        assert view.statusText == f"не вышло: {plainly}"  # the old: «не вышло: llama-swap не ответил (ConnectTimeout)»
+        assert films.statusText == plainly  # the film's own failure
+        card = films.scenes[0]
+        assert card["failed"] and card["statusText"].endswith(f"не вышла: {plainly}"), card["statusText"]
+        assert next(p for p in films.soundParts if p["id"] == "music")["note"] == plainly
+        assert audio.pieces[0]["note"].endswith(f": {plainly}"), audio.pieces[0]["note"]
+        audio.setKind("music")
+        assert audio.part["error"] == plainly
+        seen = [view.statusText, films.statusText, card["statusText"], audio.pieces[0]["note"], audio.part["error"],
+                *(p["note"] for p in films.soundParts)]  # fmt: skip
+        assert not [s for s in seen if "llama" in s or "ConnectTimeout" in s], seen
+        assert quick.warnings == []
+    finally:
+        quick.close()

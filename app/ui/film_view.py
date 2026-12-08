@@ -22,6 +22,7 @@ from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
 from common.i18n import N_, tr
 from common.picture_sizes import clip_of, scene_modes
+from common.plain_errors import plain
 
 from ..hub_client import HubError
 from .enhance_view import improvement
@@ -400,7 +401,7 @@ class FilmView(QObject):
             elif p["state"] == "loading":
                 note = part_loading(p)  # its speed and time left too (2026-11-27)
             else:
-                note = p.get("error") or tr("не установлено · {size}", size=size)
+                note = plain(p.get("error") or "") or tr("не установлено · {size}", size=size)
             parts.append({"id": p["id"], "name": p["name"], "about": p["about"], "state": p["state"], "note": note,
                           "percent": round(100 * p["got"] / p["total"]) if p.get("total") else 0,
                           "failed": p["state"] == "missing" and bool(p.get("error")),
@@ -473,8 +474,8 @@ class FilmView(QObject):
                 text = tr("{text}: {time}", text=text, time=f"{int(clock) // 60}:{int(clock) % 60:02d}")
             left = self._left()
             return tr("{text} · ещё ≈ {time}", text=text, time=left_text(left)) if left is not None else text
-        if film.get("error"):
-            return film["error"]
+        if film.get("error"):  # the engine's refusal plainly (DirectorIssues 193в), as a scene's and a job's
+            return plain(film["error"])
         if not scenes:
             return ""
         done = sum(s["status"] == "done" for s in scenes)
@@ -563,7 +564,7 @@ class FilmView(QObject):
         elif status == "filming" and tries and reason:
             words = tr("переснимается: {reason}", reason=reason)
         elif status == "failed":
-            words = tr("не вышла: {error}", error=scene.get("error") or tr("видео не снято"))
+            words = tr("не вышла: {error}", error=plain(scene.get("error") or "") or tr("видео не снято"))
         else:
             words = tr({"new": N_("не снята"), "filming": N_("снимается…"),
                         "stale": N_("устарела — переснимите")}[status])  # fmt: skip
@@ -1101,7 +1102,7 @@ class FilmView(QObject):
             if status == "running":
                 state = improving(step, self.studio.waits_of(j["id"]))  # («доделки» П11) or what it waits for
             elif status == "failed":
-                state = tr("не вышло: {error}", error=j.get("error") or "")
+                state = tr("не вышло: {error}", error=plain(j.get("error") or ""))
             else:
                 state = tr(STATUS[status]) if status in STATUS else status
             here = bool(j.get("file")) and (self.app.paths.media / j["file"]).is_file()
