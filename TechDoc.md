@@ -386,6 +386,7 @@
 - `app/ui/agent_keys_view.py` — ключи API для запросов агента
 - `app/ui/agents.py` — агенты хаба в окне
 - `app/ui/approvals.py` — очередь разрешений в окне
+- `app/ui/attach_reader.py` — чтение файлов, прикреплённых к сообщению, в потоке: сколько прочитано (Д10.7)
 - `app/ui/autonomy.py` — режим «Агент»
 - `app/ui/brand.py` — значок AFO
 - `app/ui/chat_folder.py` — папка чата Claude Code без проекта

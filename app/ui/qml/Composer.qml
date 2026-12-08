@@ -453,10 +453,13 @@ Item {
         color: Theme.p.card
         border.color: dropHere.containsDrag ? Theme.p.accent : area.activeFocus ? Theme.p.hairline_strong : Theme.p.hairline
 
-        // files dropped on the composer go with the next message (2026-10-29)
+        // files dropped on the composer go with the next message (2026-10-29); while they are over it, the place
+        // to let them go shows (dropZone, Д10.7)
         DropArea {
             id: dropHere
+            property int coming: 0
             anchors.fill: parent
+            onEntered: (drag) => coming = drag.hasUrls ? drag.urls.length : 0
             onDropped: (drop) => { if (drop.hasUrls) App.attachFiles(drop.urls) }
         }
 
@@ -473,28 +476,53 @@ Item {
                 width: parent.width
                 spacing: Theme.gap.sm
                 Repeater {
-                    model: App.attachments
+                    model: App.attachedModel
+                    // a file's row (Д10.7): read in a thread - how far, and a thin line along its bottom; read -
+                    // the line fades; not read - a red line, why, «прочитать снова»; too large - says so, stays out
                     delegate: Rectangle {
-                        required property var modelData
+                        id: chip
                         required property int index
+                        required property string name
+                        required property string size
+                        required property bool picture
+                        required property string phase
+                        required property string note
+                        required property int percent
+                        readonly property bool reading: phase === "reading"
+                        readonly property bool failed: phase === "failed"
+                        readonly property bool big: phase === "big"
+                        objectName: "attachment_" + index
                         width: fileRow.implicitWidth + 12
                         height: 28
                         radius: Theme.radius.md
                         color: Theme.p.item_hover
-                        border.color: Theme.p.hairline
+                        border.color: failed ? Theme.p.error_line : big ? Theme.p.warn : Theme.p.hairline
+                        Behavior on border.color { ColorAnimation { duration: Theme.move.normal } }
+                        Rectangle {
+                            objectName: "attachmentLine_" + index
+                            x: Theme.radius.md
+                            y: parent.height - Theme.gap.xs
+                            height: Theme.gap.xxs
+                            radius: Theme.radius.xs
+                            width: (parent.width - 2 * x) * (chip.failed ? 1 : chip.percent / 100)
+                            color: chip.failed ? Theme.p.error : Theme.p.accent
+                            opacity: chip.reading || chip.failed ? 1 : 0
+                            Behavior on width { NumberAnimation { duration: Theme.move.fast } }
+                            Behavior on opacity { NumberAnimation { duration: Theme.move.slow } }
+                        }
                         Row {
                             id: fileRow
                             x: 8
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: Theme.gap.sm
                             Icon {
-                                name: modelData.picture ? "image" : "file"
+                                name: chip.picture ? "image" : "file"
                                 size: 14
                                 tint: Theme.p.text_soft
                                 anchors.verticalCenter: parent.verticalCenter
                             }
                             Text {
-                                text: modelData.name
+                                text: chip.name
                                 width: Math.min(implicitWidth, 220)
                                 elide: Text.ElideMiddle
                                 color: Theme.p.text
@@ -503,11 +531,27 @@ Item {
                                 anchors.verticalCenter: parent.verticalCenter
                             }
                             Text {
-                                text: modelData.size
-                                color: Theme.p.faint
+                                objectName: "attachmentNote_" + index
+                                text: chip.note || chip.size
+                                // read: its width holds while the numbers run, the row does not jump
+                                width: chip.reading ? Math.max(implicitWidth, noteMetrics.advanceWidth("000,0 MB 00 000,0 MB"))
+                                                    : Math.min(implicitWidth, 260)
+                                elide: Text.ElideRight
+                                color: chip.failed ? Theme.p.error : chip.big ? Theme.p.warn : Theme.p.faint
                                 font.family: Theme.uiFont
                                 font.pixelSize: Theme.font.xs
                                 anchors.verticalCenter: parent.verticalCenter
+                                FontMetrics { id: noteMetrics; font.family: Theme.uiFont; font.pixelSize: Theme.font.xs }
+                            }
+                            IconButton {
+                                objectName: "retryAttachment_" + index
+                                visible: chip.failed
+                                implicitWidth: 20
+                                implicitHeight: 20
+                                iconName: "refresh"
+                                tip: qsTr("Прочитать снова")
+                                anchors.verticalCenter: parent.verticalCenter
+                                onClicked: App.retryAttachment(index)
                             }
                             IconButton {
                                 objectName: "removeAttachment_" + index
@@ -522,6 +566,30 @@ Item {
                     }
                 }
             }
+            // how many are ready and how much is read of all; some that will not go - «Очистить» (Д10.7)
+            Row {
+                visible: App.attachSummary !== ""
+                spacing: Theme.gap.sm
+                Text {
+                    objectName: "attachSummary"
+                    text: App.attachSummary
+                    color: Theme.p.text_soft
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.sm
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                PlainButton {
+                    objectName: "clearUnsent"
+                    kind: "quiet"
+                    text: qsTr("Очистить")
+                    visible: App.attachments.some(a => a.phase === "failed" || a.phase === "big")
+                    anchors.verticalCenter: parent.verticalCenter
+                    onClicked: App.clearUnsent()
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 600
+                    ToolTip.text: qsTr("Убрать файлы, которые не отправятся")
+                }
+            }
             Text {
                 visible: App.attachWarning !== ""
                 width: parent.width
@@ -530,6 +598,62 @@ Item {
                 color: Theme.p.warn
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.sm
+            }
+        }
+
+        Rectangle {
+            id: dropZone
+            objectName: "dropZone"
+            anchors.fill: parent
+            z: 2
+            radius: card.radius
+            color: Theme.p.card
+            border.color: Theme.p.accent
+            opacity: dropHere.containsDrag ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: Theme.move.fast } }
+            Row {
+                anchors.centerIn: parent
+                spacing: Theme.gap.lg
+                Item {  // two files fanned out behind the arrow
+                    width: 44
+                    height: 40
+                    anchors.verticalCenter: parent.verticalCenter
+                    Repeater {
+                        model: 2
+                        delegate: Rectangle {
+                            required property int index
+                            objectName: "dropCard_" + index
+                            x: 10
+                            y: 4
+                            width: 24
+                            height: 32
+                            radius: Theme.radius.sm
+                            color: Theme.p.item_hover
+                            border.color: Theme.p.hairline_strong
+                            transformOrigin: Item.Bottom
+                            rotation: dropHere.containsDrag && !Theme.still ? (index ? 14 : -14) : 0
+                            Behavior on rotation {
+                                enabled: !Theme.still
+                                SpringAnimation { spring: Theme.spring.soft.spring; damping: Theme.spring.soft.damping; epsilon: 0.05 }
+                            }
+                        }
+                    }
+                    Icon {
+                        name: "upload"
+                        size: 18
+                        tint: Theme.p.accent
+                        anchors.centerIn: parent
+                    }
+                }
+                Text {
+                    objectName: "dropWords"
+                    text: dropHere.coming > 0 ? qsTr("Отпустите — файлов: %1").arg(dropHere.coming) : qsTr("Отпустите здесь")
+                    color: Theme.p.text
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.md
+                    anchors.verticalCenter: parent.verticalCenter
+                }
             }
         }
 

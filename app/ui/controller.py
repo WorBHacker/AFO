@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,6 +37,7 @@ from .activity import Activity
 from .agent_keys_view import AgentKeys
 from .agents import Agents
 from .approvals import Approvals
+from .attach_reader import DONE, FileReader
 from .audio_view import AudioView
 from .autonomy import AutonomyView
 from .chat_folder import ChatFolder
@@ -55,7 +57,7 @@ from .mail_view import MailView
 from .mcp_view import McpView
 from .memory_view import MemoryView
 from .model_setup import ModelSetup
-from .models import CHAT_ROLES, RowModel
+from .models import ATTACH_ROLES, CHAT_ROLES, RowModel
 from .programs import Programs
 from .projects import Projects
 from .proving_view import ProvingView
@@ -329,7 +331,14 @@ class Controller(QObject):
         self._chat_ask: dict[str, Any] = {}  # the open chat's question waiting for the user: {id, question, options}
         # chats whose broken-off answer is written on now (Э2): its row as it was - the run's text starts with it
         self._going_on: dict[str, dict[str, Any]] = {}
-        self._files: list[dict[str, Any]] = []  # files for the next message: {path, name, size, picture}
+        # files for the next message: {path, name, size, picture, key, state, got, why} - the state "reading" (read in
+        # a thread: how far, `got`), "ready", "failed" (`why`; it can be read again), "big" (over MAX_FILE_BYTES: it
+        # stays a row that says so, and does not go) (Design.md, Д10.7)
+        self._files: list[dict[str, Any]] = []
+        self._reader = FileReader(self)
+        self._reader.read.connect(self._file_read)
+        self.attached = RowModel(self, ATTACH_ROLES)  # the same rows for the composer, kept in place
+        self.attachmentsChanged.connect(lambda: self.attached.sync(self.attachments))
         self.modelChanged.connect(self.attachmentsChanged)  # «sees pictures?» is the model's
         self._project_chat = False  # «Проекты»: the open session in the main area instead of the project's overview
         self._new_home = ""  # a session not made yet: its project (it is made with its first message)
@@ -1284,6 +1293,7 @@ class Controller(QObject):
         self.bg.run(work, done, lambda e: self.show_error(tr("Не сохранить: {error}", error=e)))
 
     def shutdown(self) -> None:
+        self._reader.stop_all()  # a file read for the composer: no word of it any more
         if self._drafts_timer.isActive():
             self._save_drafts()
         self.editor.write_drafts()  # an edit of the last moments: on the disk, for the next start (14.4)
@@ -1978,7 +1988,39 @@ class Controller(QObject):
 
     @Property(list, notify=attachmentsChanged)
     def attachments(self) -> list:
-        return [{"name": f["name"], "size": file_size(f["size"]), "picture": f["picture"]} for f in self._files]
+        """Each file's row: its name, size, kind, its state and how far it is read («1,2 из 4,2 МБ»), why not."""
+        out = []
+        for f in self._files:
+            state, got = f.get("state", "ready"), f.get("got", f["size"])
+            note = (tr("{got} из {size}", got=file_size(got), size=file_size(f["size"])) if state == "reading"
+                    else tr("больше {size} МБ — не отправится", size=MAX_FILE_BYTES // (1024 * 1024)) if state == "big"
+                    else tr("не прочитался: {why}", why=f.get("why", "")) if state == "failed" else "")  # fmt: skip
+            out.append({"key": f.get("key", f["path"]), "name": f["name"], "size": file_size(f["size"]),
+                        "picture": f["picture"], "phase": state, "note": note,
+                        "percent": 100 if state == "ready" else round(100 * got / max(f["size"], 1))})  # fmt: skip
+        return out
+
+    @Property(QObject, constant=True)
+    def attachedModel(self) -> RowModel:
+        return self.attached
+
+    @Property(str, notify=attachmentsChanged)
+    def attachSummary(self) -> str:
+        """Under the files: while some are read, how many are ready and how much is read of all («3 из 4 · 2,4 из
+        8,1 МБ»); some that will not go, how many will («2 из 4»: «Очистить» takes the others away); all ready, none."""
+        if not self._files:
+            return ""
+        ready = sum(f.get("state", "ready") == "ready" for f in self._files)
+        reading = [f for f in self._files if f.get("state") == "reading"]
+        if reading:
+            got = sum(f.get("got", 0) if f.get("state") == "reading" else f["size"]
+                      for f in self._files if f.get("state", "ready") in ("ready", "reading"))  # fmt: skip
+            whole = sum(f["size"] for f in self._files if f.get("state", "ready") in ("ready", "reading"))
+            return tr("{ready} из {count} · {got} из {whole}", ready=ready, count=len(self._files),
+                      got=file_size(got), whole=file_size(whole))  # fmt: skip
+        if ready < len(self._files):
+            return tr("{ready} из {count}", ready=ready, count=len(self._files))
+        return ""
 
     @Property(str, notify=attachmentsChanged)
     def attachWarning(self) -> str:
@@ -1994,40 +2036,74 @@ class Controller(QObject):
         self._files = files
         self.attachmentsChanged.emit()
 
+    def _sendable(self) -> list[dict[str, Any]]:
+        return [f for f in self._files if f.get("state", "ready") in ("ready", "reading")]
+
     def _give_files_back(self) -> None:
         """(step О2 в) The files of the open chat's message that did not go out, before those chosen since."""
         held = self._held_files.pop(self.current or NEW_CHAT, None)
         if held:
             paths = {f["path"] for f in held}
             self._set_files([*held, *(f for f in self._files if f["path"] not in paths)])
+            for f in held:  # one still being read when the message went: read on
+                if f.get("state") == "reading":
+                    self._reader.start(f["key"], f["path"])
 
     @Slot(list)
     def attachFiles(self, urls: list) -> None:
-        """Files chosen in the dialog or dropped on the composer (file:// URLs or paths)."""
+        """Files chosen in the dialog or dropped on the composer (file:// URLs or paths): each a row at once, read in a
+        thread of its own (Д10.7) - one over MAX_FILE_BYTES stays a row that says so."""
         files = list(self._files)
+        began = []
         for url in urls:
             text = url.toString() if isinstance(url, QUrl) else str(url)
             path = Path(QUrl(text).toLocalFile() if text.startswith("file:") else text)
-            if not path.is_file():
+            if not path.is_file() or any(f["path"] == str(path) for f in files):
                 continue
-            size = path.stat().st_size
             if len(files) >= MAX_FILES:
                 self.show_error(tr("Не больше {count} файлов в одном сообщении", count=MAX_FILES))
                 break
-            if size > MAX_FILE_BYTES:
-                self.show_error(tr("«{name}» больше {size} МБ — такой не отправить", name=path.name,
-                                   size=MAX_FILE_BYTES // (1024 * 1024)))  # fmt: skip
-                continue
-            if any(f["path"] == str(path) for f in files):
-                continue
-            files.append({"path": str(path), "name": path.name, "size": size,
-                          "picture": path.suffix.lower() in PICTURE_SUFFIXES})  # fmt: skip
+            size = path.stat().st_size
+            entry = {"path": str(path), "name": path.name, "size": size, "key": uuid.uuid4().hex,
+                     "picture": path.suffix.lower() in PICTURE_SUFFIXES, "got": 0, "why": "",
+                     "state": "big" if size > MAX_FILE_BYTES else "reading"}  # fmt: skip
+            files.append(entry)
+            if entry["state"] == "reading":
+                began.append(entry)
         self._set_files(files)
+        for entry in began:
+            self._reader.start(entry["key"], entry["path"])
+
+    def _file_read(self, key: str, got: int, why: str) -> None:
+        """A file's reader says how far it has come, that it is all read, or why it is not."""
+        for index, f in enumerate(self._files):
+            if f.get("key") == key and f.get("state") == "reading":
+                done = got == DONE
+                self._files[index] = {**f, "got": f["size"] if done else got, "why": why,
+                                      "state": "failed" if why else "ready" if done else "reading"}  # fmt: skip
+                if done or why:
+                    self._reader.stop(key)
+                self.attachmentsChanged.emit()
+                return
 
     @Slot(int)
     def removeAttachment(self, index: int) -> None:
         if 0 <= index < len(self._files):
+            self._reader.stop(self._files[index].get("key", ""))
             self._set_files([f for i, f in enumerate(self._files) if i != index])
+
+    @Slot(int)
+    def retryAttachment(self, index: int) -> None:
+        """A file that did not read («повторить»): read again."""
+        if 0 <= index < len(self._files) and self._files[index].get("state") == "failed":
+            f = self._files[index] = {**self._files[index], "state": "reading", "got": 0, "why": ""}
+            self.attachmentsChanged.emit()
+            self._reader.start(f["key"], f["path"])
+
+    @Slot()
+    def clearUnsent(self) -> None:
+        """«Очистить»: the files that will not go - too large, not read - taken away."""
+        self._set_files([f for f in self._files if f.get("state", "ready") in ("ready", "reading")])
 
     def _clipboard(self):
         """The system clipboard - every read and write of the window's goes through here, so tests put a stand-in
@@ -2076,7 +2152,7 @@ class Controller(QObject):
                 self.restore_draft(here, text)
             return
         text = text.strip()
-        if (not text and not self._files) or self.client is None:
+        if (not text and not self._sendable()) or self.client is None:
             self.restore_draft(here, text)
             return
         if self._model_id not in self.models:
@@ -2097,7 +2173,8 @@ class Controller(QObject):
         self._sending.add(origin)
         self.busyChanged.emit()
         if sending is None:  # the files go with this message; back in the composer if it does not go out
-            sending = list(self._files)
+            sending = self._sendable()  # one still being read is read as the message goes; one too large, or not
+            self._reader.stop_all()  # read, stays out of it (Д10.7)
             self._set_files([])
         # @project attaches the project, @project/file also pins the file (D27) - before the message goes out, so
         # the context stored with it already has them

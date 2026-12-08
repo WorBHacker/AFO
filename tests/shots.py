@@ -207,6 +207,57 @@ class Shots:
         app.setTheme("dark")
         app.programs._show({"programs": client.program_list, "scanning": False})
         self.close_all()
+        self.attached_files()
+
+    def attached_files(self) -> None:
+        """Д10.7: the composer's rows of files - read, being read, not read, too large - in both themes; files dragged
+        over it."""
+        from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+        from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent
+
+        from app.ui.controller import MAX_FILE_BYTES
+        from tests.test_ui import item_named
+
+        app, window = self.app, self.quick.window
+        app.setMode("chats")
+        app.openChat("c1")
+        self.settle()
+        folder = Path(tempfile.mkdtemp(prefix="afo-shots-files-"))
+        try:
+            names = ("отчёт за квартал.pdf", "кадр.png", "таблица.xlsx", "фильм.mp4")
+            for name, size in zip(names, (380_000, 4_400_000, 12_000, MAX_FILE_BYTES + 1), strict=True):
+                with (folder / name).open("wb") as handle:
+                    handle.truncate(size)
+            app.attachFiles([str(folder / name) for name in names])
+            self.settle()
+            files = app._files  # one being read (a cloud file downloading), one another program holds
+            files[1] = {**files[1], "state": "reading", "got": 1_900_000}
+            files[2] = {**files[2], "state": "failed", "why": "файл занят другой программой"}
+            app.attachmentsChanged.emit()
+            for theme, name in (("dark", "V8-files-dark"), ("light", "V9-files-light")):
+                app.setTheme(theme)
+                self.settle()
+                self.shot(name)
+            app.setTheme("dark")
+            field = item_named(window.contentItem(), "composerInput")
+            window.grabWindow()
+            point = field.mapToScene(QPointF(field.width() / 2, field.height() / 2)).toPoint()
+            data = QMimeData()
+            data.setUrls([QUrl.fromLocalFile(str(folder / name)) for name in names[:2]])
+            left, none = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+            app.setMotion("on")  # the files fanned out on their spring: with less motion they stand straight
+            try:
+                QGuiApplication.sendEvent(window, QDragEnterEvent(point, Qt.DropAction.CopyAction, data, left, none))
+                pump(1.5)
+                self.shot("V10-files-drop")
+                QGuiApplication.sendEvent(window, QDragLeaveEvent())
+            finally:
+                app.setMotion("off")
+        finally:
+            app._reader.stop_all()
+            app._set_files([])
+            self.settle()
+            shutil.rmtree(folder, ignore_errors=True)
 
     def every_popup(self) -> None:
         """Every sheet, dialog, menu and popup of the window, one at a time over an open chat."""

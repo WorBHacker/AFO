@@ -835,3 +835,150 @@ def test_the_sound_s_seek_line_is_the_same_standing_while_its_player_is_silent(q
     finally:
         app.setMotion("system")
         quick.close()
+
+
+def held_open(path):
+    """A file another program holds open and shares with no one (an editor, a sync tool can): a real PowerShell."""
+    import os
+    import subprocess
+
+    script = "$f = [System.IO.File]::Open($env:HELD, 'Open', 'ReadWrite', 'None'); 'held'; Start-Sleep -Seconds 60"
+    holder = subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                              env={**os.environ, "HELD": str(path)}, stdout=subprocess.PIPE, text=True,
+                              creationflags=subprocess.CREATE_NO_WINDOW)  # fmt: skip
+    assert holder.stdout.readline().strip() == "held"
+    return holder
+
+
+def test_files_going_with_a_message_are_read_each_in_its_row(qapp, tmp_path):  # noqa: F811
+    """Д10.7 (the user's example of an upload, its rows and their states): a file chosen is a row at once and is read
+    in a thread of its own - how far, a thin line along its row's bottom that fades once it is read; one another
+    program holds says why, its line red, and is read again on «прочитать снова»; one over 20 MB says so and does not
+    go; under the rows how many are ready and how much is read; «Очистить» takes away those that will not go."""
+    from app.ui.controller import MAX_FILE_BYTES, file_size
+    from app.ui.main import QuickApp
+    from tests.test_ui import FakeClient, click, item_named, opened
+
+    notes, big, held, film = (tmp_path / n for n in ("notes.md", "фильм.mp4", "таблица.xlsx", "сцена.mov"))
+    notes.write_bytes(b"# Notes\n" * 1000)
+    held.write_bytes(b"x" * 3000)
+    film.write_bytes(b"\0" * (2 << 20))
+    with big.open("wb") as handle:
+        handle.truncate(MAX_FILE_BYTES + 1)
+    holder = held_open(held)
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        root = window.contentItem()
+        client = FakeClient()
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        opened(app)
+        window.show()
+        app.attachFiles([notes.as_uri(), str(big), str(held)])
+        assert [a["phase"] for a in app.attachments] == ["reading", "big", "reading"]  # rows at once, read after
+        assert app.attachSummary.startswith("0 из 3 · ")
+        wait_until(lambda: [a["phase"] for a in app.attachments] == ["ready", "big", "failed"])
+        wait_until(lambda: item_named(root, "attachmentLine_0").property("opacity") == 0)  # read: its line fades
+        assert item_named(root, "attachmentNote_0").property("text") == file_size(notes.stat().st_size)
+        assert item_named(root, "attachmentNote_1").property("text") == "больше 20 МБ — не отправится"
+        assert item_named(root, "attachmentNote_2").property("text").startswith("не прочитался: ")
+        line = item_named(root, "attachmentLine_2")
+        assert line.property("opacity") == 1 and QColor(line.property("color")) == QColor(app.theme.p["error"])
+        assert not item_named(root, "retryAttachment_0").property("visible")
+        assert app.attachSummary == "1 из 3" and item_named(root, "clearUnsent").property("visible")
+
+        holder.kill()  # the other program let it go
+        holder.wait()
+        click(window, item_named(root, "retryAttachment_2"))  # «прочитать снова»
+        wait_until(lambda: [a["phase"] for a in app.attachments] == ["ready", "big", "ready"])
+        assert app.attachSummary == "2 из 3"
+        click(window, item_named(root, "clearUnsent"))
+        assert [a["name"] for a in app.attachments] == ["notes.md", "таблица.xlsx"] and app.attachSummary == ""
+
+        app.attachFiles([str(film)])  # how far it is read: in its row and under the rows, before it is all read
+        key = app.attachments[2]["key"]
+        app._reader.read.emit(key, 1 << 20, "")  # the reader's word of a megabyte, before its thread's words come
+        note = f"{file_size(1 << 20)} из {file_size(2 << 20)}"
+        assert app.attachments[2]["note"] == note and app.attachments[2]["percent"] == 50
+        assert item_named(root, "attachmentNote_2").property("text") == note
+        whole = notes.stat().st_size + held.stat().st_size + (2 << 20)
+        got = notes.stat().st_size + held.stat().st_size + (1 << 20)
+        assert app.attachSummary == f"2 из 3 · {file_size(got)} из {file_size(whole)}"
+        wait_until(lambda: app.attachments[2]["phase"] == "ready")
+
+        app.attachFiles([str(big)])  # too large: it stays out of the message
+        app.send("")
+        wait_until(lambda: not app.bg.busy and client.sent)
+        assert [f["name"] for f in client.files_sent] == ["notes.md", "таблица.xlsx", "сцена.mov"]
+        assert app.attachments == []
+        for _ in range(10):
+            qapp.processEvents()
+        assert quick.warnings == []
+    finally:
+        holder.kill()
+        quick.close()
+
+
+# Qt marks a drag event made by hand old (it has no other way to make one): the window takes it as a person's
+@pytest.mark.filterwarnings("ignore:Function.*QDragEnterEvent:DeprecationWarning")
+def test_files_dragged_over_the_composer_show_where_to_let_them_go(qapp, tmp_path):  # noqa: F811
+    """Д10.7: files dragged over the composer - the place to let them go over it: an arrow up, two files fanned out
+    behind it on a spring (±14°), «Отпустите — файлов: 2»; gone when they leave or are let go (then they are its
+    files). At rest the composer is as it was. Less motion: the files stand straight. Real drag events, in the
+    window."""
+    from PySide6.QtCore import QMimeData
+    from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDropEvent, QGuiApplication
+
+    from app.ui.main import QuickApp
+    from tests.test_ui import FakeClient, item_named, opened
+
+    first, second = tmp_path / "a.txt", tmp_path / "b.png"
+    first.write_bytes(b"a")
+    second.write_bytes(b"b")
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        root = window.contentItem()
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        opened(app)
+        app.setMotion("on")
+        window.show()
+        zone, field = item_named(root, "dropZone"), item_named(root, "composerInput")
+        cards = [item_named(root, f"dropCard_{n}") for n in (0, 1)]
+        assert zone.property("opacity") == 0 and not zone.property("visible")
+        data = QMimeData()
+        data.setUrls([QUrl.fromLocalFile(str(first)), QUrl.fromLocalFile(str(second))])
+        window.grabWindow()
+        point = field.mapToScene(QPointF(field.width() / 2, field.height() / 2)).toPoint()
+        copy, left, none = Qt.DropAction.CopyAction, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+
+        def enter():
+            QGuiApplication.sendEvent(window, QDragEnterEvent(point, copy, data, left, none))
+
+        enter()
+        wait_until(lambda: zone.property("opacity") == 1)
+        assert item_named(root, "dropWords").property("text") == "Отпустите — файлов: 2"
+        fanned = (-14, 14)
+        wait_until(lambda: all(abs(c.property("rotation") - at) < 0.2 for c, at in zip(cards, fanned, strict=True)))
+        QGuiApplication.sendEvent(window, QDragLeaveEvent())
+        wait_until(lambda: not zone.property("visible"))
+        wait_until(lambda: abs(cards[0].property("rotation")) < 0.2)
+
+        enter()
+        QGuiApplication.sendEvent(window, QDropEvent(QPointF(point), copy, data, left, none))
+        assert [a["name"] for a in app.attachments] == ["a.txt", "b.png"]
+        wait_until(lambda: not zone.property("visible"))
+
+        app.setMotion("off")  # less motion: the place shows, the files in it stand straight
+        enter()
+        wait_until(lambda: zone.property("opacity") == 1)
+        assert cards[0].property("rotation") == 0 and cards[1].property("rotation") == 0
+        QGuiApplication.sendEvent(window, QDragLeaveEvent())
+        for _ in range(10):
+            qapp.processEvents()
+        assert quick.warnings == []
+    finally:
+        app.setMotion("system")
+        quick.close()

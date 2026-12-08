@@ -39,6 +39,10 @@ def _linked(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{**row, "above": rows[i - 1]["depth"] if i else -1} for i, row in enumerate(rows)]
 
 
+# a file going with the next message (Д10.7): its phase "reading", "ready", "failed", "big"; how far it is read
+ATTACH_ROLES = ["key", "name", "size", "picture", "phase", "note", "percent"]
+
+
 class RowModel(QAbstractListModel):
     """Rows are dicts; QML reads their fields as roles (model.segments, model.thinking, ...)."""
 
