@@ -5,6 +5,11 @@ import QtQuick.Dialogs
 // «Установка моделей» (10.1, D37): local models from Hugging Face into llama-swap with one button. The curated list
 // says for each model the variant this computer runs best and whether it fits the video memory; «Варианты» shows
 // them all; the search finds any GGUF model; «Установки» shows the downloads, their pause and the trial run.
+// Its look (Design.md, Д2.8б): the tabs and the filters under them as Д1.8 made them; a model of «Подборка» - a card:
+// its name, a line about it, its size and how it fits here, its act; a model found - a row of one card, a click opens
+// its variants; an open model's choices - rows with their names on the left (SettingRow, the settings' search finds
+// them): where it goes, a folder of one's own, pictures, each variant; a word of introduction - one line and
+// «Подробнее». One main button at a time: the recommended variant's «Установить» - a list's acts are ordinary ones.
 SettingsPage {  // a page of the settings window, an arrow back to its section (Д2.4)
     id: sheet
     objectName: "installSheet"
@@ -34,13 +39,20 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
     onShown: if (sheet.revealShown) revealTimer.restart()
     onClosed: sheet.revealShown = false
 
+    // the variant whose «Установить» is the page's one main button (Д2.8б): the first one recommended
+    readonly property string mainVariant: (Installer.variants.find(v => v.recommended) || {}).key || ""
+    // the names on the left of the search's field and filters; where the words of the filters begin - a quiet
+    // option's word stands 11 points in, a field's 10 - what stands under them in that column begins there too
+    readonly property real labelWidth: 84
+    readonly property real wordsAt: labelWidth + Theme.gap.md + Theme.gap.lg
+
     // «Установить» - and once pressed, in its place: «Пауза» / «Продолжить» and ✕ to cancel (2026-10-28, the user's
     // word); an installed one says so
     component JobButtons: Row {
         id: jb
         property var job: ({})
         property string name
-        property bool primary: false
+        property bool primary: false  // the page's one main button (Д2.8б): the recommended variant's
         property bool can: true
         // the key Installer marks it by while the hub has not answered (0.1.16 step 9а): «Устанавливается…» on it
         property string startKey
@@ -67,7 +79,7 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         PlainButton {
             objectName: jb.name + "_" + (jb.job.primary || "")
             visible: !!jb.job.primary
-            kind: jb.job.primary === "resume" ? "primary" : "plain"
+            kind: jb.primary && jb.job.primary === "resume" ? "primary" : "plain"
             iconName: jb.job.primary === "pause" ? "pause" : "play"
             text: jb.job.primaryLabel || ""
             enabled: !jb.acting
@@ -100,6 +112,7 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
 
     function tone(t) { return t === "ok" ? Theme.p.ok : t === "warn" ? Theme.p.warn : t === "error" ? Theme.p.error : Theme.p.muted }
 
+    // an error with what to do: said whole, it may be two lines
     component Note: Text {
         width: parent ? parent.width : 600
         wrapMode: Text.Wrap
@@ -107,6 +120,71 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.sm
         lineHeight: 1.25
+    }
+    // a line the page says (Д2.8б): one line - a longer one ends at a whole word and «Подробнее» opens the rest right
+    // there (FoldNote); while it says a wait, the dots before it (Д10.3)
+    component Said: Item {
+        id: said
+        property string text
+        property color color: Theme.p.faint
+        property bool waiting: false
+        property string dotsKind: "wave"
+        width: parent ? parent.width : 600
+        implicitHeight: saidWords.height
+        height: implicitHeight
+        FontMetrics { id: saidMetrics; font.family: Theme.uiFont; font.pixelSize: Theme.font.sm }
+        DotLoader {
+            id: saidDots
+            visible: said.waiting
+            kind: said.dotsKind
+            y: Math.round((saidMetrics.height - height) / 2)
+        }
+        FoldNote {
+            id: saidWords
+            x: saidDots.visible ? saidDots.width + Theme.gap.md : 0
+            width: said.width - x
+            text: said.text
+            color: said.color
+        }
+    }
+    // a card of the page, as the settings' cards (Д2.2): rounded, a hairline round it; `framed` - the Studio led here
+    component Card: Rectangle {
+        id: cardBox
+        default property alias content: cardBody.data
+        property bool framed: false
+        width: parent ? parent.width : 600
+        height: cardBody.height + 2 * Theme.gap.xl
+        radius: Theme.radius.lg
+        color: Theme.p.card
+        border.color: cardBox.framed ? Theme.p.accent : Theme.p.hairline
+        Column {
+            id: cardBody
+            x: Theme.gap.xl3
+            y: Theme.gap.xl
+            width: parent.width - 2 * Theme.gap.xl3
+            spacing: Theme.gap.sm
+        }
+    }
+    // one card for a list's rows, a hairline between them (Д2.2): the models found, those on the drives
+    component ListCard: Rectangle {
+        default property alias rows: listBody.data
+        width: parent ? parent.width : 600
+        height: listBody.height
+        radius: Theme.radius.lg
+        color: Theme.p.card
+        border.color: Theme.p.hairline
+        Column {
+            id: listBody
+            width: parent.width
+        }
+    }
+    // the hairline over a row of a ListCard, but the first one's
+    component RowLine: Rectangle {
+        visible: !!parent && parent.y > 0
+        x: Theme.gap.xl3
+        width: parent ? parent.width - 2 * Theme.gap.xl3 : 0
+        height: 1
+        color: Theme.p.hairline
     }
     // a filter of the search (32.6): its name, then the choice
     component FilterRow: Row {
@@ -119,7 +197,7 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         spacing: Theme.gap.md
         Text {
             id: filterLabel
-            width: 84
+            width: sheet.labelWidth
             topPadding: 7
             color: Theme.p.muted
             font.family: Theme.uiFont
@@ -149,30 +227,32 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         }
     }
 
-    // what this computer is; all the tries to ask the hub spent, why in the error's colour and «Повторить» («доделки»
-    // П12: «Смотрю, что умеет этот компьютер…» stayed for good)
-    Row {
+    // what this computer is, in a line; all the tries to ask the hub spent, why in the error's colour and «Повторить»
+    // («доделки» П12: «Смотрю, что умеет этот компьютер…» stayed for good)
+    Item {
         width: parent.width
-        spacing: Theme.gap.md
-        Note {
+        height: Math.max(systemLine.height, systemRetry.visible ? systemRetry.height : 0)
+        Said {
+            id: systemLine
             objectName: "installSystem"
-            width: parent.width - (systemRetry.visible ? systemRetry.width + 8 : 0)
+            width: parent.width - (systemRetry.visible ? systemRetry.width + Theme.gap.md : 0)
             anchors.verticalCenter: parent.verticalCenter
             text: Installer.systemText
-            leftPadding: systemDots.room
-            WaitDots { id: systemDots; kind: "wave" }
+            waiting: Installer.systemError === "" && Installer.systemText.endsWith("…")
             color: Installer.systemError !== "" ? Theme.p.error : Theme.p.text_soft
         }
         PlainButton {
             id: systemRetry
             objectName: "installSystemRetry"
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
             visible: Installer.systemError !== ""
             iconName: "refresh"
             text: qsTr("Повторить")
             onClicked: Installer.askSystem()
         }
     }
-    Note {
+    FoldNote {
         visible: Installer.problem !== ""
         text: Installer.problem
         color: Theme.p.error
@@ -188,7 +268,7 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         onPicked: (id) => Installer.setTab(id)
     }
 
-    // ---------- the curated list ----------
+    // ---------- the curated list: a card each ----------
     Column {
         visible: Installer.repoName === "" && Installer.tab === "catalog"
         width: parent.width
@@ -201,39 +281,33 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
             value: Installer.purpose
             onPicked: (id) => Installer.setPurpose(id)
         }
-        Note {
+        Said {
             visible: Installer.catalogLoading || Installer.catalogError !== ""
+            waiting: Installer.catalogLoading
             text: Installer.catalogLoading ? qsTr("Спрашиваю Hugging Face о моделях и прикидываю, что поместится…") : Installer.catalogError
-            leftPadding: catalogDots.room
-            WaitDots { id: catalogDots; kind: "wave"; visible: Installer.catalogLoading }
             color: Installer.catalogError !== "" ? Theme.p.error : Theme.p.faint
         }
         Repeater {
             id: cards
             model: Installer.catalog
             onItemAdded: if (sheet.revealShown && sheet.opened) revealTimer.restart()
-            delegate: Rectangle {
+            delegate: Card {
                 id: card
                 required property var modelData
                 // the card the Studio led to (the fix after 0.1.15): the checked video model's
-                readonly property bool framed: Installer.purpose === "image" && card.modelData.id === Installer.shownSet
-                width: parent ? parent.width : 600
-                height: cardColumn.height + 24
-                radius: Theme.radius.lg
-                color: Theme.p.card
-                border.color: card.framed ? Theme.p.accent : Theme.p.hairline
-                Column {
-                    id: cardColumn
-                    x: 14
-                    y: 12
-                    width: parent.width - 28
-                    spacing: Theme.gap.sm
+                framed: Installer.purpose === "image" && card.modelData.id === Installer.shownSet
+                // its name, what it is for, its marks - and on the right its act
+                Item {
+                    width: parent.width
+                    height: Math.max(cardName.height, cardActs.height)
                     Row {
-                        width: parent.width
+                        id: cardHead
+                        width: parent.width - cardActs.width - Theme.gap.xl
+                        anchors.verticalCenter: parent.verticalCenter
                         spacing: Theme.gap.md
                         Text {
                             id: cardName
-                            width: Math.max(0, Math.min(implicitWidth, parent.width * 0.6))
+                            width: Math.max(0, Math.min(implicitWidth, cardHead.width * 0.6))
                             elide: Text.ElideRight
                             text: card.modelData.name
                             color: Theme.p.text
@@ -243,7 +317,9 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                             anchors.verticalCenter: parent.verticalCenter
                         }
                         Text {
-                            width: Math.max(0, Math.min(implicitWidth, parent.width - cardName.width - 16 - (installedBadge.visible ? installedBadge.width + 8 : 0) - (gatedBadge.visible ? gatedBadge.width + 8 : 0)))
+                            width: Math.max(0, Math.min(implicitWidth, cardHead.width - cardName.width - cardHead.spacing
+                                                        - (installedBadge.visible ? installedBadge.width + cardHead.spacing : 0)
+                                                        - (gatedBadge.visible ? gatedBadge.width + cardHead.spacing : 0)))
                             elide: Text.ElideRight
                             text: card.modelData.purposes
                             color: Theme.p.muted
@@ -254,44 +330,66 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                         Badge { id: installedBadge; visible: card.modelData.installed; text: qsTr("установлена"); tint: Theme.p.ok; anchors.verticalCenter: parent.verticalCenter }
                         Badge { id: gatedBadge; visible: card.modelData.gated; text: qsTr("лицензия на сайте"); tint: Theme.p.warn; anchors.verticalCenter: parent.verticalCenter }
                     }
-                    Note { text: card.modelData.about; color: Theme.p.text_soft }
                     Row {
+                        id: cardActs
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
                         spacing: Theme.gap.sm
-                        Rectangle { width: 8; height: 8; radius: height / 2; color: sheet.tone(card.modelData.tone); anchors.verticalCenter: parent.verticalCenter }
-                        Text {
-                            width: Math.max(0, Math.min(implicitWidth, parent.parent.width - 14))
-                            elide: Text.ElideRight
-                            text: (card.modelData.offer ? card.modelData.offer + " — " : "")
-                                  + (card.modelData.job.live ? card.modelData.job.line : card.modelData.words)
-                            color: card.modelData.job.live ? Theme.p.accent : Theme.p.text_soft
-                            font.family: Theme.uiFont
-                            font.pixelSize: Theme.font.sm
-                            anchors.verticalCenter: parent.verticalCenter
+                        PlainButton {
+                            visible: card.modelData.variants  // a picture model is one set of files (29.3)
+                            kind: "quiet"
+                            text: qsTr("Варианты…")
+                            onClicked: Installer.openRepo(card.modelData.repo)
                         }
-                    }
-                    Row {
-                        spacing: Theme.gap.md
                         JobButtons {
                             name: "installRecommended_" + card.modelData.id
                             job: card.modelData.job
-                            primary: true
                             startKey: "recommended:" + card.modelData.repo
                             visible: card.modelData.canInstall || !!card.modelData.job.id
                             onInstall: Installer.installRecommended(card.modelData.repo)
                         }
-                        PlainButton {
-                            visible: card.modelData.variants  // a picture model is one set of files (29.3)
-                            text: qsTr("Варианты…")
-                            onClicked: Installer.openRepo(card.modelData.repo)
-                        }
-                        Text {
-                            visible: card.modelData.license !== ""
-                            text: qsTr("лицензия %1").arg(card.modelData.license)
-                            color: Theme.p.faint
-                            font.family: Theme.uiFont
-                            font.pixelSize: Theme.font.xs
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
+                    }
+                }
+                FoldNote {  // one line about it; the rest under «Подробнее»
+                    visible: text !== ""
+                    text: card.modelData.about
+                    color: Theme.p.muted
+                }
+                // its size and how it fits here - or how far its install has come; its licence on the right
+                Item {
+                    width: parent.width
+                    height: cardFit.height
+                    Rectangle {
+                        id: cardDot
+                        width: 8
+                        height: 8
+                        radius: height / 2
+                        color: sheet.tone(card.modelData.tone)
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        id: cardFit
+                        x: cardDot.width + Theme.gap.sm
+                        width: Math.max(0, Math.min(implicitWidth, parent.width - x
+                                                    - (cardLicence.visible ? cardLicence.width + Theme.gap.lg : 0)))
+                        elide: Text.ElideRight
+                        text: (card.modelData.offer ? card.modelData.offer + " — " : "")
+                              + (card.modelData.job.live ? card.modelData.job.line : card.modelData.words)
+                        color: card.modelData.job.live ? Theme.p.accent : Theme.p.text_soft
+                        font.family: Theme.uiFont
+                        font.pixelSize: Theme.font.sm
+                    }
+                    Text {
+                        id: cardLicence
+                        visible: card.modelData.license !== ""
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, parent.width * 0.3)
+                        elide: Text.ElideRight
+                        text: qsTr("лицензия %1").arg(card.modelData.license)
+                        color: Theme.p.faint
+                        font.family: Theme.uiFont
+                        font.pixelSize: Theme.font.xs
                     }
                 }
             }
@@ -303,16 +401,29 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         visible: Installer.repoName === "" && Installer.tab === "search"
         width: parent.width
         spacing: Theme.gap.md
-        Note {
-            text: qsTr("Любая модель в формате GGUF для llama.cpp. Подборка выше проверена; здесь — всё подряд, включая модели со снятыми ограничениями (они помечены): решайте сами, чему доверять.")
+        FoldNote {
+            text: qsTr("Все модели Hugging Face подряд, не только проверенные из «Подборки», и с ними модели со снятыми ограничениями — они помечены: решайте сами, чему доверять. Ищутся модели в формате GGUF — его читает движок AFO.")
             color: Theme.p.faint
         }
-        Field {
-            objectName: "installQuery"
+        // the words to look for, named on the left as the filters under them
+        Row {
             width: parent.width
-            placeholderText: qsTr("Название модели, например qwen coder; пусто — самые популярные")
-            onTextChanged: Installer.setQuery(text)
-            onAccepted: Installer.search(text)
+            spacing: Theme.gap.md
+            Text {
+                width: sheet.labelWidth
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("Искать")
+                color: Theme.p.muted
+                font.family: Theme.uiFont
+                font.pixelSize: Theme.font.sm
+            }
+            Field {
+                objectName: "installQuery"
+                width: parent.width - sheet.labelWidth - parent.spacing
+                placeholderText: qsTr("Название модели, например qwen coder; пусто — самые популярные")
+                onTextChanged: Installer.setQuery(text)
+                onAccepted: Installer.search(text)
+            }
         }
         FilterRow {
             objectName: "installSearchTask"
@@ -337,6 +448,7 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         }
         OnOff {
             objectName: "installSearchPlain"
+            x: sheet.labelWidth + Theme.gap.md + Theme.gap.xs  // its track stands 6 points in
             text: qsTr("Скрыть модели со снятыми ограничениями")
             checked: Installer.searchPlain
             onSwitched: (on) => Installer.setSearchPlain(on)
@@ -344,6 +456,7 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         // the rest of the filters (41.2), folded: how the model is built, its language, its licence, who put it there
         Text {
             objectName: "installMoreFilters"
+            x: sheet.wordsAt
             text: "<a href=\"x\">" + (moreFilters.visible ? "▾ " : "▸ ") + Installer.moreFilters + "</a>"
             textFormat: Text.StyledText
             linkColor: Theme.p.link
@@ -372,8 +485,10 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                 value: Installer.searchLanguage
                 onPicked: (id) => Installer.setSearchLanguage(id)
             }
-            Note {
+            FoldNote {
                 visible: Installer.searchLanguage !== ""
+                x: sheet.wordsAt
+                width: parent.width - x
                 text: qsTr("Язык — по меткам Hugging Face; многие сжатые копии меток не ставят, и годные многоязычные модели могут не найтись.")
                 color: Theme.p.faint
             }
@@ -384,7 +499,9 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                 value: Installer.searchLicence
                 onPicked: (id) => Installer.setSearchLicence(id)
             }
-            Note {
+            FoldNote {
+                x: sheet.wordsAt
+                width: parent.width - x
                 text: qsTr("Свободная — Apache, MIT, BSD, CC-BY: для работы без условий. Можно для работы — ещё и свои лицензии Llama, Gemma, Qwen: работать можно, но у них есть условия, прочитайте их на странице модели.")
                 color: Theme.p.faint
             }
@@ -396,76 +513,94 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                 onPicked: (id) => Installer.setSearchAuthor(id)
             }
         }
-        Note {
+        Said {
             visible: Installer.searching || Installer.searchError !== "" || Installer.nothingFound
+            waiting: Installer.searching
             text: Installer.searching ? qsTr("Ищу на Hugging Face…") : Installer.searchError !== "" ? Installer.searchError
                   : qsTr("Ничего не нашлось — попробуйте другие слова или фильтры")
-            leftPadding: searchDots.room
-            WaitDots { id: searchDots; kind: "wave"; visible: Installer.searching }
             color: Installer.searchError !== "" ? Theme.p.error : Theme.p.faint
         }
-        Repeater {
-            model: Installer.found
-            delegate: Rectangle {
-                id: hit
-                required property var modelData
-                width: parent ? parent.width : 600
-                height: hit.modelData.fit ? 64 : 48
-                radius: Theme.radius.md
-                color: hitArea.containsMouse ? Theme.p.item_hover : "transparent"
-                border.color: Theme.p.hairline
-                MouseArea {
-                    id: hitArea
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: Installer.openFound(hit.modelData.repo)  // a picture model: its set, or its page
-                }
-                Column {
-                    x: 12
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width - 24
-                    spacing: Theme.gap.xxs
-                    Row {
-                        spacing: Theme.gap.md
-                        Text {
-                            width: Math.max(0, Math.min(implicitWidth, parent.parent.width * 0.7))
-                            elide: Text.ElideRight
-                            text: hit.modelData.repo
-                            color: Theme.p.text
-                            font.family: Theme.uiFont
-                            font.pixelSize: Theme.font.md
-                        }
-                        Repeater {
-                            model: hit.modelData.badges
-                            delegate: Badge {
-                                required property var modelData
-                                text: modelData
-                                tint: Theme.p.warn
+        // what was found: a row each in one card - its name, a line about it, how it would fit here; a click opens its
+        // variants (a picture model: its set, or its page)
+        ListCard {
+            visible: Installer.found.length > 0
+            Repeater {
+                model: Installer.found
+                delegate: Item {
+                    id: hit
+                    required property var modelData
+                    width: parent ? parent.width : 600
+                    height: hitWords.height + 2 * Theme.gap.xl
+                    Rectangle {  // under the mouse
+                        anchors.fill: parent
+                        anchors.margins: Theme.gap.xs
+                        radius: Theme.radius.md
+                        color: hitArea.pressed ? Theme.p.item_selected : hitArea.containsMouse ? Theme.p.item_hover : "transparent"
+                    }
+                    RowLine {}
+                    MouseArea {
+                        id: hitArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: Installer.openFound(hit.modelData.repo)
+                    }
+                    Column {
+                        id: hitWords
+                        x: Theme.gap.xl3
+                        width: parent.width - x - hitMore.width - 2 * Theme.gap.xl3
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Theme.gap.xxs
+                        Row {
+                            spacing: Theme.gap.md
+                            Text {
+                                width: Math.max(0, Math.min(implicitWidth, hitWords.width * 0.7))
+                                elide: Text.ElideRight
+                                text: hit.modelData.repo
+                                color: Theme.p.text
+                                font.family: Theme.uiFont
+                                font.pixelSize: Theme.font.md
+                            }
+                            Repeater {
+                                model: hit.modelData.badges
+                                delegate: Badge {
+                                    required property var modelData
+                                    text: modelData
+                                    tint: Theme.p.warn
+                                }
                             }
                         }
+                        Text {
+                            width: parent.width
+                            elide: Text.ElideRight
+                            text: hit.modelData.note
+                            color: Theme.p.muted
+                            font.family: Theme.uiFont
+                            font.pixelSize: Theme.font.sm
+                        }
+                        Text {  // whether it fits this computer: an estimate by its count of weights (41.1)
+                            objectName: "installHitFit"
+                            visible: !!hit.modelData.fit
+                            width: parent.width
+                            elide: Text.ElideRight
+                            text: hit.modelData.fit || ""
+                            color: sheet.tone(hit.modelData.fitTone)
+                            font.family: Theme.uiFont
+                            font.pixelSize: Theme.font.sm
+                            ToolTip.visible: fitHover.hovered
+                            ToolTip.delay: 600
+                            ToolTip.text: qsTr("Оценка по числу весов, как обычно сжимают — Q4_K_M. Точнее — в самом репозитории: там каждый вариант.")
+                            HoverHandler { id: fitHover }
+                        }
                     }
-                    Text {
-                        width: parent.width
-                        elide: Text.ElideRight
-                        text: hit.modelData.note
-                        color: Theme.p.faint
-                        font.family: Theme.uiFont
-                        font.pixelSize: Theme.font.xs
-                    }
-                    Text {  // whether it fits this computer: an estimate by its count of weights (41.1)
-                        objectName: "installHitFit"
-                        visible: !!hit.modelData.fit
-                        width: parent.width
-                        elide: Text.ElideRight
-                        text: hit.modelData.fit || ""
-                        color: sheet.tone(hit.modelData.fitTone)
-                        font.family: Theme.uiFont
-                        font.pixelSize: Theme.font.xs
-                        ToolTip.visible: fitHover.hovered
-                        ToolTip.delay: 600
-                        ToolTip.text: qsTr("Оценка по числу весов, как обычно сжимают — Q4_K_M. Точнее — в самом репозитории: там каждый вариант.")
-                        HoverHandler { id: fitHover }
+                    Icon {
+                        id: hitMore
+                        anchors.right: parent.right
+                        anchors.rightMargin: Theme.gap.xl3
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "chevron-right"
+                        size: 14
+                        tint: Theme.p.faint
                     }
                 }
             }
@@ -478,7 +613,7 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         visible: Installer.repoName === "" && Installer.tab === "local"
         width: parent.width
         spacing: Theme.gap.md
-        Note { text: Installer.scanText; color: Theme.p.faint; leftPadding: scanDots.room; WaitDots { id: scanDots; kind: "wave" } }
+        Said { text: Installer.scanText; waiting: Installer.scanning; color: Theme.p.faint }
         Row {
             spacing: Theme.gap.md
             PlainButton {
@@ -501,7 +636,8 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                 text: qsTr("Добавить файл…")
                 onClicked: modelFile.open()
             }
-            // the models added and not tried (34.5, D57): one after another, in the order they were added
+            // the models added and not tried (34.5, D57): one after another, in the order they were added - the
+            // page's one main button here
             PlainButton {
                 objectName: "tryAdded"
                 visible: Installer.untried > 0
@@ -520,8 +656,15 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
             }
         }
         // what was asked of the hub and is not answered yet (0.1.16 step 9а)
-        Note { objectName: "installPending"; visible: text !== ""; text: Installer.pendingText; color: Theme.p.accent; leftPadding: pendingDots.room; WaitDots { id: pendingDots } }
-        Note { visible: Installer.trialText !== ""; text: Installer.trialText; color: Theme.p.accent }
+        Said {
+            objectName: "installPending"
+            visible: text !== ""
+            text: Installer.pendingText
+            waiting: text.endsWith("…")
+            dotsKind: "ring"
+            color: Theme.p.accent
+        }
+        Said { visible: Installer.trialText !== ""; text: Installer.trialText; color: Theme.p.accent }
         FileDialog {
             id: modelFile
             title: qsTr("Файл модели GGUF")
@@ -529,125 +672,127 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
             nameFilters: [qsTr("Модели GGUF (*.gguf)")]
             onAccepted: Installer.addFile(selectedFile.toString())
         }
-        Repeater {
-            model: Installer.localModels
-            delegate: Rectangle {
-                id: local
-                required property var modelData
-                objectName: "localRow_" + modelData.name
-                width: parent ? parent.width : 600
-                height: localColumn.height + 16
-                radius: Theme.radius.md
-                color: "transparent"
-                border.color: Theme.p.hairline
-                Column {
-                    id: localColumn
-                    x: 12
-                    y: 8
-                    width: parent.width - 24 - localAction.width - 12 - localShow.width - 6
-                    spacing: Theme.gap.xxs
-                    Text {
-                        width: parent.width
-                        elide: Text.ElideRight
-                        text: local.modelData.name
-                        color: Theme.p.text
-                        font.family: Theme.uiFont
-                        font.pixelSize: Theme.font.md
-                    }
-                    // in its column (34.1): what does not fit goes to the next line, each part cut if still too long
-                    Flow {
-                        objectName: "localNote_" + local.modelData.name
-                        width: parent.width
-                        spacing: Theme.gap.sm
+        ListCard {
+            visible: Installer.localModels.length > 0
+            Repeater {
+                model: Installer.localModels
+                delegate: Item {
+                    id: local
+                    required property var modelData
+                    objectName: "localRow_" + modelData.name
+                    width: parent ? parent.width : 600
+                    height: localColumn.height + 2 * Theme.gap.xl
+                    RowLine {}
+                    Column {
+                        id: localColumn
+                        x: Theme.gap.xl3
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - x - localAction.width - Theme.gap.xl3 - Theme.gap.xl - localShow.width - Theme.gap.sm
+                        spacing: Theme.gap.xxs
                         Text {
-                            width: Math.min(implicitWidth, parent.width)
+                            width: parent.width
                             elide: Text.ElideRight
-                            text: local.modelData.note
+                            text: local.modelData.name
+                            color: Theme.p.text
+                            font.family: Theme.uiFont
+                            font.pixelSize: Theme.font.md
+                        }
+                        // in its column (34.1): what does not fit goes to the next line, each part cut if still too long
+                        Flow {
+                            objectName: "localNote_" + local.modelData.name
+                            width: parent.width
+                            spacing: Theme.gap.sm
+                            Text {
+                                width: Math.min(implicitWidth, parent.width)
+                                elide: Text.ElideRight
+                                text: local.modelData.note
+                                color: Theme.p.muted
+                                font.family: Theme.uiFont
+                                font.pixelSize: Theme.font.xs
+                            }
+                            Text {
+                                width: Math.min(implicitWidth, parent.width)
+                                elide: Text.ElideRight
+                                visible: local.modelData.words !== ""
+                                text: "· " + local.modelData.words
+                                color: local.modelData.tone === "ok" ? Theme.p.ok : local.modelData.tone === "error"
+                                       ? Theme.p.error : Theme.p.warn
+                                font.family: Theme.uiFont
+                                font.pixelSize: Theme.font.xs
+                            }
+                        }
+                        Text {
+                            width: parent.width
+                            elide: Text.ElideMiddle
+                            text: local.modelData.path
                             color: Theme.p.faint
                             font.family: Theme.uiFont
                             font.pixelSize: Theme.font.xs
                         }
-                        Text {
-                            width: Math.min(implicitWidth, parent.width)
-                            elide: Text.ElideRight
-                            visible: local.modelData.words !== ""
-                            text: "· " + local.modelData.words
-                            color: local.modelData.tone === "ok" ? Theme.p.ok : local.modelData.tone === "error"
-                                   ? Theme.p.error : Theme.p.warn
-                            font.family: Theme.uiFont
-                            font.pixelSize: Theme.font.xs
-                        }
                     }
-                    Text {
-                        width: parent.width
-                        elide: Text.ElideMiddle
-                        text: local.modelData.path
-                        color: Theme.p.faint
-                        font.family: Theme.uiFont
-                        font.pixelSize: Theme.font.xs
-                    }
-                }
-                IconButton {
-                    id: localShow
-                    objectName: "localShow_" + local.modelData.name
-                    anchors.right: localAction.left
-                    anchors.rightMargin: 6
-                    anchors.verticalCenter: parent.verticalCenter
-                    iconName: "folder"
-                    tip: Qt.platform.os === "osx" ? qsTr("Показать в Finder") : qsTr("Показать в проводнике")
-                    onClicked: App.showFile(local.modelData.path)
-                }
-                Item {
-                    id: localAction
-                    anchors.right: parent.right
-                    anchors.rightMargin: 12
-                    anchors.verticalCenter: parent.verticalCenter
-                    // a long id (an Ollama blob's: «sha256-» and 64 characters) - at most 40 % of the row (34.1)
-                    width: Math.min(Math.max(addButton.implicitWidth, inConfig.implicitWidth), local.width * 0.4)
-                    height: addButton.implicitHeight
-                    PlainButton {
-                        id: addButton
-                        objectName: "addLocal_" + local.modelData.name
-                        anchors.right: parent.right
-                        visible: local.modelData.inConfig === ""
-                        enabled: Installer.pending["add:" + local.modelData.path] === undefined
-                        text: qsTr("Добавить")
-                        onClicked: Installer.addLocal(local.modelData.path, local.modelData.projector,
-                                                      local.modelData.name)
-                    }
-                    Text {
-                        id: inConfig
-                        objectName: "localInConfig_" + local.modelData.name
-                        anchors.right: parent.right
+                    IconButton {
+                        id: localShow
+                        objectName: "localShow_" + local.modelData.name
+                        anchors.right: localAction.left
+                        anchors.rightMargin: Theme.gap.sm
                         anchors.verticalCenter: parent.verticalCenter
-                        width: Math.min(implicitWidth, parent.width)
-                        elide: Text.ElideMiddle
-                        visible: local.modelData.inConfig !== ""
-                        text: qsTr("в llama-swap: %1").arg(local.modelData.inConfig)
-                        color: Theme.p.ok
-                        font.family: Theme.uiFont
-                        font.pixelSize: Theme.font.sm
-                        HoverHandler { id: inConfigHover }
-                        ToolTip.visible: inConfig.truncated && inConfigHover.hovered
-                        ToolTip.delay: 600
-                        ToolTip.text: local.modelData.inConfig
+                        iconName: "folder"
+                        tip: Qt.platform.os === "osx" ? qsTr("Показать в Finder") : qsTr("Показать в проводнике")
+                        onClicked: App.showFile(local.modelData.path)
+                    }
+                    Item {
+                        id: localAction
+                        anchors.right: parent.right
+                        anchors.rightMargin: Theme.gap.xl3
+                        anchors.verticalCenter: parent.verticalCenter
+                        // a long id (an Ollama blob's: «sha256-» and 64 characters) - at most 40 % of the row (34.1)
+                        width: Math.min(Math.max(addButton.implicitWidth, inConfig.implicitWidth), local.width * 0.4)
+                        height: addButton.implicitHeight
+                        PlainButton {
+                            id: addButton
+                            objectName: "addLocal_" + local.modelData.name
+                            anchors.right: parent.right
+                            visible: local.modelData.inConfig === ""
+                            enabled: Installer.pending["add:" + local.modelData.path] === undefined
+                            text: qsTr("Добавить")
+                            onClicked: Installer.addLocal(local.modelData.path, local.modelData.projector,
+                                                          local.modelData.name)
+                        }
+                        Text {
+                            id: inConfig
+                            objectName: "localInConfig_" + local.modelData.name
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.min(implicitWidth, parent.width)
+                            elide: Text.ElideMiddle
+                            visible: local.modelData.inConfig !== ""
+                            text: qsTr("в llama-swap: %1").arg(local.modelData.inConfig)
+                            color: Theme.p.ok
+                            font.family: Theme.uiFont
+                            font.pixelSize: Theme.font.sm
+                            HoverHandler { id: inConfigHover }
+                            ToolTip.visible: inConfig.truncated && inConfigHover.hovered
+                            ToolTip.delay: 600
+                            ToolTip.text: local.modelData.inConfig
+                        }
                     }
                 }
             }
         }
     }
 
-    // ---------- one repository's variants ----------
+    // ---------- one repository's variants: its choices are rows (Д2.8б) ----------
     Column {
         objectName: "installRepo"
         visible: Installer.repoName !== ""
         width: parent.width
         spacing: Theme.gap.lg
         Row {
+            width: parent.width
             spacing: Theme.gap.md
-            PlainButton { iconName: "back"; text: qsTr("Назад"); onClicked: Installer.closeRepo() }
+            PlainButton { id: repoBack; kind: "quiet"; iconName: "back"; text: qsTr("Назад"); onClicked: Installer.closeRepo() }
             Text {
-                width: Math.max(0, Math.min(implicitWidth, sheet.width - 170))
+                width: Math.max(0, Math.min(implicitWidth, parent.width - repoBack.width - parent.spacing))
                 elide: Text.ElideRight
                 text: Installer.repoName
                 color: Theme.p.text
@@ -657,31 +802,31 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                 anchors.verticalCenter: parent.verticalCenter
             }
         }
-        Note {
+        Said {
             visible: Installer.repoLoading || Installer.repoError !== ""
+            waiting: Installer.repoLoading
             text: Installer.repoLoading ? qsTr("Смотрю файлы модели и прикидываю память…") : Installer.repoError
-            leftPadding: repoDots.room
-            WaitDots { id: repoDots; kind: "wave"; visible: Installer.repoLoading }
             color: Installer.repoError !== "" ? Theme.p.error : Theme.p.faint
         }
-        Note { visible: Installer.repo.notes !== undefined; text: Installer.repo.notes || "" }
-        Note {  // what its licence lets one do (41.2)
+        // what it is, what its licence lets one do (41.2), what to know before it comes: a line each
+        FoldNote { visible: text !== ""; text: Installer.repo.notes || ""; color: Theme.p.text_soft }
+        FoldNote {
             objectName: "installRepoLicence"
             visible: !!Installer.repo.licence
             text: Installer.repo.licence || ""
             color: sheet.tone(Installer.repo.licenceTone)
         }
-        Note {
+        FoldNote {
             visible: !!Installer.repo.unrestricted
             text: qsTr("У этой модели сняты ограничения (abliterated / uncensored): она не откажется от опасных просьб. Ставьте, только если понимаете зачем.")
             color: Theme.p.warn
         }
-        Note {
+        FoldNote {
             visible: !!Installer.repo.gated
             text: qsTr("Модель закрыта: примите её лицензию на странице модели на huggingface.co и добавьте токен в «Подключениях».")
             color: Theme.p.warn
         }
-        Note {  // a part closed to this token (the fix after 0.1.16): said before «Установить», which would refuse
+        FoldNote {  // a part closed to this token (the fix after 0.1.16): said before «Установить», which would refuse
             objectName: "installRepoClosed"
             visible: !!Installer.repo.closed
             text: Installer.repo.closed || ""
@@ -707,44 +852,53 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                 onClicked: Installer.recheck()
             }
         }
-        Segmented {
-            objectName: "installProjector"
-            visible: !!Installer.repo.projector
-            width: parent.width
-            options: [{ id: "on", name: Installer.repo.projectorText || "" }, { id: "off", name: qsTr("Без картинок") }]
-            value: Installer.projector ? "on" : "off"
-            onPicked: (id) => Installer.setProjector(id === "on")
-        }
-        Text {
-            text: qsTr("Куда сохранить")
-            color: Theme.p.muted
-            font.family: Theme.uiFont
-            font.pixelSize: Theme.font.sm
-        }
-        Segmented {
-            objectName: "installPlaces"
-            width: parent.width
-            options: Installer.drives
-            value: Installer.folder === "" ? (Installer.drives.find(d => d.selected) || {}).id || "" : ""
-            onPicked: (id) => Installer.setDrive(id)
-        }
-        Row {
-            width: parent.width
-            spacing: Theme.gap.md
-            Field {
-                id: ownFolder
-                objectName: "installFolder"
-                width: parent.width - browse.width - parent.spacing
-                placeholderText: qsTr("Или своя папка, например F:\\Модели (необязательно)")
-                text: Installer.folder
-                onEditingFinished: Installer.setFolder(text)
+        // where it goes and what comes with it: a row each, its name on the left
+        SettingCard {
+            SettingRow {
+                title: qsTr("Куда сохранить")
+                hint: Installer.target !== "" ? qsTr("Сохранится в: %1").arg(Installer.target) : ""
+                hintName: "installTarget"
+                below: true
+                Segmented {
+                    objectName: "installPlaces"
+                    width: parent.width
+                    options: Installer.drives
+                    value: Installer.folder === "" ? (Installer.drives.find(d => d.selected) || {}).id || "" : ""
+                    onPicked: (id) => Installer.setDrive(id)
+                }
             }
-            PlainButton {
-                id: browse
-                objectName: "installBrowse"
-                iconName: "folder"
-                text: qsTr("Обзор…")
-                onClicked: folderPick.open()
+            SettingRow {
+                title: qsTr("Своя папка")
+                hint: qsTr("Необязательно: вместо места выше")
+                Row {
+                    spacing: Theme.gap.md
+                    Field {
+                        id: ownFolder
+                        objectName: "installFolder"
+                        width: 200
+                        placeholderText: qsTr("например F:\\Модели")
+                        text: Installer.folder
+                        onEditingFinished: Installer.setFolder(text)
+                    }
+                    PlainButton {
+                        id: browse
+                        objectName: "installBrowse"
+                        iconName: "folder"
+                        text: qsTr("Обзор…")
+                        onClicked: folderPick.open()
+                    }
+                }
+            }
+            SettingRow {  // the file that lets the model look at pictures: on - it comes too
+                visible: !!Installer.repo.projector
+                title: Installer.repo.projectorText || ""
+                hint: qsTr("Модель сможет смотреть картинки в разговоре — ещё один файл")
+                OnOff {
+                    objectName: "installProjector"
+                    Accessible.name: Installer.repo.projectorText || ""
+                    checked: Installer.projector
+                    onSwitched: (on) => Installer.setProjector(on)
+                }
             }
         }
         FolderDialog {
@@ -752,71 +906,33 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
             title: qsTr("Папка для моделей")
             onAccepted: Installer.setFolder(selectedFolder.toString())
         }
-        Text {
-            objectName: "installTarget"
-            visible: Installer.target !== ""
-            width: parent.width
-            wrapMode: Text.WrapAnywhere
-            text: qsTr("Сохранится в: %1").arg(Installer.target)
-            color: Theme.p.faint
-            font.family: Theme.uiFont
-            font.pixelSize: Theme.font.sm
-        }
-        Repeater {
-            model: Installer.variants
-            delegate: Rectangle {
-                id: variant
-                required property var modelData
-                width: parent ? parent.width : 600
-                height: 50
-                radius: Theme.radius.md
-                color: variant.modelData.recommended ? Theme.p.item_selected : "transparent"
-                border.color: variant.modelData.recommended ? Theme.p.accent : Theme.p.hairline
-                Row {
-                    x: 12
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: Theme.gap.lg
-                    Rectangle { width: 8; height: 8; radius: height / 2; color: sheet.tone(variant.modelData.tone); anchors.verticalCenter: parent.verticalCenter }
-                    Column {
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: variant.width - 150
-                        spacing: Theme.gap.xxs
-                        Text {
-                            text: variant.modelData.quant + " · " + variant.modelData.size
-                                  + (variant.modelData.recommended ? qsTr("  — рекомендую")
-                                     : variant.modelData.pick !== "" ? "  — " + variant.modelData.pick : "")
-                            color: Theme.p.text
-                            font.family: Theme.uiFont
-                            font.pixelSize: Theme.font.md
-                        }
-                        Text {
-                            width: parent.width
-                            elide: Text.ElideRight
-                            text: variant.modelData.job.live || variant.modelData.job.status === "failed"
-                                  ? variant.modelData.job.line
-                                  : [variant.modelData.words, variant.modelData.quality].filter(s => s).join(" · ")
-                            color: variant.modelData.job.live ? Theme.p.accent
-                                   : variant.modelData.job.status === "failed" ? Theme.p.error : Theme.p.faint
-                            font.family: Theme.uiFont
-                            font.pixelSize: Theme.font.xs
-                            // the bits behind the words (41.3)
-                            HoverHandler { id: bitsHover }
-                            ToolTip.visible: bitsHover.hovered && !!variant.modelData.bitsTip
-                            ToolTip.delay: 600
-                            ToolTip.text: variant.modelData.bitsTip || ""
-                        }
+        // the variants: a row each - its name and size, how it would run here and how much of the model it keeps,
+        // the bits behind those words under «Подробнее» (41.3); «Установить» on the right
+        SettingCard {
+            visible: Installer.variants.length > 0
+            title: qsTr("Варианты")
+            Repeater {
+                model: Installer.variants
+                delegate: SettingRow {
+                    id: variant
+                    required property var modelData
+                    title: variant.modelData.quant + " · " + variant.modelData.size
+                           + (variant.modelData.recommended ? qsTr("  — рекомендую")
+                              : variant.modelData.pick !== "" ? "  — " + variant.modelData.pick : "")
+                    hint: variant.modelData.job.live || variant.modelData.job.status === "failed"
+                          ? variant.modelData.job.line
+                          : [variant.modelData.words, variant.modelData.quality].filter(s => s).join(" · ")
+                    warn: !variant.modelData.job.live && (variant.modelData.job.status === "failed"
+                                                          || variant.modelData.tone === "warn" || variant.modelData.tone === "error")
+                    more: variant.modelData.bitsTip || ""
+                    JobButtons {
+                        name: "installVariant_" + variant.modelData.key
+                        job: variant.modelData.job
+                        primary: variant.modelData.key === sheet.mainVariant
+                        can: variant.modelData.tone !== "error" && !Installer.repo.closed  // portion 7: closed - not yet
+                        startKey: "variant:" + variant.modelData.key
+                        onInstall: Installer.install(variant.modelData.key)  // 48.2б: a family's with the family
                     }
-                }
-                JobButtons {
-                    anchors.right: parent.right
-                    anchors.rightMargin: 10
-                    anchors.verticalCenter: parent.verticalCenter
-                    name: "installVariant_" + variant.modelData.key
-                    job: variant.modelData.job
-                    primary: variant.modelData.recommended
-                    can: variant.modelData.tone !== "error" && !Installer.repo.closed  // portion 7: closed - not yet
-                    startKey: "variant:" + variant.modelData.key
-                    onInstall: Installer.install(variant.modelData.key)  // 48.2б: a family's with the family
                 }
             }
         }
@@ -827,85 +943,38 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
         visible: Installer.repoName === "" && Installer.tab === "jobs"
         width: parent.width
         spacing: Theme.gap.md
-        Note { objectName: "jobsPending"; visible: text !== ""; text: Installer.pendingText; color: Theme.p.accent; leftPadding: jobsPendingDots.room; WaitDots { id: jobsPendingDots } }
-        Note {
+        Said {
+            objectName: "jobsPending"
+            visible: text !== ""
+            text: Installer.pendingText
+            waiting: text.endsWith("…")
+            dotsKind: "ring"
+            color: Theme.p.accent
+        }
+        Text {  // nothing yet: a word in the middle
             visible: Installer.jobs.length === 0 && Installer.partLoads.length === 0 && Installer.partsHere.length === 0
+            width: parent.width
+            topPadding: Theme.gap.xl5
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
             text: qsTr("Установок пока нет. Выберите модель в «Подборке».")
             color: Theme.p.faint
+            font.family: Theme.uiFont
+            font.pixelSize: Theme.font.sm
         }
         // the parts of «Улучшить…» and «Звук фильма» downloading: in sight here too, their sheet closed (2026-11-27)
         Repeater {
             model: Installer.partLoads
-            delegate: Rectangle {
+            delegate: Card {
                 id: load
                 objectName: "partLoad"
                 required property var modelData
-                width: parent ? parent.width : 600
-                height: loadColumn.height + 20
-                radius: Theme.radius.lg
-                color: Theme.p.card
-                border.color: Theme.p.hairline
-                Column {
-                    id: loadColumn
-                    x: 14
-                    y: 10
-                    width: parent.width - 28
-                    spacing: Theme.gap.sm
-                    Row {
-                        spacing: Theme.gap.md
-                        Text {
-                            width: Math.max(0, Math.min(implicitWidth, parent.parent.width * 0.6))
-                            elide: Text.ElideRight
-                            text: load.modelData.name
-                            color: Theme.p.text
-                            font.family: Theme.uiFont
-                            font.pixelSize: Theme.font.md
-                            font.weight: Font.DemiBold
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                        Badge {
-                            text: load.modelData.where
-                            tint: Theme.p.accent
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                    }
-                    Rectangle {
-                        width: parent.width
-                        height: 6
-                        radius: height / 2
-                        color: Theme.p.hairline
-                        Rectangle {
-                            width: parent.width * Math.min(load.modelData.percent, 100) / 100
-                            height: parent.height
-                            radius: Theme.radius.xs
-                            color: Theme.p.accent
-                        }
-                    }
-                    Note { objectName: "partLoadNote"; text: load.modelData.note; color: Theme.p.faint }
-                }
-            }
-        }
-        // (portion 5) the parts that are here - their size and «Удалить», as in their own sheet
-        Repeater {
-            model: Installer.partsHere
-            delegate: Rectangle {
-                id: here
-                objectName: "partHere_" + here.modelData.id
-                required property var modelData
-                width: parent ? parent.width : 600
-                height: 52
-                radius: Theme.radius.lg
-                color: Theme.p.card
-                border.color: Theme.p.hairline
                 Row {
-                    x: 14
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width - 28 - hereRemove.width
                     spacing: Theme.gap.md
                     Text {
-                        width: Math.max(0, Math.min(implicitWidth, parent.width * 0.5))
+                        width: Math.max(0, Math.min(implicitWidth, load.width * 0.6))
                         elide: Text.ElideRight
-                        text: here.modelData.name
+                        text: load.modelData.name
                         color: Theme.p.text
                         font.family: Theme.uiFont
                         font.pixelSize: Theme.font.md
@@ -913,51 +982,52 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Badge {
-                        text: here.modelData.where
+                        text: load.modelData.where
                         tint: Theme.p.accent
                         anchors.verticalCenter: parent.verticalCenter
                     }
-                    Note {
-                        width: Math.max(0, parent.width * 0.3)
-                        text: here.modelData.note
-                        color: Theme.p.faint
-                        anchors.verticalCenter: parent.verticalCenter
+                }
+                Rectangle {
+                    width: parent.width
+                    height: 6
+                    radius: height / 2
+                    color: Theme.p.hairline
+                    Rectangle {
+                        width: parent.width * Math.min(load.modelData.percent, 100) / 100
+                        height: parent.height
+                        radius: Theme.radius.xs
+                        color: Theme.p.accent
                     }
                 }
-                PlainButton {
-                    id: hereRemove
-                    objectName: "partRemove_" + here.modelData.id
-                    anchors.right: parent.right
-                    anchors.rightMargin: 10
-                    anchors.verticalCenter: parent.verticalCenter
-                    iconName: "trash"
-                    text: qsTr("Удалить")
-                    onClicked: Installer.removePart(here.modelData.kind, here.modelData.id)
+                Text {
+                    objectName: "partLoadNote"
+                    width: parent.width
+                    elide: Text.ElideRight
+                    text: load.modelData.note
+                    color: Theme.p.faint
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.sm
                 }
             }
         }
+        // (portion 5) the parts that are here - their size and «Удалить», as in their own sheet
         Repeater {
-            model: Installer.jobs
-            delegate: Rectangle {
-                id: job
+            model: Installer.partsHere
+            delegate: Card {
+                id: here
+                objectName: "partHere_" + here.modelData.id
                 required property var modelData
-                width: parent ? parent.width : 600
-                height: jobColumn.height + 20
-                radius: Theme.radius.lg
-                color: Theme.p.card
-                border.color: Theme.p.hairline
-                Column {
-                    id: jobColumn
-                    x: 14
-                    y: 10
-                    width: parent.width - 28
-                    spacing: Theme.gap.sm
+                Item {
+                    width: parent.width
+                    height: hereRemove.height
                     Row {
+                        width: parent.width - hereRemove.width - Theme.gap.xl
+                        anchors.verticalCenter: parent.verticalCenter
                         spacing: Theme.gap.md
                         Text {
-                            width: Math.max(0, Math.min(implicitWidth, parent.parent.width * 0.6))
+                            width: Math.max(0, Math.min(implicitWidth, parent.width * 0.5))
                             elide: Text.ElideRight
-                            text: job.modelData.name
+                            text: here.modelData.name
                             color: Theme.p.text
                             font.family: Theme.uiFont
                             font.pixelSize: Theme.font.md
@@ -965,42 +1035,86 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                             anchors.verticalCenter: parent.verticalCenter
                         }
                         Badge {
-                            text: job.modelData.statusWords
-                            tint: job.modelData.status === "done" ? Theme.p.ok : job.modelData.status === "failed"
-                                  ? Theme.p.error : job.modelData.live ? Theme.p.accent : Theme.p.muted
+                            text: here.modelData.where
+                            tint: Theme.p.accent
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            width: Math.max(0, parent.width * 0.3)
+                            elide: Text.ElideRight
+                            text: here.modelData.note
+                            color: Theme.p.faint
+                            font.family: Theme.uiFont
+                            font.pixelSize: Theme.font.sm
                             anchors.verticalCenter: parent.verticalCenter
                         }
                     }
-                    Rectangle {
-                        visible: job.modelData.progress !== ""
-                        width: parent.width
-                        height: 6
-                        radius: height / 2
-                        color: Theme.p.hairline
-                        Rectangle {
-                            width: parent.width * Math.min(job.modelData.percent, 100) / 100
-                            height: parent.height
-                            radius: Theme.radius.xs
-                            color: job.modelData.status === "downloading" ? Theme.p.accent : Theme.p.muted
-                        }
+                    PlainButton {
+                        id: hereRemove
+                        objectName: "partRemove_" + here.modelData.id
+                        anchors.right: parent.right
+                        kind: "danger"
+                        iconName: "trash"
+                        text: qsTr("Удалить")
+                        onClicked: Installer.removePart(here.modelData.kind, here.modelData.id)
                     }
-                    Note { visible: job.modelData.progress !== ""; text: job.modelData.progress; color: Theme.p.faint }
-                    Note { visible: job.modelData.trial !== ""; text: job.modelData.trial; color: Theme.p.ok }
-                    // did not lie on the graphics card whole (0.1.16 step 11б), however it came
-                    Note { objectName: "jobAdvice"; visible: text !== ""; text: job.modelData.advice; color: Theme.p.warn }
-                    Note { visible: job.modelData.error !== ""; text: job.modelData.error; color: Theme.p.error }
-                    Row {
-                        spacing: Theme.gap.md
-                        Repeater {
-                            model: job.modelData.actions
-                            delegate: PlainButton {
-                                required property var modelData
-                                objectName: "installAct_" + modelData.id + "_" + job.modelData.id
-                                kind: modelData.kind
-                                text: modelData.label
-                                enabled: Installer.pending["job:" + job.modelData.id] === undefined
-                                onClicked: Installer.act(job.modelData.id, modelData.id)
-                            }
+                }
+            }
+        }
+        Repeater {
+            model: Installer.jobs
+            delegate: Card {
+                id: job
+                required property var modelData
+                Row {
+                    spacing: Theme.gap.md
+                    Text {
+                        width: Math.max(0, Math.min(implicitWidth, job.width * 0.6))
+                        elide: Text.ElideRight
+                        text: job.modelData.name
+                        color: Theme.p.text
+                        font.family: Theme.uiFont
+                        font.pixelSize: Theme.font.md
+                        font.weight: Font.DemiBold
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Badge {
+                        text: job.modelData.statusWords
+                        tint: job.modelData.status === "done" ? Theme.p.ok : job.modelData.status === "failed"
+                              ? Theme.p.error : job.modelData.live ? Theme.p.accent : Theme.p.muted
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+                Rectangle {
+                    visible: job.modelData.progress !== ""
+                    width: parent.width
+                    height: 6
+                    radius: height / 2
+                    color: Theme.p.hairline
+                    Rectangle {
+                        width: parent.width * Math.min(job.modelData.percent, 100) / 100
+                        height: parent.height
+                        radius: Theme.radius.xs
+                        color: job.modelData.status === "downloading" ? Theme.p.accent : Theme.p.muted
+                    }
+                }
+                FoldNote { visible: job.modelData.progress !== ""; text: job.modelData.progress; color: Theme.p.faint }
+                FoldNote { visible: job.modelData.trial !== ""; text: job.modelData.trial; color: Theme.p.ok }
+                // did not lie on the graphics card whole (0.1.16 step 11б), however it came
+                FoldNote { objectName: "jobAdvice"; visible: text !== ""; text: job.modelData.advice; color: Theme.p.warn }
+                Note { visible: job.modelData.error !== ""; text: job.modelData.error; color: Theme.p.error }
+                Row {
+                    spacing: Theme.gap.md
+                    Repeater {
+                        model: job.modelData.actions
+                        delegate: PlainButton {
+                            required property var modelData
+                            objectName: "installAct_" + modelData.id + "_" + job.modelData.id
+                            // a list's acts are ordinary ones: one main button a page (Д2.8б)
+                            kind: modelData.kind === "primary" ? "plain" : modelData.kind
+                            text: modelData.label
+                            enabled: Installer.pending["job:" + job.modelData.id] === undefined
+                            onClicked: Installer.act(job.modelData.id, modelData.id)
                         }
                     }
                 }

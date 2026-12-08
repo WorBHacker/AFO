@@ -20603,3 +20603,112 @@ def test_the_agents_programs_and_folders_are_rows_the_settings_search_finds(qapp
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def test_installing_a_model_is_cards_and_rows_with_one_main_button(qapp):
+    """Design.md, Д2.8б (З40, problem 160): «Установка моделей» stayed of the old look - a model of «Подборка» said
+    what it is in a grey paragraph and had a bright «Установить» of its own, every one of them; the search began with
+    two grey lines; an open model's choices - where it goes, pictures, the variants - were labels and lists the
+    settings' search did not find. Now a model is a card that says what it is in one line, the rest under
+    «Подробнее»; a word of introduction is one line; the page has one main button at a time - the recommended
+    variant's «Установить», a list's are ordinary ones; the open model's choices are rows, the name on the left and
+    the control on the right, and the settings' search finds them and opens the page at one. Real QML, clicks."""
+    from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        listed = client.install_catalog()
+        about = ("Небольшая модель для разговоров и для картинок: отвечает быстро, понимает русский, держит длинный "
+                 "разговор и годится для работы каждый день")  # fmt: skip
+        gemma = {**listed["models"][0], "about": {"ru": about}}
+        qwen = {**gemma, "id": "qwen3-4b", "repo": "ggml-org/Qwen3-4B-GGUF", "name": "Qwen3 4B"}
+        client.install_catalog = lambda: {"models": [gemma, qwen, listed["models"][1]]}  # two to install, one not
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1440, 900)
+        window.show()
+        view = app.install_view
+        sheet = window.findChild(QObject, "installSheet")
+        app.openUi("install-models")
+        wait_until(lambda: sheet.property("opened") and not app.bg.busy and len(view.catalog) == 3)
+        window.grabWindow()
+
+        def shown():
+            return [i for i in items_below(sheet) if i.isVisible()]
+
+        def mains():  # the bright buttons: a main one, a main install at rest
+            return [i.objectName() for i in shown()
+                    if (i.metaObject().className().startswith("PlainButton") and i.property("primary"))
+                    or (i.metaObject().className().startswith("ProgressButton") and i.property("bright"))]  # fmt: skip
+
+        def paragraphs():  # words said in more than one line
+            return [i.property("text")[:60] for i in shown() if i.metaObject().className().startswith("QQuickText")
+                    and (i.property("lineCount") or 0) > 1]  # fmt: skip
+
+        installs = [i for i in shown() if i.objectName().startswith("installRecommended_")]
+        assert len(installs) == 2 and all(i.property("text") == "Установить" for i in installs)
+        assert mains() == []  # the old code: a bright «Установить» on each card
+        assert paragraphs() == []  # the old code: what the model is - wrapped into a paragraph
+        said = item_saying(sheet, about)
+        assert said.property("truncated") and item_named(said, "noteMore").isVisible()  # its first words, «Подробнее»
+
+        view.setTab("search")
+        view.search("")
+        wait_until(lambda: not app.bg.busy and view.found)
+        window.grabWindow()
+        assert paragraphs() == [] and mains() == []  # the old code: the introduction in two grey lines
+        click(window, item_saying(sheet, view.found[0]["repo"]))  # a found model opens its variants
+        wait_until(lambda: not app.bg.busy and view.repoName == view.found[0]["repo"] and view.variants)
+        window.grabWindow()
+        assert paragraphs() == []
+        assert mains() == ["installVariant_Q8_0"]  # the recommended variant's «Установить» alone
+        assert item_named(sheet, "installTarget").property("text") == f"Сохранится в: {view.target}"
+        rows_ = [i for i in shown() if i.property("settingRow")]
+        titles = [r.property("title") for r in rows_]
+        assert titles == ["Куда сохранить", "Своя папка", "Понимать картинки (+0,6 ГБ)", "Q4_0 · 4,6 ГБ",
+                          "Q8_0 · 8,0 ГБ  — рекомендую"]  # fmt: skip
+        for row in rows_:  # the name on the left, the control on the right (Д2.2)
+            control, title = item_named(row, "rowControl"), item_named(row, "rowTitle")
+            if row.property("below"):
+                continue
+            place, box = scene_box(control), scene_box(row)
+            assert abs(place.right() - (box.right() - 16)) <= 1, row.property("title")
+            assert abs(scene_box(title).left() - (box.left() + 16)) <= 1, row.property("title")
+            assert scene_box(title).right() <= place.left(), row.property("title")
+        click(window, item_named(sheet, "installProjector"))  # pictures: a switch in its row
+        wait_until(lambda: not view.projector)
+
+        win = window.findChild(QObject, "settingsWindow")
+        nav, found = (item_named(win.property("contentItem"), n) for n in ("settingsNav", "settingsFound"))
+        field = item_named(nav, "settingsSearch")
+
+        def search(text):  # typed in the settings' search
+            click(window, field)
+            QTest.keyClick(window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+            for char in text:
+                for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+                    QApplication.sendEvent(window, QKeyEvent(kind, Qt.Key.Key_unknown, Qt.KeyboardModifier.NoModifier,
+                                                             char))  # fmt: skip
+            window.grabWindow()
+            return [(h.property("text"), h.property("where"))
+                    for h in sorted((i for i in items_below(found) if i.objectName() == "settingsHit"),
+                                    key=lambda i: scene_box(i).y())]  # fmt: skip
+
+        assert ("Куда сохранить", "Установка моделей") in search("куда")  # the old code: a label, nothing found
+        assert ("Своя папка", "Установка моделей") in search("своя папка")
+        assert ("Q8_0 · 8,0 ГБ  — рекомендую", "Установка моделей") in search("Q8_0")
+        hit = next(i for i in items_below(found) if i.objectName() == "settingsHit"
+                   and i.property("text").startswith("Q8_0"))  # fmt: skip
+        click(window, hit)  # the page, at the row, lit for a moment
+        row = next(r for r in rows_ if r.property("title").startswith("Q8_0"))
+        wait_until(lambda: row.property("lit"))
+        assert sheet.property("opened") and view.repoName == view.found[0]["repo"]
+        assert quick.warnings == []
+    finally:
+        quick.close()
