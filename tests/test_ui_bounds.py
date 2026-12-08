@@ -223,6 +223,38 @@ def test_the_machine_at_the_bottom_of_the_navigator_keeps_its_words_inside(long_
     assert box(button).right() <= box(card).right()
 
 
+def test_the_machines_memory_line_is_whole_in_the_narrowest_navigator(qapp):  # noqa: F811
+    """Д3.1б (the shots of 2026-12-08, З32): the memory line under the model ended «GPU 5 % · 4…» even at the
+    navigator's usual width. Video memory and Windows' memory are said whole in the narrowest navigator, the largest
+    numbers too; the graphics' load and heat are in the card's tooltip, with the hub's word on it all."""
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy and app.status.get("loaded") == ["coder"])
+        full = {**T.STATUS, "gpu": {**T.STATUS["gpu"], "vram_used_mib": 16300, "util_pct": 100, "temp_c": 87},
+                "memory": {**T.STATUS["memory"], "commit_used_gib": 127.0, "commit_limit_gib": 128.0}}  # fmt: skip
+        T.send(app, "system.status", full)
+        quick.window.show()
+        card = item_named(quick.window.contentItem(), "loadedModelCard")
+        memory = item_named(card, "machineMemory")
+        for width in (app.sidebarMin, 264):
+            app.set_sidebar_width_of(app.mode, width)
+            settle(quick)
+            assert item_named(quick.window.contentItem(), "sidebar").width() == width
+            said = memory.property("text")
+            assert said.startswith("VRAM 15.9/16.0 ГБ") and "127/128 ГБ" in said, said
+            assert not memory.property("truncated"), (width, said)
+            assert ink(memory).right() <= box(card).right() - 8 and box(memory).bottom() <= box(card).bottom() - 8
+            assert ("\n" in said) == (width == app.sidebarMin)  # narrowest: one under the other; the usual: a line
+        assert "100%" in app.status["details"] and "87°C" in app.status["details"]  # the card's tooltip says them
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
 def test_the_search_box_stays_clear_of_the_buttons_in_the_title_bar(long_named):
     """And the capsule (Д3.2) between the title and the search: the long title gives way to it."""
     quick, _ = long_named

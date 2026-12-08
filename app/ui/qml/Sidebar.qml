@@ -544,7 +544,7 @@ Glass {
             readonly property bool loaded: (App.status.loaded || []).length > 0
             visible: (App.status.local || "") !== ""
             width: parent.width
-            height: 60
+            height: memoryLine.y + memoryLine.height + 10  // 60; a line more where the memory takes two (Д3.1б)
             radius: Theme.radius.lg
             color: "transparent"
             border.color: Theme.p.hairline
@@ -570,16 +570,26 @@ Glass {
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.sm
             }
+            // video memory and Windows' memory, each whole (Design.md, Д3.1б: «GPU 5 % · 4…» was cut even at the
+            // navigator's usual width): side by side where they fit, else one under the other; the graphics' load and
+            // heat - the card's tooltip says them
+            TextMetrics {
+                id: oneLine
+                font: memoryLine.font
+                text: memoryLine.parts.join(" · ")
+            }
             Text {
+                id: memoryLine
                 objectName: "machineMemory"
+                readonly property var parts: [
+                    App.status.vramText && App.status.vramText !== "—" ? "VRAM " + App.status.vramText : "",
+                    App.status.commitText && App.status.commitText !== "—" ? qsTr("Память %1").arg(App.status.commitText) : ""
+                ].filter(s => s !== "")
                 x: 10  // from the card's edge, under the mark too: the whole line in the usual width
                 y: 36
                 width: parent.width - x - 10
                 elide: Text.ElideRight
-                text: [App.status.vramText && App.status.vramText !== "—" ? "VRAM " + App.status.vramText : "",
-                       App.status.commitText && App.status.commitText !== "—"
-                       ? qsTr("Память %1").arg(App.status.commitText) : "",
-                       App.status.gpu || ""].filter(s => s !== "").join(" · ")
+                text: parts.join(oneLine.advanceWidth <= width ? " · " : "\n")
                 color: App.status.commitWarn ? Theme.p.warn : Theme.p.faint
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.xs
