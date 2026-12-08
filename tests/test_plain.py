@@ -191,6 +191,8 @@ def test_the_hubs_refusals_in_plain_words():
     assert plain("Не вышло: llama-swap: HTTP 502: CUDA error: out of memory") == "Не вышло: не хватает памяти"
     assert plain("Не вышло (llama.cpp: что-то новое)") == "Не вышло (движок сообщил об ошибке)"
     assert plain("хаб не отвечает (ReadTimeout)") == "хаб не отвечает (ReadTimeout)"  # nothing of the engine's
+    server = "Неверная конфигурация MCP-сервера «files»: нет command"  # «конфигурация» is not the engine's file
+    assert plain(server) == server
     i18n.set_language("en")
     try:  # the hub's English: the same rules
         engine = "the engine did not accept the new settings — the earlier ones are back"

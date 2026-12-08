@@ -200,9 +200,11 @@ def explain(text: str) -> tuple[str, str] | None:
 
 
 # (193б) the engine's programs and its settings file by name - the developers' words, not the person's («the config
-# is back»: the English of the tuning's «конфиг возвращён», the one hub text that says only that)
+# is back»: the English of the tuning's «конфиг возвращён», the one hub text that says only that). «конфиг», not
+# «конфигурация»: a model's or a server's words about its configuration are not the engine's file
 DEVELOPMENT = re.compile(
-    r"(?i)llama-swap|llama\.cpp|llama-bench|llama-server|sd-server|config\.yaml|конфиг|the config is back"  # i18n: keep
+    r"(?i)llama-swap|llama\.cpp|llama-bench|llama-server|sd-server|config\.yaml|конфиг(?!ур)"  # i18n: keep
+    r"|the config is back"
 )
 # the hub's own refusals that say them (the hub's keys, as it writes them), and what a person reads for each: the
 # engine, its settings file, the speed's measure; a model's id, a path, the program's own words stay in the hub's text.

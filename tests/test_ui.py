@@ -21895,8 +21895,10 @@ def test_the_window_says_the_hubs_refusals_in_plain_words(qapp):
     feed's «Поставлен ripgrep 14.1.1» and a chat's error in llama-swap's words; the sidebar's and the check's «порт 8080
     занят: strata.exe (pid 4242, C:\\…)». Now each line says it in AFO's words - «движок», «файл настроек движка»,
     «замер скорости», «место движка занято другой программой» - and the hub's own words, the file, the port, the path
-    wait under «Подробнее». The hub's real texts: its keys, its launch view, its check line."""
-    from PySide6.QtCore import Q_ARG, QMetaObject, QObject
+    wait under «Подробнее» - the mouse's and the keys'. The hub's real texts: its keys, its launch view, its check
+    line."""
+    from PySide6.QtCore import Q_ARG, QMetaObject, QObject, Qt
+    from PySide6.QtTest import QTest
 
     from app.ui.main import QuickApp
     from common.i18n import tr
@@ -21994,6 +21996,13 @@ def test_the_window_says_the_hubs_refusals_in_plain_words(qapp):
         assert said(seen(sheet)) == []
         assert more_of(sheet, "launchStatus") == refused  # the hub's own words, whole
         assert more_of(sheet, "tuneText") == measured and more_of(sheet, "specText") == drafted
+        # the keys reach «Подробнее» too, as FoldNote's (З32: what only the mouse finds): Space folds it again
+        spec = item_named(sheet, "specText").parentItem()
+        more = item_named(spec, "saidMore")
+        assert more.property("activeFocusOnTab")
+        more.forceActiveFocus()
+        QTest.keyClick(window, Qt.Key.Key_Space)
+        wait_until(lambda: not item_named(spec, "saidMoreText").isVisible())
         assert app.flashText == "" or said([app.flashText]) == []
 
         # a one-line command (the hub's own launch view): the engine's file by its name under «Подробнее»
