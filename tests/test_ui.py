@@ -21765,3 +21765,114 @@ def test_typing_in_the_studio_reads_nothing_of_the_director(qapp):
         assert quick.warnings == []
     finally:
         quick.close()
+
+
+def test_typing_in_the_directors_own_form_reads_the_form_alone(qapp):
+    """Design.md, Д9.7: «Режиссёр»'s own form rang its whole `changed` - each letter typed in the film's idea re-read
+    all of «Режиссёр» (its menus, its cards, its sound: some 140 getters a letter) and built its scenes' cards anew,
+    and the capsule read the film's state at each. Now the form has a signal of its own: a letter re-reads the idea
+    and «Собрать сценарий»'s state, nothing else - and the button still follows the idea (none: it cannot be pressed),
+    the hub still gets the idea typed. The music's words, typed in «Звук фильма…», read nothing while typed and go to
+    the hub when the sheet closes; a film not begun keeps them, its sheet's closing re-reads the form alone. Real QML,
+    real key presses and clicks, no screen."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        client = FakeClient()
+        client.visual_videos = [{"model_id": "ltx", "name": "LTX-2.5", "tier": "video", "size": 768, "steps": 8,
+                                 "cfg": 1.0, "modes": ["text", "picture", "frames"],
+                                 "clip": {"fps": 24, "step": 8}}]  # fmt: skip
+        for program in client.program_list:
+            program["fresh"] = False  # the question about a new program would cover the Studio's top
+        film = {"id": "f1", "idea": "Ролик о латунной лампе", "seconds": 15, "shape": "wide", "photo": "",
+                "director": "llama-swap/coder", "model_id": "ltx", "status": "ready", "error": "", "file": "",
+                "fade": 0.0, "tokens": 0, "cost_usd": 0.0, "checks": True, "checking": 0, "sound": True, "voice": "",
+                "music": "made", "music_words": "", "music_file": "", "updated_at": "2026-12-08T10:01:00.000Z",
+                "scenes": film_scenes("new", "new", "new", "new")}  # fmt: skip
+        client.films_list[:] = [film]
+        app.attach(client, start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        films = app.film_view
+        app.visual_view.open("")
+        app.openUi("draw")
+        window.resize(1400, 900)
+        window.show()
+        studio = window.findChild(QObject, "studioView")
+        wait_until(lambda: not app.bg.busy and films.available)
+        films.load()
+        films.setKind("director")
+        wait_until(lambda: not app.bg.busy and films.hasFilm and len(films.scenes) == 4)
+        window.grabWindow()
+        director = item_named(studio, "directorView")
+        write, idea = item_named(director, "filmWrite"), item_named(director, "filmIdea")
+        assert director.property("visible") and write.property("text") == "Переписать сценарий"
+        letters = "foxinthesnowatsunset"
+        keys = [getattr(Qt.Key, f"Key_{letter.upper()}") for letter in letters]
+        # the form's own: the idea (read by its field and by its field's own check), the music's words, the button's
+        # state - and what `canWrite` asks itself: the film's state, who writes the script
+        form = {"Film.idea", "Film.musicWords", "Film.canWrite", "Film.state", "Film.busy", "Film.hasFilm",
+                "Film.director"}  # fmt: skip
+
+        click(window, idea)
+        QTest.keyClick(window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        QTest.keyClick(window, Qt.Key.Key_Backspace)
+        assert films.idea == "" and not films.canWrite and not write.property("enabled")  # no idea: not pressed
+        read, capsule = director_read(lambda: [QTest.keyClick(window, key) for key in keys])
+        assert films.idea == letters and idea.property("text") == letters
+        assert write.property("enabled")  # the button follows the idea
+        # on the old code: 2 840 reads for 20 letters (every menu, the cards, the sound), the cards built 20 times
+        assert "FilmView._sync_cards" not in read and set(read) <= form, read
+        assert sum(read.values()) <= 7 * len(letters), read
+        assert not capsule, capsule  # nor the capsule: it hears the film's changes, not its form's
+
+        click(window, item_named(director, "filmAdded"))  # «Звук фильма…»: the music by its description
+        sheet = window.findChild(QObject, "soundSheet")
+        wait_until(lambda: sheet.property("opened"))
+        window.grabWindow()
+        words = item_named(window.contentItem(), "filmMusicWords") or window.findChild(QObject, "filmMusicWords")
+        done = item_named(window.contentItem(), "soundDone") or window.findChild(QObject, "soundDone")
+        assert words.property("visible")
+        click(window, words)
+        read, capsule = director_read(lambda: [QTest.keyClick(window, key) for key in keys])
+        assert words.property("text") == letters and not read and not capsule, (read, capsule)
+        click(window, done)  # «Готово»: the words go to the hub
+        wait_until(lambda: not sheet.property("opened") and not app.bg.busy)
+        assert client.film_calls == [("update", "f1", {"music_words": letters})] and films.musicWords == letters
+
+        click(window, write)  # «Переписать сценарий»: the idea typed goes to the hub
+        wait_until(lambda: not app.bg.busy and client.film_calls[-1] == ("write", "f1"))
+        assert client.film_calls[-2] == ("update", "f1", {"idea": letters})
+        assert write.property("enabled") and write.property("text") == "Стоп"
+
+        # a film not begun: the music's words are kept for «Собрать сценарий» - the sheet's closing re-reads the form
+        send(app, "film.changed", {"film": {**client.films_list[0], "status": "ready",
+                                            "updated_at": "2026-12-08T10:05:00.000Z"}})  # fmt: skip
+        films.pick("")
+        window.grabWindow()
+        assert not films.hasFilm and films.idea == "" and not write.property("enabled")
+        calls = len(client.film_calls)
+        click(window, item_named(director, "filmAdded"))
+        wait_until(lambda: sheet.property("opened"))
+        window.grabWindow()
+        click(window, item_saying(item_named(window.contentItem(), "filmMusic")
+                                  or window.findChild(QObject, "filmMusic"), "По описанию"))  # fmt: skip
+        window.grabWindow()
+        assert films.music == "made" and words.property("visible") and words.property("text") == ""
+        click(window, words)
+        read, capsule = director_read(lambda: [QTest.keyClick(window, key) for key in keys[:5]])
+        assert words.property("text") == letters[:5] and not read and not capsule, (read, capsule)
+        read, capsule = director_read(lambda: click(window, done))
+        assert not sheet.property("opened") and films.musicWords == letters[:5]
+        assert "FilmView._sync_cards" not in read and set(read) <= form and not capsule, (read, capsule)
+        assert len(client.film_calls) == calls  # kept here until the film is begun
+        click(window, item_named(director, "filmAdded"))  # opened again: the words kept
+        wait_until(lambda: sheet.property("opened"))
+        assert words.property("text") == letters[:5]
+        assert quick.warnings == []
+    finally:
+        quick.close()

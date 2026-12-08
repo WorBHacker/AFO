@@ -8,7 +8,8 @@ narrator's line.
 
 The hub does it all (hub/director.py): this asks and shows. A film's changes come with `film.changed`. A scene's clip
 is a video of the Studio's: its step, its time and its MP4 for the player are the Studio view's
-(app/ui/visual_view.py), whose jobs' and video models' changes are this view's too - not its form's (Д9.6).
+(app/ui/visual_view.py), whose jobs' and video models' changes are this view's too - not its form's (Д9.6). This
+view's own form - its idea typed letter by letter, the music's words - rings its own signal, not the whole view (Д9.7).
 """
 
 from __future__ import annotations
@@ -67,6 +68,11 @@ class FilmView(QObject):
     # a scene's step re-reads those, not the whole «Режиссёр» (its menus, its cards, its sound). Every `changed` rings
     # it too: they read the film's state as well
     progressChanged = Signal()
+    # (Design.md, Д9.7) the form's own fields - the film's idea, typed letter by letter, the music's words - and what
+    # only they change, whether «Собрать сценарий» may be pressed, alone: a letter re-reads those, not the whole
+    # «Режиссёр» (some 140 getters a letter, its scenes' cards built anew). Every `changed` rings it too: a film
+    # opened brings its own idea, and `canWrite` reads the film's state and who writes the script
+    formChanged = Signal()
 
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -81,6 +87,7 @@ class FilmView(QObject):
         app.modelChanged.connect(self.changed.emit)  # the models that may write the script
         self.changed.connect(self._sync_cards)
         self.changed.connect(self.progressChanged)
+        self.changed.connect(self.formChanged)
         # (step О5 б) the improved videos' rows change in place: a list handed to the view whole made every row anew
         # at each step of the Studio's queue
         self.improved_model = RowModel(self, ITEM_ROLES)
@@ -127,7 +134,7 @@ class FilmView(QObject):
     def kind(self) -> str:
         return self._kind if self.available else "manual"
 
-    @Property(str, notify=changed)
+    @Property(str, notify=formChanged)
     def idea(self) -> str:
         return self._idea
 
@@ -193,7 +200,7 @@ class FilmView(QObject):
         """draft, writing, ready, filming, joining; "" - a film not begun."""
         return self._film.get("status", "")
 
-    @Property(bool, notify=changed)
+    @Property(bool, notify=formChanged)
     def canWrite(self) -> bool:
         return bool(self._idea.strip()) and not self.busy and bool(self._writer())
 
@@ -354,7 +361,7 @@ class FilmView(QObject):
         """The film's music: "" - none, "made" - by its description, "file" - the user's own."""
         return self._film.get("music") or "" if self.hasFilm else self._music
 
-    @Property(str, notify=changed)
+    @Property(str, notify=formChanged)
     def musicWords(self) -> str:
         return self._film.get("music_words") or "" if self.hasFilm else self._music_words
 
@@ -784,8 +791,10 @@ class FilmView(QObject):
 
     @Slot(str)
     def setIdea(self, idea: str) -> None:
-        self._idea = idea
-        self.changed.emit()
+        """The film's idea, at each letter typed: the form's own (Д9.7) - the rest of «Режиссёр» does not read it."""
+        if idea != self._idea:
+            self._idea = idea
+            self.formChanged.emit()
 
     @Slot(str)
     def setLength(self, length: str) -> None:
@@ -872,6 +881,9 @@ class FilmView(QObject):
             self.app.flash(said, error=True, ms=6000)
             return
         self._music_words = words
+        if not self.hasFilm:  # kept for «Собрать сценарий»: the form's own (Д9.7), nothing else shows the words
+            self.formChanged.emit()
+            return
         self._added({"music_words": words}, N_("Описание музыки не сохранить: {error}"))
 
     @Slot(str)
