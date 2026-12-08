@@ -517,6 +517,12 @@ def with_hint(error: str) -> str:
     return f"{said}\n{usual[1]}" if usual and usual[1] not in said else said
 
 
+def hub_said(error: str) -> str:
+    """An install's failure as the hub said it, for the card's «Подробнее» - when the card says it in other words
+    (DirectorIssues 193: «llama-swap не принял новую модель (…) — конфиг возвращён»); else ''."""
+    return error if error and plain(error) != error else ""
+
+
 def trial_text(job: dict[str, Any]) -> str:
     trial = job.get("trial") or {}
     if trial.get("skipped"):  # «llama-swap не отвечает — …»: as the engine (193б)
@@ -607,6 +613,8 @@ def job_rows(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
              "statusWords": tr(LOST) if j.get("lost") else status_words(j["status"]),
              "percent": j.get("percent") or 0.0, "progress": progress_text(j),
              "error": tr(LOST_WHY) if j.get("lost") else with_hint(j.get("error") or ""), "trial": trial_text(j),
+             # the hub's own words of a refusal the card says plainly - under its «Подробнее» (DirectorIssues 193)
+             "errorMore": "" if j.get("lost") else hub_said(j.get("error") or ""),
              "live": j["status"] in LIVE, "file": (file := job_file(j)), "actions": job_actions(j, file),
              "advice": advice_of(j)}
             for j in jobs if j["status"] != "removed"]  # fmt: skip

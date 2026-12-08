@@ -1107,6 +1107,26 @@ SettingsPage {  // a page of the settings window, an arrow back to its section (
                 // did not lie on the graphics card whole (0.1.16 step 11б), however it came
                 FoldNote { objectName: "jobAdvice"; visible: text !== ""; text: job.row.advice; color: Theme.p.warn }
                 Note { visible: job.row.error !== ""; text: job.row.error; color: Theme.p.error }
+                // the hub's own words of a refusal said plainly above (DirectorIssues 193): for whoever helps
+                MoreLink {
+                    id: jobMore
+                    objectName: "jobMore"
+                    property bool shown: false
+                    visible: job.row.errorMore !== ""
+                    open: shown
+                    onToggled: shown = !shown
+                }
+                Text {
+                    objectName: "jobMoreText"
+                    visible: jobMore.visible && jobMore.shown
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    text: job.row.errorMore
+                    color: Theme.p.muted
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.sm
+                    lineHeight: 1.15
+                }
                 Row {
                     spacing: Theme.gap.md
                     Repeater {

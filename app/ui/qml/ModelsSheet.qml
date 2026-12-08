@@ -129,31 +129,11 @@ SettingsPage {
                 font.family: Theme.uiFont
                 font.pixelSize: said.size
             }
-            Text {  // the mouse's and the keys': Tab reaches it, Space or Enter opens it - as FoldNote's (Д4.6, З32)
+            MoreLink {  // the mouse's and the keys' (Д4.6б)
                 objectName: "saidMore"
                 visible: said.detail !== ""
-                activeFocusOnTab: visible
-                Accessible.role: Accessible.Button
-                Accessible.name: text
-                Keys.onPressed: (event) => {
-                    if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                        said.detailShown = !said.detailShown
-                        event.accepted = true
-                    }
-                }
-                text: said.detailShown ? qsTr("Скрыть") : qsTr("Подробнее")
-                color: saidMoreMouse.containsMouse ? Theme.p.accent_hover : Theme.p.link
-                font.family: Theme.uiFont
-                font.pixelSize: Theme.font.sm
-                font.underline: activeFocus
-                MouseArea {
-                    id: saidMoreMouse
-                    anchors.fill: parent
-                    anchors.margins: -4
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: said.detailShown = !said.detailShown
-                }
+                open: said.detailShown
+                onToggled: said.detailShown = !said.detailShown
             }
             Text {
                 objectName: "saidMoreText"

@@ -22028,6 +22028,14 @@ def test_the_window_says_the_hubs_refusals_in_plain_words(qapp):
                                                     "возвращены")  # fmt: skip
         lines = seen(sheet)
         assert "движок не принял новую модель — прежние настройки возвращены" in lines and said(lines) == []
+        # the hub's own words under the card's «Подробнее», the keys' as the mouse's (Д4.6б)
+        more = item_named(sheet, "jobMore")
+        assert more.isVisible() and more.property("activeFocusOnTab")
+        more.forceActiveFocus()
+        QTest.keyClick(window, Qt.Key.Key_Space)
+        whole = item_named(sheet, "jobMoreText")
+        wait_until(lambda: whole.isVisible())
+        assert whole.property("text") == lost
         shut(sheet)
 
         # a flash of the controller's: the hub's refusal in it, the log keeps it whole
@@ -22369,6 +22377,53 @@ def test_a_downloads_step_changes_its_one_card_and_row_in_place(qapp):
         wait_until(lambda: (window.grabWindow(), not sheet.property("opened"))[1])
         assert stepped(8_000_000_000) == []
         assert view.jobs[0]["percent"] == 93.1 and round(listed(app)["install"]["percent"], 1) == 93.1
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_a_settings_rows_more_opens_by_the_keys_as_by_the_mouse(qapp):
+    """Design.md, Д4.6б: a settings row's «Подробнее» (SettingRow) opened by the mouse alone - Tab went past it, the
+    longer word under it was not there for the keys or a screen reader (З32: what only the mouse finds), while
+    FoldNote's «Подробнее» took the keys since Д4.6. Now one MoreLink for both: Tab reaches it, Space opens the word,
+    Enter folds it, a click still does; it says «Скрыть» while open and is a button to a reader. Real QML, real key
+    presses, no screen."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtTest import QTest
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1200, 800)
+        window.show()
+        app.openUi("settings-look")
+        settings = window.findChild(QObject, "settingsWindow")
+        wait_until(lambda: settings.property("opened"))
+        window.grabWindow()
+        links = [i for i in items_below(settings.property("contentItem"))
+                 if i.objectName() == "rowMore" and i.isVisible()]  # fmt: skip
+        assert links, "no row with «Подробнее» on «Вид»"
+        link = links[0]
+        whole = item_named(link.parentItem().parentItem(), "rowMoreText")
+        assert link.property("text") == "Подробнее" and not whole.isVisible()
+
+        for _ in range(60):  # Tab after Tab from where the window put the focus: «Подробнее» is one of its stops
+            if link.hasActiveFocus():
+                break
+            QTest.keyClick(window, Qt.Key.Key_Tab)
+        assert link.hasActiveFocus(), "Tab never reached «Подробнее»"  # the old: a Text and a MouseArea, no stop
+        QTest.keyClick(window, Qt.Key.Key_Space)
+        wait_until(lambda: whole.isVisible())
+        assert link.property("text") == "Скрыть" and whole.property("text")
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        wait_until(lambda: not whole.isVisible())
+        assert link.property("text") == "Подробнее"
+        click(window, link)  # the mouse as before
+        wait_until(lambda: whole.isVisible())
         assert quick.warnings == []
     finally:
         quick.close()

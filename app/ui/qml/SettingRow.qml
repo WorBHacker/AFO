@@ -79,23 +79,13 @@ Item {
                 font.family: Theme.uiFont
                 font.pixelSize: Theme.font.sm
             }
-            Text {
+            MoreLink {  // the keys' too (Д4.6б)
                 id: moreLink
                 objectName: "rowMore"
                 x: row.hint !== "" ? hintLine.width + 8 : 0
                 visible: row.more !== ""
-                text: row.moreShown ? qsTr("Скрыть") : qsTr("Подробнее")
-                color: moreMouse.containsMouse ? Theme.p.accent_hover : Theme.p.link
-                font.family: Theme.uiFont
-                font.pixelSize: Theme.font.sm
-                MouseArea {
-                    id: moreMouse
-                    anchors.fill: parent
-                    anchors.margins: -4
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: row.moreShown = !row.moreShown
-                }
+                open: row.moreShown
+                onToggled: row.moreShown = !row.moreShown
             }
         }
         Text {

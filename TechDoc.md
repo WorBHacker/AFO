@@ -511,6 +511,7 @@
 - `app/ui/qml/McpSection.qml` — раздел MCP-серверов
 - `app/ui/qml/MemorySheet.qml` — окно памяти агента (по центру, широкое, Д3.4)
 - `app/ui/qml/MenuPopup.qml` — маленькое меню
+- `app/ui/qml/MoreLink.qml` — «Подробнее» / «Скрыть» под строкой: мышь и клавиши (Tab, пробел, Enter), Д4.6б
 - `app/ui/qml/ModelsSheet.qml` — страница настроек: настройка моделей («Модели», Д2.4)
 - `app/ui/qml/NewProgramPopup.qml` — вопрос о новой программе, под капсулой (Д3.5)
 - `app/ui/qml/OnOff.qml` — единственный выключатель окна (Д0.3а): дорожка с ползунком и название; положение —
