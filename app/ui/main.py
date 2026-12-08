@@ -21,7 +21,7 @@ from app.hub_client import HubError
 from common import crashes
 from common.paths import DataPaths
 
-from . import snap, video_surface
+from . import mac_window, snap, video_surface
 from .computer_view import install_stop_key, keep_frame_shown
 from .controller import Controller
 from .ground import Frost, GroundProvider
@@ -122,6 +122,10 @@ class QuickApp:
             str(self.settings.value("ui/theme", "system")), str(self.settings.value("ui/motion", "system"))
         )
         self.controller = Controller(paths, self.settings, self.theme)
+        # a Mac's own glass (Д8.4, a trial in app.ini): on Metal only; the window needs its alpha before it exists
+        self.theme.system_glass = self.theme.effects and mac_window.wants_system_glass(self.settings)
+        if self.theme.system_glass:
+            QQuickWindow.setDefaultAlphaBuffer(True)
         video_surface.register()  # a video's picture, drawn by the CPU (48.12.7)
         self.engine = QQmlApplicationEngine()
         self.warnings: list[str] = []
@@ -192,6 +196,10 @@ class QuickApp:
         native_frame_touches(self.window)
         self.snap = snap.install(app, self.window)  # Windows' snapping to edges and corners, Win+arrows
         keep_frame_shown(self.window)  # a Mac: the frame stays while another program is in front (M5.3а)
+        mac_window.unify(self.window)  # a Mac: its traffic lights in the middle of a title as tall as the bars (Д8.2)
+        if self.theme.system_glass:
+            mac_window.system_glass(self.window)
+        self.menu_bar = mac_window.menu_bar(self._settings_asked, self.quit_all)  # a Mac's «Настройки… ⌘,», ⌘Q
         self.stop_key = install_stop_key(app, self.window, self.controller.computer_view)  # Ctrl+Alt+End, ⌃⌥⌘. (D41)
         self._maximize = restore_geometry(self.window, self.settings, show=not hidden) and hidden
         self.controller.transfer_view.use_window(self.maximized, self.maximize)  # «окно во весь экран» (Н66)
@@ -294,6 +302,11 @@ class QuickApp:
         except HubError as exc:
             log.warning("«Выход»: the hub did not stop: %s", exc)
 
+    def _settings_asked(self) -> None:
+        """The menu bar's «Настройки…» (a Mac, ⌘,): the window forward with its settings."""
+        self.show_window()
+        self.controller.openUi("settings")
+
     def asked(self, word: str) -> None:
         """A second start's word (app/single.py): "show" - the window forward; "tray" (Windows' login) - nothing."""
         if word == "show":
@@ -330,6 +343,9 @@ class QuickApp:
         self.notifier.close()
         if sys.platform == "darwin" and self.stop_key is not None:
             self.stop_key.close()  # a Mac's hot key given back
+        if self.menu_bar is not None:  # its actions call this window's: they go with it
+            self.menu_bar.deleteLater()
+            self.menu_bar = None
         if self.single is not None:
             self.single.close()
             self.single = None

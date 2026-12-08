@@ -14,8 +14,11 @@ Window {
     minimumHeight: 560
     visible: !StartHidden  // started in the tray (43.1): the window comes when asked
     title: "AFO"
-    color: Theme.p.window
-    flags: Qt.Window | Qt.FramelessWindowHint
+    color: Theme.systemGlass ? "transparent" : Theme.p.window  // a Mac's own glass under it (Д8.4)
+    // a Mac (Design.md, Д8.2, З28): AppKit's title with its traffic lights, the content under it - its height and
+    // the lights' place are app/ui/mac_window.py's; Windows: no frame, the window's own buttons and edges
+    readonly property bool mac: Qt.platform.os === "osx"
+    flags: mac ? Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : Qt.Window | Qt.FramelessWindowHint
 
     readonly property bool maximized: visibility === Window.Maximized
 
@@ -51,7 +54,10 @@ Window {
         Image {
             id: ground
             objectName: "ground"
-            anchors.fill: parent
+            // a Mac's own glass (Д8.4): not under the navigator - the desktop shows through it
+            x: Theme.systemGlass ? sidebar.width : 0
+            width: parent.width - x
+            height: parent.height
             property size madeFor
             source: madeFor.width > 0 ? "image://ground/" + (Theme.dark ? "dark" : "light") : ""
             sourceSize: madeFor
@@ -427,7 +433,7 @@ Window {
     Shortcut { sequence: "Ctrl+Shift+A"; onActivated: waitingPopup.open() }
     Shortcut { sequence: "Ctrl+Shift+G"; onActivated: agentsSheet.open() }
     Shortcut { sequence: "Ctrl+Shift+K"; onActivated: connectionsSheet.open() }
-    Shortcut { sequence: "Ctrl+,"; onActivated: settingsWindow.showSettings() }
+    Shortcut { sequence: "Ctrl+,"; enabled: !root.mac; onActivated: settingsWindow.showSettings() }  // a Mac: the menu bar's ⌘,
     Shortcut { sequence: "F2"; enabled: App.currentId !== ""; onActivated: renameDialog.openFor(App.currentId) }
     Shortcut { sequence: "Ctrl+Shift+U"; onActivated: App.unloadLocal() }
 
@@ -435,6 +441,7 @@ Window {
 
     component Edge: MouseArea {
         property int edges
+        visible: !root.mac  // a Mac's window is resized by AppKit's own edges
         enabled: !root.maximized
         hoverEnabled: true
         onPressed: root.startSystemResize(edges)

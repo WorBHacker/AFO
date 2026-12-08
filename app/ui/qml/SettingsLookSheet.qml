@@ -53,7 +53,7 @@ SettingsPage {
         SettingRow {
             title: qsTr("Движение")
             hint: qsTr("Плавные переходы меню и окон")
-            more: Qt.platform.os === "osx" ? qsTr("«Как в системе» на Mac — с движением.")
+            more: Qt.platform.os === "osx" ? qsTr("«Как в системе» — как в macOS: «Универсальный доступ → Дисплей → Уменьшить движение».")
                                              : qsTr("«Как в системе» — как в Windows: «Специальные возможности → Визуальные эффекты → Анимация в Windows».")
             Segmented {
                 objectName: "motion"

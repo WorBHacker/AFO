@@ -1,6 +1,6 @@
 import QtQuick
 
-// A keyboard hint: "Ctrl N".
+// A keyboard hint: "Ctrl N" - "⌘N" on a Mac (Design.md, Д8.2, З29).
 Rectangle {
     property string text
     implicitWidth: label.implicitWidth + 12
@@ -11,7 +11,7 @@ Rectangle {
     Text {
         id: label
         anchors.centerIn: parent
-        text: parent.text
+        text: Theme.keys(parent.text)
         color: Theme.p.muted
         font.family: Theme.uiFont
         font.pixelSize: Theme.font.xs

@@ -2654,6 +2654,12 @@ def test_moves_follow_the_rule_and_stand_still_where_less_motion_is_asked(qapp):
     assert [moving.move.property(n) for n in names] == [120, 200, 320] and not moving.property("still")
     assert [still.move.property(n) for n in names] == [0, 0, 0] and still.property("still")
     assert Theme("dark").property("still") == (not theme_module.system_animates())  # this computer's own setting
+    if sys.platform == "darwin":  # a Mac's «Уменьшить движение» (Д8): as the system's own defaults say it
+        import subprocess
+
+        said = subprocess.run(["defaults", "read", "com.apple.universalaccess", "reduceMotion"], capture_output=True,
+                              text=True).stdout.strip()  # fmt: skip
+        assert theme_module.system_animates() is (said != "1")
     for setting, at_once in (("off", True), ("on", False)):
         paths = data_paths().ensure()
         ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
@@ -4505,7 +4511,11 @@ def test_a_switch_goes_back_when_the_hub_did_not_take_it(qapp):
         app.attach(Refusing(), start_events=False)
         wait_until(lambda: not app.bg.busy and app.autostart and app.gpu_view.available)
         for ui, name, switches in (
-            ("settings-startup", "settingsStartup", ("autostartLogin", "autostartLlamaSwap", "gpuOn")),
+            (
+                "settings-startup",
+                "settingsStartup",
+                ("autostartLogin", "autostartLlamaSwap") + (() if sys.platform == "darwin" else ("gpuOn",)),
+            ),  # a Mac has no card to give (M2.3)
         ):  # one page since Д2.3
             sheet = quick.window.findChild(QObject, name)
             app.openUi(ui)
@@ -9691,6 +9701,111 @@ def test_the_theme_that_follows_the_system_is_named_after_the_system_the_window_
         qapp.removeTranslator(catalog)
 
 
+def test_a_macs_window_has_its_traffic_lights_on_the_left_and_says_its_keys_with_cmd(qapp):
+    """Design.md, Д8.2 (З28, З29): on a Mac the window had Windows' buttons on the right of its own title and said
+    «Ctrl K», «Ctrl N» - while Qt already takes Ctrl for ⌘ there. Now a Mac's window is AppKit's: its content under the
+    title, the traffic lights on the left (the navigator's brand row after them), no buttons of the window's own and no
+    edges of its own; every word about keys says ⌘ - the title's search, the navigator's «новый чат», the palette's
+    keys. Windows keeps its frameless window, its buttons and Ctrl. The words themselves: the modifiers in a Mac's
+    order, ↩ for Enter."""
+    from PySide6.QtCore import QObject
+
+    from app.ui.mac_window import mac_keys
+    from app.ui.main import QuickApp
+
+    assert mac_keys("Поиск и команды (Ctrl+K)") == "Поиск и команды (⌘K)"
+    assert [mac_keys(k) for k in ("Ctrl N", "Ctrl Shift A", "Ctrl+Alt+Enter", "Ctrl ,", "Ctrl Shift `")] == [
+        "⌘N", "⇧⌘A", "⌥⌘↩", "⌘,", "⇧⌘`"]  # fmt: skip
+    assert mac_keys("Ctrl+click: к определению") == "Ctrl+click: к определению"  # a word, not a key
+    mac = sys.platform == "darwin"
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app = quick.controller
+        app.attach(FakeClient(), start_events=False)
+        window = quick.window
+        flags = window.flags()
+        assert bool(flags & Qt.WindowType.FramelessWindowHint) is not mac
+        assert bool(flags & Qt.WindowType.NoTitleBarBackgroundHint) is mac
+        assert window.findChild(QObject, "titleButtons").property("visible") is not mac
+        assert window.findChild(QObject, "brandRow").property("x") == (86 if mac else 16)  # after the lights (19-73)
+        edges = [i for i in window.contentItem().childItems() if i.metaObject().className().startswith("Edge")]
+        assert len(edges) == 8 and all(e.isVisible() is not mac for e in edges)
+        window.resize(1440, 900)  # the title's search roomy enough to say its key
+        wait_until(lambda: window.findChild(QObject, "titleSearch").property("width") >= 190)
+        quick.window.grabWindow()
+        said = [
+            i.property("text")
+            for i in items_below(window.contentItem())
+            if i.isVisible() and i.metaObject().className() == "QQuickText" and i.property("text")
+        ]  # what is read
+        assert ("⌘K" in said and "⌘N" in said) if mac else ("Ctrl K" in said and "Ctrl N" in said), str(said)
+        assert not mac or not [t for t in said if "Ctrl" in t], said
+        tip = window.findChild(QObject, "titleSearch").property("ToolTip")
+        assert tip is None or "Ctrl" not in str(tip.property("text")) or not mac
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+MAC_TITLE = """
+import json, os, sys, time
+os.environ["QT_QPA_PLATFORM"] = "cocoa"  # AppKit's own window: the tests' Qt is offscreen
+from PySide6.QtCore import QObject
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QApplication
+from app.ui import graphics, mac_window
+graphics.use(graphics.Drawing("cpu", why="the test"))
+app = QApplication([])
+from app.ui.main import QuickApp
+from common.paths import data_paths
+quick = QuickApp(app, data_paths().ensure(), connect=False, hidden=True)
+window = quick.window
+window.setOpacity(0.0)  # seen by nobody, laid out all the same
+window.show()
+
+
+def pump(seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.01)
+
+
+pump(1.0)
+actions = {a.objectName(): a for a in quick.menu_bar.findChildren(QAction) if a.objectName()}
+settings = window.findChild(QObject, "settingsWindow")
+actions["macSettings"].trigger()
+pump(1.0)
+said = {"platform": app.platformName(), "lights": mac_window.lights(window),
+        "brand": window.findChild(QObject, "brandRow").property("x"),
+        "menu": {name: [a.text(), a.menuRole().name, a.shortcut().toString()] for name, a in actions.items()},
+        "settings": settings.property("opened"), "warnings": quick.warnings}
+quick.close()
+print(json.dumps(said))
+"""
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's AppKit window")
+def test_a_macs_traffic_lights_stand_in_the_middle_of_its_title_and_its_menu_opens_the_settings():
+    """Design.md, Д8.2 (З28): the real window, AppKit's own (its own process: the tests' Qt is offscreen). The title is
+    as tall as the window's own bars (52 points), so the traffic lights stand in its middle and before the navigator's
+    brand row - AppKit's own title is 28 points, and the lights stood at the bars' top. AFO's menu has «Настройки…»
+    with ⌘, (Qt's Ctrl is ⌘) - it opens the settings window - and «Завершить AFO» with ⌘Q."""
+    import subprocess
+    from pathlib import Path
+
+    done = subprocess.run([sys.executable, "-c", MAC_TITLE], cwd=Path(__file__).parent.parent, capture_output=True,
+                          text=True, encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
+    assert done.returncode == 0, done.stderr[-3000:]
+    said = json.loads(done.stdout.strip().splitlines()[-1])
+    assert said["platform"] == "cocoa" and len(said["lights"]) == 3, said
+    for x, y, width, height in said["lights"]:
+        assert abs(y + height / 2 - 26) <= 1 and x + width < said["brand"], said  # the middle of 52 points
+    assert said["menu"] == {"macSettings": ["Настройки…", "PreferencesRole", "Ctrl+,"],
+                            "macQuit": ["Завершить AFO", "QuitRole", "Ctrl+Q"]}, said  # fmt: skip
+    assert said["settings"] is True and said["warnings"] == [], said
+
+
 def test_the_chats_rows_are_used_again_and_forget_their_state(qapp):
     """2026-11-05 («прокрутка иногда лагает»): the chat uses a row that leaves the view again for one that comes in -
     measured at 2560×1400, the longest frames while scrolling a 1000-message chat went from ~25 ms to ~15. A row used
@@ -11638,9 +11753,13 @@ def test_a_playing_video_keeps_none_of_its_frames(qapp, tmp_path):
         player.setProperty("source", QUrl.fromLocalFile(str(clip)).toString())
         wait_until(lambda: len(frames) >= 24, timeout=10)  # it plays; the decoder has its buffers
         me = psutil.Process()
-        before, counted = me.memory_info().private, len(frames)
+
+        def private() -> int:  # the process's own memory: Windows' private bytes, a Mac's unique set (USS)
+            return me.memory_info().private if sys.platform == "win32" else me.memory_full_info().uss
+
+        before, counted = private(), len(frames)
         wait_until(lambda: len(frames) >= counted + 72, timeout=15)  # three seconds more
-        grown = (me.memory_info().private - before) / 2**20
+        grown = (private() - before) / 2**20
         assert grown < 40, f"the window's memory grew {grown:.0f} MiB in 72 frames"  # before: ~130 MiB
         player.setProperty("source", "")
         player.setParentItem(None)
@@ -14908,6 +15027,52 @@ def test_cozy_scenes_are_a_setting_of_the_look_and_off_the_plain_marks_stand_in_
         quick.close()
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="a Mac's words")
+def test_a_macs_ways_to_draw_are_the_processor_and_its_chip(qapp, monkeypatch):
+    """Design.md, Д8.3: a Mac's «Отрисовка» says its own ways - «Авто», «Процессор», «Графика чипа» (Metal); a Mac
+    has no card, so no «Видеокарта» to choose and find missing. Drawn by the chip, the row says why that keeps the
+    models' memory (one memory); the processor chosen is kept and the window opens again on it; a card asked for is
+    not kept; a chip that fell once is said in a Mac's words."""
+    from PySide6.QtCore import QMetaObject, QObject
+
+    from app.ui import controller as ui_controller
+    from app.ui import graphics
+    from app.ui.main import QuickApp
+    from tests.test_graphics import MAC_CHIP
+
+    def options():
+        segmented = quick.window.findChild(QObject, "render")
+        return {b.property("modelData")["id"]: b for b in segmented.childItems() if b.property("modelData")}
+
+    restarted = []
+    monkeypatch.setattr(QuickApp, "restart", lambda _self: restarted.append(True))  # a real one starts a real AFO
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    app = quick.controller
+    try:
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        app.use_drawing(graphics.decide("auto", MAC_CHIP), MAC_CHIP)
+        quick.window.show()
+        app.openUi("settings-look")
+        settings = quick.window.findChild(QObject, "settingsWindow")
+        wait_until(lambda: settings.property("opened"))
+        assert list(options()) == ["auto", "cpu", "integrated"]
+        assert [b.property("modelData")["name"] for b in options().values()] == ["Авто", "Процессор", "Графика чипа"]
+        assert not any(b.property("modelData").get("tip") for b in options().values())
+        said = "Сейчас рисует: графика чипа (Apple M1 Pro) — память у Mac одна: моделям окно на графике не мешает"
+        assert app.renderNow == said and item_saying(settings.property("contentItem"), said) is not None
+        QMetaObject.invokeMethod(options()["cpu"], "click")  # drawn otherwise: the window opens again
+        wait_until(lambda: restarted == [True])
+        assert app.settings.value("ui/render") == "cpu"
+        app.setRender("card")  # not a Mac's: not kept
+        assert app.settings.value("ui/render") == "cpu" and restarted == [True]
+        assert ui_controller.FELL_SAID["integrated"].startswith("Прошлый запуск на графике чипа")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="Windows' four ways; a Mac's three: test_a_macs_ways_to_draw_*")
 def test_what_draws_the_window_is_a_setting_of_the_look_and_another_way_opens_it_again(qapp, tmp_path, monkeypatch):
     """Design.md, Д6.4: «Настройки → Вид → Отрисовка» - «Авто», «Процессор», «Встроенная графика», «Видеокарта»;
     the row says what draws now and why. A way that draws otherwise than now is kept in app.ini and the window opens
@@ -16526,7 +16691,7 @@ def test_an_install_gone_from_the_config_and_one_waiting_for_the_card_say_so():
     # «Стабилизация», portion 11: waiting for a game, a program or the quiet - «Запустить сейчас» (the hub's `forcible`)
     game = {**waiting, "error": "ждёт: на видеокарте игра quest", "forcible": True}
     assert [(a["id"], a["label"], a["kind"]) for a in job_rows([game])[0]["actions"]] == [
-        ("now", "Запустить сейчас", "primary"), ("show", "Показать в проводнике", "plain")]  # fmt: skip
+        ("now", "Запустить сейчас", "primary"), ("show", SHOWN, "plain")]  # fmt: skip
     assert [a["id"] for a in job_rows([{**game, "status": "trial"}])[0]["actions"]] == []  # going: nothing to start
 
 
@@ -18253,7 +18418,7 @@ def sweep(window, root, seen, broken, expect=None):
 
 UNSHOWN_SWITCHES = {  # declared, but the window never shows them: nothing to click
     ("SchedulePanel.qml", "scheduleWhen"),  # its one SchedulePanel (AgentView) has `chooser: false`: a chip instead
-}
+} | ({("SettingsStartupSheet.qml", "gpuOn")} if sys.platform == "darwin" else set())  # a Mac has no card (M2.3)
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")

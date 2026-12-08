@@ -17,6 +17,7 @@ from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtQuick import QQuickWindow
 
 from .. import palette
+from .mac_window import keys
 
 MODES = ["system", "light", "dark"]
 # moves (Design.md, Д1.5): "system" - as Windows says, "on", "off" - nothing moves; app.ini's ui/motion, read at the
@@ -27,7 +28,11 @@ SPI_GETCLIENTAREAANIMATION = 0x1042
 
 def system_animates() -> bool:
     """Windows' «Анимация в Windows» (Специальные возможности → Визуальные эффекты): off is the person asking for less
-    motion. Elsewhere yes - a Mac's own setting is the Mac branch's."""
+    motion; a Mac's «Уменьшить движение» on is the same (Design.md, Д8). Elsewhere yes."""
+    if sys.platform == "darwin":
+        from .mac_window import reduce_motion
+
+        return not reduce_motion()
     if sys.platform != "win32":
         return True
     import ctypes
@@ -96,6 +101,7 @@ class Theme(QObject):
         self._set_motion(motion)
         # what draws the window, chosen before it (app/ui/graphics.py): not the processor - graphics
         self._effects = QQuickWindow.sceneGraphBackend() != "software"
+        self.system_glass = False  # a Mac's own material under the window (Д8.4): set before the window loads
         QGuiApplication.styleHints().colorSchemeChanged.connect(self._system_changed)
         self._apply()
 
@@ -193,6 +199,17 @@ class Theme(QObject):
     def still(self) -> bool:
         """Less motion asked: every move is 0 ms, and a scene (Scene.qml) stands on its frame."""
         return self._still
+
+    @Slot(str, result=str)
+    def keys(self, text: str) -> str:
+        """Words about keys as this system says them (Design.md, Д8.2, З29): «Ctrl+K» is «⌘K» on a Mac."""
+        return keys(text)
+
+    @Property(bool, constant=True)
+    def systemGlass(self) -> bool:
+        """A Mac's own material under the window (Design.md, Д8.4, a trial): its ground is not drawn under the
+        navigator, whose glass shows the desktop blurred."""
+        return self.system_glass
 
     @Property(bool, constant=True)
     def effects(self) -> bool:

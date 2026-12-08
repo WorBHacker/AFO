@@ -105,7 +105,7 @@ Rectangle {
             spacing: Theme.gap.xs
             Small {
                 iconName: Finder.replacing ? "chevron-down" : "chevron-right"
-                tip: qsTr("Замена (Ctrl+H)")
+                tip: Theme.keys(qsTr("Замена (Ctrl+H)"))
                 onClicked: Finder.setReplacing(!Finder.replacing)
             }
             Field {
@@ -188,7 +188,7 @@ Rectangle {
                 onClicked: Finder.replaceAll(replacement.text)
                 ToolTip.visible: hovered
                 ToolTip.delay: 600
-                ToolTip.text: qsTr("Заменить все — одной отменой (Ctrl+Alt+Enter)")
+                ToolTip.text: Theme.keys(qsTr("Заменить все — одной отменой (Ctrl+Alt+Enter)"))
             }
         }
 

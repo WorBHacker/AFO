@@ -203,7 +203,7 @@ Item {
                         onClicked: Terminals.setPanelOpen(!Terminals.panelOpen)
                         ToolTip.visible: hovered
                         ToolTip.delay: 500
-                        ToolTip.text: Terminals.panelOpen ? qsTr("Скрыть терминалы (Ctrl+J)") : qsTr("Терминалы проекта (Ctrl+J)")
+                        ToolTip.text: Theme.keys(Terminals.panelOpen ? qsTr("Скрыть терминалы (Ctrl+J)") : qsTr("Терминалы проекта (Ctrl+J)"))
                     }
                     PlainButton {
                         objectName: "projectSettings"

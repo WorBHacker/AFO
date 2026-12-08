@@ -24,6 +24,7 @@ from hub.gateway.base import PRICES_FRESH_DAYS
 
 from .. import presenter
 from . import rows
+from .mac_window import keys
 from .project_rows import local_time
 
 if TYPE_CHECKING:
@@ -1219,7 +1220,7 @@ class ModelSetup(QObject):
             shown = model["name"] if model else (tr("{model} — сейчас нет", model=model_id) if model_id
                                                  else tr("не задана"))  # fmt: skip
             warning = self._unfit.get(model_id, "") if role == FILL_ROLE and model_id else ""
-            out.append({"id": role, "name": tr(name), "hint": tr(hint), "model": model_id, "modelName": shown,
+            out.append({"id": role, "name": tr(name), "hint": keys(tr(hint)), "model": model_id, "modelName": shown,
                         "warning": warning})  # fmt: skip
         return out
 

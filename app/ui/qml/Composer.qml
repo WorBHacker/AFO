@@ -885,7 +885,7 @@ Item {
                     implicitWidth: 32
                     implicitHeight: 32
                     iconName: "clip"
-                    tip: qsTr("Приложить файлы или картинки — их можно и перетащить в поле, и вставить Ctrl+V")
+                    tip: Theme.keys(qsTr("Приложить файлы или картинки — их можно и перетащить в поле, и вставить Ctrl+V"))
                     onClicked: fileDialog.open()
                 }
                 PlainButton {

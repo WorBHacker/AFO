@@ -7,6 +7,7 @@ One passed at first, six showed one part breaking another: each became a step of
 since its step."""
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -980,6 +981,8 @@ def test_a_projects_broken_or_silent_git_does_not_stop_its_chat(hub, repo, monke
     assert answer.status_code == 400 and "did not answer" in answer.json()["detail"]  # the old code: 500
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows holds a file another program has open; a Mac lets it "
+                    "be read and replaced")  # fmt: skip
 def test_a_file_another_program_holds_is_said_in_words_and_the_answer_goes_on(hub, repo):  # noqa: F811
     """Finding 2: a model's edit of a file another program held with no sharing (an antivirus, a build writing it) -
     `changes.plan` read the file, PermissionError went up to the run: `chat.error` «internal error» at the audit;
@@ -1040,8 +1043,9 @@ def test_a_read_only_file_is_refused_in_words_and_nothing_is_left_beside_it(hub,
         assert back.status_code == 422 and "только для чтения" in back.json()["detail"], back.text
         undone = hub.post(f"/v1/changes/{change['id']}/revert", json={})
         assert undone.status_code == 409 and "только для чтения" in undone.json()["detail"], undone.text
-        with pytest.raises(PermissionError):  # marked read-only between the check and the write
-            changes.write_atomic(file, b"new")
+        if sys.platform == "win32":  # a Mac replaces a read-only file - its folder's right decides; the checks hold
+            with pytest.raises(PermissionError):  # marked read-only between the check and the write
+                changes.write_atomic(file, b"new")
         assert [p.name for p in file.parent.iterdir()] == ["app.py"] and file.read_bytes() == now
     finally:
         os.chmod(file, stat.S_IREAD | stat.S_IWRITE)
@@ -1199,7 +1203,8 @@ def test_a_message_whose_context_could_not_be_gathered_is_answered_or_told_why(h
     from tests.test_sandbox import a_program_reading
 
     pid, conv, _provider = ch.setup_chat(hub, repo, [])
-    with a_program_reading(repo / "README.md", shared=False):
+    held = a_program_reading(repo / "README.md", shared=False) if sys.platform == "win32" else contextlib.nullcontext()
+    with held:  # a Mac lets another program's open file be read: nothing held there
         sent = hub.post(f"/v1/conversations/{conv}/messages", json={"content": "что в проекте?",
                                                                     "model_id": "fake/echo"})  # fmt: skip
         assert sent.status_code == 202, sent.text  # on the old code: PermissionError out of the request, 500

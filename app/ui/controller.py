@@ -88,7 +88,10 @@ FELL_FLASH_MS = 15000  # the window fell back to the processor (Design.md, Д6.3
 # «Настройки → Вид → Отрисовка» (Design.md, Д6.4): what draws the window, and why the window says it does
 RENDER_NAMES = {"auto": N_("Авто"), "cpu": N_("Процессор"), "integrated": N_("Встроенная графика"),
                 "card": N_("Видеокарта")}  # fmt: skip
+if sys.platform == "darwin":  # a Mac (Д8.3): its graphics is the chip's, drawn by Metal; it has no card
+    RENDER_NAMES = {"auto": N_("Авто"), "cpu": N_("Процессор"), "integrated": N_("Графика чипа")}
 RENDER_WHY = {
+    "chip": N_("память у Mac одна: моделям окно на графике не мешает"),
     "screens-integrated": N_("экраны подключены к ней, видеокарта остаётся моделям"),
     "screens-card": N_("экраны подключены к видеокарте, её память остаётся моделям"),
     "none": N_("выбранной графики на этом компьютере нет"),
@@ -106,6 +109,12 @@ FELL_SAID = {  # the way the last start was drawn with and never showed the wind
         "снова: «Настройки → Вид → Отрисовка»"
     ),
 }
+if sys.platform == "darwin":
+    FELL_SAID["integrated"] = N_(
+        "Прошлый запуск на графике чипа не показал окно — теперь рисует процессор. Попробовать снова: "
+        "«Настройки → Вид → Отрисовка»"
+    )
+    RENDER_ABSENT["integrated"] = N_("Metal на этом Mac не отвечает: рисует процессор")
 MODES = ("chats", "projects", "agent", "studio")  # «Студия» (48.7а): pictures and videos on a screen of their own
 DRAFTS_KEY = "chat/drafts"  # app.ini: what was typed in each chat and not sent - kept across switches and crashes
 NEW_CHAT = "new"  # the drafts' key of a chat not made yet

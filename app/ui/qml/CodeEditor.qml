@@ -372,7 +372,7 @@ Item {
                     objectName: "acceptEdit"
                     kind: "primary"
                     focusPolicy: Qt.NoFocus
-                    text: qsTr("Принять (Ctrl+Enter)")
+                    text: Theme.keys(qsTr("Принять (Ctrl+Enter)"))
                     onClicked: body.cursorPosition = Rewriter.accept()
                 }
                 PlainButton {

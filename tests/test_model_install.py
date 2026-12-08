@@ -1045,11 +1045,14 @@ def test_removing_a_model_takes_only_its_own_block_and_says_a_file_not_written(h
     assert wait_for(hub, job["id"], "done", "failed")["status"] == "done"
     model = hub.tmp / "localchat-model" / "test" / "Tiny-GGUF" / "Tiny-Q4_K_M.gguf"
     text = hub.config.read_text(encoding="utf-8")
-    hub.config.chmod(stat.S_IREAD)  # Windows refuses to replace a read-only file
+    # Windows refuses to replace a read-only file; a Mac replaces it - its folder's right decides there
+    held = hub.config if sys.platform == "win32" else hub.config.parent
+    mode = held.stat().st_mode
+    held.chmod(stat.S_IREAD | (0 if sys.platform == "win32" else stat.S_IEXEC))
     try:
         refused = hub.delete("/v1/install/models/tiny-q4_k_m")
     finally:
-        hub.config.chmod(stat.S_IREAD | stat.S_IWRITE)
+        held.chmod(mode)
     assert refused.status_code == 502 and "config.yaml не записан" in refused.json()["detail"], refused.text
     assert model.exists() and hub.config.read_text(encoding="utf-8") == text
 

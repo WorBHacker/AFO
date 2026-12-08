@@ -15,6 +15,7 @@ from PySide6.QtGui import QGuiApplication as QApplication
 
 from app import palette
 from app.ui import graphics
+from common import mac_hardware
 from installer import build
 from tests.test_ui import qapp  # noqa: F401 - the qapp fixture: offscreen, the processor draws
 
@@ -35,6 +36,8 @@ LAPTOP_SCREEN_ON_CARD = [adapter("Intel(R) Iris Xe", 128, outputs=1, vendor=INTE
                          adapter("RTX 4060 Laptop", 8188, outputs=1), WARP]  # fmt: skip
 INTEL_ONLY = [adapter("Intel(R) UHD 770", 128, outputs=1, vendor=INTEL), WARP]
 CARD_ONLY = [adapter("RX 7800 XT", 16368, outputs=1, vendor=0x1002), WARP]
+# a Mac with Apple Silicon (Д8.3): its chip, as Metal names it - an integrated adapter showing the screens
+MAC_CHIP = [{**adapter("Apple M1 Pro", 0, outputs=1, vendor=graphics.APPLE), "metal": True}]
 
 
 @pytest.mark.parametrize(("word", "adapters", "way", "index"), [
@@ -52,6 +55,9 @@ CARD_ONLY = [adapter("RX 7800 XT", 16368, outputs=1, vendor=0x1002), WARP]
     ("card", CARD_ONLY, "card", 0),
     ("auto", [WARP], "cpu", -1),  # a virtual machine
     ("card", [], "cpu", -1),  # DXGI did not answer
+    ("auto", MAC_CHIP, "integrated", 0),  # a Mac: Metal on the chip, its memory the models' own anyway (Д8.3)
+    ("card", MAC_CHIP, "cpu", -1),  # a Mac has no card
+    ("auto", [], "cpu", -1),  # an Intel Mac, a Mac whose Metal does not answer
 ])  # fmt: skip
 def test_the_window_is_drawn_as_the_table_says(word, adapters, way, index):
     drawing = graphics.decide(word, adapters)
@@ -71,6 +77,15 @@ def test_the_persons_word_and_this_computers_adapters(tmp_path):
     settings.setValue(graphics.SETTING, "fast")
     assert graphics.asked(settings) == "auto"
     found = graphics.found_adapters()
+    if sys.platform == "darwin":  # Apple Silicon's chip, Metal's (Д8.3); none - an Intel Mac, a Mac without Metal
+        assert found in ([], [{"name": found[0]["name"] if found else "", "vendor": graphics.APPLE, "dedicated_mib": 0,
+                               "software": False, "outputs": 1, "metal": True}])  # fmt: skip
+        settings.setValue(graphics.SETTING, "auto")
+        auto = graphics.choose(settings)
+        assert (auto.way, auto.index, auto.reason) == (("integrated", 0, "chip") if found else ("cpu", -1, "elsewhere"))
+        settings.setValue(graphics.SETTING, "card")
+        assert graphics.choose(settings).way == "cpu"
+        return
     if sys.platform != "win32":
         assert found == [] and graphics.choose(settings).way == "cpu"
         return
@@ -103,15 +118,18 @@ print(json.dumps({"api": QQuickWindow.graphicsApi().name, "backend": QQuickWindo
 """
 
 
+GRAPHICS_API = "Metal" if sys.platform == "darwin" else "Direct3D11"  # a Mac's chip (Д8.3)
+
+
 @pytest.mark.parametrize(("way", "index", "api", "backend"), [
     ("cpu", -1, None, "software"),  # the software backend: Qt's API word stays its default until a window
-    ("card", 0, "Direct3D11", ""),
-    ("integrated", 1, "Direct3D11", ""),
+    ("card", 0, GRAPHICS_API, ""),
+    ("integrated", 1, GRAPHICS_API, ""),
 ])  # fmt: skip
 def test_what_qt_is_asked_for_at_the_start(way, index, api, backend):
     """In a process of its own, as AFO starts: the processor - the software scene graph; an adapter - Direct3D 11 on
-    its index, Qt's vblank thread off (on the card holding the monitors it never woke, Д6.1); a video is decoded by
-    the processor either way (48.12)."""
+    its index, Qt's vblank thread off (on the card holding the monitors it never woke, Д6.1) - a Mac's chip, Metal
+    (Д8.3); a video is decoded by the processor either way (48.12)."""
     left = ("QT_D3D_ADAPTER_INDEX", "QT_D3D_NO_VBLANK_THREAD", "QT_FFMPEG_DECODING_HW_DEVICE_TYPES")
     env = {k: v for k, v in os.environ.items() if k not in left}
     env["QT_QPA_PLATFORM"] = "offscreen"
@@ -121,9 +139,9 @@ def test_what_qt_is_asked_for_at_the_start(way, index, api, backend):
     said = json.loads(done.stdout.strip().splitlines()[-1])
     assert said["backend"] == backend and (api is None or said["api"] == api)
     assert said["video"] == ","
-    if index >= 0:
+    if index >= 0 and sys.platform != "darwin":
         assert (said["index"], said["vblank"]) == (str(index), "1")
-    else:
+    else:  # a Mac's Metal is the chip's: no adapter's index, no vblank thread of Direct3D
         assert said["index"] is None and said["vblank"] is None
 
 
@@ -434,6 +452,118 @@ def test_a_window_drawn_by_direct3d_stands_on_live_glass_with_a_light_and_a_spri
     over_chat, chat_bottom, card_bottom = said["input"]
     assert over_chat and chat_bottom >= card_bottom, said
     assert said["warnings"] == []
+
+
+METAL = """
+import json, os, sys, time
+os.environ["QT_QPA_PLATFORM"] = "cocoa"  # Metal draws a real AppKit window: offscreen, Qt draws with the processor
+from PySide6.QtCore import QObject, QSettings, Slot
+from app.ui import graphics
+found = graphics.found_adapters()
+drawing = graphics.choose(QSettings(), None, found)
+graphics.use(drawing)
+from PySide6.QtWidgets import QApplication
+app = QApplication([])
+from app.ui.main import QuickApp
+from common.paths import data_paths
+paths = data_paths().ensure()
+quick = QuickApp(app, paths, connect=False, hidden=True)
+window = quick.window
+window.setOpacity(0.0)  # seen by nobody, drawn all the same
+window.resize(1200, 800)
+first = graphics.FirstFrame(window, paths.root, drawing.way)
+
+
+class Frames(QObject):
+    n = 0
+
+    @Slot()
+    def seen(self):
+        self.n += 1
+
+
+frames = Frames()
+window.frameSwapped.connect(frames.seen)
+window.show()
+
+
+def pump(seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.01)
+
+
+pump(1.5)
+quick.controller.openUi("settings-look")
+pump(1.5)
+glass = sorted({o.objectName() for o in window.findChildren(QObject) if o.objectName() in ("liveGlass", "glassLight")})
+said = {"way": drawing.way, "reason": drawing.reason, "api": window.rendererInterface().graphicsApi().name,
+        "frames": frames.n, "drawn": first.drawn, "left": (paths.root / graphics.MARK).exists(),
+        "effects": quick.theme.effects, "glass": glass, "warnings": quick.warnings}
+quick.close()
+print(json.dumps(said))
+"""
+
+
+@pytest.mark.skipif(not (mac_hardware.here() and mac_hardware.metal_device()), reason="a Mac's chip, Metal")
+def test_a_macs_window_is_drawn_by_metal_on_its_chip_with_the_live_glass():
+    """Design.md, Д8.3 (the user's word: «если это мак нового поколение то метал»): on Apple Silicon «Авто» draws the
+    window with Metal on the chip - its memory is the models' own anyway -, and what only graphics draws comes: the
+    settings window stands on live glass, a light follows the mouse over the navigator (Д7.2). The mark of a window on
+    graphics lives from its showing to its first frame (Д6.3). On the old code: the processor, no glass."""
+    done = subprocess.run([sys.executable, "-c", METAL], cwd=PROJECT_ROOT, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
+    assert done.returncode == 0, done.stderr[-3000:]
+    said = json.loads(done.stdout.strip().splitlines()[-1])
+    assert (said["way"], said["reason"], said["api"]) == ("integrated", "chip", "Metal"), said
+    assert said["frames"] > 0 and said["drawn"] and not said["left"] and said["effects"], said
+    assert said["glass"] == ["glassLight", "liveGlass"] and said["warnings"] == [], said
+
+
+MAC_GLASS = """
+import json, os, sys, time
+os.environ["QT_QPA_PLATFORM"] = "cocoa"
+from PySide6.QtCore import QObject, QSettings
+from app.ui import graphics, mac_window
+graphics.use(graphics.choose(QSettings(), None, graphics.found_adapters()))
+from PySide6.QtWidgets import QApplication
+app = QApplication([])
+from app.ui.main import QuickApp
+from common.paths import data_paths
+paths = data_paths().ensure()
+ini = QSettings(str(paths.root / "app.ini"), QSettings.Format.IniFormat)
+ini.setValue(mac_window.SYSTEM_GLASS, sys.argv[1])
+ini.sync()
+quick = QuickApp(app, paths, connect=False, hidden=True)
+window = quick.window
+window.setOpacity(0.0)
+window.show()
+end = time.monotonic() + 1.0
+while time.monotonic() < end:
+    app.processEvents()
+    time.sleep(0.01)
+said = {"glass": quick.theme.systemGlass, "under": mac_window.material_under(window),
+        "alpha": window.format().alphaBufferSize(), "ground": window.findChild(QObject, "ground").property("x"),
+        "sidebar": window.findChild(QObject, "sidebar").property("width"), "warnings": quick.warnings}
+quick.close()
+print(json.dumps(said))
+"""
+
+
+@pytest.mark.skipif(not (mac_hardware.here() and mac_hardware.metal_device()), reason="a Mac's chip, Metal")
+def test_a_macs_own_glass_is_a_trial_asked_for_in_its_settings_file():
+    """Design.md, Д8.4 (a trial): `ui/macGlass=system` in app.ini, on a window drawn by Metal - AppKit's own material
+    stands under Qt's view, the window is not opaque and has an alpha channel, and the window's ground is not drawn
+    under the navigator: the desktop shows blurred through its glass. Without the word - the window's own glass, as
+    on Windows: nothing of AppKit's under it."""
+    for word, on in (("system", True), ("", False)):
+        done = subprocess.run([sys.executable, "-c", MAC_GLASS, word], cwd=PROJECT_ROOT, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=120)  # fmt: skip
+        assert done.returncode == 0, done.stderr[-3000:]
+        said = json.loads(done.stdout.strip().splitlines()[-1])
+        assert said["glass"] is on and said["under"] is on and said["warnings"] == [], said
+        assert (said["alpha"] > 0) is on and said["ground"] == (said["sidebar"] if on else 0), said
 
 
 def test_the_processor_draws_nothing_of_the_live_glass(qapp):  # noqa: F811

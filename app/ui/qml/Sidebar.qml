@@ -24,7 +24,9 @@ Glass {
         width: parent.width
         height: 52
         Row {
-            x: 16
+            objectName: "brandRow"
+            // a Mac's traffic lights stand here (Д8.2: AppKit's, 19-73 points in a title of 52), but not in full screen
+            x: Qt.platform.os === "osx" && sidebar.Window.window && sidebar.Window.window.visibility !== Window.FullScreen ? 86 : 16
             anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.gap.lg
             Image {  // AFO's logo (app/ui/brand.py)
@@ -110,7 +112,7 @@ Glass {
                     }
                     ToolTip.visible: hovered
                     ToolTip.delay: 900
-                    ToolTip.text: modelData.key
+                    ToolTip.text: Theme.keys(modelData.key)
                 }
             }
         }
@@ -653,7 +655,7 @@ Glass {
                 anchors.rightMargin: 6
                 anchors.verticalCenter: parent.verticalCenter
                 iconName: "sliders"
-                tip: qsTr("Настройки (Ctrl+,)")
+                tip: Theme.keys(qsTr("Настройки (Ctrl+,)"))
                 onClicked: sidebar.settingsRequested()
             }
             IconButton {
