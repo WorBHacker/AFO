@@ -788,21 +788,30 @@ def test_the_seek_line_squeezes_at_its_head_when_paused_and_opens_when_played(qa
 
         item_named(box, "controls").property("target").setProperty("held", True)  # paused
         assert not seek.property("going")
-        highest = 0.0
-        end = time.monotonic() + 2.0
+        rest_height, rest_width = seek.property("restHeight"), seek.property("restWidth")
+        played = item_named(box, "seekPlayed")
+        highest, narrowest, leaned = 0.0, 100.0, 0.0
+        end = time.monotonic() + 2.5
         while time.monotonic() < end:
             QApplication.processEvents()
             highest = max(highest, seek.property("bendHeight"))
-        assert highest > 3.05  # it rose past where it stays and sprang back
-        assert abs(seek.property("bendHeight") - 3) < 0.1 and QColor(seek.property("shownInk")) == soft
+            narrowest = min(narrowest, seek.property("bendWidth"))
+            leaned = max(leaned, played.property("lean"))
+        assert highest > rest_height * 1.2  # it rose past where it stays
+        assert narrowest < rest_width * 0.6 and leaned > 2  # and squeezed past its width: the line all but looped
+        assert abs(seek.property("bendHeight") - rest_height) < 0.1
+        assert abs(seek.property("bendWidth") - rest_width) < 0.1 and played.property("lean") < 1
+        assert QColor(seek.property("shownInk")) == soft  # it sprang back: a narrow high wave stands
+        assert rest_height >= 5  # high enough to be seen: a hump and a dip of a line 2 points thick
 
         held = seek.mapToScene(QPointF(seek.property("head"), seek.property("height") / 2)).toPoint()
         QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, held)
         wait_until(lambda: seek.property("pressed") and seek.property("bendWidth") < 8)  # held: squeezed
         QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, held)
         item_named(box, "controls").property("target").setProperty("held", False)  # played again
-        wait_until(lambda: abs(seek.property("bendHeight")) < 0.1 and seek.property("bendWidth") > 20, timeout=3)
-        assert QColor(seek.property("shownInk")) == accent  # the bend opened and smoothed out
+        wait_until(lambda: abs(seek.property("bendHeight")) < 0.1 and seek.property("bendWidth") > 2.5 * rest_width,
+                   timeout=3)  # fmt: skip
+        wait_until(lambda: QColor(seek.property("shownInk")) == accent)  # the bend opened and smoothed out
 
         wait_until(lambda: seek.property("bendHeight") == 0)  # the spring at rest
         app.setMotion("off")  # less motion: no wave, only the colour
@@ -829,7 +838,7 @@ def test_the_sound_s_seek_line_is_the_same_standing_while_its_player_is_silent(q
         window.show()
         player = made(quick, "AudioPlayer { x: 40; y: 300; width: 400 }")
         seek = item_named(player, "audioSeek")
-        assert seek.property("going") is False and seek.property("bendHeight") == 3
+        assert seek.property("going") is False and seek.property("bendHeight") == seek.property("restHeight")
         assert QColor(seek.property("shownInk")) == QColor(app.theme.p["text_soft"])
         assert quick.warnings == []
     finally:
