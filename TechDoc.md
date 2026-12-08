@@ -483,6 +483,7 @@
 - `app/ui/qml/ErrorMessage.qml` — карточка ошибки
 - `app/ui/qml/FeedSheet.qml` — окно ленты событий (по центру, Д3.4)
 - `app/ui/qml/Field.qml` — однострочное поле
+- `app/ui/qml/FileIcon.qml` — значок файла: одна страница, на ярлыке — формат самого файла (Д10.7б)
 - `app/ui/qml/FindBar.qml` — полоса поиска и замены
 - `app/ui/qml/Frosted.qml` — «застывшее стекло» под окном по центру: вопрос, имя чата, палитра (Д1.4)
 - `app/ui/qml/GitMark.qml` — отметка git у файла

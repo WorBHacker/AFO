@@ -1988,11 +1988,12 @@ class Controller(QObject):
 
     @Property(list, notify=attachmentsChanged)
     def attachments(self) -> list:
-        """Each file's row: its name, size, kind, its state and how far it is read («1,2 из 4,2 МБ»), why not."""
+        """Each file's row: its name, size, kind, its state and how far it is read («1,2 МБ из 4,2 МБ · 3 с» - the
+        seconds left at the pace it has been read), why not."""
         out = []
         for f in self._files:
             state, got = f.get("state", "ready"), f.get("got", f["size"])
-            note = (tr("{got} из {size}", got=file_size(got), size=file_size(f["size"])) if state == "reading"
+            note = (self._reading_note(f) if state == "reading"
                     else tr("больше {size} МБ — не отправится", size=MAX_FILE_BYTES // (1024 * 1024)) if state == "big"
                     else tr("не прочитался: {why}", why=f.get("why", "")) if state == "failed" else "")  # fmt: skip
             out.append({"key": f.get("key", f["path"]), "name": f["name"], "size": file_size(f["size"]),
@@ -2000,26 +2001,37 @@ class Controller(QObject):
                         "percent": 100 if state == "ready" else round(100 * got / max(f["size"], 1))})  # fmt: skip
         return out
 
+    @staticmethod
+    def _reading_note(f: dict[str, Any]) -> str:
+        got, size = f.get("got", 0), f["size"]
+        said = tr("{got} из {size}", got=file_size(got), size=file_size(size))
+        spent = time.monotonic() - f.get("began", time.monotonic())
+        if got <= 0 or spent < 0.5:  # the pace is not known yet
+            return said
+        left = (size - got) / (got / spent)
+        return said + " · " + (tr("почти готово") if left < 1 else tr("{seconds} с", seconds=round(left)))
+
     @Property(QObject, constant=True)
     def attachedModel(self) -> RowModel:
         return self.attached
 
+    @Property(int, constant=True)
+    def attachLimitMb(self) -> int:
+        return MAX_FILE_BYTES // (1024 * 1024)
+
     @Property(str, notify=attachmentsChanged)
     def attachSummary(self) -> str:
-        """Under the files: while some are read, how many are ready and how much is read of all («3 из 4 · 2,4 из
-        8,1 МБ»); some that will not go, how many will («2 из 4»: «Очистить» takes the others away); all ready, none."""
-        if not self._files:
-            return ""
-        ready = sum(f.get("state", "ready") == "ready" for f in self._files)
+        """Under the files (the user's example): while some are read, how many and how much of them is read («Читаю 3
+        из 4 · 3,5 МБ из 8,1 МБ»); then, some that will not go, how many are ready («2 из 4 готовы»: «Очистить» takes
+        the others away); all ready, nothing."""
         reading = [f for f in self._files if f.get("state") == "reading"]
         if reading:
-            got = sum(f.get("got", 0) if f.get("state") == "reading" else f["size"]
-                      for f in self._files if f.get("state", "ready") in ("ready", "reading"))  # fmt: skip
-            whole = sum(f["size"] for f in self._files if f.get("state", "ready") in ("ready", "reading"))
-            return tr("{ready} из {count} · {got} из {whole}", ready=ready, count=len(self._files),
+            got, whole = sum(f.get("got", 0) for f in reading), sum(f["size"] for f in reading)
+            return tr("Читаю {reading} из {count} · {got} из {whole}", reading=len(reading), count=len(self._files),
                       got=file_size(got), whole=file_size(whole))  # fmt: skip
+        ready = sum(f.get("state", "ready") == "ready" for f in self._files)
         if ready < len(self._files):
-            return tr("{ready} из {count}", ready=ready, count=len(self._files))
+            return tr("{ready} из {count} готовы", ready=ready, count=len(self._files))
         return ""
 
     @Property(str, notify=attachmentsChanged)
@@ -2047,6 +2059,7 @@ class Controller(QObject):
             self._set_files([*held, *(f for f in self._files if f["path"] not in paths)])
             for f in held:  # one still being read when the message went: read on
                 if f.get("state") == "reading":
+                    f.update(got=0, began=time.monotonic())
                     self._reader.start(f["key"], f["path"])
 
     @Slot(list)
@@ -2065,7 +2078,7 @@ class Controller(QObject):
                 break
             size = path.stat().st_size
             entry = {"path": str(path), "name": path.name, "size": size, "key": uuid.uuid4().hex,
-                     "picture": path.suffix.lower() in PICTURE_SUFFIXES, "got": 0, "why": "",
+                     "picture": path.suffix.lower() in PICTURE_SUFFIXES, "got": 0, "why": "", "began": time.monotonic(),
                      "state": "big" if size > MAX_FILE_BYTES else "reading"}  # fmt: skip
             files.append(entry)
             if entry["state"] == "reading":
@@ -2096,7 +2109,8 @@ class Controller(QObject):
     def retryAttachment(self, index: int) -> None:
         """A file that did not read («повторить»): read again."""
         if 0 <= index < len(self._files) and self._files[index].get("state") == "failed":
-            f = self._files[index] = {**self._files[index], "state": "reading", "got": 0, "why": ""}
+            f = self._files[index] = {**self._files[index], "state": "reading", "got": 0, "why": "",
+                                      "began": time.monotonic()}  # fmt: skip
             self.attachmentsChanged.emit()
             self._reader.start(f["key"], f["path"])
 

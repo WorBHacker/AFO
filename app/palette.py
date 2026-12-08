@@ -172,8 +172,10 @@ def use(palette: Palette) -> None:
 # here by name, through Theme (app/ui/theme.py) - the look changes in one place. The steps go from the smallest up;
 # a round end is height / 2 in the QML itself, not a name.
 RADII = {"xs": 3, "sm": 4, "md": 10, "lg": 14, "xl": 20}  # md - buttons and fields, lg - cards, xl - dialogs (Д1.1)
-# px; "display" - a number large in its place: the work's percent in the orb (Д10.1)
+# px; "display" - a number large in its place: the work's percent in the orb (Д10.1); "xxs" - the kind written on a
+# file's icon (Д10.7)
 FONT_SIZES = {
+    "xxs": 8,
     "xs": 11,
     "sm": 12,
     "md": 13,

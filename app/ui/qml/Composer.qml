@@ -458,12 +458,20 @@ Item {
         DropArea {
             id: dropHere
             property int coming: 0
+            property var kinds: []  // the first two files' names: their kinds on the icons that fan out
             anchors.fill: parent
-            onEntered: (drag) => coming = drag.hasUrls ? drag.urls.length : 0
+            onEntered: (drag) => {
+                const urls = drag.hasUrls ? Array.from(drag.urls) : []
+                dropHere.coming = urls.length
+                dropHere.kinds = urls.slice(0, 2).map(u => String(u))
+            }
             onDropped: (drop) => { if (drop.hasUrls) App.attachFiles(drop.urls) }
         }
 
-        // the files and pictures going with the next message
+        // the files and pictures going with the next message: a row each, as in the user's example (Design.md, Д10.7) -
+        // a file's icon with its kind, its name (✓ once read), how far it is read and the seconds left, a line the
+        // width of the row; not read - why, in red, and «прочитать снова»; too large - says so; under the rows how
+        // many are still read and how much, then how many are ready and «Очистить»
         Column {
             id: attached
             objectName: "attachments"
@@ -471,118 +479,187 @@ Item {
             x: 10
             y: 8
             width: parent.width - 20
-            spacing: Theme.gap.sm
-            Flow {
+            ListView {
+                id: fileRows
+                objectName: "attachmentRows"
                 width: parent.width
-                spacing: Theme.gap.sm
-                Repeater {
-                    model: App.attachedModel
-                    // a file's row (Д10.7): read in a thread - how far, and a thin line along its bottom; read -
-                    // the line fades; not read - a red line, why, «прочитать снова»; too large - says so, stays out
-                    delegate: Rectangle {
-                        id: chip
-                        required property int index
-                        required property string name
-                        required property string size
-                        required property bool picture
-                        required property string phase
-                        required property string note
-                        required property int percent
-                        readonly property bool reading: phase === "reading"
-                        readonly property bool failed: phase === "failed"
-                        readonly property bool big: phase === "big"
-                        objectName: "attachment_" + index
-                        width: fileRow.implicitWidth + 12
-                        height: 28
-                        radius: Theme.radius.md
-                        color: Theme.p.item_hover
-                        border.color: failed ? Theme.p.error_line : big ? Theme.p.warn : Theme.p.hairline
-                        Behavior on border.color { ColorAnimation { duration: Theme.move.normal } }
-                        Rectangle {
-                            objectName: "attachmentLine_" + index
-                            x: Theme.radius.md
-                            y: parent.height - Theme.gap.xs
-                            height: Theme.gap.xxs
-                            radius: Theme.radius.xs
-                            width: (parent.width - 2 * x) * (chip.failed ? 1 : chip.percent / 100)
-                            color: chip.failed ? Theme.p.error : Theme.p.accent
-                            opacity: chip.reading || chip.failed ? 1 : 0
-                            Behavior on width { NumberAnimation { duration: Theme.move.fast } }
-                            Behavior on opacity { NumberAnimation { duration: Theme.move.slow } }
+                height: Math.min(contentHeight, 232)  // four rows and a half: more scroll
+                interactive: contentHeight > height
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: App.attachedModel
+                add: Transition {  // rows come in one after another
+                    id: coming
+                    SequentialAnimation {
+                        PropertyAction { property: "opacity"; value: 0 }
+                        PauseAnimation {
+                            duration: Math.min(coming.ViewTransition.index - coming.ViewTransition.targetIndexes[0], 10)
+                                      * Theme.move.stagger * 2
                         }
-                        Row {
-                            id: fileRow
-                            x: 8
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: Theme.gap.sm
-                            Icon {
-                                name: chip.picture ? "image" : "file"
-                                size: 14
-                                tint: Theme.p.text_soft
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Text {
-                                text: chip.name
-                                width: Math.min(implicitWidth, 220)
-                                elide: Text.ElideMiddle
-                                color: Theme.p.text
-                                font.family: Theme.uiFont
-                                font.pixelSize: Theme.font.sm
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Text {
-                                objectName: "attachmentNote_" + index
-                                text: chip.note || chip.size
-                                // read: its width holds while the numbers run, the row does not jump
-                                width: chip.reading ? Math.max(implicitWidth, noteMetrics.advanceWidth("000,0 MB 00 000,0 MB"))
-                                                    : Math.min(implicitWidth, 260)
-                                elide: Text.ElideRight
-                                color: chip.failed ? Theme.p.error : chip.big ? Theme.p.warn : Theme.p.faint
-                                font.family: Theme.uiFont
-                                font.pixelSize: Theme.font.xs
-                                anchors.verticalCenter: parent.verticalCenter
-                                FontMetrics { id: noteMetrics; font.family: Theme.uiFont; font.pixelSize: Theme.font.xs }
-                            }
-                            IconButton {
-                                objectName: "retryAttachment_" + index
-                                visible: chip.failed
-                                implicitWidth: 20
-                                implicitHeight: 20
-                                iconName: "refresh"
-                                tip: qsTr("Прочитать снова")
-                                anchors.verticalCenter: parent.verticalCenter
-                                onClicked: App.retryAttachment(index)
-                            }
-                            IconButton {
-                                objectName: "removeAttachment_" + index
-                                implicitWidth: 20
-                                implicitHeight: 20
-                                iconName: "close"
-                                tip: qsTr("Не отправлять этот файл")
-                                anchors.verticalCenter: parent.verticalCenter
-                                onClicked: App.removeAttachment(index)
+                        ParallelAnimation {
+                            NumberAnimation { property: "opacity"; to: 1; duration: Theme.move.normal }
+                            NumberAnimation {
+                                property: "y"; from: coming.ViewTransition.destination.y + 8
+                                duration: Theme.move.normal; easing.type: Easing.OutCubic
                             }
                         }
                     }
                 }
+                displaced: Transition {
+                    NumberAnimation { property: "y"; duration: Theme.move.normal; easing.type: Easing.OutCubic }
+                }
+                delegate: Item {
+                    id: row
+                    required property int index
+                    required property string name
+                    required property string size
+                    required property bool picture
+                    required property string phase
+                    required property string note
+                    required property int percent
+                    readonly property bool reading: phase === "reading"
+                    readonly property bool failed: phase === "failed"
+                    readonly property bool big: phase === "big"
+                    readonly property bool ready: phase === "ready"
+                    objectName: "attachment_" + index
+                    width: ListView.view ? ListView.view.width : 0
+                    height: reading || failed ? 58 : 46
+                    Behavior on height { enabled: !Theme.still; NumberAnimation { duration: Theme.move.normal } }
+
+                    FileIcon {
+                        objectName: "attachmentIcon_" + row.index
+                        x: Theme.gap.xs
+                        anchors.verticalCenter: parent.verticalCenter
+                        size: 30
+                        name: row.name
+                    }
+                    Column {
+                        x: 44
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: buttons.x - x - Theme.gap.lg
+                        spacing: Theme.gap.xxs
+                        Row {
+                            width: parent.width
+                            spacing: Theme.gap.xs
+                            Text {
+                                text: row.name
+                                width: Math.min(implicitWidth, parent.width - 20)
+                                elide: Text.ElideMiddle
+                                color: Theme.p.text
+                                font.family: Theme.uiFont
+                                font.pixelSize: Theme.font.md
+                            }
+                            Icon {
+                                objectName: "attachmentDone_" + row.index
+                                name: "check"
+                                size: 13
+                                tint: Theme.p.text_soft
+                                anchors.verticalCenter: parent.verticalCenter
+                                opacity: row.ready ? 1 : 0
+                                visible: opacity > 0
+                                Behavior on opacity { NumberAnimation { duration: Theme.move.normal } }
+                            }
+                        }
+                        Text {
+                            objectName: "attachmentNote_" + row.index
+                            width: parent.width
+                            elide: Text.ElideRight
+                            text: row.note || row.size
+                            color: row.failed || row.big ? Theme.p.error : Theme.p.faint
+                            font.family: Theme.uiFont
+                            font.pixelSize: Theme.font.sm
+                        }
+                        Item {  // how far it is read: a line the width of the row; read - it fades
+                            objectName: "attachmentLine_" + row.index
+                            width: parent.width
+                            height: Theme.gap.xs
+                            opacity: row.reading || row.failed ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity { NumberAnimation { duration: Theme.move.slow } }
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: height / 2
+                                color: Theme.p.hairline_strong
+                            }
+                            Rectangle {
+                                objectName: "attachmentFill_" + row.index
+                                width: parent.width * (row.ready ? 1 : row.percent / 100)
+                                height: parent.height
+                                radius: height / 2
+                                color: row.failed ? Theme.p.error : Theme.p.text
+                                Behavior on width { NumberAnimation { duration: Theme.move.fast } }
+                                Behavior on color { ColorAnimation { duration: Theme.move.normal } }
+                            }
+                        }
+                    }
+                    Row {
+                        id: buttons
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Theme.gap.xxs
+                        IconButton {
+                            objectName: "retryAttachment_" + row.index
+                            visible: row.failed
+                            implicitWidth: 24
+                            implicitHeight: 24
+                            iconName: "refresh"
+                            tip: qsTr("Прочитать снова")
+                            onClicked: App.retryAttachment(row.index)
+                        }
+                        IconButton {
+                            objectName: "removeAttachment_" + row.index
+                            implicitWidth: 24
+                            implicitHeight: 24
+                            iconName: "close"
+                            tip: qsTr("Не отправлять этот файл")
+                            onClicked: App.removeAttachment(row.index)
+                        }
+                    }
+                    Rectangle {  // between two rows
+                        visible: row.index < fileRows.count - 1
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 1
+                        color: Theme.p.hairline
+                    }
+                }
             }
-            // how many are ready and how much is read of all; some that will not go - «Очистить» (Д10.7)
-            Row {
+            // how many are still read and how much of them; then how many are ready, «Очистить» the others
+            Item {
                 visible: App.attachSummary !== ""
-                spacing: Theme.gap.sm
-                Text {
-                    objectName: "attachSummary"
-                    text: App.attachSummary
-                    color: Theme.p.text_soft
-                    font.family: Theme.uiFont
-                    font.pixelSize: Theme.font.sm
+                width: parent.width
+                height: 30
+                Rectangle {  // the line above it
+                    width: parent.width
+                    height: 1
+                    color: Theme.p.hairline
+                }
+                Row {
                     anchors.verticalCenter: parent.verticalCenter
+                    spacing: Theme.gap.sm
+                    Icon {
+                        objectName: "attachTrouble"
+                        name: "alert"
+                        size: 14
+                        tint: Theme.p.warn
+                        visible: !App.attachments.some(a => a.phase === "reading")
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        objectName: "attachSummary"
+                        text: App.attachSummary
+                        color: Theme.p.text_soft
+                        font.family: Theme.uiFont
+                        font.pixelSize: Theme.font.sm
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
                 }
                 PlainButton {
                     objectName: "clearUnsent"
                     kind: "quiet"
                     text: qsTr("Очистить")
                     visible: App.attachments.some(a => a.phase === "failed" || a.phase === "big")
+                    anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
                     onClicked: App.clearUnsent()
                     ToolTip.visible: hovered
@@ -601,6 +678,9 @@ Item {
             }
         }
 
+        // files dragged over the composer (the user's example): the place to let them go over it - the dragged files'
+        // icons, with their kinds, fan out from behind a card with an arrow up, «Отпустите — файлов: 4»; gone when
+        // they leave or are let go. At rest the composer is as it was (the user's choice)
         Rectangle {
             id: dropZone
             objectName: "dropZone"
@@ -608,51 +688,77 @@ Item {
             z: 2
             radius: card.radius
             color: Theme.p.card
-            border.color: Theme.p.accent
             opacity: dropHere.containsDrag ? 1 : 0
             visible: opacity > 0
             Behavior on opacity { NumberAnimation { duration: Theme.move.fast } }
-            Row {
+            Rectangle {
+                anchors.fill: parent
+                radius: parent.radius
+                color: Qt.alpha(Theme.p.accent, 0.08)
+                border.color: Theme.p.accent
+                border.width: 1.5
+            }
+            Column {
                 anchors.centerIn: parent
-                spacing: Theme.gap.lg
-                Item {  // two files fanned out behind the arrow
-                    width: 44
-                    height: 40
-                    anchors.verticalCenter: parent.verticalCenter
+                spacing: Theme.gap.xs
+                Item {  // the files fanned out behind the arrow
+                    width: 120
+                    height: 42
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    readonly property bool fanned: dropHere.containsDrag && !Theme.still
                     Repeater {
                         model: 2
-                        delegate: Rectangle {
+                        delegate: FileIcon {
                             required property int index
                             objectName: "dropCard_" + index
-                            x: 10
+                            size: 34
+                            name: dropHere.kinds.length > index ? dropHere.kinds[index] : ""
+                            x: (parent.width - width) / 2 + (parent.fanned ? (index ? 26 : -26) : 0)
                             y: 4
-                            width: 24
-                            height: 32
-                            radius: Theme.radius.sm
-                            color: Theme.p.item_hover
-                            border.color: Theme.p.hairline_strong
                             transformOrigin: Item.Bottom
-                            rotation: dropHere.containsDrag && !Theme.still ? (index ? 14 : -14) : 0
+                            rotation: parent.fanned ? (index ? 14 : -14) : 0
                             Behavior on rotation {
+                                enabled: !Theme.still
+                                SpringAnimation { spring: Theme.spring.soft.spring; damping: Theme.spring.soft.damping; epsilon: 0.05 }
+                            }
+                            Behavior on x {
                                 enabled: !Theme.still
                                 SpringAnimation { spring: Theme.spring.soft.spring; damping: Theme.spring.soft.damping; epsilon: 0.05 }
                             }
                         }
                     }
-                    Icon {
-                        name: "upload"
-                        size: 18
-                        tint: Theme.p.accent
-                        anchors.centerIn: parent
+                    Rectangle {  // the arrow's card, before them: it lifts a little as they fan out
+                        width: 32
+                        height: 32
+                        x: (parent.width - width) / 2
+                        y: parent.fanned ? 0 : 4
+                        Behavior on y { enabled: !Theme.still; NumberAnimation { duration: Theme.move.normal; easing.type: Easing.OutCubic } }
+                        radius: Theme.radius.sm
+                        color: Theme.p.card
+                        border.color: Theme.p.hairline_strong
+                        Icon {
+                            name: "upload"
+                            size: 16
+                            tint: Theme.p.accent
+                            anchors.centerIn: parent
+                        }
                     }
                 }
                 Text {
                     objectName: "dropWords"
+                    anchors.horizontalCenter: parent.horizontalCenter
                     text: dropHere.coming > 0 ? qsTr("Отпустите — файлов: %1").arg(dropHere.coming) : qsTr("Отпустите здесь")
                     color: Theme.p.text
                     font.family: Theme.uiFont
                     font.pixelSize: Theme.font.md
-                    anchors.verticalCenter: parent.verticalCenter
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: qsTr("Любые файлы · до %1 МБ каждый").arg(App.attachLimitMb)
+                    color: Theme.p.faint
+                    font.family: Theme.uiFont
+                    font.pixelSize: Theme.font.xs
                 }
             }
         }

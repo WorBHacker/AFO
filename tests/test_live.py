@@ -851,10 +851,13 @@ def held_open(path):
 
 
 def test_files_going_with_a_message_are_read_each_in_its_row(qapp, tmp_path):  # noqa: F811
-    """Д10.7 (the user's example of an upload, its rows and their states): a file chosen is a row at once and is read
-    in a thread of its own - how far, a thin line along its row's bottom that fades once it is read; one another
-    program holds says why, its line red, and is read again on «прочитать снова»; one over 20 MB says so and does not
-    go; under the rows how many are ready and how much is read; «Очистить» takes away those that will not go."""
+    """Д10.7 (the user's example of an upload, its rows and their states): a file chosen is a row at once - its icon
+    with its own kind written on it, its name - and is read in a thread of its own: how far and the seconds left, a
+    line the width of the row that fades once it is read, a ✓ by its name; one another program holds says why in red,
+    its line red, and is read again on «прочитать снова»; one over 20 MB says so and does not go; under the rows how
+    many are still read and how much of them, then how many are ready; «Очистить» takes away those that will not go."""
+    from PySide6.QtCore import QMetaObject
+
     from app.ui.controller import MAX_FILE_BYTES, file_size
     from app.ui.main import QuickApp
     from tests.test_ui import FakeClient, click, item_named, opened
@@ -877,35 +880,45 @@ def test_files_going_with_a_message_are_read_each_in_its_row(qapp, tmp_path):  #
         window.show()
         app.attachFiles([notes.as_uri(), str(big), str(held)])
         assert [a["phase"] for a in app.attachments] == ["reading", "big", "reading"]  # rows at once, read after
-        assert app.attachSummary.startswith("0 из 3 · ")
+        assert app.attachSummary.startswith("Читаю 2 из 3 · ")  # the too large one is not read
         wait_until(lambda: [a["phase"] for a in app.attachments] == ["ready", "big", "failed"])
         wait_until(lambda: item_named(root, "attachmentLine_0").property("opacity") == 0)  # read: its line fades
         assert item_named(root, "attachmentNote_0").property("text") == file_size(notes.stat().st_size)
         assert item_named(root, "attachmentNote_1").property("text") == "больше 20 МБ — не отправится"
         assert item_named(root, "attachmentNote_2").property("text").startswith("не прочитался: ")
-        line = item_named(root, "attachmentLine_2")
-        assert line.property("opacity") == 1 and QColor(line.property("color")) == QColor(app.theme.p["error"])
+        assert QColor(item_named(root, "attachmentNote_2").property("color")) == QColor(app.theme.p["error"])
+        assert item_named(root, "attachmentLine_2").property("opacity") == 1
+        assert QColor(item_named(root, "attachmentFill_2").property("color")) == QColor(app.theme.p["error"])
         assert not item_named(root, "retryAttachment_0").property("visible")
-        assert app.attachSummary == "1 из 3" and item_named(root, "clearUnsent").property("visible")
+        kinds = [item_named(root, f"attachmentIcon_{n}").property("kind") for n in range(3)]
+        assert kinds == ["MD", "MP4", "XLSX"]  # one icon, the file's own kind written on it
+        assert item_named(root, "attachmentDone_0").property("visible")  # read: ✓ by its name
+        assert not item_named(root, "attachmentDone_2").property("visible")
+        assert app.attachSummary == "1 из 3 готовы" and item_named(root, "clearUnsent").property("visible")
+        assert item_named(root, "attachTrouble").property("visible")
 
         holder.kill()  # the other program let it go
         holder.wait()
         click(window, item_named(root, "retryAttachment_2"))  # «прочитать снова»
         wait_until(lambda: [a["phase"] for a in app.attachments] == ["ready", "big", "ready"])
-        assert app.attachSummary == "2 из 3"
+        assert app.attachSummary == "2 из 3 готовы"
         click(window, item_named(root, "clearUnsent"))
         assert [a["name"] for a in app.attachments] == ["notes.md", "таблица.xlsx"] and app.attachSummary == ""
 
         app.attachFiles([str(film)])  # how far it is read: in its row and under the rows, before it is all read
         key = app.attachments[2]["key"]
         app._reader.read.emit(key, 1 << 20, "")  # the reader's word of a megabyte, before its thread's words come
+        QMetaObject.invokeMethod(item_named(root, "attachmentRows"), "forceLayout")  # its row made, events not run
         note = f"{file_size(1 << 20)} из {file_size(2 << 20)}"
         assert app.attachments[2]["note"] == note and app.attachments[2]["percent"] == 50
         assert item_named(root, "attachmentNote_2").property("text") == note
-        whole = notes.stat().st_size + held.stat().st_size + (2 << 20)
-        got = notes.stat().st_size + held.stat().st_size + (1 << 20)
-        assert app.attachSummary == f"2 из 3 · {file_size(got)} из {file_size(whole)}"
+        assert app.attachSummary == f"Читаю 1 из 3 · {note}"  # of those still read
         wait_until(lambda: app.attachments[2]["phase"] == "ready")
+        began = time.monotonic() - 2  # read a quarter in two seconds: six more to go, at that pace
+        entry, said = {"size": 4 << 20, "got": 1 << 20, "began": began}, f"{file_size(1 << 20)} из {file_size(4 << 20)}"
+        assert type(app)._reading_note(entry) == said + " · 6 с"
+        assert type(app)._reading_note({**entry, "got": (4 << 20) - 1000}).endswith(" · почти готово")
+        assert type(app)._reading_note({**entry, "began": time.monotonic()}) == said  # its pace not known yet
 
         app.attachFiles([str(big)])  # too large: it stays out of the message
         app.send("")
@@ -960,6 +973,7 @@ def test_files_dragged_over_the_composer_show_where_to_let_them_go(qapp, tmp_pat
         enter()
         wait_until(lambda: zone.property("opacity") == 1)
         assert item_named(root, "dropWords").property("text") == "Отпустите — файлов: 2"
+        assert [card.property("kind") for card in cards] == ["TXT", "PNG"]  # the dragged files' own kinds
         fanned = (-14, 14)
         wait_until(lambda: all(abs(c.property("rotation") - at) < 0.2 for c, at in zip(cards, fanned, strict=True)))
         QGuiApplication.sendEvent(window, QDragLeaveEvent())
@@ -974,7 +988,10 @@ def test_files_dragged_over_the_composer_show_where_to_let_them_go(qapp, tmp_pat
         app.setMotion("off")  # less motion: the place shows, the files in it stand straight
         enter()
         wait_until(lambda: zone.property("opacity") == 1)
-        assert cards[0].property("rotation") == 0 and cards[1].property("rotation") == 0
+        wait_until(lambda: all(abs(card.property("rotation")) < 0.01 for card in cards))  # the last fan settled
+        for _ in range(20):
+            qapp.processEvents()
+        assert all(abs(card.property("rotation")) < 0.01 for card in cards)
         QGuiApplication.sendEvent(window, QDragLeaveEvent())
         for _ in range(10):
             qapp.processEvents()
