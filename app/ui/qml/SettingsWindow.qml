@@ -92,16 +92,34 @@ Popup {
                 found.push(child)
         }
         sections = found
+        height = fits
     }
     onAboutToShow: if (!page) page = lastSection || sections[0]
     onClosed: searchField.text = ""  // opened again: the sections, not an old search
     onQueryChanged: found = query.trim() === "" ? [] : search(query)
 
+    // as tall as its page, from 480 (or what the sections need) to 720 (Design.md, Д2.7, З38: «Вид» had five rows in
+    // 720, the lower half empty); the top stands where the tallest window's would - a change of page moves the bottom
+    // alone, and the sections on the left keep their places. It grows at once - no part of the page lies under its
+    // bottom for a moment, where a click would close it; it shrinks over move.normal (at once with less motion)
+    readonly property real tallest: Math.min(720, parent.height - 64)
+    readonly property real least: Math.min(tallest, Math.max(480, sectionList.y + sectionList.height + 12))
+    readonly property real fits: Math.round(Math.max(least, Math.min(tallest, page ? page.wants : tallest)))
+    function fit() {
+        if (!opened || fits >= height || Theme.move.normal === 0) {
+            shrinking.stop()
+            height = fits
+        } else {
+            shrinking.to = fits
+            shrinking.restart()
+        }
+    }
+    onFitsChanged: fit()
     parent: Overlay.overlay
     x: Math.round((parent.width - width) / 2)
-    y: Math.round((parent.height - height) / 2)
+    y: Math.round((parent.height - tallest) / 2)
     width: Math.min(Theme.window.wide, parent.width - 64)  // the wide window (Д3.4)
-    height: Math.min(720, parent.height - 64)
+    NumberAnimation { id: shrinking; target: win; property: "height"; duration: Theme.move.normal; easing.type: Easing.OutCubic }
     padding: 0
     modal: true
     focus: true
@@ -142,6 +160,7 @@ Popup {
                 Keys.onEscapePressed: (event) => { if (text !== "") text = ""; else event.accepted = false }
             }
             Column {
+                id: sectionList
                 visible: win.query.trim() === ""
                 x: 10
                 y: searchField.y + searchField.height + 12

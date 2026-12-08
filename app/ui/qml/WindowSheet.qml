@@ -6,7 +6,10 @@ import QtQuick.Controls.Basic
 // stands in the middle on frozen glass, as the settings do, in one of two sizes: the usual one, or `wide`. Only what
 // belongs to the chat or the project open stays on the right (Sheet.qml, the inspector). It keeps a sheet's ways: its
 // `title`, `iconName`, `backTo`, a column of content, `reveal(item)`; as a popup it has `open()`, `close()`, `opened`,
-// `aboutToShow`, `closed`. The usual one is as tall as its content, the wide one as the settings.
+// `aboutToShow`, `closed`. Each is as tall as its content: the usual one from 240, in the middle; the wide one as the
+// settings (Design.md, Д3.6, З38: «Полигон» and «Память агента» were half empty in 720) - from 480 to 720, its top
+// where the tallest one's would be, a change of its content moving the bottom alone: at once when it grows (no part of
+// it under the bottom for a moment, where a click would close it), over move.normal when it shrinks.
 Popup {
     id: sheet
     property string title
@@ -22,11 +25,26 @@ Popup {
         flick.contentY = Math.max(0, Math.min(y - 8, flick.contentHeight - flick.height))
     }
 
+    readonly property real tallest: Math.min(720, (parent ? parent.height : 600) - 64)
+    readonly property real wants: head.height + body.height + 32
     parent: Overlay.overlay
     width: Math.min(wide ? Theme.window.wide : Theme.window.normal, (parent ? parent.width : 960) - 64)
-    height: Math.min(wide ? 720 : Math.max(240, head.height + body.height + 32), (parent ? parent.height : 600) - 64)
+    readonly property real fits: Math.round(wide ? Math.max(Math.min(480, tallest), Math.min(tallest, wants))
+                                                 : Math.min(Math.max(240, wants), (parent ? parent.height : 600) - 64))
+    function fit() {
+        if (!wide || !opened || fits >= height || Theme.move.normal === 0) {
+            shrinking.stop()
+            height = fits
+        } else {
+            shrinking.to = fits
+            shrinking.restart()
+        }
+    }
+    onFitsChanged: fit()
+    Component.onCompleted: height = fits
     x: Math.round(((parent ? parent.width : 960) - width) / 2)
-    y: Math.round(((parent ? parent.height : 600) - height) / 2)
+    y: Math.round(((parent ? parent.height : 600) - (wide ? tallest : height)) / 2)
+    NumberAnimation { id: shrinking; target: sheet; property: "height"; duration: Theme.move.normal; easing.type: Easing.OutCubic }
     padding: 0
     modal: true
     focus: true

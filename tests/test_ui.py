@@ -9169,8 +9169,10 @@ def test_the_settings_are_one_window_in_the_middle_with_their_sections_on_the_le
         app.openUi("settings")
         win = quick.window.findChild(QObject, "settingsWindow")
         wait_until(lambda: win.property("opened"))
-        middle = win.property("x") + win.property("width") / 2, win.property("y") + win.property("height") / 2
-        assert abs(middle[0] - quick.window.width() / 2) <= 1 and abs(middle[1] - quick.window.height() / 2) <= 1
+        # in the middle across; its top where the tallest one's would be - a page's height moves its bottom (Д2.7)
+        middle, top = win.property("x") + win.property("width") / 2, win.property("y")
+        assert abs(middle - quick.window.width() / 2) <= 1
+        assert abs(top - (quick.window.height() - win.property("tallest")) / 2) <= 1
         assert item_named(win.property("background"), "frost") is not None
         names = ("look", "models", "connections", "agent", "startup", "hub", "transfer", "about")
         nav = item_named(win.property("contentItem"), "settingsNav")
@@ -14957,6 +14959,63 @@ def test_what_is_asked_of_the_person_stands_under_the_capsule(qapp):
             wait_until(lambda p=popup: not p.property("visible"))
         app.setSidebarWidth(0)
         app.settings.remove("ui/sidebarWidth/chats")
+        assert quick.warnings == []
+    finally:
+        quick.close()
+
+
+def test_the_settings_and_the_wide_windows_are_as_tall_as_their_content(qapp):
+    """Design.md, Д2.7 and Д3.6 (the shots of 2026-12-08, З38): the settings window and the wide windows in the middle
+    were always 720 high - «Вид» had five rows and its lower half empty, «Полигон» and «Память агента» stood half
+    empty. Each is as tall as what it holds now, from 480 to 720; its top stays where the tallest one's would be - a
+    change of the page moves the bottom alone, and the sections on the left keep their places. Real QML."""
+    from PySide6.QtCore import QMetaObject, QObject, QPointF
+
+    from app.ui.main import QuickApp
+
+    quick = QuickApp(qapp, data_paths().ensure(), connect=False)
+    try:
+        app, window = quick.controller, quick.window
+        app.attach(FakeClient(), start_events=False)
+        wait_until(lambda: not app.bg.busy)
+        window.resize(1440, 900)
+        window.show()
+        top = (900 - 720) / 2  # where the tallest window's top is
+
+        settings = window.findChild(QObject, "settingsWindow")
+        look, models = (window.findChild(QObject, name) for name in ("settingsLook", "settingsModels"))
+        QMetaObject.invokeMethod(look, "open")
+        wait_until(lambda: look.property("opened") and not app.bg.busy)
+        window.grabWindow()
+        short = settings.property("height")
+        assert 480 <= short <= 720 - 100, short  # the old code: 720
+        flick = item_named(look, "sheetFlick")
+        assert flick.property("contentHeight") <= flick.property("height") + 1  # whole, nothing to scroll
+        assert abs(settings.property("y") - top) <= 1
+        entry = item_named(window.contentItem(), "settings_look")
+        place = entry.mapToScene(QPointF(0, 0))
+
+        QMetaObject.invokeMethod(models, "open")
+        wait_until(lambda: models.property("opened") and not app.bg.busy)
+        tall = min(720, max(480, round(models.property("wants"))))
+        wait_until(lambda: abs(settings.property("height") - tall) <= 1)  # its bottom moved, over move.normal
+        window.grabWindow()
+        assert tall > short, (short, tall)
+        assert abs(settings.property("y") - top) <= 1  # the top stood
+        assert entry.mapToScene(QPointF(0, 0)) == place  # the sections too
+        QMetaObject.invokeMethod(settings, "close")
+        wait_until(lambda: not settings.property("visible"))
+
+        for name in ("provingSheet", "memorySheet"):
+            sheet = window.findChild(QObject, name)
+            QMetaObject.invokeMethod(sheet, "open")
+            wait_until(lambda s=sheet: s.property("opened") and not app.bg.busy)
+            window.grabWindow()
+            wants, height = sheet.property("wants"), sheet.property("height")
+            assert height < 720 and height == round(min(720, max(480, wants))), (name, wants, height)  # old: 720
+            assert abs(sheet.property("y") - top) <= 1, name
+            QMetaObject.invokeMethod(sheet, "close")
+            wait_until(lambda s=sheet: not s.property("visible"))
         assert quick.warnings == []
     finally:
         quick.close()

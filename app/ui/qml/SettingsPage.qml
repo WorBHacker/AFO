@@ -20,6 +20,8 @@ Item {
     readonly property Item contentItem: page
     readonly property bool current: !!window && window.page === page && window.visible
     readonly property bool opened: current && window.opened
+    // how tall it would be whole: the window takes it, within its limits (Design.md, Д2.7)
+    readonly property real wants: head.height + body.height + 32
 
     signal aboutToShow()
     signal shown()
