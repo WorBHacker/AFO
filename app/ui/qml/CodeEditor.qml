@@ -8,7 +8,7 @@ import QtQuick.Controls.Basic
 // through the hub. A pause in typing tells the editor to compare with the saved text («не сохранено»). The colours
 // (app/ui/highlighter.py) are laid on the document's lines from Python: the ones on screen first. Ctrl+F and Ctrl+H:
 // the find bar (FindBar.qml, 14.3), its matches on screen drawn behind the text. After two letters of a name, or
-// at Ctrl+Space, the list of names to complete it (Completer, app/ui/completions.py, 14.5): arrows choose, Tab or Enter
+// at Ctrl+Space (⌃Space on a Mac), the list of names to complete it (Completer, app/ui/completions.py, 14.5): arrows choose, Tab or Enter
 // puts it in, Esc closes; F12 and Ctrl+click go to the definition of the name under the cursor. Once typing
 // pauses at a line's end, the model's grey text (Ghost, app/ui/ghost.py, 14.6): Tab takes it, Ctrl+→ a word, Esc puts
 // it away. Tab: the list's name first, else the grey text, else an indent. Ctrl+I (Rewriter, app/ui/rewrite.py,
@@ -204,7 +204,9 @@ Item {
                     event.accepted = true
                     return
                 }
-                if (ctrl && event.key === Qt.Key_Space) {
+                // on a Mac ⌘Space is Spotlight's: the list is asked with the Control key itself, ⌃Space, as in Xcode
+                const control = Qt.platform.os === "osx" && (event.modifiers & Qt.MetaModifier) !== 0
+                if ((ctrl || control) && event.key === Qt.Key_Space) {
                     Completer.update(editor.tabKey, body.cursorPosition, true)
                     event.accepted = true
                     return

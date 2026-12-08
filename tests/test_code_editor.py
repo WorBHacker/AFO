@@ -293,6 +293,11 @@ def test_the_editor_in_the_window(qapp):  # noqa: F811
 
         # the list under the cursor (14.5): the last line is `    p`; `ri` - the list, Tab puts `print` in
         body.setProperty("cursorPosition", len(body.property("text")))
+        if sys.platform == "darwin":  # ⌘Space is Spotlight's: the Control key itself asks for the list at one letter
+            key(Qt.Key.Key_Space, "", Qt.KeyboardModifier.MetaModifier)
+            wait_until(lambda: shown(quick, "completions") is not None)
+            key(Qt.Key.Key_Escape)
+            assert shown(quick, "completions") is None and body.property("text").endswith("\n    p")
         key(Qt.Key.Key_R, "r")
         key(Qt.Key.Key_I, "i")
         wait_until(lambda: shown(quick, "completions") is not None)
