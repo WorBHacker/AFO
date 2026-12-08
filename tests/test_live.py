@@ -148,6 +148,7 @@ def test_the_studio_and_the_director_show_the_work_as_the_orb_with_its_percent_a
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
     try:
         app = quick.controller
+        app.setMotion("on")  # the orb moving: «как в системе» on a Windows with its animation off (GitHub) - it stands
         client = FakeClient()
         client.visual_videos = [{"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832,
                                  "steps": 4, "cfg": 1.0, "modes": ["text"]}]  # fmt: skip
@@ -217,6 +218,7 @@ def test_the_studio_and_the_director_show_the_work_as_the_orb_with_its_percent_a
         assert film_orb.property("percent") == 25 and item_named(film_orb, "orbImage").property("level") == 25
         assert quick.warnings == []
     finally:
+        app.setMotion("system")
         quick.close()
 
 
@@ -820,6 +822,7 @@ def test_what_is_made_again_has_the_glowing_figure_over_it(qapp):  # noqa: F811
     quick = QuickApp(qapp, data_paths().ensure(), connect=False)
     try:
         app, window = quick.controller, quick.window
+        app.setMotion("on")  # the figure going: «как в системе» on a Windows with its animation off (GitHub) - it rests
         client = FakeClient()
         client.visual_videos = [{"model_id": "wan", "name": "Wan2.2 TI2V 5B Turbo", "tier": "video", "size": 832,
                                  "steps": 4, "cfg": 1.0, "modes": ["text"]}]  # fmt: skip
@@ -880,6 +883,7 @@ def test_what_is_made_again_has_the_glowing_figure_over_it(qapp):  # noqa: F811
         assert text.property("x") >= 22  # its words after the figure
         assert quick.warnings == []
     finally:
+        app.setMotion("system")
         quick.close()
 
 
