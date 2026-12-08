@@ -2,6 +2,7 @@
 moves and springs they take by name."""
 
 import itertools
+import math
 import time
 
 import pytest
@@ -683,32 +684,53 @@ def test_the_tree_has_a_rail_with_the_open_file_s_dot_and_its_folders_come_in_ro
         quick.close()
 
 
-def test_the_glowing_figure_flows_from_squares_to_a_triangle_to_a_stroke_turning_in_its_glow(qapp):  # noqa: F811
-    """Д10.5 (the user's example): thin lines make squares one in another, then a triangle, then one stroke, each
-    flowing into the next (four seconds a figure) and turning; a soft glow round them, lavender and a little pink.
-    Its frames are not kept: a loop of twelve seconds."""
-    cream, lavender = "#f3ede2", "#b8a4e3"
+def test_the_glowing_figure_is_the_example_s_tunnel_arms_and_beam_in_space_in_the_wheel_s_glow(qapp):  # noqa: F811
+    """Д10.5б (the user's example frame by frame, their choice: its colours): thin light lines make a figure in space
+    seen in perspective as it turns - a tunnel of squares, three arms with bars, a beam with bars - each flowing into
+    the next (four seconds a figure); points of light where the lines turn, faint planes of light between them, round
+    it all a glow in the wheel's colours, warm in its middle and cooler outwards. Its frames are not kept."""
+    from app import palette
 
-    def image(frame):
-        return live.frame_image("figure", frame, -1, (cream, lavender), 168)
+    side, cream, wheel = 168, "#f3ede2", palette.DARK.rainbow
+    middle = side / 2
 
-    def pixels(picture):
-        return [picture.pixelColor(x, y) for y in range(0, 168, 2) for x in range(0, 168, 2)]
+    def image(frame, colours=(cream, *wheel)):
+        return live.frame_image("figure", frame, -1, colours, side)
 
     def lines(picture):
-        return sum(c.alpha() > 150 and c.red() > 220 and c.green() > 210 for c in pixels(picture))
+        every = (picture.pixelColor(x, y) for y in range(0, side, 2) for x in range(0, side, 2))
+        return sum(c.alpha() > 150 and c.red() > 220 and c.green() > 210 for c in every)
 
     drawing = live.DRAWINGS["figure"]
     assert (drawing.frames, drawing.speed, drawing.cached) == (120, 10, False)
-    squares, triangle, stroke = image(0), image(40), image(80)
-    assert min(lines(squares), lines(triangle), lines(stroke)) > 20  # each drawn in the lines' cream
-    assert lines(stroke) < lines(squares) / 2  # one stroke: far less line than three squares
-    assert bytes(image(4).constBits()) != bytes(squares.constBits())  # it stands, turning
-    flowing = image(31)  # between the squares and the triangle
-    assert bytes(flowing.constBits()) not in (bytes(squares.constBits()), bytes(triangle.constBits()))
-    glow = [c for c in pixels(squares) if 10 < c.alpha() < 120]
-    assert len(glow) > 1000  # the glow spreads round the lines
-    assert any(c.red() > c.blue() + 10 for c in glow)  # some of it pink, not only lavender
+    tunnel, arms, beam = image(0), image(40), image(80)
+    assert min(lines(tunnel), lines(arms), lines(beam)) > 20  # each drawn in the lines' cream
+    assert lines(beam) < lines(tunnel)  # a beam is less line than three squares
+    assert bytes(image(4).constBits()) != bytes(tunnel.constBits())  # it stands, turning
+    flowing = image(31)  # between the tunnel and the arms
+    assert bytes(flowing.constBits()) not in (bytes(tunnel.constBits()), bytes(arms.constBits()))
+
+    # in perspective: the tunnel's outer square turned a quarter of the way - its near side longer than its far one
+    point = live._seen(15, side)
+    corners = [point(*live._shape(15)[0][0][i]) for i in live._corners(0, 0)]
+    lengths = sorted(math.dist(a.toTuple(), b.toTuple()) for a, b in itertools.pairwise([*corners, corners[0]]))
+    assert lengths[-1] > lengths[0] * 1.1
+
+    # the glow: warm in its middle, cooler outwards
+    near, far = tunnel.pixelColor(int(middle) + 4, int(middle) + 4), tunnel.pixelColor(int(middle), int(side * 0.12))
+    assert near.red() > near.blue() + 60 and near.alpha() > 60
+    assert max(far.green(), far.blue()) > far.red() and 0 < far.alpha() < near.alpha()
+
+    # lines red over a glow all blue: whatever red lies off the lines is the figure's own light
+    marked = image(0, ("#ff0000", *("#0000ff",) * 8))
+    strands, point = live._shape(0)[0], live._seen(0, side)
+    outer, inner = point(*strands[0][8]), point(*strands[1][8])  # the middles of a side of two squares
+    between = marked.pixelColor(round((outer.x() + inner.x()) / 2), round((outer.y() + inner.y()) / 2))
+    assert between.red() > 12 and between.blue() > between.red()  # a plane of light between them
+    corner = point(*strands[0][live._corners(0, 0)[0]])
+    out_x, out_y = (1 if corner.x() > middle else -1), (1 if corner.y() > middle else -1)
+    beside = marked.pixelColor(round(corner.x()) + 2 * out_x, round(corner.y()) + 2 * out_y)
+    assert beside.red() > 40  # a point of light round a corner, outside its lines
 
 
 def test_what_is_made_again_has_the_glowing_figure_over_it(qapp):  # noqa: F811

@@ -542,20 +542,23 @@ for _kind, _frames in DOTS_FRAMES.items():
     drawing(f"dots-{_kind}", _frames, cached=True, speed=DOTS_SPEED)(_dots(_kind))
 
 
-# ---- the glowing figure (Д10.5): a scene reshot, a video improved ---------------------------------------------------
-# Thin lines, one solid, one dashed, one thin, make a figure - squares one in another, a triangle with the one its
-# sides' middles make and a small ring, one stroke - and flow into the next, four seconds a figure, turning slowly; a
-# soft glow of lavender and a little pink drifts round them (radial gradients: blur drawn once). Each strand has as
-# many points in every figure, so a figure flows into the next point by point.
+# ---- the glowing figure (Д10.5, Д10.5б): a scene reshot, a video improved ------------------------------------------
+# As the user's example frame by frame (their choice: its colours): thin light lines - one solid, one dotted, one
+# thin - make a figure in space, seen in perspective as it turns: a tunnel of squares one behind another with the
+# corners of a larger square marked round it; three arms from a middle, a bar across each end; a long beam with a bar
+# across each end. Each figure stands, then flows into the next point by point, four seconds a figure. Where the lines
+# turn a corner a point of light; between the lines and behind the moving ones faint planes of light; round all of it
+# a large soft glow, warm in its middle and cooler outwards - the wheel's colours (radial gradients: blur drawn once).
 
-FIGURE_POINTS = 60
+FIGURE_POINTS = 64
 FIGURE_TIME = 40  # frames of a figure at its 10 a second: four seconds
 FIGURE_HOLD = 0.55  # of them it stands, then flows into the next
+FIGURE_DEPTH = 2.6  # how far the eye is: the perspective
 
 
-def _around(corners: list[tuple[float, float]], n: int = FIGURE_POINTS) -> tuple[tuple[float, float], ...]:
-    """`n` points evenly along a closed polygon."""
-    sides = list(zip(corners, corners[1:] + corners[:1], strict=True))
+def _around(corners: list[tuple[float, float]], n: int = FIGURE_POINTS, closed: bool = True) -> tuple:
+    """`n` points evenly along a polygon (closed) or a path (open)."""
+    sides = list(zip(corners, corners[1:] + corners[:1], strict=True)) if closed else list(itertools.pairwise(corners))
     lengths = [math.dist(a, b) for a, b in sides]
     whole = sum(lengths)
     out = []
@@ -575,48 +578,168 @@ def _polygon(sides: int, radius: float, turn: float) -> list[tuple[float, float]
             for k in range(sides)]  # fmt: skip
 
 
+def _arms(length: float, turn: float, bar: float) -> list[tuple[float, float]]:
+    """Three arms from the middle, a bar across each end: one path, out along an arm, across its bar and back."""
+    path: list[tuple[float, float]] = [(0.0, 0.0)]
+    for k in range(3):
+        a = turn + 2 * math.pi * k / 3
+        ex, ey = length * math.cos(a), length * math.sin(a)
+        nx, ny = -math.sin(a) * bar, math.cos(a) * bar
+        path += [(ex, ey), (ex + nx, ey + ny), (ex - nx, ey - ny), (ex, ey), (0.0, 0.0)]
+    return path
+
+
+def _beam(length: float, y: float, bar: float) -> list[tuple[float, float]]:
+    """A beam with a bar across each end, as one path there and back."""
+    return [(-length, y), (-length, y - bar), (-length, y + bar), (-length, y), (length, y), (length, y + bar),
+            (length, y - bar), (length, y)]  # fmt: skip
+
+
+# each figure: three strands (solid, dotted, thin), each its points, its depth and whether it closes on itself;
+# "marks" - the corners of a larger square shown round it
 FIGURES = (
-    tuple(_around(_polygon(4, r, math.pi / 4 + k * math.pi / 8)) for k, r in enumerate((1.0, 0.72, 0.46))),
-    # a triangle, the one its sides' middles make (turned over, half its size), a small ring in the middle
-    (_around(_polygon(3, 1.0, -math.pi / 2)), _around(_polygon(3, 0.5, math.pi / 2)), _around(_polygon(12, 0.22, 0))),
-    tuple(_around([(-length, y), (length, y)]) for length, y in ((1.0, 0.0), (0.7, 0.05), (0.4, -0.05))),  # a stroke
-)
+    {"strands": ((_around(_polygon(4, 1.0, math.pi / 4)), 0.4, True),
+                 (_around(_polygon(4, 0.62, math.pi / 4)), 0.0, True),
+                 (_around(_polygon(4, 0.3, math.pi / 4)), -0.4, True)), "marks": True},
+    {"strands": ((_around(_arms(1.0, -math.pi / 2, 0.16), closed=False), 0.0, False),
+                 (_around(_arms(0.5, math.pi / 2, 0.1), closed=False), -0.35, False),
+                 (_around(_polygon(3, 0.16, math.pi / 2)), 0.35, True)), "marks": False},
+    {"strands": ((_around(_beam(1.05, 0.0, 0.18), closed=False), 0.0, False),
+                 (_around(_beam(0.75, 0.16, 0.1), closed=False), -0.4, False),
+                 (_around(_beam(0.4, -0.14, 0.06), closed=False), 0.4, False)), "marks": False},
+)  # fmt: skip
+
+
+@functools.lru_cache(maxsize=32)
+def _corners(figure: int, strand: int) -> tuple[int, ...]:
+    """Where a strand of a figure turns: its points of light."""
+    points = FIGURES[figure]["strands"][strand][0]
+    n, out = len(points), []
+    for i in range(n):
+        (ax, ay), (bx, by), (cx, cy) = points[i - 1], points[i], points[(i + 1) % n]
+        u, v = (bx - ax, by - ay), (cx - bx, cy - by)
+        lu, lv = math.hypot(*u), math.hypot(*v)
+        if lu and lv and (u[0] * v[0] + u[1] * v[1]) / (lu * lv) < 0.8:
+            out.append(i)
+    return tuple(out)
+
+
+def _shape(frame: int) -> tuple[list[list[tuple[float, float, float]]], float, int, int]:
+    """The strands of this frame in space (x, y, depth), how far the figure has flowed into the next, which two."""
+    which, within = divmod(frame, FIGURE_TIME)
+    which %= len(FIGURES)
+    flow = max(0.0, (within / FIGURE_TIME - FIGURE_HOLD) / (1 - FIGURE_HOLD))
+    flow = flow * flow * (3 - 2 * flow)
+    after = (which + 1) % len(FIGURES)
+    strands = []
+    for (here, z0, _), (there, z1, _) in zip(FIGURES[which]["strands"], FIGURES[after]["strands"], strict=True):
+        z = z0 + (z1 - z0) * flow
+        strands.append([(ax + (bx - ax) * flow, ay + (by - ay) * flow, z)
+                        for (ax, ay), (bx, by) in zip(here, there, strict=True)])  # fmt: skip
+    return strands, flow, which, after
+
+
+def _seen(frame: int, side: int) -> Callable[[float, float, float], QPointF]:
+    """Space to the square: turned (a whole turn round the upright in the loop, tipped back and forth, slowly rolled)
+    and seen in perspective."""
+    t = frame / (FIGURE_TIME * len(FIGURES))
+    yaw, pitch, roll = 2 * math.pi * t, 0.45 * math.sin(4 * math.pi * t), 2 * math.pi * t / 3
+    cy, sy, cp, sp = math.cos(yaw), math.sin(yaw), math.cos(pitch), math.sin(pitch)
+    cr, sr = math.cos(roll), math.sin(roll)
+    middle, scale = side / 2, side * 0.3
+
+    def point(x: float, y: float, z: float) -> QPointF:
+        x, y = x * cr - y * sr, x * sr + y * cr
+        x, z = x * cy + z * sy, z * cy - x * sy
+        y, z = y * cp - z * sp, y * sp + z * cp
+        near = FIGURE_DEPTH / (FIGURE_DEPTH + z)
+        return QPointF(middle + x * scale * near, middle + y * scale * near)
+
+    return point
 
 
 @drawing("figure", FIGURE_TIME * len(FIGURES), speed=10)
 def figure(
     painter: QPainter, side: int, frame: int, level: int, colours: tuple[QColor, ...], more: tuple[int, ...]
 ) -> None:
-    """colours: the lines (cream in the dark theme, plum in the light), the glow (lavender; its pink is near it)."""
+    """colours: the lines (cream in the dark theme, plum in the light), then the wheel's (Theme.rainbow) for the glow:
+    pink, orange, yellow, lime, green, cyan, blue, violet."""
     line = colours[0]
-    glow = colours[1] if len(colours) > 1 else colours[0]
-    pink = QColor.fromHslF((glow.hslHueF() + 0.2) % 1.0, min(1.0, glow.hslSaturationF() + 0.1), glow.lightnessF())
+    wheel = colours[1:] if len(colours) > 8 else (colours[-1],) * 8
     middle, t = side / 2, frame / (FIGURE_TIME * len(FIGURES))
     painter.setPen(Qt.PenStyle.NoPen)
-    for k, (colour, phase, reach) in enumerate(((glow, 0.0, 0.62), (pink, 0.37, 0.5), (glow, 0.7, 0.45))):
-        a = 2 * math.pi * (t + phase)
-        centre = QPointF(middle + side * 0.12 * math.cos(a + k), middle + side * 0.1 * math.sin(a * (1 + k % 2)))
-        gradient = QRadialGradient(centre, side * reach)
-        gradient.setColorAt(0, _mixed(colour, colour, 0, 0.32))
-        gradient.setColorAt(1, _mixed(colour, colour, 0, 0.0))
-        painter.setBrush(gradient)
-        painter.drawEllipse(centre, side * reach, side * reach)
-    which, within = divmod(frame, FIGURE_TIME)
-    which %= len(FIGURES)
-    flow = max(0.0, (within / FIGURE_TIME - FIGURE_HOLD) / (1 - FIGURE_HOLD))
-    flow = flow * flow * (3 - 2 * flow)
-    now, then = FIGURES[which], FIGURES[(which + 1) % len(FIGURES)]
-    turn, scale = 2 * math.pi * t, side * 0.3  # one turn in the loop
-    cos, sin = math.cos(turn), math.sin(turn)
+    # the glow: warm in its middle, cooler outwards, drifting a little; a pink one off its middle
+    a = 2 * math.pi * t
+    centre = QPointF(middle + side * 0.05 * math.cos(a), middle + side * 0.05 * math.sin(2 * a))
+    gradient = QRadialGradient(centre, side * 0.5)
+    strong = 1.0 if line.lightnessF() > 0.5 else 0.7  # on the light theme's cream ground a little softer
+    for at, colour, alpha in ((0.0, wheel[1], 0.55), (0.28, wheel[2], 0.4), (0.5, wheel[4], 0.28),
+                              (0.7, wheel[5], 0.22), (0.86, wheel[6], 0.12), (1.0, wheel[6], 0.0)):  # fmt: skip
+        gradient.setColorAt(at, _mixed(colour, colour, 0, alpha * strong))
+    painter.setBrush(gradient)
+    painter.drawEllipse(centre, side * 0.5, side * 0.5)
+    off = QPointF(middle + side * 0.12 * math.cos(a + 2), middle + side * 0.1 * math.sin(a + 1))
+    gradient = QRadialGradient(off, side * 0.26)
+    gradient.setColorAt(0, _mixed(wheel[0], wheel[0], 0, 0.24 * strong))
+    gradient.setColorAt(1, _mixed(wheel[0], wheel[0], 0, 0.0))
+    painter.setBrush(gradient)
+    painter.drawEllipse(off, side * 0.26, side * 0.26)
+
+    point = _seen(frame, side)
+    strands, flow, which, after = _shape(frame)
+    before = _seen(frame - 2, side)
+    earlier = _shape(frame - 2)[0]
+    seen = [[point(*p) for p in strand] for strand in strands]
+    # the planes of light: between the strands one behind another, and behind each line where it moved
+    for (outer, inner), alpha in (((seen[0], seen[1]), 0.08), ((seen[1], seen[2]), 0.06)):
+        painter.setBrush(_mixed(line, line, 0, alpha))
+        for i in range(FIGURE_POINTS - 1):
+            painter.drawPolygon(QPolygonF([outer[i], outer[i + 1], inner[i + 1], inner[i]]))
+    painter.setBrush(_mixed(line, line, 0, 0.12))
+    for strand, old in zip(seen, earlier, strict=True):
+        trail = [before(*p) for p in old]
+        for i in range(FIGURE_POINTS - 1):
+            if math.dist(strand[i].toTuple(), trail[i].toTuple()) > side * 0.006:
+                painter.drawPolygon(QPolygonF([strand[i], strand[i + 1], trail[i + 1], trail[i]]))
+
+    # the lines: solid, dotted, thin
     painter.setBrush(Qt.BrushStyle.NoBrush)
-    for s, (here, there) in enumerate(zip(now, then, strict=True)):
-        points = []
-        for (ax, ay), (bx, by) in zip(here, there, strict=True):
-            x, y = ax + (bx - ax) * flow, ay + (by - ay) * flow
-            points.append(QPointF(middle + (x * cos - y * sin) * scale, middle + (x * sin + y * cos) * scale))
-        pen = QPen(_mixed(line, line, 0, 0.95 if s == 0 else 0.75))
-        pen.setWidthF(max(1.0, side / 110 * (1.4 if s == 0 else 1.0)))
+    width = max(1.0, side / 200)
+    for s, points in enumerate(seen):
+        pen = QPen(_mixed(line, line, 0, 0.95 if s == 0 else 0.8))
+        pen.setWidthF(width * (1.15 if s == 0 else 1.0 if s == 1 else 0.7))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         if s == 1:
-            pen.setDashPattern([3, 3])
+            pen.setDashPattern([0.6, 2.4])  # dots
         painter.setPen(pen)
-        painter.drawPolygon(QPolygonF(points))
+        polygon = QPolygonF(points)
+        if FIGURES[which if flow < 0.5 else after]["strands"][s][2]:  # closed on itself
+            painter.drawPolygon(polygon)
+        else:
+            painter.drawPolyline(polygon)
+
+    # the corners of a larger square, round the tunnel: short marks along its sides near each corner
+    marks = (1 - flow) * FIGURES[which]["marks"] + flow * FIGURES[after]["marks"]
+    if marks > 0.02:
+        pen = QPen(_mixed(line, line, 0, 0.9 * marks))
+        pen.setWidthF(width)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        corners = _polygon(4, 1.45, math.pi / 4)
+        for k, (cx, cy) in enumerate(corners):
+            for nx, ny in (corners[k - 1], corners[(k + 1) % 4]):
+                a, b = (cx + (nx - cx) * 0.1, cy + (ny - cy) * 0.1), (cx + (nx - cx) * 0.22, cy + (ny - cy) * 0.22)
+                painter.drawLine(point(*a, 0.7), point(*b, 0.7))
+
+    # points of light where the lines turn
+    painter.setPen(Qt.PenStyle.NoPen)
+    radius = side / 30
+    for s in (0, 1):
+        for i in _corners(which if flow < 0.5 else after, s):
+            spot = seen[s][i]
+            glow = QRadialGradient(spot, radius)
+            glow.setColorAt(0, _mixed(line, line, 0, 0.85))
+            glow.setColorAt(0.35, _mixed(line, wheel[5], 0.3, 0.3))
+            glow.setColorAt(1, _mixed(line, line, 0, 0.0))
+            painter.setBrush(glow)
+            painter.drawEllipse(spot, radius, radius)
